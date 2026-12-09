@@ -171,23 +171,34 @@ fn a_query_and_a_reply_keep_their_shape() {
     );
 }
 
-/// What a request relies on is checked by name, and the first thing that is
-/// missing is said.
+/// What a request relies on is checked by name against what its host offers,
+/// and the first thing that is missing is said: also what the build knows,
+/// where this host does not offer it.
 #[test]
 fn a_request_that_relies_on_what_is_missing_is_refused_by_its_name() {
-    use dure_team::host::{FEATURES, speaks};
+    use dure_team::host::FEATURES;
 
-    let names = |names: &[&str]| -> Vec<String> { names.iter().map(|it| it.to_string()).collect() };
-    assert_eq!(speaks(&[]), Ok(()));
-    assert_eq!(speaks(&names(FEATURES)), Ok(()));
+    let world = World::harbor();
+    let speaks = |requires: &[&str]| {
+        let requires: Vec<String> = requires.iter().map(ToString::to_string).collect();
+        world.host.speaks(&world.policy, &requires)
+    };
     let missing = |feature: &str| {
         Err(Refusal::FeatureMissing {
             feature: feature.to_string(),
         })
     };
-    let asked = names(&["members.v1", "polls.v1", "watch.v9"]);
-    assert_eq!(speaks(&asked), missing("polls.v1"));
-    assert_eq!(speaks(&names(&["members.v"])), missing("members.v"));
+    assert_eq!(speaks(&[]), Ok(()));
+    assert_eq!(speaks(FEATURES), Ok(()));
+    assert_eq!(
+        speaks(&["members.v1", "polls.v1", "watch.v9"]),
+        missing("polls.v1")
+    );
+    assert_eq!(speaks(&["members.v"]), missing("members.v"));
+
+    let fewer = world.host.clone().with_features(&["members.v1"]);
+    let threads = ["members.v1".to_string(), "threads.v1".to_string()];
+    assert_eq!(fewer.speaks(&world.policy, &threads), missing("threads.v1"));
 }
 
 /// Only what makes something has an id of its sender's.

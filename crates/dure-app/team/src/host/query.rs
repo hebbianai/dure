@@ -189,6 +189,18 @@ fn confirmable(caller: &Caller) -> Caller {
 
 /// Answers one query, or says why not.
 pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
+    answer_framed(host, caller, query, &[])
+}
+
+/// Answers one query a member's frame carried, which relies on `frame`
+/// besides what the query is. That is asked where what the query relies on
+/// is: once where the caller stands is settled.
+pub(super) fn answer_framed(
+    host: &Host<'_>,
+    caller: &Caller,
+    query: &Query,
+    frame: &[String],
+) -> Result<Answer, Refusal> {
     let place = host
         .place(caller)
         .map_err(|refusal| match (refusal, query) {
@@ -205,6 +217,7 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
         return Err(DenyReason::Standing.into());
     }
     host.offers(caller, query.requires())?;
+    host.speaks(frame)?;
     let caller = &confirmable(caller);
     // A read is answered as whoever a write would be carried out as: an
     // agent with its requesters, its managers and its own seats.

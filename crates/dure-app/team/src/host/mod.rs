@@ -46,7 +46,7 @@ pub use deliver::{Deliver, Dispatch, dispatch};
 pub use directory::{Newcomer, forgotten};
 pub use entries::{Logged, MAX_REVOKED_ENTRIES, MembersPage};
 pub use facts::{Disk, HostFacts};
-pub use feature::{FEATURES, speaks};
+pub use feature::FEATURES;
 pub use found::{Founded, Founding, SEAL_WITHIN_MS, found};
 pub use hello::{Answered, Greeted, Greeting, Hello, Route, You, greeted};
 pub use ids::IdSource;
@@ -60,7 +60,7 @@ pub use query::{Answer, MessagePage, Query, answer};
 pub use read::{Listed, MAX_MENTIONS_COUNTED};
 pub use retention::swept;
 pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
-pub use serve::{Served, serve_command, serve_query};
+pub use serve::{Served, serve_command, serve_framed_command, serve_framed_query, serve_query};
 pub use signed::{SignedDelete, SignedEdit, SignedPost};
 pub use watch::{
     CURSOR_LASTS_MS, CursorAt, CursorFor, Cursors, Event, MAX_EVENTS, MAX_EVENTS_BYTES, Watched,

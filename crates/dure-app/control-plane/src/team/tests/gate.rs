@@ -40,10 +40,15 @@ async fn harbor() -> Harbor {
 
 /// Harbor, on a host that reads `clock`.
 async fn harbor_on(clock: Clock) -> Harbor {
+    harbor_offering(clock, dure_team::host::FEATURES).await
+}
+
+/// Harbor, on a host that reads `clock` and offers its teams only `features`.
+async fn harbor_offering(clock: Clock, features: &'static [&'static str]) -> Harbor {
     let dure_home = tempfile::tempdir().unwrap();
     let lock = host_lock(dure_home.path());
     let home = TeamHome::in_dure_home(dure_home.path());
-    let host = Arc::new(TeamHost::open(home, &lock, clock));
+    let host = Arc::new(TeamHost::open(home, &lock, clock).offering(features));
     host.set_route(Some(route())).await;
     let mut seeds = Seeds::default();
     let founding = signing_founding(&mut seeds);
@@ -503,6 +508,109 @@ async fn a_member_asks_and_commands_through_the_gate() {
     harbor.host.close().await;
 }
 
+/// What this host offers its teams: everything of this build's but threads
+/// and reactions.
+const SHORT_OF_SOME: &[&str] = &[
+    "conversations.read.v1",
+    "conversations.manage.v1",
+    "messages.post.v1",
+    "mentions.people.v1",
+    "read_state.v1",
+    "members.v1",
+    "join.v1",
+    "watch.v1",
+    "signatures.v1",
+    "limits.v1",
+    "moderation.v1",
+];
+
+/// A frame that relies on what this host does not offer is refused before
+/// its request is decided, also where the build knows the feature and the
+/// request itself needs none of it: the host is asked what it offers, not
+/// what its build could do (D0 9.2, 10). The refusal is the frame's alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frame_relies_only_on_what_this_host_offers() {
+    let harbor = harbor_offering(fixed(NOW), SHORT_OF_SOME).await;
+    let organization = &harbor.created.organization;
+    let device = harbor.created.device.clone();
+    let missing = |feature: &str| Refusal::FeatureMissing {
+        feature: feature.to_string(),
+    };
+    for feature in ["threads.v1", "reactions.v1"] {
+        assert!(dure_team::host::FEATURES.contains(&feature), "{feature}");
+    }
+    let asking = |requires: &[&str]| {
+        serde_json::to_vec(&ToHost::Query {
+            requires: requires.iter().map(ToString::to_string).collect(),
+            document: conversations(),
+        })
+        .unwrap()
+    };
+    let token = harbor.credential(40);
+    let admitted = admit(&harbor.gate, organization, TeamKind::Query, &token, 40).await;
+    let asked = asking(&["conversations.read.v1", "threads.v1"]);
+    let (_, answered) = call(admitted.expect("admitted"), move |caller| {
+        caller.query(&asked)
+    })
+    .await;
+    assert_eq!(refusal(&answered), missing("threads.v1"));
+
+    // A command whose frame relies on reactions is not carried out:
+    // #general is not made.
+    let token = harbor.credential(41);
+    let admitted = admit(&harbor.gate, organization, TeamKind::Command, &token, 41).await;
+    let channel = create_channel();
+    let (frame, attestation) =
+        harbor.command(&channel, &["reactions.v1"], "c-general", &device, false);
+    let (_, replied) = call(admitted.expect("admitted"), move |caller| {
+        caller.command("c-general", &frame, &attestation)
+    })
+    .await;
+    assert_eq!(refusal(&replied), missing("reactions.v1"));
+    let token = harbor.credential(42);
+    let admitted = admit(&harbor.gate, organization, TeamKind::Query, &token, 42).await;
+    let asked = asking(&["conversations.read.v1"]);
+    let (_, answered) = call(admitted.expect("admitted"), move |caller| {
+        caller.query(&asked)
+    })
+    .await;
+    let listed = match read(&answered) {
+        FromHost::Answer { document } => document,
+        other => panic!("not an answer: {other:?}"),
+    };
+    assert_eq!(
+        listed["with"]["items"],
+        Value::Array(Vec::new()),
+        "{listed}"
+    );
+
+    // A watch that relies on threads is refused.
+    let token = harbor.credential(43);
+    let admitted = admit(&harbor.gate, organization, TeamKind::Watch, &token, 43).await;
+    let (caller, opened) = call(admitted.expect("admitted"), |caller| caller.open()).await;
+    assert!(matches!(opened, Frame::Frame(_)), "{opened:?}");
+    let watching = |requires: &[&str]| {
+        let frame = serde_json::json!({ "frame": "watch", "requires": requires });
+        serde_json::to_vec(&frame).unwrap()
+    };
+    let short = watching(&["watch.v1", "threads.v1"]);
+    let offered = watching(&["watch.v1"]);
+    // Each page is asked as a query of the watch's frame, so the first one
+    // says what this host does not offer. With what it does, a watch on the
+    // same call is told what it may see.
+    let (refused, told) = on_hub_thread(move || {
+        let mut caller = caller;
+        let mut short = caller.watch(&short).expect("a member's watch starts");
+        let refused = short.next(NO_WAIT);
+        let mut offered = caller.watch(&offered).expect("a member's watch starts");
+        (refused, offered.next(NO_WAIT))
+    })
+    .await;
+    assert_eq!(refusal(&refused), missing("threads.v1"));
+    assert_eq!(page(&told)["gap"], true, "{told:?}");
+    harbor.host.close().await;
+}
+
 /// Whoever holds an invite's key is let in to join and do nothing else.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_invite_opens_a_join_and_nothing_else() {
@@ -666,6 +774,38 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
         .send(&joiner.device, &theo.device_key, &reveal, false)
         .await;
     assert_eq!(revealed, Ok(Reply::Done));
+    // Where he stands is settled before what a frame relies on, as the core
+    // asks it: while he waits, a query, a command and a watch whose frames
+    // rely on what this host does not offer are told that he waits, never
+    // what it does not offer.
+    let waits = Refusal::from(dure_team::policy::DenyReason::Standing);
+    let theo_s = (&joiner.device, &theo.device_key);
+    let token = theo_s_token(40);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Query, &token, 40).await;
+    let (caller, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
+    assert!(uses(&opened).is_some(), "{opened:?}");
+    let asking = serde_json::to_vec(&ToHost::Query {
+        requires: vec![UNOFFERED.to_string()],
+        document: conversations(),
+    })
+    .unwrap();
+    let (_, asked) = call(caller, move |caller| caller.query(&asking)).await;
+    assert_eq!(refusal(&asked), waits);
+    let channel = create_channel();
+    let (frame, attestation) =
+        harbor.command_by(&channel, &[UNOFFERED], "c-general", theo_s, false);
+    let token = theo_s_token(41);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Command, &token, 41).await;
+    let (caller, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
+    assert!(uses(&opened).is_some(), "{opened:?}");
+    let (_, sent) = call(caller, move |caller| {
+        caller.command("c-general", &frame, &attestation)
+    })
+    .await;
+    assert_eq!(refusal(&sent), waits);
+    let his = watch_with(&harbor, &theo_s_token(42), 42, None, &[UNOFFERED]).await;
+    let (_, told) = next(his.expect("watching"), NO_WAIT).await;
+    assert_eq!(refusal(&told), waits);
     let second = harbor.entry(
         2,
         &first,
@@ -805,7 +945,10 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
     let (_, again) = next(his, NO_WAIT).await;
     assert!(matches!(refusal(&again), Refusal::Revoked { .. }));
     // A watch asked for once he is gone is refused, though admitted before.
-    let frame = serde_json::to_vec(&serde_json::json!({ "frame": "watch" })).unwrap();
+    // Neither it nor the frames below are told what this host does not
+    // offer, though they rely on it: that he is gone is said first.
+    let frame = serde_json::json!({ "frame": "watch", "requires": [UNOFFERED] });
+    let frame = serde_json::to_vec(&frame).unwrap();
     let started = on_hub_thread(move || {
         let mut late = late;
         late.watch(&frame).map(drop)
@@ -826,7 +969,7 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
     let (open_query, opened) = call(open_query, |caller| caller.open()).await;
     assert!(uses(&opened).is_some(), "a query call is let in");
     let asking = serde_json::to_vec(&ToHost::Query {
-        requires: Vec::new(),
+        requires: vec![UNOFFERED.to_string()],
         document: conversations(),
     })
     .unwrap();
@@ -838,7 +981,7 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
     let channel = create_channel();
     let (frame, attestation) = harbor.command_by(
         &channel,
-        &[],
+        &[UNOFFERED],
         "c-general",
         (&joiner.device, &theo.device_key),
         false,
@@ -1063,13 +1206,24 @@ async fn watch_from(
     exported: u8,
     cursor: Option<&str>,
 ) -> Result<Box<dyn TeamEvents>, Refusal> {
+    watch_with(harbor, token, exported, cursor, &[]).await
+}
+
+/// As [`watch_from`], with a frame that relies on `requires`.
+async fn watch_with(
+    harbor: &Harbor,
+    token: &str,
+    exported: u8,
+    cursor: Option<&str>,
+    requires: &[&str],
+) -> Result<Box<dyn TeamEvents>, Refusal> {
     let organization = &harbor.created.organization;
     let caller = admit(&harbor.gate, organization, TeamKind::Watch, token, exported).await;
     let (caller, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
     if let Frame::Refused(_) = opened {
         return Err(refusal(&opened));
     }
-    let frame = serde_json::json!({ "frame": "watch", "cursor": cursor });
+    let frame = serde_json::json!({ "frame": "watch", "cursor": cursor, "requires": requires });
     let frame = serde_json::to_vec(&frame).unwrap();
     let started = on_hub_thread(move || {
         let mut caller = caller;
@@ -1135,6 +1289,9 @@ async fn begun(events: Box<dyn TeamEvents>) -> (Box<dyn TeamEvents>, String) {
 }
 
 const NO_WAIT: std::time::Duration = std::time::Duration::ZERO;
+
+/// A feature no host of this build offers.
+const UNOFFERED: &str = "unoffered.v1";
 
 impl Harbor {
     /// Makes #general, as Mina.

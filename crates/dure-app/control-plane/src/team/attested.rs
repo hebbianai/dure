@@ -6,7 +6,7 @@
 
 use dure_team::frame::ToHost;
 use dure_team::host::{
-    Caller, Command, Host, IdSource, Refusal, Reply, Served, serve_command, speaks,
+    Caller, Command, Host, IdSource, Refusal, Reply, Served, serve_framed_command,
 };
 use dure_team::id::ClientId;
 use dure_team::identity::{Attestation, SentCommand};
@@ -73,12 +73,11 @@ impl SignedCommand {
         else {
             return refused(Refusal::InvalidSignature("attestation".into()));
         };
-        // What the device signed is checked first; then whether this host
-        // speaks what the command needs (D0 9.2), and whether the command
-        // names the request it came with (7).
-        if let Err(missing) = speaks(&self.requires) {
-            return refused(missing);
-        }
+        // What the device signed is checked first; then whether the command
+        // names the request it came with (7). Whether this host offers what
+        // its frame relies on (D0 9.2) is asked as the core asks what the
+        // command relies on: once where the device's person stands is
+        // settled, so that someone gone or waiting is told that.
         if self
             .command
             .client_id()
@@ -102,6 +101,6 @@ impl SignedCommand {
                 },
             },
         };
-        serve_command(host, ids, &caller, &self.command)
+        serve_framed_command(host, ids, &caller, &self.command, &self.requires)
     }
 }
