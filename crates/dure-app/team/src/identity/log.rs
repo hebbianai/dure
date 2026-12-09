@@ -278,6 +278,13 @@ impl Seen {
             named.principal == person.principal || named.person_key == person.person_key
         })
     }
+
+    /// Whether any log the app read named this id, whatever key it came
+    /// with. Someone the app saw named is a person to it from then on: a host
+    /// that serves a shorter log makes nobody's message an agent's.
+    pub fn names(&self, principal: &PrincipalId) -> bool {
+        self.named.iter().any(|named| &named.principal == principal)
+    }
 }
 
 /// What the rules ask of a log. Each question is about one entry, person or
