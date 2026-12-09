@@ -13,6 +13,7 @@ export const settings: Record<string, string> = {
 	"agents.recovery.exhausted": "사용 가능한 허용 계정이 없습니다. 계정을 선택해 계속하세요.",
 	"agents.recovery.heldOtherOrganization": "허용된 다른 계정은 다른 조직 소속이라 이 대화는 {account}에 남아 있습니다. 계속하려면 계정을 선택하세요.",
 	"agents.recovery.heldPinned": "이 대화는 {account}에 고정되어 있습니다. 계속하려면 계정을 선택하세요.",
+	"agents.recovery.heldUnlisted": "{account}은(는) 자동 복구 대상이 아니라 이 대화는 이 계정에 남아 있습니다. 계속하려면 계정을 선택하세요.",
 	"agents.recovery.failed": "자동 복구가 멈췄습니다. 계정을 확인하거나 직접 이어가세요.",
 
 	"settings.general.defaultAgentPane.title": "기본 에이전트 pane",

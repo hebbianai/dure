@@ -232,8 +232,11 @@ export interface SignedOutSwitch {
 }
 
 /** Why recovery keeps an Agent on its own account: a person pinned it
- * there, or every other allowed account belongs to another organization. */
-export type RecoveryHold = "pinned" | "other_organization";
+ * there, its account is not allowed for recovery (a registered account the
+ * recovery list leaves out), or every other allowed account belongs to
+ * another organization. */
+const RECOVERY_HOLDS = ["pinned", "unlisted", "other_organization"] as const;
+export type RecoveryHold = (typeof RECOVERY_HOLDS)[number];
 
 /** A waiting Agent that recovery keeps on its own account, and why. */
 export interface RecoveryHeld {
@@ -288,10 +291,14 @@ export interface RecoveryPin {
 	agentId: string;
 	pinned: boolean;
 	pinnedAtMs: number | null;
+	/** Whether recovery keeps the Agent on its account at its next limit: its
+	 * pin, or an account not allowed for recovery that nobody turned recovery
+	 * on for. Turning recovery on for it then lets it move. */
+	kept: boolean;
 }
 
 export function isRecoveryHold(value: unknown): value is RecoveryHold {
-	return value === "pinned" || value === "other_organization";
+	return RECOVERY_HOLDS.some((hold) => hold === value);
 }
 
 /** A backend's `held` list beside its waits: empty when a backend that
@@ -385,13 +392,17 @@ export function parseRecoveryPin(
 		typeof pin.pinned !== "boolean" ||
 		!(pin.pinned
 			? nonNegativeInteger(pin.pinnedAtMs)
-			: pin.pinnedAtMs === null)
+			: pin.pinnedAtMs === null) ||
+		!(pin.kept === undefined || nonEmptyString(pin.kept))
 	)
 		return;
 	return {
 		agentId,
 		pinned: pin.pinned,
 		pinnedAtMs: pin.pinnedAtMs as number | null,
+		// Why it is kept, absent when it may move; a backend that predates the
+		// reason keeps only a pinned Agent.
+		kept: pin.kept !== undefined || pin.pinned,
 	};
 }
 

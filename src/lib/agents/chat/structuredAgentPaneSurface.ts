@@ -4,7 +4,11 @@
  * conversation and failures. The presentation is plain JSON so a large window
  * can mirror it, and every command runs on the pane's own handlers. */
 
-import type { RecoveryMove } from "@/lib/agents/accountRecoveryContract";
+import {
+	isRecoveryHold,
+	type RecoveryHold,
+	type RecoveryMove,
+} from "@/lib/agents/accountRecoveryContract";
 import {
 	type DureAgentRuntimeSourceStopPolicyV1,
 	type DureAgentRuntimeTransitionRefusalV1,
@@ -48,7 +52,7 @@ interface StructuredAgentPaneRecoveryV1 {
 /** Why recovery keeps a conversation on its own account, and that
  * account's name. */
 export interface StructuredAgentPaneRecoveryHeld {
-	readonly reason: "pinned" | "other_organization";
+	readonly reason: RecoveryHold;
 	readonly account: string;
 }
 
@@ -304,7 +308,7 @@ function parseHeld(
 	const held = record(value);
 	return held &&
 		hasOnlyKeys(held, ["reason", "account"]) &&
-		(held.reason === "pinned" || held.reason === "other_organization") &&
+		isRecoveryHold(held.reason) &&
 		identifier(held.account)
 		? { reason: held.reason, account: held.account }
 		: undefined;

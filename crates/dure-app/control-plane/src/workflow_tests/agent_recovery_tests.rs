@@ -1869,6 +1869,7 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
     let pinned = pin(&state, &agent_id, Some(true)).await;
     assert_eq!(pinned["result"]["pinned"], true, "{pinned}");
     assert!(pinned["result"]["pinnedAtMs"].is_i64(), "{pinned}");
+    assert_eq!(pinned["result"]["kept"], "pinned", "{pinned}");
     let hold = crate::agent_recovery::advance(&state, &agent_id).await;
     assert!(
         matches!(
@@ -1908,10 +1909,10 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
         .unwrap()
         .unwrap();
     assert_eq!(prepared.target().unwrap().profile.reference_id, "other");
-    assert_eq!(
-        pin(&state, &agent_id, None).await["result"]["pinned"],
-        false
-    );
+    let unchosen = pin(&state, &agent_id, None).await;
+    assert_eq!(unchosen["result"]["pinned"], false, "{unchosen}");
+    // The provider's own login shares the listed accounts.
+    assert!(unchosen["result"].get("kept").is_none(), "{unchosen}");
     pin(&state, &agent_id, Some(true)).await;
     assert_eq!(
         crate::agent_recovery::advance(&state, &agent_id).await,
@@ -1928,6 +1929,7 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
     let unpinned = pin(&state, &agent_id, Some(false)).await;
     assert_eq!(unpinned["result"]["pinned"], false, "{unpinned}");
     assert!(unpinned["result"]["pinnedAtMs"].is_null(), "{unpinned}");
+    assert!(unpinned["result"].get("kept").is_none(), "{unpinned}");
     // And no list names it any more.
     let waits = request_over_test_connection(
         Arc::clone(&state),

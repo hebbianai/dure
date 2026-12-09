@@ -2476,27 +2476,36 @@ async fn a_pinned_agents_attempt_selects_no_account() {
     let path = root.path().join("pinned.sqlite");
     let store = initialized(&path).await;
     let agent_id = interaction_binding().agent_id;
+    let pin = |pinned, chosen_at_ms| dure_app::AgentRecoveryPinV1 {
+        pinned,
+        chosen_at_ms,
+    };
     assert_eq!(store.agent_recovery_pin(&agent_id).await.unwrap(), None);
+    assert_eq!(store.agent_recovery_kept(&agent_id).await.unwrap(), None);
     assert_eq!(
         store
             .put_agent_recovery_pin(&agent_id, true, 200)
             .await
             .unwrap(),
-        Some(200)
+        pin(true, 200)
     );
     assert_eq!(
         store
             .put_agent_recovery_pin(&agent_id, true, 250)
             .await
             .unwrap(),
-        Some(200),
+        pin(true, 200),
         "pinning again keeps the first pin"
     );
     store.close().await;
     let store = SqliteDomainStore::open(&path).await.unwrap();
     assert_eq!(
         store.agent_recovery_pin(&agent_id).await.unwrap(),
-        Some(200)
+        Some(pin(true, 200))
+    );
+    assert_eq!(
+        store.agent_recovery_kept(&agent_id).await.unwrap(),
+        Some(dure_app::AgentRecoveryHoldV1::Pinned)
     );
     let record = prepare(&store).await;
     assert!(record.pinned);
@@ -2508,6 +2517,91 @@ async fn a_pinned_agents_attempt_selects_no_account() {
             .put_agent_recovery_pin(&agent_id, false, 300)
             .await
             .unwrap(),
-        None
+        pin(false, 300)
+    );
+    assert_eq!(store.agent_recovery_kept(&agent_id).await.unwrap(), None);
+}
+
+/// The policy without the source's own account: the Agent runs on a
+/// registered account the recovery list leaves out.
+fn policy_without_the_source() -> ProviderRecoveryPolicyPutV1 {
+    let mut policy = policy();
+    policy
+        .accounts
+        .retain(|account| account.profile.reference_id != "credential.account-a");
+    policy
+}
+
+/// An Agent on a registered account the recovery list leaves out stays on
+/// it, held for that reason, while the list has accounts to move to (#1490).
+#[tokio::test]
+async fn an_unlisted_source_is_not_moved() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_with(
+        &root.path().join("unlisted.sqlite"),
+        policy_without_the_source(),
+        vec![super::failure::failure_row(1, Some("usage_limit"))],
+    )
+    .await;
+    let agent_id = interaction_binding().agent_id;
+    assert_eq!(
+        store.agent_recovery_kept(&agent_id).await.unwrap(),
+        Some(dure_app::AgentRecoveryHoldV1::Unlisted)
+    );
+    let record = prepare(&store).await;
+    assert!(record.unlisted);
+    assert!(!record.pinned);
+    assert_eq!(record.target, None);
+    assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Exhausted));
+    assert_eq!(record.held(), Some(dure_app::AgentRecoveryHoldV1::Unlisted));
+}
+
+/// An Agent on a listed account still moves to another listed account.
+#[tokio::test]
+async fn a_listed_source_still_moves_within_the_list() {
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("listed.sqlite")).await;
+    let agent_id = interaction_binding().agent_id;
+    assert_eq!(store.agent_recovery_kept(&agent_id).await.unwrap(), None);
+    let record = prepare(&store).await;
+    assert!(!record.unlisted);
+    assert_eq!(
+        record.target.as_ref().unwrap().profile,
+        policy().accounts[1].profile
+    );
+    assert_eq!(record.held(), None);
+}
+
+/// A person who turned recovery on for an Agent on an account the list
+/// leaves out lets it move to the listed accounts; their later pin keeps it
+/// on its account again.
+#[tokio::test]
+async fn an_unlisted_source_with_recovery_turned_on_follows_that_choice() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_with(
+        &root.path().join("unlisted-on.sqlite"),
+        policy_without_the_source(),
+        vec![super::failure::failure_row(1, Some("usage_limit"))],
+    )
+    .await;
+    let agent_id = interaction_binding().agent_id;
+    store
+        .put_agent_recovery_pin(&agent_id, false, 200)
+        .await
+        .unwrap();
+    assert_eq!(store.agent_recovery_kept(&agent_id).await.unwrap(), None);
+    let record = prepare(&store).await;
+    assert!(!record.unlisted);
+    assert_eq!(
+        record.target.as_ref().unwrap().profile,
+        policy_without_the_source().accounts[0].profile
+    );
+    store
+        .put_agent_recovery_pin(&agent_id, true, 250)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.agent_recovery_kept(&agent_id).await.unwrap(),
+        Some(dure_app::AgentRecoveryHoldV1::Pinned)
     );
 }

@@ -145,10 +145,11 @@ Recovery shows, or with on or off sets, whether automatic account recovery may m
 the Agent to another account. off keeps it on its account, as dure run --no-recovery
 does at launch: at its usage limit it stays there, waiting for the limit to reset when
 the provider's recovery policy continues after a reset, and dure recovery status says it
-is held there. It applies from the Agent's next limit, and also to a recovery that has
-not moved the Agent yet. Recovery never moves any Agent to an account of another
-organization unless both are on personal plans or a recovery group names both; see
-dure recovery --help.
+is held there. An Agent on a registered account the recovery list leaves out is
+held the same way until on lets recovery move it. It applies from the Agent's next
+limit, and off also to a recovery that has not moved the Agent yet. Recovery never
+moves any Agent to an account of another organization unless both are on personal
+plans or a recovery group names both; see dure recovery --help.
 Response prints an Agent's newest finished answer in full: a terminal Agent's from its
 provider's history, a chat Agent's from its conversation, also after it stopped. The
 Message a parent gets quotes only the answer's first paragraph and names this command.

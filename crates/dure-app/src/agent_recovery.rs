@@ -43,6 +43,11 @@ pub struct AgentRecoveryRecordV1 {
     /// one, and otherwise stops.
     #[serde(default, skip_serializing_if = "crate::provider_recovery::is_false")]
     pub pinned: bool,
+    /// The Agent runs on a registered account its provider's policy leaves
+    /// off the list, and no person turned recovery on for it, so this
+    /// attempt never moves it either; see `ProviderRecoveryPolicyV1::shares`.
+    #[serde(default, skip_serializing_if = "crate::provider_recovery::is_false")]
+    pub unlisted: bool,
     /// With no target, when the same account resends the input: the reset
     /// the provider reported for this failure plus a stable jitter. A turn
     /// sent this way never waits again.
@@ -56,13 +61,15 @@ pub struct AgentRecoveryRecordV1 {
 
 impl AgentRecoveryRecordV1 {
     /// Why the attempt keeps the Agent on its own account, while it has no
-    /// target: a person pinned it there, or every other account it could
-    /// use belongs to another organization.
+    /// target: a person pinned it there, its account is left off the
+    /// recovery list, or every other account it could use belongs to another
+    /// organization.
     #[must_use]
     pub fn held(&self) -> Option<AgentRecoveryHoldV1> {
         hold(
             self.target.as_ref(),
             self.pinned,
+            self.unlisted,
             &self.other_organization_targets,
         )
     }
@@ -75,6 +82,7 @@ impl AgentNativeRecoveryRecordV1 {
         hold(
             self.target.as_ref(),
             self.pinned,
+            self.unlisted,
             &self.other_organization_targets,
         )
     }
@@ -83,12 +91,15 @@ impl AgentNativeRecoveryRecordV1 {
 fn hold(
     target: Option<&ProviderRecoveryAccountV1>,
     pinned: bool,
+    unlisted: bool,
     other_organization_targets: &[ProviderCredentialProfileV1],
 ) -> Option<AgentRecoveryHoldV1> {
     if target.is_some() {
         None
     } else if pinned {
         Some(AgentRecoveryHoldV1::Pinned)
+    } else if unlisted {
+        Some(AgentRecoveryHoldV1::Unlisted)
     } else if !other_organization_targets.is_empty() {
         Some(AgentRecoveryHoldV1::OtherOrganization)
     } else {
@@ -159,6 +170,9 @@ pub struct AgentNativeRecoveryRecordV1 {
     /// See `AgentRecoveryRecordV1::pinned`.
     #[serde(default, skip_serializing_if = "crate::provider_recovery::is_false")]
     pub pinned: bool,
+    /// See `AgentRecoveryRecordV1::unlisted`.
+    #[serde(default, skip_serializing_if = "crate::provider_recovery::is_false")]
+    pub unlisted: bool,
     /// With no target, when the same terminal receives the continuation: the
     /// reported reset plus a stable jitter. A terminal that fails again
     /// before completing another turn never waits again.
@@ -366,9 +380,44 @@ fn runtime_attempt_at(attempt_id: &str, index: usize) -> String {
 pub enum AgentRecoveryHoldV1 {
     /// A person kept the Agent on its account.
     Pinned,
+    /// The Agent runs on a registered account its provider's recovery list
+    /// leaves out, and no person turned recovery on for it.
+    Unlisted,
     /// Every other account recovery could use belongs to another
     /// organization than the Agent's account, or to one not known.
     OtherOrganization,
+}
+
+impl AgentRecoveryHoldV1 {
+    /// Why recovery keeps an Agent on `source` whatever other accounts are
+    /// free, before it looks at any: the person's choice for the Agent when
+    /// they made one, and otherwise whether its provider's policy shares
+    /// `source` with the listed accounts. `None` when recovery may move it.
+    #[must_use]
+    pub fn kept(
+        pin: Option<&AgentRecoveryPinV1>,
+        policy: Option<&ProviderRecoveryPolicyV1>,
+        source: &AgentExecutionProfileV1,
+    ) -> Option<Self> {
+        match pin {
+            Some(pin) => pin.pinned.then_some(Self::Pinned),
+            None => policy
+                .is_some_and(|policy| !policy.shares(source))
+                .then_some(Self::Unlisted),
+        }
+    }
+}
+
+/// A person's choice for one Agent's automatic recovery, from `dure run
+/// --no-recovery`, `dure runs recovery`, the desktop or the phone: keep it on
+/// its account (`pinned`), or let recovery move it, even off a registered
+/// account its provider's policy leaves off the list. An Agent with no
+/// choice follows the policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AgentRecoveryPinV1 {
+    pub pinned: bool,
+    /// When the person made this choice; a repeated pin keeps its time.
+    pub chosen_at_ms: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -437,22 +486,31 @@ pub struct AgentRecoverySetAsideV1 {
 }
 
 pub trait AgentRecoveryStore: Send + Sync {
-    /// When a person kept the Agent on its account, or `None` when recovery
-    /// may move it.
+    /// The person's choice for the Agent's recovery, or `None` when they
+    /// made none.
     fn agent_recovery_pin<'a>(
         &'a self,
         agent_id: &'a AgentIdV1,
-    ) -> DomainStoreFuture<'a, Option<i64>>;
+    ) -> DomainStoreFuture<'a, Option<AgentRecoveryPinV1>>;
 
-    /// Keeps the Agent on its account (`pinned`), or lets recovery move it
-    /// again. An attempt that has not moved the Agent yet stays on its
-    /// account from its next selection. Returns the pin as stored.
+    /// Keeps the Agent on its account (`pinned`), or lets recovery move it,
+    /// even off an account the policy leaves off its list. An attempt that
+    /// has not moved the Agent yet stays on its account from its next
+    /// selection. Returns the choice as stored.
     fn put_agent_recovery_pin<'a>(
         &'a self,
         agent_id: &'a AgentIdV1,
         pinned: bool,
         observed_at_ms: i64,
-    ) -> DomainStoreFuture<'a, Option<i64>>;
+    ) -> DomainStoreFuture<'a, AgentRecoveryPinV1>;
+
+    /// Why recovery would keep the Agent on its current account at its next
+    /// limit whatever other accounts are free (`AgentRecoveryHoldV1::kept`),
+    /// or `None` when it may move it.
+    fn agent_recovery_kept<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+    ) -> DomainStoreFuture<'a, Option<AgentRecoveryHoldV1>>;
 
     /// Every Agent a person kept on its account, in Agent order. It may name
     /// an Agent whose Run has not started yet, or one that no longer runs.

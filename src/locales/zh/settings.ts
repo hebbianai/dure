@@ -13,6 +13,7 @@ export const settings: Record<string, string> = {
 	"agents.recovery.exhausted": "没有可用的允许账户。请选择一个账户以继续。",
 	"agents.recovery.heldOtherOrganization": "其他允许的账户属于不同的组织，因此此对话保留在 {account}。请选择一个账户以继续。",
 	"agents.recovery.heldPinned": "此对话固定在 {account}。请选择一个账户以继续。",
+	"agents.recovery.heldUnlisted": "{account} 未允许用于自动恢复，因此此对话保留在该账户。请选择一个账户以继续。",
 	"agents.recovery.failed": "自动恢复已停止。请检查账户或手动继续。",
 
 	"settings.general.defaultAgentPane.title": "默认智能体窗格",

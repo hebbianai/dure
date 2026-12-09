@@ -2193,6 +2193,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
+    crate::agent_recovery_pin::ADD_PIN_CHOICE,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3361,6 +3362,28 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                         crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
                     ],
                     "migrate_v64_to_v65",
+                )
+                .await?;
+            }
+            65 => {
+                // A person can turn recovery on for one Agent as well as
+                // keep it on its account, and a recovery attempt records an
+                // Agent it keeps on an account left off the recovery list,
+                // which an older host cannot read.
+                let statements =
+                    if table_column_exists(pool, "agent_recovery_pins", "pinned").await? {
+                        vec![]
+                    } else {
+                        vec![crate::agent_recovery_pin::ADD_PIN_CHOICE]
+                    };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    65,
+                    66,
+                    &statements,
+                    "migrate_v65_to_v66",
                 )
                 .await?;
             }

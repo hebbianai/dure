@@ -13,8 +13,9 @@ const capable = (capabilities) => ({
   profile: { id: "local", transport: { kind: "local" }, expected: { capabilities } },
 });
 
-/** A backend that plans and starts Runs and keeps each Agent's pin. */
-function pinBackend({ pinFailure } = {}) {
+/** A backend that plans and starts Runs and keeps each Agent's choice. With
+ * `unlisted`, every Agent runs on an account the recovery list leaves out. */
+function pinBackend({ pinFailure, unlisted = false } = {}) {
   let preview;
   const pins = new Map();
   const requestBackend = vi.fn(async (_profile, envelope) => {
@@ -24,9 +25,11 @@ function pinBackend({ pinFailure } = {}) {
         pins.set(envelope.body.agentId, envelope.body.pinned ? 7 : null);
       // falls through
       case "agent_recovery.pin.get": {
-        const pinnedAtMs = pins.get(envelope.body.agentId) ?? null;
+        const choice = pins.get(envelope.body.agentId);
+        const pinnedAtMs = choice ?? null;
+        const kept = pinnedAtMs !== null ? "pinned" : unlisted && choice === undefined ? "unlisted" : undefined;
         return { result: { schemaVersion: 1, agentId: envelope.body.agentId, pinned: pinnedAtMs !== null,
-          pinnedAtMs } };
+          pinnedAtMs, ...(kept ? { kept } : {}) } };
       }
       case "agent_spawn.child_result_policy.put":
         return { result: { schemaVersion: 1, operationId: envelope.body.operationId, agentId: preview.plan.agentId,
@@ -90,13 +93,13 @@ describe("dure run --no-recovery", () => {
 });
 
 describe("dure runs recovery", () => {
-  function runsFixture(capabilities) {
+  function runsFixture(capabilities, backendOptions) {
     const receipt = succeededNativeReceipt();
     const plan = receipt.plan;
     const entry = { operationId: receipt.operationId, agentId: plan.agentId, name: plan.request.agentName,
       providerId: plan.request.providerId, workspaceId: plan.workspaceId, projectId: plan.authority.projectId,
       launchState: receipt.state, createdAtMs: receipt.createdAtMs, updatedAtMs: receipt.updatedAtMs };
-    const pins = pinBackend();
+    const pins = pinBackend(backendOptions);
     const requestBackend = vi.fn(async (profile, envelope) => envelope.operation === "agent_spawn.list"
       ? { result: { schemaVersion: 1, runs: [entry], nextCursor: null } }
       : pins(profile, envelope));
@@ -118,6 +121,17 @@ describe("dure runs recovery", () => {
     expect(put).toMatchObject({ operation: "agent_recovery.pin.put",
       body: { schemaVersion: 1, agentId: test.entry.agentId, pinned: true } });
     expect((await test.run(["recovery", test.entry.name, "on"])).pin.pinned).toBe(false);
+  });
+
+  it("says an Agent on an account the recovery list leaves out stays until on", async () => {
+    const test = runsFixture([RECOVERY_BOUNDARY_CAPABILITY], { unlisted: true });
+    const shown = await test.run(["recovery", test.entry.name]);
+    expect(shown.pin).toMatchObject({ pinned: false, pinnedAtMs: null, kept: "unlisted" });
+    expect(formatRunsCommand(shown)).toBe(`${test.entry.name}: automatic account recovery off ` +
+      "(its account is not on the recovery list; on lets recovery move it)");
+    const on = await test.run(["recovery", test.entry.name, "on"]);
+    expect(on.pin).toEqual({ schemaVersion: 1, agentId: test.entry.agentId, pinned: false, pinnedAtMs: null });
+    expect(formatRunsCommand(on)).toBe(`${test.entry.name}: automatic account recovery on`);
   });
 
   it("refuses an unknown value before asking the backend", async () => {

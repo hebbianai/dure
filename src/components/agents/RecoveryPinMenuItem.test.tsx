@@ -35,8 +35,8 @@ const routeAuthority = testDureBackendRouteAuthority(
 	"team",
 );
 
-function pin(pinned: boolean) {
-	return { agentId: "agent-1", pinned, pinnedAtMs: pinned ? 7 : null };
+function pin(pinned: boolean, kept = pinned) {
+	return { agentId: "agent-1", pinned, pinnedAtMs: pinned ? 7 : null, kept };
 }
 
 function client(read: () => Promise<unknown>) {
@@ -90,6 +90,24 @@ it("reads the agent's pin as the menu opens and keeps it on its account on reque
 	// The menu stays open: the person sees the switch flip.
 	expect(item()).toBeTruthy();
 	expect(backend.pin).toHaveBeenCalledOnce();
+});
+
+it("reads on for an account not allowed for recovery, and turning it off lets recovery move the agent", async () => {
+	const backend = client(async () => ({
+		pin: pin(false, true),
+		routeAuthority,
+	}));
+	renderItem(backend);
+	await waitFor(() =>
+		expect(item()?.getAttribute("aria-checked")).toBe("true"),
+	);
+	await act(async () => {
+		fireEvent.click(item()!);
+	});
+	expect(backend.setPin).toHaveBeenCalledWith("agent-1", false, routeAuthority);
+	await waitFor(() =>
+		expect(item()?.getAttribute("aria-checked")).toBe("false"),
+	);
 });
 
 it("offers nothing when the agent's backend keeps no pins", async () => {
