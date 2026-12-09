@@ -1,0 +1,20 @@
+/* Line breaking by language, for the desktop (index.css) and the phone
+   (mobile/src/styles.css). Both set <html lang> to the language their copy
+   is drawn in: useAppLanguage on the desktop, app.ts on the phone.
+
+   Korean wraps between words, not between syllables (#1521): the default
+   breaks "참여합니다" after any syllable. Only Korean: Chinese and Japanese
+   put no spaces between words, so keep-all would leave them nowhere to wrap.
+   overflow-wrap lets a token longer than the line (a path, a URL, an
+   identifier with a particle on it) still break. `anywhere` rather than
+   `break-word` keeps Korean min-content at one syllable, as it was, so no
+   flex row or grid column grows; the cost is that a squeezed Latin word may
+   split where the English UI lets it overflow. The rule follows the UI
+   language, not the text: a Japanese reply in a Korean window gets keep-all
+   too. The base layer keeps every element's own wrapping class in charge. */
+@layer base {
+  html:lang(ko) {
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+  }
+}

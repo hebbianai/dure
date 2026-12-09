@@ -148,6 +148,7 @@ fn main() {
             "unsent",
             "try_all_again",
             "reset_memory",
+            "people",
             "told",
             "watch",
             "watch_stop",

@@ -14,8 +14,8 @@ afterEach(() => {
 	document.documentElement.removeAttribute("lang");
 });
 
-// index.css keys Korean line breaking on `html:lang(ko)` (#1521), so the
-// document has to follow the language the window's copy is drawn in.
+// line-breaking.css keys Korean line breaking on `html:lang(ko)` (#1521),
+// so the document has to follow the language the window's copy is drawn in.
 it("puts the window's document in the language its copy is drawn in", async () => {
 	useStore.getState().setLanguage("ko");
 	renderHook(() => useAppLanguage());
