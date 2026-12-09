@@ -129,9 +129,9 @@ impl<'a> Facts<'a> {
     }
 
     /// [`HostFacts::channels_like`]: the candidates, as [`Self::candidates`]
-    /// finds them, whose names look like `name`. It starts from those
-    /// channels and the rows on them, so it costs what they are, however many
-    /// rows someone holds elsewhere.
+    /// finds them, whose names look like `name`. It starts from the rows that
+    /// make them candidates, so it costs what someone holds and what their
+    /// sets hold, and nothing of the channels kept from them.
     fn channels_of(
         &self,
         name: &str,
@@ -144,9 +144,12 @@ impl<'a> Facts<'a> {
         let own = params![principal, kind, name, limited];
         let own = sql::OWN_CHANNELS_LIKE.many(self.connection, own, row::id)?;
         let mut found: BTreeSet<ResourceId> = own.into_iter().collect();
-        for role in set_roles {
-            let values = params![principal, kind, name, role.as_str(), limited];
-            found.extend(sql::SET_CHANNELS_LIKE.many(self.connection, values, row::id)?);
+        let sets = sql::SETS_OF.many(self.connection, [principal, kind], row::set_of)?;
+        for [of, id, held] in &sets {
+            for role in set_roles {
+                let values = params![of, id, held, kind, role.as_str(), name, limited];
+                found.extend(sql::SET_CHANNELS_LIKE.many(self.connection, values, row::id)?);
+            }
         }
         Ok(found.into_iter().take(limit).collect())
     }

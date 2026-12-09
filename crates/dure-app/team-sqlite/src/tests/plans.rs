@@ -1,8 +1,11 @@
+use dure_team::conversation::{Conversation, ConversationKind, Visibility};
 use dure_team::host::{Change, Happened, Reply};
+use dure_team::id::ResourceId;
 
 use super::support::{
     HARBOR, NOW, caller, channel, harbor, person_row, reading_roles, resource, set_row, stored,
 };
+use crate::row;
 use crate::statement::{self as sql, ALL};
 
 /// Every statement finds its rows by an index and gets them in order from
@@ -99,10 +102,11 @@ async fn listing_conversations_costs_the_same_however_many_others_have() {
 }
 
 /// Finding the channels that look like a name, among what someone may read,
-/// costs what those channels are, however many rows that someone holds
-/// elsewhere.
+/// costs what they and their sets hold: the same however many private channels
+/// of that look others keep from them. Each of those has a member and lets the
+/// organization's owners moderate, as every channel does.
 #[tokio::test]
-async fn names_cost_the_same_however_many_rows_someone_holds() {
+async fn names_cost_the_same_however_many_look_alikes_others_keep() {
     let directory = tempfile::tempdir().expect("a directory");
     let store = harbor(&directory).await;
     let made = store.run(caller("prn-mina", NOW), channel("plans")).await;
@@ -110,33 +114,69 @@ async fn names_cost_the_same_however_many_rows_someone_holds() {
         made.expect("served"),
         Ok(Reply::Conversation { .. })
     ));
-    let theos = |from: usize, to: usize| {
-        let rows = (from..to).map(|number| {
-            let on = resource("conversation", &format!("cnv-{number:06}"));
-            let id = format!("r-{number}-theo");
-            Change::AddRelation(person_row(&id, "prn-theo", "conversation.member", on))
-        });
-        rows.collect()
-    };
-    let work = || {
-        store.with(|harbor| {
-            let connection = &harbor.connection;
-            let (theo, kind, name) = ("prn-theo", "conversation", "pl\u{430}ns");
-            let own =
-                sql::OWN_CHANNELS_LIKE.work(connection, rusqlite::params![theo, kind, name, 50]);
-            let sets = reading_roles().into_iter().map(|role| {
-                let values = rusqlite::params![theo, kind, name, role.as_str(), 50];
-                sql::SET_CHANNELS_LIKE
-                    .work(connection, values)
-                    .expect("looked")
+    let zoes = |from: usize, to: usize| {
+        let kept = (from..to).flat_map(|number| {
+            let id = format!("cnv-kept-{number:06}");
+            let on = resource("conversation", &id);
+            let channel = Change::PutConversation(Conversation {
+                id: ResourceId::new(id).expect("an id"),
+                kind: ConversationKind::Channel,
+                visibility: Visibility::Private,
+                name: Some("pl\u{430}ns".to_string()),
+                parties: None,
+                last_seq: 0,
+                purged_through: 0,
             });
-            (own.expect("looked"), sets.collect::<Vec<_>>())
+            let zoe = person_row(
+                &format!("r-{number}-zoe"),
+                "prn-zoe",
+                "conversation.member",
+                on.clone(),
+            );
+            let owners = format!("r-{number}-owners");
+            let owners = set_row(&owners, "organization.owner", "conversation.moderator", on);
+            [
+                channel,
+                Change::AddRelation(zoe),
+                Change::AddRelation(owners),
+            ]
+        });
+        kept.collect()
+    };
+    // What `channels_of` runs for someone, step by step.
+    let work = |person: &'static str| {
+        store.with(move |harbor| {
+            let connection = &harbor.connection;
+            let (kind, name) = ("conversation", "plans");
+            let own = rusqlite::params![person, kind, name, 50];
+            let mut work = vec![
+                sql::OWN_CHANNELS_LIKE
+                    .work(connection, own)
+                    .expect("looked"),
+            ];
+            work.push(
+                sql::SETS_OF
+                    .work(connection, [person, kind])
+                    .expect("looked"),
+            );
+            let sets = sql::SETS_OF.many(connection, [person, kind], row::set_of);
+            for [of, id, held] in &sets.expect("the sets") {
+                for role in reading_roles() {
+                    let values = rusqlite::params![of, id, held, kind, role.as_str(), name, 50];
+                    work.push(
+                        sql::SET_CHANNELS_LIKE
+                            .work(connection, values)
+                            .expect("looked"),
+                    );
+                }
+            }
+            work
         })
     };
-    stored(&store, theos(0, 10)).await.expect("stored");
-    let few = work().await;
-    stored(&store, theos(10, 2_000)).await.expect("stored");
-    assert_eq!(work().await, few);
+    stored(&store, zoes(0, 10)).await.expect("stored");
+    let few = [work("prn-theo").await, work("prn-mina").await];
+    stored(&store, zoes(10, 2_000)).await.expect("stored");
+    assert_eq!([work("prn-theo").await, work("prn-mina").await], few);
 }
 
 /// Each thing that happens drops what is too old. That costs what goes, and not
