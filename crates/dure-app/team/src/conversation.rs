@@ -547,6 +547,14 @@ pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
     check_line(name, MAX_NAME_BYTES)
 }
 
+/// What a name looks like: its skeleton by Unicode's UTS 39, the same for two
+/// names that a reader cannot tell apart, such as one with a Latin and one with
+/// a Cyrillic а. A store keeps it beside a channel's name, to find one that
+/// looks the same.
+pub fn looks_like(name: &str) -> String {
+    unicode_security::confusable_detection::skeleton(name).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

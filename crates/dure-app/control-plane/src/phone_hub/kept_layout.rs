@@ -60,7 +60,7 @@ struct Pending {
     next: Option<SidebarLayout>,
     /// The last kept layout handed to the file, so an unchanged one is not
     /// written again: the screen publishes on every live change. None once a
-    /// write failed, so the next publish writes again.
+    /// write failed or the home is a new one, so the next publish writes again.
     queued: Option<SidebarLayout>,
     /// The kept layout whose write failed, if nothing newer came since. It
     /// is tried once more before the host lock goes.
@@ -123,6 +123,15 @@ impl KeptLayout {
     /// The screen is gone: only what holds without it is kept.
     pub(crate) fn screen_left(&self) {
         self.layout.set(self.layout.get().kept());
+    }
+
+    /// The home is a new one, without this hub's file: write what is kept.
+    pub(crate) fn home_is_new(&self) {
+        self.writer.pending().queued = None;
+        let layout = self.layout.get();
+        if layout.is_published() {
+            self.writer.queue(layout.kept());
+        }
     }
 
     /// Write what is pending and stop writing. Before the host lock goes.

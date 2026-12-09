@@ -88,7 +88,7 @@ impl Draft<'_> {
             };
         }
         check_name(name).map_err(|why| Refusal::InvalidName(why.into()))?;
-        if self.host.facts.channel_named(name).is_some() {
+        if self.host.facts.channel_like(name).is_some() {
             return Err(Refusal::NameTaken);
         }
         let made = self.channel_gate(&MEMBER_CHANNELS, &actor.principal);

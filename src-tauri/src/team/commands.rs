@@ -14,15 +14,17 @@
 //! its page loads again or the window closes.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use dure_team::host::{Command, Refusal, Reply};
-use dure_team::id::{ClientId, OrgId};
+use dure_team::conversation::{check_called, ConversationKind, Message, Range, Visibility};
+use dure_team::host::{Command, Listed, Query, Refusal, Reply};
+use dure_team::id::{Action, ClientId, OrgId, ResourceId};
 use dure_team::identity::Use;
 use dure_team::principal::Standing;
+use dure_team::resource::Scope;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -34,7 +36,10 @@ use crate::full_window::FullWindows;
 
 use super::client::{ClientError, DeviceClient, Failed};
 use super::keystore::Keystore;
+use super::lock;
 use super::membership::{revocation, Reading};
+use super::messages::Shown;
+use super::reading::{ConversationsRead, MessagesRead, RootShown};
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop};
 
@@ -63,6 +68,9 @@ const REMOVED: &str = "team_removed";
 const CONFLICT: &str = "team_membership_conflict";
 /// Too much is already under way for this organization.
 const BUSY: &str = "team_busy";
+/// A conversation the window has not listed: it lists the conversations
+/// first, and the app reads only those.
+const UNKNOWN_CONVERSATION: &str = "team_unknown_conversation";
 
 /// The most calls one organization has under way at once, a watch's
 /// included: well under the relay's 64 places for a host, so that one page
@@ -114,6 +122,136 @@ pub struct TeamReplied {
     pub key_use: KeyUse,
 }
 
+/// What a window read, as the person may see it.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRead {
+    pub read: ShownAnswer,
+    pub key_use: KeyUse,
+}
+
+/// An answer in the contract's form, rebuilt from what this app checked:
+/// nothing of the host's document passes as it came.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "answer", content = "with", rename_all = "snake_case")]
+pub enum ShownAnswer {
+    Conversations {
+        /// Each with its name only when it is one a window may show: one
+        /// line, short, nothing undrawn or that turns the reading.
+        items: Vec<Listed>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next: Option<ResourceId>,
+        /// Items past what a page holds, not shown.
+        #[serde(skip_serializing_if = "is_zero")]
+        dropped: usize,
+        /// A conversation this app holds was listed as another place.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        conflict: bool,
+    },
+    Messages(ShownPage),
+    Granted(Vec<Action>),
+}
+
+/// The messages of a page that may be shown, oldest first.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownPage {
+    /// Each message as the contract writes it, without its signature and
+    /// device, and with `shownAs`:
+    /// - `signed`: its author signed its place, thread, text, mentions,
+    ///   sending time and when it was edited or deleted, which are as they
+    ///   signed them. Its id, number, reactions, replies and the time the
+    ///   host took it are the host's word.
+    /// - `agent`: an agent's, which nobody signs; all of it is the host's
+    ///   word, except that it is in this conversation and thread.
+    pub messages: Vec<Value>,
+    /// The conversation as this app checked the page in it: a window draws
+    /// its kind, visibility and parties from here.
+    pub place: ShownPlace,
+    /// For a thread: the message its replies were checked under, shown as a
+    /// message of the timeline, or as `{ seq, author, shownAs: "unverified"
+    /// }`. A window draws the replies under this one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<Value>,
+    pub more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub following: Option<bool>,
+    /// How many messages of the page were not shown.
+    pub dropped: usize,
+    /// The host shows another membership than the log this app follows.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub conflict: bool,
+}
+
+/// What makes a conversation's place.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownPlace {
+    pub id: ResourceId,
+    pub kind: ConversationKind,
+    pub visibility: Visibility,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parties: Option<[dure_team::id::PrincipalId; 2]>,
+}
+
+impl From<MessagesRead> for ShownPage {
+    fn from(read: MessagesRead) -> Self {
+        let root = read.root.map(|root| match root {
+            RootShown::Checked(shown) => shown_message(*shown),
+            RootShown::Unverified { seq, author } => {
+                serde_json::json!({ "seq": seq, "author": author, "shownAs": "unverified" })
+            }
+        });
+        Self {
+            place: ShownPlace {
+                id: read.place.id,
+                kind: read.place.kind,
+                visibility: read.place.visibility,
+                parties: read.place.parties,
+            },
+            root,
+            messages: read.checked.shown.into_iter().map(shown_message).collect(),
+            more: read.more,
+            following: read.following,
+            dropped: read.checked.dropped,
+            conflict: read.checked.conflict,
+        }
+    }
+}
+
+/// A listed conversation with its name only when a window may show it.
+fn named(mut listed: Listed) -> Listed {
+    listed.conversation.name = listed
+        .conversation
+        .name
+        .filter(|name| check_called(name).is_ok());
+    listed
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+/// A shown message as a window gets it.
+fn shown_message(shown: Shown) -> Value {
+    let (message, shown_as) = match shown {
+        Shown::Signed { message, .. } => (message, "signed"),
+        Shown::Agent { message } => (message, "agent"),
+    };
+    // Its signature and device were checked here; the window has no use
+    // for them.
+    let message = Message {
+        signed: None,
+        device: None,
+        ..message
+    };
+    let mut written = serde_json::to_value(&message).unwrap_or_default();
+    if let Some(fields) = written.as_object_mut() {
+        fields.insert("shownAs".into(), shown_as.into());
+    }
+    written
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamError {
@@ -151,6 +289,7 @@ impl From<Failed> for TeamError {
             ClientError::Frame => (HOST_ERROR, None),
             ClientError::Hub(_) => (UNREACHABLE, None),
             ClientError::Removed => (REMOVED, None),
+            ClientError::UnknownConversation => (UNKNOWN_CONVERSATION, None),
             // Read as the core's refusal, which keeps only its reason. One
             // that is not a refusal at all is the host's error.
             ClientError::Refused(document) => match serde_json::from_value::<Refusal>(document) {
@@ -250,6 +389,8 @@ pub struct TeamState {
     in_flight: Mutex<HashMap<String, usize>>,
     /// When each organization's watch was last started anew.
     started: Mutex<HashMap<String, Instant>>,
+    /// The token the next subscription is given.
+    tokens: std::sync::atomic::AtomicU64,
 }
 
 /// One call under way for an organization, until it is dropped.
@@ -279,7 +420,14 @@ struct Device {
 #[derive(Default)]
 struct Shared {
     stop: WatchStop,
-    pages: Mutex<Vec<(String, Channel<TeamWatchNews>)>>,
+    pages: Mutex<Vec<Subscriber>>,
+}
+
+/// A page that asked for a watch's news, by the token it was given.
+struct Subscriber {
+    page: String,
+    token: u64,
+    channel: Channel<TeamWatchNews>,
 }
 
 impl Shared {
@@ -287,14 +435,17 @@ impl Shared {
     /// whether any is left.
     fn tell(&self, news: &TeamWatchNews) -> bool {
         let mut pages = lock(&self.pages);
-        pages.retain(|(_, channel)| channel.send(news.clone()).is_ok());
+        pages.retain(|subscriber| subscriber.channel.send(news.clone()).is_ok());
         !pages.is_empty()
     }
 
-    /// Lets `page` go. Says whether any is left.
-    fn leave(&self, page: &str) -> bool {
+    /// Lets `page` go: its subscription named `token`, or all of them.
+    /// Says whether any is left.
+    fn leave(&self, page: &str, token: Option<u64>) -> bool {
         let mut pages = lock(&self.pages);
-        pages.retain(|(held, _)| held != page);
+        pages.retain(|subscriber| {
+            subscriber.page != page || token.is_some_and(|token| subscriber.token != token)
+        });
         !pages.is_empty()
     }
 }
@@ -307,6 +458,7 @@ impl TeamState {
             watches: Mutex::default(),
             in_flight: Mutex::default(),
             started: Mutex::default(),
+            tokens: std::sync::atomic::AtomicU64::default(),
         }
     }
 
@@ -358,19 +510,30 @@ impl TeamState {
     /// when there is none yet; otherwise the page joins the one there is. A
     /// watch is not started anew sooner than [`RESTART_FLOOR`] after the
     /// last one.
+    /// The subscription is named by the token it gives back, and replaces the
+    /// page's earlier one for the organization.
     fn subscribe(
         &self,
         organization: &OrgId,
         page: &str,
         channel: Channel<TeamWatchNews>,
         now: Instant,
-    ) -> Result<Option<Arc<Shared>>, TeamError> {
+    ) -> Result<(u64, Option<Arc<Shared>>), TeamError> {
+        let token = self
+            .tokens
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        let subscriber = Subscriber {
+            page: page.to_owned(),
+            token,
+            channel,
+        };
         let mut watches = lock(&self.watches);
         if let Some(shared) = watches.get(organization.as_str()) {
             let mut pages = lock(&shared.pages);
-            pages.retain(|(held, _)| held != page);
-            pages.push((page.to_owned(), channel));
-            return Ok(None);
+            pages.retain(|held| held.page != page);
+            pages.push(subscriber);
+            return Ok((token, None));
         }
         let mut started = lock(&self.started);
         if started
@@ -381,9 +544,34 @@ impl TeamState {
         }
         started.insert(organization.as_str().to_owned(), now);
         let shared = Arc::new(Shared::default());
-        lock(&shared.pages).push((page.to_owned(), channel));
+        lock(&shared.pages).push(subscriber);
         watches.insert(organization.as_str().to_owned(), Arc::clone(&shared));
-        Ok(Some(shared))
+        Ok((token, Some(shared)))
+    }
+
+    /// [`Self::subscribe`] for the page of `generation`, which has to be the
+    /// window's page now (`current`, the transcript follows' count): one
+    /// asked for by a page that has since loaded again is refused, also when
+    /// it loads again while this subscribes.
+    fn subscribe_page(
+        &self,
+        organization: &OrgId,
+        page: &str,
+        generation: u64,
+        channel: Channel<TeamWatchNews>,
+        now: Instant,
+        current: impl Fn(&str) -> Option<u64>,
+    ) -> Result<(u64, Option<Arc<Shared>>), TeamError> {
+        let stale = || TeamError::code(NOT_ALLOWED);
+        if current(page) != Some(generation) {
+            return Err(stale());
+        }
+        let (token, shared) = self.subscribe(organization, page, channel, now)?;
+        if current(page) != Some(generation) {
+            self.unsubscribe(page, organization.as_str(), token);
+            return Err(stale());
+        }
+        Ok((token, shared))
     }
 
     /// A watch ended: it is let go, unless a newer one took its place.
@@ -397,13 +585,13 @@ impl TeamState {
         }
     }
 
-    /// `page` no longer wants the news of `organization`. A watch no page
-    /// wants ends.
-    fn unsubscribe(&self, page: &str, organization: &str) {
+    /// `page`'s subscription `token` to `organization` ends; an older token
+    /// than the page's newest ends nothing. A watch no page wants ends.
+    fn unsubscribe(&self, page: &str, organization: &str, token: u64) {
         let mut watches = lock(&self.watches);
         let unwanted = watches
             .get(organization)
-            .is_some_and(|shared| !shared.leave(page));
+            .is_some_and(|shared| !shared.leave(page, Some(token)));
         if unwanted {
             if let Some(shared) = watches.remove(organization) {
                 shared.stop.stop();
@@ -418,7 +606,7 @@ impl TeamState {
             let mut watches = lock(&self.watches);
             let organizations: Vec<String> = watches
                 .iter()
-                .filter(|(_, shared)| !shared.leave(page))
+                .filter(|(_, shared)| !shared.leave(page, None))
                 .map(|(organization, _)| organization.clone())
                 .collect();
             organizations
@@ -485,13 +673,54 @@ fn local_page(url: &Url) -> bool {
 /// refused when the window said anything the written command does not, so
 /// that a misspelled field is never a different command signed.
 fn read_command(document: Value) -> Result<Command, TeamError> {
+    strictly(document)
+}
+
+/// A query a window sends, read as [`read_command`] reads a command.
+fn read_query(document: Value) -> Result<Query, TeamError> {
+    strictly(document)
+}
+
+/// `document` as a `T`, when it says nothing more than the `T` read from
+/// it: a field the contract does not know is refused, not dropped.
+fn strictly<T: serde::de::DeserializeOwned + Serialize>(document: Value) -> Result<T, TeamError> {
     let not_allowed = |_| TeamError::code(NOT_ALLOWED);
-    let command: Command = serde_json::from_value(document.clone()).map_err(not_allowed)?;
-    let written = serde_json::to_value(&command).map_err(|_| TeamError::code(NOT_ALLOWED))?;
+    let read: T = serde_json::from_value(document.clone()).map_err(not_allowed)?;
+    let written = serde_json::to_value(&read).map_err(|_| TeamError::code(NOT_ALLOWED))?;
     if says_no_more(&document, &written) {
-        Ok(command)
+        Ok(read)
     } else {
         Err(TeamError::code(NOT_ALLOWED))
+    }
+}
+
+/// Whether `query` asks only of `organization`: a host is told nothing of
+/// any other.
+fn only_here(query: &Query, organization: &OrgId) -> bool {
+    match query {
+        Query::Granted { resource } => resource.scope == Scope::Organization(organization.clone()),
+        _ => true,
+    }
+}
+
+/// Whether a window may read `query` for its person: the conversations, a
+/// conversation's or a thread's messages, and what the person may do. A
+/// search mixes conversations, and stays unread until its messages can be
+/// checked each in its own.
+fn person_reads(query: &Query) -> bool {
+    let known = |range: &Range| !matches!(range, Range::Unknown);
+    match query {
+        Query::Conversations { .. } | Query::Granted { .. } => true,
+        Query::Timeline { range, .. } | Query::Thread { range, .. } => known(range),
+        Query::Hello
+        | Query::Members { .. }
+        | Query::PendingJoins { .. }
+        | Query::Attachment { .. }
+        | Query::Search { .. }
+        | Query::Notifications
+        | Query::Watch { .. }
+        | Query::Audit { .. }
+        | Query::Unsupported => false,
     }
 }
 
@@ -519,10 +748,6 @@ fn says_no_more(given: &Value, written: &Value) -> bool {
 /// it.
 fn organization_id(organization: &str) -> Result<OrgId, TeamError> {
     OrgId::new(organization).map_err(|_| TeamError::code(UNAVAILABLE))
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Runs `run` off the async runtime, with the app's team state.
@@ -600,6 +825,80 @@ async fn command<R: Runtime>(
     .await
 }
 
+/// What a window reads of an organization: only what [`person_reads`]
+/// allows, and each message checked before it is shown.
+#[tauri::command]
+async fn query<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    organization: String,
+    query: Value,
+) -> Result<TeamRead, TeamError> {
+    caller(&webview)?;
+    let query = read_query(query)?;
+    let organization = organization_id(&organization)?;
+    if !person_reads(&query) || !only_here(&query, &organization) {
+        return Err(TeamError::code(NOT_ALLOWED));
+    }
+    blocking(app, move |state| {
+        let _flight = state.take_off(&organization)?;
+        let device = state.device()?;
+        let kept = device.kept(organization.as_str())?;
+        let client = &device.client;
+        let failed = |failed| standing(&device, &kept, failed);
+        let (read, key_use) = match query {
+            Query::Conversations { after, limit } => {
+                let read = client.conversations(&kept, after, limit).map_err(failed)?;
+                let ConversationsRead {
+                    items,
+                    next,
+                    dropped,
+                    conflict,
+                } = read.document;
+                let items = items.into_iter().map(named).collect();
+                let shown = ShownAnswer::Conversations {
+                    items,
+                    next,
+                    dropped,
+                    conflict,
+                };
+                (shown, read.key_use)
+            }
+            Query::Timeline {
+                conversation,
+                range,
+                limit,
+            } => {
+                let read = client
+                    .timeline(&kept, &conversation, range, limit)
+                    .map_err(failed)?;
+                (ShownAnswer::Messages(read.document.into()), read.key_use)
+            }
+            Query::Thread {
+                conversation,
+                root,
+                range,
+                limit,
+            } => {
+                let read = client
+                    .thread(&kept, &conversation, root, range, limit)
+                    .map_err(failed)?;
+                (ShownAnswer::Messages(read.document.into()), read.key_use)
+            }
+            Query::Granted { resource } => {
+                let read = client.granted(&kept, resource).map_err(failed)?;
+                (ShownAnswer::Granted(read.document), read.key_use)
+            }
+            _ => return Err(TeamError::code(NOT_ALLOWED)),
+        };
+        Ok(TeamRead {
+            read,
+            key_use: key_use.into(),
+        })
+    })
+    .await
+}
+
 /// The person was told of the uses of the key somewhere else, up to the
 /// `noticed` count they were shown.
 #[tauri::command]
@@ -630,18 +929,35 @@ async fn watch<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
     organization: String,
+    generation: u64,
     on_news: Channel<TeamWatchNews>,
-) -> Result<(), TeamError> {
+) -> Result<u64, TeamError> {
     let page = caller(&webview)?;
     let organization_id = organization_id(&organization)?;
     let organization = organization_id.as_str().to_owned();
     // Held before anything waits, so that a page that loads again or closes
-    // meanwhile ends it.
-    let Some(shared) =
-        app.state::<TeamState>()
-            .subscribe(&organization_id, &page, on_news, Instant::now())?
-    else {
-        return Ok(());
+    // meanwhile ends it, and only for the page that is there now.
+    // The page's generation is asked of another thread and waited for: off
+    // the async runtime.
+    let (token, shared) = tauri::async_runtime::spawn_blocking({
+        let app = app.clone();
+        let organization_id = organization_id.clone();
+        let page = page.clone();
+        move || {
+            app.state::<TeamState>().subscribe_page(
+                &organization_id,
+                &page,
+                generation,
+                on_news,
+                Instant::now(),
+                page_generation,
+            )
+        }
+    })
+    .await
+    .map_err(|_| TeamError::code(UNAVAILABLE))??;
+    let Some(shared) = shared else {
+        return Ok(token);
     };
     let found = blocking(app.clone(), {
         let organization = organization.clone();
@@ -736,7 +1052,7 @@ async fn watch<R: Runtime>(
         app.state::<TeamState>().ended(&organization, &shared);
         return Err(TeamError::code(UNAVAILABLE));
     }
-    Ok(())
+    Ok(token)
 }
 
 /// The calling window asks no more for an organization's news. A watch no
@@ -746,13 +1062,29 @@ async fn watch_stop<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
     organization: String,
+    token: u64,
 ) -> Result<(), TeamError> {
     let page = caller(&webview)?;
     if let Ok(organization) = OrgId::new(organization) {
         app.state::<TeamState>()
-            .unsubscribe(&page, organization.as_str());
+            .unsubscribe(&page, organization.as_str(), token);
     }
     Ok(())
+}
+
+/// A page ended on its own: its web content process stopped. Its watches
+/// end as when it loads again.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "only macOS tells of a web content process that ended"
+    )
+)]
+pub(crate) fn end_page<R: Runtime>(app: &AppHandle<R>, page: &str) {
+    if let Some(state) = app.try_state::<TeamState>() {
+        state.stop_page(page);
+    }
 }
 
 /// What the host says of an organization: its name, this device's standing
@@ -902,6 +1234,19 @@ fn own_client_id(command: &Command) -> Option<&ClientId> {
     }
 }
 
+/// The generation of the page a window has now, from the app's one page
+/// registry. Only the Unix app keeps one; elsewhere no page is known, and
+/// the plugin is not registered there.
+#[cfg(unix)]
+fn page_generation(page: &str) -> Option<u64> {
+    dure_agent_transcripts::follow::page_generation(page).ok()
+}
+
+#[cfg(not(unix))]
+fn page_generation(_page: &str) -> Option<u64> {
+    None
+}
+
 /// A client id for a call whose command carries none.
 fn fresh_client_id() -> Result<ClientId, TeamError> {
     let mut bytes = [0_u8; 16];
@@ -923,7 +1268,7 @@ pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
 fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
     Builder::new(NAME)
         .invoke_handler(tauri::generate_handler![
-            workspaces, command, told, watch, watch_stop, hello
+            workspaces, query, command, told, watch, watch_stop, hello
         ])
         .setup(move |app, _api| {
             app.manage(TeamState::new(root));
