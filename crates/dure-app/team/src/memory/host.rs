@@ -287,7 +287,6 @@ impl MemoryHost {
         Ok(joining.frame)
     }
 
-    /// Forgets who waited until their time ran out, and says how many.
     /// Freezes the organization, as its host does by itself: it says
     /// whether that changed anything.
     pub fn freeze(&mut self, policy: &Policy) -> bool {
@@ -297,6 +296,7 @@ impl MemoryHost {
         froze
     }
 
+    /// Forgets who waited until their time ran out, and says how many.
     pub fn forget(&mut self, policy: &Policy, now_ms: i64) -> usize {
         let changes = forgotten(&self.hosting(policy), now_ms);
         let forgot = changes.len();

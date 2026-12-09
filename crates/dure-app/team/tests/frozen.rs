@@ -10,7 +10,7 @@ use dure_team::admission::LimitPlace;
 use dure_team::conversation::{Range, Visibility};
 use dure_team::file::Received;
 use dure_team::host::{
-    Answer, Command, Event, Query, Refusal, Reply, Settlement, Watched, goes_on_frozen,
+    Answer, Command, Event, Logged, Query, Refusal, Reply, Settlement, Watched, goes_on_frozen,
 };
 use dure_team::id::{AgentRef, ClientId, DeliveryId, LimitKind};
 use dure_team::identity::LogEntry;
@@ -345,11 +345,11 @@ fn every_other_command_is_refused_while_frozen() {
         }
     }
     assert_eq!(team.host.written(), written, "nothing is written");
-    let four = [6, 13, 14, 25];
+    let six = [6, 13, 14, 15, 16, 25];
     assert_eq!(
         went_on,
-        BTreeSet::from(four),
-        "unfreeze, remove, leave, take down"
+        BTreeSet::from(six),
+        "unfreeze, remove, leave, give back, keep beside, take down"
     );
 }
 
@@ -456,8 +456,7 @@ fn nobody_joins_while_frozen() {
 
 /// A watch goes on while frozen, and tells of the take-down the owner made
 /// there. The member she took out is told so by his own watch, with the
-/// proof (D0 9.3); to the others a removal is in the membership log, which
-/// no watch carries, frozen or not.
+/// proof (D0 9.3).
 #[test]
 fn a_watch_keeps_going_while_frozen() {
     let Harbor { mut team, .. } = harbor();
@@ -496,4 +495,53 @@ fn unfreeze_is_written_as_d0_says() {
     assert_eq!(written, serde_json::json!({ "do": "unfreeze" }));
     let read: Command = serde_json::from_value(written).expect("read");
     assert_eq!(read, Command::Unfreeze);
+}
+
+/// A host restored from an older copy lost Vera's removal, and is frozen for
+/// the incident. Queries go on, so it would answer her as a member; any
+/// member's app gives it the removal back, which is no new act but what an
+/// owner signed, and from then on she is told she is gone.
+#[test]
+fn a_frozen_host_takes_back_a_removal_it_lost() {
+    let mut team = Team::founded("mina");
+    team.add("vera", "organization.member");
+    team.add("sam", "organization.member");
+    let older = team.host.clone();
+    team.remove("mina", "vera");
+    let log = |team: &Team| match team.ask(
+        "mina",
+        &Query::Members {
+            after: 0,
+            superseded_after: 0,
+            limit: 50,
+        },
+    ) {
+        Ok(Answer::Members(page)) => page.entries,
+        other => panic!("the log is read: {other:?}"),
+    };
+    let kept: Vec<Logged> = log(&team);
+    let removal = kept.last().expect("the removal").clone();
+
+    team.host = older;
+    freeze(&mut team);
+    let members = Query::Members {
+        after: 0,
+        superseded_after: 0,
+        limit: 50,
+    };
+    assert!(team.ask("vera", &members).is_ok(), "the host lost it");
+    let give_back = Command::ExtendLog {
+        entry: Box::new(removal.entry.clone()),
+        device_certificate: removal.device.clone().map(Box::new),
+    };
+    assert_eq!(team.run("sam", &give_back), Ok(Reply::Done));
+    assert_eq!(log(&team), kept);
+    let asked = team.ask("vera", &members);
+    assert!(matches!(asked, Err(Refusal::Revoked { .. })), "{asked:?}");
+    assert!(team.hello("sam").expect("greeted").organization.frozen);
+    // Kept beside the log as well, for the same reason.
+    let beside = Command::KeepSuperseded {
+        entry: Box::new(removal.entry),
+    };
+    assert_ne!(team.run("sam", &beside), Err(Refusal::Frozen));
 }

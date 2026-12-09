@@ -600,7 +600,8 @@ pub enum Change {
     /// Makes the organization, as the first change of its store.
     Found(Charter),
     /// The host froze the organization: from now on it is read-only, but
-    /// for what its owners do about an incident and anyone's leave
+    /// for what its owners do about an incident, anyone's leave, and the
+    /// membership entries owners signed
     /// ([`goes_on_frozen`](super::goes_on_frozen)).
     Freeze,
     /// An owner opened the organization again.

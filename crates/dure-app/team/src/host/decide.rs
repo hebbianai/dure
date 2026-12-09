@@ -46,7 +46,7 @@ pub(super) fn decide_framed(
         (Place::Waits, _) => return Err(DenyReason::Standing.into()),
     }
     // A frozen organization is read-only, but for what its owners do about an
-    // incident and anyone's leave (D0 6).
+    // incident, anyone's leave, and the membership entries owners signed (D0 6).
     if !goes_on_frozen(command) {
         host.unfrozen()?;
     }

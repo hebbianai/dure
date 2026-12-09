@@ -7,8 +7,10 @@
 //! - every query is answered, the watch included, and `hello` says it is
 //!   frozen;
 //! - every command is refused `frozen`, but for those that let its owners act
-//!   on the incident without opening it again, and anyone leave: nobody is
-//!   ever trapped in a workspace;
+//!   on the incident without opening it again, anyone leave (nobody is ever
+//!   trapped in a workspace), and any member's app give the host back the
+//!   membership entries owners signed, so a host restored from an older copy
+//!   gets back a removal it lost;
 //! - joins are refused too.
 //!
 //! Only an owner, present at their device, opens it again.
@@ -30,8 +32,10 @@ pub fn freeze(host: &Host<'_>) -> Vec<Change> {
 
 /// Whether `command` is still carried out in a frozen organization, each
 /// under its own policy as ever: opening it again, taking a member out,
-/// taking a message down, and leaving. Every other command is refused, and
-/// so is one added later until it is named here.
+/// taking a message down, leaving, and giving the host back entries of its
+/// membership log, or keeping them beside it. Those are nobody's new act,
+/// only what owners signed. Every other command is refused, and so is one
+/// added later until it is named here.
 pub fn goes_on_frozen(command: &Command) -> bool {
     matches!(
         command,
@@ -39,6 +43,8 @@ pub fn goes_on_frozen(command: &Command) -> bool {
             | Command::RemoveMember { .. }
             | Command::LeaveOrganization { .. }
             | Command::Moderate { .. }
+            | Command::ExtendLog { .. }
+            | Command::KeepSuperseded { .. }
     )
 }
 
