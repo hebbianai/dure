@@ -255,14 +255,6 @@ function readListed(value: unknown): Omit<TeamListedConversation, "granted"> | u
 	};
 }
 
-function readPrincipal(value: unknown): TeamPrincipal | undefined {
-	const doc = record(value);
-	if (!doc || !text(doc.id) || !text(doc.name) || !text(doc.handle)) return undefined;
-	const base = { id: doc.id, name: doc.name, handle: doc.handle };
-	if (doc.kind === "agent" && text(doc.owner)) return { kind: "agent", ...base, owner: doc.owner };
-	return { kind: "person", ...base };
-}
-
 function readEvent(value: unknown): TeamEvent {
 	const doc = record(value);
 	switch (doc?.event) {
@@ -299,21 +291,6 @@ function readEvent(value: unknown): TeamEvent {
 	}
 }
 
-/** A watched batch, from the core's form (`{ seq, event }` per entry) or
- * the device client's (the event alone): either way the view keeps no log
- * position. */
-export function readWatched(value: unknown): TeamWatched | undefined {
-	const doc = record(value);
-	if (!doc || !Array.isArray(doc.events)) return undefined;
-	return {
-		gap: doc.gap === true,
-		events: doc.events.map((item) => {
-			const entry = record(item);
-			return readEvent(entry && record(entry.event) ? entry.event : item);
-		}),
-	};
-}
-
 /** A refusal as the view's notice: the core's tag, with its reason where
  * the tag alone does not say it. */
 function readRefusal(value: unknown): TeamRefused | undefined {
@@ -334,42 +311,8 @@ function readRefusal(value: unknown): TeamRefused | undefined {
 	return { refused: { reason: doc.refused } };
 }
 
-/** What a host answered a query with: an answer, or why it would not. */
-export function readAnswer(value: unknown): TeamAnswer | TeamRefused {
-	const refused = readRefusal(value);
-	if (refused) return refused;
-	const doc = record(value);
-	const body = doc?.with;
-	switch (doc?.answer) {
-		case "conversations": {
-			const page = record(body);
-			if (!page) return UNREADABLE;
-			return {
-				answer: "conversations",
-				items: each(page.items, readListed),
-				...(text(page.next) ? { next: page.next } : {}),
-			};
-		}
-		case "messages": {
-			const page = record(body);
-			if (!page) return UNREADABLE;
-			return { answer: "messages", messages: each(page.messages, readMessage), more: page.more === true };
-		}
-		case "granted":
-			return { answer: "granted", actions: texts(body) ?? [] };
-		case "people":
-			return { answer: "people", people: each(body, readPrincipal) };
-		case "members":
-			return { answer: "members", members: texts(body) ?? [] };
-		case undefined:
-			return UNREADABLE;
-		default:
-			return { answer: "unknown" };
-	}
-}
-
 /** What a host answered a command with. */
-export function readReply(value: unknown): TeamReply | TeamRefused {
+function readReply(value: unknown): TeamReply | TeamRefused {
 	const refused = readRefusal(value);
 	if (refused) return refused;
 	const doc = record(value);

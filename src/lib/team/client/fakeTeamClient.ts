@@ -1,15 +1,19 @@
 // An in-memory team host behind the TeamClient port, for tests and the
-// development view. It answers in the contract's own documents (the same
-// JSON a real host sends) and hands them over read, as the device client
-// does once Rust verified them; it keeps one log per organization for
+// development view. It answers in the contract's own documents and hands
+// them over in the device client's forms, read by the same readers: every
+// message as checked (a person's as signed, an agent's as an agent's), a
+// refusal as `team_refused`. It keeps one log per organization for
 // watchers, whose place in it never leaves the fake, and refuses with the
 // core's reasons what the core would refuse. It is not the core: it holds
 // no policy beyond the grants it is seeded with.
 import {
-	readAnswer,
-	readReply,
-	readWatched,
+	readNews,
+	readReplied,
+	readShown,
+	readTeamError,
+	type TeamAnswer,
 	type TeamCommand,
+	type TeamRefused,
 	type TeamQuery,
 	type TeamRange,
 	type TeamWatched,
@@ -56,6 +60,12 @@ interface Held extends FakeOrganization {
 }
 
 const lastSeq = (org: Held) => org.log[org.log.length - 1]?.seq ?? 0;
+
+const isRefused = (document: unknown): document is { refused: string } =>
+	typeof document === "object" && document !== null && "refused" in document;
+
+/** A host's refusal, as the device client hands it over. */
+const handed = (refusal: unknown): TeamRefused => readTeamError({ code: "team_refused", refusal });
 
 const refused = (reason: string, why?: unknown) => ({
 	refused: reason,
@@ -138,9 +148,17 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		const gap = org.gap;
 		org.gap = false;
 		watcher.after = lastSeq(org);
-		// The core's form, read as the device client hands it over.
-		const watched = readWatched(structuredClone({ gap, events, next: watcher.after, more: false }));
-		if (watched) queueMicrotask(() => watcher.send(watched));
+		// As the device client hands it over: each message event checked.
+		const news = readNews(
+			structuredClone({
+				news: "watched",
+				gap,
+				events: events.map((entry) => checked(org, entry.event)),
+				more: false,
+				dropped: 0,
+			}),
+		);
+		if (news.news === "watched") queueMicrotask(() => watcher.send(news.watched));
 	};
 
 	const run = (org: Held, actor: PrincipalId, command: TeamCommand): unknown => {
@@ -313,25 +331,50 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		}
 	};
 
+	/** A message as the device client hands it over, checked. */
+	const checked = (org: Held, document: unknown): unknown => {
+		if (typeof document !== "object" || document === null || !("author" in document)) return document;
+		const author = org.people.find((person) => person.id === (document as { author: unknown }).author);
+		return { ...document, shownAs: author?.kind === "agent" ? "agent" : "signed" };
+	};
+	/** A query's answer in the device client's form. People and members are
+	 * not reads the device client makes of a host (they come from the log
+	 * it followed, and from the core's channel members): handed over as is. */
+	const shown = (org: Held, query: TeamQuery, document: unknown): TeamAnswer | TeamRefused => {
+		if (isRefused(document)) return handed(document);
+		if (query.read === "people" || query.read === "members") {
+			const { with: body } = document as { with: unknown };
+			return query.read === "people"
+				? { answer: "people", people: body as readonly TeamPrincipal[] }
+				: { answer: "members", members: body as readonly PrincipalId[] };
+		}
+		const read = document as { answer: string; with: { messages?: unknown[] } };
+		if (read.answer === "messages" && read.with.messages) {
+			read.with.messages = read.with.messages.map((message) => checked(org, message));
+		}
+		return readShown({ read, keyUse: "own" });
+	};
+
 	const client: TeamClient = {
 		workspaces: async () => [...organizations.values()].map((org) => org.workspace),
 		// This host keeps no record of what an app checked: there is always
 		// one to reset.
 		resetMemory: async (organization) =>
-			held(organization) ? { reply: "done" } : readReply(refused("not_in_organization")),
+			held(organization) ? { reply: "done" } : handed(refused("not_in_organization")),
 		query: async (organization, query) => {
 			const org = held(organization);
-			if (!org) return readAnswer(refused("not_in_organization"));
+			if (!org) return handed(refused("not_in_organization"));
 			// Answered as the host is now; handed over when a test lets it.
-			const document = readAnswer(structuredClone(answer(org, query)));
+			const document = shown(org, query, structuredClone(answer(org, query)));
 			if (held_) await held_;
 			return document;
 		},
 		command: async (organization, command) => {
 			const org = held(organization);
-			return readReply(
-				structuredClone(org ? run(org, org.workspace.principal, command) : refused("not_in_organization")),
+			const reply = structuredClone(
+				org ? run(org, org.workspace.principal, command) : refused("not_in_organization"),
 			);
+			return isRefused(reply) ? handed(reply) : readReplied({ reply, keyUse: "own" });
 		},
 		// From now on: where the watch stands stays here, as the host's cursor
 		// stays in Rust.
