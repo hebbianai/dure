@@ -9,7 +9,9 @@ use dure_team::principal::{OrganizationFacts, OrganizationKind};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-use super::support::{HARBOR, NOW, Runner, caller, channel, harbor, look, org, post};
+use super::support::{
+    HARBOR, NOW, Runner, caller, channel, harbor, harbor_run_by, look, org, post, run,
+};
 use crate::apply::apply;
 use crate::error::StoreError;
 use crate::store::TeamStore;
@@ -153,7 +155,7 @@ async fn a_file_this_build_does_not_know_is_left_as_it_is() {
             newer,
             Err(StoreError::TooNew {
                 found: 99,
-                known: 2
+                known: 3
             })
         ),
         "{newer:?}"
@@ -348,7 +350,7 @@ async fn harbor_saying(directory: &TempDir, bodies: &[&str]) -> (TeamStore, Reso
         panic!("general is made: {made:?}");
     };
     for body in bodies {
-        let posted = store.run(mina(), post(&id, None, body)).await;
+        let posted = run(&store, mina(), post(&id, None, body)).await;
         posted.expect("served").expect("posted");
     }
     (store, id)
@@ -362,6 +364,7 @@ fn delete(conversation: &ResourceId, seq: u64) -> Command {
     Command::Delete {
         conversation: conversation.clone(),
         seq,
+        signed: None,
     }
 }
 
@@ -370,6 +373,7 @@ fn edit(conversation: &ResourceId, seq: u64) -> Command {
         conversation: conversation.clone(),
         seq,
         body: "soon".to_string(),
+        signed: None,
     }
 }
 
@@ -389,7 +393,7 @@ async fn text_that_is_taken_away_is_in_no_file() {
                     store = open(&directory, HARBOR).await.expect("opened again");
                 }
                 assert!(held(&directory, SECRET), "the text was in the files");
-                let served = store.run(mina(), takes_away(&id, 1)).await;
+                let served = run(&store, mina(), takes_away(&id, 1)).await;
                 served.expect("served").expect("taken away");
                 assert!(!held(&directory, SECRET), "{written_into_the_file}");
             }
@@ -408,6 +412,7 @@ async fn text_a_crash_left_behind_goes_when_the_file_is_opened() {
         conversation: id,
         seq: 1,
         deleted_at_ms: NOW,
+        signed: None,
     };
     store
         .with(move |harbor| apply(&harbor.connection, &org(HARBOR), &[deleted]))
@@ -488,4 +493,47 @@ async fn a_restored_file_gives_no_id_again() {
         made.push(id);
     }
     assert_ne!(made[0], made[1]);
+}
+
+/// A file of the version before, with a message in it that nobody signed. It
+/// opens, the message is there as it was, and what is written from now on is
+/// kept with its signature.
+#[tokio::test]
+async fn messages_from_before_they_were_signed_stay_as_they_were() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mina = || caller("prn-mina", NOW);
+    let runner = Runner::default();
+    let store = harbor_run_by(&directory, &runner).await;
+    let made = store.run(mina(), channel("general")).await.expect("served");
+    let Ok(Reply::Conversation { id }) = made else {
+        panic!("general is made: {made:?}");
+    };
+    let posted = run(&store, mina(), post(&id, None, "before")).await;
+    posted.expect("served").expect("posted");
+    store.close().await.expect("closed");
+    alter(
+        &directory,
+        "ALTER TABLE message DROP COLUMN device;
+         ALTER TABLE message DROP COLUMN sent_at_ms;
+         ALTER TABLE message DROP COLUMN signed;
+         PRAGMA user_version = 2;",
+    );
+
+    let store = TeamStore::open(directory.path(), org(HARBOR), runner.ports())
+        .await
+        .expect("opened");
+    let posted = run(&store, mina(), post(&id, None, "after")).await;
+    posted.expect("served").expect("posted");
+    let kept = look(&store, move |facts| {
+        [1, 2].map(|seq| facts.message(&id, seq).expect("a message"))
+    });
+    let [before, after] = kept.await.expect("looked up");
+    assert_eq!(before.body, "before");
+    assert_eq!(
+        (before.device, before.sent_at_ms, before.signed),
+        (None, None, None)
+    );
+    assert_eq!(after.device.expect("a device").as_str(), "dev-mina");
+    assert_eq!(after.sent_at_ms, Some(NOW.unsigned_abs()));
+    assert!(after.signed.is_some());
 }

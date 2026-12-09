@@ -327,6 +327,7 @@ fn a_deleted_message_has_no_reactions_and_takes_none() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq: 1,
+        signed: None,
     };
     world.run("prn-mina", delete).expect("deleted");
     assert_eq!(reactions(&world, "general", 1), "");

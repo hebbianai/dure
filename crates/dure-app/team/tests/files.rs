@@ -4,13 +4,15 @@
 mod support;
 
 use dure_team::admission::{Limit, LimitPlace, MEMBER_STORAGE};
-use dure_team::conversation::Visibility;
+use dure_team::conversation::{Message, Visibility};
 use dure_team::file::{Attachment, MAX_ATTACHMENTS, Received};
 use dure_team::host::{Answer, Command, Disk, Event, HostFacts, Query, Refusal, Reply};
 use dure_team::id::{AttachmentId, ClientId, LimitKind, PrincipalId};
+use dure_team::identity::{MessageName, Place};
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::{Attested, DenyReason};
-use support::world::{NOW, World, agent, caller, conversation, principal, row_on};
+use dure_team::policy::{Attested, DenyReason, Policy};
+use dure_team::principal::OrganizationKind;
+use support::world::{NOW, World, agent, caller, conversation, organization, principal, row_on};
 
 const KIB: u64 = 1024;
 
@@ -96,15 +98,26 @@ fn general() -> World {
     world
 }
 
-/// Theo's `bot`, seated in `general` and allowed to add files there.
+/// Theo's `bot`, seated in the two channels he is in and allowed to add files
+/// there. Until a signature covers files, only agents post any in a team.
 fn uploader_bot(world: &mut World) -> PrincipalId {
     let bot = world.register("prn-theo", "bot", None);
-    world.seat("prn-theo", "general", &bot).expect("seated");
-    world
-        .host
-        .policy_facts()
-        .add_row(row_on("r-bot-uploads", &bot, "agent.uploader", "general"));
+    for channel in ["general", "side"] {
+        world.seat("prn-theo", channel, &bot).expect("seated");
+        let id = format!("r-bot-uploads-{channel}");
+        let uploads = row_on(&id, &bot, "agent.uploader", channel);
+        world.host.policy_facts().add_row(uploads);
+    }
     bot
+}
+
+/// What `bot` sends, through Theo's backend.
+fn by_bot(world: &mut World, command: Command) -> Result<Reply, Refusal> {
+    let sent = world.as_agent("prn-theo", "bot", NOW, command);
+    sent.map_err(|refusal| match refusal {
+        LinkRefusal::Host(refusal) => refusal,
+        LinkRefusal::Home(refusal) => panic!("stopped at home: {refusal:?}"),
+    })
 }
 
 fn storage(max_kib: u32) -> Option<Limit> {
@@ -117,8 +130,12 @@ fn storage(max_kib: u32) -> Option<Limit> {
 #[test]
 fn a_file_is_kept_then_carried_by_a_message_and_fetched_through_it() {
     let mut world = general();
+    let bot = uploader_bot(&mut world);
     let logged = world.host.log().len();
-    let file = uploaded(world.run("prn-theo", upload("general", "plan.png", 2 * KIB, "u-1")));
+    let file = uploaded(by_bot(
+        &mut world,
+        upload("general", "plan.png", 2 * KIB, "u-1"),
+    ));
     // A file nobody can reach yet is nothing a watcher is told of.
     assert_eq!(world.host.log().len(), logged);
     let kept = world
@@ -131,12 +148,12 @@ fn a_file_is_kept_then_carried_by_a_message_and_fetched_through_it() {
             kept.member.as_str(),
             kept.attached_to
         ),
-        ("prn-theo", "prn-theo", None)
+        (bot.as_str(), "prn-theo", None)
     );
     assert_eq!(kept.created_at_ms, NOW);
 
     let post = carrying(&mut world, "general", "the plan", &[&file]);
-    let seq = posted(world.run("prn-theo", post.clone()));
+    let seq = posted(by_bot(&mut world, post.clone()));
     let carried = Attachment {
         id: file.clone(),
         name: "plan.png".to_string(),
@@ -155,7 +172,7 @@ fn a_file_is_kept_then_carried_by_a_message_and_fetched_through_it() {
     assert_eq!(kept.attached_to, Some(seq));
     // Sending the post again is answered as before, and attaches nothing
     // twice.
-    assert_eq!(posted(world.run("prn-theo", post)), seq);
+    assert_eq!(posted(by_bot(&mut world, post)), seq);
 
     // Whoever reads files in the conversation fetches it through the
     // message: a member, someone who only reads the open channel, a viewer.
@@ -339,15 +356,81 @@ fn sending_a_file_twice_keeps_it_once() {
     assert_eq!(world.host.stored_kibibytes(&principal("prn-mina")), 1);
 }
 
+/// No signature covers a file yet. A host could take it away, and what is left
+/// would still be its author's word. So a person's message with a file is not
+/// taken in a team, signed or not, and no app takes one for someone's word.
+#[test]
+fn a_person_posts_no_file_until_a_signature_covers_it() {
+    let mut world = general();
+    let file = uploaded(world.run("prn-theo", upload("general", "plan.png", 9, "c-plan")));
+    let with_file = carrying(&mut world, "general", "I agree to this", &[&file]);
+    let theo = caller("prn-theo");
+    let unsigned = Err(Refusal::InvalidSignature("message".into()));
+    let taken = world.host.run(&world.policy, &theo, &with_file);
+    assert_eq!(taken, unsigned);
+    assert_eq!(world.run("prn-theo", with_file), unsigned);
+
+    let seq = world.post("prn-theo", "general", None, "I agree to this", &[]);
+    let general = conversation("general");
+    let message = world.host.message(&general, seq).expect("the message");
+    let found = world.host.conversation(&general).expect("a channel");
+    let name = MessageName::of(&message).expect("a name");
+    let place = Place::of(&found).expect("a place");
+    assert!(message.written(&name, place, None).is_some());
+    let kept = world.host.upload(&general, &file).expect("kept");
+    let served_with_one = Message {
+        attachments: vec![kept.file],
+        ..message
+    };
+    assert!(served_with_one.written(&name, place, None).is_none());
+}
+
+/// Where nobody signs there is nothing a file could be left out of.
+#[test]
+fn a_person_posts_files_in_their_own_organization() {
+    let roles: &[&str] = &["organization.owner", "organization.member"];
+    let people = [("prn-mina", roles)];
+    let mut host = organization("org-mina", OrganizationKind::Personal, &people);
+    let (policy, mina) = (Policy::v1(), caller("prn-mina"));
+    let create = Command::CreateChannel {
+        name: "notes".to_string(),
+        visibility: Visibility::Private,
+        client_id: ClientId::new("c-notes").expect("valid"),
+    };
+    let notes = conversation("notes");
+    host.run_naming(&policy, &mina, &create, &notes)
+        .expect("created");
+    let file = uploaded(host.run(&policy, &mina, &upload("notes", "plan.png", KIB, "u-1")));
+    let post = Command::Post {
+        conversation: notes.clone(),
+        thread: None,
+        body: "the plan".to_string(),
+        mentions: Vec::new(),
+        attachments: vec![file.clone()],
+        client_id: ClientId::new("c-plan").expect("valid"),
+        signed: None,
+    };
+    let seq = posted(host.run(&policy, &mina, &post));
+    let message = host.message(&notes, seq).expect("the message");
+    assert_eq!(message.attachments[0].id, file);
+}
+
 #[test]
 fn a_message_carries_only_its_author_s_own_unattached_files_of_that_conversation() {
     let mut world = general();
+    uploader_bot(&mut world);
     let theirs = uploaded(world.run("prn-mina", upload("general", "hers.png", KIB, "u-1")));
-    let elsewhere = uploaded(world.run("prn-theo", upload("side", "side.png", KIB, "u-2")));
-    let used = uploaded(world.run("prn-theo", upload("general", "used.png", KIB, "u-3")));
-    let free = uploaded(world.run("prn-theo", upload("general", "free.png", KIB, "u-4")));
+    let elsewhere = uploaded(by_bot(&mut world, upload("side", "side.png", KIB, "u-2")));
+    let used = uploaded(by_bot(
+        &mut world,
+        upload("general", "used.png", KIB, "u-3"),
+    ));
+    let free = uploaded(by_bot(
+        &mut world,
+        upload("general", "free.png", KIB, "u-4"),
+    ));
     let post = carrying(&mut world, "general", "one", &[&used]);
-    posted(world.run("prn-theo", post));
+    posted(by_bot(&mut world, post));
     let nothing = AttachmentId::new("att-none").expect("valid");
 
     // Someone else's file, one of another conversation, one a message
@@ -357,7 +440,7 @@ fn a_message_carries_only_its_author_s_own_unattached_files_of_that_conversation
     for file in [&theirs, &elsewhere, &used, &nothing] {
         let post = carrying(&mut world, "general", "with a file", &[&free, file]);
         assert_eq!(
-            world.run("prn-theo", post),
+            by_bot(&mut world, post),
             Err(Refusal::UnknownAttachment),
             "{file}"
         );
@@ -366,7 +449,7 @@ fn a_message_carries_only_its_author_s_own_unattached_files_of_that_conversation
 
     // A file named twice is carried once.
     let twice = carrying(&mut world, "general", "twice", &[&free, &free]);
-    let seq = posted(world.run("prn-theo", twice));
+    let seq = posted(by_bot(&mut world, twice));
     let carried: Vec<AttachmentId> = attachments(&world, "general", seq)
         .into_iter()
         .map(|file| file.id)
@@ -377,22 +460,23 @@ fn a_message_carries_only_its_author_s_own_unattached_files_of_that_conversation
 #[test]
 fn a_message_carries_only_so_many_files_in_the_order_they_were_named() {
     let mut world = general();
+    uploader_bot(&mut world);
     let files: Vec<AttachmentId> = (0..=MAX_ATTACHMENTS)
         .map(|nth| {
             let command = upload("general", &format!("f{nth}.png"), KIB, &format!("u-{nth}"));
-            uploaded(world.run("prn-theo", command))
+            uploaded(by_bot(&mut world, command))
         })
         .collect();
     let all: Vec<&AttachmentId> = files.iter().collect();
     let too_many = carrying(&mut world, "general", "all of them", &all);
     assert_eq!(
-        world.run("prn-theo", too_many),
+        by_bot(&mut world, too_many),
         Err(Refusal::TooManyAttachments)
     );
     let mut most: Vec<&AttachmentId> = all[..MAX_ATTACHMENTS].to_vec();
     most.reverse();
     let post = carrying(&mut world, "general", "as many as one carries", &most);
-    let seq = posted(world.run("prn-theo", post));
+    let seq = posted(by_bot(&mut world, post));
     let carried: Vec<AttachmentId> = attachments(&world, "general", seq)
         .into_iter()
         .map(|file| file.id)
@@ -404,26 +488,30 @@ fn a_message_carries_only_so_many_files_in_the_order_they_were_named() {
 #[test]
 fn a_message_says_something_or_carries_a_file() {
     let mut world = general();
-    let file = uploaded(world.run("prn-theo", upload("general", "plan.png", KIB, "u-1")));
+    uploader_bot(&mut world);
+    let file = uploaded(by_bot(
+        &mut world,
+        upload("general", "plan.png", KIB, "u-1"),
+    ));
     let empty = carrying(&mut world, "general", "", &[]);
     assert_eq!(
-        world.run("prn-theo", empty),
+        by_bot(&mut world, empty),
         Err(Refusal::InvalidBody("empty".into()))
     );
     // Beside a file the text may be empty, and is otherwise held to what
     // any text is.
     let blank = carrying(&mut world, "general", "  ", &[&file]);
     assert_eq!(
-        world.run("prn-theo", blank),
+        by_bot(&mut world, blank),
         Err(Refusal::InvalidBody("empty".into()))
     );
     let bell = carrying(&mut world, "general", "a\u{7}", &[&file]);
     assert_eq!(
-        world.run("prn-theo", bell),
+        by_bot(&mut world, bell),
         Err(Refusal::InvalidBody("control_character".into()))
     );
     let only_file = carrying(&mut world, "general", "", &[&file]);
-    let seq = posted(world.run("prn-theo", only_file));
+    let seq = posted(by_bot(&mut world, only_file));
 
     // Its author may give it words and take them away again. A message
     // with no file may not be emptied.
@@ -431,15 +519,14 @@ fn a_message_says_something_or_carries_a_file() {
         conversation: conversation("general"),
         seq,
         body: body.to_string(),
+        signed: None,
     };
+    assert_eq!(by_bot(&mut world, edit(seq, "the plan")), Ok(Reply::Done));
+    assert_eq!(by_bot(&mut world, edit(seq, "")), Ok(Reply::Done));
+    let words = carrying(&mut world, "general", "words", &[]);
+    let plain = posted(by_bot(&mut world, words));
     assert_eq!(
-        world.run("prn-theo", edit(seq, "the plan")),
-        Ok(Reply::Done)
-    );
-    assert_eq!(world.run("prn-theo", edit(seq, "")), Ok(Reply::Done));
-    let plain = world.post("prn-theo", "general", None, "words", &[]);
-    assert_eq!(
-        world.run("prn-theo", edit(plain, "")),
+        by_bot(&mut world, edit(plain, "")),
         Err(Refusal::InvalidBody("empty".into()))
     );
 }
@@ -481,7 +568,10 @@ fn a_file_is_fetched_only_through_a_message_that_carries_it() {
     let mut world = general();
     let bot = uploader_bot(&mut world);
     let _ = bot;
-    let file = uploaded(world.run("prn-theo", upload("general", "plan.png", KIB, "u-1")));
+    let file = uploaded(by_bot(
+        &mut world,
+        upload("general", "plan.png", KIB, "u-1"),
+    ));
     let unknown = Err(Refusal::UnknownAttachment);
     // Carried by no message, it is fetched by nobody: not by its uploader
     // either.
@@ -490,7 +580,7 @@ fn a_file_is_fetched_only_through_a_message_that_carries_it() {
         assert_eq!(world.ask("prn-theo", fetch("general", seq, &file)), unknown);
     }
     let post = carrying(&mut world, "general", "the plan", &[&file]);
-    let seq = posted(world.run("prn-theo", post));
+    let seq = posted(by_bot(&mut world, post));
     assert_eq!(seq, 2);
 
     // Through that message, and no other: not another message, another
@@ -514,9 +604,16 @@ fn a_file_is_fetched_only_through_a_message_that_carries_it() {
 
     // Whoever may not read files there learns nothing of what is there: a
     // file that exists and one that does not are refused alike.
-    let secret = uploaded(world.run("prn-mina", upload("plans", "secret.png", KIB, "u-9")));
+    let lead = world.register("prn-mina", "lead", None);
+    world.seat("prn-mina", "plans", &lead).expect("seated");
+    let uploads = row_on("r-lead-uploads", &lead, "agent.uploader", "plans");
+    world.host.policy_facts().add_row(uploads);
+    let file = upload("plans", "secret.png", KIB, "u-9");
+    let secret = agent_uploaded(world.as_agent("prn-mina", "lead", NOW, file));
     let post = carrying(&mut world, "plans", "for Mina only", &[&secret]);
-    posted(world.run("prn-mina", post));
+    world
+        .as_agent("prn-mina", "lead", NOW, post)
+        .expect("posted");
     for (seq, file) in [(1, &secret), (1, &nothing), (7, &secret)] {
         assert_eq!(
             world.ask("prn-theo", fetch("plans", seq, file)),
@@ -529,17 +626,25 @@ fn a_file_is_fetched_only_through_a_message_that_carries_it() {
 #[test]
 fn deleting_a_message_drops_its_files_and_frees_what_they_took() {
     let mut world = general();
-    let file = uploaded(world.run("prn-theo", upload("general", "plan.png", 3 * KIB, "u-1")));
-    let kept = uploaded(world.run("prn-theo", upload("general", "other.png", KIB, "u-2")));
+    uploader_bot(&mut world);
+    let file = uploaded(by_bot(
+        &mut world,
+        upload("general", "plan.png", 3 * KIB, "u-1"),
+    ));
+    let kept = uploaded(by_bot(
+        &mut world,
+        upload("general", "other.png", KIB, "u-2"),
+    ));
     let post = carrying(&mut world, "general", "the plan", &[&file]);
-    let seq = posted(world.run("prn-theo", post));
+    let seq = posted(by_bot(&mut world, post));
     assert_eq!(world.host.stored_kibibytes(&principal("prn-theo")), 4);
 
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq,
+        signed: None,
     };
-    world.run("prn-theo", delete).expect("deleted");
+    by_bot(&mut world, delete).expect("deleted");
     assert!(attachments(&world, "general", seq).is_empty());
     assert_eq!(
         world.ask("prn-theo", fetch("general", seq, &file)),
@@ -551,10 +656,7 @@ fn deleting_a_message_drops_its_files_and_frees_what_they_took() {
     assert_eq!(world.host.stored_kibibytes(&principal("prn-theo")), 1);
     // And it is not carried again.
     let again = carrying(&mut world, "general", "once more", &[&file]);
-    assert_eq!(
-        world.run("prn-theo", again),
-        Err(Refusal::UnknownAttachment)
-    );
+    assert_eq!(by_bot(&mut world, again), Err(Refusal::UnknownAttachment));
 }
 
 #[test]
@@ -580,7 +682,8 @@ fn a_member_keeps_only_so_much() {
         )
     };
 
-    let first = uploaded(add(&mut world, 4 * KIB));
+    let file = upload("general", "f.png", 4 * KIB, "b-first");
+    let first = uploaded(by_bot(&mut world, file));
     uploaded(add(&mut world, 4 * KIB));
     // A file weighs its bytes rounded up to the kibibyte: one byte past two
     // kibibytes does not fit in the two that are left, and two do.
@@ -629,13 +732,14 @@ fn a_member_keeps_only_so_much() {
     // What exists is the count: deleting the message that carried a file
     // makes room for as much.
     let post = carrying(&mut world, "general", "the first", &[&first]);
-    let seq = posted(world.run("prn-theo", post));
+    let seq = posted(by_bot(&mut world, post));
     assert_eq!(add(&mut world, 1), Err(over.clone()));
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq,
+        signed: None,
     };
-    world.run("prn-theo", delete).expect("deleted");
+    by_bot(&mut world, delete).expect("deleted");
     uploaded(add(&mut world, 4 * KIB));
     assert_eq!(add(&mut world, 1), Err(over));
 
@@ -695,6 +799,7 @@ fn a_host_whose_disk_is_full_takes_nothing_more_and_still_takes_things_away() {
         conversation: conversation("general"),
         seq: said,
         body: "a longer text than before".to_string(),
+        signed: None,
     };
     let channel = Command::CreateChannel {
         name: "another".to_string(),
@@ -719,6 +824,7 @@ fn a_host_whose_disk_is_full_takes_nothing_more_and_still_takes_things_away() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq: said,
+        signed: None,
     };
     world.run("prn-theo", delete).expect("deleted");
     let read = Command::MarkRead {
