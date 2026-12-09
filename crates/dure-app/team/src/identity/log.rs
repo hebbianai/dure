@@ -16,6 +16,7 @@ use super::input::Purpose;
 use super::statement::{Signed, Statement};
 use super::verify::{Broken, Trust};
 use super::{IdentityKeys, PublicKey, SigningInput};
+use crate::conversation::MAX_NAME_BYTES;
 use crate::id::{Handle, OrgId, PrincipalId, RoleName};
 use crate::names::role;
 
@@ -135,6 +136,17 @@ impl Change {
             Self::Member { by, .. } | Self::Removal { by, .. } => Some(by),
             Self::Leave { departed } => Some(&departed.principal),
             Self::Unknown => None,
+        }
+    }
+
+    /// Whether the name it gives is longer than someone who joins may have.
+    /// No host takes such an entry, in its log or beside it, and no reader
+    /// does: an entry is kept, and copied, for as long as its log is read.
+    /// Everything else in it has a bound by its type.
+    pub(crate) fn is_too_long(&self) -> bool {
+        match self {
+            Self::Member { member, .. } => member.display_name.len() > MAX_NAME_BYTES,
+            Self::Removal { .. } | Self::Leave { .. } | Self::Unknown => false,
         }
     }
 }
@@ -315,7 +327,8 @@ pub struct MembershipLog {
     people: BTreeMap<PrincipalId, LoggedPerson>,
     /// The entry that named each of them first.
     named_at: BTreeMap<PrincipalId, u64>,
-    /// How many of its entries were passed over.
+    /// How many of its entries were passed over. A history beside the log counts
+    /// only those that are beside it.
     passed_over: usize,
     seen: Seen,
     beside: Beside,
@@ -350,7 +363,8 @@ struct Other {
 /// after they went, and with them a host could make a log longer without end.
 /// An honest host has none by its own rules. But once it went back, an owner
 /// whom a reader saw go can be in again there, and that reader passes over
-/// everything they and those they let in do until they are removed again.
+/// everything they and those they let in do. A reader who comes to the limit
+/// that way follows this log no further, also once that owner is out again.
 pub const MAX_PASSED_OVER: usize = 5_000;
 
 // What is beside a log has a bound of its own, and never comes to this one.

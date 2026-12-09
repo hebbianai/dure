@@ -220,8 +220,7 @@ fn nobody_goes_for_themselves_beside_the_log() {
 }
 
 /// Several histories may leave the log, at one entry or at several, and part
-/// again. What follows nothing, is not signed by whom it says, or is the log's
-/// own is left out, and so is what follows that.
+/// again. What is the log's own is nothing beside it.
 #[test]
 fn each_history_is_read_from_where_it_leaves() {
     let [first, second] = two_owners();
@@ -275,6 +274,12 @@ fn an_entry_that_does_not_hold_ends_the_reading() {
     let theo_came = admits(head_of(&second), "ada", "theo", "member");
     let ada_went = removes(head_of(&theo_came), "mina", "ada");
     let no_owner = admits(LogHead::START, "eve", "eve", "owner");
+    let mut long = admits(head_of(&second), "ada", "eve", "member")
+        .statement
+        .change;
+    if let Change::Member { member, .. } = &mut long {
+        member.display_name = "e".repeat(81);
+    }
     let mut nowhere = theo_came.clone();
     nowhere.statement.seq = 0;
     for wrong in [
@@ -284,6 +289,8 @@ fn an_entry_that_does_not_hold_ends_the_reading() {
         admits(head_of(&second), "eve", "max", "member"),
         no_owner,
         nowhere,
+        // A name that no host takes.
+        entry(&person_key("ada"), head_of(&second), long),
     ] {
         let mut log = log.clone();
         let found = BesideRead::DoesNotHold(head_of(&wrong));
@@ -309,13 +316,18 @@ fn an_app_knows_that_it_left_some_out() {
     newer.statement.change = Change::Unknown;
     let unread = admits(head_of(&second), "mina", "theo", "member");
     let after_unread = admits(head_of(&unread), "mina", "kim", "member");
-    for left_out in [newer, after_unread.clone()] {
+    for left_out in [newer.clone(), after_unread.clone()] {
         let mut log = log.clone();
         let read = beside(&mut log, &[&left_out, &ada_went]);
         assert_eq!(read, BesideRead::Partly);
         assert!(log.saw_go(&who("ada").person_key));
         assert!(!log.seen().named(&who("kim")));
     }
+    // Without end they come to the limit as well.
+    let mut endless = log.clone();
+    let newer = std::iter::repeat_n(&newer, 3_000_001);
+    let read = endless.read_beside(&harbor(), &root(), &TestKeys::default(), newer);
+    assert_eq!(read, BesideRead::Bounded);
     // Once it has the entry before, it reads that one too.
     let mut log = log;
     assert_eq!(beside(&mut log, &[&after_unread]), BesideRead::Partly);

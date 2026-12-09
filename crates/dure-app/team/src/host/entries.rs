@@ -14,7 +14,6 @@ use super::directory::check_kind;
 use super::join::{GIVEN_ROLES, channels};
 use super::{Change, Effect, Host, Refusal, Reply};
 use crate::admission::MEMBER_SUPERSEDED;
-use crate::conversation::MAX_NAME_BYTES;
 use crate::id::{PrincipalId, RoleName};
 use crate::identity::{
     self, Broken, Departed, DeviceCertificate, InvalidEntry, LogEntry, LogHead, MEMBER_DEVICE,
@@ -60,16 +59,8 @@ fn called(change: &identity::Change) -> &'static str {
     }
 }
 
-/// Whether an entry is as short as one of a join. The log and what is kept
-/// beside it take the same entries: one that only the log took could never be
-/// kept once another had its place, nor any that follows it there.
-fn check_length(entry: &LogEntry) -> Result<(), Refusal> {
-    match &entry.statement.change {
-        identity::Change::Member { member, .. } if member.display_name.len() > MAX_NAME_BYTES => {
-            Err(Refusal::InvalidName("too_long".into()))
-        }
-        _ => Ok(()),
-    }
+fn too_long() -> Refusal {
+    Refusal::InvalidName("too_long".into())
 }
 
 impl Host<'_> {
@@ -87,6 +78,7 @@ impl Host<'_> {
                 Broken::NotTheRoot | Broken::Signature => {
                     Refusal::InvalidSignature(called(&entry.statement.change).into())
                 }
+                Broken::TooLong => too_long(),
                 // A host passes over none.
                 Broken::UnknownChange | Broken::TooManyPassedOver => Refusal::Unsupported,
             },
@@ -377,7 +369,9 @@ impl Draft<'_> {
             let name = called(&entry.statement.change);
             return Err(Refusal::InvalidSignature(name.into()));
         }
-        check_length(entry)?;
+        if entry.statement.change.is_too_long() {
+            return Err(too_long());
+        }
         // Any member can sign such entries. Nobody uses up what others may
         // send.
         self.admitted(
@@ -424,7 +418,6 @@ impl Draft<'_> {
             }
             return Ok(());
         }
-        check_length(entry)?;
         let mut waiting = BTreeSet::new();
         let called = facts.person_called(&member.handle);
         if let Some(holder) = called.filter(|holder| holder != &member.principal) {
