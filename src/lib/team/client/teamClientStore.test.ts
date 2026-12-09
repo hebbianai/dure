@@ -111,7 +111,7 @@ describe("the team client store over a fake host", () => {
 	it("says what the host refused, and reads an unreachable host as a refusal", async () => {
 		const { store } = await started();
 		await store.show("org-studio", "cnv-design");
-		expect(await store.send("org-studio", { do: "edit", conversation: "cnv-design", seq: 1, body: "mine now" })).toEqual({
+		expect(await store.send("org-studio", { do: "edit", conversation: "cnv-design", seq: 1, body: "mine now", target: { author: "prn-ray", clientId: "c-1" } })).toEqual({
 			taken: false,
 			notice: { reason: "denied" },
 		});
