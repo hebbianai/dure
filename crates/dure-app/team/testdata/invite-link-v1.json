@@ -43,6 +43,36 @@
         "organizationName": "Harbor",
         "inviterName": "Mina"
       }
+    },
+    {
+      "name": "an organization name of 80 bytes",
+      "document": {
+        "relay": "relay.example:443",
+        "serverId": "srv-team-1",
+        "hostFingerprint": "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+        "organizationId": "org-harbor",
+        "inviteId": "inv-7",
+        "inviteKey": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        "rootKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "expiresAtMs": 1796800000000,
+        "organizationName": "HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
+        "inviterName": "Mina"
+      }
+    },
+    {
+      "name": "a relay of 256 bytes",
+      "document": {
+        "relay": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr.x:443",
+        "serverId": "srv-team-1",
+        "hostFingerprint": "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+        "organizationId": "org-harbor",
+        "inviteId": "inv-7",
+        "inviteKey": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        "rootKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "expiresAtMs": 1796800000000,
+        "organizationName": "Harbor",
+        "inviterName": "Mina"
+      }
     }
   ],
   "refused": [
@@ -156,6 +186,118 @@
         "inviterName": "Mina"
       },
       "why": "relay"
+    },
+    {
+      "name": "no server",
+      "document": {
+        "relay": "relay.example:443",
+        "serverId": "",
+        "hostFingerprint": "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+        "organizationId": "org-harbor",
+        "inviteId": "inv-7",
+        "inviteKey": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        "rootKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "expiresAtMs": 1796800000000,
+        "organizationName": "Harbor",
+        "inviterName": "Mina"
+      },
+      "why": "server"
+    },
+    {
+      "name": "no fingerprint",
+      "document": {
+        "relay": "relay.example:443",
+        "serverId": "srv-team-1",
+        "hostFingerprint": " ",
+        "organizationId": "org-harbor",
+        "inviteId": "inv-7",
+        "inviteKey": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        "rootKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "expiresAtMs": 1796800000000,
+        "organizationName": "Harbor",
+        "inviterName": "Mina"
+      },
+      "why": "fingerprint"
+    },
+    {
+      "name": "a relay of 257 bytes",
+      "document": {
+        "relay": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr.x:443",
+        "serverId": "srv-team-1",
+        "hostFingerprint": "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+        "organizationId": "org-harbor",
+        "inviteId": "inv-7",
+        "inviteKey": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        "rootKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "expiresAtMs": 1796800000000,
+        "organizationName": "Harbor",
+        "inviterName": "Mina"
+      },
+      "why": "relay"
+    },
+    {
+      "name": "an organization name of 81 bytes",
+      "document": {
+        "relay": "relay.example:443",
+        "serverId": "srv-team-1",
+        "hostFingerprint": "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+        "organizationId": "org-harbor",
+        "inviteId": "inv-7",
+        "inviteKey": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        "rootKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "expiresAtMs": 1796800000000,
+        "organizationName": "HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
+        "inviterName": "Mina"
+      },
+      "why": "organization name"
+    },
+    {
+      "name": "an inviter name that turns the line around",
+      "document": {
+        "relay": "relay.example:443",
+        "serverId": "srv-team-1",
+        "hostFingerprint": "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+        "organizationId": "org-harbor",
+        "inviteId": "inv-7",
+        "inviteKey": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        "rootKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "expiresAtMs": 1796800000000,
+        "organizationName": "Harbor",
+        "inviterName": "Mina‮"
+      },
+      "why": "inviter name"
+    },
+    {
+      "name": "an organization name of only an unseen character",
+      "document": {
+        "relay": "relay.example:443",
+        "serverId": "srv-team-1",
+        "hostFingerprint": "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+        "organizationId": "org-harbor",
+        "inviteId": "inv-7",
+        "inviteKey": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        "rootKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "expiresAtMs": 1796800000000,
+        "organizationName": "​",
+        "inviterName": "Mina"
+      },
+      "why": "organization name"
+    },
+    {
+      "name": "an inviter name with a blank before it",
+      "document": {
+        "relay": "relay.example:443",
+        "serverId": "srv-team-1",
+        "hostFingerprint": "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+        "organizationId": "org-harbor",
+        "inviteId": "inv-7",
+        "inviteKey": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        "rootKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "expiresAtMs": 1796800000000,
+        "organizationName": "Harbor",
+        "inviterName": " Mina"
+      },
+      "why": "inviter name"
     }
   ]
 }
