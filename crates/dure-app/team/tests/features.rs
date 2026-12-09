@@ -175,6 +175,58 @@ fn what_a_host_does_not_offer_is_refused_by_its_name() {
     }
 }
 
+/// What is signed relies on a host that checks signatures (D0 8.2). One that
+/// does not is sent no signature to keep: what an app signs is refused there by
+/// that name, and the same unsigned relies on nothing more.
+#[test]
+fn what_is_signed_relies_on_a_host_that_checks_it() {
+    let mut team = harbor();
+    let general = conversation("general");
+    let post = |team: &mut Team, body: &str| Command::Post {
+        conversation: general.clone(),
+        thread: None,
+        body: body.to_string(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: team.client_id(),
+        signed: None,
+    };
+    let before = post(&mut team, "before");
+    assert!(matches!(
+        team.run("theo", &before),
+        Ok(Reply::Posted { .. })
+    ));
+    let unchecked = FEATURES
+        .iter()
+        .filter(|feature| **feature != "signatures.v1");
+    let unchecked: Vec<&'static str> = unchecked.copied().collect();
+    team.host = team.host.clone().with_features(unchecked.leak());
+    let written = team.host.written();
+    let commands = [
+        post(&mut team, "again"),
+        Command::Edit {
+            conversation: general.clone(),
+            seq: 1,
+            body: "after".to_string(),
+            signed: None,
+        },
+        Command::Delete {
+            conversation: general.clone(),
+            seq: 1,
+            signed: None,
+        },
+    ];
+    for command in commands {
+        assert!(
+            !command.requires().contains(&"signatures.v1"),
+            "{command:?}"
+        );
+        let refused = team.run("theo", &command);
+        assert_eq!(refused, Err(missing("signatures.v1")), "{command:?}");
+    }
+    assert_eq!(team.host.written(), written);
+}
+
 /// Owners need both against someone who writes too much.
 #[test]
 fn a_team_s_owner_sets_limits_and_takes_messages_down() {

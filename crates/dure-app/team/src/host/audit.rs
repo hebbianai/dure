@@ -462,13 +462,16 @@ mod tests {
                 "create_channel" | "open_dm" | "join" | "leave" | "add_member" => {
                     vec!["conversations.manage.v1"]
                 }
-                "post" => {
-                    let more = [("thread", "threads.v1"), ("mentions", "mentions.people.v1")];
+                "post" | "edit" | "delete" => {
+                    let more = [
+                        ("thread", "threads.v1"),
+                        ("mentions", "mentions.people.v1"),
+                        ("signature", "signatures.v1"),
+                    ];
                     let more = more.iter().filter(|(field, _)| !document[field].is_null());
                     let posts = std::iter::once("messages.post.v1");
                     posts.chain(more.map(|(_, feature)| *feature)).collect()
                 }
-                "edit" | "delete" => vec!["messages.post.v1"],
                 "react" => vec!["reactions.v1"],
                 "mark_read" => vec!["read_state.v1"],
                 "upload" => vec!["files.v1"],
