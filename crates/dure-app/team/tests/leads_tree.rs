@@ -8,7 +8,7 @@ use dure_team::home::{HomeAgent, HomeRefusal, chain};
 use dure_team::host::{Command, HostFacts, Refusal, Reply};
 use dure_team::id::PrincipalId;
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::{DenyReason, MAX_MANAGERS};
+use dure_team::policy::{Attested, DenyReason, MAX_MANAGERS};
 use support::world::{HARBOR, NOW, World, agent, caller_at, conversation, org};
 
 /// Harbor with `lead` managing `reviewer`, which manages `checker`, all
@@ -313,7 +313,7 @@ fn only_a_member_on_a_device_of_the_organization_registers_an_agent() {
     let unattested = dure_team::host::Caller {
         context: dure_team::policy::Context {
             now_ms: NOW,
-            attested: false,
+            attested: Attested::No,
         },
         ..caller_at("prn-theo", "home-theo")
     };

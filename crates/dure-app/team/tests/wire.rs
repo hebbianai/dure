@@ -19,6 +19,7 @@ fn a_command_keeps_its_shape() {
         mentions: vec![principal("prn-theo")],
         attachments: Vec::new(),
         client_id: ClientId::new("c-1").expect("valid"),
+        signed: None,
     };
     let document = json!({
         "do": "post",
@@ -123,6 +124,7 @@ fn a_field_a_newer_peer_adds_is_ignored_and_one_it_omits_takes_its_default() {
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id: ClientId::new("c-1").expect("valid"),
+            signed: None,
         }
     );
     // An id is checked where it is decoded, whatever else the document says.
@@ -166,6 +168,54 @@ fn a_query_and_a_reply_keep_their_shape() {
         serde_json::to_value(Reply::Done).expect("encodes"),
         json!({"reply": "done"})
     );
+}
+
+/// What a request relies on is checked by name, and the first thing that is
+/// missing is said.
+#[test]
+fn a_request_that_relies_on_what_is_missing_is_refused_by_its_name() {
+    use dure_team::host::{FEATURES, speaks};
+
+    let names = |names: &[&str]| -> Vec<String> { names.iter().map(|it| it.to_string()).collect() };
+    assert_eq!(speaks(&[]), Ok(()));
+    assert_eq!(speaks(&names(FEATURES)), Ok(()));
+    let missing = |feature: &str| {
+        Err(Refusal::FeatureMissing {
+            feature: feature.to_string(),
+        })
+    };
+    let asked = names(&["members.v1", "polls.v1", "watch.v9"]);
+    assert_eq!(speaks(&asked), missing("polls.v1"));
+    assert_eq!(speaks(&names(&["members.v"])), missing("members.v"));
+}
+
+/// Only what makes something has an id of its sender's.
+#[test]
+fn a_command_that_makes_something_names_its_client_id() {
+    let made = [
+        json!({"do": "create_channel", "name": "x", "visibility": "open", "clientId": "c-7"}),
+        json!({"do": "post", "conversation": "general", "body": "x", "clientId": "c-7"}),
+    ];
+    let given = ClientId::new("c-7").expect("valid");
+    for document in made {
+        let command: Command = serde_json::from_value(document).expect("decodes");
+        assert_eq!(command.client_id(), Some(&given));
+    }
+    let upload = Command::Upload {
+        conversation: conversation("general"),
+        name: "plan.txt".to_string(),
+        received: dure_team::file::Received {
+            media_type: "text/plain".to_string(),
+            bytes: 1,
+            sha256: "0".repeat(64),
+        },
+        client_id: given.clone(),
+    };
+    assert_eq!(upload.client_id(), Some(&given));
+    let join: Command =
+        serde_json::from_value(json!({"do": "join", "conversation": "general", "clientId": "c-7"}))
+            .expect("decodes");
+    assert_eq!(join.client_id(), None);
 }
 
 /// One name in a document that this build does not know does not cost the
@@ -566,6 +616,7 @@ fn what_files_add_keeps_its_shape_and_no_document_is_an_upload() {
         mentions: Vec::new(),
         attachments: vec![file.clone()],
         client_id: ClientId::new("c-1").expect("valid"),
+        signed: None,
     };
     let document = json!({
         "do": "post", "conversation": "general", "body": "the plan", "mentions": [],

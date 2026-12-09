@@ -23,6 +23,7 @@ members = [
     "source-control",
     "sqlite",
     "team",
+    "team-sqlite",
 ]
 resolver = "2"
 

@@ -102,11 +102,18 @@ describe("push-gate-scope", () => {
   });
 
   it("includes transitive desktop and public API consumers without adding mobile", () => {
-    expect(classifyChangedPaths(["crates/dure-app/src/lib.rs"])).toEqual([
-      "app-core",
-      "desktop",
-      "frontend",
-    ]);
+    // No Hmux crate links the team space's, and they link none of Hmux's.
+    for (const path of [
+      "crates/dure-app/src/lib.rs",
+      "crates/dure-app/team/src/lib.rs",
+      "crates/dure-app/team-sqlite/src/schema.sql",
+    ]) {
+      expect(classifyChangedPaths([path]), path).toEqual([
+        "app-core",
+        "desktop",
+        "frontend",
+      ]);
+    }
     // `hmux mobile-gateway` and the runtime's state-report broker read with
     // these, so Hmux is a consumer too.
     for (const path of [

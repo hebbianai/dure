@@ -5,12 +5,13 @@ mod support;
 use std::collections::BTreeMap;
 
 use dure_team::id::{
-    Action, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId, ResourceKind, RoleName,
+    Action, DeviceId, KeystoreClass, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId,
+    ResourceKind, RoleName,
 };
 use dure_team::policy::{
-    AccessRequest, ActionSpec, Actor, Allowance, Condition, Context, Decision, DenyReason, Grant,
-    Policy, PolicyFacts, PolicySnapshot, RelationRow, RoleDef, RowError, Subject, authorize,
-    check_row,
+    AccessRequest, ActionSpec, Actor, Allowance, Attested, Condition, Context, Decision,
+    DenyReason, Grant, Policy, PolicyFacts, PolicySnapshot, RelationRow, RoleDef, RowError,
+    Subject, authorize, check_row,
 };
 use dure_team::principal::{OrganizationFacts, OrganizationKind, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope, ScopeKind};
@@ -27,7 +28,7 @@ fn request(
         resource: on.clone(),
         context: Context {
             now_ms,
-            attested: true,
+            attested: Attested::Present,
         },
     }
 }
@@ -53,11 +54,11 @@ fn every_principal_action_and_resource_is_allowed_exactly_as_the_matrix_says() {
         for on in fixture.resources() {
             let allowed = fixture.allowed(&principal, &on);
             for (action, _) in policy.actions() {
-                let decision = authorize(
-                    &policy,
-                    &facts,
-                    &request(&principal, action, &on, fixture.now_ms),
-                );
+                let asked = AccessRequest {
+                    actor: fixture.on_own_device(&principal),
+                    ..request(&principal, action, &on, fixture.now_ms)
+                };
+                let decision = authorize(&policy, &facts, &asked);
                 assert_eq!(
                     decision.is_allowed(),
                     allowed.contains(action),
@@ -106,6 +107,7 @@ fn the_built_in_vocabulary_is_exactly_what_the_contract_states() {
                 author_only: spec.author_only,
                 requester_must_hold: spec.requester_must_hold,
                 needs_attestation: spec.needs_attestation,
+                needs_presence: spec.needs_presence,
                 team_only: spec.team_only,
             };
             (action.to_string(), entry)
@@ -126,6 +128,9 @@ fn the_built_in_vocabulary_is_exactly_what_the_contract_states() {
         })
         .collect();
     assert_eq!(roles, fixture.roles);
+
+    let bound: Vec<String> = policy.bound_keystores().map(ToString::to_string).collect();
+    assert_eq!(bound, fixture.bound_keystores);
 }
 
 #[test]
@@ -163,13 +168,15 @@ fn each_special_case_is_decided_as_written() {
     let facts = fixture.snapshot();
 
     for case in &fixture.cases {
+        let own = fixture.on_own_device(&case.principal).device;
+        let own = own.filter(|_| case.attested.is_none());
         let decision = authorize(
             &policy,
             &facts,
             &AccessRequest {
                 actor: Actor {
                     principal: case.principal.clone(),
-                    device: case.device.clone(),
+                    device: case.device.clone().or(own),
                     on_behalf_of: case.on_behalf_of.clone(),
                     managers: case.managers.clone(),
                 },
@@ -177,7 +184,7 @@ fn each_special_case_is_decided_as_written() {
                 resource: support::resource(&case.on),
                 context: Context {
                     now_ms: case.now_ms.unwrap_or(fixture.now_ms),
-                    attested: case.attested.unwrap_or(true),
+                    attested: case.attested.unwrap_or(Attested::Present),
                 },
             },
         );
@@ -205,6 +212,83 @@ fn each_special_case_is_decided_as_written() {
         };
         assert_eq!(decision, expected, "{}", case.name);
     }
+}
+
+/// Which keystore classes bind a key is data: a host in a disposable test
+/// root adds the one its test apps have.
+#[test]
+fn a_host_may_take_another_keystore_class_as_bound() {
+    let fixture = support::fixture();
+    let facts = fixture.snapshot();
+    let create = AccessRequest {
+        actor: Actor {
+            device: Some(DeviceId::new("mdev-theo-file").expect("valid")),
+            ..Actor::of(PrincipalId::new("prn-theo").expect("valid"))
+        },
+        action: Action::new("conversation.create").expect("valid"),
+        resource: support::resource("org-harbor/organization/org-harbor"),
+        context: Context {
+            now_ms: fixture.now_ms,
+            attested: Attested::Signed,
+        },
+    };
+    assert_eq!(
+        authorize(&Policy::v1(), &facts, &create),
+        Decision::Deny(DenyReason::NeedsAttestation)
+    );
+    let testing = Policy::v1()
+        .with_bound_keystore(KeystoreClass::FILE)
+        .expect("a class");
+    assert!(authorize(&testing, &facts, &create).is_allowed());
+}
+
+/// What needs the person there needs their device's word too, whether or not
+/// a row says both.
+#[test]
+fn an_action_that_needs_presence_alone_still_needs_it() {
+    let policy = Policy::v1()
+        .with_action(
+            "organization.dissolve",
+            ActionSpec {
+                needs_presence: true,
+                ..ActionSpec::on("organization").expect("valid")
+            },
+        )
+        .and_then(|policy| {
+            policy.with_role(person_role(
+                "organization.dissolver",
+                "organization",
+                &["organization.dissolve"],
+            ))
+        })
+        .expect("an adapter's rows register");
+    let on = support::resource("org-harbor/organization/org-harbor");
+    let mina = PrincipalId::new("prn-mina").expect("valid");
+    let mut facts = support::fixture().snapshot();
+    facts.add_row(RelationRow {
+        id: RelationId::new("r-dissolver").expect("valid"),
+        subject: Subject::Principal { id: mina.clone() },
+        role: RoleName::new("organization.dissolver").expect("valid"),
+        object: on.clone(),
+        condition: Condition::default(),
+    });
+    let dissolve = Action::new("organization.dissolve").expect("valid");
+    let own = support::fixture().on_own_device(&mina);
+    let asked = |attested| {
+        let mut request = request(&mina, &dissolve, &on, 1_000);
+        request.actor = own.clone();
+        request.context.attested = attested;
+        authorize(&policy, &facts, &request)
+    };
+    assert_eq!(
+        asked(Attested::No),
+        Decision::Deny(DenyReason::NeedsAttestation)
+    );
+    assert_eq!(
+        asked(Attested::Signed),
+        Decision::Deny(DenyReason::NeedsPresence)
+    );
+    assert!(asked(Attested::Present).is_allowed());
 }
 
 /// A small world of its own: a space with a file in it, registered the way

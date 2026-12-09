@@ -11,7 +11,7 @@ use crate::home::{
 };
 use crate::host::{Answer, Caller, Command, Query, Refusal, Reply, Settlement};
 use crate::id::{AgentRef, PrincipalId};
-use crate::policy::{Context, Policy};
+use crate::policy::{Attested, Context, Policy};
 
 /// One person's backend linked to one organization's host.
 pub struct Link<'a> {
@@ -42,7 +42,7 @@ impl Link<'_> {
             acting: None,
             context: Context {
                 now_ms,
-                attested: false,
+                attested: Attested::No,
             },
         }
     }
@@ -59,22 +59,16 @@ impl Link<'_> {
         })
     }
 
-    /// Sends a person's command through their backend. `confirmed` says
-    /// whether they made or confirmed it on a device that holds the
-    /// organization's key: that is the device's to prove, and the link only
-    /// carries it. What the backend knows of its own agents is filled in
-    /// from its own records ([`for_person`]).
-    pub fn as_person(
-        &mut self,
-        command: &Command,
-        now_ms: i64,
-        confirmed: bool,
-    ) -> Result<Reply, LinkRefusal> {
+    /// Sends a person's command through their backend. A backend proves its
+    /// person and itself, and never that they confirmed something: that is
+    /// their device's to prove, on its own connection. What the backend
+    /// knows of its own agents is filled in from its own records
+    /// ([`for_person`]).
+    pub fn as_person(&mut self, command: &Command, now_ms: i64) -> Result<Reply, LinkRefusal> {
         let organization = self.host.organization().clone();
         let commands =
             for_person(&*self.home, &organization, command).map_err(LinkRefusal::Home)?;
-        let mut caller = self.caller(now_ms);
-        caller.context.attested = confirmed;
+        let caller = self.caller(now_ms);
         let mut reply = Reply::Done;
         for command in &commands {
             reply = self

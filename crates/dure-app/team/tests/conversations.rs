@@ -4,13 +4,13 @@ mod support;
 
 use dure_team::conversation::{ConversationKind, Range, Visibility};
 use dure_team::host::{Answer, Command, Query, Refusal, Reply};
-use dure_team::id::{ClientId, RelationId, ResourceId, ResourceKind, RoleName};
+use dure_team::id::{ClientId, KeystoreClass, RelationId, ResourceId, ResourceKind, RoleName};
 use dure_team::policy::{
     Condition, DenyReason, MAX_LIST_PASSED, PolicyFacts, RelationRow, SetRef, Subject,
 };
 use dure_team::principal::Standing;
 use dure_team::resource::{ResourceRef, Scope};
-use support::world::{HARBOR, NOW, World, conversation, member_row, org, principal};
+use support::world::{HARBOR, NOW, World, conversation, member_row, org, principal, put_on_device};
 
 fn messages(world: &World, person: &str, query: Query) -> (Vec<u64>, bool) {
     match world.ask(person, query) {
@@ -576,6 +576,7 @@ fn sending_a_message_twice_posts_it_once() {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: ClientId::new(client).expect("valid"),
+        signed: None,
     };
 
     assert_eq!(
@@ -645,10 +646,12 @@ fn only_its_author_edits_a_message_and_only_its_author_or_a_moderator_removes_it
         conversation: general.clone(),
         seq,
         body: body.to_string(),
+        signed: None,
     };
     let delete = Command::Delete {
         conversation: general.clone(),
         seq,
+        signed: None,
     };
     let moderate = Command::Moderate {
         conversation: general.clone(),
@@ -787,6 +790,20 @@ fn who_moderates_is_read_from_the_organization_when_it_is_asked() {
     world.host.policy_facts().remove_row(&hers);
     assert_eq!(world.run("prn-mina", moderate(3)), denied);
     assert_eq!(world.run("prn-theo", moderate(3)), Ok(Reply::Done));
+}
+
+/// Someone's place in a direct conversation is theirs by what they are in the
+/// organization, and not by what their device can confirm.
+#[test]
+fn a_member_written_to_is_one_there_whatever_keeps_their_keys() {
+    let mut world = World::harbor();
+    world.channel("prn-mina", "general", Visibility::Open);
+    world.join("prn-theo", "general");
+    put_on_device(&mut world.host, "prn-zoe", KeystoreClass::OS_UNBOUND);
+    world
+        .open_dm("prn-theo", "dm-theo-zoe", &principal("prn-zoe"), "general")
+        .expect("opened");
+    world.post("prn-zoe", "dm-theo-zoe", None, "hello", &[]);
 }
 
 #[test]
@@ -1116,6 +1133,7 @@ fn whoever_may_not_read_a_conversation_learns_nothing_of_its_messages() {
             Command::Delete {
                 conversation: conversation("plans"),
                 seq: gone,
+                signed: None,
             },
         )
         .expect("deleted");
@@ -1137,10 +1155,12 @@ fn whoever_may_not_read_a_conversation_learns_nothing_of_its_messages() {
                 conversation: conversation.clone(),
                 seq,
                 body: "mine now".to_string(),
+                signed: None,
             },
             Command::Delete {
                 conversation: conversation.clone(),
                 seq,
+                signed: None,
             },
             Command::Moderate {
                 conversation: conversation.clone(),
@@ -1164,6 +1184,7 @@ fn whoever_may_not_read_a_conversation_learns_nothing_of_its_messages() {
             conversation: conversation("plans"),
             seq,
             body: "again".to_string(),
+            signed: None,
         };
         assert_eq!(world.run("prn-mina", edit), Err(Refusal::UnknownMessage));
     }

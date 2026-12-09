@@ -2042,6 +2042,9 @@ pub fn run() {
     // First, while this is the only thread: everything the app starts inherits
     // this environment, including the updater's relaunch.
     launch_environment::remove_terminal_scoped_variables();
+    // Room for the phone hub's links beside everything else this app opens.
+    // macOS starts an app with 256, which the hub alone can use up.
+    dure_phone_hub::open_files::raise_at_startup();
     // A retained backup copy must not claim the channel or republish shared
     // integration files from its own bundle; the installed app owns them.
     #[cfg(target_os = "macos")]

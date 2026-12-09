@@ -116,12 +116,12 @@ pub const MEMBER_RELAY_ALERTS: LimitSpec = spec(
     Over::Refuse,
 );
 /// What one person changes about who is where and what is set: the
-/// conversations they make, join and leave, whom they add, the agents they
-/// register, seat and unseat and who manages those, limits and retention.
-/// Each is recorded in the audit when it happens, and each can be done and
-/// undone for ever, so this bounds what one person writes there. Setting a
-/// limit is one of them, so there is always one: at none, nobody could ever
-/// set this one back.
+/// conversations they make, join and leave, whom they add and invite, the
+/// agents they register, seat and unseat and who manages those, limits and
+/// retention. Each is recorded in the audit when it happens, and each can be
+/// done and undone for ever, so this bounds what one person writes there.
+/// Setting a limit is one of them, so there is always one: at none, nobody
+/// could ever set this one back.
 pub const MEMBER_CHANGES: LimitSpec = LimitSpec {
     least: 1,
     ..spec(
@@ -152,6 +152,17 @@ pub const AGENT_RUN: LimitSpec = LimitSpec {
     ..spec(limit::AGENT_RUN, 8, None, Over::Refuse)
 };
 
+/// The invites that are open at once: neither used nor past their time.
+pub const ORGANIZATION_INVITES: LimitSpec = LimitSpec {
+    per_principal: false,
+    ..spec(limit::ORGANIZATION_INVITES, 20, None, Over::Refuse)
+};
+
+/// The entries kept beside the membership log for one member. Whoever sends
+/// them to a restored host sends as many as it lost, and any member can sign
+/// more of them without end.
+pub const MEMBER_SUPERSEDED: LimitSpec = spec(limit::MEMBER_SUPERSEDED, 500, None, Over::Refuse);
+
 /// Every limit this build asks.
 pub const LIMITS: &[LimitSpec] = &[
     AGENT_POSTS,
@@ -165,6 +176,8 @@ pub const LIMITS: &[LimitSpec] = &[
     AGENT_QUEUED,
     MEMBER_STORAGE,
     AGENT_RUN,
+    ORGANIZATION_INVITES,
+    MEMBER_SUPERSEDED,
 ];
 
 /// The built-in row of a limit, if this build asks it.

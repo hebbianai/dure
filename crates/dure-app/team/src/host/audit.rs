@@ -19,12 +19,12 @@ use super::search::searched;
 use super::{Caller, Change, Command, Host, Query, Refusal};
 use crate::audit::{AuditEntry, AuditRecord, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, window};
 use crate::names::action;
-use crate::policy::{Actor, Context, MAX_PAGE};
+use crate::policy::{Actor, Context, DenyReason, MAX_PAGE};
 use crate::resource::ResourceRef;
 
 /// What was asked of a host.
 #[derive(Clone, Copy, Debug)]
-pub enum Request<'a> {
+pub(super) enum Request<'a> {
     Command(&'a Command),
     Query(&'a Query),
 }
@@ -86,6 +86,25 @@ impl Host<'_> {
                     within(conversation),
                     Kept::Change,
                 ),
+                Command::Seal { .. } => (action::ORGANIZATION_MANAGE, organization(), Kept::Each),
+                Command::Invite { .. } => (action::MEMBER_INVITE, organization(), Kept::Change),
+                // An invite is taken back once, and nothing may keep an owner
+                // from it.
+                Command::CancelInvite { .. } => (action::MEMBER_INVITE, organization(), Kept::Each),
+                Command::AnswerJoin { .. } => (action::MEMBER_ANSWER, organization(), Kept::Each),
+                Command::ConfirmMember { .. } | Command::RefuseJoin { .. } => {
+                    (action::MEMBER_CONFIRM, organization(), Kept::Each)
+                }
+                Command::RemoveMember { .. } => (action::MEMBER_REVOKE, organization(), Kept::Each),
+                Command::LeaveOrganization { .. } => {
+                    (action::ORGANIZATION_LEAVE, organization(), Kept::Each)
+                }
+                Command::ExtendLog { .. } => {
+                    (action::MEMBERSHIP_EXTEND, organization(), Kept::Each)
+                }
+                Command::KeepSuperseded { .. } => {
+                    (action::MEMBERSHIP_EXTEND, organization(), Kept::Change)
+                }
                 Command::RegisterAgent { .. } => {
                     (action::AGENT_REGISTER, organization(), Kept::Change)
                 }
@@ -152,7 +171,10 @@ impl Host<'_> {
                 | Command::MutePerson { .. } => {
                     (action::ORGANIZATION_READ, organization(), Kept::Denied)
                 }
-                Command::Settle { .. } | Command::Unsupported => return None,
+                // What a joiner shows the owner, and nothing of anyone here.
+                Command::RevealJoin { .. } | Command::Settle { .. } | Command::Unsupported => {
+                    return None;
+                }
             },
             Request::Query(query) => match query {
                 Query::Timeline { conversation, .. }
@@ -181,7 +203,12 @@ impl Host<'_> {
                 } => (action::CONVERSATION_READ, organization(), Kept::OthersOnce),
                 // Reading the audit is recorded for everyone who does.
                 Query::Audit { .. } => (action::AUDIT_READ, organization(), Kept::Once),
-                Query::Notifications => (action::ORGANIZATION_READ, organization(), Kept::Denied),
+                Query::Notifications | Query::Hello | Query::Members { .. } => {
+                    (action::ORGANIZATION_READ, organization(), Kept::Denied)
+                }
+                Query::PendingJoins { .. } => {
+                    (action::MEMBER_CONFIRM, organization(), Kept::Denied)
+                }
                 Query::Conversations { .. } | Query::Granted { .. } | Query::Unsupported => {
                     return None;
                 }
@@ -195,15 +222,11 @@ impl Host<'_> {
     /// device of theirs when it names none ([`Host::allows_anywhere`]). No
     /// agent may.
     fn reads_audit(&self, actor: &Actor, now_ms: i64) -> bool {
-        let confirmed = Context {
-            now_ms,
-            attested: true,
-        };
         let organization = self.organization_ref();
         let reads = action::AUDIT_READ;
         match actor.device {
-            Some(_) => self.allows(actor, action::of(reads), &organization, &confirmed),
-            None => self.allows_anywhere(actor, reads, &organization, &confirmed),
+            Some(_) => self.could(actor, reads, &organization, now_ms),
+            None => self.allows_anywhere(actor, reads, &organization, now_ms),
         }
     }
 
@@ -273,10 +296,10 @@ impl Host<'_> {
 /// entry to append, or nothing.
 ///
 /// [`decide`](super::decide) calls this for a command it carried out, so
-/// the entry is written with what the command changed. Whatever runs a
-/// host calls it for a command that was refused and for every query, and
-/// applies what it returns.
-pub fn witnessed(
+/// the entry is written with what the command changed.
+/// [`serve_command`](super::serve_command) calls it for a command that was
+/// refused, and [`serve_query`](super::serve_query) for every query.
+pub(super) fn witnessed(
     host: &Host<'_>,
     caller: &Caller,
     request: Request<'_>,
@@ -293,6 +316,11 @@ pub fn witnessed(
                 Some(Refusal::Denied(reason)) => Some(Denial::of(*reason)),
                 // A backend that speaks of an agent that runs on another.
                 Some(Refusal::WrongHome) => Some(Denial::wrong_home()),
+                // Someone who is gone was denied like anyone without
+                // standing. They are only told more of it.
+                Some(Refusal::Revoked { .. } | Refusal::JoinRefused) => {
+                    Some(Denial::of(DenyReason::Standing))
+                }
                 // Refused for what it said, not for who asked: nothing to
                 // audit.
                 Some(_) => return Vec::new(),
@@ -382,6 +410,8 @@ mod tests {
             policy: &policy,
             facts: &store,
             organization: &organization,
+            keys: &crate::memory::NoKeys,
+            route: store.route(),
         };
         let check = |request: Request<'_>, name: &Value, expected: Option<(&str, &str, Kept)>| {
             let found = host.attempted(request);
@@ -547,6 +577,10 @@ mod tests {
                 recorded("organization.read", org, Kept::Denied),
             ),
             (json!({"read": "conversations", "limit": 1}), None),
+            (
+                json!({"read": "granted", "resource": host.organization_ref()}),
+                None,
+            ),
             (json!({"read": "something_newer"}), None),
         ];
         for (document, expected) in queries {
@@ -556,5 +590,47 @@ mod tests {
             assert_eq!(query == Query::Unsupported, newer, "{document}");
             check(Request::Query(&query), &document, expected);
         }
+
+        // Who is in, as the contract writes each request.
+        let membership = |name: &str| match name {
+            "seal" => recorded("organization.manage", org, Kept::Each),
+            "invite" => recorded("member.invite", org, Kept::Change),
+            "cancel_invite" => recorded("member.invite", org, Kept::Each),
+            "answer_join" => recorded("member.answer", org, Kept::Each),
+            "confirm_member" | "refuse_join" => recorded("member.confirm", org, Kept::Each),
+            "remove_member" => recorded("member.revoke", org, Kept::Each),
+            "leave_organization" => recorded("organization.leave", org, Kept::Each),
+            "extend_log" => recorded("membership.extend", org, Kept::Each),
+            "keep_superseded" => recorded("membership.extend", org, Kept::Change),
+            "hello" | "members" => recorded("organization.read", org, Kept::Denied),
+            "pending_joins" => recorded("member.confirm", org, Kept::Denied),
+            "reveal_join" => None,
+            other => panic!("{other} is not written here"),
+        };
+        let written: Value = serde_json::from_str(include_str!("../../testdata/join-v1.json"))
+            .expect("the documents parse");
+        let mut seen = std::collections::BTreeSet::new();
+        for entry in written["documents"].as_array().expect("a list") {
+            let document = &entry["document"];
+            let name = |tag: &str| document[tag].as_str().unwrap_or_default().to_string();
+            if entry["kind"] == "command" {
+                let command: Command = serde_json::from_value(document.clone()).expect("decodes");
+                check(
+                    Request::Command(&command),
+                    &entry["name"],
+                    membership(&name("do")),
+                );
+                seen.insert(name("do"));
+            } else if entry["kind"] == "query" {
+                let query: Query = serde_json::from_value(document.clone()).expect("decodes");
+                check(
+                    Request::Query(&query),
+                    &entry["name"],
+                    membership(&name("read")),
+                );
+                seen.insert(name("read"));
+            }
+        }
+        assert_eq!(seen.len(), 14);
     }
 }
