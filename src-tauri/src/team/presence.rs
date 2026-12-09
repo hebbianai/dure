@@ -20,6 +20,8 @@ use dure_team::id::{Handle, OrgId, PrincipalId, RoleName};
 use dure_team::identity::JoinCode;
 use dure_team::names::role;
 use regex::Regex;
+use unicode_normalization::char::is_combining_mark;
+use unicode_security::confusable_detection::skeleton;
 
 use super::keystore::Class;
 
@@ -319,15 +321,27 @@ fn shown(name: &str, stand_in: &str) -> String {
 
 /// Where a code is compared, nobody else's words hold a second one: four
 /// digits or more are blotted out (contract D0, 4.7 rule 1, for names that
-/// rule does not reach).
+/// rule does not reach). A digit is anything Unicode calls one, or draws like
+/// one (its UTS 39 skeleton is a digit, as Cyrillic З is 3). Unicode draws 0
+/// and 1 like the letters O and l, so those letters stay. Numerals that are
+/// spelled out stay too: many are ordinary parts of a name.
 fn without_a_number(words: &str) -> String {
-    // Numerals that are spelled out stay: many are ordinary parts of a name.
-    let digit = |character: &char| character.is_numeric();
-    if words.chars().filter(digit).count() < 4 {
+    if words.chars().filter(|character| digit(*character)).count() < 4 {
         return words.to_owned();
     }
-    let blotted = |character| if digit(&character) { '•' } else { character };
+    let blotted = |character| if digit(character) { '•' } else { character };
     words.chars().map(blotted).collect()
+}
+
+/// Whether `character` is a digit, or is drawn like one. A mark it carries
+/// does not change that: Ӟ is a 3 as much as З is, written in one character or
+/// two.
+fn digit(character: char) -> bool {
+    let mut spelled = [0; 4];
+    let mut looks_like =
+        skeleton(character.encode_utf8(&mut spelled)).filter(|drawn| !is_combining_mark(*drawn));
+    let single = (looks_like.next(), looks_like.next());
+    character.is_numeric() || matches!(single, (Some(drawn), None) if drawn.is_ascii_digit())
 }
 
 /// What Unicode calls a quotation mark, and what is drawn like one.
@@ -639,6 +653,20 @@ mod tests {
         assert_eq!(reason.as_deref(), Ok(expected));
     }
 
+    /// Which characters count, by Unicode's own tables.
+    #[test]
+    fn a_digit_is_what_is_drawn_as_one() {
+        for drawn_as_a_digit in [
+            '7', '٣', '３', '①', '\u{0417}', '\u{01B7}', '\u{04DE}', '\u{01EE}', '\u{0498}',
+            '\u{01BB}',
+        ] {
+            assert!(digit(drawn_as_a_digit), "{drawn_as_a_digit:?}");
+        }
+        for letter in ['O', 'o', 'l', 'I', 'S', 'B', 'Z', 'ㅇ', '一', '이', 'ä'] {
+            assert!(!digit(letter), "{letter:?}");
+        }
+    }
+
     /// The host names the workspace and gives the handle. Neither can bring
     /// a second code to the one that is compared.
     #[test]
@@ -673,6 +701,26 @@ mod tests {
         assert_eq!(
             admitted("Harbor 12", "이일이 一九五一", "theo-2"),
             format!("{said}“Harbor 12” as a member. They join as “이일이 一九五一” (@theo-2)")
+        );
+        // A letter drawn like a digit is one here. Letters drawn like 0 and 1
+        // stay letters, or no name with an O or an l would be safe.
+        assert_eq!(
+            admitted("Harbor", "Theo \u{0417}\u{0417}\u{0417}\u{0417}", "theo"),
+            format!("{said}“Harbor” as a member. They join as “Theo ••••” (@theo)")
+        );
+        assert_eq!(
+            admitted("Harbor", "Ollie Lolly Olsson", "theo"),
+            format!("{said}“Harbor” as a member. They join as “Ollie Lolly Olsson” (@theo)")
+        );
+        // With a mark or without, in one character or in two.
+        for theo in ["Theo ӞӞӞ ӞӞӞ", "Theo З\u{0308}З\u{0308}З\u{0308}З\u{0308}"] {
+            let shown = admitted("Harbor", theo, "theo");
+            assert!(!shown.contains('З') && !shown.contains('Ӟ'), "{shown}");
+        }
+        // One that is a name's own letter, as in Зоя, needs three more.
+        assert_eq!(
+            admitted("Harbor", "\u{0417}оя 12", "theo"),
+            format!("{said}“Harbor” as a member. They join as “\u{0417}оя 12” (@theo)")
         );
         // Nowhere else is a number taken from a name.
         let left = asked_in("Harbor 2026", Action::Leave);

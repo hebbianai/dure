@@ -482,21 +482,26 @@ pub fn reach_used<'a>(
     }
 }
 
-/// Why a limit is not one that may be stored at `place`.
-pub fn check_limit(
-    spec: &LimitSpec,
-    place: &LimitPlace,
-    limit: &Limit,
-) -> Result<(), &'static str> {
+/// Whether a limit is counted at `place`, so that one may be stored there. It
+/// is asked before `place` is looked up, so the answer does not depend on
+/// whether there is such a conversation or person.
+pub fn check_place(spec: &LimitSpec, place: &LimitPlace) -> Result<(), &'static str> {
     let counted_there = match place {
         LimitPlace::Organization => true,
         LimitPlace::Conversation { .. } => spec.per_conversation,
         LimitPlace::Principal { .. } => spec.per_principal,
         LimitPlace::Unknown => false,
     };
-    if !counted_there {
-        return Err("not_counted_there");
-    }
+    counted_there.then_some(()).ok_or("not_counted_there")
+}
+
+/// Why a limit is not one that may be stored at `place`.
+pub fn check_limit(
+    spec: &LimitSpec,
+    place: &LimitPlace,
+    limit: &Limit,
+) -> Result<(), &'static str> {
+    check_place(spec, place)?;
     if limit.max < spec.least {
         return Err("too_low");
     }

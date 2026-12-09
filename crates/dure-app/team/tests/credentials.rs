@@ -793,6 +793,7 @@ fn what_an_app_has_seen_stays_true_whatever_log_it_reads_later() {
             person_key: TestKeys::public("nobody"),
         };
         assert!(!log.seen().named(&nobody), "{}", case.case);
+        assert!(!log.seen().names(&nobody.principal), "{}", case.case);
         for entry in case.logs.iter().flat_map(|log| vectors.entries_to(log)) {
             let Change::Member { member, .. } = &entry.statement.change else {
                 continue;
@@ -807,6 +808,8 @@ fn what_an_app_has_seen_stays_true_whatever_log_it_reads_later() {
             };
             assert!(log.seen().named(&same_id), "{}", case.case);
             assert!(log.seen().named(&same_key), "{}", case.case);
+            // By id alone, whatever key.
+            assert!(log.seen().names(&member.principal), "{}", case.case);
         }
         let numbers = |person: &LoggedPerson| [person.came, person.gone.map(Gone::seq)];
         let took_effect: BTreeSet<u64> = log.people().flat_map(numbers).flatten().collect();
