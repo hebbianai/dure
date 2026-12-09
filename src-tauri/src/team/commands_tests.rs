@@ -396,7 +396,7 @@ fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
     let listed: String = build.split_whitespace().collect();
     assert!(listed.contains(
-        r#".commands(&["workspaces","query","command","unsent","try_all_again","reset_memory","told","watch","watch_stop","hello",])"#
+        r#".commands(&["workspaces","query","command","unsent","try_all_again","reset_memory","people","told","watch","watch_stop","hello",])"#
     ));
 
     let team: serde_json::Value =
@@ -1416,6 +1416,29 @@ fn a_watch_page_that_could_not_be_checked_makes_the_next_one_start_a_new_run() {
 }
 
 #[test]
+fn a_window_is_shown_a_person_by_a_name_it_can_read_or_by_their_handle() {
+    use dure_team::id::{Handle, RoleName};
+    let person = |name: &str| super::super::membership::Person {
+        member: dure_team::identity::Member {
+            principal: PrincipalId::new("prn-mina").unwrap(),
+            person_key: Organization::new().theo(),
+            role: RoleName::new("organization.member").unwrap(),
+            handle: Handle::new("mina").unwrap(),
+            display_name: name.into(),
+        },
+        gone: false,
+    };
+    let shown = serde_json::to_value(TeamPerson::of(person("Mina Park"))).unwrap();
+    assert_eq!(
+        shown,
+        json!({ "principal": "prn-mina", "name": "Mina Park", "handle": "mina", "role": "organization.member" })
+    );
+    // A name that hides what it holds is not shown: the window has the handle.
+    let hidden = TeamPerson::of(person("Mina\u{200b}"));
+    assert_eq!(hidden.name, None);
+}
+
+#[test]
 fn a_window_is_told_whether_the_system_will_ask_the_person() {
     let organization = Organization::new();
     let shown = TeamWorkspace::of(&organization.member.kept);
@@ -1456,6 +1479,8 @@ fn a_reset_asks_the_person_only_for_a_memory_that_does_not_hold() {
     std::fs::remove_file(journal).unwrap();
     let told = reset(&device, kept, |_, request| {
         assert!(matches!(request.action, Action::ResetMemory));
+        // The workspace by the name the record keeps.
+        assert_eq!(request.workspace, "Harbor");
         Err(PresenceError::Cancelled)
     })
     .unwrap_err();
