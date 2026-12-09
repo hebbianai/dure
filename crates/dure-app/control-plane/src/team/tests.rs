@@ -1078,7 +1078,8 @@ async fn the_home_owner_freezes_and_an_owner_who_is_there_unfreezes() {
 
     host.freeze(organization).await.unwrap();
     host.freeze(organization).await.unwrap();
-    assert_eq!(states(&host.list().await.unwrap()), vec![State::Frozen]);
+    let frozen = || vec![State::Frozen { freeze: 1 }];
+    assert_eq!(states(&host.list().await.unwrap()), frozen());
     let leave = Command::Leave {
         conversation: dure_team::id::ResourceId::new("cnv-general").unwrap(),
     };
@@ -1093,34 +1094,135 @@ async fn the_home_owner_freezes_and_an_owner_who_is_there_unfreezes() {
         host.unfreeze(organization, other).await,
         Err(TeamHostError::NotThe("unfreeze"))
     ));
-    let without_her = signed_command(&created, Command::Unfreeze, &seeds, key, false);
+    let unfreeze = Command::Unfreeze { freeze: 1 };
+    let without_her = signed_command(&created, unfreeze.clone(), &seeds, key, false);
     let refused = host.unfreeze(organization, without_her).await.unwrap();
     assert!(matches!(refused, Err(Refusal::Denied(_))), "{refused:?}");
-    assert_eq!(states(&host.list().await.unwrap()), vec![State::Frozen]);
+    assert_eq!(states(&host.list().await.unwrap()), frozen());
 
-    let with_her = signed_command(&created, Command::Unfreeze, &seeds, key, true);
+    let with_her = signed_command(&created, unfreeze, &seeds, key, true);
     let unfrozen = host.unfreeze(organization, with_her).await.unwrap();
     assert_eq!(unfrozen, Ok(Reply::Done));
     assert_eq!(states(&host.list().await.unwrap()), vec![State::Active]);
 
     let audit = fs::read_to_string(dure_home.path().join("team/home-audit.jsonl")).unwrap();
-    let operations: Vec<String> = audit
+    let rows: Vec<serde_json::Value> = audit
         .lines()
-        .map(|line| {
-            let row: serde_json::Value = serde_json::from_str(line).unwrap();
-            row["operation"].as_str().unwrap().to_string()
-        })
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let operations: Vec<&str> = rows
+        .iter()
+        .map(|row| row["operation"].as_str().unwrap())
         .collect();
     assert_eq!(
         operations,
         ["create", "seal", "freeze", "freeze", "unfreeze"],
         "{audit}"
     );
+    // What her device signed names it, and her, as the store has them.
+    let by = serde_json::json!({ "device": created.device, "principal": created.principal });
+    for row in [&rows[1], &rows[4]] {
+        assert_eq!(row["by"], by, "{row}");
+    }
+    for row in [&rows[0], &rows[2], &rows[3]] {
+        assert!(row.get("by").is_none(), "{row}");
+    }
     let unknown = OrgId::new(format!("org-{}", "0".repeat(32))).unwrap();
     assert!(matches!(
         host.freeze(&unknown).await,
         Err(TeamHostError::Unknown)
     ));
+    host.close().await;
+}
+
+/// An unfreeze answers one freeze. Mina's unfreeze of the first, sent again
+/// after the home owner froze Harbor a second time, opens nothing: Harbor
+/// stays frozen, and only an unfreeze of the second opens it (lead review
+/// of #1514).
+#[tokio::test]
+async fn an_unfreeze_sent_again_opens_no_later_freeze() {
+    use super::host::State;
+    use dure_team::host::Reply;
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let mut seeds = Seeds::default();
+    let founding = signing_founding(&mut seeds);
+    let created = host.create(client(), founding.clone()).await;
+    let created = created.expect("hosted").expect("founded");
+    let sealed = sealing(&created, &founding, &seeds, true);
+    host.seal(&created.organization, sealed)
+        .await
+        .unwrap()
+        .unwrap();
+    let organization = &created.organization;
+    let key = &founding.root.device_key;
+    let signed = |freeze| {
+        let unfreeze = Command::Unfreeze { freeze };
+        signed_command(&created, unfreeze, &seeds, key, true)
+    };
+
+    host.freeze(organization).await.unwrap();
+    let first = signed(1);
+    // The same bytes and the same attestation, as whoever kept them sends them.
+    let again = super::attested::SignedCommand::read(
+        first.client_id.clone(),
+        first.bytes.clone(),
+        first.attestation.clone(),
+    )
+    .expect("a command");
+    let opened = host.unfreeze(organization, first).await.unwrap();
+    assert_eq!(opened, Ok(Reply::Done));
+    host.freeze(organization).await.unwrap();
+    let replayed = host.unfreeze(organization, again).await.unwrap();
+    assert_eq!(replayed, Err(Refusal::FreezeMismatch { freeze: 2 }));
+    let listed = states(&host.list().await.unwrap());
+    assert_eq!(listed, vec![State::Frozen { freeze: 2 }]);
+
+    let second = host.unfreeze(organization, signed(2)).await.unwrap();
+    assert_eq!(second, Ok(Reply::Done));
+    assert_eq!(states(&host.list().await.unwrap()), vec![State::Active]);
+    host.close().await;
+}
+
+/// An unfreeze that names no freeze is no command: it does not read.
+#[test]
+fn an_unfreeze_that_names_no_freeze_does_not_read() {
+    use dure_team::identity::{Attestation, SentCommand};
+    let mut seeds = Seeds::default();
+    let key = seeds.make(12);
+    let organization = OrgId::new(format!("org-{}", "1".repeat(32))).unwrap();
+    let frame = serde_json::to_vec(&serde_json::json!({
+        "frame": "command",
+        "requires": [],
+        "document": { "do": "unfreeze" },
+    }))
+    .unwrap();
+    let client_id = client();
+    let sent = SentCommand {
+        organization: &organization,
+        client_id: &client_id,
+        bytes: &frame,
+    };
+    let device = dure_team::id::DeviceId::new("mdev-mina").unwrap();
+    let attestation = Attestation::sign(&sent, device, true, &seeds, &key).expect("signed");
+    let read = super::attested::SignedCommand::read(client_id, frame, attestation);
+    assert!(read.is_err());
+}
+
+/// A freeze is never kept from an incident: with no route, as when the hub
+/// is off or its home a copy, the home owner still freezes Harbor, and it is
+/// frozen once it is hosted again (lead review of #1514).
+#[tokio::test]
+async fn a_freeze_needs_no_route() {
+    use super::host::State;
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let organization = organization(&host).await;
+    host.set_route(None).await;
+    host.freeze(&organization).await.unwrap();
+    host.set_route(Some(route())).await;
+    let listed = states(&host.list().await.unwrap());
+    assert_eq!(listed, vec![State::Frozen { freeze: 1 }]);
     host.close().await;
 }
 

@@ -88,7 +88,7 @@ impl Host<'_> {
                     within(conversation),
                     Kept::Change,
                 ),
-                Command::Seal { .. } | Command::Unfreeze => {
+                Command::Seal { .. } | Command::Unfreeze { .. } => {
                     (action::ORGANIZATION_MANAGE, organization(), Kept::Each)
                 }
                 Command::Invite { .. } => (action::MEMBER_INVITE, organization(), Kept::Change),

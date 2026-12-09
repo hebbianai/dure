@@ -319,6 +319,17 @@ impl HostFacts for Facts<'_> {
         self.found(frozen.map(|frozen| frozen.unwrap_or(false)))
     }
 
+    fn freezes(&self) -> u64 {
+        let freezes = sql::FREEZES.one(self.connection, [], |row| {
+            let number: i64 = row.get("freeze")?;
+            u64::try_from(number).map_err(|_| StoreError::Corrupt {
+                what: "a freeze number",
+                why: number.to_string(),
+            })
+        });
+        self.found(freezes.map(Option::unwrap_or_default))
+    }
+
     fn person_record(&self, id: &PrincipalId) -> Option<Person> {
         self.found(member::person(self.connection, id))
     }

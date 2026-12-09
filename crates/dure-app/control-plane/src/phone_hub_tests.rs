@@ -1354,6 +1354,10 @@ async fn the_home_owner_founds_lists_freezes_and_deletes_a_team_organization() {
     operation(&service, team_ops::FREEZE, named.clone()).await;
     let listed = operation(&service, team_ops::LIST, json!({ "schemaVersion": 1 })).await;
     assert_eq!(listed["organizations"][0]["state"], "frozen");
+    assert_eq!(
+        listed["organizations"][0]["freeze"], 1,
+        "the freeze to answer"
+    );
     let unsigned = service
         .dispatch(team_ops::UNFREEZE, &named)
         .await
@@ -1397,4 +1401,25 @@ fn team_hosting_is_offered_only_where_the_team_link_may_start() {
     for operation in [team_ops::FREEZE, team_ops::UNFREEZE] {
         assert!(super::OPERATIONS.contains(&operation), "{operation}");
     }
+}
+
+/// An incident is answered with the hub off: the home owner freezes an
+/// organization hosted here all the same, and it is frozen once the hub is
+/// on again (lead review of #1514).
+#[tokio::test]
+async fn the_home_owner_freezes_with_the_hub_off() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    let relay = relay();
+    turn_on(&service, &relay).await;
+    let created = operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+    operation(&service, DISABLE, json!({ "schemaVersion": 1 })).await;
+    let named = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });
+    operation(&service, team_ops::FREEZE, named).await;
+
+    turn_on(&service, &relay).await;
+    let listed = operation(&service, team_ops::LIST, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(listed["organizations"][0]["state"], "frozen");
+    assert_eq!(listed["organizations"][0]["freeze"], 1);
+    service.shutdown().await;
 }

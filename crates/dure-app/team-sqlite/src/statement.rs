@@ -127,7 +127,9 @@ statements! {
     PINNED = "SELECT id FROM organization WHERE one = 1";
     ORGANIZATION = "SELECT kind, person FROM organization WHERE one = 1";
     FROZEN = "SELECT frozen FROM organization WHERE one = 1";
-    SET_FROZEN = "UPDATE organization SET frozen = ?1 WHERE one = 1";
+    FREEZES = "SELECT freeze FROM organization WHERE one = 1";
+    FREEZE = "UPDATE organization SET frozen = 1, freeze = ?1 WHERE one = 1";
+    UNFREEZE = "UPDATE organization SET frozen = 0 WHERE one = 1";
     FOUND_ORGANIZATION = "INSERT INTO organization (one, id, kind, person) VALUES (1, ?1, ?2, ?3)";
 
     PRINCIPAL = "SELECT kind, standing, owner, expires_at_ms FROM principal WHERE id = ?1";

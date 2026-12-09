@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dure_team::frame::Cursor;
@@ -87,8 +88,11 @@ pub(crate) enum State {
     /// Founded, and waiting for its founder to seal it.
     Unsealed,
     Active,
-    /// Frozen by this host: read-only, until an owner opens it again (D0 6).
-    Frozen,
+    /// Frozen by this host: read-only, until an owner opens it again by
+    /// answering this freeze, the newest (D0 6).
+    Frozen {
+        freeze: u64,
+    },
     /// Kept here and not opened, for this reason.
     Unavailable(String),
 }
@@ -392,7 +396,7 @@ impl TeamHost {
         match made {
             Ok(Ok((store, founded))) => {
                 self.hold(&organization, store);
-                self.audit("create", &organization, Some(client_id), now_ms);
+                self.audit("create", &organization, Some(client_id), None, now_ms);
                 Ok(Ok(Created {
                     organization,
                     principal: founded.principal,
@@ -446,9 +450,17 @@ impl TeamHost {
             return Err(TeamHostError::NotThe("seal"));
         }
         let client_id = signed.client_id.clone();
+        let device = signed.attestation.device.clone();
         let sealed = self.run_signed(organization, signed).await?;
         if sealed.is_ok() {
-            self.audit("seal", organization, Some(client_id), (self.clock)());
+            let by = self.signer(organization, device).await;
+            self.audit(
+                "seal",
+                organization,
+                Some(client_id),
+                Some(by),
+                (self.clock)(),
+            );
         }
         Ok(sealed)
     }
@@ -457,18 +469,43 @@ impl TeamHost {
     /// from then on it is read-only, but for what its owners do about an
     /// incident. It takes only away, so it needs no key. One that is frozen
     /// already stays as it is; either way the home audit says it was asked.
+    ///
+    /// It never waits for a route: an incident is answered with the hub off
+    /// or its home copied too. With no route nothing is hosted, so the kept
+    /// store is opened for the freeze alone, and is frozen when it is hosted
+    /// again (lead review of #1514).
     pub(crate) async fn freeze(&self, organization: &OrgId) -> Result<(), TeamHostError> {
-        let store = self.store(organization).await?;
-        let frozen = store.serve(|host, _| Served {
-            answer: Ok(()),
-            changes: freeze(host),
-            effects: Vec::new(),
-        });
-        if let Err(refusal) = frozen.await.map_err(TeamHostError::Store)? {
-            return Err(TeamHostError::Unavailable(format!("{refusal:?}")));
+        match self.route() {
+            Some(_) => freeze_in(&self.store(organization).await?).await?,
+            None => self.freeze_unhosted(organization).await?,
         }
-        self.audit("freeze", organization, None, (self.clock)());
+        self.audit("freeze", organization, None, None, (self.clock)());
         Ok(())
+    }
+
+    /// Freezes an organization while nothing is hosted: its store is opened
+    /// under no route of its own, frozen, and closed again. A route that came
+    /// meanwhile found the store opened and held, and that one is frozen.
+    async fn freeze_unhosted(&self, organization: &OrgId) -> Result<(), TeamHostError> {
+        let _changing = self.changing.lock().await;
+        if let Some(store) = self.open_store(organization)? {
+            return freeze_in(&store).await;
+        }
+        let directory = self.directory(organization)?;
+        let unrouted = Route {
+            server_id: String::new(),
+            relay: String::new(),
+        };
+        let ports = self.ports_for(organization, unrouted);
+        let store = TeamStore::open(&directory, organization.clone(), ports)
+            .await
+            .map_err(|error| match error {
+                StoreError::Missing => TeamHostError::Unfounded,
+                error => TeamHostError::Unavailable(error.to_string()),
+            })?;
+        let frozen = freeze_in(&store).await;
+        let closed = store.close().await.map_err(TeamHostError::Store);
+        frozen.and(closed)
     }
 
     /// Opens again an organization this host froze, with the command an
@@ -479,13 +516,21 @@ impl TeamHost {
         organization: &OrgId,
         signed: SignedCommand,
     ) -> Result<Result<Reply, Refusal>, TeamHostError> {
-        if !matches!(signed.command, Command::Unfreeze) {
+        if !matches!(signed.command, Command::Unfreeze { .. }) {
             return Err(TeamHostError::NotThe("unfreeze"));
         }
         let client_id = signed.client_id.clone();
+        let device = signed.attestation.device.clone();
         let unfrozen = self.run_signed(organization, signed).await?;
         if unfrozen.is_ok() {
-            self.audit("unfreeze", organization, Some(client_id), (self.clock)());
+            let by = self.signer(organization, device).await;
+            self.audit(
+                "unfreeze",
+                organization,
+                Some(client_id),
+                Some(by),
+                (self.clock)(),
+            );
         }
         Ok(unfrozen)
     }
@@ -618,12 +663,13 @@ impl TeamHost {
                     let seen = look(&store, |facts| {
                         let sealed = facts.head().seq > 0;
                         let name = facts.charter().map(|charter| charter.name);
-                        (name, sealed, facts.frozen())
+                        let frozen = facts.frozen().then(|| facts.freezes());
+                        (name, sealed, frozen)
                     });
                     match seen.await {
-                        Ok((name, _, true)) => (name, State::Frozen),
-                        Ok((name, true, false)) => (name, State::Active),
-                        Ok((name, false, false)) => (name, State::Unsealed),
+                        Ok((name, _, Some(freeze))) => (name, State::Frozen { freeze }),
+                        Ok((name, true, None)) => (name, State::Active),
+                        Ok((name, false, None)) => (name, State::Unsealed),
                         Err(error) => (None, State::Unavailable(error.to_string())),
                     }
                 }
@@ -646,7 +692,7 @@ impl TeamHost {
             return Err(TeamHostError::Closed);
         }
         self.remove(organization).await?;
-        self.audit("delete", organization, None, (self.clock)());
+        self.audit("delete", organization, None, None, (self.clock)());
         Ok(())
     }
 
@@ -697,9 +743,26 @@ impl TeamHost {
                 Err(_) => None,
             };
             if unsealed == Some(true) && self.remove(&organization).await.is_ok() {
-                self.audit("expire", &organization, None, now_ms);
+                self.audit("expire", &organization, None, None, now_ms);
             }
         }
+    }
+
+    /// Who signed a command the rules carried out, for the home audit: the
+    /// device its verified attestation names, and the principal that device
+    /// is on record for.
+    async fn signer(&self, organization: &OrgId, device: DeviceId) -> home::Signer {
+        let principal = match self.store(organization).await {
+            Ok(store) => {
+                let of = device.clone();
+                let principal = look(&store, move |facts| {
+                    facts.device_record(&of).map(|record| record.principal)
+                });
+                principal.await.ok().flatten()
+            }
+            Err(_) => None,
+        };
+        home::Signer { device, principal }
     }
 
     /// Adds a row to the home audit. An operation that was carried out
@@ -709,6 +772,7 @@ impl TeamHost {
         operation: &str,
         organization: &OrgId,
         client_id: Option<ClientId>,
+        by: Option<home::Signer>,
         at_ms: i64,
     ) {
         let row = home::Audited {
@@ -716,6 +780,7 @@ impl TeamHost {
             operation: operation.to_string(),
             organization: organization.clone(),
             client_id,
+            by,
         };
         if let Err(error) = self.home.audit(&row) {
             eprintln!("[team-host] Could not add to the home audit: {error}");
@@ -834,16 +899,20 @@ impl TeamHost {
         Ok(stores.get(organization).cloned())
     }
 
+    /// The directory an organization kept here is in.
+    fn directory(&self, organization: &OrgId) -> Result<PathBuf, TeamHostError> {
+        self.home
+            .directory_of(organization)
+            .map_err(|not_kept| match not_kept {
+                NotKept::Missing => TeamHostError::Unknown,
+                NotKept::Refused(why) => TeamHostError::Unavailable(why),
+            })
+    }
+
     /// Opens an organization kept here and holds it. The caller holds
     /// `changing`.
     async fn open_kept(&self, organization: &OrgId) -> Result<TeamStore, TeamHostError> {
-        let directory =
-            self.home
-                .directory_of(organization)
-                .map_err(|not_kept| match not_kept {
-                    NotKept::Missing => TeamHostError::Unknown,
-                    NotKept::Refused(why) => TeamHostError::Unavailable(why),
-                })?;
+        let directory = self.directory(organization)?;
         let route = self.route().ok_or(TeamHostError::NoRoute)?;
         let ports = self.ports_for(organization, route);
         let store = TeamStore::open(&directory, organization.clone(), ports)
@@ -1006,5 +1075,18 @@ fn admission(
             };
             Some((admitted, Vec::new()))
         }
+    }
+}
+
+/// Freezes the organization `store` holds, as its host does by itself.
+async fn freeze_in(store: &TeamStore) -> Result<(), TeamHostError> {
+    let frozen = store.serve(|host, _| Served {
+        answer: Ok(()),
+        changes: freeze(host),
+        effects: Vec::new(),
+    });
+    match frozen.await.map_err(TeamHostError::Store)? {
+        Ok(()) => Ok(()),
+        Err(refusal) => Err(TeamHostError::Unavailable(format!("{refusal:?}"))),
     }
 }

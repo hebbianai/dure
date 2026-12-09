@@ -90,7 +90,7 @@ fn every_command(team: &mut Team) -> Vec<Command> {
             certificate: entry.clone(),
             device_certificate: Box::new(team.device_certificate("theo")),
         },
-        Command::Unfreeze,
+        Command::Unfreeze { freeze: 1 },
         Command::Invite {
             statement: team.invitation("mina", "invite frozen", "organization.member", &[]),
         },
@@ -217,7 +217,7 @@ fn kind(command: &Command) -> usize {
         Command::Leave { .. } => 3,
         Command::AddMember { .. } => 4,
         Command::Seal { .. } => 5,
-        Command::Unfreeze => 6,
+        Command::Unfreeze { .. } => 6,
         Command::Invite { .. } => 7,
         Command::CancelInvite { .. } => 8,
         Command::AnswerJoin { .. } => 9,
@@ -314,6 +314,7 @@ fn every_query_is_answered_while_frozen() {
     assert!(!hello.organization.frozen);
     let written = serde_json::to_value(&hello.organization).expect("written");
     assert!(written.get("frozen").is_none(), "{written}");
+    assert!(written.get("freeze").is_none(), "{written}");
 
     freeze(&mut team);
     assert_eq!(asked(&team), before);
@@ -322,6 +323,7 @@ fn every_query_is_answered_while_frozen() {
         assert!(hello.organization.frozen, "{name}");
         let written = serde_json::to_value(&hello.organization).expect("written");
         assert_eq!(written["frozen"], true);
+        assert_eq!(written["freeze"], 1, "the freeze an unfreeze answers");
     }
 }
 
@@ -374,7 +376,7 @@ fn owners_act_and_anyone_leaves_while_frozen() {
     assert_eq!(team.run("sam", &team.leaving("sam")), Ok(Reply::Done));
 
     // Signed, without her there, it stays frozen; nor does anyone else open it.
-    let unfreeze = Command::Unfreeze;
+    let unfreeze = Command::Unfreeze { freeze: 1 };
     let unsigned = team.run_attested("mina", Attested::Signed, &unfreeze);
     assert_eq!(unsigned, Err(Refusal::Denied(DenyReason::NeedsPresence)));
     let refused = team.run("ada", &unfreeze);
@@ -391,6 +393,12 @@ fn owners_act_and_anyone_leaves_while_frozen() {
     let policy = team.policy.clone();
     assert!(team.host.freeze(&policy));
     assert!(!team.host.freeze(&policy), "frozen once");
+    let hello = team.hello("mina").expect("greeted");
+    assert_eq!(
+        hello.organization.freeze,
+        Some(2),
+        "the freeze after the last"
+    );
 }
 
 /// Someone who is gone is told that first, with the proof. Someone who waits
@@ -445,7 +453,8 @@ fn nobody_joins_while_frozen() {
     let invited = team.run("mina", &Command::Invite { statement: invite });
     assert_eq!(invited, Err(Refusal::Frozen));
 
-    assert_eq!(team.run("mina", &Command::Unfreeze), Ok(Reply::Done));
+    let unfreeze = Command::Unfreeze { freeze: 1 };
+    assert_eq!(team.run("mina", &unfreeze), Ok(Reply::Done));
     assert!(
         team.host
             .opened(&policy, &kai.invite, support::world::NOW)
@@ -494,13 +503,53 @@ fn a_watch_keeps_going_while_frozen() {
     assert!(matches!(ended, Err(Refusal::Revoked { .. })), "{ended:?}");
 }
 
-/// Unfreezing is written as D0 6 says: a command with nothing but its name.
+/// Unfreezing is written as D0 6 says: the command names the freeze it
+/// answers, and one that names none does not read.
 #[test]
 fn unfreeze_is_written_as_d0_says() {
-    let written = serde_json::to_value(Command::Unfreeze).expect("written");
-    assert_eq!(written, serde_json::json!({ "do": "unfreeze" }));
+    let unfreeze = Command::Unfreeze { freeze: 3 };
+    let written = serde_json::to_value(&unfreeze).expect("written");
+    assert_eq!(
+        written,
+        serde_json::json!({ "do": "unfreeze", "freeze": 3 })
+    );
     let read: Command = serde_json::from_value(written).expect("read");
-    assert_eq!(read, Command::Unfreeze);
+    assert_eq!(read, unfreeze);
+    let unnamed = serde_json::json!({ "do": "unfreeze" });
+    assert!(serde_json::from_value::<Command>(unnamed).is_err());
+}
+
+/// An unfreeze answers one freeze. Sent again after a later freeze, the
+/// same command, signed with Mina there, opens nothing: Harbor stays frozen,
+/// and she is told the newest freeze. An unfreeze of a freeze to come is
+/// refused too, and one only an owner may send tells nobody else anything.
+#[test]
+fn an_unfreeze_opens_only_the_freeze_it_answers() {
+    let Harbor { mut team, .. } = harbor();
+    freeze(&mut team);
+    let first = Command::Unfreeze { freeze: 1 };
+    assert_eq!(team.run("mina", &first), Ok(Reply::Done));
+    freeze(&mut team);
+    assert_eq!(
+        team.hello("mina").expect("greeted").organization.freeze,
+        Some(2)
+    );
+
+    let written = team.host.written();
+    let replayed = team.run("mina", &first);
+    assert_eq!(replayed, Err(Refusal::FreezeMismatch { freeze: 2 }));
+    let ahead = team.run("mina", &Command::Unfreeze { freeze: 3 });
+    assert_eq!(ahead, Err(Refusal::FreezeMismatch { freeze: 2 }));
+    let member = team.run("theo", &Command::Unfreeze { freeze: 2 });
+    assert!(matches!(member, Err(Refusal::Denied(_))), "{member:?}");
+    assert_eq!(team.host.written(), written, "nothing is written");
+    assert!(team.hello("mina").expect("greeted").organization.frozen);
+
+    assert_eq!(
+        team.run("mina", &Command::Unfreeze { freeze: 2 }),
+        Ok(Reply::Done)
+    );
+    assert!(!team.hello("mina").expect("greeted").organization.frozen);
 }
 
 /// A host restored from an older copy lost Vera's removal, and is frozen for

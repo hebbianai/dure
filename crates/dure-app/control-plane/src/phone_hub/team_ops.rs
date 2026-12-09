@@ -164,16 +164,21 @@ fn listed_json(listed: &Listed, failed: &[String]) -> Value {
     let (state, detail) = match &listed.state {
         State::Unsealed => ("unsealed", None),
         State::Active => ("active", None),
-        State::Frozen => ("frozen", None),
+        State::Frozen { .. } => ("frozen", None),
         State::Unavailable(why) => ("unavailable", Some(why.clone())),
     };
-    json!({
+    let mut row = json!({
         "organizationId": listed.organization,
         "name": listed.name,
         "state": state,
         "detail": detail,
         "storeFailed": failed.iter().any(|id| id == listed.organization.as_str()),
-    })
+    });
+    // The freeze an owner's unfreeze answers.
+    if let State::Frozen { freeze } = listed.state {
+        row["freeze"] = json!(freeze);
+    }
+    row
 }
 
 fn team_error(error: TeamHostError) -> BackendDispatchError {

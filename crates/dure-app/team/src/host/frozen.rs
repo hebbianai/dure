@@ -13,20 +13,24 @@
 //!   gets back a removal it lost;
 //! - joins are refused too.
 //!
-//! Only an owner, present at their device, opens it again.
+//! Only an owner, present at their device, opens it again, and only by
+//! answering the newest freeze: each freeze has a number, the one after the
+//! last, and an unfreeze names the one it answers. So an unfreeze signed for
+//! one freeze, sent again, opens no later one (lead review of #1514).
 
 use super::decide::Draft;
 use super::{Change, Command, Host, Refusal, Reply};
 use crate::names::action;
 use crate::policy::Actor;
 
-/// What its host writes to freeze the organization: nothing when it is
-/// frozen already.
+/// What its host writes to freeze the organization, as the freeze after the
+/// last: nothing when it is frozen already.
 pub fn freeze(host: &Host<'_>) -> Vec<Change> {
     if host.facts.frozen() {
         Vec::new()
     } else {
-        vec![Change::Freeze]
+        let number = host.facts.freezes() + 1;
+        vec![Change::Freeze { number }]
     }
 }
 
@@ -39,7 +43,7 @@ pub fn freeze(host: &Host<'_>) -> Vec<Change> {
 pub fn goes_on_frozen(command: &Command) -> bool {
     matches!(
         command,
-        Command::Unfreeze
+        Command::Unfreeze { .. }
             | Command::RemoveMember { .. }
             | Command::LeaveOrganization { .. }
             | Command::Moderate { .. }
@@ -61,11 +65,17 @@ impl Host<'_> {
 }
 
 impl Draft<'_> {
-    /// Opens the organization again, as an owner present at their device.
-    /// One that is not frozen stays as it is.
-    pub(super) fn unfreeze(&mut self, actor: &Actor) -> Result<Reply, Refusal> {
+    /// Opens the organization again, as an owner present at their device,
+    /// answering the newest freeze. Who may not manage it is told nothing of
+    /// its freezes. An unfreeze of another freeze is refused with the newest
+    /// number; the same unfreeze sent again leaves it open.
+    pub(super) fn unfreeze(&mut self, actor: &Actor, freeze: u64) -> Result<Reply, Refusal> {
         let organization = self.host.organization_ref();
         self.allow(actor, action::ORGANIZATION_MANAGE, &organization)?;
+        let newest = self.host.facts.freezes();
+        if freeze != newest {
+            return Err(Refusal::FreezeMismatch { freeze: newest });
+        }
         if self.host.facts.frozen() {
             self.changes.push(Change::Unfreeze);
         }

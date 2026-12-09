@@ -636,7 +636,10 @@ async fn the_same_requests_get_the_same_answers() {
                         },
                         ..caller("prn-mina", script.now_ms)
                     };
-                    let opened = both.run(&mina, &Command::Unfreeze).await;
+                    let unfreeze = Command::Unfreeze {
+                        freeze: both.memory.freezes(),
+                    };
+                    let opened = both.run(&mina, &unfreeze).await;
                     assert_eq!(opened, Ok(Reply::Done));
                 }
                 _ => {}
@@ -1046,6 +1049,7 @@ fn host_lookups(
     now_ms: i64,
 ) {
     assert_eq!(memory.frozen(), store.frozen(), "frozen");
+    assert_eq!(memory.freezes(), store.freezes(), "freezes");
     let organization = [LimitPlace::Organization, LimitPlace::Unknown].into_iter();
     let places = organization
         .chain(
