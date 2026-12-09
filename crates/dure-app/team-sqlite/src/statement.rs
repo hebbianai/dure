@@ -178,21 +178,25 @@ statements! {
     /// The channels whose names look like one, among the objects someone
     /// holds a row of their own on. It starts from their rows, so what it costs
     /// tells nothing of anyone else's channels: `CROSS JOIN` keeps that order
-    /// whatever SQLite comes to think of the tables.
+    /// whatever SQLite comes to think of the tables, and each channel is found
+    /// by its key, which never misses, before its look is compared (`+` keeps
+    /// an index of looks out of it: how far a miss there reads would tell of
+    /// the looks of others' channels).
     OWN_CHANNELS_LIKE =
         "SELECT DISTINCT own.object_id FROM relation AS own
          CROSS JOIN conversation AS channel ON channel.id = own.object_id
          WHERE own.principal = ?1 AND own.object_kind = ?2
-           AND channel.name_looks = looks_like(?3)
+           AND +channel.name_looks = looks_like(?3)
          ORDER BY own.object_id LIMIT ?4";
     /// The channels whose names look like one, among the objects of one kind
-    /// on which one set has one role. It starts from that set's rows.
+    /// on which one set has one role. It starts from that set's rows, and
+    /// finds each channel as the one before.
     SET_CHANNELS_LIKE =
         "SELECT DISTINCT given.object_id FROM relation AS given
          CROSS JOIN conversation AS channel ON channel.id = given.object_id
          WHERE given.set_kind = ?1 AND given.set_id = ?2 AND given.set_role = ?3
            AND given.object_kind = ?4 AND given.role = ?5
-           AND channel.name_looks = looks_like(?6)
+           AND +channel.name_looks = looks_like(?6)
          ORDER BY given.object_id LIMIT ?7";
     DM_BETWEEN = "SELECT id FROM conversation WHERE party = ?1 AND other_party = ?2";
     PUT_CONVERSATION =

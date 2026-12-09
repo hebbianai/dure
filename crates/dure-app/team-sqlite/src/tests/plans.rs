@@ -102,11 +102,12 @@ async fn listing_conversations_costs_the_same_however_many_others_have() {
 }
 
 /// Finding the channels that look like a name, among what someone may read,
-/// costs what they and their sets hold: the same however many private channels
-/// of that look others keep from them. Each of those has a member and lets the
-/// organization's owners moderate, as every channel does.
+/// costs what they and their sets hold: the same with private channels others
+/// keep from them as without, whatever those are called and wherever their ids
+/// come. Each of those has a member and lets the organization's owners
+/// moderate, as every channel does.
 #[tokio::test]
-async fn names_cost_the_same_however_many_look_alikes_others_keep() {
+async fn names_cost_the_same_whatever_others_keep() {
     let directory = tempfile::tempdir().expect("a directory");
     let store = harbor(&directory).await;
     let made = store.run(caller("prn-mina", NOW), channel("plans")).await;
@@ -114,15 +115,19 @@ async fn names_cost_the_same_however_many_look_alikes_others_keep() {
         made.expect("served"),
         Ok(Reply::Conversation { .. })
     ));
+    // A look-alike of what is asked, and names that come before and after it,
+    // under ids before and after any the host gives.
+    let names = ["pl\u{430}ns", "aardvark", "zebra", "\u{ff5a}"];
     let zoes = |from: usize, to: usize| {
         let kept = (from..to).flat_map(|number| {
-            let id = format!("cnv-kept-{number:06}");
+            let prefix = if number % 2 == 0 { "0" } else { "zz" };
+            let id = format!("cnv-{prefix}-{number:06}");
             let on = resource("conversation", &id);
             let channel = Change::PutConversation(Conversation {
                 id: ResourceId::new(id).expect("an id"),
                 kind: ConversationKind::Channel,
                 visibility: Visibility::Private,
-                name: Some("pl\u{430}ns".to_string()),
+                name: Some(names[number % names.len()].to_string()),
                 parties: None,
                 last_seq: 0,
                 purged_through: 0,
@@ -173,10 +178,11 @@ async fn names_cost_the_same_however_many_look_alikes_others_keep() {
             work
         })
     };
-    stored(&store, zoes(0, 10)).await.expect("stored");
-    let few = [work("prn-theo").await, work("prn-mina").await];
-    stored(&store, zoes(10, 2_000)).await.expect("stored");
-    assert_eq!([work("prn-theo").await, work("prn-mina").await], few);
+    let none = [work("prn-theo").await, work("prn-mina").await];
+    stored(&store, zoes(0, 8)).await.expect("stored");
+    assert_eq!([work("prn-theo").await, work("prn-mina").await], none);
+    stored(&store, zoes(8, 2_000)).await.expect("stored");
+    assert_eq!([work("prn-theo").await, work("prn-mina").await], none);
 }
 
 /// Each thing that happens drops what is too old. That costs what goes, and not
