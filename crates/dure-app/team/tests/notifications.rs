@@ -6,7 +6,9 @@ mod support;
 use dure_team::admission::{CounterKey, Limit, LimitPlace, MEMBER_ALERTS, MEMBER_RELAY_ALERTS};
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Answer, Change, Chosen, Command, HostFacts, Query, Refusal, Reply};
-use dure_team::id::{DeviceId, PrincipalKind, RelationId, ResourceId, ResourceKind, RoleName};
+use dure_team::id::{
+    DeviceId, KeystoreClass, PrincipalKind, RelationId, ResourceId, ResourceKind, RoleName,
+};
 use dure_team::memory::LinkRefusal;
 use dure_team::notify::{
     Level, MAX_FOLLOWERS_ALERTED, MAX_FOLLOWERS_READ, MAX_MUTED, NotificationPref,
@@ -14,7 +16,9 @@ use dure_team::notify::{
 use dure_team::policy::{Condition, DenyReason, RelationRow, Subject};
 use dure_team::principal::{DeviceFacts, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
-use support::world::{HARBOR, NOW, World, agent, caller, conversation, member_row, org, principal};
+use support::world::{
+    HARBOR, NOW, World, agent, caller, conversation, device_of, member_row, org, principal,
+};
 
 const MINUTE: i64 = 60_000;
 
@@ -414,6 +418,7 @@ fn someone_whose_place_holds_only_on_their_devices_is_reached_all_the_same() {
         principal: principal("prn-zoe"),
         standing,
         expires_at_ms: None,
+        keystore: KeystoreClass::new("os_bound").expect("valid"),
     };
     let bound = RelationRow {
         condition: Condition {
@@ -490,11 +495,14 @@ fn on_her_laptop(world: &mut World, others: usize, standing: Standing, until: Op
         principal: principal("prn-zoe"),
         standing,
         expires_at_ms,
+        keystore: KeystoreClass::new("os_bound").expect("valid"),
     };
     let laptop = DeviceId::new("mdev-zoe-9").expect("valid");
     let facts = world.host.policy_facts();
-    for nth in 0..others {
-        let id = DeviceId::new(format!("mdev-zoe-{nth}")).expect("valid");
+    // The first is the one she has in any organization made here.
+    let first = std::iter::once(device_of("prn-zoe"));
+    let more = (1..others).map(|nth| DeviceId::new(format!("mdev-zoe-{nth}")).expect("valid"));
+    for id in first.chain(more) {
         facts.add_device(id, device(standing, until));
     }
     facts.add_device(laptop.clone(), device(Standing::Active, None));

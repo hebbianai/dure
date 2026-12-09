@@ -17,7 +17,8 @@ async fn no_statement_reads_a_whole_table_or_sorts_and_no_index_is_idle() {
                 let steps = statement.plan(connection).expect("a plan");
                 (statement.name(), steps)
             };
-            let plans: Vec<_> = ALL.iter().map(plan).collect();
+            let every = ALL.iter().chain(crate::member::statement::ALL);
+            let plans: Vec<_> = every.map(plan).collect();
             // The ones the schema names. The others hold a key.
             let named = "SELECT name FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL";
             let mut named = connection.prepare(named).expect("the indexes");

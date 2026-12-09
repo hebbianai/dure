@@ -8,6 +8,16 @@ use crate::names::{action, role};
 use crate::policy::{Actor, SetRef, Subject};
 use crate::resource::ResourceRef;
 
+/// The role of someone in a conversation, by whether they take part in the
+/// organization's conversations or only view it.
+fn place(takes_part: bool) -> &'static str {
+    if takes_part {
+        role::CONVERSATION_MEMBER
+    } else {
+        role::CONVERSATION_VIEWER
+    }
+}
+
 impl Draft<'_> {
     /// The role a person holds in a conversation someone else puts them
     /// in: a member's when they take part in the organization's
@@ -15,11 +25,15 @@ impl Draft<'_> {
     /// So nobody gains by being added, or written to, what the
     /// organization did not give them.
     fn place_of(&self, person: &PrincipalId) -> &'static str {
-        if self.takes_part(person) {
-            role::CONVERSATION_MEMBER
-        } else {
-            role::CONVERSATION_VIEWER
-        }
+        place(self.takes_part(person))
+    }
+
+    /// The role someone who becomes `role` in the organization holds in a
+    /// conversation they are put in.
+    pub(super) fn place_as(&self, role: &RoleName) -> &'static str {
+        let person = PrincipalKind::known(PrincipalKind::PERSON);
+        let creates = action::of(action::CONVERSATION_CREATE);
+        place(self.host.policy.role_grants(role, &person, &creates))
     }
 
     /// Gives `person` the place in a direct conversation that the
@@ -111,7 +125,11 @@ impl Draft<'_> {
                 object: organization.clone(),
                 role,
             };
-            self.grant(Subject::Set(set), role::CONVERSATION_MODERATOR, &channel)?;
+            self.grant(
+                Subject::Set(set),
+                role::of(role::CONVERSATION_MODERATOR),
+                &channel,
+            )?;
         }
         if visibility == Visibility::Open {
             // What an open channel gives the organization: its own rows, on
@@ -124,7 +142,7 @@ impl Draft<'_> {
                     object: organization.clone(),
                     role: role::of(members),
                 };
-                self.grant(Subject::Set(set), gives, &channel)?;
+                self.grant(Subject::Set(set), role::of(gives), &channel)?;
             }
         }
         Ok(Reply::Conversation { id: id.clone() })

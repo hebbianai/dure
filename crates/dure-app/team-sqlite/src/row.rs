@@ -77,14 +77,14 @@ where
     T::try_from(text).map_err(|why| StoreError::corrupt(column, why))
 }
 
-fn token<T>(row: &Row<'_>, column: &'static str) -> Result<T, StoreError>
+pub(crate) fn token<T>(row: &Row<'_>, column: &'static str) -> Result<T, StoreError>
 where
     T: TryFrom<String, Error = InvalidToken>,
 {
     parsed(column, row.get(column)?)
 }
 
-fn maybe_token<T>(row: &Row<'_>, column: &'static str) -> Result<Option<T>, StoreError>
+pub(crate) fn maybe_token<T>(row: &Row<'_>, column: &'static str) -> Result<Option<T>, StoreError>
 where
     T: TryFrom<String, Error = InvalidToken>,
 {
@@ -92,19 +92,25 @@ where
     text.map(|text| parsed(column, text)).transpose()
 }
 
-fn number(row: &Row<'_>, column: &'static str) -> Result<u64, StoreError> {
+pub(crate) fn number(row: &Row<'_>, column: &'static str) -> Result<u64, StoreError> {
     let number: i64 = row.get(column)?;
     u64::try_from(number).map_err(|why| StoreError::corrupt(column, why))
 }
 
 /// One of a few values, by its name. A name this build does not know is
 /// read as that type reads it.
-fn named<T: DeserializeOwned>(row: &Row<'_>, column: &'static str) -> Result<T, StoreError> {
+pub(crate) fn named<T: DeserializeOwned>(
+    row: &Row<'_>,
+    column: &'static str,
+) -> Result<T, StoreError> {
     serde_json::from_value(Value::String(row.get(column)?))
         .map_err(|why| StoreError::corrupt(column, why))
 }
 
-fn decoded<T: DeserializeOwned>(row: &Row<'_>, column: &'static str) -> Result<T, StoreError> {
+pub(crate) fn decoded<T: DeserializeOwned>(
+    row: &Row<'_>,
+    column: &'static str,
+) -> Result<T, StoreError> {
     let text: String = row.get(column)?;
     serde_json::from_str(&text).map_err(|why| StoreError::corrupt(column, why))
 }
@@ -131,6 +137,7 @@ pub(crate) fn device(row: &Row<'_>) -> Result<DeviceFacts, StoreError> {
         principal: token(row, "principal")?,
         standing: named(row, "standing")?,
         expires_at_ms: row.get("expires_at_ms")?,
+        keystore: token(row, "keystore")?,
     })
 }
 

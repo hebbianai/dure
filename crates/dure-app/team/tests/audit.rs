@@ -12,17 +12,18 @@ use dure_team::audit::{
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Answer, AuditPage, Caller, Command, Query, Refusal, Reply};
 use dure_team::id::{
-    DeviceId, LimitKind, PrincipalId, PrincipalKind, RelationId, ResourceId, ResourceKind, RoleName,
+    DeviceId, KeystoreClass, LimitKind, PrincipalId, PrincipalKind, RelationId, ResourceId,
+    ResourceKind, RoleName,
 };
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::{Condition, Context, DenyReason, RelationRow, Subject};
+use dure_team::policy::{Attested, Condition, Context, DenyReason, RelationRow, Subject};
 use dure_team::principal::{DeviceFacts, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 use serde::Deserialize;
 use support::world::{
     HARBOR, NOW, World, agent, caller, caller_at, caller_when, conversation, member_row, org,
-    principal,
+    principal, put_on_device,
 };
 
 #[derive(Deserialize)]
@@ -406,7 +407,7 @@ fn whoever_may_read_the_audit_is_not_recorded_reading_and_writing() {
     let unconfirmed = Caller {
         context: Context {
             now_ms: NOW,
-            attested: false,
+            attested: Attested::No,
         },
         ..caller("prn-mina")
     };
@@ -456,6 +457,7 @@ fn whoever_may_read_the_audit_is_not_recorded_reading_and_writing() {
                 principal: principal("prn-zoe"),
                 standing: Standing::Active,
                 expires_at_ms: None,
+                keystore: KeystoreClass::new("os_bound").expect("valid"),
             },
         );
     }
@@ -505,6 +507,7 @@ fn each_device_of_a_reader_is_recorded_on_its_own() {
                 principal: principal("prn-theo"),
                 standing: Standing::Active,
                 expires_at_ms: None,
+                keystore: KeystoreClass::new("os_bound").expect("valid"),
             },
         );
     }
@@ -536,6 +539,22 @@ fn each_device_of_a_reader_is_recorded_on_its_own() {
             Some("mdev-theo-1".to_string()),
             Some("mdev-theo-2".to_string())
         ]
+    );
+}
+
+/// What someone reads is not recorded where the audit is theirs to read.
+/// Where other programs can use their key it is not, also for an owner.
+#[test]
+fn an_owner_is_recorded_on_a_device_that_can_confirm_nothing() {
+    let mut world = general();
+    let mut from = world.host.audit().len();
+    world.ask("prn-mina", timeline("general")).expect("read");
+    assert!(recorded(&world, &mut from).is_empty());
+    put_on_device(&mut world.host, "prn-mina", KeystoreClass::OS_UNBOUND);
+    world.ask("prn-mina", timeline("general")).expect("read");
+    assert_eq!(
+        recorded(&world, &mut from),
+        ["prn-mina conversation.read general"]
     );
 }
 
@@ -590,6 +609,7 @@ fn what_an_agent_does_is_recorded_with_the_people_it_was_working_for() {
             principal: principal("prn-theo"),
             standing: Standing::Active,
             expires_at_ms: None,
+            keystore: KeystoreClass::new("os_bound").expect("valid"),
         },
     );
     let through = Caller {
@@ -638,16 +658,18 @@ fn a_denial_is_recorded_once_per_window_whoever_was_denied() {
         world.ask("prn-mina", timeline("theirs")),
         Err(no_grant.clone())
     );
-    // A device that does not hold the organization's key is another
-    // reason, and so another entry.
-    let mut unattested = caller("prn-mina");
-    unattested.context.attested = false;
+    // What comes from no device is another reason, and so another entry. It
+    // says that Mina is there, and that counts for nothing.
+    let deviceless = Caller {
+        device: None,
+        ..caller("prn-mina")
+    };
     let audit = Query::Audit {
         after: 0,
         limit: 10,
     };
     assert_eq!(
-        world.host.ask(&world.policy, &unattested, &audit),
+        world.host.ask(&world.policy, &deviceless, &audit),
         Err(Refusal::Denied(DenyReason::NeedsAttestation))
     );
     assert_eq!(
@@ -1097,6 +1119,7 @@ fn a_search_of_everything_is_recorded_when_it_covers_anything() {
             expires_at_ms: Some(NOW + 1),
         },
     );
+    put_on_device(&mut world.host, "prn-ines", KeystoreClass::OS_BOUND);
     let searches = |world: &World, at: i64| {
         let asker = caller_when("prn-ines", at);
         let asked = world.host.ask(&world.policy, &asker, &everywhere);

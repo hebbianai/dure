@@ -65,14 +65,7 @@ impl Draft<'_> {
             .owner_of(&actor.principal)
             .unwrap_or_else(|| actor.principal.clone());
         let gate = self.storage_gate(&MEMBER_STORAGE, &member);
-        let admission = self.admission(&gate, kibibytes(received.bytes));
-        if !admission.is_accepted() {
-            return Err(Refusal::Limited {
-                limit: gate.key.limit,
-                digest: false,
-                until_ms: admission.until_ms(),
-            });
-        }
+        self.admitted(&gate, kibibytes(received.bytes))?;
 
         let id = self.ids.attachment();
         self.changes.push(Change::PutUpload(Upload {
