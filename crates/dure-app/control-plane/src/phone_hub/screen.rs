@@ -50,10 +50,6 @@ impl Published for FromScreen {
 
 pub(super) struct ScreenHost {
     pub(super) link: Arc<HubLink>,
-    #[expect(
-        dead_code,
-        reason = "phones ask the screen with its launch offer in #1246 S2b PR 3"
-    )]
     pub(super) published: Arc<FromScreen>,
     pub(super) widths: Arc<TerminalWidths>,
     /// This backend's generation, which the screen's hello names.

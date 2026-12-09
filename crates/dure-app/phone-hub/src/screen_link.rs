@@ -102,3 +102,7 @@ impl Write for UntilStream {
 #[cfg(test)]
 #[path = "screen_link/link_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "screen_link/round_trip_tests.rs"]
+mod round_trip_tests;

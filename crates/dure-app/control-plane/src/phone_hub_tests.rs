@@ -1128,6 +1128,89 @@ async fn a_backend_that_cannot_host_yet_tries_again() {
     service.shutdown().await;
 }
 
+/// A screen that answers the change list, and says so.
+struct ChangeLists(std::sync::Mutex<mpsc::Sender<Value>>);
+
+impl screen_link::screen::Answers for ChangeLists {
+    fn serves(&self) -> Vec<String> {
+        vec![
+            <dure_hub_protocol::HubGitStatusResult as dure_phone_hub::roundtrip::RoundTrip>::PREFIX
+                .into(),
+        ]
+    }
+
+    fn answer(&self, _: &str, stream: std::os::unix::net::UnixStream) {
+        let asked = self.0.lock().unwrap().clone();
+        screen_link::screen::answer_round_trip(stream, |question, _| {
+            let _ = asked.send(question);
+            dure_hub_protocol::HubGitStatusResult::refused("from the desktop's screen")
+        });
+    }
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        Err("this screen answers the change list only".to_string())
+    }
+
+    fn terminal_widths(&self, _: Snapshot) {}
+}
+
+/// What only the desktop answers reaches the phone from the owner's screen:
+/// the launch offer it published and the change list it reads. With no
+/// screen, the phone hears at once that nobody can answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phone_asks_the_owners_screen_what_only_it_answers() {
+    use dure_hub_protocol::hello::GitStatusWant;
+    use dure_hub_protocol::launch_offer::HubLaunchOffer;
+    use dure_phone_hub::roundtrip::RoundTrip as _;
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let phone = Phone::pair(&service).await;
+    let change_list = async || -> dure_hub_protocol::HubGitStatusResult {
+        phone
+            .ask(HubRequest::GitStatus {
+                session_id: "session-1".into(),
+                want: GitStatusWant::Changes,
+            })
+            .await
+    };
+    assert_eq!(
+        change_list().await,
+        dure_hub_protocol::HubGitStatusResult::undeliverable()
+    );
+
+    let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    let socket = PathBuf::from(status["screen"]["socket"].as_str().unwrap());
+    let (told, asked) = mpsc::channel();
+    let screen = tokio::task::spawn_blocking(move || {
+        screen_link::screen::attach(
+            Arc::new(Socket(socket)),
+            "stable",
+            GENERATION,
+            Arc::new(ChangeLists(std::sync::Mutex::new(told))),
+            |_| {},
+        )
+    })
+    .await
+    .unwrap()
+    .expect("the owner's screen");
+    screen.publish_launch_offer(HubLaunchOffer::published(Vec::new(), Vec::new()));
+    until("the phone gets the launch offer", async || {
+        let offer: HubLaunchOffer = phone.ask(HubRequest::LaunchOffer).await;
+        offer.published
+    })
+    .await;
+
+    assert_eq!(
+        change_list().await,
+        dure_hub_protocol::HubGitStatusResult::refused("from the desktop's screen")
+    );
+    let question = asked.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(question["session_id"], "session-1");
+    assert_eq!(question["intent"], "read");
+    drop(screen);
+    service.shutdown().await;
+}
+
 /// The home owner's app founds, lists and deletes a team organization over
 /// the backend transport. Its members reach it under the team's own name at
 /// the relay, never the phones', and only once the hub's relay is on.

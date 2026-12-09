@@ -141,7 +141,7 @@ fn main() {
     // The team space's commands, reached only by the windows of the `team`
     // capability (`src/team/commands_tests.rs` checks the list).
     let team = InlinedPlugin::new()
-        .commands(&["workspaces", "command", "told", "watch", "watch_stop", "hello"])
+        .commands(&["workspaces", "query", "command", "told", "watch", "watch_stop", "hello"])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
     tauri_build::try_build(
         tauri_build::Attributes::new()
