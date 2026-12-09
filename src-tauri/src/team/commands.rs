@@ -145,6 +145,7 @@ impl From<Failed> for TeamError {
             ClientError::TooLarge => (TOO_LARGE, None),
             ClientError::Frame => (HOST_ERROR, None),
             ClientError::Hub(_) => (UNREACHABLE, None),
+            ClientError::Removed => (REMOVED, None),
             // Read as the core's refusal, which keeps only its reason. One
             // that is not a refusal at all is the host's error.
             ClientError::Refused(document) => match serde_json::from_value::<Refusal>(document) {

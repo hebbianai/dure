@@ -560,3 +560,196 @@ fn a_persons_reply_in_an_agents_thread_verifies_by_the_roots_name() {
         .unwrap();
     assert_eq!(checked.dropped, 1);
 }
+
+#[test]
+fn a_signed_reply_a_dm_and_an_edit_with_mentions_are_shown_as_signed() {
+    let organization = Organization::new();
+    let (_host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let channel = conversation(ConversationKind::Channel);
+    let dm = conversation(ConversationKind::Dm);
+
+    // A reply under a top-level message.
+    let root = signed(
+        &organization,
+        &channel,
+        organization.head(),
+        1,
+        "a question",
+        None,
+    );
+    let reply = client
+        .sign(
+            kept,
+            &channel,
+            Some(&root),
+            None,
+            post_command("an answer", Some(1)),
+            10,
+        )
+        .unwrap();
+    let reply = kept_post(&organization, &reply, 2);
+    let checked = client
+        .check_messages(kept, &channel, vec![reply.clone()], Some(&root))
+        .unwrap();
+    assert_eq!(signed_messages(&checked), std::slice::from_ref(&reply));
+
+    // A direct message.
+    let in_dm = client
+        .sign(kept, &dm, None, None, post_command("between us", None), 11)
+        .unwrap();
+    let in_dm = kept_post(&organization, &in_dm, 3);
+    let checked = client
+        .check_messages(kept, &dm, vec![in_dm.clone()], None)
+        .unwrap();
+    assert_eq!(signed_messages(&checked), [in_dm]);
+
+    // An edit of a post that names someone: it says them still.
+    let mut naming = post_command("see this, Ada", None);
+    if let Command::Post { mentions, .. } = &mut naming {
+        mentions.push(PrincipalId::new(OWNER).unwrap());
+    }
+    let naming = client.sign(kept, &channel, None, None, naming, 12).unwrap();
+    let original = kept_post(&organization, &naming, 4);
+    let edit = Command::Edit {
+        conversation: channel.id.clone(),
+        seq: 4,
+        body: "see this now, Ada".into(),
+        signed: None,
+    };
+    let Command::Edit {
+        signed: Some(edited),
+        ..
+    } = client
+        .sign(kept, &channel, None, Some(&original), edit, 13)
+        .unwrap()
+    else {
+        panic!("a signed edit");
+    };
+    let mut after = original.clone();
+    after.body = "see this now, Ada".into();
+    after.signed = Some(SignedAs {
+        log: edited.log,
+        signature: dure_team::identity::MessageSignature {
+            version: Version {
+                by: kept.joined().device.clone(),
+                revision: 1,
+                edited_at_ms: Some(13),
+                deleted_at_ms: None,
+            },
+            value: edited.signature,
+        },
+    });
+    let checked = client
+        .check_messages(kept, &channel, vec![after.clone()], None)
+        .unwrap();
+    assert_eq!(signed_messages(&checked), [after]);
+}
+
+#[test]
+fn what_does_not_fit_its_place_or_thread_is_not_signed() {
+    let organization = Organization::new();
+    let (_host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let channel = conversation(ConversationKind::Channel);
+    let mut design = conversation(ConversationKind::Channel);
+    design.id = ResourceId::new("design").unwrap();
+
+    let root = signed(&organization, &channel, organization.head(), 1, "q", None);
+    let reply = signed(
+        &organization,
+        &channel,
+        organization.head(),
+        2,
+        "a",
+        Some(&root),
+    );
+    // A reply's thread begins with its root, never with the reply.
+    assert_eq!(
+        client.sign(
+            kept,
+            &channel,
+            Some(&reply),
+            None,
+            post_command("b", Some(2)),
+            1
+        ),
+        Err(ClientError::NotSigned)
+    );
+    // A message of one conversation, edited as if in another.
+    let mut in_design = signed(&organization, &design, organization.head(), 3, "x", None);
+    in_design.conversation = design.id.clone();
+    let edit = Command::Edit {
+        conversation: design.id.clone(),
+        seq: 3,
+        body: "y".into(),
+        signed: None,
+    };
+    assert_eq!(
+        client.sign(kept, &channel, None, Some(&in_design), edit, 1),
+        Err(ClientError::NotSigned)
+    );
+    // A reply, edited as if it were top-level.
+    let edit_reply = Command::Edit {
+        conversation: channel.id.clone(),
+        seq: 2,
+        body: "c".into(),
+        signed: None,
+    };
+    assert_eq!(
+        client.sign(kept, &channel, None, Some(&reply), edit_reply, 1),
+        Err(ClientError::NotSigned)
+    );
+}
+
+#[test]
+fn a_device_that_has_not_read_the_log_reads_it_before_it_signs() {
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page_with_device(&organization, &organization.log))],
+    );
+    let client = client(&organization.member, &host);
+    let channel = conversation(ConversationKind::Channel);
+    let post = client
+        .sign(
+            &organization.member.kept,
+            &channel,
+            None,
+            None,
+            post_command("first", None),
+            1,
+        )
+        .unwrap();
+    let Command::Post {
+        signed: Some(signed),
+        ..
+    } = post
+    else {
+        panic!("a signed post");
+    };
+    assert_eq!(signed.log, organization.head());
+}
+
+#[test]
+fn a_removal_found_while_checking_shows_nothing() {
+    let mut organization = Organization::new();
+    let (host, client) = following(&organization);
+    let channel = conversation(ConversationKind::Channel);
+    // A message that names an entry beyond the log; reading on, the device
+    // finds its person removed.
+    organization.certify(
+        "prn-mina",
+        *organization.owner.1.device(),
+        "organization.member",
+        "mina",
+    );
+    let message = signed(&organization, &channel, organization.head(), 1, "hi", None);
+    let removal = organization.next(organization.removal_of(THEO, organization.theo()));
+    host.then(opens(2, page(&[organization.log[2].clone(), removal])));
+
+    assert_eq!(
+        client.check_messages(&organization.member.kept, &channel, vec![message], None),
+        Err(ClientError::Removed.into())
+    );
+}

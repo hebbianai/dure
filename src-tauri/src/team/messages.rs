@@ -15,6 +15,7 @@ use dure_team::identity::{
 };
 
 use super::client::{ClientError, DeviceClient, Failed};
+use super::membership::Reading;
 use super::record::Kept;
 
 /// The messages of one page that may be shown, and how many were not.
@@ -22,6 +23,9 @@ use super::record::Kept;
 pub struct Checked {
     pub shown: Vec<Shown>,
     pub dropped: usize,
+    /// Reading the log for this page found that the host shows another
+    /// membership: the person is told (D0 4.1).
+    pub conflict: bool,
 }
 
 /// A message that may be shown, and whose word it is.
@@ -48,8 +52,8 @@ impl DeviceClient {
             // A conversation of a kind or with parties that contradict each
             // other: nothing in it names anyone.
             return Ok(Checked {
-                shown: Vec::new(),
                 dropped: messages.len(),
+                ..Checked::default()
             });
         };
         // A message that names an entry beyond the log: the log is read
@@ -64,8 +68,13 @@ impl DeviceClient {
                     .is_some_and(|signed| signed.log.seq > head)
             })
         };
+        let mut conflict = false;
         if beyond {
-            self.follow(kept)?;
+            match self.follow(kept)? {
+                Reading::Removed => return Err(ClientError::Removed.into()),
+                Reading::Conflict { .. } => conflict = true,
+                Reading::Read { .. } | Reading::Broken { .. } => {}
+            }
         }
 
         let joined = kept.joined();
@@ -77,22 +86,29 @@ impl DeviceClient {
             log: &followed.log,
             keys: &keys,
         };
+        let root_seq = root.map(|root| root.seq);
         let root = root.map(RootName::of);
-        let mut checked = Checked::default();
+        let mut checked = Checked {
+            conflict,
+            ..Checked::default()
+        };
         for message in messages {
             // Someone the log names is a person: their message is theirs only
             // when signed. Anyone else's, with nothing that claims a
             // signature, is an agent's.
             let a_person = followed.log.person(&message.author).is_some();
             let agents = !a_person && message.signed.is_none() && message.device.is_none();
-            let signed_by = MessageName::of(&message).and_then(|name| {
-                message
-                    .written(&name, place, root.as_ref())
-                    .and_then(|(written, signature)| {
-                        trust.message(&followed.devices, &written, signature).ok()
-                    })
-                    .filter(|author| author.principal == message.author)
-            });
+            // A reply is shown under the root it names, and under no other.
+            let under_its_root = root_seq.is_none_or(|seq| message.thread_root == Some(seq));
+            let signed_by = MessageName::of(&message)
+                .filter(|_| under_its_root)
+                .and_then(|name| {
+                    message
+                        .written(&name, place, root.as_ref())
+                        .and_then(|(written, signature)| {
+                            trust.message(&followed.devices, &written, signature).ok()
+                        })
+                });
             match signed_by {
                 Some(author) => checked.shown.push(Shown::Signed { message, author }),
                 None if agents => checked.shown.push(Shown::Agent { message }),
@@ -158,7 +174,8 @@ impl DeviceClient {
                 signed: None,
             } if id == conversation.id
                 && attachments.is_empty()
-                && thread == root.map(|root| root.seq) =>
+                && thread == root.map(|root| root.seq)
+                && in_thread_of(root, &id) =>
             {
                 let name = by_this_device(&client_id);
                 let content = Content {
@@ -187,8 +204,10 @@ impl DeviceClient {
                 seq,
                 body,
                 signed: None,
-            } => {
-                let current = own(current, &id, seq, &joined.principal).ok_or_else(not_ours)?;
+            } if id == conversation.id && in_thread_of(root, &id) => {
+                let current = own(current, &id, seq, &joined.principal)
+                    .filter(|current| current.thread_root == root.map(|root| root.seq))
+                    .ok_or_else(not_ours)?;
                 let (name, revision, sent_at_ms) = versioned(current).ok_or_else(not_ours)?;
                 let version = Version {
                     by: joined.device.clone(),
@@ -218,8 +237,10 @@ impl DeviceClient {
                 conversation: id,
                 seq,
                 signed: None,
-            } => {
-                let current = own(current, &id, seq, &joined.principal).ok_or_else(not_ours)?;
+            } if id == conversation.id && in_thread_of(root, &id) => {
+                let current = own(current, &id, seq, &joined.principal)
+                    .filter(|current| current.thread_root == root.map(|root| root.seq))
+                    .ok_or_else(not_ours)?;
                 let (name, revision, _) = versioned(current).ok_or_else(not_ours)?;
                 let version = Version {
                     by: joined.device.clone(),
@@ -247,12 +268,20 @@ impl DeviceClient {
     /// it has read none.
     fn head(&self, kept: &Kept) -> Result<LogHead, ClientError> {
         let followed = self.followed(kept).map_err(|failed| failed.error)?;
-        if lock(&followed).log_head() == 0 {
-            self.follow(kept).map_err(|failed| failed.error)?;
+        if lock(&followed).log_head() == 0
+            && self.follow(kept).map_err(|failed| failed.error)? == Reading::Removed
+        {
+            return Err(ClientError::Removed);
         }
         let head = lock(&followed).log.head();
         Ok(head)
     }
+}
+
+/// Whether `root`, when there is one, can begin a thread in `conversation`:
+/// a top-level message of it. The host goes by the top of a thread.
+fn in_thread_of(root: Option<&Message>, conversation: &dure_team::id::ResourceId) -> bool {
+    root.is_none_or(|root| root.thread_root.is_none() && &root.conversation == conversation)
 }
 
 /// `current`, when it is the person's own message `seq` in `conversation`.
