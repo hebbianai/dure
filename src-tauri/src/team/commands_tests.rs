@@ -853,6 +853,11 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
         person_key: *organization.member.keys.person(),
     };
     let read = MessagesRead {
+        place: general.clone(),
+        root: Some(super::super::reading::RootShown::Unverified {
+            seq: 4,
+            author: PrincipalId::new("prn-ada").unwrap(),
+        }),
         checked: super::super::messages::Checked {
             shown: vec![
                 Shown::Signed {
@@ -865,6 +870,7 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
             ],
             dropped: 2,
             conflict: true,
+            key_use: None,
         },
         more: false,
         following: Some(true),
@@ -903,6 +909,16 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
     }
     assert_eq!(with["dropped"], 2);
     assert_eq!(with["conflict"], true);
+    // The place it was checked in, and the root its replies were checked
+    // under.
+    assert_eq!(
+        with["place"],
+        json!({ "id": "general", "kind": "channel", "visibility": "open" })
+    );
+    assert_eq!(
+        with["root"],
+        json!({ "seq": 4, "author": "prn-ada", "shownAs": "unverified" })
+    );
     assert_eq!(with["following"], true);
     assert_eq!(with["more"], false);
 }
@@ -967,4 +983,47 @@ fn the_plugin_keeps_its_records_and_tidies_only_where_it_is_told() {
     assert!(device.organizations.directory().starts_with(home.path()));
     // Where no record was ever kept, tidying at start made nothing.
     assert!(!device.organizations.directory().exists());
+}
+
+#[test]
+fn a_window_asks_only_of_the_organization_it_names() {
+    let granted = |organization: &str| {
+        read_query(json!({
+            "read": "granted",
+            "resource": { "scope": { "in": "organization", "id": organization },
+                          "kind": "organization", "id": organization }
+        }))
+        .unwrap()
+    };
+    let here = OrgId::new("org-harbor").unwrap();
+    assert!(only_here(&granted("org-harbor"), &here));
+    assert!(!only_here(&granted("org-cove"), &here));
+}
+
+#[test]
+fn a_conversation_s_name_reaches_a_window_only_when_it_may_show() {
+    use super::super::test_host::conversation;
+    let listed = |name: &str| Listed {
+        conversation: dure_team::conversation::Conversation {
+            name: Some(name.into()),
+            ..conversation(dure_team::conversation::ConversationKind::Channel)
+        },
+        last_read_seq: 0,
+        unread: 0,
+        mentions: 0,
+        notifications: None,
+        retention: None,
+    };
+    assert_eq!(
+        named(listed("plans")).conversation.name.as_deref(),
+        Some("plans")
+    );
+    for name in [
+        "plans\u{202E}snalp",
+        "two\nlines",
+        "\u{200B}",
+        &"x".repeat(81),
+    ] {
+        assert_eq!(named(listed(name)).conversation.name, None, "{name:?}");
+    }
 }
