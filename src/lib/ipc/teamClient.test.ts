@@ -113,11 +113,13 @@ describe("the TeamClient over the device client", () => {
 		});
 		const told: unknown[] = [];
 		const stop = createTauriTeamClient().watch("org-1", (watched) => told.push(watched));
+		await vi.waitFor(() => expect(mocks.channels).toHaveLength(1));
 		await vi.waitFor(() =>
-			expect(mocks.invoke).toHaveBeenCalledWith(
-				"plugin:team|watch",
-				expect.objectContaining({ organization: "org-1", generation: 7 }),
-			),
+			expect(mocks.invoke).toHaveBeenCalledWith("plugin:team|watch", {
+				organization: "org-1",
+				generation: 7,
+				onNews: mocks.channels[0],
+			}),
 		);
 		mocks.channels[0].onmessage?.({ news: "watched", gap: false, events: [{ ...MESSAGE, event: "posted" }], more: false, dropped: 0 });
 		mocks.channels[0].onmessage?.({ news: "key_use", keyUse: "elsewhere" });
@@ -126,13 +128,65 @@ describe("the TeamClient over the device client", () => {
 			{ gap: false, events: [{ event: "posted", message: expect.objectContaining({ id: "msg-1" }) }] },
 			{ gap: true, events: [] },
 		]);
-		// Watched anew a second later.
+		// Watched anew a second later, with the generation asked only once.
 		await vi.advanceTimersByTimeAsync(1_000);
-		await vi.waitFor(() => expect(mocks.channels).toHaveLength(2));
 		await vi.waitFor(() =>
 			expect(mocks.invoke.mock.calls.filter(([command]) => command === "plugin:team|watch")).toHaveLength(2),
 		);
+		expect(mocks.invoke.mock.calls.filter(([command]) => command === "transcript_follow_page")).toHaveLength(1);
 		stop();
 		expect(mocks.invoke).toHaveBeenLastCalledWith("plugin:team|watch_stop", { organization: "org-1", token: 43 });
+	});
+
+	it("watches no more once removed, backs off a watch it is refused, and leaves none pending once stopped", async () => {
+		vi.useFakeTimers();
+		let refuse = true;
+		mocks.invoke.mockImplementation(async (command: string) => {
+			if (command === "transcript_follow_page") return 7;
+			if (command === "plugin:team|watch") {
+				if (refuse) throw { code: "team_busy" };
+				return 50;
+			}
+			return undefined;
+		});
+		const watches = () => mocks.invoke.mock.calls.filter(([command]) => command === "plugin:team|watch").length;
+		const client = createTauriTeamClient();
+		const stop = client.watch("org-1", () => {});
+		await vi.waitFor(() => expect(watches()).toBe(1));
+		// Refused: tried again after one second, then after two.
+		await vi.advanceTimersByTimeAsync(1_000);
+		await vi.waitFor(() => expect(watches()).toBe(2));
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(watches()).toBe(2);
+		await vi.advanceTimersByTimeAsync(1_000);
+		await vi.waitFor(() => expect(watches()).toBe(3));
+		// Stopped with a try pending: none comes.
+		stop();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(watches()).toBe(3);
+
+		// Removed: no watch after it.
+		refuse = false;
+		const removed = client.watch("org-2", () => {});
+		await vi.waitFor(() => expect(watches()).toBe(4));
+		mocks.channels[mocks.channels.length - 1].onmessage?.({ news: "ended", code: "team_removed" });
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(watches()).toBe(4);
+		removed();
+	});
+
+	it("sends a plain post with nothing apart from it", async () => {
+		mocks.invoke.mockResolvedValueOnce({ reply: { reply: "posted", seq: 3 }, keyUse: "own" });
+		await createTauriTeamClient().command("org-1", {
+			do: "post",
+			conversation: "cnv-1",
+			body: "hi",
+			mentions: [],
+			clientId: "c-3",
+		});
+		expect(mocks.invoke).toHaveBeenLastCalledWith("plugin:team|command", {
+			organization: "org-1",
+			command: { do: "post", conversation: "cnv-1", body: "hi", mentions: [], clientId: "c-3" },
+		});
 	});
 });

@@ -412,4 +412,38 @@ describe("a workspace's name and record", () => {
 	});
 });
 
+
+describe("what a change names", () => {
+	it("names the message the view shows, a reply's thread, and a reply's root", async () => {
+		const host = createFakeTeamHost(seed());
+		const sent: unknown[] = [];
+		const recording: TeamClient = {
+			...host.client,
+			command: async (organization, command) => {
+				sent.push(command);
+				return host.client.command(organization, command);
+			},
+		};
+		const store = createTeamClientStore(recording, { visibility: windowShown().visibility });
+		await store.start();
+		await store.show("org-studio", "cnv-design");
+		await store.show("org-studio", "cnv-design", 1);
+		const actions = channelsActions(store);
+		await actions.edit("cnv-design", 2, "now");
+		await actions.post("cnv-design", { body: "re", mentions: [], files: [] }, 1);
+		await actions.post("cnv-design", { body: "top", mentions: [], files: [] });
+		expect(sent[0]).toMatchObject({
+			do: "edit",
+			seq: 2,
+			target: { author: "prn-ray", clientId: "c-2" },
+			thread: 1,
+		});
+		expect(sent[1]).toMatchObject({ do: "post", thread: 1, target: { author: "prn-ray", clientId: "c-1" } });
+		expect(sent[2]).not.toHaveProperty("target");
+		// One the view does not show is not sent at all.
+		expect(await actions.remove("cnv-design", 99)).toEqual({ taken: false, notice: { reason: "unknown_message" } });
+		expect(sent).toHaveLength(3);
+	});
+});
+
 });

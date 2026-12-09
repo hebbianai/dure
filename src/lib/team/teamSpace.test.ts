@@ -25,11 +25,12 @@ describe("the team space's one switch", () => {
 		expect(await readTeamSpace()).toEqual({ link: true, hosted: 2 });
 	});
 
-	it("is off without the link, or when the hub cannot say", async () => {
+	it("is off without the link, and unknown when the hub cannot say", async () => {
 		mocks.request.mockResolvedValueOnce({ result: { features: ["host.v1"] } });
 		expect(await readTeamSpace()).toEqual({ link: false, hosted: 0 });
 		expect(mocks.request).toHaveBeenCalledTimes(1);
+		// A hub that cannot say is asked again: not the same as off.
 		mocks.request.mockRejectedValueOnce(new Error("no hub"));
-		expect(await readTeamSpace()).toEqual({ link: false, hosted: 0 });
+		expect(await readTeamSpace()).toBeUndefined();
 	});
 });

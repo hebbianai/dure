@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: class {}
 vi.mock("@/lib/ipc/dureBackend", () => ({ createDureBackendRequester: () => mocks.request }));
 
 import { TeamSpaceRoot, useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 
 afterEach(cleanup);
 
@@ -17,8 +18,11 @@ function Shown() {
 
 describe("the team space root", () => {
 	it("mounts no client and makes no team call where the backend's status has no team link", async () => {
-		// A release's phone hub: hosting, and no team link.
+		// A release's phone hub: hosting, and no team link; the window was left
+		// on Channels.
 		mocks.request.mockResolvedValue({ result: { features: ["host.v1"] } });
+		useWindowSidebarStore.getState().setTab("spaces");
+		useWindowSidebarStore.getState().setTab("channels");
 		render(
 			<TeamSpaceRoot>
 				<Shown />
@@ -31,5 +35,7 @@ describe("the team space root", () => {
 		const teamCalls = mocks.invoke.mock.calls.filter(([command]) => String(command).startsWith("plugin:team|"));
 		expect(teamCalls).toEqual([]);
 		expect(mocks.request).toHaveBeenCalledTimes(1);
+		// The stored tab goes back to the deck, for everything that follows it.
+		expect(useWindowSidebarStore.getState().tab).toBe("spaces");
 	});
 });

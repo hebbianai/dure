@@ -82,9 +82,10 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 	const shownMessage = (organization: OrganizationId, conversation: ConversationId, seq: number) => {
 		const held = store.getState().workspaces.get(organization);
 		if (!held) return undefined;
+		// As the view shows them: a thread's copy over the top level's.
 		const windows = [
-			held.timelines.get(conversation),
 			...[...held.threads].filter(([key]) => key.startsWith(`${conversation}\u0000`)).map(([, window]) => window),
+			held.timelines.get(conversation),
 		];
 		for (const window of windows) {
 			const found = window?.messages.find((message) => message.seq === seq);

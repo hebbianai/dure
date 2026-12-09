@@ -17,8 +17,10 @@ import {
 import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
 
 /** The least time between a watch that ended and the next (the device
- * client keeps the same floor). */
+ * client keeps the same floor), doubling up to the longest while one does
+ * not hold. */
 const RESTART_MS = 1_000;
+const MAX_RESTART_MS = 30_000;
 
 const call = <T>(command: string, args?: Record<string, unknown>) =>
 	invoke<T>(`plugin:team|${command}`, args);
@@ -86,21 +88,36 @@ export function createTauriTeamClient(): TeamClient {
 		watch: (organization, onWatched) => {
 			let stopped = false;
 			let token: number | undefined;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			let wait = RESTART_MS;
 			const stop = (at: number | undefined) => {
 				if (at !== undefined) void call("watch_stop", { organization, token: at }).catch(() => {});
 			};
+			/** Watched anew after a while, longer each time until a batch comes. */
+			const later = () => {
+				if (stopped) return;
+				timer = setTimeout(() => {
+					timer = undefined;
+					void start();
+				}, wait);
+				wait = Math.min(wait * 2, MAX_RESTART_MS);
+			};
 			const start = async () => {
+				if (stopped) return;
 				const channel = new Channel<unknown>();
 				channel.onmessage = (value) => {
 					if (stopped) return;
 					const news = readNews(value);
-					if (news.news === "watched") onWatched(news.watched);
+					if (news.news === "watched") {
+						wait = RESTART_MS;
+						onWatched(news.watched);
+					}
 					// A watch that ended may have passed something over: read
 					// again, and watch anew unless this device was removed.
 					if (news.news === "ended") {
 						token = undefined;
 						onWatched({ gap: true, events: [] });
-						if (news.code !== "team_removed") setTimeout(() => void start(), RESTART_MS);
+						if (news.code !== "team_removed") later();
 					}
 				};
 				try {
@@ -109,12 +126,14 @@ export function createTauriTeamClient(): TeamClient {
 					if (stopped) stop(started);
 					else token = started;
 				} catch {
-					// Not started: the store reads again on its own schedule.
+					// Refused (busy, unreachable, a page that reloaded): asked again.
+					later();
 				}
 			};
 			void start();
 			return () => {
 				stopped = true;
+				if (timer !== undefined) clearTimeout(timer);
 				stop(token);
 			};
 		},

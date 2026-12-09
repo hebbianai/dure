@@ -30,9 +30,10 @@ const listed = (value: unknown, key: string): readonly unknown[] => {
 	return Array.isArray(field) ? field : [];
 };
 
-/** The phone hub's word, or off when it cannot give one: a backend without
- * the hub, or one that does not answer, shows no team space. */
-export async function readTeamSpace(): Promise<TeamSpaceStatus> {
+/** The phone hub's word: off without the team link, and `undefined` when
+ * it could not give one (no hub, or no answer), which shows no team space
+ * either but is asked again. */
+export async function readTeamSpace(): Promise<TeamSpaceStatus | undefined> {
 	try {
 		const { result } = await request("phone_hub.status", { schemaVersion: 1 });
 		if (!listed(result, "features").includes("team_link.v1")) return OFF;
@@ -41,7 +42,7 @@ export async function readTeamSpace(): Promise<TeamSpaceStatus> {
 			.catch(() => 0);
 		return { link: true, hosted };
 	} catch {
-		return OFF;
+		return undefined;
 	}
 }
 
