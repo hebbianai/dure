@@ -1002,7 +1002,7 @@ async fn watch<R: Runtime>(
                 generation,
                 on_news,
                 Instant::now(),
-                |page| dure_agent_transcripts::follow::page_generation(page).ok(),
+                page_generation,
             )
         }
     })
@@ -1322,6 +1322,19 @@ fn now_ms() -> u64 {
         .map_or(0, |since| {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+/// The generation of the page a window has now, from the app's one page
+/// registry. Only the Unix app keeps one; elsewhere no page is known, and
+/// the plugin is not registered there.
+#[cfg(unix)]
+fn page_generation(page: &str) -> Option<u64> {
+    dure_agent_transcripts::follow::page_generation(page).ok()
+}
+
+#[cfg(not(unix))]
+fn page_generation(_page: &str) -> Option<u64> {
+    None
 }
 
 /// A client id for a call whose command carries none.
