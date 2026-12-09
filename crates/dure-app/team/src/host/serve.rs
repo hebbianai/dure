@@ -3,9 +3,9 @@
 //! they return, so every store records the same things.
 
 use super::audit::{Request, witnessed};
-use super::{
-    Answer, Caller, Change, Command, Effect, Host, IdSource, Query, Refusal, Reply, answer, decide,
-};
+use super::decide::decide_framed;
+use super::query::answer_framed;
+use super::{Answer, Caller, Change, Command, Effect, Host, IdSource, Query, Refusal, Reply};
 
 /// What one request comes to: the answer, the changes to store with it, and
 /// what to do once they are stored. A refused command and a query change
@@ -25,7 +25,19 @@ pub fn serve_command(
     caller: &Caller,
     command: &Command,
 ) -> Served<Reply> {
-    match decide(host, ids, caller, command) {
+    serve_framed_command(host, ids, caller, command, &[])
+}
+
+/// Decides one command a member's frame carried, which relies on `frame`
+/// besides what the command is ([`Host::speaks`]).
+pub fn serve_framed_command(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+    frame: &[String],
+) -> Served<Reply> {
+    match decide_framed(host, ids, caller, command, frame) {
         Ok(outcome) => Served {
             answer: Ok(outcome.reply),
             changes: outcome.changes,
@@ -41,7 +53,19 @@ pub fn serve_command(
 
 /// Answers one query, and records that it was asked.
 pub fn serve_query(host: &Host<'_>, caller: &Caller, query: &Query) -> Served<Answer> {
-    let answer = answer(host, caller, query);
+    serve_framed_query(host, caller, query, &[])
+}
+
+/// Answers one query a member's frame carried, which relies on `frame`
+/// besides what the query is ([`Host::speaks`]), and records that it was
+/// asked.
+pub fn serve_framed_query(
+    host: &Host<'_>,
+    caller: &Caller,
+    query: &Query,
+    frame: &[String],
+) -> Served<Answer> {
+    let answer = answer_framed(host, caller, query, frame);
     let changes = witnessed(host, caller, Request::Query(query), answer.as_ref().err());
     Served {
         answer,

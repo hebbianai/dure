@@ -9,7 +9,7 @@ use dure_team::frame::Cursor;
 use dure_team::host::{
     Answer, Caller, Change, Command, Effect, FEATURES, Founding, Greeted, Host, HostFacts,
     HostFrame, IdSource, JoinerFrame, Joining, MAX_EVENTS, Query, Refusal, Reply, Route,
-    SEAL_WITHIN_MS, Served, Watched, found, greeted, join, opened, serve_query,
+    SEAL_WITHIN_MS, Served, Watched, found, greeted, join, opened, serve_framed_query, serve_query,
 };
 use dure_team::id::{ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId};
 use dure_team::identity::{Credential, Opener, Session};
@@ -696,40 +696,40 @@ impl TeamHost {
 
     /// How the core greets `who` now: `Ok` while it may go on, or why not
     /// (gone, turned away). Asked at the moment a session opens, not when
-    /// its hello was admitted, which may have been a while before, and when
-    /// a watch starts, with what its frame `requires`.
+    /// its hello was admitted, which may have been a while before.
     pub(crate) async fn greet(
         &self,
         organization: &OrgId,
         who: Proven,
-        requires: &[String],
     ) -> Result<Result<(), Refusal>, TeamHostError> {
-        let greeted = self.ask(organization, who, requires, Query::Hello).await?;
+        let greeted = self.ask(organization, who, &[], Query::Hello).await?;
         Ok(greeted.map(drop))
     }
 
     /// One page of what `who` may see of `organization` since `cursor`,
     /// read in one snapshot with where it stands: a member removed by then
-    /// is refused, and never shown what was logged after.
+    /// is refused, and never shown what was logged after. Each page is a
+    /// query of the watch's frame, which `requires` what it does.
     pub(crate) async fn watch_page(
         &self,
         organization: &OrgId,
         who: Proven,
         cursor: Option<Cursor>,
+        requires: &[String],
     ) -> Result<Result<Watched, Refusal>, TeamHostError> {
         let limit = MAX_EVENTS;
-        // What the watch's frame relies on was asked when it started.
         let watch = Query::Watch { cursor, limit };
-        let answer = self.ask(organization, who, &[], watch).await?;
+        let answer = self.ask(organization, who, requires, watch).await?;
         Ok(answer.map(|answer| match answer {
             Answer::Watched(watched) => watched,
             other => unreachable!("a watch is answered with what was watched: {other:?}"),
         }))
     }
 
-    /// Answers one query in `organization`, or says why not: first, in the
-    /// same transaction, whether its host offers what the query's frame
-    /// `requires` (D0 9.2).
+    /// Answers one query in `organization`, or says why not. Whether its
+    /// host offers what the query's frame `requires` (D0 9.2) is asked in
+    /// the same transaction, as the core asks what the query relies on:
+    /// once where the caller stands is settled.
     pub(crate) async fn ask(
         &self,
         organization: &OrgId,
@@ -739,14 +739,7 @@ impl TeamHost {
     ) -> Result<Result<Answer, Refusal>, TeamHostError> {
         let requires = requires.to_vec();
         self.serve(organization, who, move |host, _, caller| {
-            match host.speaks(&requires) {
-                Ok(()) => serve_query(host, caller, &query),
-                Err(missing) => Served {
-                    answer: Err(missing),
-                    changes: Vec::new(),
-                    effects: Vec::new(),
-                },
-            }
+            serve_framed_query(host, caller, &query, &requires)
         })
         .await
     }

@@ -182,10 +182,16 @@ impl Query {
 
 impl Host<'_> {
     /// Refuses a request whose frame relies on what this host does not offer,
-    /// naming the first such feature (D0 9.2). Whatever runs a host asks this
-    /// of every frame a member sends, in the transaction that decides its
-    /// request and before it is decided. It is asked of the host, not of the
-    /// build: a host may offer less than its build could.
+    /// naming the first such feature (D0 9.2). It is asked of the host, not
+    /// of the build: a host may offer less than its build could. Whatever
+    /// runs a host serves every frame a member sends through
+    /// [`serve_framed_command`] or [`serve_framed_query`], which ask this
+    /// where what the request itself relies on is asked: after where the
+    /// caller stands, so that someone who is gone or waits is told that,
+    /// and before anything is decided.
+    ///
+    /// [`serve_framed_command`]: super::serve_framed_command
+    /// [`serve_framed_query`]: super::serve_framed_query
     pub fn speaks(&self, requires: &[String]) -> Result<(), Refusal> {
         offered(self.features, requires.iter().map(String::as_str))
     }

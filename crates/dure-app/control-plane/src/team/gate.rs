@@ -195,10 +195,11 @@ impl TeamCaller for Member {
             return self.refuse(Refusal::KindNotAllowed);
         }
         let connection = &self.connection;
-        let greeting = connection
-            .host
-            .greet(&connection.organization, self.proven(), &[]);
-        let greeted = connection.runtime.block_on(greeting);
+        let greeted = connection.runtime.block_on(
+            connection
+                .host
+                .greet(&connection.organization, self.proven()),
+        );
         let opened = FromHost::<(), ()>::Open {
             uses: Some(self.uses),
         };
@@ -284,8 +285,10 @@ impl TeamCaller for Member {
     }
 
     /// Starts a watch from the cursor in `watch`, judged when it is asked
-    /// for: a device whose person is gone is told so at once, and a frame
-    /// that relies on what this host does not offer is refused.
+    /// for: a device whose person is gone is told so at once. What its frame
+    /// relies on is asked with each page, as the core asks it of a query:
+    /// once where the person stands is settled, so that someone who waits is
+    /// told that, not what this host does not offer.
     fn watch(&mut self, watch: &[u8]) -> Result<Box<dyn TeamEvents>, Vec<u8>> {
         if let Some(refusal) = &self.refused {
             return Err(refusal_bytes(refusal));
@@ -300,15 +303,11 @@ impl TeamCaller for Member {
         };
         let connection = &self.connection;
         let (host, organization) = (&connection.host, &connection.organization);
-        let greeting = host.greet(organization, self.proven(), &requires);
-        let greeted = connection.runtime.block_on(greeting);
+        let greeted = connection
+            .runtime
+            .block_on(host.greet(organization, self.proven()));
         match greeted {
             Ok(Ok(())) => {}
-            // What a frame relies on refuses that frame alone. It says
-            // nothing of who calls, so it is not kept as this caller's.
-            Ok(Err(missing @ Refusal::FeatureMissing { .. })) => {
-                return Err(refusal_bytes(&missing));
-            }
             Ok(Err(refusal)) => {
                 let answer = refusal_bytes(&refusal);
                 self.refused = Some(refusal);
@@ -323,6 +322,7 @@ impl TeamCaller for Member {
             who: self.proven(),
             wake: host.wake(organization),
             cursor,
+            requires,
             refused: None,
         }))
     }
@@ -336,6 +336,8 @@ struct Watching {
     /// Where the watch goes on from: the cursor of the last answer, or the
     /// one the watcher began with.
     cursor: Option<Cursor>,
+    /// What the watch's frame relies on, asked with every page.
+    requires: Vec<String>,
     /// Why the watch ended, given again every time it is asked.
     refused: Option<Refusal>,
 }
@@ -357,6 +359,7 @@ impl Watching {
             &connection.organization,
             self.who.clone(),
             self.cursor.clone(),
+            &self.requires,
         ));
         match read {
             Ok(Ok(watched)) => {
