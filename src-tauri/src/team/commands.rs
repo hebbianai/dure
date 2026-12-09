@@ -140,7 +140,10 @@ impl TeamError {
 impl From<Failed> for TeamError {
     fn from(Failed { error, key_use }: Failed) -> Self {
         let (code, refusal) = match error {
-            ClientError::Record(_)
+            // No window manages anything yet. The screens that will can tell
+            // its reasons apart.
+            ClientError::Management(_)
+            | ClientError::Record(_)
             | ClientError::Keys(_)
             | ClientError::NotSigned
             | ClientError::Host => (UNAVAILABLE, None),

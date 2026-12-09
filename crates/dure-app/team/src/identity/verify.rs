@@ -168,6 +168,20 @@ impl Trust<'_> {
         self.log.hash_at(seq).map(|hash| LogHead { seq, hash })
     }
 
+    /// Whether whoever is to sign `change` may do it at this point of the log.
+    /// An app asks this before it asks its person, so there is no entry yet:
+    /// [`Trust::next_entry`] still has to take the one that is signed.
+    pub fn may_change(&self, change: &Change) -> Result<(), InvalidEntry> {
+        if self.log.head() == LogHead::START {
+            return Ok(self.founds(change)?);
+        }
+        self.authority_in_the_log(change)?;
+        if self.goes_against_what_was_seen(change) {
+            return Err(NoAuthority::SeenGone.into());
+        }
+        Ok(())
+    }
+
     /// The first entry: the creator's certificate of themselves.
     fn founds(&self, change: &Change) -> Result<(), Broken> {
         match change {
