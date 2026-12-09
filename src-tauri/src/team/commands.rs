@@ -1011,6 +1011,55 @@ async fn blocking<R: Runtime, T: Send + 'static>(
         .map_err(|_| TeamError::code(UNAVAILABLE))?
 }
 
+/// Someone in an organization as a window is shown them: from the log this
+/// app followed and checked, never the host's word.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamPerson {
+    pub principal: dure_team::id::PrincipalId,
+    /// Their display name, when it is one a person can read; the window
+    /// shows the handle instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub handle: dure_team::id::Handle,
+    pub role: dure_team::id::RoleName,
+    /// Gone by the log, or because this app saw them go.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
+}
+
+impl TeamPerson {
+    fn of(person: super::membership::Person) -> Self {
+        let member = person.member;
+        Self {
+            principal: member.principal,
+            name: Some(member.display_name).filter(|name| check_called(name).is_ok()),
+            handle: member.handle,
+            role: member.role,
+            gone: person.gone,
+        }
+    }
+}
+
+/// Who is in `organization` and who has gone, as this app followed its log.
+/// None before a reading in this process reached the host's end.
+#[tauri::command]
+async fn people<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    organization: String,
+) -> Result<Vec<TeamPerson>, TeamError> {
+    caller(&webview)?;
+    let organization = organization_id(&organization)?;
+    blocking(app, move |state| {
+        let device = state.device()?;
+        let kept = device.kept(organization.as_str())?;
+        let people = device.client.people(&kept).map_err(TeamError::from)?;
+        Ok(people.into_iter().map(TeamPerson::of).collect())
+    })
+    .await
+}
+
 /// The organizations this device belongs to. A record that fails its check
 /// is not among them.
 #[tauri::command]
@@ -1715,6 +1764,7 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             unsent,
             try_all_again,
             reset_memory,
+            people,
             told,
             watch,
             watch_stop,
