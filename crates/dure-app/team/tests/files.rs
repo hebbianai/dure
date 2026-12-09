@@ -184,20 +184,10 @@ fn a_file_is_kept_then_carried_by_a_message_and_fetched_through_it() {
         );
     }
     // A watcher is sent the message with what it carries.
-    let watched = match world.ask(
-        "prn-zoe",
-        Query::Watch {
-            after: 0,
-            limit: 200,
-        },
-    ) {
-        Ok(Answer::Watched(watched)) => watched,
-        other => panic!("watched: {other:?}"),
-    };
+    let watched = world.told("prn-zoe", 0);
     let sent: Vec<&Attachment> = watched
-        .events
         .iter()
-        .filter_map(|sent| match &sent.event {
+        .filter_map(|event| match event {
             Event::Posted(message) => Some(&message.attachments),
             _ => None,
         })

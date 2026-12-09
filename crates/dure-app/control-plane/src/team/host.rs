@@ -14,6 +14,7 @@ use dure_team::policy::{Attested, Context};
 use dure_team_sqlite::{Ports, StoreError, TeamStore};
 
 use super::attested::SignedCommand;
+use super::cursor::{CursorKey, SealedCursors};
 use super::home::{self, NotKept, TeamHome};
 use super::ports::{Clock, HostKeys};
 use crate::ControlPlaneError;
@@ -39,6 +40,8 @@ pub(crate) struct TeamHost {
     /// happen one at a time, so a store is never opened twice or left open
     /// after the close.
     changing: tokio::sync::Mutex<()>,
+    /// What seals the cursors of this hosting's watches.
+    cursors: Arc<CursorKey>,
 }
 
 /// How many organizations one host keeps at most, unsealed ones included.
@@ -157,6 +160,17 @@ impl TeamHost {
             route: Mutex::new(None),
             open: Mutex::new(Some(BTreeMap::new())),
             changing: tokio::sync::Mutex::new(()),
+            cursors: Arc::new(CursorKey::new()),
+        }
+    }
+
+    /// What each store is given. Its watchers come with the team gate.
+    fn ports(&self, route: Route) -> Ports {
+        Ports {
+            stored: Box::new(|_| {}),
+            keys: Box::new(HostKeys),
+            cursors: Box::new(SealedCursors(Arc::clone(&self.cursors))),
+            route,
         }
     }
 
@@ -264,7 +278,7 @@ impl TeamHost {
             .record_created(&directory, &asked)
             .map_err(TeamHostError::Storage);
         let made = match made {
-            Ok(()) => TeamStore::found(&directory, organization.clone(), ports(route), decide)
+            Ok(()) => TeamStore::found(&directory, organization.clone(), self.ports(route), decide)
                 .await
                 .map_err(TeamHostError::Store),
             Err(error) => Err(error),
@@ -548,7 +562,7 @@ impl TeamHost {
                     NotKept::Refused(why) => TeamHostError::Unavailable(why),
                 })?;
         let route = self.route().ok_or(TeamHostError::NoRoute)?;
-        let store = TeamStore::open(&directory, organization.clone(), ports(route))
+        let store = TeamStore::open(&directory, organization.clone(), self.ports(route))
             .await
             .map_err(|error| match error {
                 StoreError::Missing => TeamHostError::Unfounded,
@@ -603,14 +617,5 @@ async fn look<T: Send + 'static>(
     match seen.await.map_err(TeamHostError::Store)? {
         Ok(seen) => Ok(seen),
         Err(refusal) => Err(TeamHostError::Unavailable(format!("{refusal:?}"))),
-    }
-}
-
-/// What each store is given. Its watchers come with the team gate.
-fn ports(route: Route) -> Ports {
-    Ports {
-        stored: Box::new(|_| {}),
-        keys: Box::new(HostKeys),
-        route,
     }
 }

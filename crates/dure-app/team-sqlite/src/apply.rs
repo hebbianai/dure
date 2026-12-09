@@ -3,7 +3,7 @@
 
 use dure_team::audit::{AuditEntry, Denial, verify};
 use dure_team::conversation::{Conversation, Message, SignedAs, set_reaction};
-use dure_team::host::{Change, Happened, MAX_BEHIND};
+use dure_team::host::{Change, Happened, log_keeps};
 use dure_team::id::{DeviceId, HomeId, OrgId, PrincipalId, ResourceId};
 use dure_team::policy::{RelationRow, Subject};
 use dure_team::resource::{ResourceRef, Scope};
@@ -272,13 +272,13 @@ impl Writer<'_> {
         sql::DELETE_MESSAGE.write_one(self.connection, values)
     }
 
-    /// Appends what happened. A watcher that is further behind than the
-    /// rules look back is told to read again, so older entries are dropped.
+    /// Appends what happened, and drops what no watcher goes on from any more.
     fn log(&self, at_ms: i64, happened: &Happened) -> Result<(), StoreError> {
         let seq = sql::LOG_HEAD.number(self.connection, [])? + 1;
         let values = params![seq, at_ms, row::json(happened)?];
         sql::ADD_LOG.write_one(self.connection, values)?;
-        sql::TRIM_LOG.write(self.connection, [seq - bound(MAX_BEHIND)])?;
+        let (from, to) = log_keeps(at_ms).into_inner();
+        sql::TRIM_LOG.write(self.connection, [from, to])?;
         Ok(())
     }
 
