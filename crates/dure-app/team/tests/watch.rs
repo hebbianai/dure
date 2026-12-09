@@ -6,15 +6,15 @@ mod support;
 use dure_team::conversation::Visibility;
 use dure_team::frame::{Cursor, FromHost};
 use dure_team::host::{
-    CURSOR_LASTS_MS, Change, Command, Event, Happened, HostFacts, MAX_EVENTS, MAX_EVENTS_BYTES,
-    Query, Refusal, Reply, Watched,
+    CURSOR_LASTS_MS, Change, Command, CursorAt, CursorFor, Cursors, Event, Happened, HostFacts,
+    MAX_EVENTS, MAX_EVENTS_BYTES, Query, Refusal, Reply, Watched,
 };
-use dure_team::id::{ClientId, PrincipalKind};
-use dure_team::memory::LinkRefusal;
+use dure_team::id::{ClientId, DeviceId, OrgId, PrincipalKind};
+use dure_team::memory::{LinkRefusal, PlainCursors};
 use dure_team::policy::DenyReason;
 use dure_team::principal::{PrincipalFacts, Standing};
 use dure_team::resource::Scope;
-use support::world::{HARBOR, NOW, World, agent, conversation, member_row, org, principal};
+use support::world::{HARBOR, NOW, World, agent, caller, conversation, member_row, org, principal};
 
 /// One event in a line, for a test to compare.
 fn told(event: &Event) -> String {
@@ -500,12 +500,29 @@ fn a_watcher_without_a_cursor_of_its_own_begins_at_the_newest_entry() {
     let text = String::from(world.cursor("prn-theo", 3, NOW));
     let changed = text.replacen('3', "2", 1);
     assert_ne!(text, changed);
+    // Of the same person, on another device or on none, and elsewhere.
+    let (harbor, cove) = (org(HARBOR), org("org-cove"));
+    let (theo, phone) = (principal("prn-theo"), DeviceId::new("dev-phone").ok());
+    let own = caller("prn-theo").device;
+    let made_for = |organization: &OrgId, device: &Option<DeviceId>| {
+        let watcher = CursorFor {
+            organization,
+            principal: &theo,
+            device: device.as_ref(),
+        };
+        let at = CursorAt { seq: 3, at_ms: NOW };
+        Some(PlainCursors.seal(&watcher, at))
+    };
+    assert_eq!(made_for(&harbor, &own), Cursor::new(text).ok());
     for cursor in [
         None,
         // Somebody else's, one nobody made, and one that was changed.
         Some(world.cursor("prn-mina", 3, NOW)),
         Some(Cursor::new("3").expect("a text")),
         Some(Cursor::new(changed).expect("a text")),
+        made_for(&harbor, &phone),
+        made_for(&harbor, &None),
+        made_for(&cove, &own),
         // Of a log that began again.
         Some(world.cursor("prn-theo", newest + 1, NOW)),
         Some(world.cursor("prn-theo", u64::MAX, NOW)),
