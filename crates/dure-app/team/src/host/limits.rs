@@ -21,6 +21,18 @@ pub(super) struct Gate {
     existing: Option<u32>,
 }
 
+impl Gate {
+    /// The same limit, at twice as much.
+    pub(super) fn doubled(&self) -> Self {
+        let max = self.limit.max.saturating_mul(2);
+        Self {
+            key: self.key.clone(),
+            limit: Limit { max, ..self.limit },
+            ..*self
+        }
+    }
+}
+
 impl Draft<'_> {
     /// The limit of `spec` as it holds for these two: the narrowest one
     /// stored, else the built-in.
@@ -70,6 +82,17 @@ impl Draft<'_> {
         let open = self.host.facts.open_invites(self.context.now_ms, most);
         Gate {
             existing: Some(u32::try_from(open).unwrap_or(u32::MAX)),
+            ..gate
+        }
+    }
+
+    /// The limit on the channels `member` made.
+    pub(super) fn channel_gate(&self, spec: &'static LimitSpec, member: &PrincipalId) -> Gate {
+        let gate = self.gate(spec, Some(member), None);
+        let most = gate.limit.max as usize;
+        let made = self.host.facts.channels_made(member, most);
+        Gate {
+            existing: Some(u32::try_from(made).unwrap_or(u32::MAX)),
             ..gate
         }
     }
@@ -126,10 +149,16 @@ impl Draft<'_> {
 
     /// Counts one more that was admitted.
     pub(super) fn count(&mut self, gate: &Gate) {
+        self.count_more(gate, 1);
+    }
+
+    /// Counts `adding` more that were admitted.
+    pub(super) fn count_more(&mut self, gate: &Gate, adding: u32) {
         if gate.existing.is_some() {
             return;
         }
-        let counter = count_after(&gate.limit, self.counter(&gate.key), 1, self.context.now_ms);
+        let counter = self.counter(&gate.key);
+        let counter = count_after(&gate.limit, counter, adding, self.context.now_ms);
         self.counts.insert(gate.key.clone(), counter);
     }
 

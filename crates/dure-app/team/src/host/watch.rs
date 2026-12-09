@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::log::{Happened, LogEntry};
 use super::{Caller, Host, HostFacts, Refusal};
+use crate::admission::CLOCK_SLACK_MS;
 use crate::conversation::{Conversation, Message, Reaction};
 use crate::frame::Cursor;
 use crate::id::{DeviceId, OrgId, PrincipalId, ResourceId};
@@ -35,10 +36,6 @@ pub const CURSOR_LASTS_MS: i64 = 10 * 60 * 1_000;
 /// How long an event may wait for a watcher who reads on page by page. It is
 /// time enough to read what ten minutes hold.
 const EVENT_WAITS_MS: i64 = 2 * CURSOR_LASTS_MS;
-
-/// How far apart the times of two requests may be that are served one after the
-/// other, when the clock was not set.
-const CLOCK_SLACK_MS: i64 = 60 * 1_000;
 
 /// Of what time the entries are that a host keeps when something happens at
 /// `now_ms`. It drops the oldest, up to the first of these.
