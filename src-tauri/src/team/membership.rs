@@ -509,12 +509,12 @@ impl DeviceClient {
         if let Some(followed) = logs.get(kept.id()) {
             return Ok(Arc::clone(followed));
         }
-        // What the record holds now, not what an older copy of it said.
+        // What the record holds now, not what an older copy of it said: an
+        // organization's, or a join's that reads the log before it is one.
         let current = self
             .organizations
-            .find(&kept.joined().organization)
-            .map_err(ClientError::from)?
-            .ok_or(ClientError::Record(super::record::RecordError::Missing))?;
+            .current(kept)
+            .map_err(ClientError::from)?;
         let joined = current.joined();
         let followed = Arc::new(Mutex::new(Followed {
             log: MembershipLog::read_by(joined.person_key, joined.progress.seen.clone()),

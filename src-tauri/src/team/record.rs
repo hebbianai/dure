@@ -659,6 +659,20 @@ impl Organizations {
     /// The record of `organization`, compared byte for byte. A record that
     /// fails its check is that error if one of its files names the
     /// organization.
+    /// The record `kept` names as it holds now: the organization's, or the
+    /// join's, once its host named the device. One that changed state since
+    /// is not the same record.
+    pub fn current(&self, kept: &Kept) -> Result<Kept, RecordError> {
+        if kept.joining {
+            self.find_joining(&kept.id)?
+                .kept()
+                .ok_or(RecordError::Changed)
+        } else {
+            self.find(&kept.joined.organization)?
+                .ok_or(RecordError::Missing)
+        }
+    }
+
     pub fn find(&self, organization: &OrgId) -> Result<Option<Kept>, RecordError> {
         let Some(_lock) = self.lock(Lock::Read)? else {
             return Ok(None);
@@ -955,7 +969,9 @@ impl Organizations {
         // A join is only ever kept as one, and an organization never as a join.
         let fits = matches!(
             (saved.state, &body),
-            (State::Joining, Body::Joining(_)) | (State::Kept, Body::Joined(_)) | (State::Forgotten, _)
+            (State::Joining, Body::Joining(_))
+                | (State::Kept, Body::Joined(_))
+                | (State::Forgotten, _)
         );
         if !fits {
             return Err(RecordError::Invalid("state"));
@@ -1436,7 +1452,9 @@ pub(super) mod tests {
             ..kept.joined.clone()
         };
         let next = next(kept.id.clone(), kept.generation + 1, &joined).unwrap();
-        organizations.stage(&Record::of(&next), State::Kept).unwrap();
+        organizations
+            .stage(&Record::of(&next), State::Kept)
+            .unwrap();
         next
     }
 
