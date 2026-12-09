@@ -304,8 +304,8 @@ impl TeamCaller for Member {
         let greeted = connection.runtime.block_on(greeting);
         match greeted {
             Ok(Ok(())) => {}
-            // What a frame relies on refuses that frame alone: the watcher
-            // may ask again for what this host offers.
+            // What a frame relies on refuses that frame alone. It says
+            // nothing of who calls, so it is not kept as this caller's.
             Ok(Err(missing @ Refusal::FeatureMissing { .. })) => {
                 return Err(refusal_bytes(&missing));
             }

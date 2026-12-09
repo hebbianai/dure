@@ -604,7 +604,7 @@ async fn a_frame_relies_only_on_what_this_host_offers() {
     .await;
     let refused = refused.map(|bytes| refusal(&Frame::Refused(bytes)));
     assert_eq!(refused, Some(missing("threads.v1")));
-    assert!(started, "the watch frame's refusal ended the connection");
+    assert!(started, "the watch frame's refusal was kept as the caller's");
     harbor.host.close().await;
 }
 
