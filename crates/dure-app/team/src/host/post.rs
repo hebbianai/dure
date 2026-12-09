@@ -10,6 +10,7 @@ use crate::conversation::{
     Conversation, Delivery, DeliveryState, MAX_MENTIONS, Message, Sender, SignedAs, check_body,
 };
 use crate::id::{AttachmentId, ClientId, PrincipalId, PrincipalKind, ResourceId};
+use crate::identity::RootName;
 use crate::names::action;
 use crate::policy::Actor;
 use crate::redact::redact;
@@ -391,12 +392,14 @@ impl Draft<'_> {
     }
 
     /// Removes someone's message, as a moderator. What its author signed goes
-    /// with it.
+    /// with it. It is the message the moderator was shown, or none: another at
+    /// that number is no message of this request's.
     pub(super) fn moderate(
         &mut self,
         actor: &Actor,
         conversation: &ResourceId,
         seq: u64,
+        name: &RootName,
     ) -> Result<Reply, Refusal> {
         let (_, message) = self.readable(actor, conversation, seq)?;
         if message.deleted_at_ms.is_some() {
@@ -404,6 +407,9 @@ impl Draft<'_> {
         }
         let theirs = self.host.message_ref(&message.id);
         self.allow(actor, action::MESSAGE_MODERATE, &theirs)?;
+        if &RootName::of(&message) != name {
+            return Err(Refusal::UnknownMessage);
+        }
         self.take_away(conversation, seq, None);
         Ok(Reply::Done)
     }
