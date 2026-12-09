@@ -1,5 +1,5 @@
 use dure_team::id::{PrincipalId, ResourceId};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::super::keys::KeysError;
 use super::super::keystore::KeystoreError;
@@ -37,6 +37,8 @@ fn read(document: serde_json::Value) -> Command {
 
 #[test]
 fn a_window_sends_only_what_a_person_does_in_the_channels_view() {
+    // As the core lists them for the command the window sends. Once the app
+    // signs it, the core adds signatures.v1 (see the bridge's send).
     assert_eq!(
         person_requires(&post(None, Vec::new())),
         Some(vec!["messages.post.v1"])
@@ -45,18 +47,50 @@ fn a_window_sends_only_what_a_person_does_in_the_channels_view() {
         person_requires(&post(Some(4), vec![PrincipalId::new("prn-theo").unwrap()])),
         Some(vec!["messages.post.v1", "threads.v1", "mentions.people.v1"])
     );
+    for edit in [
+        json!({"do": "edit", "conversation": "general", "seq": 3, "body": "hi"}),
+        json!({"do": "delete", "conversation": "general", "seq": 3}),
+    ] {
+        assert_eq!(
+            person_requires(&read(edit.clone())),
+            Some(vec!["messages.post.v1"]),
+            "{edit}"
+        );
+    }
+    let signature =
+        json!({"version": {"by": "mdev-theo1", "revision": 1}, "value": "00".repeat(64)});
+    let head = json!({"seq": 2, "hash": "00".repeat(32)});
+    for signed in [
+        json!({"do": "post", "conversation": "general", "body": "hi", "mentions": [], "attachments": [],
+               "clientId": "c-1", "sentAtMs": 1, "log": head, "signature": signature["value"]}),
+        json!({"do": "edit", "conversation": "general", "seq": 3, "body": "hi",
+               "revision": 1, "editedAtMs": 1, "log": head, "signature": signature["value"]}),
+        json!({"do": "delete", "conversation": "general", "seq": 3,
+               "revision": 1, "deletedAtMs": 1, "log": head, "signature": signature["value"]}),
+    ] {
+        let command: Command = serde_json::from_value(signed.clone()).unwrap();
+        assert!(
+            matches!(
+                &command,
+                Command::Post {
+                    signed: Some(_),
+                    ..
+                } | Command::Edit {
+                    signed: Some(_),
+                    ..
+                } | Command::Delete {
+                    signed: Some(_),
+                    ..
+                }
+            ),
+            "{signed}"
+        );
+        assert_eq!(person_requires(&command), None, "{signed}");
+    }
     for (document, feature) in [
         (
             json!({"do": "create_channel", "id": "plans", "name": "plans", "visibility": "private", "clientId": "c-2"}),
             "conversations.manage.v1",
-        ),
-        (
-            json!({"do": "edit", "conversation": "general", "seq": 3, "body": "hi"}),
-            "messages.post.v1",
-        ),
-        (
-            json!({"do": "delete", "conversation": "general", "seq": 3}),
-            "messages.post.v1",
         ),
         (
             json!({"do": "react", "conversation": "general", "seq": 3, "emoji": "+1", "on": true}),
@@ -140,6 +174,18 @@ fn a_record_that_is_not_there_reads_as_one_that_fails_its_check() {
         told.iter()
             .all(|one| one == r#"{"code":"team_unavailable"}"#),
         "{told:?}"
+    );
+}
+
+#[test]
+fn what_the_app_would_not_sign_is_told_apart_from_a_key_that_could_not() {
+    assert_eq!(
+        serde_json::to_value(failed(ClientError::Unsignable)).unwrap(),
+        json!({ "code": "team_not_signed" })
+    );
+    assert_eq!(
+        serde_json::to_value(failed(ClientError::NotSigned)).unwrap(),
+        json!({ "code": "team_unavailable" })
     );
 }
 
@@ -873,6 +919,51 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
     assert_eq!(with["more"], false);
 }
 
+#[test]
+fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change() {
+    use super::super::test_host::listed;
+    let organization = Organization::new();
+    let general =
+        super::super::test_host::conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, _) = listed(&organization, &general);
+    let device = device(&organization, &host);
+    let kept = &organization.member.kept;
+    let posted = post(None, Vec::new());
+    host.then(opens(
+        3,
+        json!({ "frame": "reply", "document": { "reply": "posted", "seq": 1, "notDelivered": [] } }),
+    ));
+    let sent = send(&device, kept, posted.clone(), None, None, 5).unwrap();
+    assert_eq!(sent.key_use, KeyUse::Own);
+    let frame: Value = serde_json::from_slice(&host.seen().last().unwrap().frames[0]).unwrap();
+    assert_eq!(frame["document"]["do"], "post");
+    assert_eq!(frame["document"]["sentAtMs"], 5);
+    assert!(frame["document"]["signature"].is_string());
+    // It relies on signatures, as the core says of it signed.
+    assert!(frame["requires"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("signatures.v1")));
+    assert!(frame["document"]["log"].is_object());
+
+    // A thread is looked in only for an edit or a deletion.
+    let calls = host.seen().len();
+    assert_eq!(
+        send(&device, kept, posted, Some(4), None, 5),
+        Err(TeamError::code(NOT_ALLOWED))
+    );
+    assert_eq!(host.seen().len(), calls);
+
+    // What the app does not sign never goes.
+    let mut elsewhere = post(None, Vec::new());
+    if let Command::Post { conversation, .. } = &mut elsewhere {
+        *conversation = ResourceId::new("design").unwrap();
+    }
+    let told = send(&device, kept, elsewhere, None, None, 5).unwrap_err();
+    assert_eq!(told.code, UNKNOWN_CONVERSATION);
+    assert_eq!(host.seen().len(), 0, "nothing more was asked");
+}
+
 /// A team state whose records are in a directory of its own.
 fn state() -> (tempfile::TempDir, TeamState) {
     let home = tempfile::tempdir().unwrap();
@@ -934,4 +1025,37 @@ fn a_conversation_s_name_reaches_a_window_only_when_it_may_show() {
     ] {
         assert_eq!(named(listed(name)).conversation.name, None, "{name:?}");
     }
+}
+
+#[test]
+fn the_bridge_takes_a_target_only_for_an_edit_or_a_deletion_and_needs_one_there() {
+    use super::super::test_host::listed;
+    let organization = Organization::new();
+    let general =
+        super::super::test_host::conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, _) = listed(&organization, &general);
+    let device = device(&organization, &host);
+    let kept = &organization.member.kept;
+    let target = Target {
+        author: PrincipalId::new("prn-theo").unwrap(),
+        client_id: client_id(),
+    };
+    let edit = read(json!({"do": "edit", "conversation": "general", "seq": 3, "body": "hi"}));
+    // An edit without a target, a post with one, and a reply without its
+    // root's name.
+    for (command, target) in [
+        (edit.clone(), None),
+        (post(None, Vec::new()), Some(&target)),
+        (post(Some(4), Vec::new()), None),
+    ] {
+        assert_eq!(
+            send(&device, kept, command, None, target, 5),
+            Err(TeamError::code(NOT_ALLOWED))
+        );
+    }
+    // Strictly read, as the window sends it.
+    assert!(serde_json::from_value::<Target>(
+        json!({ "author": "prn-theo", "clientId": "c-1", "seq": 3 })
+    )
+    .is_err());
 }

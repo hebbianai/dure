@@ -8,17 +8,18 @@
 //! Whatever claims a person's authorship without a signature that holds is
 //! dropped and counted, never shown, also briefly.
 
-use dure_team::conversation::{Conversation, Message};
-use dure_team::host::{Command, SignedDelete, SignedEdit, SignedPost};
+use dure_team::conversation::{Conversation, Message, Range};
+use dure_team::host::{Command, Query, SignedDelete, SignedEdit, SignedPost};
 use dure_team::id::PrincipalId;
 use dure_team::identity::{
-    Content, LogHead, Membership, MessageName, PersonRef, Place, RootName, Trust, Use, Version,
-    Written,
+    Content, LogHead, Membership, MessageName, NotSigned, PersonRef, Place, RootName, Trust, Use,
+    Version, Written,
 };
 
-use super::client::{ClientError, DeviceClient, Failed};
+use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::lock;
 use super::membership::{Followed, Reading, Why};
+use super::reading::{most_telling, told_too};
 use super::record::{Joined, Kept};
 
 /// The messages of one page that may be shown, and how many were not.
@@ -145,6 +146,30 @@ impl DeviceClient {
     }
 }
 
+/// What the host's counts said so far, with what one more call said.
+fn heard(said: Option<Use>, also: Option<Use>) -> Option<Use> {
+    match (said, also) {
+        (Some(said), also) => Some(most_telling(said, also)),
+        (None, also) => also,
+    }
+}
+
+/// The message a window shows and asks to change, by its name as the window
+/// has it: its author and its client id.
+#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Target {
+    pub author: PrincipalId,
+    pub client_id: dure_team::id::ClientId,
+}
+
+impl Target {
+    /// Whether `message` is the one named.
+    fn names(&self, message: &Message) -> bool {
+        message.author == self.author && message.client_id == self.client_id
+    }
+}
+
 /// A signed message with when it was edited or deleted as its author
 /// signed it, not as the host says.
 fn as_signed(message: Message) -> Message {
@@ -195,7 +220,7 @@ impl DeviceClient {
             device: joined.device.clone(),
             client_id: client_id.clone(),
         };
-        let not_ours = || ClientError::NotSigned;
+        let not_ours = || ClientError::Unsignable;
         let signature = |name: &MessageName, content: Option<Content<'_>>, version: Version| {
             Written {
                 name,
@@ -206,7 +231,11 @@ impl DeviceClient {
             }
             .sign(&joined.organization, version, &keys, &joined.device_key)
             .map(|signed| signed.value)
-            .map_err(|_| ClientError::NotSigned)
+            .map_err(|error| match error {
+                // A place this build has no signed form for: nothing to sign.
+                NotSigned::NoForm => ClientError::Unsignable,
+                NotSigned::Key(_) => ClientError::NotSigned,
+            })
         };
         match command {
             Command::Post {
@@ -307,6 +336,164 @@ impl DeviceClient {
                 })
             }
             _ => Err(not_ours()),
+        }
+    }
+
+    /// Signs what the person writes, over what the host shows now as this
+    /// app checks it (D0 8.2): the conversation as the host lists it, the
+    /// message a reply's thread began with, which must show, and for an
+    /// edit or a deletion the message as it stands, which must be the
+    /// person's own and signed.
+    ///
+    /// `thread` says in which thread an edit or a deletion finds a reply.
+    /// It only says where to look: what is signed is what the app finds
+    /// there and checks. Any command but a post, an edit or a deletion comes
+    /// back as it is; one that carries a signature already is not signed.
+    ///
+    /// With the most telling of what the host's counts said on the way, as
+    /// a failure carries it too.
+    pub fn sign_as_found(
+        &self,
+        kept: &Kept,
+        command: Command,
+        thread: Option<u64>,
+        target: Option<&Target>,
+        now_ms: u64,
+    ) -> Result<(Command, Option<Use>), Failed> {
+        let mut said: Option<Use> = None;
+        let told = |failed: Failed, said: Option<Use>| match said {
+            Some(said) => told_too(failed, said),
+            None => failed,
+        };
+        let unsignable = || Failed::from(ClientError::Unsignable);
+        let (id, root, changes) = match &command {
+            Command::Post {
+                conversation,
+                thread,
+                signed: None,
+                ..
+            } => (conversation.clone(), *thread, None),
+            Command::Edit {
+                conversation,
+                seq,
+                signed: None,
+                ..
+            }
+            | Command::Delete {
+                conversation,
+                seq,
+                signed: None,
+            } => (conversation.clone(), thread, Some(*seq)),
+            Command::Post { .. } | Command::Edit { .. } | Command::Delete { .. } => {
+                return Err(unsignable())
+            }
+            _ => return Ok((command, None)),
+        };
+        // An edit or a deletion is of the message the window shows, and a
+        // reply answers the root the window shows, each by its name: the
+        // host's number only says where to look.
+        if (changes.is_some() || root.is_some()) != target.is_some() {
+            return Err(unsignable());
+        }
+        let conversation = self.conversation(kept, &id)?;
+        let root = match root {
+            Some(seq) => {
+                let (root, fetched) = self
+                    .root(kept, &conversation, seq)
+                    .map_err(|failed| told(failed, said))?;
+                said = heard(said, fetched);
+                let root = root.ok_or_else(|| told(unsignable(), said))?;
+                // A new reply answers what the person sees: the root the
+                // window names, and one that shows. An edit's or deletion's
+                // reply already names its root.
+                if changes.is_none() {
+                    if target.is_none_or(|target| !target.names(&root)) {
+                        return Err(told(unsignable(), said));
+                    }
+                    let checked = self
+                        .check_messages(kept, &conversation, vec![root.clone()], None)
+                        .map_err(|failed| told(failed, said))?;
+                    if checked.shown.is_empty() {
+                        return Err(told(unsignable(), said));
+                    }
+                }
+                Some(root)
+            }
+            None => None,
+        };
+        let current = match changes {
+            Some(seq) => {
+                let current = self
+                    .current(kept, &conversation, root.as_ref(), seq)
+                    .map_err(|failed| told(failed, said))?;
+                said = heard(said, Some(current.key_use));
+                // What the host serves at that number is the message the
+                // window shows, or nothing is signed.
+                if target.is_none_or(|target| !target.names(&current.document)) {
+                    return Err(told(unsignable(), said));
+                }
+                Some(current.document)
+            }
+            None => None,
+        };
+        let signed = self
+            .sign(
+                kept,
+                &conversation,
+                root.as_ref(),
+                current.as_ref(),
+                command,
+                now_ms,
+            )
+            .map_err(|error| told(error.into(), said))?;
+        Ok((signed, said))
+    }
+
+    /// Message `seq` of `conversation`, under `root` for a reply, as this
+    /// app checks it now: one a person signed.
+    fn current(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        root: Option<&Message>,
+        seq: u64,
+    ) -> Result<Answered<Message>, Failed> {
+        let unsignable = |key_use| Failed {
+            error: ClientError::Unsignable,
+            key_use,
+        };
+        let before = seq.checked_sub(1).ok_or_else(|| unsignable(None))?;
+        let range = Range::After(before);
+        let query = match root {
+            Some(root) => Query::Thread {
+                conversation: conversation.id.clone(),
+                root: root.seq,
+                range,
+                limit: 1,
+            },
+            None => Query::Timeline {
+                conversation: conversation.id.clone(),
+                range,
+                limit: 1,
+            },
+        };
+        let page = self.messages_page(kept, &query)?;
+        let key_use = page.key_use;
+        let found: Vec<Message> = page
+            .document
+            .into_iter()
+            .filter(|message| message.seq == seq)
+            .take(1)
+            .collect();
+        let checked = self
+            .check_messages(kept, conversation, found, root)
+            .map_err(|failed| told_too(failed, key_use))?;
+        match checked.shown.into_iter().next() {
+            Some(Shown::Signed { message, .. }) => Ok(Answered {
+                document: message,
+                key_use,
+            }),
+            _ => Err(unsignable(Some(key_use))),
         }
     }
 

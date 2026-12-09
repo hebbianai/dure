@@ -13,7 +13,7 @@ use dure_team::id::{DeviceId, OrgId, PrincipalId};
 use serde_json::{json, Value};
 
 use dure_team::conversation::{Conversation, ConversationKind, Message, SignedAs, Visibility};
-use dure_team::host::{Answer, Logged, MembersPage, Refusal};
+use dure_team::host::{Answer, Listed, Logged, MembersPage, MessagePage, Refusal};
 use dure_team::id::{ClientId, DeviceKind, Handle, ResourceId, RoleName};
 use dure_team::identity::{
     Change, Content, Departed, Entry, LogEntry, LogHead, Member as Certified, MemberDevice,
@@ -595,4 +595,48 @@ pub(super) fn agents(conversation: &Conversation, seq: u64, body: &str) -> Messa
     message.sent_at_ms = None;
     message.signed = None;
     message
+}
+
+/// The host's answer `document`, as a call ends with it.
+pub(super) fn answered(document: Answer) -> Value {
+    json!({ "frame": "answer", "document": serde_json::to_value(document).unwrap() })
+}
+
+pub(super) fn listing(conversations: &[&Conversation]) -> Value {
+    answered(Answer::Conversations {
+        items: conversations
+            .iter()
+            .map(|conversation| Listed {
+                conversation: (*conversation).clone(),
+                last_read_seq: 0,
+                unread: 0,
+                mentions: 0,
+                notifications: None,
+                retention: None,
+            })
+            .collect(),
+        next: None,
+        valid_until_ms: None,
+    })
+}
+
+pub(super) fn messages_page(messages: Vec<Message>) -> Value {
+    answered(Answer::Messages(MessagePage {
+        messages,
+        more: true,
+        following: None,
+    }))
+}
+
+/// A client that followed the log and was listed `general`.
+pub(super) fn listed(
+    organization: &Organization,
+    general: &Conversation,
+) -> (TestHost, DeviceClient) {
+    let (host, client) = following(organization);
+    host.then(opens(2, listing(&[general])));
+    client
+        .conversations(&organization.member.kept, None, 50)
+        .unwrap();
+    (host, client)
 }

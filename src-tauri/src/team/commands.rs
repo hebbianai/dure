@@ -38,8 +38,8 @@ use super::client::{ClientError, DeviceClient, Failed};
 use super::keystore::Keystore;
 use super::lock;
 use super::membership::{revocation, Reading};
-use super::messages::Shown;
-use super::reading::{ConversationsRead, MessagesRead, RootShown};
+use super::messages::{Shown, Target};
+use super::reading::{most_telling, told_too, ConversationsRead, MessagesRead, RootShown};
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop};
 
@@ -68,6 +68,9 @@ const REMOVED: &str = "team_removed";
 const CONFLICT: &str = "team_membership_conflict";
 /// Too much is already under way for this organization.
 const BUSY: &str = "team_busy";
+/// What the command names is not there as the host shows it and the app
+/// checks it, or is not the person's own: the app did not sign it.
+const NOT_SIGNED: &str = "team_not_signed";
 /// A conversation the window has not listed: it lists the conversations
 /// first, and the app reads only those.
 const UNKNOWN_CONVERSATION: &str = "team_unknown_conversation";
@@ -289,6 +292,7 @@ impl From<Failed> for TeamError {
             ClientError::Frame => (HOST_ERROR, None),
             ClientError::Hub(_) => (UNREACHABLE, None),
             ClientError::Removed => (REMOVED, None),
+            ClientError::Unsignable => (NOT_SIGNED, None),
             ClientError::UnknownConversation => (UNKNOWN_CONVERSATION, None),
             // Read as the core's refusal, which keeps only its reason. One
             // that is not a refusal at all is the host's error.
@@ -800,29 +804,70 @@ async fn command<R: Runtime>(
     webview: Webview<R>,
     organization: String,
     command: Value,
+    thread: Option<u64>,
+    target: Option<Target>,
 ) -> Result<TeamReplied, TeamError> {
     caller(&webview)?;
     let command = read_command(command)?;
-    let requires = person_requires(&command).ok_or(TeamError::code(NOT_ALLOWED))?;
+    person_requires(&command).ok_or(TeamError::code(NOT_ALLOWED))?;
     let organization = organization_id(&organization)?;
     blocking(app, move |state| {
         let _flight = state.take_off(&organization)?;
         let device = state.device()?;
         let kept = device.kept(organization.as_str())?;
-        let client_id = match own_client_id(&command) {
-            Some(client_id) => client_id.clone(),
-            None => fresh_client_id()?,
-        };
-        let replied = device
-            .client
-            .command(&kept, &requires, &command, &client_id)
-            .map_err(|failed| standing(&device, &kept, failed))?;
-        Ok(TeamReplied {
-            reply: replied.document,
-            key_use: replied.key_use.into(),
-        })
+        send(&device, &kept, command, thread, target.as_ref(), now_ms())
     })
     .await
+}
+
+/// Signs what the person writes, over what the host shows now, and sends
+/// the command. Only an edit or a deletion is looked for in a `thread`.
+fn send(
+    device: &Device,
+    kept: &Kept,
+    command: Command,
+    thread: Option<u64>,
+    target: Option<&Target>,
+    now_ms: u64,
+) -> Result<TeamReplied, TeamError> {
+    // An edit or a deletion names the message the window shows, and a reply
+    // names the root it answers; nothing else names one. Only an edit or a
+    // deletion is looked for in a thread.
+    let changes = matches!(command, Command::Edit { .. } | Command::Delete { .. });
+    let replies = matches!(
+        command,
+        Command::Post {
+            thread: Some(_),
+            ..
+        }
+    );
+    if thread.is_some() && !changes || target.is_some() != (changes || replies) {
+        return Err(TeamError::code(NOT_ALLOWED));
+    }
+    let (command, said) = device
+        .client
+        .sign_as_found(kept, command, thread, target, now_ms)
+        .map_err(|failed| standing(device, kept, failed))?;
+    let client_id = match own_client_id(&command) {
+        Some(client_id) => client_id.clone(),
+        None => fresh_client_id()?,
+    };
+    // What it relies on, as the core says of it signed: signatures.v1 too.
+    let requires = command.requires();
+    let replied = device
+        .client
+        .command(kept, &requires, &command, &client_id)
+        .map_err(|failed| {
+            let failed = match said {
+                Some(said) => told_too(failed, said),
+                None => failed,
+            };
+            standing(device, kept, failed)
+        })?;
+    Ok(TeamReplied {
+        reply: replied.document,
+        key_use: most_telling(replied.key_use, said).into(),
+    })
 }
 
 /// What a window reads of an organization: only what [`person_reads`]
@@ -1179,6 +1224,17 @@ fn removed(device: &Device, kept: &Kept) -> bool {
 /// gives in the Channels view, and `None` for every other.
 fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
     let persons = match command {
+        // What the person writes the app signs itself, from its own bytes:
+        // a signature a window sends is never one.
+        Command::Post {
+            signed: Some(_), ..
+        }
+        | Command::Edit {
+            signed: Some(_), ..
+        }
+        | Command::Delete {
+            signed: Some(_), ..
+        } => false,
         Command::CreateChannel { .. }
         | Command::OpenDm { .. }
         | Command::Join { .. }
@@ -1232,6 +1288,15 @@ fn own_client_id(command: &Command) -> Option<&ClientId> {
         }
         _ => None,
     }
+}
+
+/// The time now, as the person's clock says it.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 /// The generation of the page a window has now, from the app's one page

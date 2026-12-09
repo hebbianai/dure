@@ -29,7 +29,7 @@ use dure_team::resource::{ResourceRef, Scope};
 
 use super::support::{
     Both, DEVICE_UNTIL, HARBOR, NOW, caller, device_of, devices, look, org, people, person_row,
-    principal, resource, set_row, sign,
+    principal, reading_roles, resource, set_row, sign,
 };
 
 /// Numbers that look drawn at random and are the same for the same seed.
@@ -935,8 +935,15 @@ fn conversation_lookups(
     conversations: &[ResourceId],
     clients: &[ClientId],
 ) {
+    let roles = reading_roles();
     for name in NAMES {
-        assert_eq!(store.channel_like(name), memory.channel_like(name));
+        for person in people() {
+            for limit in [1, 3] {
+                let like =
+                    |facts: &dyn HostFacts| facts.channels_like(name, &person, &roles, limit);
+                assert_eq!(like(store), like(memory), "{name} {person}");
+            }
+        }
     }
     for person in people() {
         for client in clients {

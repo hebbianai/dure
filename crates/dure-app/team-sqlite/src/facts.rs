@@ -128,6 +128,29 @@ impl<'a> Facts<'a> {
         Ok(found.into_iter().take(limit).collect())
     }
 
+    /// [`HostFacts::channels_like`]: the candidates, as [`Self::candidates`]
+    /// finds them, whose names look like `name`. It starts from those
+    /// channels and the rows on them, so it costs what they are, however many
+    /// rows someone holds elsewhere.
+    fn channels_of(
+        &self,
+        name: &str,
+        principal: &PrincipalId,
+        set_roles: &[RoleName],
+        limit: usize,
+    ) -> Result<Vec<ResourceId>, StoreError> {
+        let (principal, kind) = (principal.as_str(), kind::CONVERSATION);
+        let limited = bound(limit);
+        let own = params![principal, kind, name, limited];
+        let own = sql::OWN_CHANNELS_LIKE.many(self.connection, own, row::id)?;
+        let mut found: BTreeSet<ResourceId> = own.into_iter().collect();
+        for role in set_roles {
+            let values = params![principal, kind, name, role.as_str(), limited];
+            found.extend(sql::SET_CHANNELS_LIKE.many(self.connection, values, row::id)?);
+        }
+        Ok(found.into_iter().take(limit).collect())
+    }
+
     /// The messages under `root`, or the top-level ones, in `range`,
     /// oldest first.
     fn page(
@@ -343,8 +366,14 @@ impl HostFacts for Facts<'_> {
         self.found(sql::CONVERSATION.one(self.connection, [id.as_str()], row::conversation))
     }
 
-    fn channel_like(&self, name: &str) -> Option<ResourceId> {
-        self.found(sql::CHANNEL_LIKE.one(self.connection, [name], row::id))
+    fn channels_like(
+        &self,
+        name: &str,
+        principal: &PrincipalId,
+        set_roles: &[RoleName],
+        limit: usize,
+    ) -> Vec<ResourceId> {
+        self.found(self.channels_of(name, principal, set_roles, limit))
     }
 
     fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize {

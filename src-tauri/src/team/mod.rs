@@ -29,7 +29,7 @@ pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
 pub use management::{AnsweredJoin, Management, ModeratedMessage, NotManaged, SealedState};
 pub use membership::{Reading, Why};
-pub use messages::{Checked, Shown};
+pub use messages::{Checked, Shown, Target};
 pub use presence::PresenceError;
 pub use reading::{ConversationsRead, MessagesRead};
 pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};
