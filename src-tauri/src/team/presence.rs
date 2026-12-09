@@ -124,6 +124,9 @@ pub(super) enum Action<'a> {
         channel: &'a str,
         conversation: &'a ResourceId,
     },
+    /// This app's memory of the workspace, which no longer holds, cleared:
+    /// it gives up what it remembered against a host going back.
+    ResetMemory,
 }
 
 /// Who wrote a message that is taken down.
@@ -160,16 +163,14 @@ fn approve_through(
     languages: impl FnOnce() -> Languages,
     ask: impl FnOnce(&str) -> Result<(), PresenceError>,
 ) -> Result<Presence, PresenceError> {
-    let asked = match class {
-        Class::OsBound => true,
-        // A disposable test root. Its keys are in a plain file, and the host
-        // takes them only where it was started for such a test too. The words
-        // are still written, so a test finds what cannot be asked.
-        Class::File => false,
-        Class::OsUnbound => return Err(PresenceError::Unbound),
-    };
+    if class == Class::OsUnbound {
+        return Err(PresenceError::Unbound);
+    }
+    // In a disposable test root the keys are in a plain file, and the host
+    // takes them only where it was started for such a test too: nobody is
+    // asked. The words are still written, so a test finds what cannot be.
     let reason = request.words(&languages())?;
-    if asked {
+    if class.asks() {
         ask(&reason)?;
     }
     Ok(Presence(()))
@@ -240,6 +241,7 @@ impl Request<'_> {
                 "remove"
             }
             Action::Leave => "leave",
+            Action::ResetMemory => "reset_memory",
             Action::TakeDown {
                 author,
                 channel,
@@ -477,6 +479,19 @@ mod tests {
 
     fn asked(action: Action<'_>) -> Result<String, PresenceError> {
         asked_in("Harbor", action)
+    }
+
+    #[test]
+    fn a_reset_of_the_memory_names_the_workspace_or_its_id() {
+        assert_eq!(
+            asked(Action::ResetMemory).unwrap(),
+            "reset what it remembers of the messages in “Harbor”"
+        );
+        // No name in the record yet: its id stands in.
+        assert_eq!(
+            asked_in("", Action::ResetMemory).unwrap(),
+            "reset what it remembers of the messages in “org-harbor”"
+        );
     }
 
     #[test]
@@ -887,6 +902,7 @@ mod tests {
                     channel: name,
                     conversation: &conversation,
                 },
+                Action::ResetMemory,
             ] {
                 let request = Request {
                     organization: &organization,

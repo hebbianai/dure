@@ -445,6 +445,31 @@ impl Organizations {
         }
     }
 
+    /// Clears `chain` for a reset: its link in the record goes to nothing
+    /// first, then its files, and its key is made anew, so nothing tagged
+    /// under the old one reads as this chain's. A stop on the way leaves a
+    /// chain that is cleared at its next reading, or one the reset is made
+    /// again for. The other chain is never touched.
+    pub(in crate::team) fn reset_chain(
+        &self,
+        kept: &Kept,
+        chain: Chain,
+    ) -> Result<(), RecordError> {
+        let _lock = self.lock(Lock::Write)?;
+        self.tidy();
+        let current = self.open(&kept.id)?;
+        self.set_mark(current, chain, HeldMark::default())?;
+        crash_point("chain reset");
+        let files = self.files(&kept.id)?;
+        let (base, journal) = chain.paths(&files);
+        remove(base)?;
+        remove(journal)?;
+        sync_directory(&self.directory)?;
+        Seal::remove(&self.keystore, &kept.id, chain.seal()).map_err(RecordError::Keystore)?;
+        Seal::add(&self.keystore, &kept.id, chain.seal()).map_err(RecordError::Keystore)?;
+        Ok(())
+    }
+
     /// Whether the memory's files are no longer as this program read or
     /// wrote them at `at`: another program saved, and they are read again.
     pub(in crate::team) fn chain_changed(
