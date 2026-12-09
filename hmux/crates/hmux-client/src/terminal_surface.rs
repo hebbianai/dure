@@ -880,17 +880,24 @@ impl TerminalSurfaceAttachment {
             return Ok(());
         };
         let due = frame_due();
-        // Only a frame with nothing behind it waits.
-        while self.delivery_queue.len() == 1
-            && self.front_is_unemitted_replaceable_viewport()
-            && self.deferred_delivery_error.is_none()
-        {
+        while self.holds_only_a_replaceable_viewport() {
             let step = self.connection.read_record_step(Some(due));
             if self.absorb_step(step)?.is_none() {
-                return Ok(());
+                break;
             }
         }
+        // A thread that wakes after `due` has not read what arrived before it.
+        if self.holds_only_a_replaceable_viewport() {
+            self.collapse_complete_buffered_viewports()?;
+        }
         Ok(())
+    }
+
+    /// Only a frame with nothing behind it waits for a newer one.
+    fn holds_only_a_replaceable_viewport(&self) -> bool {
+        self.delivery_queue.len() == 1
+            && self.front_is_unemitted_replaceable_viewport()
+            && self.deferred_delivery_error.is_none()
     }
 
     fn stage_next_delivery_blocking(&mut self) -> Result<(), ClientError> {
