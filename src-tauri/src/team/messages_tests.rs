@@ -122,6 +122,18 @@ fn signed(
     }
 }
 
+/// The messages shown as their persons signed them; panics on any other.
+fn signed_messages(checked: &Checked) -> Vec<Message> {
+    checked
+        .shown
+        .iter()
+        .map(|shown| match shown {
+            Shown::Signed { message, .. } => message.clone(),
+            Shown::Agent { .. } => panic!("an agent's message where a person's was signed"),
+        })
+        .collect()
+}
+
 /// A client that followed the organization's log, Theo's device certificate
 /// with it.
 fn following(organization: &Organization) -> (TestHost, DeviceClient) {
@@ -159,7 +171,7 @@ fn only_what_its_author_signed_is_shown() {
             None,
         )
         .unwrap();
-    assert_eq!(checked.shown, [good]);
+    assert_eq!(signed_messages(&checked), [good]);
     assert_eq!(checked.dropped, 4);
 }
 
@@ -260,7 +272,7 @@ fn a_message_beyond_the_log_is_shown_once_the_log_reaches_it() {
             None,
         )
         .unwrap();
-    assert_eq!(checked.shown, [message]);
+    assert_eq!(signed_messages(&checked), [message]);
 }
 
 /// The message a host keeps of a post this device signed.
@@ -341,7 +353,7 @@ fn what_this_device_signs_it_shows_after_the_host_keeps_it() {
     let checked = client
         .check_messages(kept, &channel, vec![message.clone()], None)
         .unwrap();
-    assert_eq!(checked.shown, std::slice::from_ref(&message));
+    assert_eq!(signed_messages(&checked), std::slice::from_ref(&message));
 
     // An edit of it.
     let edit = Command::Edit {
@@ -378,7 +390,7 @@ fn what_this_device_signs_it_shows_after_the_host_keeps_it() {
     let checked = client
         .check_messages(kept, &channel, vec![after_edit.clone()], None)
         .unwrap();
-    assert_eq!(checked.shown, [after_edit.clone()]);
+    assert_eq!(signed_messages(&checked), [after_edit.clone()]);
 
     // Its deletion: the host keeps the name and drops what it said.
     let delete = Command::Delete {
@@ -415,7 +427,7 @@ fn what_this_device_signs_it_shows_after_the_host_keeps_it() {
     let checked = client
         .check_messages(kept, &channel, vec![gone.clone()], None)
         .unwrap();
-    assert_eq!(checked.shown, [gone]);
+    assert_eq!(signed_messages(&checked), [gone]);
 }
 
 #[test]
@@ -458,4 +470,93 @@ fn only_what_fits_and_is_unsigned_and_its_own_is_signed() {
         client.sign(kept, &channel, None, Some(&theirs), edit, 2),
         Err(ClientError::NotSigned)
     );
+}
+
+/// A message an agent posted through its owner's backend: nobody signs it.
+fn agents(conversation: &Conversation, seq: u64, body: &str) -> Message {
+    let mut message = signed(
+        &Organization::new(),
+        conversation,
+        LogHead::START,
+        seq,
+        body,
+        None,
+    );
+    message.author = PrincipalId::new("prn-agent-scout").unwrap();
+    message.client_id = ClientId::new(format!("a-{seq}")).unwrap();
+    message.device = None;
+    message.sent_at_ms = None;
+    message.signed = None;
+    message
+}
+
+#[test]
+fn an_agents_message_is_shown_as_an_agents_and_a_persons_posing_as_one_is_not() {
+    let organization = Organization::new();
+    let (_host, client) = following(&organization);
+    let channel = conversation(ConversationKind::Channel);
+    let from_the_agent = agents(&channel, 1, "I found three results");
+
+    // Theo's name on a message nobody signed: a person's, without the
+    // signature that would make it theirs.
+    let mut posing = from_the_agent.clone();
+    posing.seq = 2;
+    posing.author = PrincipalId::new(THEO).unwrap();
+    // A signature claimed for someone the log does not name as a person.
+    let mut claiming = signed(&organization, &channel, organization.head(), 3, "hi", None);
+    claiming.author = PrincipalId::new("prn-agent-scout").unwrap();
+
+    let checked = client
+        .check_messages(
+            &organization.member.kept,
+            &channel,
+            vec![from_the_agent.clone(), posing, claiming],
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        checked.shown,
+        [Shown::Agent {
+            message: from_the_agent
+        }]
+    );
+    assert_eq!(checked.dropped, 2);
+}
+
+#[test]
+fn a_persons_reply_in_an_agents_thread_verifies_by_the_roots_name() {
+    let organization = Organization::new();
+    let (_host, client) = following(&organization);
+    let channel = conversation(ConversationKind::Channel);
+    let root = agents(&channel, 1, "Shall I go on?");
+    let reply = signed(
+        &organization,
+        &channel,
+        organization.head(),
+        2,
+        "Yes",
+        Some(&root),
+    );
+
+    let checked = client
+        .check_messages(
+            &organization.member.kept,
+            &channel,
+            vec![reply.clone()],
+            Some(&root),
+        )
+        .unwrap();
+    assert_eq!(signed_messages(&checked), std::slice::from_ref(&reply));
+
+    // Under another agent message, it is not the reply it signed.
+    let other = agents(&channel, 3, "Something else");
+    let checked = client
+        .check_messages(
+            &organization.member.kept,
+            &channel,
+            vec![reply],
+            Some(&other),
+        )
+        .unwrap();
+    assert_eq!(checked.dropped, 1);
 }

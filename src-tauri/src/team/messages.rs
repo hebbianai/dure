@@ -1,13 +1,17 @@
-//! What this device shows of the messages a host serves (contract D0, 8.3):
-//! only a message whose author signed exactly what is served, at an entry
-//! of the membership log this device follows, with a device that author
-//! certified. Every other one is dropped and counted, never shown, also
-//! briefly.
+//! What this device shows of the messages a host serves (contract D0, 8.3).
+//!
+//! A person's message is shown only when they signed exactly what is
+//! served, at an entry of the membership log this device follows, with a
+//! device they certified. An agent's message is nobody's to sign: an invited
+//! agent posts through its owner's backend, and the host vouches for it. It
+//! is shown as an agent's, never with the mark of a person's signature.
+//! Whatever claims a person's authorship without a signature that holds is
+//! dropped and counted, never shown, also briefly.
 
 use dure_team::conversation::{Conversation, Message};
 use dure_team::host::{Command, SignedDelete, SignedEdit, SignedPost};
 use dure_team::identity::{
-    Content, LogHead, Membership, MessageName, Place, RootName, Trust, Version, Written,
+    Content, LogHead, Membership, MessageName, PersonRef, Place, RootName, Trust, Version, Written,
 };
 
 use super::client::{ClientError, DeviceClient, Failed};
@@ -16,8 +20,17 @@ use super::record::Kept;
 /// The messages of one page that may be shown, and how many were not.
 #[derive(Debug, Default, PartialEq)]
 pub struct Checked {
-    pub shown: Vec<Message>,
+    pub shown: Vec<Shown>,
     pub dropped: usize,
+}
+
+/// A message that may be shown, and whose word it is.
+#[derive(Debug, PartialEq)]
+pub enum Shown {
+    /// A person signed it: `author` is who they are, by their key.
+    Signed { message: Message, author: PersonRef },
+    /// An agent's, as the host vouches for it. Nobody signed it.
+    Agent { message: Message },
 }
 
 impl DeviceClient {
@@ -67,18 +80,23 @@ impl DeviceClient {
         let root = root.map(RootName::of);
         let mut checked = Checked::default();
         for message in messages {
-            let signed_by_its_author = MessageName::of(&message).is_some_and(|name| {
+            // Someone the log names is a person: their message is theirs only
+            // when signed. Anyone else's, with nothing that claims a
+            // signature, is an agent's.
+            let a_person = followed.log.person(&message.author).is_some();
+            let agents = !a_person && message.signed.is_none() && message.device.is_none();
+            let signed_by = MessageName::of(&message).and_then(|name| {
                 message
                     .written(&name, place, root.as_ref())
                     .and_then(|(written, signature)| {
                         trust.message(&followed.devices, &written, signature).ok()
                     })
-                    .is_some_and(|author| author.principal == message.author)
+                    .filter(|author| author.principal == message.author)
             });
-            if signed_by_its_author {
-                checked.shown.push(message);
-            } else {
-                checked.dropped += 1;
+            match signed_by {
+                Some(author) => checked.shown.push(Shown::Signed { message, author }),
+                None if agents => checked.shown.push(Shown::Agent { message }),
+                None => checked.dropped += 1,
             }
         }
         Ok(checked)
