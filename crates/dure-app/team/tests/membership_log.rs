@@ -6,8 +6,8 @@ mod support;
 use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::{MAX_NAME_BYTES, Range, Visibility};
 use dure_team::host::{
-    Answer, Caller, Command, Effect, HostFacts, JoinerFrame, Logged, MAX_REVOKED_ENTRIES, Query,
-    Refusal, Reply,
+    Answer, Caller, Command, Effect, Event, HostFacts, JoinerFrame, Logged, MAX_REVOKED_ENTRIES,
+    Query, Refusal, Reply,
 };
 use dure_team::id::{
     DeviceId, DeviceKind, Handle, LimitKind, PrincipalId, ResourceId, ResourceKind,
@@ -1238,9 +1238,24 @@ fn what_an_app_set_aside_is_kept_beside_the_log() {
         Err(Refusal::LogConflict(head))
     );
     let people = served(&team, "mina");
+    let watching = team.watch("mina", None);
+    // However much everyone else wrote, they are kept: nothing others write
+    // holds back what says who went.
+    let everyones = dure_team::host::Change::SetLimit {
+        limit: LimitKind::new("organization.events").expect("a limit"),
+        place: LimitPlace::Organization,
+        to: Some(Limit {
+            max: 1,
+            window_ms: Some(600_000),
+        }),
+    };
+    team.host.apply(vec![everyones]);
     for entry in &lost {
         assert_eq!(team.run("ada", &keep(entry)), Ok(Reply::Done));
     }
+    // Whoever watches is told the log has more, and reads it there.
+    let told = team.watch("mina", Some(watching.cursor)).events;
+    assert_eq!(told, [Event::Members]);
     // The same again, and one the log has, change nothing.
     let written = team.host.written();
     for entry in lost.iter().chain(people.iter().map(|logged| &logged.entry)) {
