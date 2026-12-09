@@ -507,3 +507,7 @@ fn decided(
         .map_err(ClientError::from)?;
     Ok(reply)
 }
+
+#[cfg(test)]
+#[path = "join_record_tests.rs"]
+mod tests;
