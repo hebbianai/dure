@@ -13,6 +13,7 @@ import { publishTranscriptLift } from "../src/transcriptLift";
 import { createChatView } from "../src/chatView";
 import type { SessionView } from "../src/chat";
 import { createChatFixture } from "./chatFixture";
+import { applyQaLanguage } from "./language";
 
 const model = createHomeFixture();
 const options = loadHomeViewOptions();
@@ -48,6 +49,8 @@ const surface = mountStructuredTerminal(
 );
 let prompt = "";
 const query = new URLSearchParams(location.search);
+// `&lang=en|ko` sets the phone's language first.
+applyQaLanguage(query);
 // `?view=chat` opens the session on its Chat, where a scripted computer
 // streams one working turn (`chatFixture.ts`): `&step=<ms>` paces it,
 // `&history=<n>` puts n earlier exchanges above it, `&read=<i>` scrolls the

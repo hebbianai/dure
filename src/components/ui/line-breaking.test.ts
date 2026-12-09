@@ -1,0 +1,47 @@
+// Korean line breaking has one owner (#1521): line-breaking.css, which the
+// desktop and the phone both import. A keep-all set anywhere else would apply
+// to Chinese and Japanese too, or drift from the other app.
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const OWNER = "src/components/ui/line-breaking.css";
+const KEEP_ALL =
+	/word-break:\s*keep-all|\bbreak-keep\b|\[word-break:keep-all\]/;
+
+function sources(dir: string): string[] {
+	return readdirSync(dir, { withFileTypes: true, recursive: true })
+		.filter(
+			(entry) =>
+				entry.isFile() &&
+				/\.(css|ts|tsx)$/.test(entry.name) &&
+				!/\.test\.tsx?$/.test(entry.name),
+		)
+		.map((entry) => join(entry.parentPath, entry.name));
+}
+
+describe("Korean line breaking", () => {
+	it("keys keep-all on Korean only, with a fallback for long tokens", () => {
+		const rule = readFileSync(OWNER, "utf8").match(
+			/html:lang\(ko\)\s*\{([^}]*)\}/,
+		);
+		expect(rule?.[1]).toMatch(/word-break:\s*keep-all;/);
+		expect(rule?.[1]).toMatch(/overflow-wrap:\s*anywhere;/);
+	});
+
+	it("is imported by both the desktop and the phone", () => {
+		expect(readFileSync("src/index.css", "utf8")).toContain(
+			'@import "./components/ui/line-breaking.css";',
+		);
+		expect(readFileSync("mobile/src/styles.css", "utf8")).toContain(
+			'@import "../../src/components/ui/line-breaking.css";',
+		);
+	});
+
+	it("is not set anywhere else in either app", () => {
+		const elsewhere = [...sources("src"), ...sources("mobile/src")].filter(
+			(file) => file !== OWNER && KEEP_ALL.test(readFileSync(file, "utf8")),
+		);
+		expect(elsewhere).toEqual([]);
+	});
+});
