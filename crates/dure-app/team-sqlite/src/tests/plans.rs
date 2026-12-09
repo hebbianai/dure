@@ -1,6 +1,8 @@
-use dure_team::host::{Change, Happened};
+use dure_team::host::{Change, Happened, Reply};
 
-use super::support::{HARBOR, NOW, harbor, person_row, resource, set_row, stored};
+use super::support::{
+    HARBOR, NOW, caller, channel, harbor, person_row, reading_roles, resource, set_row, stored,
+};
 use crate::statement::{self as sql, ALL};
 
 /// Every statement finds its rows by an index and gets them in order from
@@ -93,6 +95,47 @@ async fn listing_conversations_costs_the_same_however_many_others_have() {
     stored(&store, of_others(0, 10)).await.expect("stored");
     let few = work().await;
     stored(&store, of_others(10, 2_000)).await.expect("stored");
+    assert_eq!(work().await, few);
+}
+
+/// Finding the channels that look like a name, among what someone may read,
+/// costs what those channels are, however many rows that someone holds
+/// elsewhere.
+#[tokio::test]
+async fn names_cost_the_same_however_many_rows_someone_holds() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let made = store.run(caller("prn-mina", NOW), channel("plans")).await;
+    assert!(matches!(
+        made.expect("served"),
+        Ok(Reply::Conversation { .. })
+    ));
+    let theos = |from: usize, to: usize| {
+        let rows = (from..to).map(|number| {
+            let on = resource("conversation", &format!("cnv-{number:06}"));
+            let id = format!("r-{number}-theo");
+            Change::AddRelation(person_row(&id, "prn-theo", "conversation.member", on))
+        });
+        rows.collect()
+    };
+    let work = || {
+        store.with(|harbor| {
+            let connection = &harbor.connection;
+            let (theo, kind, name) = ("prn-theo", "conversation", "pl\u{430}ns");
+            let own =
+                sql::OWN_CHANNELS_LIKE.work(connection, rusqlite::params![theo, kind, name, 50]);
+            let sets = reading_roles().into_iter().map(|role| {
+                let values = rusqlite::params![theo, kind, name, role.as_str(), 50];
+                sql::SET_CHANNELS_LIKE
+                    .work(connection, values)
+                    .expect("looked")
+            });
+            (own.expect("looked"), sets.collect::<Vec<_>>())
+        })
+    };
+    stored(&store, theos(0, 10)).await.expect("stored");
+    let few = work().await;
+    stored(&store, theos(10, 2_000)).await.expect("stored");
     assert_eq!(work().await, few);
 }
 

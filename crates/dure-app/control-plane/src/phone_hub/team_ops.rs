@@ -63,7 +63,11 @@ pub(super) async fn dispatch(
         LIST => {
             parse::<ListRequest>(body)?;
             let listed = hosting.team.list().await.map_err(team_error)?;
-            let organizations: Vec<Value> = listed.iter().map(listed_json).collect();
+            let failed = hosting.team_faults.organizations();
+            let organizations: Vec<Value> = listed
+                .iter()
+                .map(|listed| listed_json(listed, &failed))
+                .collect();
             Ok(json!({ "schemaVersion": 1, "organizations": organizations }))
         }
         DELETE => {
@@ -128,7 +132,10 @@ fn refused(refusal: &dure_team::host::Refusal) -> Value {
     json!({ "schemaVersion": 1, "refused": refusal })
 }
 
-fn listed_json(listed: &Listed) -> Value {
+/// One organization hosted here as the owner is shown it. `failed` are those
+/// whose store failed to judge a member's hello since one was last let in:
+/// to a member that is a connection that keeps getting lost.
+fn listed_json(listed: &Listed, failed: &[String]) -> Value {
     let (state, detail) = match &listed.state {
         State::Unsealed => ("unsealed", None),
         State::Active => ("active", None),
@@ -139,6 +146,7 @@ fn listed_json(listed: &Listed) -> Value {
         "name": listed.name,
         "state": state,
         "detail": detail,
+        "storeFailed": failed.iter().any(|id| id == listed.organization.as_str()),
     })
 }
 
@@ -217,5 +225,28 @@ impl Versioned for ListRequest {
 impl Versioned for DeleteRequest {
     fn schema_version(&self) -> u16 {
         self.schema_version
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The owner is shown which organization's store failed to judge a
+    /// member's hello; one the faults name but that is no longer hosted is
+    /// not listed, as nothing lists it.
+    #[test]
+    fn the_owner_sees_which_store_failed() {
+        let listed = |id: &str| Listed {
+            organization: OrgId::new(id).unwrap(),
+            name: Some("Harbor".to_string()),
+            state: State::Active,
+        };
+        let failed = vec!["org-harbor".to_string(), "org-gone".to_string()];
+        let harbor = listed_json(&listed("org-harbor"), &failed);
+        assert_eq!(harbor["storeFailed"], json!(true));
+        assert_eq!(harbor["state"], json!("active"));
+        let fine = listed_json(&listed("org-cove"), &failed);
+        assert_eq!(fine["storeFailed"], json!(false));
     }
 }

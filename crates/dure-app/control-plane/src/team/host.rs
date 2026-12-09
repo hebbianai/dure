@@ -6,17 +6,20 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dure_team::host::{
-    Answer, Caller, Command, FEATURES, Founding, Host, HostFacts, IdSource, Query, Refusal, Reply,
-    Route, SEAL_WITHIN_MS, Served, found, serve_command, serve_query,
+    Answer, Caller, Change, Command, FEATURES, Founding, Greeted, Host, HostFacts, HostFrame,
+    IdSource, JoinerFrame, Joining, Query, Refusal, Reply, Route, SEAL_WITHIN_MS, Served, found,
+    greeted, join, opened, serve_query,
 };
-use dure_team::id::{ClientId, DeviceId, Handle, OrgId, PrincipalId};
+use dure_team::id::{ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId};
+use dure_team::identity::{Credential, Opener, Session};
 use dure_team::policy::{Attested, Context};
+use dure_team::principal::Standing;
 use dure_team_sqlite::{Ports, StoreError, TeamStore};
 
 use super::attested::SignedCommand;
 use super::cursor::{CursorKey, SealedCursors};
 use super::home::{self, NotKept, TeamHome};
-use super::ports::{Clock, HostKeys};
+use super::ports::{Clock, HostKeys, stand_in};
 use crate::ControlPlaneError;
 use crate::phone_hub::HostLock;
 
@@ -124,6 +127,21 @@ pub(crate) enum TeamHostError {
     TooMany,
     Store(StoreError),
     Storage(ControlPlaneError),
+}
+
+impl TeamHostError {
+    /// Whether the host failed at something of its own, its store or its
+    /// disk, rather than having nothing by that name to serve.
+    pub(crate) fn is_fault(&self) -> bool {
+        match self {
+            Self::Unknown | Self::Unfounded | Self::Closed | Self::NoRoute => false,
+            Self::Unavailable(_)
+            | Self::NotASeal
+            | Self::TooMany
+            | Self::Store(_)
+            | Self::Storage(_) => true,
+        }
+    }
 }
 
 impl fmt::Display for TeamHostError {
@@ -340,17 +358,124 @@ impl TeamHost {
         if !matches!(signed.command, Command::Seal { .. }) {
             return Err(TeamHostError::NotASeal);
         }
-        let store = self.store(organization).await?;
-        let clock = Arc::clone(&self.clock);
         let client_id = signed.client_id.clone();
-        let sealed = store
-            .serve(move |host, ids| signed.serve(host, ids, clock()))
-            .await
-            .map_err(TeamHostError::Store)?;
+        let sealed = self.run_signed(organization, signed).await?;
         if sealed.is_ok() {
             self.audit("seal", organization, Some(client_id), (self.clock)());
         }
         Ok(sealed)
+    }
+
+    /// Carries out a command a device signed, as that device's, or refuses
+    /// it: every command a member sends comes this way.
+    pub(crate) async fn run_signed(
+        &self,
+        organization: &OrgId,
+        signed: SignedCommand,
+    ) -> Result<Result<Reply, Refusal>, TeamHostError> {
+        let store = self.store(organization).await?;
+        let clock = Arc::clone(&self.clock);
+        store
+            .serve(move |host, ids| signed.serve(host, ids, clock()))
+            .await
+            .map_err(TeamHostError::Store)
+    }
+
+    /// Who a hello proves, decided in one transaction with its counting
+    /// (D0 3.2, 3.3); `Ok(None)` when the host says nothing (3.4), and an
+    /// error when it could not tell for a fault of its own. A key that is
+    /// not on record is still checked, against a stand-in, so the time it
+    /// takes does not tell an unknown device from a wrong signature, nor an
+    /// organization hosted here from one that is not.
+    pub(crate) async fn admit(
+        &self,
+        organization: &OrgId,
+        credential: Credential,
+        session: Session,
+        joining: bool,
+    ) -> Result<Option<Admitted>, TeamHostError> {
+        let store = match self.store(organization).await {
+            Ok(store) => store,
+            Err(error) if !error.is_fault() => {
+                std::hint::black_box(credential.opens(&session, &stand_in(), &HostKeys));
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let now_ms = (self.clock)();
+        let admitted = store.serve(move |host, _| {
+            let (admitted, changes) = match admission(host, &credential, &session, joining, now_ms)
+            {
+                Some((admitted, changes)) => (Some(admitted), changes),
+                None => (None, Vec::new()),
+            };
+            Served {
+                answer: Ok(admitted),
+                changes,
+                effects: Vec::new(),
+            }
+        });
+        match admitted.await.map_err(TeamHostError::Store)? {
+            Ok(admitted) => Ok(admitted),
+            Err(refusal) => unreachable!("admission refuses nothing: {refusal:?}"),
+        }
+    }
+
+    /// Counts a session that the holder of `invite`'s key opened, or says
+    /// why the invite takes nobody in any more (D0 3.3).
+    pub(crate) async fn open_invite(
+        &self,
+        organization: &OrgId,
+        invite: InviteId,
+    ) -> Result<Result<(), Refusal>, TeamHostError> {
+        let store = self.store(organization).await?;
+        let clock = Arc::clone(&self.clock);
+        let counted = store.serve(move |host, _| match opened(host, &invite, clock()) {
+            Ok(changes) => Served {
+                answer: Ok(()),
+                changes,
+                effects: Vec::new(),
+            },
+            Err(refusal) => Served {
+                answer: Err(refusal),
+                changes: Vec::new(),
+                effects: Vec::new(),
+            },
+        });
+        counted.await.map_err(TeamHostError::Store)
+    }
+
+    /// How many organizations are kept here: each keeps a few places of the
+    /// hub's for its members.
+    pub(crate) fn hosted(&self) -> usize {
+        self.home.kept().map_or(0, |kept| kept.len())
+    }
+
+    /// Decides one frame of a join, for whoever holds the key of `invite`.
+    pub(crate) async fn join(
+        &self,
+        organization: &OrgId,
+        invite: InviteId,
+        frame: JoinerFrame,
+    ) -> Result<Result<HostFrame, Refusal>, TeamHostError> {
+        let store = self.store(organization).await?;
+        let clock = Arc::clone(&self.clock);
+        let joined =
+            store.serve(
+                move |host, ids| match join(host, ids, &invite, clock(), &frame) {
+                    Ok(Joining { changes, frame }) => Served {
+                        answer: Ok(frame),
+                        changes,
+                        effects: Vec::new(),
+                    },
+                    Err(refusal) => Served {
+                        answer: Err(refusal),
+                        changes: Vec::new(),
+                        effects: Vec::new(),
+                    },
+                },
+            );
+        joined.await.map_err(TeamHostError::Store)
     }
 
     /// Every organization hosted here, with its state, after unsealed ones
@@ -471,11 +596,9 @@ impl TeamHost {
         }
     }
 
-    /// Carries out one command in `organization`, or says why not.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the team gate serves commands (#1433 PR 3)")
-    )]
+    /// Carries out one command in `organization` as `who`, unsigned: how
+    /// the tests reach the host's command path without a device's key.
+    #[cfg(test)]
     pub(crate) async fn run(
         &self,
         organization: &OrgId,
@@ -483,16 +606,24 @@ impl TeamHost {
         command: Command,
     ) -> Result<Result<Reply, Refusal>, TeamHostError> {
         self.serve(organization, who, move |host, ids, caller| {
-            serve_command(host, ids, caller, &command)
+            dure_team::host::serve_command(host, ids, caller, &command)
         })
         .await
     }
 
+    /// How the core greets `who` now: `Ok` while it may go on, or why not
+    /// (gone, turned away). Asked at the moment a session opens, not when
+    /// its hello was admitted, which may have been a while before.
+    pub(crate) async fn greet(
+        &self,
+        organization: &OrgId,
+        who: Proven,
+    ) -> Result<Result<(), Refusal>, TeamHostError> {
+        let greeted = self.ask(organization, who, Query::Hello).await?;
+        Ok(greeted.map(drop))
+    }
+
     /// Answers one query in `organization`, or says why not.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the team gate serves queries (#1433 PR 3)")
-    )]
     pub(crate) async fn ask(
         &self,
         organization: &OrgId,
@@ -618,5 +749,110 @@ async fn look<T: Send + 'static>(
     match seen.await.map_err(TeamHostError::Store)? {
         Ok(seen) => Ok(seen),
         Err(refusal) => Err(TeamHostError::Unavailable(format!("{refusal:?}"))),
+    }
+}
+
+/// Who a hello proved.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Admitted {
+    /// A member's device, and how often its key said hello, this one
+    /// included.
+    Device {
+        principal: PrincipalId,
+        device: DeviceId,
+        uses: u64,
+        /// Whose places its connection takes.
+        class: DeviceClass,
+    },
+    /// Whoever holds an invite's key, which may ask to join and nothing
+    /// else. A spent or expired invite is told so: its key was proved.
+    Invite {
+        invite: InviteId,
+        /// Whether the session asks to join, the one kind an invite opens.
+        joining: bool,
+    },
+}
+
+/// Whose places a device's connection takes (H4, #1469): a member's, those
+/// of someone who only waits or was turned away, or those of someone who is
+/// gone. Whoever holds a link gets as far as waiting alone, so a waiting
+/// device never takes a member's place.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DeviceClass {
+    Member,
+    Waiting,
+    Removed,
+}
+
+/// What a hello proves in an organization as it is, and what proving it
+/// changes. `None` is the host's silence.
+fn admission(
+    host: &Host<'_>,
+    credential: &Credential,
+    session: &Session,
+    joining: bool,
+    now_ms: i64,
+) -> Option<(Admitted, Vec<Change>)> {
+    // An organization nobody sealed serves nothing (D0 3.4, 6).
+    let sealed = host.facts.head().seq > 0;
+    match &credential.opener {
+        Opener::Device(device) => {
+            let record = host.facts.device_record(device);
+            let key = record.as_ref().map_or_else(stand_in, |record| record.key);
+            let proved = credential.opens(session, &key, host.keys);
+            let record = record.filter(|_| proved && sealed)?;
+            // The key was used, whatever the host says next (D0 3.2).
+            let Greeted { mut changes, uses } = greeted(host, device).ok()?;
+            // Then the host greets the device as the core greets it: a
+            // member who is gone is told so with the proof, and someone the
+            // owner turned away is told that. What it is told also says
+            // whose places its connection takes.
+            let caller = Caller {
+                principal: record.principal.clone(),
+                device: Some(record.id.clone()),
+                home: None,
+                acting: None,
+                context: Context {
+                    now_ms,
+                    attested: Attested::No,
+                },
+            };
+            let greeting = serve_query(host, &caller, &Query::Hello);
+            changes.extend(greeting.changes);
+            let class = match &greeting.answer {
+                Ok(Answer::Hello(hello)) if hello.you.standing == Standing::Active => {
+                    DeviceClass::Member
+                }
+                Err(Refusal::Revoked { .. }) => DeviceClass::Removed,
+                // Waiting, turned away, or anything else: no member's place.
+                _ => DeviceClass::Waiting,
+            };
+            // Where it stands is judged again by each call it makes: the
+            // greeting here says only whose places it takes.
+            let admitted = Admitted::Device {
+                principal: record.principal,
+                device: record.id,
+                uses,
+                class,
+            };
+            Some((admitted, changes))
+        }
+        Opener::Invite(invite) => {
+            let record = host.facts.invite(invite);
+            let key = record
+                .as_ref()
+                .map_or_else(stand_in, |record| record.statement.statement.key);
+            let proved = credential.opens(session, &key, host.keys);
+            record.filter(|_| proved && sealed)?;
+            // Its hello is counted when the session opens, which the hub
+            // asks only once the caller has a place: a join told `busy`
+            // spends none of the invite's ten (lead ruling on places). One
+            // that asks for anything but a join is counted too, and refused.
+            let admitted = Admitted::Invite {
+                invite: invite.clone(),
+                joining,
+            };
+            Some((admitted, Vec::new()))
+        }
     }
 }

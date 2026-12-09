@@ -112,7 +112,7 @@ fn a_window_sends_only_what_a_person_does_in_the_channels_view() {
     // not know are never a window's. (`person_requires` names every command,
     // so a new one is decided on before it compiles.)
     for document in [
-        json!({"do": "moderate", "conversation": "general", "seq": 3}),
+        json!({"do": "moderate", "conversation": "general", "seq": 3, "name": {"principal": "prn-theo", "device": "mdev-theo", "clientId": "c-1"}}),
         json!({"do": "settle", "delivery": "d-1", "settlement": "taken"}),
         json!({"do": "something_new"}),
     ] {

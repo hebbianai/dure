@@ -450,10 +450,17 @@ impl Workspace<'_> {
             },
             Unsigned::TakeDown(
                 ModeratedMessage {
-                    conversation, seq, ..
+                    conversation,
+                    seq,
+                    name,
+                    ..
                 },
                 _,
-            ) => Command::Moderate { conversation, seq },
+            ) => Command::Moderate {
+                conversation,
+                seq,
+                name,
+            },
             Unsigned::Leave(change) => Command::LeaveOrganization {
                 statement: self.entry(change)?,
             },
@@ -917,15 +924,18 @@ mod tests {
         let principal = eve.principal;
         assert_eq!(refused, Command::RefuseJoin { principal });
 
-        let taken_down = app.make(Management::TakeDown {
-            message: by_theo(4),
-        });
+        // The host takes down the message the person was shown, and no other
+        // at that place.
+        let message = by_theo(4);
+        let name = message.name.clone();
+        let taken_down = app.make(Management::TakeDown { message });
         let conversation = ResourceId::new("plans").unwrap();
         assert_eq!(
             taken_down,
             Command::Moderate {
                 conversation,
-                seq: 4
+                seq: 4,
+                name
             }
         );
 

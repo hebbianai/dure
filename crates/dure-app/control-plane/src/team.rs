@@ -20,6 +20,7 @@
 
 mod attested;
 mod cursor;
+mod gate;
 mod home;
 mod host;
 mod ports;
@@ -27,6 +28,7 @@ mod ports;
 mod tests;
 
 pub(crate) use attested::SignedCommand;
+pub(crate) use gate::Gate;
 pub(crate) use home::TeamHome;
 pub(crate) use host::{Listed, State, TeamHost, TeamHostError};
 pub(crate) use ports::system_clock;
