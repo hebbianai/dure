@@ -90,6 +90,12 @@ pub struct LogEntry {
     pub happened: Happened,
 }
 
+/// How many entries of the log `changes` make.
+pub(super) fn entries_of(policy: &Policy, changes: &[Change]) -> u32 {
+    let logged = changes.iter().filter_map(|change| logged(policy, change));
+    u32::try_from(logged.count()).unwrap_or(u32::MAX)
+}
+
 /// `changes`, and after them a log entry for each one that people may see.
 pub(super) fn with_log(policy: &Policy, mut changes: Vec<Change>, now_ms: i64) -> Vec<Change> {
     let entries: Vec<Change> = changes

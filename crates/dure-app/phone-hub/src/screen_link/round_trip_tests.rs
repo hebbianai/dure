@@ -11,6 +11,7 @@ use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::{Snapshot, TerminalWidths};
 use crate::test_hub::TestHub;
 use dure_hub_protocol::agent_setting::{AgentSetting, HubAgentSettingResult};
+use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::{GitStatusWant, HubRequest};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
@@ -116,6 +117,10 @@ impl Answers for Screen {
 
     fn answer(&self, serves: &str, stream: UnixStream) {
         (self.answer)(serves, stream);
+    }
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        panic!("no test of a round trip lists a remote box")
     }
 
     fn terminal_widths(&self, _: Snapshot) {}

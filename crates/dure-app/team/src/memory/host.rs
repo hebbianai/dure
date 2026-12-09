@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::cursors::PlainCursors;
 use super::keys::{Handed, NoKeys};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
-use crate::audit::{AuditEntry, AuditRecord, Window};
+use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, set_reaction};
 use crate::file::Upload;
 use crate::host::{
@@ -1019,6 +1019,11 @@ impl HostFacts for MemoryHost {
             .map(|conversation| conversation.id.clone())
     }
 
+    fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize {
+        let made = self.requests.keys().filter(|(by, _)| by == creator);
+        made.take(limit).count()
+    }
+
     fn conversation_by_client(
         &self,
         creator: &PrincipalId,
@@ -1274,14 +1279,18 @@ impl HostFacts for MemoryHost {
             .collect()
     }
 
-    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> usize {
-        self.audit
-            .borrow()
+    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> Vec<Denial> {
+        let audit = self.audit.borrow();
+        let theirs = audit
             .iter()
-            .filter(|entry| window.contains(&entry.record.at_ms))
-            .filter(|entry| &entry.record.caller == caller && entry.record.denied.is_some())
-            .take(limit)
-            .count()
+            .map(|entry| &entry.record)
+            .filter(|record| window.contains(&record.at_ms) && &record.caller == caller);
+        let mut denied: Vec<(i64, &Denial)> = theirs
+            .filter_map(|record| Some((record.at_ms, record.denied.as_ref()?)))
+            .collect();
+        denied.sort_by_key(|(at_ms, _)| *at_ms);
+        let denied = denied.into_iter().take(limit);
+        denied.map(|(_, denial)| denial.clone()).collect()
     }
 
     fn audited_in(&self, record: &AuditRecord, window: &Window) -> bool {

@@ -420,6 +420,20 @@ impl Organizations {
         Ok(())
     }
 
+    /// Finishes, under the write lock, what a stopped drop or add left: the
+    /// keys and files of forgotten records, and marked seals. The app does
+    /// it once as it starts, so that no private key of a forgotten record
+    /// waits in the keystore for some later write. Makes nothing where no
+    /// record was ever kept.
+    pub fn tidy_at_start(&self) -> Result<(), RecordError> {
+        if absent(&self.directory)? {
+            return Ok(());
+        }
+        let _lock = self.lock(Lock::Write)?;
+        self.tidy();
+        Ok(())
+    }
+
     /// What every write does first, and nothing depends on: drops what is
     /// left of forgotten records, then sweeps the marked records that have
     /// no file, which a stopped add or drop leaves.
@@ -1337,7 +1351,7 @@ mod tests {
     }
 
     #[test]
-    fn a_forget_seals_its_change_and_a_drop_cut_short_takes_the_keys_at_the_next_write() {
+    fn a_forget_seals_its_change_and_a_drop_cut_short_takes_the_keys_as_the_app_starts() {
         let (_temporary, organizations) = home();
         let keys = super::super::keys::OrganizationKeys::generate(&organizations.keystore).unwrap();
         let kept = organizations
@@ -1363,8 +1377,9 @@ mod tests {
             .read(Item::Key(keys.person()))
             .is_ok());
 
-        // The next write drops what is left: the keys first.
-        organizations.add(joined("org-cove")).unwrap();
+        // The app starts again: what is left goes, the keys first, with no
+        // other write.
+        organizations.tidy_at_start().unwrap();
         for key in [keys.person(), keys.device()] {
             assert_eq!(
                 organizations.keystore.read(Item::Key(key)).err(),
@@ -1375,6 +1390,13 @@ mod tests {
             .find(&OrgId::new("org-harbor").unwrap())
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn tidying_at_start_makes_nothing_where_no_record_was_kept() {
+        let (_temporary, organizations) = home();
+        organizations.tidy_at_start().unwrap();
+        assert!(!organizations.directory().exists());
     }
 
     #[test]
