@@ -193,7 +193,7 @@ async fn the_host_answers_a_stranger_as_the_rules_decide() {
         .unwrap();
     assert_eq!(ran, contract.run(&policy, &as_contract, &create_channel()));
     let asked = host
-        .ask(&organization, caller, conversations())
+        .ask(&organization, caller, &[], conversations())
         .await
         .unwrap();
     assert_eq!(asked, contract.ask(&policy, &as_contract, &conversations()));
@@ -224,7 +224,8 @@ async fn a_request_takes_the_hosts_time_on_its_organizations_thread() {
         "the host serves it",
     );
     served(
-        host.ask(&organization, proven(), conversations()).await,
+        host.ask(&organization, proven(), &[], conversations())
+            .await,
         "the host serves it",
     );
     let store_thread = Some("team-store".to_string());
@@ -253,7 +254,9 @@ async fn organizations_are_held_while_hosted_and_found_by_the_next_host() {
 
     first.close().await;
     assert!(matches!(
-        first.ask(&organization, proven(), conversations()).await,
+        first
+            .ask(&organization, proven(), &[], conversations())
+            .await,
         Err(TeamHostError::Closed)
     ));
     assert!(matches!(
@@ -264,7 +267,8 @@ async fn organizations_are_held_while_hosted_and_found_by_the_next_host() {
 
     let next = host(dure_home.path(), fixed(NOW)).await;
     served(
-        next.ask(&organization, proven(), conversations()).await,
+        next.ask(&organization, proven(), &[], conversations())
+            .await,
         "the next host serves what the last one kept",
     );
     next.close().await;
@@ -306,7 +310,7 @@ async fn a_directory_is_pinned_to_the_organization_it_is_named_for() {
 
     let host = host(dure_home.path(), fixed(NOW)).await;
     let refused = host
-        .ask(&impostor, proven(), conversations())
+        .ask(&impostor, proven(), &[], conversations())
         .await
         .unwrap_err();
     let TeamHostError::Unavailable(why) = refused else {
@@ -315,13 +319,13 @@ async fn a_directory_is_pinned_to_the_organization_it_is_named_for() {
     assert!(why.contains(harbor.as_str()), "{why}");
     for organization in [&harbor, &quay] {
         served(
-            host.ask(organization, proven(), conversations()).await,
+            host.ask(organization, proven(), &[], conversations()).await,
             "an organization beside a refused one is served",
         );
     }
     let never_made = OrgId::new(format!("org-{}", "0e".repeat(16))).unwrap();
     assert!(matches!(
-        host.ask(&never_made, proven(), conversations()).await,
+        host.ask(&never_made, proven(), &[], conversations()).await,
         Err(TeamHostError::Unknown)
     ));
     host.close().await;
@@ -352,14 +356,14 @@ async fn a_directory_others_can_read_or_a_link_is_refused() {
 
     let host = host(dure_home.path(), fixed(NOW)).await;
     for refused in [&shared, &moved] {
-        let answer = host.ask(refused, proven(), conversations()).await;
+        let answer = host.ask(refused, proven(), &[], conversations()).await;
         assert!(
             matches!(answer, Err(TeamHostError::Unavailable(_))),
             "{refused}: {answer:?}"
         );
     }
     served(
-        host.ask(&open, proven(), conversations()).await,
+        host.ask(&open, proven(), &[], conversations()).await,
         "the owner-only directory is served",
     );
     host.close().await;
@@ -382,7 +386,8 @@ async fn a_team_home_others_can_read_serves_nothing() {
 
     let host = host(dure_home.path(), fixed(NOW)).await;
     assert!(matches!(
-        host.ask(&organization, proven(), conversations()).await,
+        host.ask(&organization, proven(), &[], conversations())
+            .await,
         Err(TeamHostError::Unavailable(_))
     ));
     assert!(matches!(
@@ -433,14 +438,17 @@ async fn an_organization_that_could_not_be_opened_is_opened_when_next_asked_for(
         .unwrap();
 
     let host = host(dure_home.path(), fixed(NOW)).await;
-    let answer = host.ask(&organization, proven(), conversations()).await;
+    let answer = host
+        .ask(&organization, proven(), &[], conversations())
+        .await;
     assert!(
         matches!(&answer, Err(TeamHostError::Unavailable(why)) if why.contains("open elsewhere")),
         "{answer:?}"
     );
     elsewhere.close().await.unwrap();
     served(
-        host.ask(&organization, proven(), conversations()).await,
+        host.ask(&organization, proven(), &[], conversations())
+            .await,
         "an organization let go of is opened",
     );
     host.close().await;
@@ -465,12 +473,13 @@ async fn what_the_app_keeps_as_a_member_is_no_hosted_organization() {
     for name in ["organizations", "qa-keys"] {
         let not_one = OrgId::new(name).unwrap();
         assert!(matches!(
-            host.ask(&not_one, proven(), conversations()).await,
+            host.ask(&not_one, proven(), &[], conversations()).await,
             Err(TeamHostError::Unknown)
         ));
     }
     served(
-        host.ask(&organization, proven(), conversations()).await,
+        host.ask(&organization, proven(), &[], conversations())
+            .await,
         "the hosted organization is served",
     );
     host.close().await;
@@ -556,7 +565,8 @@ async fn a_delete_that_stopped_half_way_leaves_nothing_to_open() {
     );
     assert!(next.list().await.unwrap().is_empty());
     assert!(matches!(
-        next.ask(&organization, proven(), conversations()).await,
+        next.ask(&organization, proven(), &[], conversations())
+            .await,
         Err(TeamHostError::Unknown)
     ));
     // One left while this host runs goes when it next lists.
@@ -770,7 +780,9 @@ async fn an_organization_hosted_here_offers_what_the_contract_does() {
             principal: created.principal.clone(),
             device: Some(created.device.clone()),
         };
-        host.ask(&created.organization, mina, query).await.unwrap()
+        host.ask(&created.organization, mina, &[], query)
+            .await
+            .unwrap()
     };
     let hello = match ask(Query::Hello).await {
         Ok(dure_team::host::Answer::Hello(hello)) => hello,
@@ -889,7 +901,8 @@ async fn without_a_route_nothing_is_hosted_or_made() {
 
     host.set_route(None).await;
     assert!(matches!(
-        host.ask(&organization, proven(), conversations()).await,
+        host.ask(&organization, proven(), &[], conversations())
+            .await,
         Err(TeamHostError::NoRoute)
     ));
     assert!(matches!(
@@ -898,7 +911,8 @@ async fn without_a_route_nothing_is_hosted_or_made() {
     ));
     host.set_route(Some(route())).await;
     served(
-        host.ask(&organization, proven(), conversations()).await,
+        host.ask(&organization, proven(), &[], conversations())
+            .await,
         "served again",
     );
     host.close().await;
@@ -922,7 +936,8 @@ async fn delete_takes_an_organization_away() {
         "the tombstone went too"
     );
     assert!(matches!(
-        host.ask(&organization, proven(), conversations()).await,
+        host.ask(&organization, proven(), &[], conversations())
+            .await,
         Err(TeamHostError::Unknown)
     ));
     assert!(matches!(

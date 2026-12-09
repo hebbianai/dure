@@ -25,6 +25,19 @@ pub fn decide(
     caller: &Caller,
     command: &Command,
 ) -> Result<Outcome, Refusal> {
+    decide_framed(host, ids, caller, command, &[])
+}
+
+/// Decides one command a member's frame carried, which relies on `frame`
+/// besides what the command is. That is asked where what the command relies
+/// on is: once where the caller stands is settled.
+pub(super) fn decide_framed(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+    frame: &[String],
+) -> Result<Outcome, Refusal> {
     // Whoever waits to be let in sends two commands, which ask for themselves
     // who sends them: sealing what they founded, and what a join still needs.
     match (host.place(caller)?, command) {
@@ -32,6 +45,7 @@ pub fn decide(
         (Place::Waits, _) => return Err(DenyReason::Standing.into()),
     }
     host.offers(caller, command.requires())?;
+    host.speaks(frame)?;
     let mut draft = Draft::new(host, ids, caller);
     let reply = draft.carry_out(command)?;
     draft.admit_change(command)?;

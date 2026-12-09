@@ -15,7 +15,7 @@ use dure_phone_hub::team_gate::{
     TeamPlace,
 };
 use dure_team::frame::{Cursor, FromHost, ToHost};
-use dure_team::host::{JoinerFrame, Query, Refusal, Watched, speaks};
+use dure_team::host::{JoinerFrame, Query, Refusal, Watched};
 use dure_team::id::{ClientId, DeviceId, InviteId, OrgId, PrincipalId};
 use dure_team::identity::{Credential, HostFingerprint, Session};
 use serde::Serialize;
@@ -224,9 +224,6 @@ impl TeamCaller for Member {
         else {
             return refused(&not_read("query"));
         };
-        if let Err(missing) = speaks(&requires) {
-            return refused(&missing);
-        }
         // The log is watched through a watch, behind a cursor only the host
         // can read. Asked as a question it would take and give raw log
         // numbers, which tell how much happened where the caller cannot see
@@ -239,6 +236,7 @@ impl TeamCaller for Member {
         let asked = connection.runtime.block_on(connection.host.ask(
             &connection.organization,
             who,
+            &requires,
             document,
         ));
         match asked {
@@ -287,7 +285,10 @@ impl TeamCaller for Member {
     }
 
     /// Starts a watch from the cursor in `watch`, judged when it is asked
-    /// for: a device whose person is gone is told so at once.
+    /// for: a device whose person is gone is told so at once. What its frame
+    /// relies on is asked with each page, as the core asks it of a query:
+    /// once where the person stands is settled, so that someone who waits is
+    /// told that, not what this host does not offer.
     fn watch(&mut self, watch: &[u8]) -> Result<Box<dyn TeamEvents>, Vec<u8>> {
         if let Some(refusal) = &self.refused {
             return Err(refusal_bytes(refusal));
@@ -300,9 +301,6 @@ impl TeamCaller for Member {
         else {
             return Err(refusal_bytes(&not_read("watch")));
         };
-        if let Err(missing) = speaks(&requires) {
-            return Err(refusal_bytes(&missing));
-        }
         let connection = &self.connection;
         let (host, organization) = (&connection.host, &connection.organization);
         let greeted = connection
@@ -324,6 +322,7 @@ impl TeamCaller for Member {
             who: self.proven(),
             wake: host.wake(organization),
             cursor,
+            requires,
             refused: None,
         }))
     }
@@ -337,6 +336,8 @@ struct Watching {
     /// Where the watch goes on from: the cursor of the last answer, or the
     /// one the watcher began with.
     cursor: Option<Cursor>,
+    /// What the watch's frame relies on, asked with every page.
+    requires: Vec<String>,
     /// Why the watch ended, given again every time it is asked.
     refused: Option<Refusal>,
 }
@@ -358,6 +359,7 @@ impl Watching {
             &connection.organization,
             self.who.clone(),
             self.cursor.clone(),
+            &self.requires,
         ));
         match read {
             Ok(Ok(watched)) => {
