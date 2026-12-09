@@ -2,10 +2,12 @@
 //! records of each. Whatever runs a host calls these and stores the changes
 //! they return, so every store records the same things.
 
-use super::audit::{Request, witnessed};
+use super::audit::{Request, join_failed, witnessed};
 use super::decide::decide_framed;
+use super::join::{HostFrame, JoinerFrame, Joining, join};
 use super::query::answer_framed;
 use super::{Answer, Caller, Change, Command, Effect, Host, IdSource, Query, Refusal, Reply};
+use crate::id::InviteId;
 
 /// What one request comes to: the answer, the changes to store with it, and
 /// what to do once they are stored. A refused command and a query change
@@ -45,6 +47,29 @@ pub fn serve_framed_command(
         },
         Err(refusal) => Served {
             changes: witnessed(host, caller, Request::Command(command), Some(&refusal)),
+            answer: Err(refusal),
+            effects: Vec::new(),
+        },
+    }
+}
+
+/// Decides one frame of whoever holds the key of `invite`, as the transport
+/// proved. A join that failed is recorded, with why (D0 5.2).
+pub fn serve_join(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    invite: &InviteId,
+    now_ms: i64,
+    frame: &JoinerFrame,
+) -> Served<HostFrame> {
+    match join(host, ids, invite, now_ms, frame) {
+        Ok(Joining { changes, frame }) => Served {
+            answer: Ok(frame),
+            changes,
+            effects: Vec::new(),
+        },
+        Err(refusal) => Served {
+            changes: join_failed(host, invite, now_ms, &refusal),
             answer: Err(refusal),
             effects: Vec::new(),
         },

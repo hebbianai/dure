@@ -28,10 +28,12 @@ use dure_team::conversation::{Conversation, ConversationKind, Message, Range, Vi
 use dure_team::identity::PublicKey;
 use serde::{Deserialize, Serialize};
 
+use super::chained::{Body, Chained};
 use super::client::{ClientError, DeviceClient, Failed};
 use super::lock;
 use super::messages::Shown;
-use super::record::{HeldAt, HeldKey, HeldRead, Kept, RecordError};
+use super::pending::Own;
+use super::record::{Chain, HeldKey, Kept};
 
 /// The rooms as built; tests run them smaller.
 const BUILT_MESSAGES: usize = 30_000;
@@ -298,7 +300,7 @@ fn watched_key(conversation: &str) -> String {
 }
 
 /// Each field after its length, so that no two inputs read alike.
-fn framed<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
+pub(super) fn framed<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
     let mut input = Vec::new();
     for part in parts {
         input.extend_from_slice(&(part.len() as u64).to_be_bytes());
@@ -310,13 +312,12 @@ fn framed<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
 /// The tag of a message's name: its author, the device that posted it and
 /// its client id.
 fn name_of(key: &HeldKey, message: &Message) -> Option<String> {
-    let device = message.device.as_ref()?;
-    let input = framed([
-        message.author.as_str().as_bytes(),
-        device.as_str().as_bytes(),
-        message.client_id.as_str().as_bytes(),
-    ]);
-    Some(key.name("name", &input))
+    let own = Own {
+        principal: &message.author,
+        device: message.device.as_ref()?,
+        client_id: &message.client_id,
+    };
+    Some(key.name("name", &own.input()))
 }
 
 /// The tag of what one revision of a message says: whether it is deleted,
@@ -369,6 +370,22 @@ fn place_of(key: &HeldKey, conversation: &Conversation) -> String {
 fn known_place(conversation: &Conversation) -> bool {
     !matches!(conversation.kind, ConversationKind::Unknown)
         && !matches!(conversation.visibility, Visibility::Unknown)
+}
+
+impl Body for Held {
+    const CHAIN: Chain = Chain::Held;
+
+    fn read(base: Option<&str>, lessons: &[String]) -> Result<Self, serde_json::Error> {
+        Self::read(base, lessons)
+    }
+
+    fn changes(&self) -> Option<Result<String, serde_json::Error>> {
+        self.lesson().map(|lesson| serde_json::to_string(&lesson))
+    }
+
+    fn saved(&mut self) {
+        self.changed = Changed::default();
+    }
 }
 
 impl Held {
@@ -781,8 +798,9 @@ impl Held {
         let Some(highest) = self.highest.get_mut(conversation) else {
             return;
         };
+        // In the same run, every number since the last it delivered.
         let low = match highest.watched {
-            Some([watched_run, last]) if watched_run == run => last.saturating_add(1).min(lowest),
+            Some([watched_run, last]) if watched_run == run => last.saturating_add(1),
             _ => lowest,
         };
         if highest
@@ -830,6 +848,16 @@ impl Held {
                 break;
             };
             self.read.remove(&key);
+            // What the top level or the watch read of a conversation goes
+            // with its highest number: it counts as one not known, and
+            // flags more.
+            let conversation = key.strip_prefix("0:").or_else(|| key.strip_prefix("w:"));
+            if let Some(conversation) = conversation {
+                if let Some(highest) = self.highest.remove(conversation) {
+                    self.order.highest.remove(&highest.at);
+                    self.changed.highest.insert(conversation.to_owned());
+                }
+            }
             self.changed.read.insert(key);
         }
     }
@@ -929,6 +957,12 @@ impl Held {
         )
     }
 
+    /// [`Self::admit`], for tests in other modules.
+    #[cfg(test)]
+    pub(super) fn admit_for_tests(&mut self, key: &HeldKey, shown: Shown) -> bool {
+        self.admit(key, shown).is_some()
+    }
+
     /// Holds a verified deletion, in the deletions' own room.
     fn hold_deleted(&mut self, name: String, spot: Spot, revision: u64, form: String) {
         let at = self.learned();
@@ -963,21 +997,20 @@ impl Held {
 }
 
 /// One organization's memory, as this process holds it.
-#[derive(Debug, Default)]
-pub(super) struct Memory {
-    loaded: bool,
-    held: Held,
-    key: Option<HeldKey>,
-    /// Where its chain stands, and its files as this process last read or
-    /// wrote them.
-    at: HeldAt,
-    /// The memory beside the record is not this app's: nothing that depends
-    /// on it shows as signed.
-    tampered: bool,
-}
+pub(super) type Memory = Chained<Held>;
 
 /// The memories, by record id.
 pub(super) type Memories = std::collections::HashMap<String, Arc<Mutex<Memory>>>;
+
+/// What the memory holds of one message.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Remembering {
+    /// It does not hold: it cannot say.
+    Broken,
+    Unknown,
+    /// The revision it verified newest.
+    At(u64),
+}
 
 /// One page of a conversation, as judged: each message's verdict, and the
 /// numbers it was read over when it is a page of a place read in order.
@@ -1091,18 +1124,14 @@ impl DeviceClient {
     ) -> Result<Remembered, Failed> {
         let memory = self.memory(kept)?;
         let mut memory = lock(&memory);
-        self.load(kept, &mut memory)?;
-        let first = !memory.held.gone_known;
+        memory
+            .load(&self.organizations, kept)
+            .map_err(ClientError::from)?;
+        let first = !memory.body.gone_known;
         // Who has gone, read under the memory's lock, so that a going noted
         // while this call waited is not missed.
         let gone = self.gone_keys(kept, first)?;
-        let Memory {
-            held,
-            key: Some(key),
-            tampered: false,
-            ..
-        } = &mut *memory
-        else {
+        let Some((held, key)) = memory.holding() else {
             // Agents' messages are nobody's signed word, and do not depend
             // on it.
             return Ok(Remembered {
@@ -1129,12 +1158,33 @@ impl DeviceClient {
             place_conflict,
             broken: false,
         };
-        if let Err(failed) = self.save(kept, &mut memory) {
-            // What was learned is not kept: read again next time, and
-            // nothing of these pages shows.
-            memory.loaded = false;
-            return Err(failed);
-        }
+        // What was learned and not kept is read again next time, and nothing
+        // of these pages shows.
+        memory
+            .save(&self.organizations, kept)
+            .map_err(ClientError::from)?;
+        drop(memory);
+        // The person's own messages it now holds: the floors of what the host
+        // answered for them go once the memory has as much. Not done now, it
+        // is done when the floor is next looked at.
+        let principal = &kept.joined().principal;
+        let own: Vec<_> = remembered
+            .pages
+            .iter()
+            .flatten()
+            .flatten()
+            .filter_map(|shown| match shown {
+                Shown::Signed { message, .. } if &message.author == principal => {
+                    let revision = message
+                        .signed
+                        .as_ref()
+                        .map_or(0, |signed| signed.signature.version.revision);
+                    Some((message.client_id.clone(), revision))
+                }
+                _ => None,
+            })
+            .collect();
+        let _ = self.floors_learned(kept, principal, &own);
         Ok(remembered)
     }
 
@@ -1144,14 +1194,31 @@ impl DeviceClient {
     pub(super) fn verified_highest(&self, kept: &Kept, conversation: &str) -> Result<u64, Failed> {
         let memory = self.memory(kept)?;
         let mut memory = lock(&memory);
-        self.load(kept, &mut memory)?;
-        Ok(match (&memory.key, memory.tampered) {
-            (Some(_), false) => memory
-                .held
-                .highest
-                .get(conversation)
-                .map_or(0, Highest::now),
-            _ => 0,
+        memory
+            .load(&self.organizations, kept)
+            .map_err(ClientError::from)?;
+        Ok(memory.holding().map_or(0, |(held, _)| {
+            held.highest.get(conversation).map_or(0, Highest::now)
+        }))
+    }
+
+    /// What this app's memory holds of `message`: the revision it verified
+    /// newest, deleted or not.
+    pub(super) fn memory_of(&self, kept: &Kept, message: &Own<'_>) -> Result<Remembering, Failed> {
+        let memory = self.memory(kept)?;
+        let mut memory = lock(&memory);
+        memory
+            .load(&self.organizations, kept)
+            .map_err(ClientError::from)?;
+        Ok(match memory.holding() {
+            Some((held, key)) => {
+                let name = key.name("name", &message.input());
+                match held.messages.get(&name).or(held.deleted.get(&name)) {
+                    Some(message) => Remembering::At(message.revision),
+                    None => Remembering::Unknown,
+                }
+            }
+            None => Remembering::Broken,
         })
     }
 
@@ -1164,10 +1231,12 @@ impl DeviceClient {
     ) -> Result<bool, Failed> {
         let memory = self.memory(kept)?;
         let mut memory = lock(&memory);
-        self.load(kept, &mut memory)?;
-        Ok(match (&memory.key, memory.tampered) {
-            (Some(key), false) => !memory.held.place_holds(key, conversation),
-            _ => true,
+        memory
+            .load(&self.organizations, kept)
+            .map_err(ClientError::from)?;
+        Ok(match memory.holding() {
+            Some((held, key)) => !held.place_holds(key, conversation),
+            None => true,
         })
     }
 
@@ -1180,76 +1249,17 @@ impl DeviceClient {
     ) -> Result<bool, Failed> {
         let memory = self.memory(kept)?;
         let mut memory = lock(&memory);
-        self.load(kept, &mut memory)?;
-        Ok(match (&memory.key, memory.tampered) {
-            (Some(key), false) => !memory.held.place_holds(key, conversation),
-            _ => false,
+        memory
+            .load(&self.organizations, kept)
+            .map_err(ClientError::from)?;
+        Ok(match memory.holding() {
+            Some((held, key)) => !held.place_holds(key, conversation),
+            None => false,
         })
     }
 
-    /// Reads the memory beside the record, when this process has not, or
-    /// its files changed since it read or wrote them: another program saved.
-    /// An error reading it is read again at the next call.
-    fn load(&self, kept: &Kept, memory: &mut Memory) -> Result<(), Failed> {
-        let organizations = &self.organizations;
-        if memory.loaded
-            && !organizations
-                .held_changed(kept, &memory.at)
-                .map_err(ClientError::from)?
-        {
-            return Ok(());
-        }
-        *memory = Memory::default();
-        match organizations.held(kept).map_err(ClientError::from)? {
-            HeldRead::Held {
-                key,
-                base,
-                lessons,
-                at,
-            } => {
-                match Held::read(base.as_deref(), &lessons) {
-                    Ok(held) => memory.held = held,
-                    Err(_) => memory.tampered = true,
-                }
-                memory.key = Some(key);
-                memory.at = at;
-            }
-            HeldRead::Tampered(at) => {
-                memory.tampered = true;
-                memory.at = at;
-            }
-        }
-        memory.loaded = true;
-        Ok(())
-    }
-
-    /// Saves what changed as the next link. When another program saved
-    /// since, nothing is saved over its memory: the call fails, and the next
-    /// one reads it.
-    fn save(&self, kept: &Kept, memory: &mut Memory) -> Result<(), Failed> {
-        let Some(lesson) = memory.held.lesson() else {
-            return Ok(());
-        };
-        let Some(key) = &memory.key else {
-            return Err(ClientError::Record(RecordError::Invalid("held")).into());
-        };
-        let invalid = |_| RecordError::Invalid("held");
-        let lesson =
-            serde_json::to_string(&lesson).map_err(|error| ClientError::from(invalid(error)))?;
-        let held = &memory.held;
-        let at = self
-            .organizations
-            .save_held(kept, key, &memory.at, &lesson, || {
-                serde_json::to_string(held).map_err(invalid)
-            })
-            .map_err(ClientError::from)?;
-        memory.at = at;
-        memory.held.changed = Changed::default();
-        Ok(())
-    }
-
     /// This organization's memory in this process, read on first use.
-    fn memory(&self, kept: &Kept) -> Result<Arc<Mutex<Memory>>, Failed> {
+    pub(super) fn memory(&self, kept: &Kept) -> Result<Arc<Mutex<Memory>>, Failed> {
         let mut all = lock(&self.home.held);
         Ok(Arc::clone(all.entry(kept.id().to_owned()).or_default()))
     }

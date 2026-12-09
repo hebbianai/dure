@@ -19,7 +19,7 @@ use crate::host::{
     Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded, Founding, Greeted,
     Host, HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal,
     Reply, Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found, freeze,
-    greeted, join, log_keeps, opened, serve_command, serve_query, swept,
+    greeted, log_keeps, opened, serve_command, serve_join, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -284,10 +284,10 @@ impl MemoryHost {
         frame: &JoinerFrame,
     ) -> Result<HostFrame, Refusal> {
         let mut ids = self.ids.clone();
-        let joining = join(&self.hosting(policy), &mut ids, invite, now_ms, frame)?;
+        let served = serve_join(&self.hosting(policy), &mut ids, invite, now_ms, frame);
         self.ids = ids;
-        self.apply(joining.changes);
-        Ok(joining.frame)
+        self.apply(served.changes);
+        served.answer
     }
 
     /// Freezes the organization, as its host does by itself: it says

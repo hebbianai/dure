@@ -10,7 +10,7 @@
 
 use dure_team::conversation::{Conversation, Message, Range};
 use dure_team::host::{Command, Query, SignedDelete, SignedEdit, SignedPost};
-use dure_team::id::PrincipalId;
+use dure_team::id::{DeviceId, PrincipalId};
 use dure_team::identity::{
     Content, LogHead, Membership, MessageName, NotSigned, PersonRef, Place, RootName, Trust, Use,
     Version, Written,
@@ -65,6 +65,15 @@ impl Checked {
         }
         checked
     }
+}
+
+/// A change signed as the host shows the message now.
+pub(super) struct Found {
+    pub(super) command: Command,
+    /// What the host's counts said while it was signed.
+    pub(super) said: Option<Use>,
+    /// For an edit or a deletion: the device that posted the message.
+    pub(super) posted_by: Option<DeviceId>,
 }
 
 /// A message that may be shown, and whose word it is.
@@ -501,6 +510,20 @@ impl DeviceClient {
         target: Option<&Target>,
         now_ms: u64,
     ) -> Result<(Command, Option<Use>), Failed> {
+        self.sign_found(kept, command, thread, target, now_ms)
+            .map(|found| (found.command, found.said))
+    }
+
+    /// As [`Self::sign_as_found`], with the device that posted the message
+    /// an edit or a deletion changes, as this app checked it.
+    pub(super) fn sign_found(
+        &self,
+        kept: &Kept,
+        command: Command,
+        thread: Option<u64>,
+        target: Option<&Target>,
+        now_ms: u64,
+    ) -> Result<Found, Failed> {
         let mut said: Option<Use> = None;
         let told = |failed: Failed, said: Option<Use>| match said {
             Some(said) => told_too(failed, said),
@@ -528,7 +551,13 @@ impl DeviceClient {
             Command::Post { .. } | Command::Edit { .. } | Command::Delete { .. } => {
                 return Err(unsignable())
             }
-            _ => return Ok((command, None)),
+            _ => {
+                return Ok(Found {
+                    command,
+                    said: None,
+                    posted_by: None,
+                })
+            }
         };
         // An edit or a deletion is of the message the window shows, and a
         // reply answers the root the window shows, each by its name: the
@@ -593,7 +622,11 @@ impl DeviceClient {
                 now_ms,
             )
             .map_err(|error| told(error.into(), said))?;
-        Ok((signed, said))
+        Ok(Found {
+            command: signed,
+            said,
+            posted_by: current.and_then(|current| current.device),
+        })
     }
 
     /// Message `seq` of `conversation`, under `root` for a reply, as this

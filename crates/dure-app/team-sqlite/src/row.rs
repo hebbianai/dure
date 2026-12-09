@@ -275,6 +275,7 @@ pub(crate) fn audit_entry(row: &Row<'_>, scope: &Scope) -> Result<AuditEntry, St
                 .map(Denial::try_from)
                 .transpose()
                 .map_err(|why| StoreError::corrupt("denied", why))?,
+            about: maybe_token(row, "about")?,
         },
     })
 }

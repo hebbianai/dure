@@ -705,3 +705,13 @@ fn the_conversation_used_longest_ago_goes_first() {
     assert!(client.kept_conversation(kept, &many[0].id).is_some());
     assert!(client.kept_conversation(kept, &many[1].id).is_none());
 }
+
+#[test]
+fn an_answer_is_cut_to_fifty_whatever_a_window_asks() {
+    let mut items: Vec<u32> = (0..60).collect();
+    assert_eq!(cut(&mut items, 200), 10);
+    assert_eq!(items.len(), dure_team::host::MAX_PAGE_ITEMS);
+    let mut items: Vec<u32> = (0..60).collect();
+    assert_eq!(cut(&mut items, 20), 40);
+    assert_eq!(cut(&mut items, 0), 19, "at least one is kept");
+}

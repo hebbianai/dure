@@ -155,6 +155,15 @@ impl Seal {
         hmac::verify(&self.hmac_key(), &framed(label, parts), &tag).is_ok()
     }
 
+    /// A key of its own for `label`, from this one: the key's tag over the
+    /// label. What it seals is named apart from everything this key tags.
+    pub(super) fn derive(&self, label: &[u8]) -> Zeroizing<[u8; 32]> {
+        let tag = hmac::sign(&self.hmac_key(), &framed(label, &[]));
+        let mut key = Zeroizing::new([0_u8; 32]);
+        key.copy_from_slice(tag.as_ref());
+        key
+    }
+
     fn hmac_key(&self) -> hmac::Key {
         hmac::Key::new(hmac::HMAC_SHA256, self.key.as_ref())
     }

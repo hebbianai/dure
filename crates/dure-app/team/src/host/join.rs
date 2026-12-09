@@ -106,7 +106,7 @@ impl Challenge {
 
 /// A frame that was decided on: what to write, and what to answer.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Joining {
+pub(super) struct Joining {
     pub changes: Vec<Change>,
     pub frame: HostFrame,
 }
@@ -129,7 +129,7 @@ pub fn opened(host: &Host<'_>, invite: &InviteId, now_ms: i64) -> Result<Vec<Cha
 
 /// Decides one frame of whoever holds the key of `invite`, as the transport
 /// proved. The first frame spends the invite, whatever happens next.
-pub fn join(
+pub(super) fn join(
     host: &Host<'_>,
     ids: &mut dyn IdSource,
     invite: &InviteId,

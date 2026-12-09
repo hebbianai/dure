@@ -157,7 +157,7 @@ async fn a_file_this_build_does_not_know_is_left_as_it_is() {
             newer,
             Err(StoreError::TooNew {
                 found: 99,
-                known: 8
+                known: 9
             })
         ),
         "{newer:?}"
@@ -516,6 +516,7 @@ async fn messages_from_before_they_were_signed_stay_as_they_were() {
     alter(
         &directory,
         "ALTER TABLE organization DROP COLUMN freeze;
+         ALTER TABLE audit DROP COLUMN about;
          ALTER TABLE organization DROP COLUMN frozen;
          DROP INDEX IF EXISTS conversation_by_looks;
          ALTER TABLE conversation DROP COLUMN name_looks;
@@ -563,6 +564,7 @@ async fn channels_from_before_know_what_their_names_look_like() {
     alter(
         &directory,
         "ALTER TABLE organization DROP COLUMN freeze;
+         ALTER TABLE audit DROP COLUMN about;
          ALTER TABLE organization DROP COLUMN frozen;
          DROP INDEX IF EXISTS conversation_by_looks;
          ALTER TABLE conversation DROP COLUMN name_looks;
@@ -588,6 +590,7 @@ async fn channels_from_before_know_what_their_names_look_like() {
 const VERSION_4: &str = "
     PRAGMA foreign_keys = OFF;
     ALTER TABLE organization DROP COLUMN freeze;
+    ALTER TABLE audit DROP COLUMN about;
     ALTER TABLE organization DROP COLUMN frozen;
     CREATE TABLE conversation_before (
         id TEXT NOT NULL PRIMARY KEY,
@@ -732,6 +735,7 @@ async fn a_freeze_from_before_its_number_is_the_first() {
     alter(
         &directory,
         "ALTER TABLE organization DROP COLUMN freeze;
+         ALTER TABLE audit DROP COLUMN about;
          PRAGMA user_version = 7;",
     );
 
@@ -756,6 +760,7 @@ async fn an_organization_from_before_was_never_frozen() {
     alter(
         &directory,
         "ALTER TABLE organization DROP COLUMN freeze;
+         ALTER TABLE audit DROP COLUMN about;
          ALTER TABLE organization DROP COLUMN frozen;
          PRAGMA user_version = 6;",
     );

@@ -6,7 +6,9 @@ use dure_team::identity::PersonRef;
 
 use super::super::messages::Shown;
 use super::super::record::tests::stopping_at;
-use super::super::record::{HeldMark, MAX_BASE_BYTES, MAX_LESSON_BYTES};
+use super::super::record::{
+    HeldAt, HeldMark, HeldRead, RecordError, MAX_BASE_BYTES, MAX_LESSON_BYTES,
+};
 use super::super::test_host::*;
 use super::super::watch::WatchStop;
 use super::*;
@@ -80,7 +82,7 @@ fn key_of(organization: &Organization) -> HeldKey {
     match organization
         .member
         .organizations
-        .held(&organization.member.kept)
+        .read_chain(&organization.member.kept, Chain::Held)
         .unwrap()
     {
         HeldRead::Held { key, .. } => key,
@@ -94,7 +96,7 @@ fn read(organization: &Organization) -> Option<(Held, HeldMark)> {
     match organization
         .member
         .organizations
-        .held(&organization.member.kept)
+        .read_chain(&organization.member.kept, Chain::Held)
         .unwrap()
     {
         HeldRead::Held {
@@ -119,14 +121,14 @@ fn saves(
         base,
         lessons,
         at,
-    } = organizations.held(kept)?
+    } = organizations.read_chain(kept, Chain::Held)?
     else {
         panic!("tampered");
     };
     let mut held = Held::read(base.as_deref(), &lessons).unwrap();
     change(&mut held, &key);
     let lesson = serde_json::to_string(&held.lesson().expect("something learned")).unwrap();
-    organizations.save_held(kept, &key, &at, &lesson, || {
+    organizations.save_chain(kept, Chain::Held, &key, &at, &lesson, || {
         Ok(serde_json::to_string(&held).unwrap())
     })
 }
@@ -814,12 +816,13 @@ fn a_save_from_an_older_reading_is_refused() {
     let organization = Organization::new();
     let organizations = &organization.member.organizations;
     let kept = &organization.member.kept;
-    let HeldRead::Held { key, at, .. } = organizations.held(kept).unwrap() else {
+    let HeldRead::Held { key, at, .. } = organizations.read_chain(kept, Chain::Held).unwrap()
+    else {
         panic!("tampered");
     };
     saves_message(&organization, 1).unwrap();
     assert!(matches!(
-        organizations.save_held(kept, &key, &at, "{}", || unreachable!()),
+        organizations.save_chain(kept, Chain::Held, &key, &at, "{}", || unreachable!()),
         Err(RecordError::Stale)
     ));
     assert_eq!(read(&organization).unwrap().1.count, 1);
@@ -883,7 +886,11 @@ fn the_memory_goes_with_its_organization_and_its_key_too() {
     client
         .check_messages(&kept, &general, vec![posted], None)
         .unwrap();
-    let HeldRead::Held { key, at, .. } = organization.member.organizations.held(&kept).unwrap()
+    let HeldRead::Held { key, at, .. } = organization
+        .member
+        .organizations
+        .read_chain(&kept, Chain::Held)
+        .unwrap()
     else {
         panic!("tampered");
     };
@@ -915,7 +922,7 @@ fn the_memory_goes_with_its_organization_and_its_key_too() {
     assert!(organization
         .member
         .organizations
-        .save_held(&kept, &key, &at, "{}", || Ok("{}".into()))
+        .save_chain(&kept, Chain::Held, &key, &at, "{}", || Ok("{}".into()))
         .is_err());
     assert!(!journal.exists() && !base.exists());
     assert_eq!(seals(&organization), 0);
@@ -1387,7 +1394,8 @@ fn a_save_over_files_another_program_changed_is_refused_though_the_record_is_the
     let organizations = &organization.member.organizations;
     let kept = &organization.member.kept;
     saves_message(&organization, 1).unwrap();
-    let HeldRead::Held { key, at, .. } = organizations.held(kept).unwrap() else {
+    let HeldRead::Held { key, at, .. } = organizations.read_chain(kept, Chain::Held).unwrap()
+    else {
         panic!("tampered");
     };
     // A line another program wrote and could not record.
@@ -1396,7 +1404,7 @@ fn a_save_over_files_another_program_changed_is_refused_though_the_record_is_the
     written.extend_from_slice(b"{}\n");
     std::fs::write(&journal, &written).unwrap();
     assert!(matches!(
-        organizations.save_held(kept, &key, &at, "{}", || unreachable!()),
+        organizations.save_chain(kept, Chain::Held, &key, &at, "{}", || unreachable!()),
         Err(RecordError::Stale)
     ));
     assert_eq!(std::fs::read(&journal).unwrap(), written);
@@ -2092,4 +2100,85 @@ fn a_first_reading_waits_for_a_log_read_that_reached_the_hosts_end() {
     let (held, _) = read(&organization).unwrap();
     assert!(held.gone_known);
     assert_eq!(held.gone.values().collect::<Vec<_>>(), [&Noted::default()]);
+}
+
+#[test]
+fn a_top_level_reading_let_go_of_takes_the_conversations_mark_with_it() {
+    let mut held = Held::default();
+    held.note_gone(&[]);
+    read_on_to(&mut held, "general", 10);
+    let span = |root| Span {
+        root,
+        low: 11,
+        high: 20,
+    };
+    held.note_read("general", &span(None));
+    // Threads read since push the top level's reading out.
+    for root in 1..=MAX_HELD_READ as u64 {
+        held.note_read("general", &span(Some(root)));
+    }
+    assert!(!held.read.contains_key(&place_key("general", None)));
+    assert!(!held.highest.contains_key("general"));
+}
+
+#[test]
+fn the_watch_reads_on_from_new_posts_only_and_from_the_last_it_delivered() {
+    let organization = Organization::new();
+    let key = key_of(&organization);
+    let general = conversation(ConversationKind::Channel);
+    let mut held = Held::default();
+    held.note_gone(&[]);
+    let at = |seq| theos(&organization, &general, seq, None, 0);
+    let delivered = |numbers: &[u64]| Page {
+        conversation: &general,
+        verdicts: numbers.iter().map(|&seq| Some(at(seq))).collect(),
+        span: None,
+        delivered: numbers.to_vec(),
+    };
+    held.remember(
+        &key,
+        read_over(&organization, &general, None, (90, 100), &[90, 100]),
+    );
+    held.remember_all(&key, vec![delivered(&[101])], Some(false));
+    // In the same run, from the last it delivered: an older number served
+    // again does not stretch the range down.
+    held.remember_all(&key, vec![delivered(&[95, 110])], Some(false));
+    let watched = &held.read[&watched_key("general")].read;
+    assert!(watched.contains(105) && !watched.contains(96));
+}
+
+#[test]
+fn edits_and_deletions_on_a_watch_read_nothing_on() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (_host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let head = organization.head();
+    let first = signed(&organization, &general, head, 1, "a", None);
+    client
+        .check_watched(
+            kept,
+            vec![Event::Posted(first.clone())],
+            &WatchStop::default(),
+            false,
+        )
+        .unwrap();
+    client
+        .check_watched(
+            kept,
+            vec![Event::Edited(signed(
+                &organization,
+                &general,
+                head,
+                9,
+                "b",
+                None,
+            ))],
+            &WatchStop::default(),
+            false,
+        )
+        .unwrap();
+    let (held, _) = read(&organization).unwrap();
+    let watched = held.read.get(&watched_key("general"));
+    assert!(watched.is_none_or(|place| !place.read.contains(9)));
 }

@@ -791,6 +791,7 @@ fn odd_records() -> Vec<Change> {
         action: Action::new("message.post").expect("an action"),
         resource: bots.clone(),
         denied: None,
+        about: None,
     };
     let counted = Change::Count {
         key: CounterKey::of(&AGENT_RUN, None, Some(&bots.id)),
@@ -1127,6 +1128,14 @@ fn host_lookups(
             device: DeviceId::new("dev-other").ok(),
             ..entry.record.clone()
         };
+        // About someone else, or nobody, it is another record.
+        let about_other = AuditRecord {
+            about: match entry.record.about {
+                Some(_) => None,
+                None => Some(principal("prn-zoe")),
+            },
+            ..entry.record.clone()
+        };
         let other_org = AuditRecord {
             resource: ResourceRef {
                 scope: Scope::Organization(OrgId::new("org-other").expect("an id")),
@@ -1136,7 +1145,13 @@ fn host_lookups(
         };
         let at = entry.record.at_ms;
         let around = [window(at), at..at + 1, at + 1..i64::MAX, 0..at];
-        for record in [&entry.record, &for_others, &other_device, &other_org] {
+        for record in [
+            &entry.record,
+            &for_others,
+            &other_device,
+            &other_org,
+            &about_other,
+        ] {
             for window in windows.iter().chain(&around) {
                 assert_eq!(
                     store.audited_in(record, window),

@@ -1,11 +1,13 @@
-//! The files of the memory kept beside a record (`held.rs`): a base, and a
-//! journal of what each save changed since.
+//! The chains kept beside a record: the memory (`held.rs`), and the changes
+//! sent and not yet answered (`pending.rs`). Each is a base, and a journal
+//! of what each save changed since, with its own key and its own link in the
+//! record.
 //!
-//! Every save is one link of a chain. Its tag is the memory key's over the
+//! Every save is one link of a chain. Its tag is the chain key's over the
 //! record, the link's count, the tag of the link before it and what it
-//! holds, and the record keeps the newest count and tag. A memory whose
-//! chain does not reach the record's link is not this app's: an older copy,
-//! another save at the same count, or a link taken away or moved.
+//! holds, and the record keeps the newest count and tag. A chain that does
+//! not reach the record's link is not this app's: an older copy, another
+//! save at the same count, or a link taken away or moved.
 //!
 //! - A save appends one line to the journal, then writes the record. A line
 //!   the app stopped after, before the record, is read when its seal holds
@@ -21,19 +23,72 @@
 
 use super::*;
 
-/// The generation of the memory's key: one no record reaches. It goes with
-/// the record's other seals.
-const HELD_SEAL: u64 = u64::MAX;
-
 /// The version of the memory's own form. A build that changes it changes
 /// the record's version too, so no older build reads a newer memory. Every
 /// tag covers it.
 const HELD_VERSION: u32 = 1;
 const HELD_VERSION_BYTES: [u8; 4] = HELD_VERSION.to_be_bytes();
 
-/// What every tag of the memory's key is named as: apart from every
-/// record's seal.
-const MEMORY: &[u8] = b"dure-team-memory";
+/// A chain kept beside a record. Each has its own files, its own key and
+/// its own link in the record, so clearing one never touches the other.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::team) enum Chain {
+    /// What this app remembers of the messages it verified.
+    Held,
+    /// The changes it signed and sent that the host has not answered: sent
+    /// again as they are, never signed anew.
+    Pending,
+}
+
+impl Chain {
+    /// The generation of its key: one no record reaches. It goes with the
+    /// record's other seals.
+    fn seal(self) -> u64 {
+        match self {
+            Self::Held => u64::MAX,
+            Self::Pending => u64::MAX - 1,
+        }
+    }
+
+    /// What every tag of its key is named as: apart from every record's
+    /// seal, and from the other chain's tags.
+    fn label(self) -> &'static [u8] {
+        match self {
+            Self::Held => b"dure-team-memory",
+            Self::Pending => b"dure-team-pending",
+        }
+    }
+
+    /// Its base and its journal.
+    fn paths(self, files: &Files) -> (&Path, &Path) {
+        match self {
+            Self::Held => (&files.held, &files.journal),
+            Self::Pending => (&files.pending, &files.pending_journal),
+        }
+    }
+
+    fn mark(self, progress: &Progress) -> &HeldMark {
+        match self {
+            Self::Held => &progress.held,
+            Self::Pending => &progress.pending,
+        }
+    }
+
+    fn mark_mut(self, progress: &mut Progress) -> &mut HeldMark {
+        match self {
+            Self::Held => &mut progress.held,
+            Self::Pending => &mut progress.pending,
+        }
+    }
+
+    /// What a base a stop left half written is named as it begins.
+    fn half_written(self) -> &'static str {
+        match self {
+            Self::Held => ".held.",
+            Self::Pending => ".pending.",
+        }
+    }
+}
 
 /// What a base's and a line's tags are over, besides the link before.
 const BASE: &str = "held-base";
@@ -78,10 +133,11 @@ struct SavedLesson {
     seal: String,
 }
 
-/// The memory's key, kept in the keystore beside the record's seals.
+/// A chain's key, kept in the keystore beside the record's seals.
 pub(in crate::team) struct HeldKey {
     seal: Seal,
     record: String,
+    label: &'static [u8],
 }
 
 impl fmt::Debug for HeldKey {
@@ -96,7 +152,7 @@ impl HeldKey {
     /// what a short message said, or whom a direct message is between.
     pub(in crate::team) fn name(&self, what: &str, input: &[u8]) -> String {
         let mut tag = self.seal.tag_parts(
-            MEMORY,
+            self.label,
             &[
                 &HELD_VERSION_BYTES,
                 self.record.as_bytes(),
@@ -108,15 +164,82 @@ impl HeldKey {
         tag
     }
 
+    /// `plain`, sealed under a key of this chain's own for what it keeps
+    /// whole, with `about` bound to it: what an unsent change says is kept
+    /// so that no file or copy of one reads it. A random nonce, then the
+    /// sealed bytes, in base64.
+    pub(in crate::team) fn seal(&self, about: &[u8], plain: &[u8]) -> Result<String, RecordError> {
+        use base64::Engine;
+        use ring::aead::{Aad, Nonce, NONCE_LEN};
+
+        let key = self.sealing()?;
+        let mut nonce = [0_u8; NONCE_LEN];
+        SystemRandom::new()
+            .fill(&mut nonce)
+            .map_err(|_| io("the system's random generator failed"))?;
+        let mut sealed = plain.to_vec();
+        key.seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(self.bound(about)),
+            &mut sealed,
+        )
+        .map_err(|_| RecordError::Invalid("seal"))?;
+        let mut kept = nonce.to_vec();
+        kept.extend_from_slice(&sealed);
+        Ok(base64::engine::general_purpose::STANDARD.encode(kept))
+    }
+
+    /// What [`Self::seal`] sealed with `about`; nothing when it is not.
+    pub(in crate::team) fn open(&self, about: &[u8], sealed: &str) -> Option<Vec<u8>> {
+        use base64::Engine;
+        use ring::aead::{Aad, Nonce, NONCE_LEN};
+
+        let key = self.sealing().ok()?;
+        let kept = base64::engine::general_purpose::STANDARD
+            .decode(sealed)
+            .ok()?;
+        let (nonce, sealed) = kept.split_at_checked(NONCE_LEN)?;
+        let nonce = Nonce::try_assume_unique_for_key(nonce).ok()?;
+        let mut sealed = sealed.to_vec();
+        let plain = key
+            .open_in_place(nonce, Aad::from(self.bound(about)), &mut sealed)
+            .ok()?;
+        Some(plain.to_vec())
+    }
+
+    fn sealing(&self) -> Result<ring::aead::LessSafeKey, RecordError> {
+        use ring::aead::{LessSafeKey, UnboundKey, CHACHA20_POLY1305};
+
+        let mut label = self.label.to_vec();
+        label.extend_from_slice(b":sealed:");
+        label.extend_from_slice(&HELD_VERSION_BYTES);
+        let key = self.seal.derive(&label);
+        UnboundKey::new(&CHACHA20_POLY1305, key.as_ref())
+            .map(LessSafeKey::new)
+            .map_err(|_| RecordError::Invalid("seal"))
+    }
+
+    /// What a sealed thing is bound to: this record, and `about`.
+    fn bound(&self, about: &[u8]) -> Vec<u8> {
+        let mut bound = Vec::with_capacity(self.record.len() + about.len() + 8);
+        for part in [self.record.as_bytes(), about] {
+            bound.extend_from_slice(&(part.len() as u32).to_be_bytes());
+            bound.extend_from_slice(part);
+        }
+        bound
+    }
+
     /// The tag of link `counter`, after `prev`, holding `body` as `what`.
     fn tag(&self, counter: u64, what: &str, prev: &str, body: &str) -> String {
-        self.seal
-            .tag_parts(MEMORY, &self.link(&counter.to_be_bytes(), what, prev, body))
+        self.seal.tag_parts(
+            self.label,
+            &self.link(&counter.to_be_bytes(), what, prev, body),
+        )
     }
 
     fn holds(&self, counter: u64, what: &str, prev: &str, body: &str, tag: &str) -> bool {
         self.seal.holds_parts(
-            MEMORY,
+            self.label,
             &self.link(&counter.to_be_bytes(), what, prev, body),
             tag,
         )
@@ -183,11 +306,9 @@ impl FileStamp {
 struct HeldStamp([Option<FileStamp>; 2]);
 
 impl HeldStamp {
-    fn of(files: &Files) -> Result<Self, RecordError> {
-        Ok(Self([
-            FileStamp::of(&files.held)?,
-            FileStamp::of(&files.journal)?,
-        ]))
+    fn of(chain: Chain, files: &Files) -> Result<Self, RecordError> {
+        let (base, journal) = chain.paths(files);
+        Ok(Self([FileStamp::of(base)?, FileStamp::of(journal)?]))
     }
 }
 
@@ -244,13 +365,17 @@ enum Found {
 }
 
 impl Organizations {
-    /// The memory kept beside `kept`'s record, checked against the record.
-    /// One link ahead of it is caught up first, and the key of a memory
-    /// never saved is made, each under the write lock.
-    pub(in crate::team) fn held(&self, kept: &Kept) -> Result<HeldRead, RecordError> {
+    /// The `chain` kept beside `kept`'s record, checked against the record.
+    /// One link ahead of it is caught up first, and the key of a chain never
+    /// saved is made, each under the write lock.
+    pub(in crate::team) fn read_chain(
+        &self,
+        kept: &Kept,
+        chain: Chain,
+    ) -> Result<HeldRead, RecordError> {
         {
             let _lock = self.lock(Lock::Read)?;
-            match self.find_held(kept)? {
+            match self.find_chain(kept, chain)? {
                 Found::Chain {
                     key,
                     base,
@@ -271,7 +396,7 @@ impl Organizations {
         }
         let _lock = self.lock(Lock::Write)?;
         self.tidy();
-        match self.find_held(kept)? {
+        match self.find_chain(kept, chain)? {
             Found::Chain {
                 key,
                 base,
@@ -281,7 +406,7 @@ impl Organizations {
             } => {
                 if ahead {
                     let current = self.open(&kept.id)?;
-                    self.set_held(current, at.mark.clone())?;
+                    self.set_mark(current, chain, at.mark.clone())?;
                 }
                 Ok(HeldRead::Held {
                     key,
@@ -292,12 +417,13 @@ impl Organizations {
             }
             Found::Fresh => {
                 let files = self.files(&kept.id)?;
-                remove(&files.held)?;
-                remove(&files.journal)?;
+                let (base, journal) = chain.paths(&files);
+                remove(base)?;
+                remove(journal)?;
                 sync_directory(&self.directory)?;
-                let seal = match Seal::read(&self.keystore, &kept.id, HELD_SEAL) {
+                let seal = match Seal::read(&self.keystore, &kept.id, chain.seal()) {
                     Ok(seal) => seal,
-                    Err(Unsealed::Broken) => Seal::add(&self.keystore, &kept.id, HELD_SEAL)
+                    Err(Unsealed::Broken) => Seal::add(&self.keystore, &kept.id, chain.seal())
                         .map_err(RecordError::Keystore)?,
                     Err(Unsealed::Keystore(error)) => return Err(RecordError::Keystore(error)),
                 };
@@ -305,11 +431,12 @@ impl Organizations {
                     key: HeldKey {
                         seal,
                         record: kept.id.clone(),
+                        label: chain.label(),
                     },
                     base: None,
                     lessons: Vec::new(),
                     at: HeldAt {
-                        stamp: HeldStamp::of(&files)?,
+                        stamp: HeldStamp::of(chain, &files)?,
                         ..HeldAt::default()
                     },
                 })
@@ -320,12 +447,13 @@ impl Organizations {
 
     /// Whether the memory's files are no longer as this program read or
     /// wrote them at `at`: another program saved, and they are read again.
-    pub(in crate::team) fn held_changed(
+    pub(in crate::team) fn chain_changed(
         &self,
         kept: &Kept,
+        chain: Chain,
         at: &HeldAt,
     ) -> Result<bool, RecordError> {
-        Ok(HeldStamp::of(&self.files(&kept.id)?)? != at.stamp)
+        Ok(HeldStamp::of(chain, &self.files(&kept.id)?)? != at.stamp)
     }
 
     /// Saves `lesson`, what one page changed, as the link after `at`, then
@@ -334,9 +462,10 @@ impl Organizations {
     /// instead. Refused as `Stale` when the record or the files are not as
     /// they were at `at`: another program saved since. A record that is gone
     /// gets no memory.
-    pub(in crate::team) fn save_held(
+    pub(in crate::team) fn save_chain(
         &self,
         kept: &Kept,
+        chain: Chain,
         key: &HeldKey,
         at: &HeldAt,
         lesson: &str,
@@ -346,7 +475,10 @@ impl Organizations {
         self.tidy();
         let current = self.open(&kept.id)?;
         let files = self.files(&kept.id)?;
-        if current.joined.progress.held != at.mark || HeldStamp::of(&files)? != at.stamp {
+        let (base_path, journal) = chain.paths(&files);
+        if chain.mark(&current.joined.progress) != &at.mark
+            || HeldStamp::of(chain, &files)? != at.stamp
+        {
             return Err(RecordError::Stale);
         }
         let counter = at.mark.count + 1;
@@ -381,10 +513,10 @@ impl Organizations {
             if bytes.len() as u64 > MAX_BASE_BYTES {
                 return Err(RecordError::Invalid("size"));
             }
-            self.replace_held_base(&files.held, &bytes)?;
+            self.replace_base(chain, base_path, &bytes)?;
             (tag, 0, bytes.len() as u64)
         } else {
-            append(&files.journal, at.end, &line)?;
+            append(journal, at.end, &line)?;
             if at.end == 0 {
                 sync_directory(&self.directory)?;
             }
@@ -395,26 +527,27 @@ impl Organizations {
             count: counter,
             tag,
         };
-        self.set_held(current, mark.clone())?;
+        self.set_mark(current, chain, mark.clone())?;
         if compact {
             crash_point("held compacted");
             // The base holds these lines now. One left is no link after it,
             // and the next save cuts it.
-            let _ = truncate(&files.journal);
+            let _ = truncate(journal);
         }
         Ok(HeldAt {
             mark,
             end,
             base_bytes,
-            stamp: HeldStamp::of(&files)?,
+            stamp: HeldStamp::of(chain, &files)?,
         })
     }
 
-    /// Reads the memory's files against the record, under a lock.
-    fn find_held(&self, kept: &Kept) -> Result<Found, RecordError> {
-        let mark = self.open(&kept.id)?.joined.progress.held;
+    /// Reads a chain's files against the record, under a lock.
+    fn find_chain(&self, kept: &Kept, chain: Chain) -> Result<Found, RecordError> {
+        let mark = chain.mark(&self.open(&kept.id)?.joined.progress).clone();
         let files = self.files(&kept.id)?;
-        let stamp = HeldStamp::of(&files)?;
+        let (base_path, journal_path) = chain.paths(&files);
+        let stamp = HeldStamp::of(chain, &files)?;
         // Before any save is counted, nothing was shown from what lies there:
         // it is cleared, not taken as tampered.
         let tampered = || {
@@ -427,10 +560,11 @@ impl Organizations {
                 })
             })
         };
-        let key = match Seal::read(&self.keystore, &kept.id, HELD_SEAL) {
+        let key = match Seal::read(&self.keystore, &kept.id, chain.seal()) {
             Ok(seal) => HeldKey {
                 seal,
                 record: kept.id.clone(),
+                label: chain.label(),
             },
             Err(Unsealed::Broken) => return tampered(),
             Err(Unsealed::Keystore(error)) => return Err(RecordError::Keystore(error)),
@@ -440,7 +574,7 @@ impl Organizations {
         let mut before = HeldMark::default();
         let mut base = None;
         let mut base_bytes = 0;
-        if let Some(bytes) = read_if_there(&files.held, MAX_BASE_BYTES)? {
+        if let Some(bytes) = read_if_there(base_path, MAX_BASE_BYTES)? {
             let Ok(saved) = serde_json::from_slice::<SavedBase>(&bytes) else {
                 return tampered();
             };
@@ -470,7 +604,7 @@ impl Organizations {
             base_bytes = bytes.len() as u64;
             base = Some(saved.held.get().to_owned());
         }
-        let journal = read_if_there(&files.journal, MAX_JOURNAL_BYTES)?.unwrap_or_default();
+        let journal = read_if_there(journal_path, MAX_JOURNAL_BYTES)?.unwrap_or_default();
         let mut lessons = Vec::new();
         let (mut offset, mut end) = (0, 0);
         for line in journal.split_inclusive(|byte| *byte == b'\n') {
@@ -529,10 +663,10 @@ impl Organizations {
         })
     }
 
-    /// Writes the record with the memory's link `mark`.
-    fn set_held(&self, current: Kept, mark: HeldMark) -> Result<(), RecordError> {
+    /// Writes the record with `chain`'s link `mark`.
+    fn set_mark(&self, current: Kept, chain: Chain, mark: HeldMark) -> Result<(), RecordError> {
         let mut joined = current.joined;
-        joined.progress.held = mark;
+        *chain.mark_mut(&mut joined.progress) = mark;
         let next = next(current.id, current.generation + 1, &joined)?;
         self.write(&next, State::Kept, current.generation)?;
         self.place(&next);
@@ -542,16 +676,16 @@ impl Organizations {
     /// Writes a base beside its place and renames it over it. One a stop
     /// left beside it before goes first: under the write lock, no other
     /// program is writing one.
-    fn replace_held_base(&self, path: &Path, bytes: &[u8]) -> Result<(), RecordError> {
+    fn replace_base(&self, chain: Chain, path: &Path, bytes: &[u8]) -> Result<(), RecordError> {
         for entry in std::fs::read_dir(&self.directory).map_err(io)? {
             let name = entry.map_err(io)?.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with(".held.") && name.ends_with(".tmp") {
+            if name.starts_with(chain.half_written()) && name.ends_with(".tmp") {
                 remove(&self.directory.join(&*name))?;
             }
         }
         let mut file = tempfile::Builder::new()
-            .prefix(".held.")
+            .prefix(chain.half_written())
             .suffix(".tmp")
             .tempfile_in(&self.directory)
             .map_err(io)?;
@@ -563,11 +697,15 @@ impl Organizations {
     }
 }
 
-/// Deletes a forgotten record's memory: its files, then its key.
-pub(super) fn drop_held(keystore: &Keystore, files: &Files, id: &str) -> Result<(), RecordError> {
-    remove(&files.held)?;
-    remove(&files.journal)?;
-    Seal::remove(keystore, id, HELD_SEAL).map_err(RecordError::Keystore)
+/// Deletes a forgotten record's chains: their files, then their keys.
+pub(super) fn drop_chains(keystore: &Keystore, files: &Files, id: &str) -> Result<(), RecordError> {
+    for chain in [Chain::Held, Chain::Pending] {
+        let (base, journal) = chain.paths(files);
+        remove(base)?;
+        remove(journal)?;
+        Seal::remove(keystore, id, chain.seal()).map_err(RecordError::Keystore)?;
+    }
+    Ok(())
 }
 
 /// A file of the memory, or nothing when there is none.
@@ -628,8 +766,9 @@ mod tests {
     fn a_lines_tag_is_no_bases_and_no_name() {
         let (_home, keystore) = test_file_store();
         let key = HeldKey {
-            seal: Seal::add(&keystore, "record", HELD_SEAL).unwrap(),
+            seal: Seal::add(&keystore, "record", Chain::Held.seal()).unwrap(),
             record: "record".into(),
+            label: Chain::Held.label(),
         };
         let tag = key.tag(1, LESSON, "", "{}");
         assert!(key.holds(1, LESSON, "", "{}", &tag));
@@ -637,8 +776,9 @@ mod tests {
         assert!(!key.holds(2, LESSON, "", "{}", &tag));
         // Nor is it a record's seal over the same, or another record's.
         let other = HeldKey {
-            seal: Seal::read(&keystore, "record", HELD_SEAL).unwrap(),
+            seal: Seal::read(&keystore, "record", Chain::Held.seal()).unwrap(),
             record: "other".into(),
+            label: Chain::Held.label(),
         };
         assert!(!other.holds(1, LESSON, "", "{}", &tag));
         assert_ne!(key.name(LESSON, b"{}"), tag[..32]);
