@@ -446,7 +446,7 @@ impl Shared {
             row.watch
         };
         let first = json!({ "frame": "watched", "document": {
-            "gap": true, "events": [], "cursor": self.cursor(), "more": 0 } });
+            "gap": true, "events": [], "cursor": self.cursor(), "more": false } });
         if session
             .line()
             .write(&Frame::of(first).bytes, MAX_TEAM_SMALL_BYTES)

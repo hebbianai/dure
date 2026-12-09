@@ -15,6 +15,7 @@ use super::watch::{Watched, watch};
 use super::{Caller, Host, Refusal};
 use crate::conversation::{Message, Range};
 use crate::file::Attachment;
+use crate::frame::Cursor;
 use crate::id::{Action, AttachmentId, PrincipalId, ResourceId};
 use crate::names::action;
 use crate::policy::{
@@ -93,11 +94,15 @@ pub enum Query {
     /// What the caller may do on one resource. A client shows the controls
     /// this lists and no others.
     Granted { resource: ResourceRef },
-    /// What happened after the log entry `after` that the caller may see
-    /// now: at most `limit` entries at a time. A watcher starts at zero and
-    /// continues from the `next` it is given. Only who may read the
-    /// organization watches it.
-    Watch { after: u64, limit: usize },
+    /// What happened since `cursor` that the caller may see now: at most
+    /// `limit` events, and no more than fit in a page. A watcher starts
+    /// without a cursor and goes on from the one it is given. Only who may
+    /// read the organization watches it.
+    Watch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<Cursor>,
+        limit: usize,
+    },
     /// The audit log after entry `after`, oldest first: at most `limit`
     /// entries at a time.
     Audit { after: u64, limit: usize },
@@ -323,7 +328,7 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 .collect();
             Ok(Answer::Granted(granted))
         }
-        Query::Watch { after, limit } => {
+        Query::Watch { cursor, limit } => {
             // The log is the organization's: whoever has no place in it
             // learns nothing from it, not even how much happened.
             host.allow(
@@ -332,13 +337,7 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 &host.organization_ref(),
                 &caller.context,
             )?;
-            Ok(Answer::Watched(watch(
-                host,
-                &actor,
-                &caller.context,
-                *after,
-                *limit,
-            )))
+            watch(host, &actor, caller, cursor.as_ref(), *limit).map(Answer::Watched)
         }
         Query::Audit { after, limit } => host
             .audit_page(&actor, &caller.context, *after, *limit)

@@ -14,7 +14,7 @@ use dure_team::id::{
 };
 use dure_team::identity::LogHead;
 use dure_team::member::Charter;
-use dure_team::memory::{Ids, MemoryHost, NoKeys};
+use dure_team::memory::{Ids, MemoryHost, NoKeys, PlainCursors};
 use dure_team::policy::{Attested, Condition, Context, Policy, RelationRow, SetRef, Subject};
 use dure_team::principal::{DeviceFacts, OrganizationKind, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
@@ -228,6 +228,7 @@ pub(super) fn quiet_ports() -> Ports {
     Ports {
         stored: Box::new(|_| {}),
         keys: Box::new(NoKeys),
+        cursors: Box::new(PlainCursors),
         route: Route {
             server_id: "team-hub".to_string(),
             relay: "relay.example:443".to_string(),

@@ -465,7 +465,7 @@ async fn a_member_asks_and_commands_through_the_gate() {
     let watching = serde_json::to_vec(&ToHost::Query {
         requires: Vec::new(),
         document: Query::Watch {
-            after: 0,
+            cursor: None,
             limit: 10,
         },
     })

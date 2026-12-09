@@ -52,7 +52,7 @@ import {
 	waitForSecondaryWindowCreation,
 } from "@/lib/workspace/window/secondaryWindowOperation";
 import { LEGACY_PRODUCT_COMPATIBILITY } from "@/lib/platform/legacyProductCompatibility";
-import { webviewStorageOptions } from "@/lib/ipc/core";
+import { openNativeDesktopWindow, webviewStorageOptions } from "@/lib/ipc/core";
 import { keepOnTopWindowOptions } from "@/lib/workspace/window/windowKeepOnTop";
 import {
 	popoutWindowLabel,
@@ -110,8 +110,6 @@ export function rememberMainDesktopId(desktopId: string): void {
 export function isMainWindow(): boolean {
 	return currentWindowRole().kind === "main";
 }
-
-let counter = 0;
 
 /**
  * Keep native glass options aligned with the main window configuration.
@@ -239,30 +237,12 @@ export const GLASS_WINDOW_NATIVE_OPTIONS = {
 /** 앱의 전체 창을 하나 더 연다(VSCode "새 창"). 같은 UI·같은 데스크탑 목록을
  *  공유하되, 이 창은 지정된 데스크탑을 활성으로 시작한다. 각 창의 활성
  *  데스크탑은 독립적이라 모니터별로 다른 데스크탑을 볼 수 있다.
- *  창 옵션은 tauri.conf.json의 메인 창과 동일하게 맞춘다(네이티브 타이틀바가
- *  생기면 상단 바 없는 레이아웃이 어긋나므로 overlay + hiddenTitle 필수). */
+ *  The native app opens it with the main window's options and mints its
+ *  label, so no page chooses a full window's label (src-tauri full_window.rs). */
 export async function openDesktopWindow(desktopId: string) {
-  const st = useStore.getState();
-  const d = st.spaces.find((x) => x.id === desktopId);
+  const d = useStore.getState().spaces.find((x) => x.id === desktopId);
   try {
-    const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-    const label = `${SECONDARY_WINDOW_LABEL_PREFIX}${Date.now()}-${counter++}`;
-    const w = new WebviewWindow(label, {
-      ...(await webviewStorageOptions()),
-      url: windowRoleUrl({ kind: "desktop", desktopId }),
-      title: d ? `Dure — ${d.name}` : "Dure",
-      width: 1480,
-      height: 940,
-      minWidth: 900,
-      minHeight: 600,
-      titleBarStyle: "overlay",
-      hiddenTitle: true,
-      dragDropEnabled: false,
-      ...GLASS_WINDOW_NATIVE_OPTIONS,
-      focus: true,
-      backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
-    });
-    w.once("tauri://error", (e) => console.error("Failed to open a new window:", e));
+    await openNativeDesktopWindow(desktopId, d ? `Dure — ${d.name}` : "Dure");
   } catch (e) {
     console.error("Failed to open a new window:", e);
   }

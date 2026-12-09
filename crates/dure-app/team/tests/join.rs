@@ -159,7 +159,10 @@ fn someone_who_waits_is_answered_hello_and_their_reveal_and_nothing_else() {
         search(Some(general())),
         Query::Notifications,
         Query::Granted { resource: harbor() },
-        Query::Watch { after: 0, limit: 1 },
+        Query::Watch {
+            cursor: None,
+            limit: 1,
+        },
         Query::Audit { after: 0, limit: 1 },
     ] {
         assert_eq!(team.ask("eve", &query), Err(waits.clone()), "{query:?}");
