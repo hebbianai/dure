@@ -2860,6 +2860,42 @@
       "then": "takes_effect"
     },
     {
+      "case": "the longest name",
+      "held": 3,
+      "entry": {
+        "entry": "member",
+        "seq": 4,
+        "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+        "by": "prn-mina",
+        "principal": "prn-zoe",
+        "personKey": "0f66a3d9e80511d39defe473274e5580a8631fd2c0e43e0aaa73f8cb79e5e2ee",
+        "role": "organization.member",
+        "handle": "zoe",
+        "displayName": "éééééééééééééééééééééééééééééééééééééééé",
+        "signature": "2f0910c80fc87058a353909936d352f709e9f60c31692cba321deda69254830a2bd4296242f79ecbb5af8f5b814cd5b0fed05aa804b42c44e0eb8c0399083708"
+      },
+      "result": "verified",
+      "then": "takes_effect"
+    },
+    {
+      "case": "a name a byte longer",
+      "held": 3,
+      "entry": {
+        "entry": "member",
+        "seq": 4,
+        "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+        "by": "prn-mina",
+        "principal": "prn-zoe",
+        "personKey": "0f66a3d9e80511d39defe473274e5580a8631fd2c0e43e0aaa73f8cb79e5e2ee",
+        "role": "organization.member",
+        "handle": "zoe",
+        "displayName": "ééééééééééééééééééééééééééééééééééééééééx",
+        "signature": "6f1b19f59882a2f8950f1d2dd3088bda22f5a61530dbe93e44547ecafbe8ac3dc1be7d8fcaee072de64c618ef2912ee951a06391e77a201c316af306c0a1ab04"
+      },
+      "result": "too_long",
+      "then": "ends"
+    },
+    {
       "case": "a change no build knows yet",
       "held": 3,
       "entry": {
@@ -8595,6 +8631,16 @@
       "by": "mina",
       "input": "00000011647572652d7465616d2d6c656176653a310000000a6f72672d686172626f7200000008000000000000000400000020e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e8319880000000870726e2d6d696e6100000020d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a00000008000001a253aa4f00",
       "signature": "30731b34f8d6e51e151080f7b9a9b035728381b8a841edcc96e66a3e3ba692311ee8140ce3b72663585e7b968aaccf266300f94d30a408b58a56fb9e4eac5009"
+    },
+    {
+      "by": "mina",
+      "input": "00000012647572652d7465616d2d6d656d6265723a310000000a6f72672d686172626f7200000008000000000000000400000020e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e8319880000000870726e2d6d696e610000000770726e2d7a6f65000000200f66a3d9e80511d39defe473274e5580a8631fd2c0e43e0aaa73f8cb79e5e2ee000000136f7267616e697a6174696f6e2e6d656d626572000000037a6f6500000050c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9",
+      "signature": "2f0910c80fc87058a353909936d352f709e9f60c31692cba321deda69254830a2bd4296242f79ecbb5af8f5b814cd5b0fed05aa804b42c44e0eb8c0399083708"
+    },
+    {
+      "by": "mina",
+      "input": "00000012647572652d7465616d2d6d656d6265723a310000000a6f72672d686172626f7200000008000000000000000400000020e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e8319880000000870726e2d6d696e610000000770726e2d7a6f65000000200f66a3d9e80511d39defe473274e5580a8631fd2c0e43e0aaa73f8cb79e5e2ee000000136f7267616e697a6174696f6e2e6d656d626572000000037a6f6500000051c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a978",
+      "signature": "6f1b19f59882a2f8950f1d2dd3088bda22f5a61530dbe93e44547ecafbe8ac3dc1be7d8fcaee072de64c618ef2912ee951a06391e77a201c316af306c0a1ab04"
     },
     {
       "by": "mina",
