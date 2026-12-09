@@ -10,7 +10,7 @@ use dure_team::host::{Acting, Caller, Command, FEATURES, HostFacts, Query, Refus
 use dure_team::id::{AgentRef, AttachmentId, LimitKind, PrincipalId};
 use dure_team::policy::{Attested, DenyReason};
 use support::member::Team;
-use support::world::{conversation, home, principal};
+use support::world::{conversation, home, principal, take_down};
 
 fn missing(feature: &str) -> Refusal {
     Refusal::FeatureMissing {
@@ -240,10 +240,7 @@ fn a_team_s_owner_sets_limits_and_takes_messages_down() {
         to: None,
     };
     assert_eq!(team.run("mina", &limit), Ok(Reply::Done));
-    let moderate = Command::Moderate {
-        conversation: conversation("general"),
-        seq: 1,
-    };
+    let moderate = take_down(&team.host, &conversation("general"), 1);
     assert_eq!(team.run("mina", &moderate), Ok(Reply::Done));
     let gone = team.host.message(&conversation("general"), 1);
     assert_eq!(gone.map(|message| message.body), Some(String::new()));

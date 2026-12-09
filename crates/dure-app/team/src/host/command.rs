@@ -18,7 +18,7 @@ use crate::id::{
 };
 use crate::identity::{
     self, DeviceCertificate, EntryHash, InviteStatement, JoinAnswer, LogEntry, LogHead, PublicKey,
-    Random,
+    Random, RootName,
 };
 use crate::member::{Charter, Device, Invite, Join, Person};
 use crate::notify::{Alert, NotificationPref};
@@ -231,10 +231,13 @@ pub enum Command {
         #[serde(flatten)]
         signed: Option<SignedDelete>,
     },
-    /// Removes someone else's message, as a moderator.
+    /// Removes someone else's message, as a moderator. `name` is the message
+    /// as the moderator's app showed it, so that a host takes down no other at
+    /// that number.
     Moderate {
         conversation: ResourceId,
         seq: u64,
+        name: RootName,
     },
     /// Gives a message one reaction of the caller's, or with `on: false`
     /// takes it back. Doing either twice changes nothing.

@@ -558,7 +558,7 @@ mod tests {
                 recorded("organization.manage", org, Kept::Change),
             ),
             (
-                json!({"do": "moderate", "conversation": there, "seq": 1}),
+                json!({"do": "moderate", "conversation": there, "seq": 1, "name": {"principal": "prn-theo", "clientId": "c"}}),
                 recorded("message.moderate", "plans", Kept::Each),
             ),
             (

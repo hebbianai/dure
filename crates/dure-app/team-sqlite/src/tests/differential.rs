@@ -22,7 +22,7 @@ use dure_team::id::{
     Action, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
     ResourceId, RoleName,
 };
-use dure_team::identity::{EntryHash, LogHead, MessageSignature, Signature, Version};
+use dure_team::identity::{EntryHash, LogHead, MessageSignature, RootName, Signature, Version};
 use dure_team::memory::{MemoryHost, PlainCursors};
 use dure_team::policy::{Attested, Context, MAX_SET_ROWS, Policy};
 use dure_team::resource::{ResourceRef, Scope};
@@ -274,7 +274,7 @@ impl Script {
             }
             return (asks, command);
         }
-        let command = self.command();
+        let command = self.command(memory);
         let entitled = match &command {
             Command::Edit {
                 conversation, seq, ..
@@ -311,7 +311,7 @@ impl Script {
         self.authors.get(conversation)?.get(place).cloned()
     }
 
-    fn command(&mut self) -> Command {
+    fn command(&mut self, memory: &MemoryHost) -> Command {
         let (conversation, seq) = self.message();
         match self.draw.below(78) {
             0..4 => Command::CreateChannel {
@@ -371,8 +371,25 @@ impl Script {
                 seq,
                 signed: None,
             },
-            51..59 => Command::Moderate { conversation, seq },
-            59..66 => Command::React {
+            // Only with the person there, as an owner's app sends it.
+            51..61 => {
+                // Mostly the message there, as the moderator's app shows it.
+                let there = memory.message(&conversation, seq);
+                let name = there.filter(|_| !self.astray()).map_or_else(
+                    || RootName {
+                        principal: self.person(),
+                        device: None,
+                        client_id: self.client(),
+                    },
+                    |message| RootName::of(&message),
+                );
+                Command::Moderate {
+                    conversation,
+                    seq,
+                    name,
+                }
+            }
+            61..66 => Command::React {
                 conversation,
                 seq,
                 emoji: self.draw.of(EMOJI).to_string(),
