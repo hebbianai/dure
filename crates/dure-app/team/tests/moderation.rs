@@ -5,6 +5,8 @@ mod support;
 
 use dure_team::conversation::Visibility;
 use dure_team::host::{Command, HostFacts, Refusal, Reply};
+use dure_team::id::ClientId;
+use dure_team::identity::RootName;
 use dure_team::policy::{Attested, DenyReason};
 use support::member::Team;
 use support::world::{conversation, take_down};
@@ -68,6 +70,43 @@ fn a_take_down_names_its_message() {
     assert_eq!(refused, Err(Refusal::UnknownMessage));
     let nowhere = take_down(&team.host, &general, 9);
     assert_eq!(team.run("mina", &nowhere), Err(Refusal::UnknownMessage));
+    assert_eq!(team.host.written(), written);
+    // Every part of the name counts: the author, the device and the client id.
+    let Command::Moderate { name: first, .. } = take_down(&team.host, &general, 1) else {
+        unreachable!()
+    };
+    let others = [
+        RootName {
+            principal: team.id("mina"),
+            ..first.clone()
+        },
+        RootName {
+            device: None,
+            ..first.clone()
+        },
+        RootName {
+            client_id: ClientId::new("c-other").expect("an id"),
+            ..first.clone()
+        },
+    ];
+    for name in others {
+        let named = Command::Moderate {
+            conversation: general.clone(),
+            seq: 1,
+            name,
+        };
+        assert_eq!(team.run("mina", &named), Err(Refusal::UnknownMessage));
+    }
+    // Who may not take it down learns nothing from the name: the same refusal
+    // whatever it says.
+    let not_hers = |name| Command::Moderate {
+        conversation: general.clone(),
+        seq: 1,
+        name,
+    };
+    let denied = Err(Refusal::Denied(DenyReason::NoGrant));
+    assert_eq!(team.run("theo", &not_hers(first)), denied);
+    assert_eq!(team.run("theo", &shown_first), denied);
     assert_eq!(team.host.written(), written);
     // A moderator's request names what they saw, and nothing else holds it.
     let document = serde_json::json!({"do": "moderate", "conversation": "general", "seq": 1});
