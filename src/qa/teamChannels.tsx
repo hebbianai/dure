@@ -1,7 +1,7 @@
 // Development-only root for the Channels view (#1394): the real sidebar
 // column and main area over an in-memory organization, at
-// `?qaTeamChannels=empty|few|many|memory|memory-unbound`, with
-// `&qaTeamRefuse=<reason>` to have a reset refused. main.tsx mounts it under
+// `?qaTeamChannels=empty|few|many|memory|memory-unbound|owner`, with
+// `&qaTeamRefuse=<reason>` to have a reset or a take-down refused. main.tsx mounts it under
 // import.meta.env.DEV only, so release builds leave it out. Everything a
 // person does here changes the fixture the way the host would answer.
 import {
@@ -103,6 +103,11 @@ const refused = (reason: string) => ({ taken: false, notice: { reason } }) as co
 /** The fixture as the host would answer: it takes what the core would take,
  * and refuses with the core's reasons what it would refuse (a body over
  * 16 KB, a channel name already used). It never touches the view's state. */
+/** A message as the host leaves it once it is deleted or taken down. */
+function goneNow(message: TeamMessage): TeamMessage {
+	return { ...message, body: "", attachments: [], reactions: [], deletedAtMs: Date.now() };
+}
+
 export function fixtureActions(
 	latest: () => TeamChannelsSnapshot,
 	update: Dispatch<SetStateAction<TeamChannelsSnapshot>>,
@@ -171,14 +176,12 @@ export function fixtureActions(
 			tooLong(body)
 				? refused("invalid_body.too_long")
 				: changeOne(conversation, seq, (each) => ({ ...each, body, editedAtMs: Date.now() })),
-		remove: async (conversation, seq) =>
-			changeOne(conversation, seq, (each) => ({
-				...each,
-				body: "",
-				attachments: [],
-				reactions: [],
-				deletedAtMs: Date.now(),
-			})),
+		remove: async (conversation, seq) => changeOne(conversation, seq, goneNow),
+		takeDown: async (conversation, seq) => {
+			const refused = new URLSearchParams(window.location.search).get("qaTeamRefuse");
+			if (refused) return { taken: false, notice: { reason: refused } };
+			return changeOne(conversation, seq, goneNow);
+		},
 		react: async (conversation, seq, emoji, on) => {
 			const viewer = latest().viewer;
 			return changeOne(conversation, seq, (each) => {

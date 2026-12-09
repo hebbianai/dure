@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	agentDisplayState,
 	noticeKey,
+	noticeSaysDone,
 	settle,
 	draftWarnings,
 	notDeliveredKey,
@@ -37,6 +38,11 @@ describe("notice tables", () => {
 		}
 		expect(notDeliveredKey("agent.someday")).toBe("team.notDelivered.other");
 		expect(noticeKey("brand_new")).toBe("team.notice.notDone");
+		// Only what says it is already so reads as done.
+		expect(noticeSaysDone("already_taken_down")).toBe(true);
+		expect(en[noticeKey("already_taken_down")]).toBeTruthy();
+		expect(noticeSaysDone("not_signed")).toBe(false);
+		expect(noticeSaysDone("constructor")).toBe(false);
 		expect(en[noticeKey("member.mentions")]).toBeTruthy();
 		for (const name of ["constructor", "toString", "__proto__"]) {
 			expect(notDeliveredKey(name)).toBe("team.notDelivered.other");

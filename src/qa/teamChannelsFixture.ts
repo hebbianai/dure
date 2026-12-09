@@ -14,7 +14,13 @@ import type {
 	TeamPrincipal,
 } from "@/lib/team/teamModel";
 
-export type TeamChannelsScenario = "empty" | "few" | "many" | "memory" | "memory-unbound";
+export type TeamChannelsScenario =
+	| "empty"
+	| "few"
+	| "many"
+	| "memory"
+	| "memory-unbound"
+	| "owner";
 
 export interface TeamChannelsFixture {
 	snapshot: TeamChannelsSnapshot;
@@ -510,9 +516,41 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 	return value === "empty" ||
 		value === "many" ||
 		value === "memory" ||
-		value === "memory-unbound"
+		value === "memory-unbound" ||
+		value === "owner"
 		? value
 		: "few";
+}
+
+/** "few", where the reader is an owner: the organization's management is
+ * theirs, and the host grants them moderation in its channels. */
+function ownerFixture(): TeamChannelsFixture {
+	const fixture = fewFixture();
+	const open = fixture.start?.organization;
+	const { snapshot } = fixture;
+	return {
+		...fixture,
+		snapshot: {
+			...snapshot,
+			organizations: snapshot.organizations.map((organization) =>
+				organization.id === open
+					? { ...organization, granted: [...organization.granted, "organization.manage"] }
+					: organization,
+			),
+			conversations: new Map(
+				[...snapshot.conversations].map(([organization, listed]) => [
+					organization,
+					organization === open
+						? listed.map((each) =>
+								each.conversation.kind === "channel"
+									? { ...each, granted: [...each.granted, "message.moderate"] }
+									: each,
+							)
+						: listed,
+				]),
+			),
+		},
+	};
 }
 
 /** "few", with this app's record of what it checked in the organization it
@@ -544,5 +582,7 @@ export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannel
 			return memoryFixture(true);
 		case "memory-unbound":
 			return memoryFixture(false);
+		case "owner":
+			return ownerFixture();
 	}
 }

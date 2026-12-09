@@ -120,6 +120,7 @@ function channelActions(): TeamChannelsActions {
 			conversation: "d",
 		})),
 		resetMemory: vi.fn(async () => ({ taken: true as const })),
+		takeDown: vi.fn(async () => ({ taken: true as const })),
 	};
 }
 
