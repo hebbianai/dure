@@ -359,6 +359,12 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		workspaces: async () => [...organizations.values()].map((org) => org.workspace),
 		// This host keeps no record of what an app checked: there is always
 		// one to reset.
+		// The name this host gives in its hello: the one it was seeded with,
+		// and none for a workspace seeded without.
+		hello: async (organization) => {
+			const name = held(organization)?.workspace.name;
+			return name === undefined ? handed(refused("unavailable")) : { name };
+		},
 		resetMemory: async (organization) =>
 			held(organization) ? { reply: "done" } : handed(refused("not_in_organization")),
 		query: async (organization, query) => {

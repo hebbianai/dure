@@ -129,6 +129,9 @@ describe("the team client store over a fake host", () => {
 			resetMemory: async () => {
 				throw new Error("offline");
 			},
+			hello: async () => {
+				throw new Error("offline");
+			},
 			watch: () => () => {},
 		};
 		const cut = createTeamClientStore(offline);
@@ -367,4 +370,46 @@ describe("read marks through the store", () => {
 		expect(await marked).toEqual({ taken: true });
 		expect(marksSent(command)).toEqual([3]);
 	});
+
+describe("a workspace's name and record", () => {
+	it("names a workspace its record does not name, from the host's hello", async () => {
+		const host = createFakeTeamHost(seed());
+		const unnamed: TeamClient = {
+			...host.client,
+			workspaces: async () =>
+				(await host.client.workspaces()).map(({ name: _name, ...workspace }) => workspace),
+		};
+		const store = createTeamClientStore(unnamed, { visibility: windowShown().visibility });
+		await store.start();
+		await vi.waitFor(() =>
+			expect(store.getState().workspaces.get("org-studio")?.workspace.name).toBe("Studio"),
+		);
+	});
+
+	it("keeps a record that does not hold until the person resets it, then reads again", async () => {
+		const host = createFakeTeamHost(seed());
+		let broken = true;
+		const checking: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				const answer = await host.client.query(organization, query);
+				return broken && "answer" in answer && answer.answer === "messages"
+					? { ...answer, checked: { memoryBroken: true } }
+					: answer;
+			},
+			resetMemory: async (organization) => {
+				broken = false;
+				return host.client.resetMemory(organization);
+			},
+		};
+		const store = createTeamClientStore(checking, { visibility: windowShown().visibility });
+		await store.start();
+		await store.show("org-studio", "cnv-design");
+		const snapshot = () => channelsSnapshot(store.getState(), "org-studio");
+		expect(snapshot().organizations[0].memoryBroken).toEqual({ prompt: false });
+		expect(await channelsActions(store).resetMemory("org-studio")).toEqual({ taken: true });
+		expect(snapshot().organizations[0].memoryBroken).toBeUndefined();
+	});
+});
+
 });

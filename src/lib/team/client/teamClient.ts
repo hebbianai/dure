@@ -41,4 +41,6 @@ export interface TeamClient {
 	/** Resets this app's record of what it checked in the organization, while
 	 * it does not hold, once the person confirmed it. */
 	resetMemory(organization: OrganizationId): Promise<TeamReply | TeamRefused>;
+	/** What the host's hello says of the organization: its name. */
+	hello(organization: OrganizationId): Promise<{ name: string } | TeamRefused>;
 }

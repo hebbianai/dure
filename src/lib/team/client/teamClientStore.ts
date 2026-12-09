@@ -308,6 +308,17 @@ export function createTeamClientStore(
 		});
 	};
 
+	const named = async (organization: OrganizationId, mine: number) => {
+		let hello: { name: string } | TeamRefused;
+		try {
+			hello = await client.hello(organization);
+		} catch {
+			return;
+		}
+		if (mine !== generation || "refused" in hello) return;
+		update(organization, (held) => ({ ...held, workspace: { ...held.workspace, name: hello.name } }));
+	};
+
 	/** A command's reply or refusal; undefined when the host could not be
 	 * reached. */
 	const command = async (
@@ -367,6 +378,11 @@ export function createTeamClientStore(
 			if (mine !== generation) return;
 			set({ workspaces: new Map(joined.map((workspace) => [workspace.id, emptyWorkspace(workspace)])) });
 			for (const workspace of joined) watch(workspace.id, mine);
+			// A name the device's record does not keep comes from the host's
+			// hello; until it does, the view shows the workspace's id.
+			for (const workspace of joined) {
+				if (workspace.name === undefined) void named(workspace.id, mine);
+			}
 			await Promise.all(joined.map((workspace) => readAll(workspace.id)));
 		},
 		stop() {
