@@ -541,6 +541,46 @@ fn what_others_write_ends_no_cursor() {
     }
 }
 
+/// Requests are not served in the order of their times. One from up to a minute
+/// before another that was served finds what it goes on from as well, and what
+/// was written from up to a minute later drops nothing.
+#[test]
+fn a_request_that_is_served_late_is_told_of_nobody_else() {
+    let minute = 60 * 1_000;
+    let watched = |others: &[i64], asks: i64| {
+        let mut world = apart();
+        let first = world.watch_at("prn-theo", NOW, None, 1).cursor;
+        say(&mut world, "prn-theo", NOW, "mine");
+        say(&mut world, "prn-theo", NOW, "mine");
+        let page = world.watch_at("prn-theo", NOW + 10 * minute, Some(first), 1);
+        for at_ms in others {
+            say(&mut world, "prn-mina", *at_ms, "plans");
+        }
+        seen(&world.watch_at("prn-theo", asks, Some(page.cursor), 1))
+    };
+    // The last moment he may go on, and someone writes as late as that.
+    let last = NOW + 20 * minute;
+    let alone = watched(&[], last);
+    assert!(!alone.0);
+    assert_eq!(watched(&[last + minute], last), alone);
+
+    // He writes, and then someone else from a minute before that. Everything
+    // else is old by then, and his is not from a clock that was ahead.
+    let later = NOW + 30 * minute;
+    let watched = |others: &[i64]| {
+        let mut world = apart();
+        let cursor = world.watch_at("prn-theo", later, None, 1).cursor;
+        say(&mut world, "prn-theo", later, "mine");
+        for at_ms in others {
+            say(&mut world, "prn-mina", *at_ms, "plans");
+        }
+        seen(&world.watch_at("prn-theo", later, Some(cursor), 1))
+    };
+    let alone = watched(&[]);
+    assert!(!alone.0 && alone.1.len() == 1);
+    assert_eq!(watched(&[later - minute]), alone);
+}
+
 /// Theo does the same at the same times in two organizations, and in one of them
 /// others write where he is not. He is told the same, however much time passes,
 /// and whichever of his cursors he goes on from.

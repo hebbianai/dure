@@ -10,7 +10,7 @@ use dure_team::conversation::Visibility;
 use dure_team::host::{Command, Founding, Newcomer, Query, Refusal, Route};
 use dure_team::id::{ClientId, DeviceKind, KeystoreClass, OrgId, PrincipalId};
 use dure_team::identity::PublicKey;
-use dure_team::memory::{MemoryHost, NoKeys};
+use dure_team::memory::{MemoryHost, NoKeys, PlainCursors};
 use dure_team::policy::{Attested, Context, Policy};
 use dure_team_sqlite::{Ports, StoreError, TeamStore};
 
@@ -131,6 +131,7 @@ fn quiet_ports() -> Ports {
     Ports {
         stored: Box::new(|_| {}),
         keys: Box::new(NoKeys),
+        cursors: Box::new(PlainCursors),
         route: route(),
     }
 }
