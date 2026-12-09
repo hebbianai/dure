@@ -38,7 +38,7 @@ use super::client::{ClientError, DeviceClient, Failed};
 use super::keystore::Keystore;
 use super::lock;
 use super::membership::{revocation, Reading};
-use super::messages::Shown;
+use super::messages::{Shown, Target};
 use super::reading::{most_telling, told_too, ConversationsRead, MessagesRead, RootShown};
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop};
@@ -805,6 +805,7 @@ async fn command<R: Runtime>(
     organization: String,
     command: Value,
     thread: Option<u64>,
+    target: Option<Target>,
 ) -> Result<TeamReplied, TeamError> {
     caller(&webview)?;
     let command = read_command(command)?;
@@ -814,7 +815,15 @@ async fn command<R: Runtime>(
         let _flight = state.take_off(&organization)?;
         let device = state.device()?;
         let kept = device.kept(organization.as_str())?;
-        send(&device, &kept, command, &requires, thread, now_ms())
+        send(
+            &device,
+            &kept,
+            command,
+            &requires,
+            thread,
+            target.as_ref(),
+            now_ms(),
+        )
     })
     .await
 }
@@ -827,14 +836,18 @@ fn send(
     command: Command,
     requires: &[&str],
     thread: Option<u64>,
+    target: Option<&Target>,
     now_ms: u64,
 ) -> Result<TeamReplied, TeamError> {
-    if thread.is_some() && !matches!(command, Command::Edit { .. } | Command::Delete { .. }) {
+    // An edit or a deletion names the message the window shows, and only it
+    // is looked for in a thread; nothing else names one.
+    let changes = matches!(command, Command::Edit { .. } | Command::Delete { .. });
+    if (thread.is_some() || target.is_some()) && !changes || changes && target.is_none() {
         return Err(TeamError::code(NOT_ALLOWED));
     }
     let (command, said) = device
         .client
-        .sign_as_found(kept, command, thread, now_ms)
+        .sign_as_found(kept, command, thread, target, now_ms)
         .map_err(|failed| standing(device, kept, failed))?;
     let client_id = match own_client_id(&command) {
         Some(client_id) => client_id.clone(),

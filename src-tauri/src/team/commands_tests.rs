@@ -925,7 +925,7 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
 
 #[test]
 fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change() {
-    use super::super::test_host::{listed, listing};
+    use super::super::test_host::listed;
     let organization = Organization::new();
     let general =
         super::super::test_host::conversation(dure_team::conversation::ConversationKind::Channel);
@@ -938,7 +938,7 @@ fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change(
         3,
         json!({ "frame": "reply", "document": { "reply": "posted", "seq": 1, "notDelivered": [] } }),
     ));
-    let sent = send(&device, kept, posted.clone(), &requires, None, 5).unwrap();
+    let sent = send(&device, kept, posted.clone(), &requires, None, None, 5).unwrap();
     assert_eq!(sent.key_use, KeyUse::Own);
     let frame: Value = serde_json::from_slice(&host.seen().last().unwrap().frames[0]).unwrap();
     assert_eq!(frame["document"]["do"], "post");
@@ -949,7 +949,7 @@ fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change(
     // A thread is looked in only for an edit or a deletion.
     let calls = host.seen().len();
     assert_eq!(
-        send(&device, kept, posted, &requires, Some(4), 5),
+        send(&device, kept, posted, &requires, Some(4), None, 5),
         Err(TeamError::code(NOT_ALLOWED))
     );
     assert_eq!(host.seen().len(), calls);
@@ -959,10 +959,9 @@ fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change(
     if let Command::Post { conversation, .. } = &mut elsewhere {
         *conversation = ResourceId::new("design").unwrap();
     }
-    host.then(opens(4, listing(&[&general])));
-    let told = send(&device, kept, elsewhere, &requires, None, 5).unwrap_err();
-    assert_eq!(told.code, NOT_SIGNED);
-    assert_eq!(host.seen().len(), calls + 1);
+    let told = send(&device, kept, elsewhere, &requires, None, None, 5).unwrap_err();
+    assert_eq!(told.code, UNKNOWN_CONVERSATION);
+    assert_eq!(host.seen().len(), 0, "nothing more was asked");
 }
 
 /// A team state whose records are in a directory of its own.
@@ -1026,4 +1025,35 @@ fn a_conversation_s_name_reaches_a_window_only_when_it_may_show() {
     ] {
         assert_eq!(named(listed(name)).conversation.name, None, "{name:?}");
     }
+}
+
+#[test]
+fn the_bridge_takes_a_target_only_for_an_edit_or_a_deletion_and_needs_one_there() {
+    use super::super::test_host::listed;
+    let organization = Organization::new();
+    let general =
+        super::super::test_host::conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, _) = listed(&organization, &general);
+    let device = device(&organization, &host);
+    let kept = &organization.member.kept;
+    let target = Target {
+        author: PrincipalId::new("prn-theo").unwrap(),
+        client_id: client_id(),
+    };
+    let edit = read(json!({"do": "edit", "conversation": "general", "seq": 3, "body": "hi"}));
+    let requires = person_requires(&edit).unwrap();
+    for (command, target) in [
+        (edit.clone(), None),
+        (post(None, Vec::new()), Some(&target)),
+    ] {
+        assert_eq!(
+            send(&device, kept, command, &requires, None, target, 5),
+            Err(TeamError::code(NOT_ALLOWED))
+        );
+    }
+    // Strictly read, as the window sends it.
+    assert!(serde_json::from_value::<Target>(
+        json!({ "author": "prn-theo", "clientId": "c-1", "seq": 3 })
+    )
+    .is_err());
 }

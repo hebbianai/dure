@@ -154,6 +154,22 @@ fn heard(said: Option<Use>, also: Option<Use>) -> Option<Use> {
     }
 }
 
+/// The message a window shows and asks to change, by its name as the window
+/// has it: its author and its client id.
+#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Target {
+    pub author: PrincipalId,
+    pub client_id: dure_team::id::ClientId,
+}
+
+impl Target {
+    /// Whether `message` is the one named.
+    fn names(&self, message: &Message) -> bool {
+        message.author == self.author && message.client_id == self.client_id
+    }
+}
+
 /// A signed message with when it was edited or deleted as its author
 /// signed it, not as the host says.
 fn as_signed(message: Message) -> Message {
@@ -341,6 +357,7 @@ impl DeviceClient {
         kept: &Kept,
         command: Command,
         thread: Option<u64>,
+        target: Option<&Target>,
         now_ms: u64,
     ) -> Result<(Command, Option<Use>), Failed> {
         let mut said: Option<Use> = None;
@@ -372,9 +389,12 @@ impl DeviceClient {
             }
             _ => return Ok((command, None)),
         };
-        let (conversation, listed) = self.conversation(kept, &id)?;
-        said = heard(said, listed);
-        let conversation = conversation.ok_or_else(|| told(unsignable(), said))?;
+        // An edit or a deletion is of the message the window shows, by its
+        // name: the host's number only says where to look.
+        if changes.is_some() != target.is_some() {
+            return Err(unsignable());
+        }
+        let conversation = self.conversation(kept, &id)?;
         let root = match root {
             Some(seq) => {
                 let (root, fetched) = self
@@ -402,6 +422,11 @@ impl DeviceClient {
                     .current(kept, &conversation, root.as_ref(), seq)
                     .map_err(|failed| told(failed, said))?;
                 said = heard(said, Some(current.key_use));
+                // What the host serves at that number is the message the
+                // window shows, or nothing is signed.
+                if target.is_none_or(|target| !target.names(&current.document)) {
+                    return Err(told(unsignable(), said));
+                }
                 Some(current.document)
             }
             None => None,
