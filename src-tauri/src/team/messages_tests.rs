@@ -1,126 +1,10 @@
-use dure_team::conversation::{ConversationKind, SignedAs, Visibility};
-use dure_team::host::{Answer, Command, Logged, MembersPage};
-use dure_team::id::{ClientId, DeviceKind, PrincipalId, ResourceId};
-use dure_team::identity::{Content, LogEntry, LogHead, MemberDevice, Signed, Version, Written};
-use serde_json::{json, Value};
+use dure_team::conversation::{ConversationKind, SignedAs};
+use dure_team::host::Command;
+use dure_team::id::{ClientId, PrincipalId, ResourceId};
+use dure_team::identity::Version;
 
 use super::super::test_host::*;
 use super::*;
-
-fn conversation(kind: ConversationKind) -> Conversation {
-    let (visibility, parties) = match kind {
-        ConversationKind::Dm => (
-            Visibility::Private,
-            Some([
-                PrincipalId::new(OWNER).unwrap(),
-                PrincipalId::new(THEO).unwrap(),
-            ]),
-        ),
-        _ => (Visibility::Open, None),
-    };
-    Conversation {
-        id: ResourceId::new("general").unwrap(),
-        kind,
-        visibility,
-        name: Some("general".into()),
-        parties,
-        last_seq: 10,
-        purged_through: 0,
-    }
-}
-
-/// The log as the host serves it, with the certificate of Theo's device
-/// beside his own entry.
-fn page_with_device(organization: &Organization, entries: &[LogEntry]) -> Value {
-    let joined = organization.member.kept.joined();
-    let certificate = Signed::sign(
-        MemberDevice {
-            principal: joined.principal.clone(),
-            device: joined.device.clone(),
-            device_key: joined.device_key,
-            device_kind: DeviceKind::new(DeviceKind::DESKTOP).unwrap(),
-            keystore_class: joined.keystore_class.clone(),
-        },
-        organization.id(),
-        &organization.member.keys,
-        organization.member.keys.person(),
-    )
-    .unwrap();
-    let page = MembersPage {
-        entries: entries
-            .iter()
-            .map(|entry| Logged {
-                entry: entry.clone(),
-                device: (entry.statement.seq == 2).then(|| certificate.clone()),
-            })
-            .collect(),
-        superseded: Vec::new(),
-        more: false,
-    };
-    json!({ "frame": "answer", "document": serde_json::to_value(Answer::Members(page)).unwrap() })
-}
-
-/// A message Theo's device signed, in `conversation` at log `head`.
-fn signed(
-    organization: &Organization,
-    conversation: &Conversation,
-    head: LogHead,
-    seq: u64,
-    body: &str,
-    root: Option<&Message>,
-) -> Message {
-    let joined = organization.member.kept.joined();
-    let client_id = ClientId::new(format!("c-{seq}")).unwrap();
-    let name = MessageName {
-        principal: joined.principal.clone(),
-        device: joined.device.clone(),
-        client_id: client_id.clone(),
-    };
-    let root_name = root.map(RootName::of);
-    let written = Written {
-        name: &name,
-        place: Place::of(conversation).unwrap(),
-        head,
-        thread_root: root_name.as_ref(),
-        content: Some(Content {
-            sent_at_ms: 1_000,
-            body,
-            mentions: &[],
-        }),
-    };
-    let signature = written
-        .sign(
-            organization.id(),
-            Version::posted(joined.device.clone()),
-            &organization.member.keys,
-            &joined.device_key,
-        )
-        .unwrap();
-    Message {
-        id: ResourceId::new(format!("m-{seq}")).unwrap(),
-        conversation: conversation.id.clone(),
-        seq,
-        thread_root: root.map(|root| root.seq),
-        author: joined.principal.clone(),
-        on_behalf_of: Vec::new(),
-        body: body.into(),
-        mentions: Vec::new(),
-        client_id,
-        created_at_ms: 0,
-        edited_at_ms: None,
-        deleted_at_ms: None,
-        replies: 0,
-        not_delivered: Vec::new(),
-        reactions: Vec::new(),
-        attachments: Vec::new(),
-        device: Some(joined.device.clone()),
-        sent_at_ms: Some(1_000),
-        signed: Some(SignedAs {
-            log: head,
-            signature,
-        }),
-    }
-}
 
 /// The messages shown as their persons signed them; panics on any other.
 fn signed_messages(checked: &Checked) -> Vec<Message> {
@@ -132,18 +16,6 @@ fn signed_messages(checked: &Checked) -> Vec<Message> {
             Shown::Agent { .. } => panic!("an agent's message where a person's was signed"),
         })
         .collect()
-}
-
-/// A client that followed the organization's log, Theo's device certificate
-/// with it.
-fn following(organization: &Organization) -> (TestHost, DeviceClient) {
-    let host = TestHost::new(
-        &organization.member.organizations,
-        [opens(1, page_with_device(organization, &organization.log))],
-    );
-    let client = client(&organization.member, &host);
-    client.follow(&organization.member.kept).unwrap();
-    (host, client)
 }
 
 #[test]
@@ -470,24 +342,6 @@ fn only_what_fits_and_is_unsigned_and_its_own_is_signed() {
         client.sign(kept, &channel, None, Some(&theirs), edit, 2),
         Err(ClientError::NotSigned)
     );
-}
-
-/// A message an agent posted through its owner's backend: nobody signs it.
-fn agents(conversation: &Conversation, seq: u64, body: &str) -> Message {
-    let mut message = signed(
-        &Organization::new(),
-        conversation,
-        LogHead::START,
-        seq,
-        body,
-        None,
-    );
-    message.author = PrincipalId::new("prn-agent-scout").unwrap();
-    message.client_id = ClientId::new(format!("a-{seq}")).unwrap();
-    message.device = None;
-    message.sent_at_ms = None;
-    message.signed = None;
-    message
 }
 
 #[test]

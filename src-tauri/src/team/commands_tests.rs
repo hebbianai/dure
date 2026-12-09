@@ -348,7 +348,7 @@ fn a_page_that_loads_again_or_closes_ends_only_what_it_alone_wanted() {
 fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
     assert!(build.contains(
-        r#".commands(&["workspaces", "command", "told", "watch", "watch_stop", "hello"])"#
+        r#".commands(&["workspaces", "query", "command", "told", "watch", "watch_stop", "hello"])"#
     ));
 
     let team: serde_json::Value =
@@ -726,4 +726,128 @@ fn only_the_page_that_is_there_now_subscribes() {
         )
         .unwrap();
     assert!(again.is_some(), "the reloading page left no watch behind");
+}
+
+#[test]
+fn a_window_reads_conversations_their_messages_and_what_it_may_do_and_nothing_else() {
+    let read = |document: Value| read_query(document).map(|query| person_reads(&query));
+    assert_eq!(
+        read(json!({ "read": "conversations", "limit": 50 })),
+        Ok(true)
+    );
+    assert_eq!(
+        read(
+            json!({ "read": "timeline", "conversation": "general", "range": "latest", "limit": 50 })
+        ),
+        Ok(true)
+    );
+    assert_eq!(
+        read(json!({
+            "read": "thread", "conversation": "general", "root": 4,
+            "range": { "before": 9 }, "limit": 50
+        })),
+        Ok(true)
+    );
+    assert_eq!(
+        read(json!({
+            "read": "granted",
+            "resource": { "scope": { "in": "organization", "id": "org-harbor" },
+                          "kind": "organization", "id": "org-harbor" }
+        })),
+        Ok(true)
+    );
+    // A search mixes conversations; the rest is the app's own or a host's.
+    for document in [
+        json!({ "read": "search", "text": "x", "limit": 5 }),
+        json!({ "read": "members", "after": 0, "limit": 5 }),
+        json!({ "read": "watch", "after": 0, "limit": 5 }),
+        json!({ "read": "hello" }),
+        json!({ "read": "notifications" }),
+        json!({ "read": "audit", "after": 0, "limit": 5 }),
+        json!({ "read": "pending_joins", "limit": 5 }),
+        json!({ "read": "timeline", "conversation": "general", "range": { "around": 3 }, "limit": 5 }),
+        json!({ "read": "something_newer" }),
+    ] {
+        // Refused as it is read, or read and not allowed.
+        assert_ne!(read(document.clone()), Ok(true), "{document}");
+    }
+    // A field the contract does not know is refused, not dropped.
+    assert_eq!(
+        read(json!({ "read": "conversations", "limit": 50, "as": "prn-ada" })),
+        Err(TeamError::code(NOT_ALLOWED))
+    );
+}
+
+#[test]
+fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
+    let organization = Organization::new();
+    use super::super::test_host::{agents, signed};
+    let general =
+        super::super::test_host::conversation(dure_team::conversation::ConversationKind::Channel);
+    let posted = signed(
+        &organization,
+        &general,
+        organization.head(),
+        1,
+        "hello",
+        None,
+    );
+    let agents = agents(&general, 2, "on it");
+    let author = dure_team::identity::PersonRef {
+        principal: posted.author.clone(),
+        person_key: *organization.member.keys.person(),
+    };
+    let read = MessagesRead {
+        checked: super::super::messages::Checked {
+            shown: vec![
+                Shown::Signed {
+                    message: posted.clone(),
+                    author,
+                },
+                Shown::Agent {
+                    message: agents.clone(),
+                },
+            ],
+            dropped: 2,
+            conflict: true,
+        },
+        more: false,
+        following: Some(true),
+    };
+    let written = serde_json::to_value(ShownAnswer::Messages(read.into())).unwrap();
+    // Each message as the contract writes it, without what was checked.
+    let as_shown = |message: &dure_team::conversation::Message, shown_as: &str| {
+        let mut written = serde_json::to_value(dure_team::conversation::Message {
+            signed: None,
+            device: None,
+            ..message.clone()
+        })
+        .unwrap();
+        written["shownAs"] = json!(shown_as);
+        written
+    };
+    assert_eq!(
+        written["with"]["messages"],
+        json!([as_shown(&posted, "signed"), as_shown(&agents, "agent")])
+    );
+    assert_eq!(written["answer"], "messages");
+    let with = &written["with"];
+    assert_eq!(with["messages"][0]["shownAs"], "signed");
+    assert_eq!(with["messages"][0]["body"], "hello");
+    assert_eq!(with["messages"][1]["shownAs"], "agent");
+    let signed_as = serde_json::to_value(posted.signed.as_ref().unwrap()).unwrap();
+    for message in with["messages"].as_array().unwrap() {
+        for field in signed_as
+            .as_object()
+            .unwrap()
+            .keys()
+            .chain(["device".into()].iter())
+        {
+            assert!(message.get(field).is_none(), "{field} reached the window");
+        }
+    }
+    assert_eq!(with["dropped"], 2);
+    assert_eq!(with["conflict"], true);
+    assert_eq!(with["following"], true);
+    assert_eq!(with["more"], false);
 }

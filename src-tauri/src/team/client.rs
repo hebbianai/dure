@@ -259,6 +259,8 @@ pub(super) struct Home {
     counts: Mutex<Counts>,
     /// The membership log the app follows for each record, by record id.
     pub(super) logs: Mutex<HashMap<String, Arc<Mutex<Followed>>>>,
+    /// The conversations the hosts listed, for each record.
+    pub(super) conversations: Mutex<super::reading::Conversations>,
 }
 
 static HOMES: OnceLock<Mutex<HashMap<PathBuf, Arc<Home>>>> = OnceLock::new();

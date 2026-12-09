@@ -14,13 +14,14 @@
 //! its page loads again or the window closes.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use dure_team::host::{Command, Refusal, Reply};
-use dure_team::id::{ClientId, OrgId};
+use dure_team::conversation::{Message, Range};
+use dure_team::host::{Command, Listed, Query, Refusal, Reply};
+use dure_team::id::{Action, ClientId, OrgId, ResourceId};
 use dure_team::identity::Use;
 use dure_team::principal::Standing;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -32,7 +33,10 @@ use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, Webview, WindowEvent};
 
 use super::client::{ClientError, DeviceClient, Failed};
 use super::keystore::Keystore;
+use super::lock;
 use super::membership::{revocation, Reading};
+use super::messages::Shown;
+use super::reading::MessagesRead;
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop};
 
@@ -110,6 +114,78 @@ impl From<Use> for KeyUse {
 pub struct TeamReplied {
     pub reply: Reply,
     pub key_use: KeyUse,
+}
+
+/// What a window read, as the person may see it.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRead {
+    pub read: ShownAnswer,
+    pub key_use: KeyUse,
+}
+
+/// An answer in the contract's form, rebuilt from what this app checked:
+/// nothing of the host's document passes as it came.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "answer", content = "with", rename_all = "snake_case")]
+pub enum ShownAnswer {
+    Conversations {
+        items: Vec<Listed>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next: Option<ResourceId>,
+    },
+    Messages(ShownPage),
+    Granted(Vec<Action>),
+}
+
+/// The messages of a page that may be shown, oldest first.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownPage {
+    /// Each message as the contract writes it, without its signature and
+    /// device, and with `shownAs`: `signed` when its author signed it,
+    /// `agent` for an agent's, which nobody signs.
+    pub messages: Vec<Value>,
+    pub more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub following: Option<bool>,
+    /// How many messages of the page were not shown.
+    pub dropped: usize,
+    /// The host shows another membership than the log this app follows.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub conflict: bool,
+}
+
+impl From<MessagesRead> for ShownPage {
+    fn from(read: MessagesRead) -> Self {
+        Self {
+            messages: read.checked.shown.into_iter().map(shown_message).collect(),
+            more: read.more,
+            following: read.following,
+            dropped: read.checked.dropped,
+            conflict: read.checked.conflict,
+        }
+    }
+}
+
+/// A shown message as a window gets it.
+fn shown_message(shown: Shown) -> Value {
+    let (message, shown_as) = match shown {
+        Shown::Signed { message, .. } => (message, "signed"),
+        Shown::Agent { message } => (message, "agent"),
+    };
+    // Its signature and device were checked here; the window has no use
+    // for them.
+    let message = Message {
+        signed: None,
+        device: None,
+        ..message
+    };
+    let mut written = serde_json::to_value(&message).unwrap_or_default();
+    if let Some(fields) = written.as_object_mut() {
+        fields.insert("shownAs".into(), shown_as.into());
+    }
+    written
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -507,13 +583,45 @@ fn local_page(url: &Url) -> bool {
 /// refused when the window said anything the written command does not, so
 /// that a misspelled field is never a different command signed.
 fn read_command(document: Value) -> Result<Command, TeamError> {
+    strictly(document)
+}
+
+/// A query a window sends, read as [`read_command`] reads a command.
+fn read_query(document: Value) -> Result<Query, TeamError> {
+    strictly(document)
+}
+
+/// `document` as a `T`, when it says nothing more than the `T` read from
+/// it: a field the contract does not know is refused, not dropped.
+fn strictly<T: serde::de::DeserializeOwned + Serialize>(document: Value) -> Result<T, TeamError> {
     let not_allowed = |_| TeamError::code(NOT_ALLOWED);
-    let command: Command = serde_json::from_value(document.clone()).map_err(not_allowed)?;
-    let written = serde_json::to_value(&command).map_err(|_| TeamError::code(NOT_ALLOWED))?;
+    let read: T = serde_json::from_value(document.clone()).map_err(not_allowed)?;
+    let written = serde_json::to_value(&read).map_err(|_| TeamError::code(NOT_ALLOWED))?;
     if says_no_more(&document, &written) {
-        Ok(command)
+        Ok(read)
     } else {
         Err(TeamError::code(NOT_ALLOWED))
+    }
+}
+
+/// Whether a window may read `query` for its person: the conversations, a
+/// conversation's or a thread's messages, and what the person may do. A
+/// search mixes conversations, and stays unread until its messages can be
+/// checked each in its own.
+fn person_reads(query: &Query) -> bool {
+    let known = |range: &Range| !matches!(range, Range::Unknown);
+    match query {
+        Query::Conversations { .. } | Query::Granted { .. } => true,
+        Query::Timeline { range, .. } | Query::Thread { range, .. } => known(range),
+        Query::Hello
+        | Query::Members { .. }
+        | Query::PendingJoins { .. }
+        | Query::Attachment { .. }
+        | Query::Search { .. }
+        | Query::Notifications
+        | Query::Watch { .. }
+        | Query::Audit { .. }
+        | Query::Unsupported => false,
     }
 }
 
@@ -541,10 +649,6 @@ fn says_no_more(given: &Value, written: &Value) -> bool {
 /// it.
 fn organization_id(organization: &str) -> Result<OrgId, TeamError> {
     OrgId::new(organization).map_err(|_| TeamError::code(UNAVAILABLE))
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Runs `run` off the async runtime, with the app's team state.
@@ -617,6 +721,69 @@ async fn command<R: Runtime>(
         Ok(TeamReplied {
             reply: replied.document,
             key_use: replied.key_use.into(),
+        })
+    })
+    .await
+}
+
+/// What a window reads of an organization: only what [`person_reads`]
+/// allows, and each message checked before it is shown.
+#[tauri::command]
+async fn query<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    organization: String,
+    query: Value,
+) -> Result<TeamRead, TeamError> {
+    caller(&webview)?;
+    let query = read_query(query)?;
+    if !person_reads(&query) {
+        return Err(TeamError::code(NOT_ALLOWED));
+    }
+    let organization = organization_id(&organization)?;
+    blocking(app, move |state| {
+        let _flight = state.take_off(&organization)?;
+        let device = state.device()?;
+        let kept = device.kept(organization.as_str())?;
+        let client = &device.client;
+        let failed = |failed| standing(&device, &kept, failed);
+        let (read, key_use) = match query {
+            Query::Conversations { after, limit } => {
+                let read = client.conversations(&kept, after, limit).map_err(failed)?;
+                let items = read.document.items;
+                let next = read.document.next;
+                (ShownAnswer::Conversations { items, next }, read.key_use)
+            }
+            Query::Timeline {
+                conversation,
+                range,
+                limit,
+            } => {
+                let read = client
+                    .timeline(&kept, &conversation, range, limit)
+                    .map_err(failed)?;
+                (ShownAnswer::Messages(read.document.into()), read.key_use)
+            }
+            Query::Thread {
+                conversation,
+                root,
+                range,
+                limit,
+            } => {
+                let read = client
+                    .thread(&kept, &conversation, root, range, limit)
+                    .map_err(failed)?;
+                (ShownAnswer::Messages(read.document.into()), read.key_use)
+            }
+            Query::Granted { resource } => {
+                let read = client.granted(&kept, resource).map_err(failed)?;
+                (ShownAnswer::Granted(read.document), read.key_use)
+            }
+            _ => return Err(TeamError::code(NOT_ALLOWED)),
+        };
+        Ok(TeamRead {
+            read,
+            key_use: key_use.into(),
         })
     })
     .await
@@ -977,7 +1144,7 @@ fn fresh_client_id() -> Result<ClientId, TeamError> {
 pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
     Builder::new(NAME)
         .invoke_handler(tauri::generate_handler![
-            workspaces, command, told, watch, watch_stop, hello
+            workspaces, query, command, told, watch, watch_stop, hello
         ])
         .setup(|app, _api| {
             app.manage(TeamState::default());

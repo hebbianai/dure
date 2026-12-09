@@ -15,6 +15,7 @@ use dure_team::identity::{
 };
 
 use super::client::{ClientError, DeviceClient, Failed};
+use super::lock;
 use super::membership::Reading;
 use super::record::Kept;
 
@@ -302,12 +303,6 @@ fn versioned(message: &Message) -> Option<(MessageName, u64, u64)> {
     let name = MessageName::of(message)?;
     let signed = message.signed.as_ref()?;
     Some((name, signed.signature.version.revision, message.sent_at_ms?))
-}
-
-fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

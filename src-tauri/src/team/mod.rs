@@ -13,6 +13,7 @@ mod keys;
 mod keystore;
 mod membership;
 mod messages;
+mod reading;
 mod record;
 mod seal;
 #[cfg(test)]
@@ -24,5 +25,14 @@ pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
 pub use membership::{Reading, Why};
 pub use messages::{Checked, Shown};
+pub use reading::{ConversationsRead, MessagesRead};
 pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};
 pub use watch::{WatchEnd, WatchNews, WatchStop};
+
+/// A lock, also after a thread that held it panicked: what it guards is
+/// kept whole by each writer.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}

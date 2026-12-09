@@ -14,7 +14,7 @@
 //! it saves what that reading has seen. Nothing else drops them: not a
 //! refusal without proof, not `frozen`, not silence.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use dure_team::host::{Answer, Hello, Query, Refusal};
 use dure_team::identity::{
@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::keys::OrganizationKeys;
+use super::lock;
 use super::record::{Joined, Kept};
 
 /// The most entries asked for at a time (D0 9.5 bounds the page).
@@ -440,6 +441,7 @@ impl DeviceClient {
         }
         .map_err(ClientError::from)?;
         lock(&self.home.logs).remove(kept.id());
+        lock(&self.home.conversations).remove(kept.id());
         Ok(())
     }
 }
@@ -461,10 +463,6 @@ pub(super) fn revocation(failed: &Failed) -> Option<(LogEntry, Vec<LogEntry>)> {
         Refusal::Revoked { proof, entries } => Some((*proof, entries)),
         _ => None,
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
