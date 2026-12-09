@@ -35,7 +35,7 @@ pub struct Checked {
 }
 
 /// A message that may be shown, and whose word it is.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Shown {
     /// A person signed it: `author` is who they are, by their key.
     Signed { message: Message, author: PersonRef },

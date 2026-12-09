@@ -201,20 +201,9 @@ pub struct ShownPlace {
 
 impl From<MessagesRead> for ShownPage {
     fn from(read: MessagesRead) -> Self {
-        let root = read.root.map(|root| match root {
-            RootShown::Checked(shown) => shown_message(*shown),
-            RootShown::Unverified { seq, author } => {
-                serde_json::json!({ "seq": seq, "author": author, "shownAs": "unverified" })
-            }
-        });
         Self {
-            place: ShownPlace {
-                id: read.place.id,
-                kind: read.place.kind,
-                visibility: read.place.visibility,
-                parties: read.place.parties,
-            },
-            root,
+            place: shown_place(read.place),
+            root: read.root.map(shown_root),
             messages: read.checked.shown.into_iter().map(shown_message).collect(),
             more: read.more,
             following: read.following,
@@ -257,7 +246,8 @@ fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage, stop: &Watch
                 events: shown.events.into_iter().map(shown_event).collect(),
                 more,
                 dropped: shown.dropped + unread,
-                conflict: shown.conflict,
+                membership_conflict: shown.membership_conflict,
+                place_conflict: shown.place_conflict,
             }
         }
         Err(Failed {
@@ -271,7 +261,8 @@ fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage, stop: &Watch
                 events: Vec::new(),
                 more,
                 dropped: unread,
-                conflict: false,
+                membership_conflict: false,
+                place_conflict: false,
             }
         }
     };
@@ -282,8 +273,22 @@ fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage, stop: &Watch
 /// An event of a watch page as a window gets it.
 fn shown_event(event: ShownEvent) -> Value {
     match event {
-        ShownEvent::Message { change, shown } => {
+        ShownEvent::Message {
+            change,
+            shown,
+            place,
+            root,
+        } => {
             let mut written = shown_message(shown);
+            if let Some(fields) = written.as_object_mut() {
+                fields.insert(
+                    "place".into(),
+                    serde_json::to_value(shown_place(place)).unwrap_or_default(),
+                );
+                if let Some(root) = root {
+                    fields.insert("root".into(), shown_root(*root));
+                }
+            }
             let change = match change {
                 Change::Posted => "posted",
                 Change::Edited => "edited",
@@ -300,6 +305,27 @@ fn shown_event(event: ShownEvent) -> Value {
             serde_json::to_value(Event::Conversation(conversation)).unwrap_or_default()
         }
         ShownEvent::Other(event) => serde_json::to_value(event).unwrap_or_default(),
+    }
+}
+
+/// What makes `conversation`'s place, as a window is shown it.
+fn shown_place(conversation: dure_team::conversation::Conversation) -> ShownPlace {
+    ShownPlace {
+        id: conversation.id,
+        kind: conversation.kind,
+        visibility: conversation.visibility,
+        parties: conversation.parties,
+    }
+}
+
+/// The message a thread's replies were checked under, as a window is shown
+/// it.
+fn shown_root(root: RootShown) -> Value {
+    match root {
+        RootShown::Checked(shown) => shown_message(*shown),
+        RootShown::Unverified { seq, author } => {
+            serde_json::json!({ "seq": seq, "author": author, "shownAs": "unverified" })
+        }
     }
 }
 
@@ -413,8 +439,13 @@ pub enum TeamWatchNews {
         more: bool,
         /// How many message events were not shown.
         dropped: usize,
+        /// The host shows another membership than the log this app follows.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
-        conflict: bool,
+        membership_conflict: bool,
+        /// The host told of a conversation as another place than the app
+        /// holds: that event was dropped.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        place_conflict: bool,
     },
     /// The host closed a stream without a word. Heard again and again, the
     /// host may no longer serve this device; a stream that opens counts anew.

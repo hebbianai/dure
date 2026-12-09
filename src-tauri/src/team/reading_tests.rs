@@ -453,10 +453,10 @@ fn a_watch_page_shows_its_checked_messages_and_its_other_events_in_order() {
     assert!(matches!(
         shown.events.as_slice(),
         [
-            ShownEvent::Message { change: Change::Posted, shown: Shown::Signed { message: first, .. } },
+            ShownEvent::Message { change: Change::Posted, shown: Shown::Signed { message: first, .. }, .. },
             ShownEvent::Other(other),
-            ShownEvent::Message { change: Change::Posted, shown: Shown::Signed { message: second, .. } },
-            ShownEvent::Message { change: Change::Posted, shown: Shown::Agent { message: third } },
+            ShownEvent::Message { change: Change::Posted, shown: Shown::Signed { message: second, .. }, .. },
+            ShownEvent::Message { change: Change::Posted, shown: Shown::Agent { message: third }, .. },
         ] if *first == posted && *other == purged && *second == reply && *third == agents
     ));
 }
@@ -653,4 +653,53 @@ fn a_watch_page_that_fails_still_tells_that_the_key_was_used_elsewhere() {
         )
         .unwrap_err();
     assert_eq!(failed.key_use, Some(Use::Elsewhere));
+}
+
+#[test]
+fn a_reply_in_a_watch_page_comes_with_the_root_it_was_checked_under_and_its_place() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let head = organization.head();
+    // M is at 4. The host serves M's message at 7, where P is, and M's reply
+    // under 7.
+    let m = signed(&organization, &general, head, 4, "about M", None);
+    let mut m_at_p = m.clone();
+    m_at_p.seq = 7;
+    let mut reply = signed(&organization, &general, head, 8, "on M", Some(&m));
+    reply.thread_root = Some(7);
+    host.then(opens(3, messages_page(vec![m_at_p])));
+    let shown = client
+        .check_events(kept, vec![Event::Posted(reply)], &WatchStop::default())
+        .unwrap();
+    let [ShownEvent::Message { place, root, .. }] = shown.events.as_slice() else {
+        panic!("one reply: {shown:?}");
+    };
+    assert_eq!(place.id, general.id);
+    // The window draws the reply under M, as checked: not under P.
+    assert!(matches!(
+        root.as_deref(),
+        Some(RootShown::Checked(shown))
+            if matches!(**shown, Shown::Signed { ref message, .. } if message.body == "about M")
+    ));
+}
+
+#[test]
+fn the_conversation_used_longest_ago_goes_first() {
+    let organization = Organization::new();
+    let (_host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let numbered = |n: usize| {
+        let mut conversation = conversation(ConversationKind::Channel);
+        conversation.id = ResourceId::new(format!("c-{n}")).unwrap();
+        conversation
+    };
+    let many: Vec<Conversation> = (0..MAX_CONVERSATIONS).map(numbered).collect();
+    client.keep_conversations(kept, &many);
+    // The first one is shown again; the second is not.
+    assert!(client.kept_conversation(kept, &many[0].id).is_some());
+    client.keep_conversations(kept, [&numbered(MAX_CONVERSATIONS)]);
+    assert!(client.kept_conversation(kept, &many[0].id).is_some());
+    assert!(client.kept_conversation(kept, &many[1].id).is_none());
 }

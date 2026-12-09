@@ -33,7 +33,33 @@ const THREADS: &str = "threads.v1";
 const SIGNATURES: &str = "signatures.v1";
 
 /// The conversations the app knows, for each organization by record id.
-pub(super) type Conversations = HashMap<String, HashMap<ResourceId, Conversation>>;
+pub(super) type Conversations = HashMap<String, Known>;
+
+/// The conversations of one organization, each with when it was last used:
+/// past the bound, the one used longest ago goes.
+#[derive(Debug, Default)]
+pub(super) struct Known {
+    places: HashMap<ResourceId, (Conversation, u64)>,
+    clock: u64,
+}
+
+impl Known {
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    fn get(&mut self, id: &ResourceId) -> Option<Conversation> {
+        let now = self.tick();
+        let (conversation, used) = self.places.get_mut(id)?;
+        *used = now;
+        Some(conversation.clone())
+    }
+
+    fn len(&self) -> usize {
+        self.places.len()
+    }
+}
 
 /// A page of the conversations the person may read.
 #[derive(Debug, PartialEq)]
@@ -54,7 +80,11 @@ pub struct EventsShown {
     /// How many message events were not shown.
     pub dropped: usize,
     /// The host shows another membership than the log this app follows.
-    pub conflict: bool,
+    pub membership_conflict: bool,
+    /// The host told of a conversation the app holds as another place: its
+    /// kind, visibility or parties changed. The event was dropped, and the
+    /// app keeps what it held.
+    pub place_conflict: bool,
     /// Not every message could be checked: the window reads again.
     pub incomplete: bool,
     /// The most telling of what the host's counts said, when the app asked
@@ -65,8 +95,15 @@ pub struct EventsShown {
 /// One event a watch page may show.
 #[derive(Debug, PartialEq)]
 pub enum ShownEvent {
-    /// A message posted, edited or deleted, as checked.
-    Message { change: Change, shown: Shown },
+    /// A message posted, edited or deleted, as checked, in the place it was
+    /// checked in. A reply comes with the message its thread was checked
+    /// under, as that is checked: the window draws it there.
+    Message {
+        change: Change,
+        shown: Shown,
+        place: Conversation,
+        root: Option<Box<RootShown>>,
+    },
     /// Any other, as the core reads it: a conversation, reactions, a purge,
     /// someone entering or leaving, or one this build does not know.
     Other(Event),
@@ -117,7 +154,7 @@ pub struct MessagesRead {
 }
 
 /// The message a thread's replies were checked under.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum RootShown {
     /// Checked as a message of the timeline: a person's signed, or an
     /// agent's.
@@ -144,8 +181,9 @@ impl DeviceClient {
                 mut items, next, ..
             } => {
                 let dropped = cut(&mut items, limit);
-                let conflict =
-                    self.keep_conversations(kept, items.iter().map(|listed| &listed.conversation));
+                let conflict = !self
+                    .keep_conversations(kept, items.iter().map(|listed| &listed.conversation))
+                    .is_empty();
                 Ok(Answered {
                     document: ConversationsRead {
                         items,
@@ -304,7 +342,7 @@ impl DeviceClient {
         events: Vec<Event>,
         stop: &WatchStop,
     ) -> Result<EventsShown, Failed> {
-        let conflict = self.keep_conversations(
+        let conflicting = self.keep_conversations(
             kept,
             events.iter().filter_map(|event| match event {
                 Event::Conversation(conversation) => Some(conversation),
@@ -318,6 +356,16 @@ impl DeviceClient {
             let message = match event {
                 Event::Posted(message) | Event::Edited(message) | Event::Deleted(message) => {
                     message
+                }
+                // A conversation told as another place than the app holds
+                // reaches no window.
+                Event::Conversation(conversation)
+                    if self
+                        .kept_conversation(kept, &conversation.id)
+                        .is_some_and(|held| !same_place(&held, &conversation)) =>
+                {
+                    slots.push(None);
+                    continue;
                 }
                 other => {
                     slots.push(Some(ShownEvent::Other(other)));
@@ -337,7 +385,8 @@ impl DeviceClient {
         let mut shown = EventsShown {
             events: Vec::new(),
             dropped: 0,
-            conflict,
+            membership_conflict: false,
+            place_conflict: !conflicting.is_empty(),
             incomplete: false,
             key_use: None,
         };
@@ -351,7 +400,7 @@ impl DeviceClient {
             .collect();
         if !all.is_empty() && !stop.stopped() {
             let (conflict, key_use) = self.read_on_for(kept, &all)?;
-            shown.conflict |= conflict;
+            shown.membership_conflict |= conflict;
             shown.key_use = heard(shown.key_use, key_use);
         }
         for Group {
@@ -380,23 +429,33 @@ impl DeviceClient {
                 }
                 _ => None,
             };
+            // The root as the window is shown it: replies are drawn under it.
+            let root_shown = match (&conversation, &root) {
+                (Some(conversation), Some(root)) => Some(Box::new(
+                    self.root_shown(kept, conversation, root)
+                        .map_err(|failed| told(failed, shown.key_use))?,
+                )),
+                _ => None,
+            };
             // A reply with nothing at its root's number is out of place there,
             // and not shown.
-            let verdicts = match conversation {
+            let verdicts = match &conversation {
                 Some(conversation) => self
-                    .judge(kept, &conversation, messages, root.as_ref())
+                    .judge(kept, conversation, messages, root.as_ref())
                     .map_err(|failed| told(failed, shown.key_use))?,
                 None => messages.iter().map(|_| None).collect(),
             };
             for (at, verdict) in places.into_iter().zip(verdicts) {
-                match verdict {
-                    Some(message) => {
+                match (verdict, &conversation) {
+                    (Some(message), Some(place)) => {
                         slots[at] = Some(ShownEvent::Message {
                             change: Change::of(shown_message(&message)),
                             shown: message,
+                            place: place.clone(),
+                            root: root_shown.clone(),
                         })
                     }
-                    None => shown.dropped += 1,
+                    _ => shown.dropped += 1,
                 }
             }
         }
@@ -496,43 +555,49 @@ impl DeviceClient {
     }
 
     fn kept_conversation(&self, kept: &Kept, id: &ResourceId) -> Option<Conversation> {
-        lock(&self.home.conversations)
-            .get(kept.id())
-            .and_then(|known| known.get(id))
-            .cloned()
+        lock(&self.home.conversations).get_mut(kept.id())?.get(id)
     }
 
     /// Keeps what makes the place of each of `listed`. One this app holds
-    /// as another place is a fault: it keeps what it held, and says so.
+    /// as another place is a fault: it keeps what it held. Says which ids
+    /// those were.
     pub(super) fn keep_conversations<'c>(
         &self,
         kept: &Kept,
         listed: impl IntoIterator<Item = &'c Conversation>,
-    ) -> bool {
+    ) -> Vec<ResourceId> {
         let mut all = lock(&self.home.conversations);
         let known = all.entry(kept.id().to_string()).or_default();
-        let mut conflict = false;
+        let mut conflicting = Vec::new();
         for conversation in listed {
-            if let Some(held) = known.get(&conversation.id) {
+            let now = known.tick();
+            if let Some((held, used)) = known.places.get_mut(&conversation.id) {
+                *used = now;
                 if !same_place(held, conversation) {
-                    conflict = true;
-                    continue;
+                    conflicting.push(conversation.id.clone());
                 }
+                continue;
             }
             // Only what makes its place: a name can be as long as a page.
             let conversation = Conversation {
                 name: None,
                 ..conversation.clone()
             };
-            if known.len() >= MAX_CONVERSATIONS && !known.contains_key(&conversation.id) {
-                let any = known.keys().next().cloned();
-                if let Some(any) = any {
-                    known.remove(&any);
+            if known.len() >= MAX_CONVERSATIONS {
+                let oldest = known
+                    .places
+                    .iter()
+                    .min_by_key(|(_, (_, used))| *used)
+                    .map(|(id, _)| id.clone());
+                if let Some(oldest) = oldest {
+                    known.places.remove(&oldest);
                 }
             }
-            known.insert(conversation.id.clone(), conversation);
+            known
+                .places
+                .insert(conversation.id.clone(), (conversation, now));
         }
-        conflict
+        conflicting
     }
 }
 
