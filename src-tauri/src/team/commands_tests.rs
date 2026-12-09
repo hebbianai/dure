@@ -964,6 +964,147 @@ fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change(
     assert_eq!(host.seen().len(), 0, "nothing more was asked");
 }
 
+#[test]
+fn a_window_is_told_a_watch_page_as_this_app_checked_it() {
+    use super::super::test_host::{agents, conversation, listed, signed};
+    use dure_team::host::Event;
+    let organization = Organization::new();
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let posted = signed(
+        &organization,
+        &general,
+        organization.head(),
+        1,
+        "hello",
+        None,
+    );
+    let mut changed = posted.clone();
+    changed.body = "changed".into();
+    let agents = agents(&general, 2, "on it");
+    host.then(opens(3, super::super::test_host::page(&[])));
+    let page = WatchedPage {
+        gap: false,
+        events: vec![
+            Event::Posted(posted.clone()),
+            Event::Edited(changed),
+            Event::Left {
+                conversation: general.id.clone(),
+                principal: PrincipalId::new("prn-ada").unwrap(),
+            },
+            Event::Posted(agents),
+        ],
+        more: true,
+        unread: 0,
+    };
+    let PageShown::News(news) = show_page(&client, kept, page, &WatchStop::default()) else {
+        panic!("not removed");
+    };
+    let written = serde_json::to_value(&news).unwrap();
+    assert_eq!(written.as_array().unwrap().len(), 1, "{written}");
+    let watched = &written[0];
+    assert_eq!(watched["news"], "watched");
+    assert_eq!(watched["gap"], false);
+    assert_eq!(watched["more"], true);
+    assert_eq!(watched["dropped"], 1);
+    let events = watched["events"].as_array().unwrap();
+    assert_eq!(events[0]["event"], "posted");
+    assert_eq!(events[0]["shownAs"], "signed");
+    assert_eq!(events[0]["body"], "hello");
+    let signed_as = serde_json::to_value(posted.signed.as_ref().unwrap()).unwrap();
+    for field in signed_as
+        .as_object()
+        .unwrap()
+        .keys()
+        .chain(["device".into()].iter())
+    {
+        assert!(events[0].get(field).is_none(), "{field} reached the window");
+    }
+    assert_eq!(
+        events[1],
+        json!({ "event": "left", "conversation": "general", "principal": "prn-ada" })
+    );
+    assert_eq!(events[2]["event"], "posted");
+    assert_eq!(events[2]["shownAs"], "agent");
+}
+
+#[test]
+fn a_watch_page_that_finds_this_device_removed_ends_the_watch() {
+    use super::super::test_host::{agents, conversation, listed};
+    use dure_team::host::Event;
+    let mut organization = Organization::new();
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    // An agent's message has the log read on: Theo was removed there.
+    let removal = organization.next(organization.removal_of(THEO, organization.theo()));
+    organization.log.push(removal.clone());
+    host.then(opens(3, super::super::test_host::page(&[removal])));
+    let page = WatchedPage {
+        gap: false,
+        events: vec![Event::Posted(agents(&general, 1, "on it"))],
+        more: false,
+        unread: 0,
+    };
+    assert!(matches!(
+        show_page(
+            &client,
+            &organization.member.kept,
+            page,
+            &WatchStop::default()
+        ),
+        PageShown::Removed
+    ));
+}
+
+#[test]
+fn a_watch_page_that_could_not_be_checked_is_an_empty_gap_and_the_watch_goes_on() {
+    use super::super::test_host::{conversation, listed, signed};
+    use dure_team::host::Event;
+    let organization = Organization::new();
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let root = signed(&organization, &general, organization.head(), 4, "q", None);
+    let posted = signed(
+        &organization,
+        &general,
+        organization.head(),
+        5,
+        "a",
+        Some(&root),
+    );
+    // The reply's root is refused.
+    host.then(refused(
+        3,
+        json!({ "refused": "busy", "why": { "retryAfterMs": 5 } }),
+    ));
+    let page = WatchedPage {
+        gap: false,
+        events: vec![Event::Posted(posted)],
+        more: true,
+        unread: 2,
+    };
+    let PageShown::News(news) = show_page(
+        &client,
+        &organization.member.kept,
+        page,
+        &WatchStop::default(),
+    ) else {
+        panic!("a page that could not be checked ends nothing");
+    };
+    assert_eq!(
+        news,
+        [TeamWatchNews::Watched {
+            gap: true,
+            events: Vec::new(),
+            more: true,
+            dropped: 2,
+            membership_conflict: false,
+            place_conflict: false,
+        }]
+    );
+}
+
 /// A team state whose records are in a directory of its own.
 fn state() -> (tempfile::TempDir, TeamState) {
     let home = tempfile::tempdir().unwrap();
@@ -1058,4 +1199,92 @@ fn the_bridge_takes_a_target_only_for_an_edit_or_a_deletion_and_needs_one_there(
         json!({ "author": "prn-theo", "clientId": "c-1", "seq": 3 })
     )
     .is_err());
+}
+
+#[test]
+fn a_watch_page_s_conversation_reaches_a_window_with_only_a_name_it_may_show() {
+    use super::super::test_host::{conversation, listed};
+    use dure_team::host::Event;
+    let organization = Organization::new();
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let (_host, client) = listed(&organization, &general);
+    let mut renamed = general.clone();
+    renamed.name = Some("plans\u{202E}snalp".into());
+    // The same id as another place: the app keeps what it held.
+    let mut now_a_dm = conversation(dure_team::conversation::ConversationKind::Dm);
+    now_a_dm.id = general.id.clone();
+    let page = WatchedPage {
+        gap: false,
+        events: vec![Event::Conversation(renamed), Event::Conversation(now_a_dm)],
+        more: false,
+        unread: 0,
+    };
+    let PageShown::News(news) = show_page(
+        &client,
+        &organization.member.kept,
+        page,
+        &WatchStop::default(),
+    ) else {
+        panic!("not removed");
+    };
+    let written = serde_json::to_value(&news).unwrap();
+    assert!(written[0]["events"][0].get("name").is_none(), "{written}");
+    // The conversation told as another place reaches no window.
+    assert_eq!(
+        written[0]["events"].as_array().unwrap().len(),
+        1,
+        "{written}"
+    );
+    assert_eq!(written[0]["placeConflict"], true);
+    assert!(written[0].get("membershipConflict").is_none());
+}
+
+#[test]
+fn a_window_is_told_a_watched_reply_with_its_root_and_place() {
+    use super::super::test_host::{conversation, listed, signed};
+    use dure_team::host::Event;
+    let organization = Organization::new();
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let root = signed(&organization, &general, organization.head(), 4, "q", None);
+    let reply = signed(
+        &organization,
+        &general,
+        organization.head(),
+        5,
+        "a",
+        Some(&root),
+    );
+    host.then(opens(
+        3,
+        json!({ "frame": "answer", "document": serde_json::to_value(
+            dure_team::host::Answer::Messages(dure_team::host::MessagePage {
+                messages: vec![root],
+                more: false,
+                following: None,
+            })
+        ).unwrap() }),
+    ));
+    let page = WatchedPage {
+        gap: false,
+        events: vec![Event::Posted(reply)],
+        more: false,
+        unread: 0,
+    };
+    let PageShown::News(news) = show_page(
+        &client,
+        &organization.member.kept,
+        page,
+        &WatchStop::default(),
+    ) else {
+        panic!("not removed");
+    };
+    let written = serde_json::to_value(&news).unwrap();
+    let event = &written[0]["events"][0];
+    assert_eq!(
+        event["place"],
+        json!({ "id": "general", "kind": "channel", "visibility": "open" })
+    );
+    assert_eq!(event["root"]["body"], "q");
+    assert_eq!(event["root"]["shownAs"], "signed");
 }

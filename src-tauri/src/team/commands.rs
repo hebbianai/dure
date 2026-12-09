@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use dure_team::conversation::{check_called, ConversationKind, Message, Range, Visibility};
-use dure_team::host::{Command, Listed, Query, Refusal, Reply};
+use dure_team::host::{Command, Event, Listed, Query, Refusal, Reply};
 use dure_team::id::{Action, ClientId, OrgId, ResourceId};
 use dure_team::identity::Use;
 use dure_team::principal::Standing;
@@ -39,9 +39,11 @@ use super::keystore::Keystore;
 use super::lock;
 use super::membership::{revocation, Reading};
 use super::messages::{Shown, Target};
-use super::reading::{most_telling, told_too, ConversationsRead, MessagesRead, RootShown};
+use super::reading::{
+    most_telling, told_too, Change, ConversationsRead, MessagesRead, RootShown, ShownEvent,
+};
 use super::record::{Kept, Organizations};
-use super::watch::{WatchEnd, WatchNews, WatchStop};
+use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
 
 /// The plugin's name.
 pub(crate) const NAME: &str = "team";
@@ -199,25 +201,130 @@ pub struct ShownPlace {
 
 impl From<MessagesRead> for ShownPage {
     fn from(read: MessagesRead) -> Self {
-        let root = read.root.map(|root| match root {
-            RootShown::Checked(shown) => shown_message(*shown),
-            RootShown::Unverified { seq, author } => {
-                serde_json::json!({ "seq": seq, "author": author, "shownAs": "unverified" })
-            }
-        });
         Self {
-            place: ShownPlace {
-                id: read.place.id,
-                kind: read.place.kind,
-                visibility: read.place.visibility,
-                parties: read.place.parties,
-            },
-            root,
+            place: shown_place(read.place),
+            root: read.root.map(shown_root),
             messages: read.checked.shown.into_iter().map(shown_message).collect(),
             more: read.more,
             following: read.following,
             dropped: read.checked.dropped,
             conflict: read.checked.conflict,
+        }
+    }
+}
+
+/// What a window is told of a watch page.
+enum PageShown {
+    News(Vec<TeamWatchNews>),
+    /// Checking it found this device's person removed.
+    Removed,
+}
+
+/// A watch page as a window is told it, its messages checked first. A
+/// page that could not be checked is told as a gap with nothing in it: the
+/// window reads again, through what this app checks.
+fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage, stop: &WatchStop) -> PageShown {
+    let WatchedPage {
+        gap,
+        events,
+        more,
+        unread,
+    } = page;
+    let mut news = Vec::new();
+    let mut key_use_told = |key_use: Option<Use>| {
+        if let Some(key_use) = key_use.filter(|key_use| *key_use != Use::Own) {
+            news.push(TeamWatchNews::KeyUse {
+                key_use: key_use.into(),
+            });
+        }
+    };
+    let watched = match client.check_events(kept, events, stop) {
+        Ok(shown) => {
+            key_use_told(shown.key_use);
+            TeamWatchNews::Watched {
+                gap: gap || shown.incomplete,
+                events: shown.events.into_iter().map(shown_event).collect(),
+                more,
+                dropped: shown.dropped + unread,
+                membership_conflict: shown.membership_conflict,
+                place_conflict: shown.place_conflict,
+            }
+        }
+        Err(Failed {
+            error: ClientError::Removed,
+            ..
+        }) => return PageShown::Removed,
+        Err(failed) => {
+            key_use_told(failed.key_use);
+            TeamWatchNews::Watched {
+                gap: true,
+                events: Vec::new(),
+                more,
+                dropped: unread,
+                membership_conflict: false,
+                place_conflict: false,
+            }
+        }
+    };
+    news.push(watched);
+    PageShown::News(news)
+}
+
+/// An event of a watch page as a window gets it.
+fn shown_event(event: ShownEvent) -> Value {
+    match event {
+        ShownEvent::Message {
+            change,
+            shown,
+            place,
+            root,
+        } => {
+            let mut written = shown_message(shown);
+            if let Some(fields) = written.as_object_mut() {
+                fields.insert(
+                    "place".into(),
+                    serde_json::to_value(shown_place(place)).unwrap_or_default(),
+                );
+                if let Some(root) = root {
+                    fields.insert("root".into(), shown_root(*root));
+                }
+            }
+            let change = match change {
+                Change::Posted => "posted",
+                Change::Edited => "edited",
+                Change::Deleted => "deleted",
+            };
+            if let Some(fields) = written.as_object_mut() {
+                fields.insert("event".into(), change.into());
+            }
+            written
+        }
+        // A conversation's name, as a listed one's.
+        ShownEvent::Other(Event::Conversation(mut conversation)) => {
+            conversation.name = conversation.name.filter(|name| check_called(name).is_ok());
+            serde_json::to_value(Event::Conversation(conversation)).unwrap_or_default()
+        }
+        ShownEvent::Other(event) => serde_json::to_value(event).unwrap_or_default(),
+    }
+}
+
+/// What makes `conversation`'s place, as a window is shown it.
+fn shown_place(conversation: dure_team::conversation::Conversation) -> ShownPlace {
+    ShownPlace {
+        id: conversation.id,
+        kind: conversation.kind,
+        visibility: conversation.visibility,
+        parties: conversation.parties,
+    }
+}
+
+/// The message a thread's replies were checked under, as a window is shown
+/// it.
+fn shown_root(root: RootShown) -> Value {
+    match root {
+        RootShown::Checked(shown) => shown_message(*shown),
+        RootShown::Unverified { seq, author } => {
+            serde_json::json!({ "seq": seq, "author": author, "shownAs": "unverified" })
         }
     }
 }
@@ -322,6 +429,24 @@ impl From<Failed> for TeamError {
 pub enum TeamWatchNews {
     /// A stream opened, and the host's count said this about the key.
     KeyUse { key_use: KeyUse },
+    /// A page of what the watcher may see, rebuilt from what this app
+    /// checked: each message event as [`ShownPage`] shows a message, with
+    /// its `event`, and every other event as the core writes it. With
+    /// `gap`, the window reads again what it shows.
+    Watched {
+        gap: bool,
+        events: Vec<Value>,
+        more: bool,
+        /// How many message events were not shown.
+        dropped: usize,
+        /// The host shows another membership than the log this app follows.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        membership_conflict: bool,
+        /// The host told of a conversation as another place than the app
+        /// holds: that event was dropped.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        place_conflict: bool,
+    },
     /// The host closed a stream without a word. Heard again and again, the
     /// host may no longer serve this device; a stream that opens counts anew.
     Silent,
@@ -1051,19 +1176,32 @@ async fn watch<R: Runtime>(
                     state.ended(&organization, &shared);
                     return;
                 }
+                let mut gone = false;
                 let end = device.client.watch(&kept, &shared.stop, &mut |news| {
                     // What the watcher may see reaches a window once its
                     // messages are checked against the membership log the
                     // device follows.
                     let told = match news {
-                        WatchNews::KeyUse(key_use) => TeamWatchNews::KeyUse {
+                        WatchNews::KeyUse(key_use) => vec![TeamWatchNews::KeyUse {
                             key_use: key_use.into(),
-                        },
-                        WatchNews::Silent => TeamWatchNews::Silent,
-                        WatchNews::Watched(_) => return,
+                        }],
+                        WatchNews::Silent => vec![TeamWatchNews::Silent],
+                        WatchNews::Watched(page) => {
+                            match show_page(&device.client, &kept, page, &shared.stop) {
+                                PageShown::News(news) => news,
+                                PageShown::Removed => {
+                                    gone = true;
+                                    shared.stop.stop();
+                                    return;
+                                }
+                            }
+                        }
                     };
-                    if !shared.tell(&told) {
-                        shared.stop.stop();
+                    for told in &told {
+                        if !shared.tell(told) {
+                            shared.stop.stop();
+                            return;
+                        }
                     }
                 });
                 let mut revoked_proof = match &end {
@@ -1073,7 +1211,14 @@ async fn watch<R: Runtime>(
                     }
                     _ => None,
                 };
-                let mut ended = TeamWatchNews::from(end);
+                let mut ended = if gone {
+                    TeamWatchNews::Ended {
+                        code: REMOVED,
+                        refusal: None,
+                    }
+                } else {
+                    TeamWatchNews::from(end)
+                };
                 if let Some(proof) = revoked_proof.take() {
                     {
                         let code = match device.client.follow_after(&kept, Some(proof)) {

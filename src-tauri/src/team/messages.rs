@@ -19,7 +19,7 @@ use dure_team::identity::{
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::lock;
 use super::membership::{Followed, Reading, Why};
-use super::reading::{most_telling, told_too};
+use super::reading::{heard, told_too};
 use super::record::{Joined, Kept};
 
 /// The messages of one page that may be shown, and how many were not.
@@ -35,7 +35,7 @@ pub struct Checked {
 }
 
 /// A message that may be shown, and whose word it is.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Shown {
     /// A person signed it: `author` is who they are, by their key.
     Signed { message: Message, author: PersonRef },
@@ -54,18 +54,52 @@ impl DeviceClient {
         messages: Vec<Message>,
         root: Option<&Message>,
     ) -> Result<Checked, Failed> {
-        let Some(place) = Place::of(conversation) else {
+        let (verdicts, conflict, key_use) = self.verdicts(kept, conversation, messages, root)?;
+        let mut checked = Checked {
+            conflict,
+            key_use,
+            ..Checked::default()
+        };
+        for verdict in verdicts {
+            match verdict {
+                Some(shown) => checked.shown.push(shown),
+                None => checked.dropped += 1,
+            }
+        }
+        Ok(checked)
+    }
+
+    /// As [`Self::check_messages`], with a verdict for each message in its
+    /// order: what may be shown of it, or nothing. With whether the host
+    /// shows another membership.
+    pub(super) fn verdicts(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        messages: Vec<Message>,
+        root: Option<&Message>,
+    ) -> Result<Verdicts, Failed> {
+        if Place::of(conversation).is_none() {
             // A conversation of a kind or with parties that contradict each
             // other: nothing in it names anyone.
-            return Ok(Checked {
-                dropped: messages.len(),
-                ..Checked::default()
-            });
-        };
-        // The log is read on first when a message names an entry beyond it,
-        // since what it does not reach is not shown. It is also read on when
-        // a message claims no signature: only the log as the host has it now
-        // says whether its author is a person, also one who joined since.
+            return Ok((messages.iter().map(|_| None).collect(), false, None));
+        }
+        let (conflict, key_use) = self.read_on_for(kept, &messages)?;
+        let verdicts = self.judge(kept, conversation, messages, root)?;
+        Ok((verdicts, conflict, key_use))
+    }
+
+    /// Reads the log on first when one of `messages` needs it: one names an
+    /// entry beyond the log, since what the log does not reach is not shown;
+    /// or one claims no signature, since only the log as the host has it now
+    /// says whether its author is a person, also one who joined since. Says
+    /// whether the host shows another membership, and what the host's counts
+    /// said if it was asked.
+    pub(super) fn read_on_for(
+        &self,
+        kept: &Kept,
+        messages: &[Message],
+    ) -> Result<(bool, Option<Use>), Failed> {
         let followed = self.followed(kept)?;
         let read_on = {
             let head = lock(&followed).log_head();
@@ -74,28 +108,38 @@ impl DeviceClient {
                 None => true,
             })
         };
-        let mut conflict = false;
-        let mut key_use = None;
-        if read_on {
-            let (reading, said) = self.follow_telling(kept)?;
-            key_use = said;
-            match reading {
-                Reading::Removed => {
-                    return Err(Failed {
-                        error: ClientError::Removed,
-                        key_use,
-                    })
-                }
-                // A log that does not reach what this app followed: the host
-                // shows less membership than the app saw.
-                Reading::Conflict { .. }
-                | Reading::Broken {
-                    why: Why::Behind, ..
-                } => conflict = true,
-                Reading::Read { .. } | Reading::Broken { .. } => {}
-            }
+        if !read_on {
+            return Ok((false, None));
         }
+        let (reading, key_use) = self.follow_telling(kept)?;
+        match reading {
+            Reading::Removed => Err(Failed {
+                error: ClientError::Removed,
+                key_use,
+            }),
+            // A log that does not reach what this app followed: the host
+            // shows less membership than the app saw.
+            Reading::Conflict { .. }
+            | Reading::Broken {
+                why: Why::Behind, ..
+            } => Ok((true, key_use)),
+            Reading::Read { .. } | Reading::Broken { .. } => Ok((false, key_use)),
+        }
+    }
 
+    /// Each message's verdict by the log as this app follows it now, which
+    /// it does not read on: what may be shown of it, or nothing.
+    pub(super) fn judge(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        messages: Vec<Message>,
+        root: Option<&Message>,
+    ) -> Result<Vec<Option<Shown>>, Failed> {
+        let Some(place) = Place::of(conversation) else {
+            return Ok(messages.iter().map(|_| None).collect());
+        };
+        let followed = self.followed(kept)?;
         let joined = kept.joined();
         let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
         let followed = lock(&followed);
@@ -107,11 +151,7 @@ impl DeviceClient {
         };
         let root_seq = root.map(|root| root.seq);
         let root = root.map(RootName::of);
-        let mut checked = Checked {
-            conflict,
-            key_use,
-            ..Checked::default()
-        };
+        let mut verdicts = Vec::with_capacity(messages.len());
         for message in messages {
             // Each message is shown only where it says it is: in this
             // conversation, at the top of it or under the root of this
@@ -133,24 +173,16 @@ impl DeviceClient {
                             trust.message(&followed.devices, &written, signature).ok()
                         })
                 });
-            match signed_by {
-                Some(author) => checked.shown.push(Shown::Signed {
+            verdicts.push(match signed_by {
+                Some(author) => Some(Shown::Signed {
                     message: as_signed(message),
                     author,
                 }),
-                None if agents => checked.shown.push(Shown::Agent { message }),
-                None => checked.dropped += 1,
-            }
+                None if agents => Some(Shown::Agent { message }),
+                None => None,
+            });
         }
-        Ok(checked)
-    }
-}
-
-/// What the host's counts said so far, with what one more call said.
-fn heard(said: Option<Use>, also: Option<Use>) -> Option<Use> {
-    match (said, also) {
-        (Some(said), also) => Some(most_telling(said, also)),
-        (None, also) => also,
+        Ok(verdicts)
     }
 }
 
@@ -169,6 +201,10 @@ impl Target {
         message.author == self.author && message.client_id == self.client_id
     }
 }
+
+/// Each message's verdict in order, whether the host shows another
+/// membership, and what its counts said when the log was read.
+pub(super) type Verdicts = (Vec<Option<Shown>>, bool, Option<Use>);
 
 /// A signed message with when it was edited or deleted as its author
 /// signed it, not as the host says.

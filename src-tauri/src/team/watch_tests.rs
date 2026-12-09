@@ -5,10 +5,28 @@ use serde_json::json;
 use super::super::record::Progress;
 use super::super::test_host::*;
 use super::*;
+use dure_team::host::Event;
 
-/// A `watched` document as the app is told it: without its cursor.
+/// A `watched` document without its cursor: one purge, marked by `seq`.
 fn document(seq: u64) -> Value {
-    json!({ "gap": false, "events": [], "more": false, "seq": seq })
+    json!({
+        "gap": false,
+        "events": [{ "event": "purged", "conversation": "general", "through": seq }],
+        "more": false,
+    })
+}
+
+/// The page of `document(seq)` as the app is told it.
+fn told(seq: u64, gap: bool) -> WatchNews {
+    WatchNews::Watched(WatchedPage {
+        gap,
+        events: vec![Event::Purged {
+            conversation: dure_team::id::ResourceId::new("general").unwrap(),
+            through: seq,
+        }],
+        more: false,
+        unread: 0,
+    })
 }
 
 /// A `watched` frame whose document is `document(seq)` and carries
@@ -130,9 +148,10 @@ fn a_watch_goes_on_from_the_newest_cursor_until_the_host_ends_it() {
         watched.news,
         [
             WatchNews::KeyUse(Use::Own),
-            WatchNews::Watched(document(1)),
+            // Without a cursor: a gap, whatever the host says.
+            told(1, true),
             WatchNews::KeyUse(Use::Own),
-            WatchNews::Watched(document(3)),
+            told(3, false),
         ]
     );
     assert_eq!(watched.waits.len(), 1);
@@ -286,10 +305,7 @@ fn a_stop_ends_an_open_stream_without_a_wait() {
         &mut |_| panic!("no wait after a stop"),
     );
     assert_eq!(end, WatchEnd::Stopped);
-    assert_eq!(
-        news,
-        [WatchNews::KeyUse(Use::Own), WatchNews::Watched(document(1))]
-    );
+    assert_eq!(news, [WatchNews::KeyUse(Use::Own), told(1, true)]);
 }
 
 #[test]
@@ -346,7 +362,8 @@ fn a_frame_the_watch_cannot_read_ends_the_stream_and_keeps_the_cursor() {
 
     let watched = watch(&member, &host, &WatchStop::default(), |_| true);
     assert_eq!(watched.end, WatchEnd::Refused(revoked()));
-    assert_eq!(watched.news.len(), 2, "{:?}", watched.news);
+    // The opening's key use, the gap its quiet frame owes, the next key use.
+    assert_eq!(watched.news.len(), 3, "{:?}", watched.news);
     assert_eq!(cursors(&host), [None, Some("c-1".to_owned())]);
 }
 
@@ -443,4 +460,118 @@ fn a_refusal_without_a_reason_is_the_host_breaking_the_contract() {
     // Not the end: the watch came back, and only the real refusal ended it.
     assert_eq!(watched.end, WatchEnd::Refused(revoked()));
     assert_eq!(watched.waits.len(), 1);
+}
+
+#[test]
+fn a_watch_without_a_cursor_starts_with_a_gap_also_when_nothing_happened() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    // Nothing happened yet: a quiet frame first.
+    host.then_watch(streams(1, vec![quiet("c-1"), watched("c-2")]));
+    // Going on from a cursor, the host's word on the gap stands.
+    let mut away = document(4);
+    away["gap"] = json!(true);
+    away["cursor"] = json!("c-4");
+    host.then_watch(streams(
+        2,
+        vec![Err(HubClientError::Unreachable("gone".into()))],
+    ));
+    host.then_watch(streams(
+        3,
+        vec![
+            Ok(WatchFrame::Watched(frame(
+                json!({ "frame": "watched", "document": away }),
+            ))),
+            watched("c-5"),
+            Err(refusal(revoked())),
+        ],
+    ));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    let pages: Vec<&WatchNews> = watched
+        .news
+        .iter()
+        .filter(|told| matches!(told, WatchNews::Watched(_)))
+        .collect();
+    let empty_gap = WatchNews::Watched(WatchedPage {
+        gap: true,
+        events: Vec::new(),
+        more: false,
+        unread: 0,
+    });
+    assert_eq!(
+        pages,
+        [&empty_gap, &told(2, false), &told(4, true), &told(5, false)]
+    );
+}
+
+#[test]
+fn an_event_this_build_cannot_read_makes_a_gap_and_the_watch_goes_on() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    let mut bad = document(2);
+    bad["events"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "event": "posted", "conversation": "not an id!" }));
+    bad["cursor"] = json!("c-2");
+    let mut long = document(4);
+    long["events"] = json!(vec![
+        json!({ "event": "purged", "conversation": "general", "through": 4 });
+        MAX_EVENTS + 10
+    ]);
+    long["cursor"] = json!("c-4");
+    let frame_of = |document: Value| {
+        Ok(WatchFrame::Watched(frame(
+            json!({ "frame": "watched", "document": document }),
+        )))
+    };
+    host.then_watch(streams(
+        1,
+        vec![
+            watched("c-1"),
+            frame_of(bad),
+            watched("c-3"),
+            frame_of(long),
+            Err(refusal(revoked())),
+        ],
+    ));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    let pages: Vec<&WatchedPage> = watched
+        .news
+        .iter()
+        .filter_map(|told| match told {
+            WatchNews::Watched(page) => Some(page),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pages.len(), 4, "{pages:?}");
+    // The event it reads stays; the other is counted, and the page is a gap.
+    assert!(pages[1].gap);
+    assert_eq!(pages[1].events.len(), 1);
+    assert_eq!(pages[1].unread, 1);
+    assert!(!pages[2].gap);
+    // No more than a page holds.
+    assert!(pages[3].gap);
+    assert_eq!(pages[3].events.len(), MAX_EVENTS);
+    assert_eq!(pages[3].unread, 10);
+    // All on one stream.
+    assert_eq!(cursors(&host), [None]);
+}
+
+#[test]
+fn every_stream_opened_without_a_cursor_owes_a_gap() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    // The first stream ends before anything came: still no cursor.
+    host.then_watch(streams(
+        1,
+        vec![Err(HubClientError::Unreachable("gone".into()))],
+    ));
+    host.then_watch(streams(2, vec![watched("c-2"), Err(refusal(revoked()))]));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    assert!(watched.news.contains(&told(2, true)), "{:?}", watched.news);
+    assert_eq!(cursors(&host), [None, None]);
 }

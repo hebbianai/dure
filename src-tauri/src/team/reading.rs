@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use dure_team::conversation::{Conversation, Message, Range};
-use dure_team::host::{Answer, Listed, MessagePage, Query};
+use dure_team::host::{Answer, Event, Listed, MessagePage, Query};
 use dure_team::id::{Action, PrincipalId, ResourceId};
 use dure_team::policy::MAX_PAGE;
 use dure_team::resource::ResourceRef;
@@ -21,6 +21,7 @@ use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::lock;
 use super::messages::{Checked, Shown};
 use super::record::Kept;
+use super::watch::WatchStop;
 
 /// The most conversations the app keeps the host's word on, for each
 /// organization. Past it, one it kept goes for each it learns.
@@ -32,7 +33,33 @@ const THREADS: &str = "threads.v1";
 const SIGNATURES: &str = "signatures.v1";
 
 /// The conversations the app knows, for each organization by record id.
-pub(super) type Conversations = HashMap<String, HashMap<ResourceId, Conversation>>;
+pub(super) type Conversations = HashMap<String, Known>;
+
+/// The conversations of one organization, each with when it was last used:
+/// past the bound, the one used longest ago goes.
+#[derive(Debug, Default)]
+pub(super) struct Known {
+    places: HashMap<ResourceId, (Conversation, u64)>,
+    clock: u64,
+}
+
+impl Known {
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    fn get(&mut self, id: &ResourceId) -> Option<Conversation> {
+        let now = self.tick();
+        let (conversation, used) = self.places.get_mut(id)?;
+        *used = now;
+        Some(conversation.clone())
+    }
+
+    fn len(&self) -> usize {
+        self.places.len()
+    }
+}
 
 /// A page of the conversations the person may read.
 #[derive(Debug, PartialEq)]
@@ -44,6 +71,71 @@ pub struct ConversationsRead {
     /// A conversation this app holds was listed as another place: its kind,
     /// visibility or parties changed. The app keeps what it held.
     pub conflict: bool,
+}
+
+/// A watch page's events, as the person may see them, in their order.
+#[derive(Debug, PartialEq)]
+pub struct EventsShown {
+    pub events: Vec<ShownEvent>,
+    /// How many message events were not shown.
+    pub dropped: usize,
+    /// The host shows another membership than the log this app follows.
+    pub membership_conflict: bool,
+    /// The host told of a conversation the app holds as another place: its
+    /// kind, visibility or parties changed. The event was dropped, and the
+    /// app keeps what it held.
+    pub place_conflict: bool,
+    /// Not every message could be checked: the window reads again.
+    pub incomplete: bool,
+    /// The most telling of what the host's counts said, when the app asked
+    /// the host anything to check them.
+    pub key_use: Option<Use>,
+}
+
+/// One event a watch page may show.
+#[derive(Debug, PartialEq)]
+pub enum ShownEvent {
+    /// A message posted, edited or deleted, as checked, in the place it was
+    /// checked in. A reply comes with the message its thread was checked
+    /// under, as that is checked: the window draws it there.
+    Message {
+        change: Change,
+        shown: Shown,
+        place: Conversation,
+        root: Option<Box<RootShown>>,
+    },
+    /// Any other, as the core reads it: a conversation, reactions, a purge,
+    /// someone entering or leaving, or one this build does not know.
+    Other(Event),
+}
+
+/// What happened to a message, as it reads now.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Change {
+    Posted,
+    Edited,
+    Deleted,
+}
+
+impl Change {
+    /// What a message as checked says of itself: a signed one by what its
+    /// author signed.
+    fn of(message: &Message) -> Self {
+        if message.deleted_at_ms.is_some() {
+            Self::Deleted
+        } else if message.edited_at_ms.is_some() {
+            Self::Edited
+        } else {
+            Self::Posted
+        }
+    }
+}
+
+/// The message a verdict shows.
+fn shown_message(shown: &Shown) -> &Message {
+    match shown {
+        Shown::Signed { message, .. } | Shown::Agent { message } => message,
+    }
 }
 
 /// A page of messages, as the person may see it.
@@ -62,7 +154,7 @@ pub struct MessagesRead {
 }
 
 /// The message a thread's replies were checked under.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum RootShown {
     /// Checked as a message of the timeline: a person's signed, or an
     /// agent's.
@@ -89,8 +181,9 @@ impl DeviceClient {
                 mut items, next, ..
             } => {
                 let dropped = cut(&mut items, limit);
-                let conflict =
-                    self.keep_conversations(kept, items.iter().map(|listed| &listed.conversation));
+                let conflict = !self
+                    .keep_conversations(kept, items.iter().map(|listed| &listed.conversation))
+                    .is_empty();
                 Ok(Answered {
                     document: ConversationsRead {
                         items,
@@ -227,6 +320,149 @@ impl DeviceClient {
         })
     }
 
+    /// A watch page's events, each message checked as a page of its
+    /// conversation or thread is (D0 8.3, 9.3), and the rest as the core
+    /// reads them, in their order.
+    ///
+    /// - What the page says a conversation is, it is from then on, unless the
+    ///   app holds it as another place: that is a conflict.
+    /// - A message in a conversation the app was not listed is not shown, and
+    ///   the page is incomplete: the app looks for no conversation.
+    /// - A reply is checked under the message at its root's number, by that
+    ///   message's name.
+    /// - The log is read on at most once for the page.
+    /// - Once `stop` is set, nothing more is asked of the host.
+    ///
+    /// What is left unchecked is dropped, and the page is incomplete.
+    /// Whether a message was posted, edited or deleted is read from it as
+    /// checked, not from the host's word.
+    pub fn check_events(
+        &self,
+        kept: &Kept,
+        events: Vec<Event>,
+        stop: &WatchStop,
+    ) -> Result<EventsShown, Failed> {
+        let conflicting = self.keep_conversations(
+            kept,
+            events.iter().filter_map(|event| match event {
+                Event::Conversation(conversation) => Some(conversation),
+                _ => None,
+            }),
+        );
+        let mut slots: Vec<Option<ShownEvent>> = Vec::with_capacity(events.len());
+        // The messages, by conversation and thread, each with its place.
+        let mut groups: Vec<Group> = Vec::new();
+        for (at, event) in events.into_iter().enumerate() {
+            let message = match event {
+                Event::Posted(message) | Event::Edited(message) | Event::Deleted(message) => {
+                    message
+                }
+                // A conversation told as another place than the app holds
+                // reaches no window.
+                Event::Conversation(conversation)
+                    if self
+                        .kept_conversation(kept, &conversation.id)
+                        .is_some_and(|held| !same_place(&held, &conversation)) =>
+                {
+                    slots.push(None);
+                    continue;
+                }
+                other => {
+                    slots.push(Some(ShownEvent::Other(other)));
+                    continue;
+                }
+            };
+            slots.push(None);
+            let place = (message.conversation.clone(), message.thread_root);
+            match groups.iter_mut().find(|group| group.place == place) {
+                Some(group) => group.messages.push((at, message)),
+                None => groups.push(Group {
+                    place,
+                    messages: vec![(at, message)],
+                }),
+            }
+        }
+        let mut shown = EventsShown {
+            events: Vec::new(),
+            dropped: 0,
+            membership_conflict: false,
+            place_conflict: !conflicting.is_empty(),
+            incomplete: false,
+            key_use: None,
+        };
+        let told = |failed: Failed, said: Option<Use>| match said {
+            Some(said) => told_too(failed, said),
+            None => failed,
+        };
+        let all: Vec<Message> = groups
+            .iter()
+            .flat_map(|group| group.messages.iter().map(|(_, message)| message.clone()))
+            .collect();
+        if !all.is_empty() && !stop.stopped() {
+            let (conflict, key_use) = self.read_on_for(kept, &all)?;
+            shown.membership_conflict |= conflict;
+            shown.key_use = heard(shown.key_use, key_use);
+        }
+        for Group {
+            place: (id, thread),
+            messages,
+        } in groups
+        {
+            let (places, messages): (Vec<usize>, Vec<Message>) = messages.into_iter().unzip();
+            // Not one the app was listed: it gives up on it, and the window
+            // reads again.
+            let conversation = self.kept_conversation(kept, &id);
+            if conversation.is_none() {
+                shown.incomplete = true;
+            }
+            let root = match (&conversation, thread) {
+                (Some(_), Some(_)) if stop.stopped() => {
+                    shown.incomplete = true;
+                    None
+                }
+                (Some(conversation), Some(seq)) => {
+                    let (root, fetched) = self
+                        .root(kept, conversation, seq)
+                        .map_err(|failed| told(failed, shown.key_use))?;
+                    shown.key_use = heard(shown.key_use, fetched);
+                    root
+                }
+                _ => None,
+            };
+            // The root as the window is shown it: replies are drawn under it.
+            let root_shown = match (&conversation, &root) {
+                (Some(conversation), Some(root)) => Some(Box::new(
+                    self.root_shown(kept, conversation, root)
+                        .map_err(|failed| told(failed, shown.key_use))?,
+                )),
+                _ => None,
+            };
+            // A reply with nothing at its root's number is out of place there,
+            // and not shown.
+            let verdicts = match &conversation {
+                Some(conversation) => self
+                    .judge(kept, conversation, messages, root.as_ref())
+                    .map_err(|failed| told(failed, shown.key_use))?,
+                None => messages.iter().map(|_| None).collect(),
+            };
+            for (at, verdict) in places.into_iter().zip(verdicts) {
+                match (verdict, &conversation) {
+                    (Some(message), Some(place)) => {
+                        slots[at] = Some(ShownEvent::Message {
+                            change: Change::of(shown_message(&message)),
+                            shown: message,
+                            place: place.clone(),
+                            root: root_shown.clone(),
+                        })
+                    }
+                    _ => shown.dropped += 1,
+                }
+            }
+        }
+        shown.events = slots.into_iter().flatten().collect();
+        Ok(shown)
+    }
+
     /// What the person may do on `resource`, as the host says.
     pub fn granted(
         &self,
@@ -319,43 +555,49 @@ impl DeviceClient {
     }
 
     fn kept_conversation(&self, kept: &Kept, id: &ResourceId) -> Option<Conversation> {
-        lock(&self.home.conversations)
-            .get(kept.id())
-            .and_then(|known| known.get(id))
-            .cloned()
+        lock(&self.home.conversations).get_mut(kept.id())?.get(id)
     }
 
     /// Keeps what makes the place of each of `listed`. One this app holds
-    /// as another place is a fault: it keeps what it held, and says so.
+    /// as another place is a fault: it keeps what it held. Says which ids
+    /// those were.
     pub(super) fn keep_conversations<'c>(
         &self,
         kept: &Kept,
         listed: impl IntoIterator<Item = &'c Conversation>,
-    ) -> bool {
+    ) -> Vec<ResourceId> {
         let mut all = lock(&self.home.conversations);
         let known = all.entry(kept.id().to_string()).or_default();
-        let mut conflict = false;
+        let mut conflicting = Vec::new();
         for conversation in listed {
-            if let Some(held) = known.get(&conversation.id) {
+            let now = known.tick();
+            if let Some((held, used)) = known.places.get_mut(&conversation.id) {
+                *used = now;
                 if !same_place(held, conversation) {
-                    conflict = true;
-                    continue;
+                    conflicting.push(conversation.id.clone());
                 }
+                continue;
             }
             // Only what makes its place: a name can be as long as a page.
             let conversation = Conversation {
                 name: None,
                 ..conversation.clone()
             };
-            if known.len() >= MAX_CONVERSATIONS && !known.contains_key(&conversation.id) {
-                let any = known.keys().next().cloned();
-                if let Some(any) = any {
-                    known.remove(&any);
+            if known.len() >= MAX_CONVERSATIONS {
+                let oldest = known
+                    .places
+                    .iter()
+                    .min_by_key(|(_, (_, used))| *used)
+                    .map(|(id, _)| id.clone());
+                if let Some(oldest) = oldest {
+                    known.places.remove(&oldest);
                 }
             }
-            known.insert(conversation.id.clone(), conversation);
+            known
+                .places
+                .insert(conversation.id.clone(), (conversation, now));
         }
-        conflict
+        conflicting
     }
 }
 
@@ -381,6 +623,13 @@ fn cut<T>(items: &mut Vec<T>, limit: usize) -> usize {
     let past = items.len().saturating_sub(most);
     items.truncate(most);
     past
+}
+
+/// The messages of a watch page at one place: a conversation's top, or one
+/// of its threads.
+struct Group {
+    place: (ResourceId, Option<u64>),
+    messages: Vec<(usize, Message)>,
 }
 
 /// Of what the host's counts said over several calls, what the person must
