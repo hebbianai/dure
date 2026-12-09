@@ -16,6 +16,7 @@ mod deliver;
 mod directory;
 mod entries;
 mod facts;
+pub mod feature;
 mod files;
 mod found;
 mod hello;
@@ -45,8 +46,9 @@ pub use deliver::{Deliver, Dispatch, dispatch};
 pub use directory::{Newcomer, forgotten};
 pub use entries::{Logged, MAX_REVOKED_ENTRIES, MembersPage};
 pub use facts::{Disk, HostFacts};
+pub use feature::{FEATURES, speaks};
 pub use found::{Founded, Founding, SEAL_WITHIN_MS, found};
-pub use hello::{Answered, FEATURES, Greeted, Greeting, Hello, Route, You, greeted, speaks};
+pub use hello::{Answered, Greeted, Greeting, Hello, Route, You, greeted};
 pub use ids::IdSource;
 pub use join::{
     Challenge, HostFrame, INVITE_LASTS_MS, JoinerFrame, Joining, MAX_INVITE_CONVERSATIONS,
@@ -84,6 +86,8 @@ pub struct Host<'a> {
     pub cursors: &'a dyn Cursors,
     /// How this host is reached.
     pub route: &'a Route,
+    /// What it does for its members ([`feature`]).
+    pub features: &'a [&'static str],
 }
 
 impl Host<'_> {

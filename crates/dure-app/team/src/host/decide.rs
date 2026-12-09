@@ -31,6 +31,7 @@ pub fn decide(
         (Place::Asked, _) | (_, Command::Seal { .. } | Command::RevealJoin { .. }) => {}
         (Place::Waits, _) => return Err(DenyReason::Standing.into()),
     }
+    host.offers(caller, command.requires())?;
     let mut draft = Draft::new(host, ids, caller);
     let reply = draft.carry_out(command)?;
     draft.admit_change(command)?;
@@ -584,6 +585,7 @@ mod tests {
             keys: &crate::memory::NoKeys,
             cursors: &crate::memory::PlainCursors,
             route: store.route(),
+            features: crate::host::feature::EVERY,
         };
         let caller = Caller {
             principal: owner,

@@ -5,6 +5,7 @@ mod support;
 use std::sync::Arc;
 
 use dure_team::conversation::Visibility;
+use dure_team::host::feature::EVERY;
 use dure_team::host::{
     Acting, Answer, Command, Disk, Founded, Founding, HostFacts, Newcomer, Query, Refusal, Reply,
     SEAL_WITHIN_MS,
@@ -170,7 +171,8 @@ fn sealing_needs_the_owner_there_on_a_keystore_that_binds_their_key() {
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
 
-    // An agent of the founder's is not the founder.
+    // An agent of the founder's is not the founder, also where agents are.
+    let mut host = host.clone().with_features(EVERY);
     let mut agent = on_device(&founded.principal, &founded.device, Attested::Present);
     agent.acting = Some(Acting {
         agent: support::world::principal("prn-lead"),

@@ -30,15 +30,15 @@
 //! the toolchain this backend validated, and this backend's own chat agents
 //! (`chats.rs`), and it sends phone alerts ([`PhoneHubService::alert`]). What
 //! the desktop's screen answers (source control, launches, accounts, settings,
-//! files) and remote servers are refused, as they are while the app's window
-//! is closed.
+//! files) is refused, as it is while the app's window is closed.
 //!
 //! # The screen
 //!
 //! The desktop app attaches as the hub's screen over a socket of its own
 //! (`screen.rs`), whose address `phone_hub.status` hands out. Only the app
 //! channel the home belongs to may. It publishes the sidebar's layout and is
-//! told the phones' terminal widths.
+//! told the phones' terminal widths. Remote servers and the chat agents of
+//! other backends are reached through it, and only while it is attached.
 //!
 //! It keeps the sidebar layout the screen last published (`kept_layout.rs`),
 //! and seats this backend's running agents that layout does not place
@@ -61,10 +61,12 @@ use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use dure_agent_transcripts::TranscriptLocations;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::conversation::LocalConversations;
-use dure_phone_hub::host::{NoRemoteBoxes, THIS_BOX_ID, this_box_label};
+use dure_phone_hub::host::{THIS_BOX_ID, this_box_label};
 use dure_phone_hub::push::{self, PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
+use dure_phone_hub::screen_link::chats::ChatsByProfile;
+use dure_phone_hub::screen_link::remote_boxes::ScreenBoxes;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
 pub(crate) use home::HostLock;
 use home::{Adoption, HomeState, HostedIdentity, HubHome};
@@ -454,7 +456,13 @@ impl PhoneHubService {
         let local = Arc::new(local_box::BackendBox {
             hmux: self.hmux.clone(),
         });
-        let chats = Arc::new(chats::BackendChats::new(Weak::clone(&hosting.backend)));
+        let screen = &hosting.screen;
+        let own_chats = Arc::new(chats::BackendChats::new(Weak::clone(&hosting.backend)));
+        let chats = Arc::new(ChatsByProfile::new(
+            Arc::clone(&own_chats),
+            Arc::clone(&screen.link),
+            hosting.kept.layout(),
+        ));
         let check_identity = self.hmux.clone();
         let services = HubServices::with_gateway(
             Arc::new(LocalSessions {
@@ -463,8 +471,8 @@ impl PhoneHubService {
                 layout: hosting.kept.layout(),
                 chats: chats.clone(),
                 local: local.clone(),
-                remotes: Arc::new(NoRemoteBoxes),
-                unplaced: chats.clone(),
+                remotes: Arc::new(ScreenBoxes::new(Arc::clone(&screen.link))),
+                unplaced: own_chats,
             }),
             GatewayProcess::new(
                 THIS_BOX_ID.to_string(),
@@ -489,7 +497,7 @@ impl PhoneHubService {
             now_ms: || crate::provider_timeline_journal::now_ms().unwrap_or(0),
             deadline: self.chat_deadline,
         }))
-        .observing_terminal_widths(Arc::clone(&hosting.screen.widths))
+        .observing_terminal_widths(Arc::clone(&screen.widths))
         .registering_push_with(Arc::clone(&self.push));
         match user_home() {
             Some(home) => services.browsing_folders_in(home),

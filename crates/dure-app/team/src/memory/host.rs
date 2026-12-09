@@ -14,10 +14,10 @@ use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, set_reaction};
 use crate::file::Upload;
 use crate::host::{
-    Answer, Caller, Change, Command, Deliver, Disk, Dispatch, Founded, Founding, Greeted, Host,
-    HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal, Reply,
-    Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found, greeted, join,
-    log_keeps, opened, serve_command, serve_query, swept,
+    Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded, Founding, Greeted,
+    Host, HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal,
+    Reply, Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found, greeted,
+    join, log_keeps, opened, serve_command, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -51,6 +51,7 @@ pub struct MemoryHost {
     invites: BTreeMap<InviteId, Invite>,
     keys: Handed,
     route: Route,
+    features: &'static [&'static str],
     conversations: BTreeMap<ResourceId, Conversation>,
     /// The conversation each creator's request made, by its client id.
     requests: BTreeMap<(PrincipalId, ClientId), ResourceId>,
@@ -146,6 +147,7 @@ impl MemoryHost {
                 server_id: "team-hub".to_string(),
                 relay: "relay.example:443".to_string(),
             },
+            features: FEATURES,
             conversations: BTreeMap::new(),
             requests: BTreeMap::new(),
             messages: BTreeMap::new(),
@@ -168,6 +170,11 @@ impl MemoryHost {
             ids: Ids::default(),
             written: 0,
         }
+    }
+
+    /// Offers `features`, in place of what a host offers a team.
+    pub fn with_features(self, features: &'static [&'static str]) -> Self {
+        Self { features, ..self }
     }
 
     /// Checks signatures with `keys`, in place of believing none.
@@ -195,6 +202,7 @@ impl MemoryHost {
             keys: &*self.keys.0,
             cursors: &PlainCursors,
             route: &self.route,
+            features: self.features,
         }
     }
 
