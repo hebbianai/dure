@@ -2419,6 +2419,40 @@ fn write_viewport_revision(host: &mut impl FrameWriter, revision: u64) {
     );
 }
 
+/// Writes a bell that rang at `revision`, a record no frame replaces.
+#[cfg(feature = "terminal-state-stream")]
+fn write_bell(host: &mut impl FrameWriter, record_id: u64, revision: u64) {
+    use terminal_state_protocol::{
+        BellEvent, TerminalEvent, TerminalStateRecord, encode_record, terminal_event,
+        terminal_state_record,
+    };
+
+    let bell = TerminalStateRecord {
+        schema_minor: 4,
+        terminal_epoch: fence().terminal_epoch,
+        through_output_seq: revision,
+        state_revision: revision,
+        body: Some(terminal_state_record::Body::Event(TerminalEvent {
+            event_id: 1,
+            event: Some(terminal_event::Event::Bell(BellEvent {})),
+        })),
+    };
+    write_opaque_payload(host, &encode_record(record_id, &bell).unwrap());
+}
+
+#[cfg(feature = "terminal-state-stream")]
+fn assert_delivered_event(record: ConnectionRecord) {
+    use terminal_state_protocol::{decode_record, terminal_state_record};
+
+    let ConnectionRecord::TerminalState(record) = record else {
+        panic!("the bell became a control record");
+    };
+    assert!(matches!(
+        decode_record(&record).unwrap().record.body,
+        Some(terminal_state_record::Body::Event(_))
+    ));
+}
+
 #[cfg(feature = "terminal-state-stream")]
 #[test]
 fn held_delivery_releases_only_the_newest_frame_once_it_is_due() {
@@ -2495,45 +2529,44 @@ fn held_delivery_counts_the_wait_from_the_frame_not_from_the_read() {
 #[cfg(feature = "terminal-state-stream")]
 #[test]
 fn held_delivery_never_delays_a_record_behind_the_frame() {
-    use terminal_state_protocol::{
-        BellEvent, TerminalEvent, TerminalStateRecord, decode_record, encode_record,
-        terminal_event, terminal_state_record,
-    };
-
     let (mut surface, mut host) = agent_prompt_surface();
     let far = Instant::now() + Duration::from_secs(60);
-    write_opaque_payload(
-        &mut host,
-        &encode_record(2, &viewport_record_at(2, "before-bell")).unwrap(),
-    );
+    write_viewport_revision(&mut host, 2);
     let writer = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(50));
-        let bell = TerminalStateRecord {
-            schema_minor: 4,
-            terminal_epoch: fence().terminal_epoch,
-            through_output_seq: 2,
-            state_revision: 2,
-            body: Some(terminal_state_record::Body::Event(TerminalEvent {
-                event_id: 1,
-                event: Some(terminal_event::Event::Bell(BellEvent {})),
-            })),
-        };
-        write_opaque_payload(&mut host, &encode_record(3, &bell).unwrap());
+        write_bell(&mut host, 3, 2);
         host
     });
 
     let frame = surface.read_held_delivery_record(|| far).unwrap();
-    assert_eq!(delivered_viewport_title(frame), "before-bell");
-    let ConnectionRecord::TerminalState(bell) = surface.read_held_delivery_record(|| far).unwrap()
-    else {
-        panic!("the bell became a control record");
-    };
-    assert!(matches!(
-        decode_record(&bell).unwrap().record.body,
-        Some(terminal_state_record::Body::Event(_))
-    ));
+    assert_eq!(delivered_viewport_title(frame), "frame-2");
+    assert_delivered_event(surface.read_held_delivery_record(|| far).unwrap());
     assert!(Instant::now() < far);
     drop(writer.join().unwrap());
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn held_delivery_releases_a_due_frame_before_a_record_behind_it() {
+    let (mut surface, mut host) = agent_prompt_surface();
+    write_viewport_revision(&mut host, 2);
+    let host = std::cell::RefCell::new(host);
+
+    let delivered = surface
+        .read_held_delivery_record(|| {
+            let host = &mut *host.borrow_mut();
+            write_viewport_revision(host, 3);
+            write_bell(host, 4, 3);
+            // Taking this one too would drop the due frame and wait again.
+            write_viewport_revision(host, 5);
+            Instant::now()
+        })
+        .unwrap();
+
+    assert_eq!(delivered_viewport_title(delivered), "frame-3");
+    assert_delivered_event(surface.read_held_delivery_record(Instant::now).unwrap());
+    let next = surface.read_held_delivery_record(Instant::now).unwrap();
+    assert_eq!(delivered_viewport_title(next), "frame-5");
 }
 
 #[cfg(feature = "terminal-state-stream")]
