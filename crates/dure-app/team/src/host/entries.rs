@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::decide::Draft;
 use super::directory::check_kind;
 use super::join::{GIVEN_ROLES, channels};
-use super::page::Filling;
+use super::page::{Filling, page_limit};
 use super::{Change, Effect, Host, Refusal, Reply};
 use crate::admission::MEMBER_SUPERSEDED;
 use crate::id::{PrincipalId, RoleName};
@@ -22,7 +22,7 @@ use crate::identity::{
 };
 use crate::member::{Join, Person};
 use crate::names::{action, role};
-use crate::policy::{Actor, Context, MAX_PAGE, Subject};
+use crate::policy::{Actor, Context, Subject};
 
 /// An entry of the log, and for one that let someone in, their own word on
 /// the device they are on.
@@ -160,7 +160,7 @@ impl Host<'_> {
             &self.organization_ref(),
             context,
         )?;
-        let limit = limit.clamp(1, MAX_PAGE);
+        let limit = page_limit(limit);
         // One more than fits says whether there is more.
         let entries = self.facts.membership_after(after, limit + 1);
         let room = limit + 1 - entries.len();

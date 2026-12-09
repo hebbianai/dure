@@ -10,6 +10,16 @@ use crate::wire::written_bytes;
 /// page and the frame around it, that is far within the bound of a page's frame.
 pub const MAX_PAGE_BYTES: usize = 1023 * 1024;
 
+/// The most items one page of an answer or a watch holds: a limit above it is
+/// taken as it. Fifty bound what one request makes the host read and check,
+/// whatever their bytes.
+pub const MAX_PAGE_ITEMS: usize = 50;
+
+/// The limit a page is filled to, of the one asked for.
+pub(super) fn page_limit(asked: usize) -> usize {
+    asked.clamp(1, MAX_PAGE_ITEMS)
+}
+
 /// What fills one page: items while there are fewer than its limit and the next
 /// is written, with a byte between two, within [`MAX_PAGE_BYTES`] of those
 /// before it.

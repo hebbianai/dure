@@ -4,7 +4,7 @@
 mod support;
 
 use dure_team::conversation::{MAX_BODY_BYTES, Range, Visibility};
-use dure_team::host::{Answer, MAX_PAGE_BYTES, Query};
+use dure_team::host::{Answer, MAX_PAGE_BYTES, MAX_PAGE_ITEMS, Query};
 use dure_team::policy::MAX_PAGE;
 use support::world::{World, conversation};
 
@@ -124,4 +124,43 @@ fn a_search_of_long_messages_holds_what_fits() {
     unique.dedup();
     assert_eq!(unique.len(), found.len());
     assert_eq!(found.len(), 2 * count as usize);
+}
+
+/// However many are asked for, a page holds at most fifty: they bound what one
+/// request makes a host read and check, whatever their bytes (D0 9.5).
+#[test]
+fn no_page_holds_more_than_fifty() {
+    let mut world = World::harbor();
+    world.without_hurry();
+    world.channel("prn-mina", "general", Visibility::Open);
+    for nth in 0..=MAX_PAGE_ITEMS {
+        world.post("prn-mina", "general", None, &format!("{nth}"), &[]);
+        world.channel("prn-mina", &format!("c-{nth}"), Visibility::Open);
+    }
+    let most = usize::MAX;
+    let timeline = Query::Timeline {
+        conversation: conversation("general"),
+        range: Range::Latest,
+        limit: most,
+    };
+    let Ok(Answer::Messages(page)) = world.ask("prn-mina", timeline) else {
+        panic!("a page");
+    };
+    assert_eq!((page.messages.len(), page.more), (MAX_PAGE_ITEMS, true));
+    let listed = Query::Conversations {
+        after: None,
+        limit: most,
+    };
+    let Ok(Answer::Conversations { items, next, .. }) = world.ask("prn-mina", listed) else {
+        panic!("a list");
+    };
+    assert_eq!((items.len(), next.is_some()), (MAX_PAGE_ITEMS, true));
+    let audit = Query::Audit {
+        after: 0,
+        limit: most,
+    };
+    let Ok(Answer::Audit(page)) = world.ask("prn-mina", audit) else {
+        panic!("the audit");
+    };
+    assert_eq!((page.entries.len(), page.more), (MAX_PAGE_ITEMS, true));
 }

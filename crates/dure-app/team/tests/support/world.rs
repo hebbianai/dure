@@ -13,7 +13,7 @@ use dure_team::home::{HomeAgent, Moved, Observed, TurnCause, chain, for_person, 
 use dure_team::host::feature::EVERY;
 use dure_team::host::{
     Answer, Caller, Change, Command, CursorAt, CursorFor, Cursors, Event, HostFacts, Listed,
-    MAX_EVENTS, Query, Refusal, Reply, Watched,
+    MAX_PAGE_ITEMS, Query, Refusal, Reply, Watched,
 };
 use dure_team::id::{
     AgentRef, ClientId, DeviceId, HomeId, KeystoreClass, LimitKind, OrgId, PrincipalId,
@@ -314,10 +314,10 @@ impl World {
     /// Everything `person` is told that happened after entry `seq` of the
     /// log, page by page.
     pub fn told(&self, person: &str, seq: u64) -> Vec<Event> {
-        let mut page = self.watch(person, seq, MAX_EVENTS);
+        let mut page = self.watch(person, seq, MAX_PAGE_ITEMS);
         let mut events = page.events;
         while page.more {
-            page = self.watch_at(person, NOW, Some(page.cursor), MAX_EVENTS);
+            page = self.watch_at(person, NOW, Some(page.cursor), MAX_PAGE_ITEMS);
             events.append(&mut page.events);
         }
         events

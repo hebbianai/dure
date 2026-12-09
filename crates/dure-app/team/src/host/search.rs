@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::page::Filling;
+use super::page::{Filling, page_limit};
 use super::{Caller, Host, Refusal};
 use crate::conversation::{Message, check_line};
 use crate::id::ResourceId;
@@ -79,7 +79,7 @@ pub(super) fn search(
 ) -> Result<Hits, Refusal> {
     check_line(wanted.text, MAX_SEARCH_BYTES).map_err(|why| Refusal::InvalidSearch(why.into()))?;
     let (readable, complete) = searched(host, actor, caller, wanted.conversation)?;
-    let limit = wanted.limit.clamp(1, MAX_PAGE);
+    let limit = page_limit(wanted.limit);
     let asked: Vec<ResourceId> = readable.iter().cloned().collect();
     // One more than the page holds: it only says that more match.
     let found = host

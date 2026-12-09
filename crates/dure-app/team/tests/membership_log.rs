@@ -6,8 +6,8 @@ mod support;
 use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::{MAX_NAME_BYTES, Range, Visibility};
 use dure_team::host::{
-    Answer, Caller, Command, Effect, HostFacts, JoinerFrame, Logged, MAX_REVOKED_ENTRIES, Query,
-    Refusal, Reply,
+    Answer, Caller, Command, Effect, HostFacts, JoinerFrame, Logged, MAX_PAGE_ITEMS,
+    MAX_REVOKED_ENTRIES, Query, Refusal, Reply,
 };
 use dure_team::id::{
     DeviceId, DeviceKind, Handle, LimitKind, PrincipalId, ResourceId, ResourceKind,
@@ -17,7 +17,7 @@ use dure_team::identity::{
     MemberDevice, Membership, MembershipLog, NoAuthority, Trust,
 };
 use dure_team::memory::{Link, LinkRefusal, MemoryHome};
-use dure_team::policy::{Attested, DenyReason, MAX_PAGE, PolicyFacts};
+use dure_team::policy::{Attested, DenyReason, PolicyFacts};
 use dure_team::principal::Standing;
 use dure_team::resource::{ResourceRef, Scope};
 use support::keys::TestKeys;
@@ -731,10 +731,10 @@ fn the_log_is_read_from_any_entry_with_each_members_device() {
         let from = after as usize;
         assert_eq!(page.entries, all[from.min(4)..(from.min(4) + shown)]);
     }
-    for index in 0..MAX_PAGE {
+    for index in 0..MAX_PAGE_ITEMS {
         team.add(&format!("p{index}"), "organization.member");
     }
-    assert_eq!(served(&team, "mina").len(), MAX_PAGE);
+    assert_eq!(served(&team, "mina").len(), MAX_PAGE_ITEMS);
     assert_eq!(team.log().head(), team.host.head());
 }
 
