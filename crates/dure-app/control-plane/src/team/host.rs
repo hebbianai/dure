@@ -18,9 +18,10 @@ use dure_team::principal::Standing;
 use dure_team_sqlite::{Ports, StoreError, Stored, TeamStore};
 
 use super::attested::SignedCommand;
+use super::cursor::{CursorKey, SealedCursors};
 use super::home::{self, NotKept, TeamHome};
 use super::ports::{Clock, HostKeys, stand_in};
-use super::watch::{Closer, CursorKey, SealedCursors, Wake};
+use super::watch::{Closer, Wake};
 use crate::ControlPlaneError;
 use crate::phone_hub::HostLock;
 

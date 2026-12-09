@@ -165,7 +165,7 @@ async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
 #[tokio::test]
 async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
     use dure_team::host::Route;
-    use dure_team::memory::NoKeys;
+    use dure_team::memory::{NoKeys, PlainCursors};
     use dure_team_sqlite::{Ports, StoreError, TeamStore};
 
     let dure_home = tempfile::tempdir().unwrap();
@@ -183,7 +183,7 @@ async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
         let ports = Ports {
             stored: Box::new(|_| {}),
             keys: Box::new(NoKeys),
-            cursors: Box::new(dure_team::memory::PlainCursors),
+            cursors: Box::new(PlainCursors),
             route: Route {
                 server_id: "test".to_string(),
                 relay: relay.clone(),

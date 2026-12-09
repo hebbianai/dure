@@ -2,8 +2,8 @@
 //! does not fit what is stored fails, and the transaction with it.
 
 use dure_team::audit::{AuditEntry, Denial, verify};
-use dure_team::conversation::{Conversation, Message, set_reaction};
-use dure_team::host::{CURSOR_LASTS_MS, Change, Happened};
+use dure_team::conversation::{Conversation, Message, SignedAs, set_reaction};
+use dure_team::host::{Change, Happened, log_keeps};
 use dure_team::id::{DeviceId, HomeId, OrgId, PrincipalId, ResourceId};
 use dure_team::policy::{RelationRow, Subject};
 use dure_team::resource::{ResourceRef, Scope};
@@ -53,15 +53,24 @@ impl Writer<'_> {
                 seq,
                 body,
                 edited_at_ms,
+                signed,
             } => {
-                let values = params![conversation.as_str(), bound(*seq), body, edited_at_ms];
+                let signed = signed.as_ref().map(row::json).transpose()?;
+                let values = params![
+                    conversation.as_str(),
+                    bound(*seq),
+                    body,
+                    edited_at_ms,
+                    signed
+                ];
                 sql::EDIT_MESSAGE.write_one(self.connection, values)
             }
             Change::DeleteMessage {
                 conversation,
                 seq,
                 deleted_at_ms,
-            } => self.delete(conversation, *seq, *deleted_at_ms),
+                signed,
+            } => self.delete(conversation, *seq, *deleted_at_ms, signed.as_ref()),
             Change::SetReaction {
                 conversation,
                 seq,
@@ -234,6 +243,9 @@ impl Writer<'_> {
             message.replies,
             row::json(&message.not_delivered)?,
             row::json(&message.reactions)?,
+            message.device.as_ref().map(|device| device.as_str()),
+            message.sent_at_ms.as_ref().map(row::json).transpose()?,
+            message.signed.as_ref().map(row::json).transpose()?,
         ];
         sql::ADD_MESSAGE.write_one(self.connection, values)?;
         message.mentions.iter().try_for_each(|mentioned| {
@@ -249,22 +261,24 @@ impl Writer<'_> {
         conversation: &ResourceId,
         seq: u64,
         deleted_at_ms: i64,
+        signed: Option<&SignedAs>,
     ) -> Result<(), StoreError> {
         for mentioned in self.message(conversation, seq)?.mentions {
             let values = mention(&mentioned, conversation, seq);
             sql::DROP_MENTION.write_one(self.connection, values)?;
         }
-        let values = params![conversation.as_str(), bound(seq), deleted_at_ms];
+        let signed = signed.map(row::json).transpose()?;
+        let values = params![conversation.as_str(), bound(seq), deleted_at_ms, signed];
         sql::DELETE_MESSAGE.write_one(self.connection, values)
     }
 
-    /// Appends what happened. A watcher who was away for longer than a cursor
-    /// lasts is told to read again, so older entries are dropped.
+    /// Appends what happened, and drops what no watcher goes on from any more.
     fn log(&self, at_ms: i64, happened: &Happened) -> Result<(), StoreError> {
         let seq = sql::LOG_HEAD.number(self.connection, [])? + 1;
         let values = params![seq, at_ms, row::json(happened)?];
         sql::ADD_LOG.write_one(self.connection, values)?;
-        sql::TRIM_LOG.write(self.connection, [at_ms.saturating_sub(CURSOR_LASTS_MS)])?;
+        let (from, to) = log_keeps(at_ms).into_inner();
+        sql::TRIM_LOG.write(self.connection, [from, to])?;
         Ok(())
     }
 

@@ -59,7 +59,11 @@ const CONTROL_SILENCE_LIMIT: Duration = Duration::from_secs(180);
 /// How many refusals the hub may be dialling at a time. Each is one connection to
 /// the relay, and a flood of calls must not become a flood of those. A caller it
 /// has no hand free for waits for the relay's own timeout.
-const MAX_DECLINES: usize = 4;
+pub(super) const MAX_DECLINES: usize = 4;
+
+/// How long a removed member's device may still be told so. Longer than a watch waits
+/// for its gate ([`crate::team_gate`]), so that one that is waiting gets to it.
+pub(super) const LAST_WORDS: Duration = Duration::from_secs(10);
 
 /// How long a removed member's device may still be told so. Longer than a watch waits
 /// for its gate ([`crate::team_gate`]), so that one that is waiting gets to it.

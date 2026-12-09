@@ -111,7 +111,7 @@ async fn dropping_what_is_too_old_costs_the_same_however_much_stays() {
     };
     let work = || {
         store.with(|harbor| {
-            let work = sql::TRIM_LOG.work(&harbor.connection, [NOW]);
+            let work = sql::TRIM_LOG.work(&harbor.connection, [NOW, NOW]);
             work.expect("trimmed")
         })
     };

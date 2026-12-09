@@ -6,15 +6,16 @@ mod support;
 use dure_team::conversation::Visibility;
 use dure_team::frame::{Cursor, FromHost};
 use dure_team::host::{
-    CURSOR_LASTS_MS, Change, Command, Event, Happened, HostFacts, MAX_EVENTS, MAX_EVENTS_BYTES,
-    Query, Refusal, Reply, Watched,
+    CURSOR_LASTS_MS, Change, Command, CursorAt, CursorFor, Cursors, Event, Happened, HostFacts,
+    MAX_EVENTS, MAX_EVENTS_BYTES, Query, Refusal, Reply, Watched,
 };
-use dure_team::id::{ClientId, PrincipalKind};
-use dure_team::memory::LinkRefusal;
+use dure_team::id::{ClientId, DeviceId, OrgId, PrincipalKind};
+use dure_team::identity::Signature;
+use dure_team::memory::{LinkRefusal, PlainCursors};
 use dure_team::policy::DenyReason;
 use dure_team::principal::{PrincipalFacts, Standing};
 use dure_team::resource::Scope;
-use support::world::{HARBOR, NOW, World, agent, conversation, member_row, org, principal};
+use support::world::{HARBOR, NOW, World, agent, caller, conversation, member_row, org, principal};
 
 /// One event in a line, for a test to compare.
 fn told(event: &Event) -> String {
@@ -135,6 +136,7 @@ fn an_event_is_the_record_as_it_is_when_it_is_sent() {
         conversation: conversation("general"),
         seq,
         body: "the code is 5678".to_string(),
+        signed: None,
     };
     assert_eq!(world.run("prn-mina", edit), Ok(Reply::Done));
     assert_eq!(
@@ -148,6 +150,7 @@ fn an_event_is_the_record_as_it_is_when_it_is_sent() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq,
+        signed: None,
     };
     assert_eq!(world.run("prn-mina", delete), Ok(Reply::Done));
     // Whoever watches after the delete is told three things happened to a
@@ -315,6 +318,7 @@ fn a_reaction_is_told_as_the_message_s_reactions_are_when_it_is_sent() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq: 1,
+        signed: None,
     };
     world.run("prn-mina", delete).expect("deleted");
     assert_eq!(
@@ -490,6 +494,187 @@ fn only_how_long_a_watcher_was_away_makes_a_gap() {
     }
 }
 
+/// A channel that is Theo's alone, and one that he is not in.
+fn apart() -> World {
+    let mut world = World::harbor();
+    world.channel("prn-theo", "mine", Visibility::Private);
+    world.channel("prn-mina", "plans", Visibility::Private);
+    world
+}
+
+fn say(world: &mut World, who: &str, at_ms: i64, place: &str) {
+    let post = world.message(place, None, "said", &[]);
+    world.run_at(who, at_ms, post).expect("posted");
+}
+
+/// What a page tells besides where to go on.
+fn seen(page: &Watched) -> (bool, Vec<String>, bool) {
+    (page.gap, page.events.iter().map(told).collect(), page.more)
+}
+
+/// An event that waits for a watcher who reads on slowly goes at some time, and
+/// with it what they go on from. That time is the same whether or not others
+/// write, who make the host drop what is old.
+#[test]
+fn what_others_write_ends_no_cursor() {
+    let minute = 60 * 1_000;
+    let watched = |others: Option<i64>, asks: i64| {
+        let mut world = apart();
+        let first = world.watch_at("prn-theo", NOW, None, 1).cursor;
+        say(&mut world, "prn-theo", NOW, "mine");
+        say(&mut world, "prn-theo", NOW, "mine");
+        let page = world.watch_at("prn-theo", NOW + 10 * minute, Some(first), 1);
+        assert_eq!((page.gap, page.events.len(), page.more), (false, 1, true));
+        if let Some(at_ms) = others {
+            say(&mut world, "prn-mina", at_ms, "plans");
+        }
+        seen(&world.watch_at("prn-theo", asks, Some(page.cursor), 1))
+    };
+    for (asks, gap) in [
+        (NOW + 10 * minute + 4_000, false),
+        (NOW + 11 * minute, false),
+        (NOW + 20 * minute, false),
+        (NOW + 20 * minute + 1, true),
+        (NOW + 40 * minute, true),
+    ] {
+        let alone = watched(None, asks);
+        assert_eq!(alone.0, gap, "at {asks}");
+        for others in [NOW + 10 * minute + 1, asks - 1, asks] {
+            assert_eq!(watched(Some(others), asks), alone, "at {asks}, {others}");
+        }
+    }
+}
+
+/// Requests are not served in the order of their times. One from up to a minute
+/// before another that was served finds what it goes on from as well, and what
+/// was written from up to a minute later drops nothing.
+#[test]
+fn a_request_that_is_served_late_is_told_of_nobody_else() {
+    let minute = 60 * 1_000;
+    let watched = |others: &[i64], asks: i64| {
+        let mut world = apart();
+        let first = world.watch_at("prn-theo", NOW, None, 1).cursor;
+        say(&mut world, "prn-theo", NOW, "mine");
+        say(&mut world, "prn-theo", NOW, "mine");
+        let page = world.watch_at("prn-theo", NOW + 10 * minute, Some(first), 1);
+        for at_ms in others {
+            say(&mut world, "prn-mina", *at_ms, "plans");
+        }
+        seen(&world.watch_at("prn-theo", asks, Some(page.cursor), 1))
+    };
+    // The last moment he may go on, and someone writes as late as that.
+    let last = NOW + 20 * minute;
+    let alone = watched(&[], last);
+    assert!(!alone.0);
+    assert_eq!(watched(&[last + minute], last), alone);
+
+    // He writes, and then someone else from a minute before that. Everything
+    // else is old by then, and his is not from a clock that was ahead.
+    let later = NOW + 30 * minute;
+    let watched = |others: &[i64]| {
+        let mut world = apart();
+        let cursor = world.watch_at("prn-theo", later, None, 1).cursor;
+        say(&mut world, "prn-theo", later, "mine");
+        for at_ms in others {
+            say(&mut world, "prn-mina", *at_ms, "plans");
+        }
+        seen(&world.watch_at("prn-theo", later, Some(cursor), 1))
+    };
+    let alone = watched(&[]);
+    assert!(!alone.0 && alone.1.len() == 1);
+    assert_eq!(watched(&[later - minute]), alone);
+}
+
+/// Theo does the same at the same times in two organizations, and in one of them
+/// others write where he is not. He is told the same, however much time passes,
+/// and whichever of his cursors he goes on from.
+#[test]
+fn a_watcher_s_pages_are_the_same_whatever_others_write() {
+    /// Numbers that look drawn at random and are the same for the same seed.
+    struct Draw(u64);
+    impl Draw {
+        fn of<T: Copy>(&mut self, choices: &[T]) -> T {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            choices[(self.0 % choices.len() as u64) as usize]
+        }
+    }
+    let script = |seed: u64, others: bool| {
+        let mut draw = Draw(seed);
+        let mut other = Draw(seed + 1);
+        let mut world = apart();
+        let (mut now_ms, mut cursors, mut pages) = (NOW, vec![None], Vec::new());
+        for _ in 0..60 {
+            now_ms += draw.of(&[0, 1, 1_000, 30_000, 120_000, 300_000]);
+            for _ in 0..if others { other.of(&[0, 0, 1, 3]) } else { 0 } {
+                say(&mut world, "prn-mina", now_ms, "plans");
+            }
+            if draw.of(&[true, false, false]) {
+                for _ in 0..draw.of(&[1, 2, 4]) {
+                    say(&mut world, "prn-theo", now_ms, "mine");
+                }
+                continue;
+            }
+            let back = draw.of(&[1, 1, 2, 3, 5]).min(cursors.len());
+            let cursor = cursors[cursors.len() - back].clone();
+            let page = world.watch_at("prn-theo", now_ms, cursor, draw.of(&[1, 2, 4]));
+            pages.push(seen(&page));
+            cursors.push(Some(page.cursor));
+        }
+        pages
+    };
+    let (mut gaps, mut told) = (0, 0);
+    for seed in 1..=200 {
+        let alone = script(seed, false);
+        assert_eq!(script(seed, true), alone, "seed {seed}");
+        gaps += alone.iter().filter(|(gap, ..)| *gap).count();
+        told += alone.iter().filter(|(gap, ..)| !gap).count();
+    }
+    assert!(gaps > 500 && told > 500, "{gaps} gaps and {told} pages");
+}
+
+/// Whoever stays connected stays current, for as long as they are there and
+/// whatever happens where they cannot read.
+#[test]
+fn a_watcher_who_stays_is_never_told_of_a_gap() {
+    let mut world = apart();
+    let mut cursor = world.watch_at("prn-theo", NOW, None, MAX_EVENTS).cursor;
+    for nth in 1..20 {
+        let now_ms = NOW + nth * CURSOR_LASTS_MS;
+        say(&mut world, "prn-mina", now_ms - 1, "plans");
+        let page = world.watch_at("prn-theo", now_ms, Some(cursor), MAX_EVENTS);
+        assert_eq!(seen(&page), (false, Vec::new(), false), "{nth}");
+        cursor = page.cursor;
+        assert_eq!(
+            world.place("prn-theo", &cursor),
+            Some(world.host.log_head())
+        );
+    }
+}
+
+/// The clock was a year ahead for a moment. What was written then goes with the
+/// rest once its time has come, and a cursor from then goes on nowhere.
+#[test]
+fn a_clock_that_was_ahead_keeps_nothing_for_long() {
+    let mut world = apart();
+    let year = 365 * 24 * 60 * 60 * 1_000;
+    say(&mut world, "prn-mina", NOW + year, "plans");
+    let ahead = world.watch_at("prn-theo", NOW + year, None, 1).cursor;
+    assert!(world.watch_at("prn-theo", NOW, Some(ahead), 1).gap);
+    let hour = 60 * 60 * 1_000;
+    for nth in 1..5 {
+        say(&mut world, "prn-mina", NOW + nth * hour, "plans");
+    }
+    assert_eq!(world.host.log().len(), 1);
+    // A moment is nothing: requests are not served in the order of their times.
+    let cursor = world.watch_at("prn-theo", NOW + 5 * hour, None, 1).cursor;
+    let page = world.watch_at("prn-theo", NOW + 5 * hour - 60_000, Some(cursor.clone()), 1);
+    assert!(!page.gap);
+    let before = NOW + 5 * hour - 60_001;
+    assert!(world.watch_at("prn-theo", before, Some(cursor), 1).gap);
+}
+
 /// Where a watcher has no cursor to go on from, it is told to read again what
 /// it shows, and goes on from the newest entry.
 #[test]
@@ -500,12 +685,29 @@ fn a_watcher_without_a_cursor_of_its_own_begins_at_the_newest_entry() {
     let text = String::from(world.cursor("prn-theo", 3, NOW));
     let changed = text.replacen('3', "2", 1);
     assert_ne!(text, changed);
+    // Of the same person, on another device or on none, and elsewhere.
+    let (harbor, cove) = (org(HARBOR), org("org-cove"));
+    let (theo, phone) = (principal("prn-theo"), DeviceId::new("dev-phone").ok());
+    let own = caller("prn-theo").device;
+    let made_for = |organization: &OrgId, device: &Option<DeviceId>| {
+        let watcher = CursorFor {
+            organization,
+            principal: &theo,
+            device: device.as_ref(),
+        };
+        let at = CursorAt { seq: 3, at_ms: NOW };
+        Some(PlainCursors.seal(&watcher, at))
+    };
+    assert_eq!(made_for(&harbor, &own), Cursor::new(text).ok());
     for cursor in [
         None,
         // Somebody else's, one nobody made, and one that was changed.
         Some(world.cursor("prn-mina", 3, NOW)),
         Some(Cursor::new("3").expect("a text")),
         Some(Cursor::new(changed).expect("a text")),
+        made_for(&harbor, &phone),
+        made_for(&harbor, &None),
+        made_for(&cove, &own),
         // Of a log that began again.
         Some(world.cursor("prn-theo", newest + 1, NOW)),
         Some(world.cursor("prn-theo", u64::MAX, NOW)),
@@ -551,6 +753,9 @@ fn a_watch_shows_nothing_of_what_the_watcher_may_not_see() {
                 if let Event::Posted(message) = event {
                     message.id = conversation("msg");
                     message.client_id = ClientId::new("c").expect("an id");
+                    // It covers the client id.
+                    let signed = message.signed.as_mut().expect("a person's");
+                    signed.signature.value = Signature::new([0; 64]);
                 }
             }
             cursor = Some(page.cursor.clone());
@@ -638,6 +843,7 @@ fn a_page_holds_as_many_events_as_can_be_sent() {
         seq: huge,
         body: "x".repeat(1024 * 1024),
         edited_at_ms: NOW,
+        signed: None,
     }]);
     let page = world.watch("prn-theo", from, MAX_EVENTS);
     assert_eq!((page.events.len(), page.more), (1, true));

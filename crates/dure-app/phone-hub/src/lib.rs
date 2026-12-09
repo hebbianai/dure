@@ -31,6 +31,7 @@ pub mod host;
 pub mod identity;
 pub mod layout;
 pub mod listener;
+pub mod open_files;
 pub mod pairing;
 mod places;
 pub mod push;

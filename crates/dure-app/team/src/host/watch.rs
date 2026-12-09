@@ -9,6 +9,7 @@
 //! to go on is in a cursor that only the host can read.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
@@ -28,9 +29,27 @@ pub const MAX_EVENTS: usize = 50;
 /// page and the frame around it, that is less than a mebibyte.
 pub const MAX_EVENTS_BYTES: usize = 1023 * 1024;
 
-/// How old a cursor may be and still be gone on from. The log keeps what
-/// happened for as long.
+/// How old a cursor may be and still be gone on from.
 pub const CURSOR_LASTS_MS: i64 = 10 * 60 * 1_000;
+
+/// How long an event may wait for a watcher who reads on page by page. It is
+/// time enough to read what ten minutes hold.
+const EVENT_WAITS_MS: i64 = 2 * CURSOR_LASTS_MS;
+
+/// How far apart the times of two requests may be that are served one after the
+/// other, when the clock was not set.
+const CLOCK_SLACK_MS: i64 = 60 * 1_000;
+
+/// Of what time the entries are that a host keeps when something happens at
+/// `now_ms`. It drops the oldest, up to the first of these.
+///
+/// The log has everything after a cursor that is not too old, whoever wrote
+/// meanwhile: otherwise a gap would tell a watcher of what they may not see.
+/// An entry from later than now was written while the clock was ahead.
+pub fn log_keeps(now_ms: i64) -> RangeInclusive<i64> {
+    let oldest = now_ms.saturating_sub(EVENT_WAITS_MS + CLOCK_SLACK_MS);
+    oldest..=now_ms.saturating_add(CLOCK_SLACK_MS)
+}
 
 /// Whose cursor one is. It goes on for nobody else, and nowhere else.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,7 +75,7 @@ pub struct CursorAt {
     /// The last entry of the log that was told, or that the watcher may not
     /// see.
     pub seq: u64,
-    /// When the cursor was made.
+    /// When the cursor was made, or earlier when an event has waited long.
     pub at_ms: i64,
 }
 
@@ -65,7 +84,9 @@ pub struct CursorAt {
 /// A cursor says nothing to anyone else. An adapter encrypts what it holds
 /// under a key of the host, bound to whom it is for, with fresh randomness
 /// every time and always at the same length: nobody can tell from two cursors
-/// whether anything happened between them.
+/// whether anything happened between them. The key lasts no longer than the host
+/// runs. One that was put back to an older copy has another log, and opens no
+/// cursor of the one before.
 pub trait Cursors {
     fn seal(&self, watcher: &CursorFor<'_>, at: CursorAt) -> Cursor;
 
@@ -95,7 +116,8 @@ pub enum Event {
         reactions: Vec<Reaction>,
     },
     /// Every message of the conversation up to `through` is gone: whoever
-    /// kept any drops them.
+    /// kept any drops them. Of a thread that goes on, a mark of the first
+    /// message is there to be read, with nothing in it.
     Purged {
         conversation: ResourceId,
         through: u64,
@@ -142,18 +164,19 @@ pub(super) fn watch(
 ) -> Result<Watched, Refusal> {
     let now_ms = caller.context.now_ms;
     let whose = CursorFor::caller(host.organization, caller);
-    let seal = |seq| host.cursors.seal(&whose, CursorAt { seq, at_ms: now_ms });
+    let seal = |seq, at_ms| host.cursors.seal(&whose, CursorAt { seq, at_ms });
+    let lasts = -CLOCK_SLACK_MS..=CURSOR_LASTS_MS;
     let newest = host.facts.log_head();
     let from = cursor
         .and_then(|cursor| host.cursors.open(&whose, cursor))
-        .filter(|at| now_ms.saturating_sub(at.at_ms) <= CURSOR_LASTS_MS)
+        .filter(|at| lasts.contains(&now_ms.saturating_sub(at.at_ms)))
         .map(|at| at.seq)
         .filter(|seq| host.keeps_after(*seq, newest));
     let Some(from) = from else {
         return Ok(Watched {
             gap: true,
             events: Vec::new(),
-            cursor: seal(newest),
+            cursor: seal(newest, now_ms),
             more: false,
         });
     };
@@ -167,7 +190,7 @@ pub(super) fn watch(
     let limit = limit.clamp(1, MAX_EVENTS);
     let (mut events, mut bytes) = (Vec::new(), 0_usize);
     let mut told = from;
-    let mut more = false;
+    let mut waits = None;
     'log: loop {
         let entries = host.facts.log_after(told, MAX_PAGE);
         let to_the_end = entries.len() < MAX_PAGE;
@@ -176,7 +199,7 @@ pub(super) fn watch(
                 // One byte stands between two events.
                 bytes = bytes.saturating_add(written_bytes(&event) + 1);
                 if events.len() == limit || bytes > MAX_EVENTS_BYTES {
-                    more = true;
+                    waits = Some(entry.at_ms);
                     break 'log;
                 }
                 events.push(event);
@@ -187,21 +210,25 @@ pub(super) fn watch(
             break;
         }
     }
-    if more && events.is_empty() {
+    if waits.is_some() && events.is_empty() {
         return Err(Refusal::TooLarge);
     }
+    // Past this the log may no longer have the event that waits. The watcher
+    // may see it, so when the cursor ends tells them of nobody else.
+    let until = |at_ms: i64| at_ms.saturating_add(EVENT_WAITS_MS - CURSOR_LASTS_MS);
+    let at_ms = waits.map_or(now_ms, |at_ms| until(at_ms).min(now_ms));
     Ok(Watched {
         gap: false,
         events,
-        cursor: seal(told),
-        more,
+        cursor: seal(told, at_ms),
+        more: waits.is_some(),
     })
 }
 
 impl Host<'_> {
     /// Whether the log has every entry after `seq`. It always does for a
-    /// cursor that is not too old, unless the host's clock was set or its log
-    /// began again.
+    /// cursor that is not too old ([`log_keeps`]), unless the host's clock was
+    /// set or its log began again.
     fn keeps_after(&self, seq: u64, newest: u64) -> bool {
         let next = self.facts.log_after(seq, 1);
         seq == newest || next.first().is_some_and(|entry| entry.seq == seq + 1)

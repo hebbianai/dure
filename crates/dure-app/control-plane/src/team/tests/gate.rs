@@ -1247,7 +1247,7 @@ async fn a_cursor_is_the_watchers_own_for_ten_minutes() {
     let cove = harbor.host.create(client(), harbor.founding.clone()).await;
     let cove = cove.expect("hosted").expect("founded");
     let mina = &harbor.created.principal;
-    let theirs = super::super::watch::watcher(&cove.organization, mina, Some(&cove.device));
+    let theirs = super::super::cursor::watcher(&cove.organization, mina, Some(&cove.device));
     let sealed = harbor.host.cursors().seal_for(&theirs, 1, NOW);
     assert!(
         gap_from(String::from(sealed), 44).await,
