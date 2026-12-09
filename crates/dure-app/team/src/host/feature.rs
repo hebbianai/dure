@@ -1,0 +1,162 @@
+//! What a host does for its members, by the contract's names (D0 10).
+//!
+//! Every command and every question belongs to a feature, and a host carries
+//! out only those of the features it offers. So what a host does not offer
+//! cannot be used, also by someone who does not ask first.
+
+use super::{Caller, Command, Host, Query, Refusal};
+
+macro_rules! features {
+    ($($name:ident = $value:literal,)*) => {
+        $(pub const $name: &str = $value;)*
+        /// Every feature that a command or a question of this build belongs to.
+        pub const EVERY: &[&str] = &[$($name),*];
+    };
+}
+
+features! {
+    CONVERSATIONS_READ = "conversations.read.v1",
+    CONVERSATIONS_MANAGE = "conversations.manage.v1",
+    MESSAGES_POST = "messages.post.v1",
+    THREADS = "threads.v1",
+    REACTIONS = "reactions.v1",
+    MENTIONS_PEOPLE = "mentions.people.v1",
+    READ_STATE = "read_state.v1",
+    MEMBERS = "members.v1",
+    JOIN = "join.v1",
+    WATCH = "watch.v1",
+    SIGNATURES = "signatures.v1",
+    LIMITS = "limits.v1",
+    MODERATION = "moderation.v1",
+    AGENTS = "agents.v1",
+    AUDIT = "audit.v1",
+    FILES = "files.v1",
+    NOTIFICATIONS = "notifications.v1",
+    RETENTION = "retention.v1",
+    SEARCH = "search.v1",
+}
+
+/// What a host of this build offers a team. An app shows no control for what is
+/// not here.
+pub const FEATURES: &[&str] = &[
+    CONVERSATIONS_READ,
+    CONVERSATIONS_MANAGE,
+    MESSAGES_POST,
+    THREADS,
+    REACTIONS,
+    MENTIONS_PEOPLE,
+    READ_STATE,
+    MEMBERS,
+    JOIN,
+    WATCH,
+    SIGNATURES,
+    LIMITS,
+    MODERATION,
+];
+
+/// Checks that a host of this build offers everything a request relies on. The
+/// first thing it does not is named.
+pub fn speaks(requires: &[String]) -> Result<(), Refusal> {
+    offered(FEATURES, requires.iter().map(String::as_str))
+}
+
+fn offered<'r>(
+    offers: &[&str],
+    requires: impl IntoIterator<Item = &'r str>,
+) -> Result<(), Refusal> {
+    let mut requires = requires.into_iter();
+    let missing = requires.find(|feature| !offers.contains(feature));
+    missing.map_or(Ok(()), |feature| {
+        Err(Refusal::FeatureMissing {
+            feature: feature.to_string(),
+        })
+    })
+}
+
+impl Command {
+    /// The features it relies on. None for what founds an organization, before
+    /// there is a member to offer anything to.
+    pub fn requires(&self) -> Vec<&'static str> {
+        match self {
+            Self::CreateChannel { .. }
+            | Self::OpenDm { .. }
+            | Self::Join { .. }
+            | Self::Leave { .. }
+            | Self::AddMember { .. } => vec![CONVERSATIONS_MANAGE],
+            Self::Post {
+                thread,
+                mentions,
+                attachments,
+                ..
+            } => {
+                let more = [
+                    (thread.is_some(), THREADS),
+                    (!mentions.is_empty(), MENTIONS_PEOPLE),
+                    (!attachments.is_empty(), FILES),
+                ];
+                let more = more.into_iter().filter(|(relies, _)| *relies);
+                let posts = std::iter::once(MESSAGES_POST);
+                posts.chain(more.map(|(_, feature)| feature)).collect()
+            }
+            Self::Edit { .. } | Self::Delete { .. } => vec![MESSAGES_POST],
+            Self::Upload { .. } => vec![FILES],
+            Self::React { .. } => vec![REACTIONS],
+            Self::MarkRead { .. } => vec![READ_STATE],
+            Self::Moderate { .. } => vec![MODERATION],
+            Self::SetLimit { .. } => vec![LIMITS],
+            Self::SetRetention { .. } => vec![RETENTION],
+            Self::SetNotifications { .. } | Self::MutePerson { .. } | Self::FollowThread { .. } => {
+                vec![NOTIFICATIONS]
+            }
+            Self::Invite { .. }
+            | Self::CancelInvite { .. }
+            | Self::AnswerJoin { .. }
+            | Self::RevealJoin { .. }
+            | Self::ConfirmMember { .. }
+            | Self::RefuseJoin { .. }
+            | Self::RemoveMember { .. }
+            | Self::LeaveOrganization { .. } => vec![JOIN],
+            Self::ExtendLog { .. } | Self::KeepSuperseded { .. } => vec![MEMBERS],
+            Self::RegisterAgent { .. }
+            | Self::SetManagers { .. }
+            | Self::SeatAgent { .. }
+            | Self::UnseatAgent { .. }
+            | Self::Settle { .. } => vec![AGENTS],
+            Self::Seal { .. } | Self::Unsupported => Vec::new(),
+        }
+    }
+}
+
+impl Query {
+    /// The feature it relies on. Saying hello needs none: that is how an app
+    /// learns of the others.
+    pub fn requires(&self) -> Option<&'static str> {
+        match self {
+            Self::Conversations { .. } | Self::Timeline { .. } | Self::Granted { .. } => {
+                Some(CONVERSATIONS_READ)
+            }
+            Self::Thread { .. } => Some(THREADS),
+            Self::Members { .. } => Some(MEMBERS),
+            Self::PendingJoins { .. } => Some(JOIN),
+            Self::Watch { .. } => Some(WATCH),
+            Self::Attachment { .. } => Some(FILES),
+            Self::Search { .. } => Some(SEARCH),
+            Self::Notifications => Some(NOTIFICATIONS),
+            Self::Audit { .. } => Some(AUDIT),
+            Self::Hello | Self::Unsupported => None,
+        }
+    }
+}
+
+impl Host<'_> {
+    /// Refuses `caller` what this host does not offer. Whatever an agent does
+    /// relies on agents, besides what it is.
+    pub(super) fn offers(
+        &self,
+        caller: &Caller,
+        requires: impl IntoIterator<Item = &'static str>,
+    ) -> Result<(), Refusal> {
+        let agent = caller.acting.as_ref().map(|_| AGENTS);
+        offered(self.features, agent.into_iter().chain(requires))
+    }
+}

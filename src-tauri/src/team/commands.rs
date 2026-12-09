@@ -686,36 +686,18 @@ async fn watch_stop<R: Runtime>(
 /// The features a command relies on (D0 10), for the commands a person
 /// gives in the Channels view, and `None` for every other.
 fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
-    const MANAGE: &str = "conversations.manage.v1";
-    const POST: &str = "messages.post.v1";
-    match command {
+    let persons = match command {
         Command::CreateChannel { .. }
         | Command::OpenDm { .. }
         | Command::Join { .. }
         | Command::Leave { .. }
-        | Command::AddMember { .. } => Some(vec![MANAGE]),
-        Command::Post {
-            thread,
-            mentions,
-            attachments,
-            ..
-        } => {
-            // A file's bytes reach the host through an adapter of their own.
-            if !attachments.is_empty() {
-                return None;
-            }
-            let mut requires = vec![POST];
-            if thread.is_some() {
-                requires.push("threads.v1");
-            }
-            if !mentions.is_empty() {
-                requires.push("mentions.people.v1");
-            }
-            Some(requires)
-        }
-        Command::Edit { .. } | Command::Delete { .. } => Some(vec![POST]),
-        Command::React { .. } => Some(vec!["reactions.v1"]),
-        Command::MarkRead { .. } => Some(vec!["read_state.v1"]),
+        | Command::AddMember { .. }
+        | Command::Edit { .. }
+        | Command::Delete { .. }
+        | Command::React { .. }
+        | Command::MarkRead { .. } => true,
+        // A file's bytes reach the host through an adapter of their own.
+        Command::Post { attachments, .. } => attachments.is_empty(),
         // A person's own settings, once a host serves notifications (D0 10).
         Command::SetNotifications { .. }
         | Command::MutePerson { .. }
@@ -744,8 +726,9 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         | Command::Moderate { .. }
         | Command::SetLimit { .. }
         | Command::SetRetention { .. }
-        | Command::Unsupported => None,
-    }
+        | Command::Unsupported => false,
+    };
+    persons.then(|| command.requires())
 }
 
 /// The client id a command carries of its own, which its call must name too.

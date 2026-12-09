@@ -1,0 +1,217 @@
+//! What a host does not offer cannot be used, also by someone who does not ask
+//! what it offers (contract D0, 10).
+
+mod support;
+
+use dure_team::admission::LimitPlace;
+use dure_team::conversation::{Range, Visibility};
+use dure_team::host::feature::EVERY;
+use dure_team::host::{Acting, Caller, Command, FEATURES, HostFacts, Query, Refusal, Reply};
+use dure_team::id::{AgentRef, AttachmentId, LimitKind, PrincipalId};
+use dure_team::policy::{Attested, DenyReason};
+use support::member::Team;
+use support::world::{conversation, home, principal};
+
+fn missing(feature: &str) -> Refusal {
+    Refusal::FeatureMissing {
+        feature: feature.to_string(),
+    }
+}
+
+fn harbor() -> Team {
+    let mut team = Team::founded("mina");
+    team.add("theo", "organization.member");
+    team.channel("mina", "general", Visibility::Open);
+    let join = Command::Join {
+        conversation: conversation("general"),
+    };
+    assert_eq!(team.run("theo", &join), Ok(Reply::Done));
+    team
+}
+
+/// A member's backend, as it reaches a host that takes agents.
+fn backend(team: &Team, name: &str) -> Caller {
+    Caller {
+        home: Some(home("home-theo")),
+        ..team.caller(name, Attested::Signed)
+    }
+}
+
+/// Nothing signs for an agent yet, and nobody could tell whose it is. So no
+/// backend brings one into a team, and nobody speaks as one.
+#[test]
+fn no_agent_comes_into_a_team() {
+    let mut team = harbor();
+    let theo = backend(&team, "theo");
+    let policy = team.policy.clone();
+    let bot = || principal("prn-bot");
+    let commands = [
+        Command::RegisterAgent {
+            agent: AgentRef::new("bot").expect("a name"),
+            managers: Vec::new(),
+        },
+        Command::SetManagers {
+            agent: bot(),
+            managers: Vec::new(),
+        },
+        Command::SeatAgent {
+            conversation: conversation("general"),
+            agent: bot(),
+            with_managers: false,
+        },
+        Command::UnseatAgent {
+            conversation: conversation("general"),
+            agent: bot(),
+        },
+    ];
+    let written = team.host.written();
+    for command in &commands {
+        let refused = team.host.run(&policy, &theo, command);
+        assert_eq!(refused, Err(missing("agents.v1")), "{command:?}");
+    }
+    // Whatever it says in an agent's name, and whatever it asks.
+    let as_agent = Caller {
+        acting: Some(Acting {
+            agent: bot(),
+            for_delivery: None,
+        }),
+        ..theo.clone()
+    };
+    let post = Command::Post {
+        conversation: conversation("general"),
+        thread: None,
+        body: "I am here".to_string(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: team.client_id(),
+        signed: None,
+    };
+    let refused = team.host.run(&policy, &as_agent, &post);
+    assert_eq!(refused, Err(missing("agents.v1")));
+    for query in [Query::Hello, timeline("general")] {
+        let refused = team.host.ask(&policy, &as_agent, &query);
+        assert_eq!(refused, Err(missing("agents.v1")), "{query:?}");
+    }
+    assert_eq!(team.host.written(), written);
+
+    // Where a host offers them, it goes on to the rules.
+    let mut offers = team.host.clone().with_features(EVERY);
+    let registered = offers.run(&policy, &theo, &commands[0]);
+    assert!(
+        matches!(registered, Ok(Reply::Agent { .. })),
+        "{registered:?}"
+    );
+}
+
+fn timeline(id: &str) -> Query {
+    Query::Timeline {
+        conversation: conversation(id),
+        range: Range::Latest,
+        limit: 5,
+    }
+}
+
+/// Each of them would work in a store that keeps it, and a host that does not
+/// say that it offers it does none of it.
+#[test]
+fn what_a_host_does_not_offer_is_refused_by_its_name() {
+    let mut team = harbor();
+    let file = AttachmentId::new("att-1").expect("an id");
+    let mut post = |attachments: Vec<AttachmentId>| Command::Post {
+        conversation: conversation("general"),
+        thread: None,
+        body: "see the file".to_string(),
+        mentions: Vec::new(),
+        attachments,
+        client_id: team.client_id(),
+        signed: None,
+    };
+    let commands = [
+        (post(vec![file.clone()]), "files.v1"),
+        (
+            Command::SetRetention {
+                conversation: None,
+                to: None,
+            },
+            "retention.v1",
+        ),
+        (
+            Command::MutePerson {
+                person: PrincipalId::new("prn-1").expect("an id"),
+                on: true,
+            },
+            "notifications.v1",
+        ),
+    ];
+    for (command, feature) in commands {
+        let refused = team.run("mina", &command);
+        assert_eq!(refused, Err(missing(feature)), "{command:?}");
+    }
+    let queries = [
+        (
+            Query::Search {
+                text: "x".to_string(),
+                conversation: None,
+                before: None,
+                limit: 1,
+            },
+            "search.v1",
+        ),
+        (Query::Notifications, "notifications.v1"),
+        (Query::Audit { after: 0, limit: 1 }, "audit.v1"),
+        (
+            // Whether or not there is such a message.
+            Query::Attachment {
+                conversation: conversation("nowhere"),
+                seq: 9,
+                attachment: file,
+            },
+            "files.v1",
+        ),
+    ];
+    for (query, feature) in queries {
+        let refused = team.ask("mina", &query);
+        assert_eq!(refused, Err(missing(feature)), "{query:?}");
+    }
+}
+
+/// Owners need both against someone who writes too much.
+#[test]
+fn a_team_s_owner_sets_limits_and_takes_messages_down() {
+    let mut team = harbor();
+    assert!(team.post("theo", "general", "spam").is_ok());
+    let limit = Command::SetLimit {
+        limit: LimitKind::new("member.writes").expect("a limit"),
+        place: LimitPlace::Principal {
+            id: team.id("theo"),
+        },
+        to: None,
+    };
+    assert_eq!(team.run("mina", &limit), Ok(Reply::Done));
+    let moderate = Command::Moderate {
+        conversation: conversation("general"),
+        seq: 1,
+    };
+    assert_eq!(team.run("mina", &moderate), Ok(Reply::Done));
+    let gone = team.host.message(&conversation("general"), 1);
+    assert_eq!(gone.map(|message| message.body), Some(String::new()));
+}
+
+/// A host says exactly what it does, and where someone stands comes first: who
+/// is gone learns that, and who waits nothing else.
+#[test]
+fn a_host_says_what_it_offers_and_first_where_someone_stands() {
+    let mut team = harbor();
+    let hello = team.hello("theo").expect("greeted");
+    assert_eq!(hello.features, FEATURES);
+    assert!(FEATURES.iter().all(|feature| EVERY.contains(feature)));
+
+    let waits = team.invite("eve", "organization.member", &[]);
+    team.ask_to_join(&waits);
+    let audit = Query::Audit { after: 0, limit: 1 };
+    let standing = Refusal::Denied(DenyReason::Standing);
+    assert_eq!(team.ask("eve", &audit), Err(standing));
+    team.remove("mina", "theo");
+    let gone = team.ask("theo", &audit);
+    assert!(matches!(gone, Err(Refusal::Revoked { .. })), "{gone:?}");
+}

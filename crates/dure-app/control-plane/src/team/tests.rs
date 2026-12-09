@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use dure_team::conversation::Visibility;
-use dure_team::host::{Command, Founding, Newcomer, Query, Refusal, Route};
+use dure_team::host::{Command, FEATURES, Founding, Newcomer, Query, Refusal, Route};
 use dure_team::id::{ClientId, DeviceKind, KeystoreClass, OrgId, PrincipalId};
 use dure_team::identity::PublicKey;
 use dure_team::memory::{MemoryHost, NoKeys, PlainCursors};
@@ -133,6 +133,7 @@ fn quiet_ports() -> Ports {
         keys: Box::new(NoKeys),
         cursors: Box::new(PlainCursors),
         route: route(),
+        features: FEATURES,
     }
 }
 
