@@ -408,7 +408,10 @@ fn with_no_screen_every_kind_is_undeliverable_at_once() {
     assert_eq!(ask_git_status(phone), HubGitStatusResult::undeliverable());
     assert_eq!(ask_file_diff(phone), HubFileDiffResult::undeliverable());
     assert_eq!(start_an_agent(phone), HubStartAgentResult::undeliverable());
-    assert_eq!(ask_accounts(phone), HubSessionAccountResult::undeliverable());
+    assert_eq!(
+        ask_accounts(phone),
+        HubSessionAccountResult::undeliverable()
+    );
     assert_eq!(mute_an_agent(phone), HubAgentSettingResult::undeliverable());
     assert_eq!(
         stage(phone, &staged_file()),
