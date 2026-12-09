@@ -46,7 +46,7 @@ pub use deliver::{Deliver, Dispatch, dispatch};
 pub use directory::{Newcomer, forgotten};
 pub use entries::{Logged, MAX_REVOKED_ENTRIES, MembersPage};
 pub use facts::{Disk, HostFacts};
-pub use feature::{FEATURES, speaks};
+pub use feature::FEATURES;
 pub use found::{Founded, Founding, SEAL_WITHIN_MS, found};
 pub use hello::{Answered, Greeted, Greeting, Hello, Route, You, greeted};
 pub use ids::IdSource;

@@ -5,9 +5,7 @@
 //! says. The host never takes "signed" or "present" from anything else.
 
 use dure_team::frame::ToHost;
-use dure_team::host::{
-    Caller, Command, Host, IdSource, Refusal, Reply, Served, serve_command, speaks,
-};
+use dure_team::host::{Caller, Command, Host, IdSource, Refusal, Reply, Served, serve_command};
 use dure_team::id::ClientId;
 use dure_team::identity::{Attestation, SentCommand};
 use dure_team::policy::{Attested, Context};
@@ -74,9 +72,9 @@ impl SignedCommand {
             return refused(Refusal::InvalidSignature("attestation".into()));
         };
         // What the device signed is checked first; then whether this host
-        // speaks what the command needs (D0 9.2), and whether the command
-        // names the request it came with (7).
-        if let Err(missing) = speaks(&self.requires) {
+        // offers what the command's frame relies on (D0 9.2), and whether the
+        // command names the request it came with (7).
+        if let Err(missing) = host.speaks(&self.requires) {
             return refused(missing);
         }
         if self

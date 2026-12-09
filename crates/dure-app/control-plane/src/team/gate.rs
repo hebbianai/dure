@@ -15,7 +15,7 @@ use dure_phone_hub::team_gate::{
     TeamPlace,
 };
 use dure_team::frame::{Cursor, FromHost, ToHost};
-use dure_team::host::{JoinerFrame, Query, Refusal, Watched, speaks};
+use dure_team::host::{JoinerFrame, Query, Refusal, Watched};
 use dure_team::id::{ClientId, DeviceId, InviteId, OrgId, PrincipalId};
 use dure_team::identity::{Credential, HostFingerprint, Session};
 use serde::Serialize;
@@ -195,11 +195,10 @@ impl TeamCaller for Member {
             return self.refuse(Refusal::KindNotAllowed);
         }
         let connection = &self.connection;
-        let greeted = connection.runtime.block_on(
-            connection
-                .host
-                .greet(&connection.organization, self.proven()),
-        );
+        let greeting = connection
+            .host
+            .greet(&connection.organization, self.proven(), &[]);
+        let greeted = connection.runtime.block_on(greeting);
         let opened = FromHost::<(), ()>::Open {
             uses: Some(self.uses),
         };
@@ -224,9 +223,6 @@ impl TeamCaller for Member {
         else {
             return refused(&not_read("query"));
         };
-        if let Err(missing) = speaks(&requires) {
-            return refused(&missing);
-        }
         // The log is watched through a watch, behind a cursor only the host
         // can read. Asked as a question it would take and give raw log
         // numbers, which tell how much happened where the caller cannot see
@@ -239,6 +235,7 @@ impl TeamCaller for Member {
         let asked = connection.runtime.block_on(connection.host.ask(
             &connection.organization,
             who,
+            &requires,
             document,
         ));
         match asked {
@@ -287,7 +284,8 @@ impl TeamCaller for Member {
     }
 
     /// Starts a watch from the cursor in `watch`, judged when it is asked
-    /// for: a device whose person is gone is told so at once.
+    /// for: a device whose person is gone is told so at once, and a frame
+    /// that relies on what this host does not offer is refused.
     fn watch(&mut self, watch: &[u8]) -> Result<Box<dyn TeamEvents>, Vec<u8>> {
         if let Some(refusal) = &self.refused {
             return Err(refusal_bytes(refusal));
@@ -300,16 +298,17 @@ impl TeamCaller for Member {
         else {
             return Err(refusal_bytes(&not_read("watch")));
         };
-        if let Err(missing) = speaks(&requires) {
-            return Err(refusal_bytes(&missing));
-        }
         let connection = &self.connection;
         let (host, organization) = (&connection.host, &connection.organization);
-        let greeted = connection
-            .runtime
-            .block_on(host.greet(organization, self.proven()));
+        let greeting = host.greet(organization, self.proven(), &requires);
+        let greeted = connection.runtime.block_on(greeting);
         match greeted {
             Ok(Ok(())) => {}
+            // What a frame relies on refuses that frame alone: the watcher
+            // may ask again for what this host offers.
+            Ok(Err(missing @ Refusal::FeatureMissing { .. })) => {
+                return Err(refusal_bytes(&missing));
+            }
             Ok(Err(refusal)) => {
                 let answer = refusal_bytes(&refusal);
                 self.refused = Some(refusal);

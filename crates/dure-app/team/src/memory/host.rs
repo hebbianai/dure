@@ -352,6 +352,12 @@ impl MemoryHost {
         answer
     }
 
+    /// Refuses a frame that relies on what this host does not offer, as
+    /// whatever runs a host asks before it decides the frame's request.
+    pub fn speaks(&self, policy: &Policy, requires: &[String]) -> Result<(), Refusal> {
+        self.hosting(policy).speaks(requires)
+    }
+
     /// The whole audit log, oldest first, for a test to read what was
     /// recorded.
     pub fn audit(&self) -> Vec<AuditEntry> {

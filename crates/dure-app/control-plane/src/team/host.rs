@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dure_team::frame::Cursor;
 use dure_team::host::{
-    Answer, Caller, Change, Command, Effect, FEATURES, Founding, Greeted, Host, HostFacts, HostFrame,
-    IdSource, JoinerFrame, Joining, MAX_EVENTS, Query, Refusal, Reply, Route, SEAL_WITHIN_MS,
-    Served, Watched, found, greeted, join, opened, serve_query,
+    Answer, Caller, Change, Command, Effect, FEATURES, Founding, Greeted, Host, HostFacts,
+    HostFrame, IdSource, JoinerFrame, Joining, MAX_EVENTS, Query, Refusal, Reply, Route,
+    SEAL_WITHIN_MS, Served, Watched, found, greeted, join, opened, serve_query,
 };
 use dure_team::id::{ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId};
 use dure_team::identity::{Credential, Opener, Session};
@@ -52,6 +52,10 @@ pub(crate) struct TeamHost {
     closer: Arc<Mutex<Option<Closer>>>,
     /// What seals the cursors of this hosting's watches.
     cursors: Arc<CursorKey>,
+    /// What this backend offers the teams it hosts, by the contract's names
+    /// (D0 10). Each store is given it, and a frame that relies on anything
+    /// else is refused before its request is decided.
+    features: &'static [&'static str],
 }
 
 /// How many organizations one host keeps at most, unsealed ones included.
@@ -188,7 +192,15 @@ impl TeamHost {
             wakes: Mutex::new(BTreeMap::new()),
             closer: Arc::new(Mutex::new(None)),
             cursors: Arc::new(CursorKey::new()),
+            features: FEATURES,
         }
+    }
+
+    /// The same host, offering its teams only `features`.
+    #[cfg(test)]
+    pub(crate) fn offering(mut self, features: &'static [&'static str]) -> Self {
+        self.features = features;
+        self
     }
 
     /// What wakes the watchers of `organization`.
@@ -257,7 +269,7 @@ impl TeamHost {
             keys: Box::new(HostKeys),
             cursors: Box::new(SealedCursors(Arc::clone(&self.cursors))),
             route,
-            features: FEATURES,
+            features: self.features,
         }
     }
 
@@ -684,13 +696,15 @@ impl TeamHost {
 
     /// How the core greets `who` now: `Ok` while it may go on, or why not
     /// (gone, turned away). Asked at the moment a session opens, not when
-    /// its hello was admitted, which may have been a while before.
+    /// its hello was admitted, which may have been a while before, and when
+    /// a watch starts, with what its frame `requires`.
     pub(crate) async fn greet(
         &self,
         organization: &OrgId,
         who: Proven,
+        requires: &[String],
     ) -> Result<Result<(), Refusal>, TeamHostError> {
-        let greeted = self.ask(organization, who, Query::Hello).await?;
+        let greeted = self.ask(organization, who, requires, Query::Hello).await?;
         Ok(greeted.map(drop))
     }
 
@@ -704,24 +718,35 @@ impl TeamHost {
         cursor: Option<Cursor>,
     ) -> Result<Result<Watched, Refusal>, TeamHostError> {
         let limit = MAX_EVENTS;
-        let answer = self
-            .ask(organization, who, Query::Watch { cursor, limit })
-            .await?;
+        // What the watch's frame relies on was asked when it started.
+        let watch = Query::Watch { cursor, limit };
+        let answer = self.ask(organization, who, &[], watch).await?;
         Ok(answer.map(|answer| match answer {
             Answer::Watched(watched) => watched,
             other => unreachable!("a watch is answered with what was watched: {other:?}"),
         }))
     }
 
-    /// Answers one query in `organization`, or says why not.
+    /// Answers one query in `organization`, or says why not: first, in the
+    /// same transaction, whether its host offers what the query's frame
+    /// `requires` (D0 9.2).
     pub(crate) async fn ask(
         &self,
         organization: &OrgId,
         who: Proven,
+        requires: &[String],
         query: Query,
     ) -> Result<Result<Answer, Refusal>, TeamHostError> {
+        let requires = requires.to_vec();
         self.serve(organization, who, move |host, _, caller| {
-            serve_query(host, caller, &query)
+            match host.speaks(&requires) {
+                Ok(()) => serve_query(host, caller, &query),
+                Err(missing) => Served {
+                    answer: Err(missing),
+                    changes: Vec::new(),
+                    effects: Vec::new(),
+                },
+            }
         })
         .await
     }

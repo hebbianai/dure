@@ -60,12 +60,6 @@ pub const FEATURES: &[&str] = &[
     MODERATION,
 ];
 
-/// Checks that a host of this build offers everything a request relies on. The
-/// first thing it does not is named.
-pub fn speaks(requires: &[String]) -> Result<(), Refusal> {
-    offered(FEATURES, requires.iter().map(String::as_str))
-}
-
 fn offered<'r>(
     offers: &[&str],
     requires: impl IntoIterator<Item = &'r str>,
@@ -177,6 +171,15 @@ impl Query {
 }
 
 impl Host<'_> {
+    /// Refuses a request whose frame relies on what this host does not offer,
+    /// naming the first such feature (D0 9.2). Whatever runs a host asks this
+    /// of every frame a member sends, in the transaction that decides its
+    /// request and before it is decided. It is asked of the host, not of the
+    /// build: a host may offer less than its build could.
+    pub fn speaks(&self, requires: &[String]) -> Result<(), Refusal> {
+        offered(self.features, requires.iter().map(String::as_str))
+    }
+
     /// Refuses `caller` what this host does not offer. Whatever an agent does
     /// relies on agents, besides what it is.
     pub(super) fn offers(
