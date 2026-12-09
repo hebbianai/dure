@@ -7,7 +7,7 @@ use dure_team::conversation::Visibility;
 use dure_team::frame::{Cursor, FromHost};
 use dure_team::host::{
     CURSOR_LASTS_MS, Change, Command, CursorAt, CursorFor, Cursors, Event, Happened, HostFacts,
-    MAX_EVENTS, MAX_EVENTS_BYTES, Query, Refusal, Reply, Watched,
+    MAX_EVENTS, MAX_PAGE_BYTES, Query, Refusal, Reply, Watched,
 };
 use dure_team::id::{ClientId, DeviceId, OrgId, PrincipalKind};
 use dure_team::identity::Signature;
@@ -826,7 +826,7 @@ fn a_page_holds_as_many_events_as_can_be_sent() {
         let frame = FromHost::<_, ()>::Watched { document: page };
         assert!(serde_json::to_vec(&frame).expect("a frame").len() < 1024 * 1024);
         // It was filled as far as whole events go.
-        assert!(!more || events + one.len() + 8 > MAX_EVENTS_BYTES);
+        assert!(!more || events + one.len() + 8 > MAX_PAGE_BYTES);
         if !more {
             break;
         }

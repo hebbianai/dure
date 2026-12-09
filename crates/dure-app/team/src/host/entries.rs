@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::decide::Draft;
 use super::directory::check_kind;
 use super::join::{GIVEN_ROLES, channels};
+use super::page::Filling;
 use super::{Change, Effect, Host, Refusal, Reply};
 use crate::admission::MEMBER_SUPERSEDED;
 use crate::id::{PrincipalId, RoleName};
@@ -161,20 +162,25 @@ impl Host<'_> {
         )?;
         let limit = limit.clamp(1, MAX_PAGE);
         // One more than fits says whether there is more.
-        let mut entries = self.facts.membership_after(after, limit + 1);
+        let entries = self.facts.membership_after(after, limit + 1);
         let room = limit + 1 - entries.len();
-        let mut superseded = self.facts.superseded_after(superseded_after, room);
-        let more = entries.len() + superseded.len() > limit;
-        entries.truncate(limit);
-        superseded.truncate(limit - entries.len());
+        let superseded = self.facts.superseded_after(superseded_after, room);
+        let all = (entries.len(), superseded.len());
         let logged = |entries: Vec<LogEntry>| {
             let with_device = |entry| self.with_device(entry, context.now_ms);
-            entries.into_iter().map(with_device).collect()
+            entries.into_iter().map(with_device)
+        };
+        // The log first, and what is kept beside it after all of the log.
+        let mut filling = Filling::up_to(limit);
+        let entries = filling.fill(logged(entries))?;
+        let superseded = match entries.len() == all.0 {
+            true => filling.fill(logged(superseded))?,
+            false => Vec::new(),
         };
         Ok(MembersPage {
-            entries: logged(entries),
-            superseded: logged(superseded),
-            more,
+            more: entries.len() + superseded.len() < all.0 + all.1,
+            entries,
+            superseded,
         })
     }
 
