@@ -26,6 +26,7 @@ mod host;
 mod ports;
 #[cfg(test)]
 mod tests;
+mod watch;
 
 pub(crate) use attested::SignedCommand;
 pub(crate) use gate::Gate;

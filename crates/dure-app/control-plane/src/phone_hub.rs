@@ -257,6 +257,7 @@ impl PhoneHubService {
         if serving == hosting.team_route && hosting.team_link.status().running {
             return;
         }
+        hosting.team.set_closer(None);
         stop_link(&hosting.team_link).await;
         hosting.team_route = None;
         let (Some(route), HomeState::Hosted(identity)) = (serving, &hosting.state) else {
@@ -282,6 +283,17 @@ impl PhoneHubService {
             Arc::new(gate),
             Arc::clone(&hosting.team_faults),
         );
+        // A removed device's connections end once the store has the removal
+        // (#1405 point 11). Held weakly: the link holds the gate, which
+        // holds the host.
+        let link = Arc::downgrade(&hosting.team_link);
+        hosting
+            .team
+            .set_closer(Some(Arc::new(move |organization, device| {
+                if let Some(link) = link.upgrade() {
+                    link.close_team_device(organization.as_str(), device.as_str());
+                }
+            })));
         hosting.team_route = Some(route);
     }
 
@@ -582,6 +594,7 @@ impl PhoneHubService {
         };
         hosting.screen.close();
         stop_link(&hosting.link).await;
+        hosting.team.set_closer(None);
         stop_link(&hosting.team_link).await;
         hosting.team.close().await;
         let kept = Arc::clone(&hosting.kept);
