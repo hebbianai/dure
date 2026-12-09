@@ -44,7 +44,7 @@ pub use facts::{MAX_SET_ROWS, PolicyFacts};
 pub(crate) use list::pass_over;
 pub use list::{
     ListError, MAX_LIST_PASSED, MAX_PAGE, Page, PageRequest, authorized_objects,
-    authorized_subjects,
+    authorized_subjects, set_roles,
 };
 pub use relation::{Condition, RelationRow, SetRef, Subject};
 pub use row_check::{RowError, check_row};

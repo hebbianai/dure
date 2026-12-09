@@ -3,14 +3,16 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 
+use dure_team::conversation::Visibility;
 use dure_team::host::{Caller, Change, Command, Refusal, Reply};
-use dure_team::id::{PrincipalId, ResourceId};
+use dure_team::id::{ClientId, PrincipalId, ResourceId};
 use dure_team::principal::{OrganizationFacts, OrganizationKind};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
 use super::support::{
-    HARBOR, NOW, Runner, caller, channel, harbor, harbor_run_by, look, org, post, run,
+    HARBOR, NOW, Runner, caller, channel, harbor, harbor_run_by, look, named, org, post, principal,
+    reading_roles, run,
 };
 use crate::apply::apply;
 use crate::error::StoreError;
@@ -155,7 +157,7 @@ async fn a_file_this_build_does_not_know_is_left_as_it_is() {
             newer,
             Err(StoreError::TooNew {
                 found: 99,
-                known: 4
+                known: 5
             })
         ),
         "{newer:?}"
@@ -248,7 +250,7 @@ async fn what_was_answered_survives_a_host_that_never_closed() {
     served.expect("made");
     let crashed = crashed(&directory);
     let store = open(&crashed, HARBOR).await.expect("opened");
-    let found = look(&store, |facts| facts.channel_like("general")).await;
+    let found = look(&store, |facts| named(facts, "general")).await;
     assert!(found.expect("looked up").is_some());
 }
 
@@ -569,10 +571,110 @@ async fn channels_from_before_know_what_their_names_look_like() {
         .await
         .expect("opened");
     for name in ["plans", "pl\u{430}ns", "p\u{217c}ans", "general"] {
-        let found = look(&store, move |facts| facts.channel_like(name)).await;
+        let found = look(&store, move |facts| named(facts, name)).await;
         let found = found.expect("looked up");
         assert_eq!(found.is_some(), name != "general", "{name}");
     }
     let third = store.run(mina(), channel("p\u{217c}ans")).await;
     assert_eq!(third.expect("served"), Err(Refusal::NameTaken));
+}
+
+/// The table of conversations of version 4, where a channel's name was one
+/// channel's in the whole organization.
+const VERSION_4: &str = "
+    PRAGMA foreign_keys = OFF;
+    CREATE TABLE conversation_before (
+        id TEXT NOT NULL PRIMARY KEY,
+        organization_id TEXT NOT NULL REFERENCES organization (id),
+        kind TEXT NOT NULL,
+        visibility TEXT NOT NULL,
+        name TEXT UNIQUE,
+        party TEXT,
+        other_party TEXT,
+        last_seq INTEGER NOT NULL,
+        purged_through INTEGER NOT NULL,
+        name_looks TEXT,
+        UNIQUE (party, other_party),
+        CHECK ((party IS NULL) = (other_party IS NULL))
+    ) STRICT, WITHOUT ROWID;
+    INSERT INTO conversation_before SELECT * FROM conversation;
+    DROP TABLE conversation;
+    ALTER TABLE conversation_before RENAME TO conversation;
+    CREATE INDEX conversation_by_looks ON conversation (name_looks);
+    PRAGMA user_version = 4;";
+
+/// A file of version 4 with a channel and a message in it. It opens with the
+/// message where it was, and from then on two private channels may share a
+/// name, as two people who do not see each other's make them (D0 11).
+#[tokio::test]
+async fn a_name_from_before_becomes_one_among_what_someone_sees() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let runner = Runner::default();
+    let store = harbor_run_by(&directory, &runner).await;
+    let made = store.run(caller("prn-mina", NOW), channel("general")).await;
+    let Ok(Reply::Conversation { id }) = made.expect("served") else {
+        panic!("general is made");
+    };
+    let posted = run(&store, caller("prn-mina", NOW), post(&id, None, "before")).await;
+    posted.expect("served").expect("posted");
+    store.close().await.expect("closed");
+    alter(&directory, VERSION_4);
+
+    let store = TeamStore::open(directory.path(), org(HARBOR), runner.ports())
+        .await
+        .expect("opened");
+    let kept = look(&store, move |facts| facts.message(&id, 1).map(|it| it.body)).await;
+    assert_eq!(kept.expect("looked up").as_deref(), Some("before"));
+    let mut made = Vec::new();
+    for person in ["prn-theo", "prn-zoe"] {
+        let private = Command::CreateChannel {
+            name: "plans".to_string(),
+            visibility: Visibility::Private,
+            client_id: ClientId::new("c-plans").expect("an id"),
+        };
+        let served = store.run(caller(person, NOW), private).await;
+        let Ok(Reply::Conversation { id }) = served.expect("served") else {
+            panic!("{person}'s plans is made");
+        };
+        // Each sees their own.
+        let seen = look(&store, move |facts| {
+            facts.channels_like("plans", &principal(person), &reading_roles(), 3)
+        });
+        assert_eq!(seen.await.expect("looked up"), std::slice::from_ref(&id));
+        made.push(id);
+    }
+    assert_ne!(made[0], made[1]);
+}
+
+/// What a migration leaves that refers to nothing is not kept: the file stays
+/// as it was, and does not open.
+#[tokio::test]
+async fn a_migration_keeps_no_reference_to_nothing() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let made = store.run(caller("prn-mina", NOW), channel("general")).await;
+    let Ok(Reply::Conversation { id }) = made.expect("served") else {
+        panic!("general is made");
+    };
+    let posted = run(&store, caller("prn-mina", NOW), post(&id, None, "lost")).await;
+    posted.expect("served").expect("posted");
+    store.close().await.expect("closed");
+    alter(&directory, VERSION_4);
+    let lost = format!("PRAGMA foreign_keys = OFF; DELETE FROM conversation WHERE id = '{id}'");
+    alter(&directory, &lost);
+    let before = fs::read(path(&directory)).expect("the file");
+
+    let opened = open(&directory, HARBOR).await;
+    assert!(
+        matches!(
+            &opened,
+            Err(StoreError::Corrupt {
+                what: "a reference",
+                ..
+            })
+        ),
+        "{:?}",
+        opened.map(|_| ())
+    );
+    assert_eq!(fs::read(path(&directory)).expect("the file"), before);
 }

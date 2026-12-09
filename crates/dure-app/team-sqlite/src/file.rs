@@ -12,7 +12,7 @@ use dure_team::principal::OrganizationFacts;
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, MAIN_DB, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, MAIN_DB, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 use crate::error::StoreError;
 use crate::member;
@@ -32,6 +32,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("member/schema.sql"),
     include_str!("message.sql"),
     include_str!("names.sql"),
+    include_str!("visible_names.sql"),
 ];
 
 /// Makes the file for a new organization, with `first` writing what it
@@ -226,7 +227,23 @@ pub(crate) fn forget(connection: &Connection) -> Result<(), StoreError> {
 /// Brings the tables from `version` to the newest, with `then` in the same
 /// transaction: a file is at one version, whole, or at the one before. When
 /// `then` says no, the file stays as it was.
+///
+/// A step may make a table again that others refer to. SQLite does that with
+/// references unchecked, and cannot stop checking them inside a transaction.
+/// So they are not checked while the steps run, and all of them are checked
+/// before anything is kept.
 fn migrate<T, No>(
+    connection: &mut Connection,
+    version: i64,
+    then: impl FnOnce(&Connection) -> Result<Result<T, No>, StoreError>,
+) -> Result<Result<T, No>, StoreError> {
+    connection.pragma_update(None, "foreign_keys", false)?;
+    let migrated = migrate_unchecked(connection, version, then);
+    connection.pragma_update(None, "foreign_keys", true)?;
+    migrated
+}
+
+fn migrate_unchecked<T, No>(
     connection: &mut Connection,
     version: i64,
     then: impl FnOnce(&Connection) -> Result<Result<T, No>, StoreError>,
@@ -238,8 +255,12 @@ fn migrate<T, No>(
     transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
     transaction.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
     let made = then(&transaction)?;
-    if made.is_ok() {
-        transaction.commit()?;
+    let check = "PRAGMA foreign_key_check";
+    let broken = transaction.query_row(check, [], |row| row.get::<_, String>(0));
+    match broken.optional()? {
+        Some(table) => return Err(StoreError::corrupt("a reference", table)),
+        None if made.is_ok() => transaction.commit()?,
+        None => {}
     }
     Ok(made)
 }
