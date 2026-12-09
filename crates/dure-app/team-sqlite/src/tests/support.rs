@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use dure_team::conversation::Visibility;
+use dure_team::host::feature::EVERY;
 use dure_team::host::{
     Answer, Caller, Change, Command, HostFacts, Query, Refusal, Reply, Route, Served,
 };
@@ -233,6 +234,7 @@ pub(super) fn quiet_ports() -> Ports {
             server_id: "team-hub".to_string(),
             relay: "relay.example:443".to_string(),
         },
+        features: EVERY,
     }
 }
 
@@ -427,7 +429,9 @@ impl Both {
         // compared.
         let ids = Ids::default();
         store.with(count_with(&ids)).await;
-        let mut memory = MemoryHost::empty(org(HARBOR)).with_keys(Arc::new(TestKeys::default()));
+        let mut memory = MemoryHost::empty(org(HARBOR))
+            .with_keys(Arc::new(TestKeys::default()))
+            .with_features(EVERY);
         memory.apply(on_record());
         for someone in EVERYONE {
             let policy = memory.policy_facts();

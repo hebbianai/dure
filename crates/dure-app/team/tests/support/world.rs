@@ -10,6 +10,7 @@ use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::Visibility;
 use dure_team::frame::Cursor;
 use dure_team::home::{HomeAgent, Moved, Observed, TurnCause, chain, for_person, observe};
+use dure_team::host::feature::EVERY;
 use dure_team::host::{
     Answer, Caller, Change, Command, CursorAt, CursorFor, Cursors, Event, HostFacts, Listed,
     MAX_EVENTS, Query, Refusal, Reply, Watched,
@@ -131,10 +132,13 @@ pub fn take_down(host: &MemoryHost, id: &ResourceId, seq: u64) -> Command {
 }
 
 /// An organization with its people and their roles in it, whom the first of
-/// them let into a team. Their rows are written straight into the facts.
+/// them let into a team. Their rows are written straight into the facts. Its
+/// host offers every feature, so that the rules of each can be tested.
 pub fn organization(id: &str, kind: OrganizationKind, people: &[(&str, &[&str])]) -> MemoryHost {
     let organization = org(id);
-    let mut host = MemoryHost::empty(organization.clone()).with_keys(Arc::new(TestKeys::default()));
+    let mut host = MemoryHost::empty(organization.clone())
+        .with_keys(Arc::new(TestKeys::default()))
+        .with_features(EVERY);
     let root = people[0].0;
     host.apply(vec![Change::Found(Charter {
         name: id.to_string(),

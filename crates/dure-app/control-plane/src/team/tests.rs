@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use dure_team::conversation::Visibility;
-use dure_team::host::{Command, Founding, Newcomer, Query, Refusal, Route};
+use dure_team::host::{Command, FEATURES, Founding, Newcomer, Query, Refusal, Route};
 use dure_team::id::{ClientId, DeviceKind, KeystoreClass, OrgId, PrincipalId};
 use dure_team::identity::PublicKey;
 use dure_team::memory::{MemoryHost, NoKeys, PlainCursors};
@@ -133,6 +133,7 @@ fn quiet_ports() -> Ports {
         keys: Box::new(NoKeys),
         cursors: Box::new(PlainCursors),
         route: route(),
+        features: FEATURES,
     }
 }
 
@@ -728,6 +729,39 @@ async fn an_organization_is_founded_and_sealed_by_what_its_founder_signed() {
     let listed = host.list().await.unwrap();
     assert_eq!(states(&listed), vec![State::Active]);
     assert_eq!(listed[0].name.as_deref(), Some("Harbor"));
+    host.close().await;
+}
+
+/// An organization hosted here does for its members what the contract offers
+/// them, and nothing else: its owner asks for the audit, which is theirs to
+/// read, and is told that this host does not offer it.
+#[tokio::test]
+async fn an_organization_hosted_here_offers_what_the_contract_does() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let mut seeds = Seeds::default();
+    let founding = signing_founding(&mut seeds);
+    let created = host.create(client(), founding.clone()).await;
+    let created = created.expect("hosted").expect("founded");
+    let sealed = sealing(&created, &founding, &seeds, true);
+    let sealed = host.seal(&created.organization, sealed).await.unwrap();
+    assert_eq!(sealed, Ok(dure_team::host::Reply::Done));
+
+    let ask = async |query| {
+        let mina = Proven {
+            principal: created.principal.clone(),
+            device: Some(created.device.clone()),
+        };
+        host.ask(&created.organization, mina, query).await.unwrap()
+    };
+    let hello = match ask(Query::Hello).await {
+        Ok(dure_team::host::Answer::Hello(hello)) => hello,
+        other => panic!("greeted: {other:?}"),
+    };
+    assert_eq!(hello.features, FEATURES);
+    let audit = ask(Query::Audit { after: 0, limit: 1 }).await;
+    let feature = "audit.v1".to_string();
+    assert_eq!(audit, Err(Refusal::FeatureMissing { feature }));
     host.close().await;
 }
 
