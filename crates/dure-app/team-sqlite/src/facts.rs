@@ -343,8 +343,8 @@ impl HostFacts for Facts<'_> {
         self.found(sql::CONVERSATION.one(self.connection, [id.as_str()], row::conversation))
     }
 
-    fn channel_named(&self, name: &str) -> Option<ResourceId> {
-        self.found(sql::CHANNEL_NAMED.one(self.connection, [name], row::id))
+    fn channel_like(&self, name: &str) -> Option<ResourceId> {
+        self.found(sql::CHANNEL_LIKE.one(self.connection, [name], row::id))
     }
 
     fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize {

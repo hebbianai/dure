@@ -10,6 +10,8 @@
     "admit_viewer": "admit the person who read you {code}, and nobody else, to “{workspace}” as a viewer. They join as “{person}” (@{handle})",
     "refuse": "turn away the person asking to join “{workspace}” as “{person}”",
     "remove": "remove @{handle} from “{workspace}” (“{person}”)",
+    "take_down_person": "take down a message by “{person}” (@{handle}) in “{channel}” of “{workspace}”",
+    "take_down_agent": "take down a message by an agent in “{channel}” of “{workspace}”",
     "leave": "leave “{workspace}” for good"
   },
   "ko": {
@@ -23,6 +25,8 @@
     "admit_viewer": "코드({code})를 읽어 준 사람만 “{workspace}”에 뷰어로 받아들이기. 참여 이름: “{person}”(@{handle})",
     "refuse": "“{workspace}” 참여 요청 거절하기. 요청한 이름: “{person}”",
     "remove": "@{handle} 님을 “{workspace}”에서 내보내기(“{person}”)",
+    "take_down_person": "“{person}”(@{handle}) 님이 “{workspace}”의 “{channel}”에 쓴 메시지 내리기",
+    "take_down_agent": "에이전트가 “{workspace}”의 “{channel}”에 쓴 메시지 내리기",
     "leave": "“{workspace}”에서 완전히 나가기"
   },
   "ja": {
@@ -36,6 +40,8 @@
     "admit_viewer": "コード（{code}）を読み上げた人だけを「{workspace}」に閲覧者として承認。参加名：「{person}」（@{handle}）",
     "refuse": "「{workspace}」への参加リクエストを拒否。リクエストした名前：「{person}」",
     "remove": "@{handle} さんを「{workspace}」から削除（「{person}」）",
+    "take_down_person": "「{person}」さん（@{handle}）が「{workspace}」の「{channel}」に書いたメッセージを削除",
+    "take_down_agent": "エージェントが「{workspace}」の「{channel}」に書いたメッセージを削除",
     "leave": "「{workspace}」から完全に退出"
   },
   "zh": {
@@ -49,6 +55,8 @@
     "admit_viewer": "仅批准向你读出代码 {code} 的人以查看者身份加入“{workspace}”。对方使用的名称：“{person}”（@{handle}）",
     "refuse": "拒绝加入“{workspace}”的请求。请求者使用的名称：“{person}”",
     "remove": "将 @{handle} 移出“{workspace}”（“{person}”）",
+    "take_down_person": "删除“{person}”（@{handle}）在“{workspace}”的“{channel}”中发的一条消息",
+    "take_down_agent": "删除某个代理在“{workspace}”的“{channel}”中发的一条消息",
     "leave": "永久退出“{workspace}”"
   },
   "es": {
@@ -62,6 +70,8 @@
     "admit_viewer": "admitir solo a quien te haya leído {code} en “{workspace}” con el rol de lector. Se une como “{person}” (@{handle})",
     "refuse": "rechazar a quien pide unirse a “{workspace}” como “{person}”",
     "remove": "quitar a @{handle} de “{workspace}” (“{person}”)",
+    "take_down_person": "retirar un mensaje de “{person}” (@{handle}) en “{channel}” de “{workspace}”",
+    "take_down_agent": "retirar un mensaje de un agente en “{channel}” de “{workspace}”",
     "leave": "salir de “{workspace}” definitivamente"
   },
   "fr": {
@@ -75,6 +85,8 @@
     "admit_viewer": "admettre uniquement la personne qui vous a lu {code} dans « {workspace} » avec le rôle de lecteur. Elle rejoint sous le nom « {person} » (@{handle})",
     "refuse": "refuser la personne qui demande à rejoindre « {workspace} » sous le nom « {person} »",
     "remove": "retirer @{handle} de « {workspace} » (« {person} »)",
+    "take_down_person": "retirer un message de « {person} » (@{handle}) dans « {channel} » de « {workspace} »",
+    "take_down_agent": "retirer un message d’un agent dans « {channel} » de « {workspace} »",
     "leave": "quitter « {workspace} » définitivement"
   },
   "pt": {
@@ -88,6 +100,8 @@
     "admit_viewer": "admitir somente quem leu {code} para você em “{workspace}” com a função de leitor. Essa pessoa entra como “{person}” (@{handle})",
     "refuse": "recusar quem pede para entrar em “{workspace}” como “{person}”",
     "remove": "remover @{handle} de “{workspace}” (“{person}”)",
+    "take_down_person": "remover uma mensagem de “{person}” (@{handle}) em “{channel}” de “{workspace}”",
+    "take_down_agent": "remover uma mensagem de um agente em “{channel}” de “{workspace}”",
     "leave": "sair de “{workspace}” definitivamente"
   }
 }
