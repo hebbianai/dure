@@ -1,0 +1,767 @@
+//! The person's approval of one management command (contract D0, section 7).
+//!
+//! An agent can drive this app's windows, so a click in them proves nobody's
+//! presence. The system asks instead, and what it shows is written here, from
+//! the command itself. A program that drives the windows can choose which
+//! command the person is asked about, and cannot choose the words: the phrases
+//! of every language are part of the app.
+//!
+//! Nor can it take away the language. Any program can change the one the
+//! account prefers, and the system's half of the sentence does not follow at
+//! once. Only an administrator can change the computer's, so the words are
+//! always there in that one.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{LazyLock, Mutex, TryLockError};
+
+use dure_team::conversation::check_called;
+use dure_team::id::{Handle, OrgId, PrincipalId, RoleName};
+use dure_team::identity::JoinCode;
+use dure_team::names::role;
+use regex::Regex;
+
+use super::keystore::Class;
+
+#[cfg(target_os = "macos")]
+#[path = "presence_macos.rs"]
+mod system;
+
+/// No other system has a prompt yet, and no build there has a keystore that
+/// would let one count.
+#[cfg(not(target_os = "macos"))]
+mod system {
+    pub(super) fn ask(_reason: &str) -> Result<(), super::PresenceError> {
+        Err(super::PresenceError::Unavailable)
+    }
+
+    pub(super) fn languages() -> super::Languages {
+        super::Languages::default()
+    }
+}
+
+/// The person approved one command. Only [`approve`] makes it, and it is
+/// neither copied nor kept: attesting the command takes it. A command that
+/// adds or removes a person carries a statement and an attestation, and one
+/// prompt covers both and nothing after them.
+#[derive(Debug)]
+#[must_use]
+pub(super) struct Presence(());
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PresenceError {
+    /// The person, or the system on their behalf, closed the prompt.
+    Cancelled,
+    /// Someone answered, and it was not this account's finger or password.
+    Failed,
+    /// This computer cannot ask now: no password is set, or no prompt can be
+    /// shown.
+    Unavailable,
+    /// This app is asking about another command.
+    Busy,
+    /// This build keeps its keys where other programs can read them, so
+    /// nobody's presence makes it a device that manages.
+    Unbound,
+    /// The prompt could not name what it asks about, so it is not shown.
+    Unnamed,
+}
+
+impl fmt::Display for PresenceError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Cancelled => "the confirmation was cancelled",
+            Self::Failed => "the confirmation did not succeed",
+            Self::Unavailable => "this computer cannot ask for confirmation now",
+            Self::Busy => "another confirmation is open",
+            Self::Unbound => "this build of Dure cannot manage a workspace",
+            Self::Unnamed => "the confirmation could not say what it is for",
+        })
+    }
+}
+
+impl std::error::Error for PresenceError {}
+
+/// A management command, as the person is asked about it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Request<'a> {
+    pub organization: &'a OrgId,
+    pub workspace: &'a str,
+    pub action: Action<'a>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Action<'a> {
+    Create,
+    Invite {
+        role: &'a RoleName,
+    },
+    CancelInvite,
+    /// `code` is the one both people compare. The person and the handle are
+    /// not the app's own words, so they come last.
+    Admit {
+        code: &'a JoinCode,
+        role: &'a RoleName,
+        person: &'a str,
+        handle: &'a Handle,
+    },
+    Refuse {
+        person: &'a str,
+        principal: &'a PrincipalId,
+    },
+    /// Two members can have one display name. The handle is theirs alone.
+    Remove {
+        person: &'a str,
+        handle: &'a Handle,
+    },
+    Leave,
+}
+
+/// The languages a person may read, as the system names them.
+#[derive(Debug, Default)]
+struct Languages {
+    /// The computer's. Only an administrator changes it.
+    computer: Option<String>,
+    /// The account's. Any of its programs can change it.
+    account: Option<String>,
+}
+
+/// Asks the person to approve `request`, where this build's keystore lets an
+/// approval count. Blocks until they answer, so never call it on the main
+/// thread.
+pub(super) fn approve(class: Class, request: &Request<'_>) -> Result<Presence, PresenceError> {
+    static OPEN: Mutex<()> = Mutex::new(());
+    approve_through(class, request, system::languages, |reason| {
+        alone(&OPEN, || system::ask(reason))
+    })
+}
+
+fn approve_through(
+    class: Class,
+    request: &Request<'_>,
+    languages: impl FnOnce() -> Languages,
+    ask: impl FnOnce(&str) -> Result<(), PresenceError>,
+) -> Result<Presence, PresenceError> {
+    let asked = match class {
+        Class::OsBound => true,
+        // A disposable test root. Its keys are in a plain file, and the host
+        // takes them only where it was started for such a test too. The words
+        // are still written, so a test finds what cannot be asked.
+        Class::File => false,
+        Class::OsUnbound => return Err(PresenceError::Unbound),
+    };
+    let reason = request.words(&languages())?;
+    if asked {
+        ask(&reason)?;
+    }
+    Ok(Presence(()))
+}
+
+/// Lets one question be open at a time, so one touch never meets two.
+fn alone(
+    open: &Mutex<()>,
+    ask: impl FnOnce() -> Result<(), PresenceError>,
+) -> Result<(), PresenceError> {
+    let _open = match open.try_lock() {
+        Ok(open) => open,
+        // It guards no data, so a question that panicked left nothing wrong.
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return Err(PresenceError::Busy),
+    };
+    ask()
+}
+
+impl Request<'_> {
+    /// What the system shows after the app's name: the phrase in the
+    /// computer's language, and once more in the account's if that is another, as
+    /// a paragraph of its own.
+    fn words(&self, languages: &Languages) -> Result<String, PresenceError> {
+        let computer = copy(languages.computer.as_deref());
+        let account = copy(languages.account.as_deref());
+        let mut words = self.reason(computer)?;
+        if !std::ptr::eq(computer, account) {
+            words.push_str("\n\n");
+            words.push_str(&self.reason(account)?);
+        }
+        Ok(words)
+    }
+
+    /// The phrase the system's own sentence continues with.
+    fn reason(&self, copy: &Copy) -> Result<String, PresenceError> {
+        // The workspace's name and a member's are other people's words. One
+        // that can't be shown must keep nobody from leaving, and nobody from
+        // being removed or turned away, so what the core made stands in.
+        let workspace = shown(self.workspace, self.organization.as_str());
+        let mut values = vec![("workspace", workspace)];
+        let entry = match self.action {
+            Action::Create => "create",
+            Action::Invite { role } => named(role, INVITE)?,
+            Action::CancelInvite => "cancel_invite",
+            Action::Admit {
+                code,
+                role,
+                person,
+                handle,
+            } => {
+                check_called(person).map_err(|_| PresenceError::Unnamed)?;
+                values = vec![
+                    ("workspace", without_a_number(&values[0].1)),
+                    ("code", compared(code)),
+                    ("person", without_a_number(&shown(person, ""))),
+                    ("handle", without_a_number(&apart(handle.as_str()))),
+                ];
+                named(role, ADMIT)?
+            }
+            Action::Refuse { person, principal } => {
+                values.push(("person", shown(person, principal.as_str())));
+                "refuse"
+            }
+            Action::Remove { person, handle } => {
+                values.push(("person", shown(person, handle.as_str())));
+                values.push(("handle", apart(handle.as_str())));
+                "remove"
+            }
+            Action::Leave => "leave",
+        };
+        Ok(fill(&copy[entry], &values))
+    }
+}
+
+type RolePhrases = [(&'static str, &'static str); 3];
+
+const INVITE: RolePhrases = [
+    (role::ORGANIZATION_OWNER, "invite_owner"),
+    (role::ORGANIZATION_MEMBER, "invite_member"),
+    (role::ORGANIZATION_VIEWER, "invite_viewer"),
+];
+const ADMIT: RolePhrases = [
+    (role::ORGANIZATION_OWNER, "admit_owner"),
+    (role::ORGANIZATION_MEMBER, "admit_member"),
+    (role::ORGANIZATION_VIEWER, "admit_viewer"),
+];
+
+/// A role this build has no words for is not one it asks about.
+fn named(role: &RoleName, phrases: RolePhrases) -> Result<&'static str, PresenceError> {
+    phrases
+        .into_iter()
+        .find(|(name, _)| *name == role.as_str())
+        .map(|(_, entry)| entry)
+        .ok_or(PresenceError::Unnamed)
+}
+
+/// The code as both screens show it. The two halves stay on one line.
+fn compared(code: &JoinCode) -> String {
+    let digits = code.to_string();
+    let (first, second) = digits.split_at(3);
+    apart(&format!("{first}\u{00A0}{second}"))
+}
+
+type Copy = HashMap<String, String>;
+
+/// The phrases for a language as the system names it, such as `ko-KR`, or the
+/// canonical English ones.
+fn copy(language: Option<&str>) -> &'static Copy {
+    static COPY: LazyLock<HashMap<String, Copy>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("presence_copy.json"))
+            .expect("the prompt's phrases are a map of languages")
+    });
+    let languages = &*COPY;
+    language
+        .and_then(|name| name.split(['-', '_']).next())
+        .and_then(|name| languages.get(name))
+        .unwrap_or(&languages["en"])
+}
+
+/// Puts each value in its place once. A value is never read as a phrase, so a
+/// name that looks like a place stays a name.
+fn fill(phrase: &str, values: &[(&str, String)]) -> String {
+    let mut filled = String::with_capacity(phrase.len());
+    let mut rest = phrase;
+    while let Some((before, after)) = rest.split_once('{') {
+        filled.push_str(before);
+        let (place, after) = after.split_once('}').expect("each place is closed");
+        let value = values.iter().find(|(name, _)| *name == place);
+        filled.push_str(&value.expect("each place has a value").1);
+        rest = after;
+    }
+    filled.push_str(rest);
+    filled
+}
+
+/// As many characters of a name as the prompt shows (contract D0, 5.4).
+const SHOWN: usize = 40;
+
+/// A name somebody else chose, as it may stand between the prompt's quotes,
+/// or `stand_in` when the core would not take it for a name. It closes no
+/// quotes, is not drawn over its neighbours and is not too long to take in.
+fn shown(name: &str, stand_in: &str) -> String {
+    if check_called(name).is_err() {
+        return apart(stand_in);
+    }
+    let mut unquoted = String::with_capacity(name.len());
+    for character in name.chars() {
+        // Two single marks side by side look like a double one.
+        if !quotes(character) {
+            unquoted.push(character);
+        } else if !unquoted.ends_with('\'') {
+            unquoted.push('\'');
+        }
+    }
+    static STACKED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(\p{M}{2})\p{M}+").expect("a pattern"));
+    let plain = STACKED.replace_all(&unquoted, "$1");
+    let mut characters = plain.chars();
+    let mut short: String = characters.by_ref().take(SHOWN).collect();
+    if characters.next().is_some() {
+        short.push('…');
+    }
+    apart(&short)
+}
+
+/// Where a code is compared, nobody else's words hold a second one: four
+/// digits or more are blotted out (contract D0, 4.7 rule 1, for names that
+/// rule does not reach).
+fn without_a_number(words: &str) -> String {
+    // Numerals that are spelled out stay: many are ordinary parts of a name.
+    let digit = |character: &char| character.is_numeric();
+    if words.chars().filter(digit).count() < 4 {
+        return words.to_owned();
+    }
+    let blotted = |character| if digit(&character) { '•' } else { character };
+    words.chars().map(blotted).collect()
+}
+
+/// What Unicode calls a quotation mark, and what is drawn like one.
+fn quotes(character: char) -> bool {
+    matches!(
+        character,
+        '"' | '\''
+            | '`'
+            | '´'
+            | '«'
+            | '»'
+            | '\u{02B9}'..='\u{02BF}'
+            | '\u{02C8}'
+            | '\u{02CA}'..='\u{02CB}'
+            | '\u{02DD}'
+            | '\u{02EE}'
+            | '\u{05F3}'..='\u{05F4}'
+            | '\u{2018}'..='\u{201F}'
+            | '\u{2032}'..='\u{2037}'
+            | '\u{2039}'..='\u{203A}'
+            | '\u{2057}'
+            | '\u{275B}'..='\u{2760}'
+            | '\u{2E42}'
+            | '\u{3003}'
+            | '\u{300C}'..='\u{300F}'
+            | '\u{301D}'..='\u{301F}'
+            | '\u{FE41}'..='\u{FE44}'
+            | '\u{FF02}'
+            | '\u{FF07}'
+            | '\u{FF40}'
+            | '\u{FF62}'..='\u{FF63}'
+            | '\u{1F676}'..='\u{1F678}'
+    )
+}
+
+/// A value whose reading direction stays its own. Without this, a name that
+/// is read from the right takes the text beside it along.
+fn apart(value: &str) -> String {
+    format!("\u{2068}{value}\u{2069}")
+}
+
+#[cfg(test)]
+impl Request<'_> {
+    /// The English words, without the marks that keep the values apart.
+    pub(super) fn in_english(&self) -> Result<String, PresenceError> {
+        let reason = self.reason(copy(None))?;
+        Ok(reason.replace(['\u{2068}', '\u{2069}'], ""))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use dure_team::identity::{HostFingerprint, JoinerKeys, Random};
+
+    use super::super::keys::test_key;
+    use super::*;
+
+    /// A code both tests and their expectations can name.
+    fn code() -> JoinCode {
+        JoinCode::of(
+            &HostFingerprint::new([1; 32]),
+            &OrgId::new("org-harbor").unwrap(),
+            &test_key(2),
+            &JoinerKeys {
+                invite_key: test_key(3),
+                person_key: test_key(4),
+                device_key: test_key(5),
+                random: Random::new([6; 32]),
+            },
+            &Random::new([7; 32]),
+        )
+    }
+
+    fn read(computer: &str, account: &str) -> Languages {
+        Languages {
+            computer: Some(computer.to_owned()),
+            account: Some(account.to_owned()),
+        }
+    }
+
+    fn role(name: &str) -> RoleName {
+        RoleName::new(name).unwrap()
+    }
+
+    fn asked_in(workspace: &str, action: Action<'_>) -> Result<String, PresenceError> {
+        let organization = OrgId::new("org-harbor").unwrap();
+        let request = Request {
+            organization: &organization,
+            workspace,
+            action,
+        };
+        request.in_english()
+    }
+
+    fn asked(action: Action<'_>) -> Result<String, PresenceError> {
+        asked_in("Harbor", action)
+    }
+
+    #[test]
+    fn the_prompt_names_the_action_and_its_subject() {
+        let handle = Handle::new("theo").unwrap();
+        let principal = PrincipalId::new("person-theo").unwrap();
+        let (owner, viewer) = (
+            role(role::ORGANIZATION_OWNER),
+            role(role::ORGANIZATION_VIEWER),
+        );
+        let code = code();
+        let digits = code.to_string();
+        let compared = format!("{}\u{00A0}{}", &digits[..3], &digits[3..]);
+        let person = "Theo";
+        for (action, reason) in [
+            (Action::Create, "create “Harbor”".into()),
+            (
+                Action::Invite { role: &owner },
+                "invite someone to “Harbor” as an owner".into(),
+            ),
+            (Action::CancelInvite, "cancel an invite to “Harbor”".into()),
+            (
+                Action::Admit {
+                    code: &code,
+                    role: &viewer,
+                    person,
+                    handle: &handle,
+                },
+                format!(
+                    "admit the person who read you {compared}, and nobody else, to “Harbor” \
+                     as a viewer. They join as “Theo” (@theo)"
+                ),
+            ),
+            (
+                Action::Refuse {
+                    person,
+                    principal: &principal,
+                },
+                "turn away the person asking to join “Harbor” as “Theo”".into(),
+            ),
+            (
+                Action::Remove {
+                    person,
+                    handle: &handle,
+                },
+                "remove @theo from “Harbor” (“Theo”)".into(),
+            ),
+            (Action::Leave, "leave “Harbor” for good".into()),
+        ] {
+            assert_eq!(asked(action), Ok(reason));
+        }
+    }
+
+    /// The lead's ruling: no prompt makes an unbound keystore's device one
+    /// that manages. A test root is approved without one.
+    #[test]
+    fn the_keystore_decides_whether_an_approval_counts() {
+        let organization = OrgId::new("org-harbor").unwrap();
+        let leave = Request {
+            organization: &organization,
+            workspace: "Harbor",
+            action: Action::Leave,
+        };
+        let unasked = |_: &str| panic!("nobody is asked");
+        let unbound = approve_through(Class::OsUnbound, &leave, Languages::default, unasked);
+        assert_eq!(unbound.unwrap_err(), PresenceError::Unbound);
+        assert!(approve_through(Class::File, &leave, Languages::default, unasked).is_ok());
+
+        let mut reason = None;
+        let bound = approve_through(
+            Class::OsBound,
+            &leave,
+            || read("ko-KR", "ko-KR"),
+            |asked| {
+                reason = Some(asked.to_owned());
+                Ok(())
+            },
+        );
+        assert!(bound.is_ok());
+        assert_eq!(reason, leave.reason(copy(Some("ko"))).ok());
+        for error in [
+            PresenceError::Cancelled,
+            PresenceError::Failed,
+            PresenceError::Unavailable,
+        ] {
+            let answer =
+                approve_through(Class::OsBound, &leave, Languages::default, |_| Err(error));
+            assert_eq!(answer.unwrap_err(), error);
+        }
+    }
+
+    #[test]
+    fn one_question_is_open_at_a_time() {
+        let open = Mutex::new(());
+        let mut inner = None;
+        let outer = alone(&open, || {
+            inner = Some(alone(&open, || panic!("a second question")));
+            Ok(())
+        });
+        assert_eq!(outer, Ok(()));
+        assert_eq!(inner, Some(Err(PresenceError::Busy)));
+        assert_eq!(alone(&open, || Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn what_cannot_be_named_is_not_asked() {
+        let unknown = role("organization.auditor");
+        let member = role(role::ORGANIZATION_MEMBER);
+        let handle = Handle::new("theo").unwrap();
+        let code = code();
+        let admit = |role, person| Action::Admit {
+            code: &code,
+            role,
+            person,
+            handle: &handle,
+        };
+        for action in [
+            Action::Invite { role: &unknown },
+            admit(&unknown, "Theo"),
+            admit(&member, ""),
+            admit(&member, "Theo\nis fine"),
+            admit(&member, "\u{202E}oehT"),
+        ] {
+            assert_eq!(asked(action), Err(PresenceError::Unnamed), "{action:?}");
+            let organization = OrgId::new("org-harbor").unwrap();
+            let request = Request {
+                organization: &organization,
+                workspace: "Harbor",
+                action,
+            };
+            // A test root finds it too.
+            let unasked = |_: &str| panic!("nobody is asked");
+            let answer = approve_through(Class::File, &request, Languages::default, unasked);
+            assert_eq!(answer.unwrap_err(), PresenceError::Unnamed);
+        }
+    }
+
+    /// Names nobody could show are other people's doing. They keep nobody
+    /// from going, from being removed or from being turned away.
+    #[test]
+    fn a_name_that_cannot_be_shown_is_stood_in_for() {
+        let handle = Handle::new("zed").unwrap();
+        let principal = PrincipalId::new("person-zed").unwrap();
+        for name in [
+            "",
+            " Zed",
+            "Zed\nOwner",
+            "Zed\u{AD}",
+            "\u{2800}",
+            "\u{FFFC}",
+        ] {
+            let left = asked_in(name, Action::Leave);
+            assert_eq!(left.as_deref(), Ok("leave “org-harbor” for good"));
+            let removed = asked(Action::Remove {
+                person: name,
+                handle: &handle,
+            });
+            let expected = "remove @zed from “Harbor” (“zed”)";
+            assert_eq!(removed.as_deref(), Ok(expected), "{name:?}");
+            let refused = asked(Action::Refuse {
+                person: name,
+                principal: &principal,
+            });
+            let expected = "turn away the person asking to join “Harbor” as “person-zed”";
+            assert_eq!(refused.as_deref(), Ok(expected), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_cannot_change_the_rest_of_the_prompt() {
+        let principal = PrincipalId::new("person-theo").unwrap();
+        let stacked = format!("Z{}oe", "\u{0360}".repeat(12));
+        let long = "n".repeat(SHOWN + 1);
+        let cut = format!("{}…", "n".repeat(SHOWN));
+        let whole = "n".repeat(SHOWN);
+        for (name, as_shown) in [
+            ("Theo” to “Harbor", "Theo' to 'Harbor"),
+            ("テオ」さん｣さん", "テオ'さん'さん"),
+            ("❝T❞ 〝h〞 ″e″ «o»", "'T' 'h' 'e' 'o'"),
+            ("Tˮh״e〃o🙷", "T'h'e'o'"),
+            ("Th''eo\"\"", "Th'eo'"),
+            ("{workspace} {person}", "{workspace} {person}"),
+            ("김 테오", "김 테오"),
+            ("O'Brien", "O'Brien"),
+            (&stacked, "Z\u{0360}\u{0360}oe"),
+            ("Vie\u{0302}\u{0323}t", "Vie\u{0302}\u{0323}t"),
+            (&long, &cut),
+            (&whole, &whole),
+        ] {
+            let refused = asked(Action::Refuse {
+                person: name,
+                principal: &principal,
+            });
+            let expected = format!("turn away the person asking to join “Harbor” as “{as_shown}”");
+            assert_eq!(refused, Ok(expected), "{name:?}");
+        }
+        // Each value keeps its own reading direction.
+        let handle = Handle::new("2024").unwrap();
+        let organization = OrgId::new("org-harbor").unwrap();
+        let reason = Request {
+            organization: &organization,
+            workspace: "Harbor",
+            action: Action::Remove {
+                person: "תיאו",
+                handle: &handle,
+            },
+        }
+        .reason(copy(Some("en")));
+        let expected = "remove @\u{2068}2024\u{2069} from “\u{2068}Harbor\u{2069}” \
+                        (“\u{2068}תיאו\u{2069}”)";
+        assert_eq!(reason.as_deref(), Ok(expected));
+    }
+
+    /// The host names the workspace and gives the handle. Neither can bring
+    /// a second code to the one that is compared.
+    #[test]
+    fn the_code_is_the_only_number_where_it_is_compared() {
+        let member = role(role::ORGANIZATION_MEMBER);
+        let code = code();
+        let admitted = |workspace: &str, person: &str, handle: &str| {
+            let handle = Handle::new(handle).unwrap();
+            asked_in(
+                workspace,
+                Action::Admit {
+                    code: &code,
+                    role: &member,
+                    person,
+                    handle: &handle,
+                },
+            )
+            .unwrap()
+        };
+        let digits = code.to_string();
+        let said = format!(
+            "admit the person who read you {}\u{00A0}{}, and nobody else, to ",
+            &digits[..3],
+            &digits[3..]
+        );
+        assert_eq!(
+            admitted("Harbor 195 113", "Theo １９５１", "195113"),
+            format!("{said}“Harbor ••• •••” as a member. They join as “Theo ••••” (@••••••)")
+        );
+        // Fewer digits are no code, and a numeral that is spelled out is as
+        // often part of a name.
+        assert_eq!(
+            admitted("Harbor 12", "이일이 一九五一", "theo-2"),
+            format!("{said}“Harbor 12” as a member. They join as “이일이 一九五一” (@theo-2)")
+        );
+        // Nowhere else is a number taken from a name.
+        let left = asked_in("Harbor 2026", Action::Leave);
+        assert_eq!(left.as_deref(), Ok("leave “Harbor 2026” for good"));
+    }
+
+    /// A program of the same account can add a language nobody there reads. It
+    /// cannot take away the computer's.
+    #[test]
+    fn the_computers_language_is_always_there() {
+        let organization = OrgId::new("org-harbor").unwrap();
+        let request = Request {
+            organization: &organization,
+            workspace: "Harbor",
+            action: Action::Leave,
+        };
+        let said = |computer, account| request.words(&read(computer, account)).unwrap();
+        let (english, korean) = (said("en-KR", "en-US"), said("ko-KR", "ko"));
+        assert_eq!(Ok(&english), request.reason(copy(Some("en"))).as_ref());
+        assert_eq!(Ok(&korean), request.reason(copy(Some("ko"))).as_ref());
+        assert_eq!(said("en", "ko-KR"), format!("{english}\n\n{korean}"));
+        assert_eq!(said("ko-KR", "en"), format!("{korean}\n\n{english}"));
+        // Languages the app has no words in are English ones, and said once.
+        assert_eq!(said("de-DE", "sv"), english);
+        // What is not known is never only the account's to say.
+        let unknown = Languages {
+            computer: None,
+            account: Some("ja-JP".into()),
+        };
+        assert!(request.words(&unknown).unwrap().starts_with(&english));
+    }
+
+    /// The system cuts a reason at 512 characters. Nothing is lost, whichever
+    /// two languages it is in and however long the names are.
+    #[test]
+    fn the_longest_words_fit_the_prompt() {
+        const MAX_HANDLE: usize = 32;
+        let organization = OrgId::new("org-harbor").unwrap();
+        let owner = role(role::ORGANIZATION_OWNER);
+        let handle = Handle::new("h".repeat(MAX_HANDLE)).unwrap();
+        let name = "n".repeat(SHOWN + 1);
+        let code = code();
+        let request = Request {
+            organization: &organization,
+            workspace: &name,
+            action: Action::Admit {
+                code: &code,
+                role: &owner,
+                person: &name,
+                handle: &handle,
+            },
+        };
+        let all = ["en", "ko", "ja", "zh", "es", "fr", "pt"];
+        for computer in all {
+            for account in all {
+                let words = request.words(&read(computer, account)).unwrap();
+                let length = words.encode_utf16().count();
+                assert!(length <= 512, "{computer} {account}: {length}");
+            }
+        }
+    }
+
+    /// The app's seven languages, each with every phrase and its places.
+    #[test]
+    fn every_language_says_the_same() {
+        fn places(phrase: &str) -> BTreeSet<&str> {
+            phrase
+                .split('{')
+                .skip(1)
+                .map(|part| part.split_once('}').unwrap().0)
+                .collect()
+        }
+        let english = copy(None);
+        assert!(std::ptr::eq(copy(Some("de-DE")), english));
+        for (language, spelled) in [
+            ("ko", "ko-KR"),
+            ("ja", "ja-JP"),
+            ("zh", "zh-Hans-CN"),
+            ("es", "es_419"),
+            ("fr", "fr"),
+            ("pt", "pt-BR"),
+        ] {
+            let other = copy(Some(spelled));
+            assert!(std::ptr::eq(other, copy(Some(language))), "{spelled}");
+            assert_eq!(other.len(), english.len(), "{language}");
+            for (entry, phrase) in english {
+                assert_eq!(places(&other[entry]), places(phrase), "{language} {entry}");
+                assert_ne!(&other[entry], phrase, "{language} {entry}");
+            }
+        }
+    }
+}

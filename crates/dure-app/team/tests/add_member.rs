@@ -64,24 +64,11 @@ fn a_member_of_a_private_channel_puts_another_person_in_it() {
 
     // She is told she is in, and so is whoever was there.
     for watcher in ["prn-zoe", "prn-theo"] {
-        let watched = match world.ask(
-            watcher,
-            Query::Watch {
-                after: 0,
-                limit: 200,
-            },
-        ) {
-            Ok(Answer::Watched(watched)) => watched,
-            other => panic!("watched: {other:?}"),
+        let entered = Event::Entered {
+            conversation: conversation("plans"),
+            principal: principal("prn-zoe"),
         };
-        let entered = watched.events.iter().any(|sent| {
-            sent.event
-                == Event::Entered {
-                    conversation: conversation("plans"),
-                    principal: principal("prn-zoe"),
-                }
-        });
-        assert!(entered, "{watcher}");
+        assert!(world.told(watcher, 0).contains(&entered), "{watcher}");
     }
 
     // Mina owns the organization, and that alone opens no private channel

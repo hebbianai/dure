@@ -411,6 +411,7 @@ mod tests {
             facts: &store,
             organization: &organization,
             keys: &crate::memory::NoKeys,
+            cursors: &crate::memory::PlainCursors,
             route: store.route(),
         };
         let check = |request: Request<'_>, name: &Value, expected: Option<(&str, &str, Kept)>| {
@@ -565,7 +566,7 @@ mod tests {
                 recorded("file.read", "plans", Kept::OthersOnce),
             ),
             (
-                json!({"read": "watch", "after": 0, "limit": 1}),
+                json!({"read": "watch", "limit": 1}),
                 recorded("organization.read", org, Kept::OthersOnce),
             ),
             (
