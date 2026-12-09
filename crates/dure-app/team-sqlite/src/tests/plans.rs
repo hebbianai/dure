@@ -290,7 +290,9 @@ async fn a_page_of_members_costs_the_same_whatever_else_there_is() {
     stored(&store, rows.into_iter().map(Change::AddRelation).collect())
         .await
         .expect("stored");
-    in_use(&store, "prn-eve", 0, 10).await;
+    // Eight in use, as many as a question about her is asked on: one more
+    // asked would cost more below.
+    in_use(&store, "prn-eve", 0, 7).await;
 
     let work = || {
         let query = Query::ChannelMembers {
@@ -381,6 +383,6 @@ async fn a_page_of_members_costs_the_same_whatever_else_there_is() {
         "with more rows behind the page"
     );
 
-    in_use(&store, "prn-eve", 10, 40).await;
+    in_use(&store, "prn-eve", 7, 40).await;
     assert_eq!(measured(work().await), first, "with more of Eve's devices");
 }
