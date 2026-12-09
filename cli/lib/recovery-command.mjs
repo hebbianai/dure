@@ -6,6 +6,7 @@ import {
 } from "./backend-transport.mjs";
 import { formatRegisteredAccounts, readRegisteredAccounts } from "./recovery-accounts.mjs";
 import { RECOVERY_BOUNDARY_CAPABILITY } from "./recovery-pin.mjs";
+import { resolveRunAgent } from "./run-agent-selection.mjs";
 import {
   RECOVERY_WAITS_BODY,
   RECOVERY_WAITS_CAPABILITY,
@@ -18,9 +19,13 @@ const RECOVERY_HELP = `dure recovery — automatic account recovery on the ownin
   dure recovery put PROVIDER --enabled true|false --accounts JSON
                             --expected-revision N [--continue-after-reset true|false]
                             [--groups JSON] [--idempotency-key KEY] [--backend ID]
-  dure recovery status AGENT_ID [--backend ID]
+  dure recovery status AGENT [--backend ID]
   dure recovery waits [--backend ID]
   dure recovery observe --observations JSON [--backend ID]
+
+AGENT is an Agent's name, project/name, Agent ID, Session ID or Run operation ID,
+selected as dure runs selects it. A selector no Agent on the backend matches,
+or that several match, is refused with the commands that select each candidate.
 
 get lists each registered login once with its account IDs, its policy name,
 for the local backend its profile directory, and what the backend observes on
@@ -168,24 +173,25 @@ export function parseRecoveryCommand(args) {
     body = { schemaVersion: 1, observations };
   } else if (action === "waits") {
     body = RECOVERY_WAITS_BODY;
-  } else {
-    body = { schemaVersion: 1, agentId: target };
   }
   return {
     action, backend: options["--backend"], body, json,
+    // status reads the Agent the selector resolves to on the selected backend.
+    ...(action === "status" ? { selector: target } : {}),
     operation: action === "status" ? "agent_recovery.read"
       : action === "waits" ? RECOVERY_WAITS_OPERATION
       : `provider_recovery.${action === "observe" ? "observe_usage" : action}`,
     requiredCapabilities: action === "waits" ? [RECOVERY_WAITS_CAPABILITY]
       : ["account_recovery.v1",
-        ...(body.continueAfterReset ? ["account_recovery.continue_after_reset.v1"] : []),
-        ...(body.groups ? [RECOVERY_BOUNDARY_CAPABILITY] : [])],
+        ...(body?.continueAfterReset ? ["account_recovery.continue_after_reset.v1"] : []),
+        ...(body?.groups ? [RECOVERY_BOUNDARY_CAPABILITY] : [])],
   };
 }
 
 export async function runRecoveryCommand(args, {
   resolveBackend,
   requestBackend = performBackendProfileRequest,
+  loadRegistry = () => ({ state: "absent", agents: [] }),
   output = (text) => process.stdout.write(`${text}\n`),
   environment = process.env,
   homeDirectory = homedir(),
@@ -196,13 +202,25 @@ export async function runRecoveryCommand(args, {
     output(RECOVERY_HELP);
     return true;
   }
+  // Outside the try: the CLI's refusal to read the Agent list ends the command.
+  const registry = command.action === "status" ? loadRegistry() : undefined;
   try {
     const backend = await resolveBackend({ backend: command.backend,
       backendSpecified: command.backend !== undefined });
     if (backend.error) throw backend.error;
     if (command.action !== "get") {
+      let body = command.body;
+      if (command.action === "status") {
+        const resolved = await resolveRunAgent({ selector: command.selector, registry, backend, requestBackend,
+          retry: (agentId) => ["recovery", "status", agentId, "--backend", backend.profile.id] });
+        if (resolved.error) {
+          output(JSON.stringify({ schemaVersion: 1, error: resolved.error }));
+          return false;
+        }
+        body = { schemaVersion: 1, agentId: (resolved.run ?? resolved.agent).agentId };
+      }
       const response = await requestBackend(backend.profile, {
-        operation: command.operation, body: command.body,
+        operation: command.operation, body,
         requiredCapabilities: command.requiredCapabilities,
       }, backend.transportOptions);
       output(JSON.stringify(response.result));
