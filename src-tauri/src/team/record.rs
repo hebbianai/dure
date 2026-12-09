@@ -17,7 +17,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use dure_team::id::{DeviceId, KeystoreClass, OrgId, PrincipalId};
-use dure_team::identity::{KeyUses, PublicKey, Seen};
+use dure_team::identity::{KeyUses, LogHead, PublicKey, Seen};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -75,7 +75,7 @@ pub struct Host {
 }
 
 /// What moves while the device takes part.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Progress {
     /// What it knows of how often its device key proved itself.
@@ -89,6 +89,22 @@ pub struct Progress {
     /// log it read (D0 4.1). It only grows, and it is read with every log
     /// the app reads from then on.
     pub seen: Seen,
+    /// The newest entry of the log this app followed. A host whose log does
+    /// not reach it, or has another entry there, shows less than this app
+    /// saw: its reading is not the log's end.
+    pub head: LogHead,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self {
+            uses: KeyUses::default(),
+            noticed: 0,
+            told: 0,
+            seen: Seen::default(),
+            head: LogHead::START,
+        }
+    }
 }
 
 impl Progress {
@@ -2017,6 +2033,7 @@ mod tests {
                         "noticed": 0,
                         "told": 0,
                         "seen": { "tookEffect": [], "passedOver": [], "gone": [], "named": [] },
+                        "head": { "seq": 0, "hash": "0".repeat(64) },
                     },
                 },
                 "seal": null,

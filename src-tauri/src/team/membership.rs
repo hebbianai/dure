@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use dure_team::host::{Answer, Hello, Query, Refusal};
 use dure_team::identity::{
-    Broken, DeviceCertificate, LogEntry, Membership, MembershipLog, PersonRef, Seen, Trust,
+    Broken, DeviceCertificate, LogEntry, LogHead, Membership, MembershipLog, PersonRef, Seen, Trust,
 };
 use serde_json::Value;
 
@@ -54,6 +54,10 @@ pub enum Why {
     /// What the app has seen would pass what its record can keep: a host
     /// that grows it with entries that change nothing.
     TooMuchSeen,
+    /// The host's log does not reach the newest entry this app followed, or
+    /// has another entry there: it went back, or shows another history. What
+    /// it served is incomplete, not the log's end.
+    Behind,
 }
 
 /// The most of `Seen` a reading lets grow, written: well under what a
@@ -232,6 +236,7 @@ impl DeviceClient {
         // that nothing one of them saw makes what the other did not count.
         let began_with = followed.began_with.clone();
         let mut again = None;
+        let mut behind = false;
         self.organizations
             .update_progress(kept, |progress| {
                 if progress.seen != began_with {
@@ -242,6 +247,16 @@ impl DeviceClient {
                 } else {
                     progress.seen = followed.log.seen().clone();
                 }
+                // The newest entry this app followed, in the same write: a log
+                // that does not reach it, or has another entry there, shows
+                // less than the app saw, and the newest stays as it was.
+                let log = again.as_ref().unwrap_or(&followed.log);
+                let known = progress.head;
+                let reaches = known == LogHead::START || log.hash_at(known.seq) == Some(known.hash);
+                if reaches {
+                    progress.head = log.head();
+                }
+                behind = !reaches;
             })
             .map_err(ClientError::from)?;
         if let Some(log) = again {
@@ -269,6 +284,11 @@ impl DeviceClient {
         Ok(match read.broken {
             _ if conflict => Reading::Conflict { head },
             Some(why) => Reading::Broken { head, why },
+            // Not the log's end: what the host did not serve.
+            None if behind => Reading::Broken {
+                head,
+                why: Why::Behind,
+            },
             None => Reading::Read { head },
         })
     }
