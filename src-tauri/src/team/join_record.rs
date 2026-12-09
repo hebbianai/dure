@@ -51,7 +51,11 @@ pub struct OwnInvite {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "state",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum InviteState {
     /// Nobody was answered for it yet.
     Open,
@@ -99,7 +103,11 @@ impl Invites {
     /// ago are dropped first; past [`MAX_INVITES`] none is kept.
     pub fn add(&mut self, invite: OwnInvite, now_ms: u64) -> Result<(), NotKept> {
         self.drop_old(now_ms);
-        if self.0.iter().any(|kept| kept.id == invite.id || kept.key == invite.key) {
+        if self
+            .0
+            .iter()
+            .any(|kept| kept.id == invite.id || kept.key == invite.key)
+        {
             return Err(NotKept::Exists);
         }
         if self.0.len() >= MAX_INVITES {
@@ -402,7 +410,10 @@ pub(super) fn answer(
         principal: principal.clone(),
         answer: Box::new(answer),
     };
-    match client.command(kept, &[JOIN], &command, &fresh_client_id()?)?.document {
+    match client
+        .command(kept, &[JOIN], &command, &fresh_client_id()?)?
+        .document
+    {
         Reply::Done => Ok(()),
         _ => Err(JoinFailed::Unexpected),
     }
@@ -410,7 +421,9 @@ pub(super) fn answer(
 
 /// The key of an invite this app made, as it kept it: never what a host says.
 fn invite_key_of(invites: &Invites, invite: &InviteId) -> Result<PublicKey, JoinFailed> {
-    let kept = invites.find(invite).ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
+    let kept = invites
+        .find(invite)
+        .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
     Ok(kept.key)
 }
 
@@ -451,7 +464,9 @@ pub(super) fn admit(
     let answered = invites
         .answered(&join.invite, principal)
         .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
-    let revealed = join.random.ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
+    let revealed = join
+        .random
+        .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
     let admitted = answered
         .admitted(revealed)
         .ok_or(JoinFailed::NotAllowed(NotAnswered::Request))?;
@@ -472,7 +487,13 @@ pub(super) fn refuse(
     join: &PendingJoin,
 ) -> Result<Reply, JoinFailed> {
     let joiner = join.request.statement.clone();
-    decided(client, kept, state, Management::Refuse { joiner }, &join.invite)
+    decided(
+        client,
+        kept,
+        state,
+        Management::Refuse { joiner },
+        &join.invite,
+    )
 }
 
 /// Takes an invite of this app's back, at the person's prompt.
@@ -488,7 +509,13 @@ pub(super) fn cancel(
         .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?
         .id
         .clone();
-    decided(client, kept, state, Management::CancelInvite { key: *key }, &invite)
+    decided(
+        client,
+        kept,
+        state,
+        Management::CancelInvite { key: *key },
+        &invite,
+    )
 }
 
 /// Asks the person, sends, and decides the invite once the host took it.

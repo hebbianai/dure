@@ -5,7 +5,7 @@
 
 use dure_team::conversation::looks_like;
 use dure_team::host::feature::JOIN;
-use dure_team::host::{Answer, INVITE_LASTS_MS, MAX_PAGE_ITEMS, PendingJoin, Query, Reply};
+use dure_team::host::{Answer, PendingJoin, Query, Reply, INVITE_LASTS_MS, MAX_PAGE_ITEMS};
 use dure_team::id::{OrgId, PrincipalId, ResourceId, RoleName};
 use dure_team::identity::{Membership, MembershipLog, PublicKey};
 use dure_team::names::role;
@@ -179,9 +179,10 @@ pub(super) async fn invites<R: Runtime>(
         let device = state.device()?;
         let kept = device.kept(organization.as_str())?;
         let now = now_ms();
-        let open = kept.joined().invites.iter().filter(|invite| {
-            invite.state != InviteState::Decided && invite.expires_at_ms > now
-        });
+        let open =
+            kept.joined().invites.iter().filter(|invite| {
+                invite.state != InviteState::Decided && invite.expires_at_ms > now
+            });
         Ok(open
             .map(|invite| TeamOpenInvite {
                 key: invite.key.to_string(),
@@ -211,7 +212,9 @@ pub(super) async fn cancel_invite<R: Runtime>(
         let kept = device.kept(organization.as_str())?;
         let client = &device.client;
         followed(client, &kept)?;
-        client.with_sealed_state(&kept, |state| join_record::cancel(client, &kept, state, &key))??;
+        client.with_sealed_state(&kept, |state| {
+            join_record::cancel(client, &kept, state, &key)
+        })??;
         Ok(())
     })
     .await
@@ -243,7 +246,8 @@ pub(super) async fn waiting<R: Runtime>(
             }
         })?;
         let kept = device.kept(organization.as_str())?;
-        client.with_sealed_state(&kept, |state| shown(&kept, state.log, &joins))
+        client
+            .with_sealed_state(&kept, |state| shown(&kept, state.log, &joins))
             .map_err(TeamError::from)
     })
     .await
@@ -324,8 +328,9 @@ pub(super) async fn admit<R: Runtime>(
         let client = &device.client;
         followed(client, &kept)?;
         let join = waiting_join(client, &kept, &principal)?;
-        let reply =
-            client.with_sealed_state(&kept, |state| join_record::admit(client, &kept, state, &join))??;
+        let reply = client.with_sealed_state(&kept, |state| {
+            join_record::admit(client, &kept, state, &join)
+        })??;
         match reply {
             Reply::Confirmed { left_out } => Ok(TeamAdmitted { left_out }),
             _ => Err(TeamError::code(HOST_ERROR)),
@@ -352,13 +357,18 @@ pub(super) async fn refuse<R: Runtime>(
         let client = &device.client;
         followed(client, &kept)?;
         let join = waiting_join(client, &kept, &principal)?;
-        client.with_sealed_state(&kept, |state| join_record::refuse(client, &kept, state, &join))??;
+        client.with_sealed_state(&kept, |state| {
+            join_record::refuse(client, &kept, state, &join)
+        })??;
         Ok(())
     })
     .await
 }
 
-fn organization_and(organization: &str, principal: &str) -> Result<(OrgId, PrincipalId), TeamError> {
+fn organization_and(
+    organization: &str,
+    principal: &str,
+) -> Result<(OrgId, PrincipalId), TeamError> {
     let organization = organization_id(organization)?;
     let principal = PrincipalId::new(principal).map_err(|_| TeamError::code(NOT_ALLOWED))?;
     Ok((organization, principal))
