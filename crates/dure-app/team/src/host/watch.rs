@@ -14,7 +14,7 @@ use std::ops::RangeInclusive;
 use serde::{Deserialize, Serialize};
 
 use super::log::{Happened, LogEntry};
-use super::page::Filling;
+use super::page::{Filling, page_limit};
 use super::{Caller, Host, HostFacts, Refusal};
 use crate::admission::CLOCK_SLACK_MS;
 use crate::conversation::{Conversation, Message, Reaction};
@@ -22,9 +22,6 @@ use crate::frame::Cursor;
 use crate::id::{DeviceId, OrgId, PrincipalId, ResourceId};
 use crate::names::action;
 use crate::policy::{Actor, Context, MAX_PAGE};
-
-/// The most events of one page.
-pub const MAX_EVENTS: usize = 50;
 
 /// How old a cursor may be and still be gone on from.
 pub const CURSOR_LASTS_MS: i64 = 10 * 60 * 1_000;
@@ -188,7 +185,7 @@ pub(super) fn watch(
         reads: BTreeMap::new(),
         told_members: false,
     };
-    let mut filling = Filling::up_to(limit.clamp(1, MAX_EVENTS));
+    let mut filling = Filling::up_to(page_limit(limit));
     let mut events = Vec::new();
     let mut told = from;
     let mut waits = None;

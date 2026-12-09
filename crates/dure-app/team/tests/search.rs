@@ -4,11 +4,12 @@ mod support;
 
 use dure_team::conversation::Visibility;
 use dure_team::host::{
-    Answer, Command, Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, Query, Refusal, SearchCursor,
+    Answer, Command, Hits, MAX_PAGE_ITEMS, MAX_SEARCH_BYTES, MAX_SEARCHED, Query, Refusal,
+    SearchCursor,
 };
 use dure_team::id::RelationId;
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::{DenyReason, MAX_PAGE};
+use dure_team::policy::DenyReason;
 use support::world::{NOW, World, agent, caller, conversation, member_row};
 
 fn search(text: &str, id: Option<&str>, before: Option<SearchCursor>, limit: usize) -> Query {
@@ -224,12 +225,12 @@ fn hits_come_in_pages_that_follow_one_another() {
 fn a_page_of_hits_holds_only_so_many() {
     let mut world = World::harbor();
     world.channel("prn-mina", "general", Visibility::Open);
-    for nth in 0..=MAX_PAGE {
+    for nth in 0..=MAX_PAGE_ITEMS {
         world.post("prn-mina", "general", None, &format!("plan {nth}"), &[]);
     }
     // One more matches than a page holds, however many are asked for.
     let hits = found(&world, "prn-mina", search("plan", None, None, usize::MAX));
-    assert_eq!(hits.hits.len(), MAX_PAGE);
+    assert_eq!(hits.hits.len(), MAX_PAGE_ITEMS);
     assert!(hits.next.is_some());
     let rest = found(
         &world,

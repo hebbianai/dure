@@ -10,7 +10,7 @@ use dure_team::conversation::Visibility;
 use dure_team::frame::Cursor;
 use dure_team::host::{
     Answer, Caller, Challenge, Command, Founded, Founding, Hello, HostFrame, JoinerFrame,
-    MAX_EVENTS, Newcomer, Outcome, PendingJoin, Query, Refusal, Reply, RequestFrame, Watched,
+    MAX_PAGE_ITEMS, Newcomer, Outcome, PendingJoin, Query, Refusal, Reply, RequestFrame, Watched,
 };
 use dure_team::id::{
     ClientId, DeviceId, DeviceKind, InviteId, KeystoreClass, LimitKind, PrincipalId, ResourceId,
@@ -697,7 +697,7 @@ impl Team {
     pub fn watch(&self, name: &str, cursor: Option<Cursor>) -> Watched {
         let query = Query::Watch {
             cursor,
-            limit: MAX_EVENTS,
+            limit: MAX_PAGE_ITEMS,
         };
         match self.ask(name, &query) {
             Ok(Answer::Watched(watched)) => watched,

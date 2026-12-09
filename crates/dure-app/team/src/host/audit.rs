@@ -15,7 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::page::Filling;
+use super::page::{Filling, page_limit};
 use super::search::searched;
 use super::{Caller, Change, Command, Host, Query, Refusal};
 use crate::admission::{LIMITS, LimitPlace};
@@ -23,7 +23,7 @@ use crate::audit::{AuditEntry, AuditRecord, Denial, GENESIS, MAX_DENIALS_RECORDE
 use crate::id::{InviteId, PrincipalId};
 use crate::identity;
 use crate::names::action;
-use crate::policy::{Actor, Context, DenyReason, MAX_PAGE};
+use crate::policy::{Actor, Context, DenyReason};
 use crate::resource::ResourceRef;
 
 /// What was asked of a host.
@@ -291,7 +291,7 @@ impl Host<'_> {
             &self.organization_ref(),
             context,
         )?;
-        let limit = limit.clamp(1, MAX_PAGE);
+        let limit = page_limit(limit);
         let found = self.facts.audit_after(after, limit + 1);
         let all = found.len();
         let entries = Filling::up_to(limit).fill(found)?;
