@@ -41,8 +41,6 @@ export interface WorkspaceState {
 	timelines: ReadonlyMap<ConversationId, MessageWindow>;
 	/** Keyed by `threadKey`. */
 	threads: ReadonlyMap<string, MessageWindow>;
-	/** The log entry watched up to. */
-	cursor: number;
 	/** A watch gap: what is held may be behind, so read it all again. */
 	stale: boolean;
 }
@@ -59,7 +57,6 @@ export function emptyWorkspace(workspace: JoinedWorkspace): WorkspaceState {
 		members: new Map(),
 		timelines: new Map(),
 		threads: new Map(),
-		cursor: 0,
 		stale: false,
 	};
 }
@@ -340,31 +337,18 @@ export function withReadMark(
 	return { ...state, listed: withEntry(state.listed, conversation, { ...marked, unread: unreadOf(marked) }) };
 }
 
-/** What the watch told, folded in. A gap means entries were passed over:
- * everything held may be behind, so it is read again (`stale`). */
+/** What the watch told, folded in. A gap means something was passed over:
+ * what is held may be behind, so it is read again (`stale`). */
 export function applyWatched(state: WorkspaceState, watched: TeamWatched): WorkspaceState {
-	// After a gap the log may have begun again below the old cursor: what
-	// comes with the gap, and from `next` on, is all new.
-	const from = watched.gap ? 0 : state.cursor;
-	let next = state;
-	for (const { seq, event } of watched.events) {
-		if (seq > from) next = applyEvent(next, event);
-	}
-	return {
-		...next,
-		cursor: watched.gap ? watched.next : Math.max(state.cursor, watched.next),
-		stale: next.stale || watched.gap,
-	};
+	const next = replayEvents(state, watched.events);
+	return { ...next, stale: next.stale || watched.gap };
 }
 
-/** Events applied again after a read's answer: those that came while it
- * was asked for. Each applies the same however often it is applied, so
- * the answer and the events agree whichever came first. */
-export function replayEvents(
-	state: WorkspaceState,
-	events: readonly { seq: number; event: TeamEvent }[],
-): WorkspaceState {
-	return events.reduce((next, { event }) => applyEvent(next, event), state);
+/** Events applied in order. Each applies the same however often it is
+ * applied, so a read's answer and the events that came while it was asked
+ * for agree whichever came first. */
+export function replayEvents(state: WorkspaceState, events: readonly TeamEvent[]): WorkspaceState {
+	return events.reduce(applyEvent, state);
 }
 
 /** What a batch of events leaves for the store to read again, because no
@@ -373,11 +357,11 @@ export function replayEvents(
  * one it did not know appeared. `state` is what was held before them. */
 export function followUps(
 	state: WorkspaceState,
-	events: readonly { event: TeamEvent }[],
+	events: readonly TeamEvent[],
 ): { conversations: boolean; roots: readonly { conversation: ConversationId; seq: number }[] } {
 	let conversations = false;
 	const roots = new Map<string, { conversation: ConversationId; seq: number }>();
-	for (const { event } of events) {
+	for (const event of events) {
 		if ((event.event === "entered" || event.event === "left") && event.principal === state.workspace.principal) {
 			conversations = true;
 		}

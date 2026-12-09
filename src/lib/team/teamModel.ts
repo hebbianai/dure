@@ -17,9 +17,11 @@ export type ConversationId = string;
 
 interface TeamOrganization {
 	id: OrganizationId;
-	name: string;
+	/** Its name and whether it is the person's own come from the host's
+	 * hello: unknown until then, when the view names it by its id. */
+	name?: string;
 	/** The person's own organization: only they and their agents are in it. */
-	personal: boolean;
+	personal?: boolean;
 	/** The actions the host grants the reader on the organization itself,
 	 * such as `conversation.create` and `dm.open`. */
 	granted: readonly string[];

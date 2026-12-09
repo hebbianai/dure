@@ -3,14 +3,15 @@
 // whatever a watch gap may have left behind. It sequences requests only;
 // every change to what it holds is a pure function in `workspaceState.ts`.
 // It holds no React: a component subscribes to it.
-import {
-	readAnswer,
-	readReply,
-	type TeamAnswer,
-	type TeamCommand,
-	type TeamQuery,
-	type TeamRefused,
+import type {
+	TeamAnswer,
+	TeamCommand,
+	TeamEvent,
+	TeamQuery,
+	TeamRefused,
+	TeamReply,
 } from "@/lib/team/client/contract";
+import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import {
 	applyWatched,
@@ -22,7 +23,6 @@ import {
 	withReadMark,
 	type WorkspaceState,
 } from "@/lib/team/client/workspaceState";
-import type { TeamEvent } from "@/lib/team/client/contract";
 import type {
 	ConversationId,
 	OrganizationId,
@@ -37,14 +37,22 @@ const LIST_PAGE = 100;
 /** How many recent events are kept to replay after a read: the core's own
  * bound on how far behind a watcher may be (`watch::MAX_BEHIND`). */
 const RECENT = 1_000;
+/** The shortest time between two read marks of one conversation: every
+ * team call is a dial through the relay, so marks are gathered and only
+ * the newest place goes. */
+const READ_MARK_MS = 3_000;
 
 /** What the store keeps of one workspace's watch besides its state. */
 interface Watching {
 	stop: () => void;
-	/** Events lately applied, by log entry, to replay over a read's answer. */
-	recent: { seq: number; event: TeamEvent }[];
-	/** Counts the log's beginnings: a read asked before the latest gap has
-	 * nothing to replay over it. */
+	/** Events lately applied, numbered as they were received (the host's
+	 * log position stays with the device client), to replay over a read's
+	 * answer. */
+	recent: { at: number; event: TeamEvent }[];
+	/** How many events were received. */
+	received: number;
+	/** Counts the gaps: a read asked before the latest gap has nothing to
+	 * replay over it, since what is shown is read again. */
 	epoch: number;
 	/** Roots whose reply count to read again, and whether the list is due. */
 	due: { roots: Map<string, { conversation: ConversationId; seq: number }>; list: boolean };
@@ -65,7 +73,10 @@ export interface TeamClientState {
 
 const UNREACHABLE: TeamRefused = { refused: { reason: "unavailable" } };
 
-export function createTeamClientStore(client: TeamClient, options: { retryMs?: number } = {}) {
+export function createTeamClientStore(
+	client: TeamClient,
+	options: { retryMs?: number; readMarkMs?: number; visibility?: PageVisibility } = {},
+) {
 	const retryMs = options.retryMs ?? RETRY_MS;
 	let state: TeamClientState = { workspaces: new Map() };
 	const listeners = new Set<() => void>();
@@ -100,7 +111,7 @@ export function createTeamClientStore(client: TeamClient, options: { retryMs?: n
 	/** A query's answer, with an unreachable host read as a refusal. */
 	const ask = async (organization: OrganizationId, query: TeamQuery): Promise<TeamAnswer | TeamRefused> => {
 		try {
-			return readAnswer(await client.query(organization, query));
+			return await client.query(organization, query);
 		} catch {
 			return UNREACHABLE;
 		}
@@ -113,19 +124,28 @@ export function createTeamClientStore(client: TeamClient, options: { retryMs?: n
 		query: TeamQuery,
 		asked: Parameters<typeof withAnswer>[2],
 	) => {
-		const at = state.workspaces.get(organization)?.cursor ?? 0;
+		const at = watching.get(organization)?.received ?? 0;
 		const epoch = watching.get(organization)?.epoch;
 		const answer = await ask(organization, query);
 		if (!("refused" in answer)) {
 			const watch = watching.get(organization);
-			// After a gap the log's numbers began again: the re-read that the
+			// After a gap what is shown is read again: the re-read that the
 			// gap started follows this one.
-			const since = watch && watch.epoch === epoch ? watch.recent.filter((entry) => entry.seq > at) : [];
+			const since =
+				watch && watch.epoch === epoch
+					? watch.recent.filter((entry) => entry.at > at).map((entry) => entry.event)
+					: [];
 			let due: ReturnType<typeof followUps> | undefined;
 			update(organization, (held) => {
 				const answered = withAnswer(held, answer, asked);
 				due = followUps(answered, since);
-				return replayEvents(answered, since);
+				// A place read here that the answer has not caught up with stays.
+				return marks
+					.shown(organization)
+					.reduce(
+						(next, [conversation, seq]) => withReadMark(next, conversation, seq),
+						replayEvents(answered, since),
+					);
 			});
 			if (due) enqueue(organization, due);
 		}
@@ -260,22 +280,24 @@ export function createTeamClientStore(client: TeamClient, options: { retryMs?: n
 		const watch: Watching = {
 			stop: () => {},
 			recent: [],
+			received: 0,
 			epoch: 0,
 			due: { roots: new Map(), list: false },
 			flushing: false,
 			rereading: false,
 		};
 		watching.set(organization, watch);
-		watch.stop = client.watch(organization, 0, (document) => {
+		watch.stop = client.watch(organization, (watched) => {
 			if (mine !== generation) return;
-			const answer = readAnswer(document);
-			if ("refused" in answer || answer.answer !== "watched") return;
-			const { watched } = answer;
 			if (watched.gap) {
 				watch.epoch += 1;
 				watch.recent = [];
 			}
-			watch.recent = [...watch.recent, ...watched.events].slice(-RECENT);
+			const numbered = watched.events.map((event) => {
+				watch.received += 1;
+				return { at: watch.received, event };
+			});
+			watch.recent = [...watch.recent, ...numbered].slice(-RECENT);
 			const before = state.workspaces.get(organization);
 			update(organization, (held) => applyWatched(held, watched));
 			// What is due is judged against what was held before the batch:
@@ -285,26 +307,42 @@ export function createTeamClientStore(client: TeamClient, options: { retryMs?: n
 		});
 	};
 
-	/** A command's outcome, as the view takes it. */
+	/** A command's reply or refusal; undefined when the host could not be
+	 * reached. */
+	const command = async (
+		organization: OrganizationId,
+		change: TeamCommand,
+	): Promise<TeamReply | TeamRefused | undefined> => {
+		try {
+			return await client.command(organization, change);
+		} catch {
+			return undefined;
+		}
+	};
+	/** A command's outcome, as the view takes it. Read marks go through
+	 * `markRead`, gathered. */
 	const send = async (
 		organization: OrganizationId,
-		command: TeamCommand,
+		change: Exclude<TeamCommand, { do: "mark_read" }>,
 	): Promise<TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }>> => {
-		let document: unknown;
-		try {
-			document = await client.command(organization, command);
-		} catch {
-			return { taken: false, notice: UNREACHABLE.refused };
-		}
-		const reply = readReply(document);
+		const reply = await command(organization, change);
+		if (reply === undefined) return { taken: false, notice: UNREACHABLE.refused };
 		if ("refused" in reply) return { taken: false, notice: reply.refused };
-		if (command.do === "mark_read") {
-			update(organization, (held) => withReadMark(held, command.conversation, command.seq));
-		}
 		if (reply.reply === "conversation") return { taken: true, conversation: reply.id };
 		if (reply.reply === "posted") return { taken: true, notDelivered: reply.notDelivered };
 		return { taken: true };
 	};
+	const marks = createReadMarks({
+		send: (organization, conversation, seq) =>
+			command(organization, { do: "mark_read", conversation, seq }),
+		show: (organization, conversation, seq) =>
+			update(organization, (held) => withReadMark(held, conversation, seq)),
+		// What shows read may not be: the list says again.
+		refused: (organization) => enqueue(organization, { conversations: true, roots: [] }),
+		visibility: options.visibility ?? documentVisibility,
+		intervalMs: options.readMarkMs ?? READ_MARK_MS,
+		maxRetryMs: MAX_RETRY_MS,
+	});
 
 	return {
 		getState: () => state,
@@ -315,6 +353,8 @@ export function createTeamClientStore(client: TeamClient, options: { retryMs?: n
 		/** Reads every joined workspace and starts watching each. */
 		async start() {
 			stopWatching();
+			marks.stop();
+			marks.start();
 			const mine = ++generation;
 			let joined: Awaited<ReturnType<TeamClient["workspaces"]>>;
 			try {
@@ -331,6 +371,7 @@ export function createTeamClientStore(client: TeamClient, options: { retryMs?: n
 		stop() {
 			generation += 1;
 			stopWatching();
+			marks.stop();
 		},
 		/** The view shows this conversation, or one of its threads: read it if
 		 * it has not been, and keep it current from then on. */
@@ -378,6 +419,11 @@ export function createTeamClientStore(client: TeamClient, options: { retryMs?: n
 			);
 		},
 		send,
+		/** The person read the conversation up to `seq`: shown at once, and
+		 * told the host at most once per interval, never from a hidden
+		 * window. */
+		markRead: (organization: OrganizationId, conversation: ConversationId, seq: number) =>
+			marks.mark(organization, conversation, seq),
 	};
 }
 

@@ -1,32 +1,38 @@
 // The one port the Channels view's client state talks through: the
 // organizations this app has joined, and for each a query, a command and a
-// watch, carrying the team contract's documents (`contract.ts` reads what
-// comes back). The device client of lane K2 implements it over the hub;
-// `fakeTeamClient.ts` implements it in memory.
-import type { TeamCommand, TeamQuery } from "@/lib/team/client/contract";
+// watch. What crosses it is typed: the device client of lane K2 hands over
+// only what Rust verified, read at the boundary by `contract.ts`, and never
+// a raw host document. `fakeTeamClient.ts` implements it in memory.
+import type {
+	TeamAnswer,
+	TeamCommand,
+	TeamQuery,
+	TeamRefused,
+	TeamReply,
+	TeamWatched,
+} from "@/lib/team/client/contract";
 import type { OrganizationId, PrincipalId } from "@/lib/team/teamModel";
 
 /** An organization this app has joined, as the device keeps its record. */
 export interface JoinedWorkspace {
 	id: OrganizationId;
-	name: string;
-	/** The person's own organization. */
-	personal: boolean;
 	/** Who this app is there. */
 	principal: PrincipalId;
+	/** Its name and whether it is the person's own come from the host's
+	 * hello (lane C1), not from the device's sealed record: unknown until
+	 * then. */
+	name?: string;
+	personal?: boolean;
 }
 
 export interface TeamClient {
 	workspaces(): Promise<readonly JoinedWorkspace[]>;
-	/** The host's answer document, or its refusal. Rejects only when the
-	 * host cannot be reached. */
-	query(organization: OrganizationId, query: TeamQuery): Promise<unknown>;
-	command(organization: OrganizationId, command: TeamCommand): Promise<unknown>;
-	/** Watches the organization's log after `after`, handing over each
-	 * `watched` answer document as it comes. Returns the way to stop. */
-	watch(
-		organization: OrganizationId,
-		after: number,
-		onWatched: (document: unknown) => void,
-	): () => void;
+	/** The host's answer, or its refusal. Rejects only when the host cannot
+	 * be reached. */
+	query(organization: OrganizationId, query: TeamQuery): Promise<TeamAnswer | TeamRefused>;
+	command(organization: OrganizationId, command: TeamCommand): Promise<TeamReply | TeamRefused>;
+	/** Watches the organization from where the device client left off: the
+	 * cursor stays with it. Hands over each batch as it comes; `gap` means
+	 * read again what is shown. Returns the way to stop. */
+	watch(organization: OrganizationId, onWatched: (watched: TeamWatched) => void): () => void;
 }

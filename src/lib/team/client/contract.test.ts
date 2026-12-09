@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readAnswer, readReply } from "@/lib/team/client/contract";
+import { readAnswer, readReply, readWatched } from "@/lib/team/client/contract";
 
 // Documents as the core writes them: `crates/dure-app/team/testdata/wire-v1.json`
 // at the core train's tip. Read that file here once the train is on main.
@@ -81,21 +81,11 @@ describe("readAnswer", () => {
 		});
 	});
 
-	it("reads what happened since, every event the client folds in", () => {
-		const answer = readAnswer(GOLDEN.watched);
-		if ("refused" in answer || answer.answer !== "watched") throw new Error("not watched");
-		expect(answer.watched.gap).toBe(true);
-		expect(answer.watched.events.map(({ event }) => event.event)).toEqual([
-			"conversation", "posted", "reacted", "purged", "entered", "left",
-		]);
-	});
 
 	it("reads what a newer host says as unknown, and a broken document as unreadable", () => {
 		expect(readAnswer({ answer: "something_new", with: { x: 1 } })).toEqual({ answer: "unknown" });
 		expect(readAnswer({ with: [] })).toEqual({ refused: { reason: "unreadable" } });
 		expect(readAnswer("not a document")).toEqual({ refused: { reason: "unreadable" } });
-		const watched = readAnswer({ answer: "watched", with: { gap: false, next: 3, more: false, events: [{ seq: 3, event: { event: "dreamed" } }] } });
-		expect(watched).toMatchObject({ watched: { events: [{ seq: 3, event: { event: "unknown" } }] } });
 	});
 
 	it("reads a message it cannot trust a field of without that field", () => {
@@ -116,6 +106,34 @@ describe("refusals", () => {
 	])("%j is said as %j", (document, notice) => {
 		expect(readAnswer(document)).toEqual({ refused: notice });
 		expect(readReply(document)).toEqual({ refused: notice });
+	});
+});
+
+describe("readWatched", () => {
+	it("reads every event the client folds in, and keeps no log number", () => {
+		const watched = readWatched(GOLDEN.watched.with);
+		expect(watched?.gap).toBe(true);
+		expect(watched?.events.map((event) => event.event)).toEqual([
+			"conversation", "posted", "reacted", "purged", "entered", "left",
+		]);
+		expect(Object.keys(watched ?? {}).sort()).toEqual(["events", "gap"]);
+	});
+
+	it("reads the events alone, as the device client hands them over", () => {
+		const events = GOLDEN.watched.with.events.map((entry) => entry.event);
+		expect(readWatched({ gap: false, events })).toEqual({
+			gap: false,
+			events: readWatched(GOLDEN.watched.with)?.events,
+		});
+	});
+
+	it("reads an event a newer host sends as unknown, and a broken batch as none", () => {
+		expect(readWatched({ events: [{ seq: 3, event: { event: "dreamed" } }, { event: "dreamed" }] })).toEqual({
+			gap: false,
+			events: [{ event: "unknown" }, { event: "unknown" }],
+		});
+		expect(readWatched({ gap: true })).toBeUndefined();
+		expect(readWatched("not a batch")).toBeUndefined();
 	});
 });
 

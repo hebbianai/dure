@@ -25,6 +25,7 @@ import {
 	joinStatusKey,
 } from "@/lib/team/flows/workspaceFlows";
 import { organizationControls } from "@/lib/team/grantedControls";
+import { workspaceLabel } from "@/lib/team/workspaceLabel";
 import { cn } from "@/lib/utils";
 
 /** The workspace menu's flows, after its list of workspaces. */
@@ -41,7 +42,7 @@ export function TeamFlowsMenuItems() {
 						open({ kind: "invite", organization: organization.id })
 					}
 				>
-					{t("team.flows.menu.invite", { name: organization.name })}
+					{t("team.flows.menu.invite", { name: workspaceLabel(organization) })}
 				</DropdownMenuItem>
 			)}
 			<DropdownMenuItem onSelect={() => open({ kind: "create" })}>

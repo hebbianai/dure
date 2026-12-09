@@ -41,7 +41,6 @@ export type TeamQuery =
 			limit: number;
 	  }
 	| { read: "granted"; resource: TeamResourceRef }
-	| { read: "watch"; after: number; limit: number }
 	// Not in the core yet: the people directory and a conversation's members
 	// come with membership (lane C1). Until then a source answers these from
 	// what it holds, and the names stay this client's.
@@ -83,12 +82,12 @@ export type TeamEvent =
 	| { event: "entered" | "left"; conversation: ConversationId; principal: PrincipalId }
 	| { event: "unknown" };
 
+/** What a watch tells the view. The host's cursor stays with the device
+ * client (D0 9.3), so this carries no position to watch from. */
 export interface TeamWatched {
-	/** Entries after the cursor were passed over: read everything again. */
+	/** The watch passed something over: read again whatever is shown. */
 	gap: boolean;
-	events: readonly { seq: number; event: TeamEvent }[];
-	next: number;
-	more: boolean;
+	events: readonly TeamEvent[];
 }
 
 export interface TeamMessagePage {
@@ -106,7 +105,6 @@ export type TeamAnswer =
 	  }
 	| ({ answer: "messages" } & TeamMessagePage)
 	| { answer: "granted"; actions: readonly string[] }
-	| { answer: "watched"; watched: TeamWatched }
 	| { answer: "people"; people: readonly TeamPrincipal[] }
 	| { answer: "members"; members: readonly PrincipalId[] }
 	| { answer: "unknown" };
@@ -284,17 +282,18 @@ function readEvent(value: unknown): TeamEvent {
 	}
 }
 
-function readWatched(value: unknown): TeamWatched | undefined {
+/** A watched batch, from the core's form (`{ seq, event }` per entry) or
+ * the device client's (the event alone): either way the view keeps no log
+ * position. */
+export function readWatched(value: unknown): TeamWatched | undefined {
 	const doc = record(value);
-	if (!doc || !count(doc.next)) return undefined;
+	if (!doc || !Array.isArray(doc.events)) return undefined;
 	return {
 		gap: doc.gap === true,
-		events: each(doc.events, (item) => {
-			const sent = record(item);
-			return sent && count(sent.seq) ? { seq: sent.seq, event: readEvent(sent.event) } : undefined;
+		events: doc.events.map((item) => {
+			const entry = record(item);
+			return readEvent(entry && record(entry.event) ? entry.event : item);
 		}),
-		next: doc.next,
-		more: doc.more === true,
 	};
 }
 
@@ -341,10 +340,6 @@ export function readAnswer(value: unknown): TeamAnswer | TeamRefused {
 		}
 		case "granted":
 			return { answer: "granted", actions: texts(body) ?? [] };
-		case "watched": {
-			const watched = readWatched(body);
-			return watched ? { answer: "watched", watched } : UNREADABLE;
-		}
 		case "people":
 			return { answer: "people", people: each(body, readPrincipal) };
 		case "members":

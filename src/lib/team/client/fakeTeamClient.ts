@@ -1,9 +1,19 @@
 // An in-memory team host behind the TeamClient port, for tests and the
 // development view. It answers in the contract's own documents (the same
-// JSON a real host sends), keeps one log per organization for watchers,
-// and refuses with the core's reasons what the core would refuse. It is not
-// the core: it holds no policy beyond the grants it is seeded with.
-import type { TeamCommand, TeamQuery, TeamRange } from "@/lib/team/client/contract";
+// JSON a real host sends) and hands them over read, as the device client
+// does once Rust verified them; it keeps one log per organization for
+// watchers, whose place in it never leaves the fake, and refuses with the
+// core's reasons what the core would refuse. It is not the core: it holds
+// no policy beyond the grants it is seeded with.
+import {
+	readAnswer,
+	readReply,
+	readWatched,
+	type TeamCommand,
+	type TeamQuery,
+	type TeamRange,
+	type TeamWatched,
+} from "@/lib/team/client/contract";
 import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
 import type {
 	ConversationId,
@@ -36,7 +46,7 @@ export interface FakeOrganization {
 	conversations: FakeConversation[];
 }
 
-type Watcher = (document: unknown) => void;
+type Watcher = (watched: TeamWatched) => void;
 
 interface Held extends FakeOrganization {
 	log: { seq: number; event: Record<string, unknown> }[];
@@ -125,13 +135,12 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 	const deliver = (org: Held, watcher: { after: number; send: Watcher }) => {
 		const events = org.log.filter((entry) => entry.seq > watcher.after);
 		if (events.length === 0 && !org.gap) return;
-		const next = lastSeq(org);
 		const gap = org.gap;
 		org.gap = false;
-		watcher.after = next;
-		queueMicrotask(() =>
-			watcher.send({ answer: "watched", with: { gap, events, next, more: false } }),
-		);
+		watcher.after = lastSeq(org);
+		// The core's form, read as the device client hands it over.
+		const watched = readWatched(structuredClone({ gap, events, next: watcher.after, more: false }));
+		if (watched) queueMicrotask(() => watcher.send(watched));
 	};
 
 	const run = (org: Held, actor: PrincipalId, command: TeamCommand): unknown => {
@@ -301,16 +310,6 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 				return { answer: "people", with: org.people };
 			case "members":
 				return { answer: "members", with: find(org, query.conversation)?.members ?? [] };
-			case "watch":
-				return {
-					answer: "watched",
-					with: {
-						gap: false,
-						events: org.log.filter((entry) => entry.seq > query.after).slice(0, query.limit),
-						next: lastSeq(org),
-						more: false,
-					},
-				};
 		}
 	};
 
@@ -318,20 +317,24 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		workspaces: async () => [...organizations.values()].map((org) => org.workspace),
 		query: async (organization, query) => {
 			const org = held(organization);
-			if (!org) return refused("not_in_organization");
+			if (!org) return readAnswer(refused("not_in_organization"));
 			// Answered as the host is now; handed over when a test lets it.
-			const document = structuredClone(answer(org, query));
+			const document = readAnswer(structuredClone(answer(org, query)));
 			if (held_) await held_;
 			return document;
 		},
 		command: async (organization, command) => {
 			const org = held(organization);
-			return org ? run(org, org.workspace.principal, command) : refused("not_in_organization");
+			return readReply(
+				structuredClone(org ? run(org, org.workspace.principal, command) : refused("not_in_organization")),
+			);
 		},
-		watch: (organization, after, onWatched) => {
+		// From now on: where the watch stands stays here, as the host's cursor
+		// stays in Rust.
+		watch: (organization, onWatched) => {
 			const org = held(organization);
 			if (!org) return () => {};
-			const watcher = { after, send: onWatched };
+			const watcher = { after: lastSeq(org), send: onWatched };
 			org.watchers.add(watcher);
 			deliver(org, watcher);
 			return () => org.watchers.delete(watcher);

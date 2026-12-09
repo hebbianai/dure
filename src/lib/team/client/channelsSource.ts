@@ -19,8 +19,9 @@ export function channelsSnapshot(
 	state: TeamClientState,
 	organization: OrganizationId | null,
 ): TeamChannelsSnapshot {
+	// The person's own first, where the hello said which it is.
 	const workspaces = [...state.workspaces.values()].sort(
-		(a, b) => Number(b.workspace.personal) - Number(a.workspace.personal),
+		(a, b) => Number(b.workspace.personal === true) - Number(a.workspace.personal === true),
 	);
 	const shown = workspaces.find((each) => each.workspace.id === organization) ?? workspaces[0];
 	const directory = new Map<PrincipalId, TeamPrincipal>();
@@ -116,9 +117,7 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 				store.send(organization, { do: "react", conversation, seq, emoji, on }),
 			),
 		markRead: (conversation, seq) =>
-			inConversation(conversation, (organization) =>
-				store.send(organization, { do: "mark_read", conversation, seq }),
-			),
+			inConversation(conversation, (organization) => store.markRead(organization, conversation, seq)),
 		// Questions and files are not in the contract at the people-only
 		// milestone.
 		answer: async () => ({ taken: false, notice: { reason: "unsupported" } }),
