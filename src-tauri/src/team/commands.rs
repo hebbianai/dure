@@ -148,8 +148,11 @@ impl From<Failed> for TeamError {
             // Read as the core's refusal, which keeps only its reason. One
             // that is not a refusal at all is the host's error.
             ClientError::Refused(document) => match serde_json::from_value::<Refusal>(document) {
+                // That a person is gone is never the host's word: a removal
+                // the log proved is told as `team_removed`, and any other is
+                // the host's error.
+                Ok(Refusal::Revoked { .. }) | Err(_) => (HOST_ERROR, None),
                 Ok(refusal) => (REFUSED, Some(shown(&refusal))),
-                Err(_) => (HOST_ERROR, None),
             },
         };
         Self {
@@ -683,14 +686,9 @@ async fn watch<R: Runtime>(
                     _ => None,
                 };
                 let mut ended = TeamWatchNews::from(end);
-                if let TeamWatchNews::Ended {
-                    refusal: Some(refusal),
-                    ..
-                } = &ended
-                {
-                    if says_revoked(refusal) {
-                        let proof = revoked_proof.take();
-                        let code = match device.client.follow_after(&kept, proof) {
+                if let Some(proof) = revoked_proof.take() {
+                    {
+                        let code = match device.client.follow_after(&kept, Some(proof)) {
                             Ok(Reading::Removed) => Some(REMOVED),
                             Ok(Reading::Conflict { .. }) => Some(CONFLICT),
                             _ => None,
@@ -814,10 +812,6 @@ fn standing(device: &Device, kept: &Kept, failed: Failed) -> TeamError {
     }
 }
 
-fn says_revoked(refusal: &Value) -> bool {
-    refusal.get("refused").and_then(Value::as_str) == Some("revoked")
-}
-
 fn removed(device: &Device, kept: &Kept) -> bool {
     matches!(device.client.follow(kept), Ok(Reading::Removed))
 }
@@ -873,19 +867,6 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         | Command::SetNotifications { .. }
         | Command::MutePerson { .. }
         | Command::FollowThread { .. }
-        // Who is in an organization. The app carries these out itself, with
-        // the person there and over what it checked: no window words one.
-        | Command::Seal { .. }
-        | Command::Invite { .. }
-        | Command::CancelInvite { .. }
-        | Command::AnswerJoin { .. }
-        | Command::RevealJoin { .. }
-        | Command::ConfirmMember { .. }
-        | Command::RefuseJoin { .. }
-        | Command::RemoveMember { .. }
-        | Command::LeaveOrganization { .. }
-        | Command::ExtendLog { .. }
-        | Command::KeepSuperseded { .. }
         // An agent's backend's, the host's adapter's, a moderator's and an
         // owner's: never what a window sends for its person.
         | Command::RegisterAgent { .. }

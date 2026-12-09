@@ -523,7 +523,7 @@ fn a_window_is_told_its_person_was_removed_only_when_the_log_says_so() {
 }
 
 #[test]
-fn a_revoked_without_a_proof_that_holds_is_only_a_refusal() {
+fn a_revoked_without_a_proof_that_holds_is_the_hosts_error() {
     let organization = Organization::new();
     // A removal Theo's own key signed.
     let forged = organization.signed_by(
@@ -540,10 +540,11 @@ fn a_revoked_without_a_proof_that_holds_is_only_a_refusal() {
         ],
     );
     let told = revoked_call(&device(&organization, &host), &organization);
-    // Told the refusal, and nothing of its proof; the workspace stays.
+    // Not told that it was removed, nor anything of the proof: the host
+    // said so and the log did not. The workspace stays.
     assert_eq!(
         serde_json::to_value(&told).unwrap(),
-        json!({ "code": "team_refused", "refusal": { "refused": "revoked" }, "keyUse": "own" })
+        json!({ "code": "team_host_error", "keyUse": "own" })
     );
     assert!(organization
         .member

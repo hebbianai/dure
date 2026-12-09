@@ -21,6 +21,6 @@ mod watch;
 pub use client::{Answered, ClientError, DeviceClient};
 pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
-pub use membership::Reading;
+pub use membership::{Reading, Why};
 pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};
 pub use watch::{WatchEnd, WatchNews, WatchStop};
