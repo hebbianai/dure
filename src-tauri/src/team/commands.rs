@@ -1230,15 +1230,7 @@ fn removed(device: &Device, kept: &Kept) -> bool {
 /// The features a command relies on (D0 10), for the commands a person
 /// gives in the Channels view, and `None` for every other.
 fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
-    const MANAGE: &str = "conversations.manage.v1";
-    const POST: &str = "messages.post.v1";
-    const SIGNATURES: &str = "signatures.v1";
-    match command {
-        Command::CreateChannel { .. }
-        | Command::OpenDm { .. }
-        | Command::Join { .. }
-        | Command::Leave { .. }
-        | Command::AddMember { .. } => Some(vec![MANAGE]),
+    let persons = match command {
         // What the person writes the app signs itself, from its own bytes:
         // a signature a window sends is never one.
         Command::Post {
@@ -1249,29 +1241,18 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         }
         | Command::Delete {
             signed: Some(_), ..
-        } => None,
-        Command::Post {
-            thread,
-            mentions,
-            attachments,
-            ..
-        } => {
-            // A file's bytes reach the host through an adapter of their own.
-            if !attachments.is_empty() {
-                return None;
-            }
-            let mut requires = vec![POST, SIGNATURES];
-            if thread.is_some() {
-                requires.push("threads.v1");
-            }
-            if !mentions.is_empty() {
-                requires.push("mentions.people.v1");
-            }
-            Some(requires)
-        }
-        Command::Edit { .. } | Command::Delete { .. } => Some(vec![POST, SIGNATURES]),
-        Command::React { .. } => Some(vec!["reactions.v1"]),
-        Command::MarkRead { .. } => Some(vec!["read_state.v1"]),
+        } => false,
+        Command::CreateChannel { .. }
+        | Command::OpenDm { .. }
+        | Command::Join { .. }
+        | Command::Leave { .. }
+        | Command::AddMember { .. }
+        | Command::Edit { .. }
+        | Command::Delete { .. }
+        | Command::React { .. }
+        | Command::MarkRead { .. } => true,
+        // A file's bytes reach the host through an adapter of their own.
+        Command::Post { attachments, .. } => attachments.is_empty(),
         // The membership and the organization's own: signed at the
         // system's presence prompt from the sealed record (K3's approve),
         // never as a document a window sends.
@@ -1301,8 +1282,19 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         | Command::Moderate { .. }
         | Command::SetLimit { .. }
         | Command::SetRetention { .. }
-        | Command::Unsupported => None,
-    }
+        | Command::Unsupported => false,
+    };
+    persons.then(|| {
+        let mut requires = command.requires();
+        // What the person writes goes signed (D0 8.2).
+        if matches!(
+            command,
+            Command::Post { .. } | Command::Edit { .. } | Command::Delete { .. }
+        ) {
+            requires.push("signatures.v1");
+        }
+        requires
+    })
 }
 
 /// The client id a command carries of its own, which its call must name too.

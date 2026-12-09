@@ -7,15 +7,16 @@
 
 use super::backend_hub::{BackendHub, BackendHubError, BackendHubStatus};
 use super::commands::HubState;
+use super::desktop_host::TransportBackend;
 use super::phones::DEFAULT_RELAY_ENDPOINT;
+use super::screen_answers::ScreenAnswers;
 use crate::dure_backend_coordinator::{DureBackendCoordinator, ManagedBackendCoordinatorHandle};
 use dure_phone_hub::app_host::app_data::AppData;
 use dure_phone_hub::app_host::task::{AppEffects, HandOverError, HostTask, OnEnd};
 use dure_phone_hub::app_host::{self, Action, AppFacts, HostState, ScreenAddress};
-use dure_phone_hub::screen_link::screen::{self, Address, Answers, Attachment};
+use dure_phone_hub::screen_link::screen::{self, Address, Attachment};
 use dure_phone_hub::terminal_width::{self, Snapshot};
 use std::future::Future;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter as _, Manager as _};
 
@@ -226,9 +227,16 @@ fn attach(
         Arc::new(Address::new(address.socket, again)),
         channel,
         &address.generation,
-        Arc::new(Screen {
-            app: app.clone(),
-            number,
+        Arc::new(ScreenAnswers {
+            layout: Arc::clone(&state.layout),
+            chats: Arc::new(TransportBackend { app: app.clone() }),
+            widths: {
+                let app = app.clone();
+                Box::new(move |widths| {
+                    let shown = app.state::<HubState>().screen.widths_are(number, widths);
+                    show_widths(&app, shown);
+                })
+            },
         }),
         {
             let app = app.clone();
@@ -244,29 +252,6 @@ fn attach(
         .screen
         .attached(&attachment, &state.layout, &state.launch);
     Ok(attachment)
-}
-
-/// This app as the screen of one attachment.
-struct Screen {
-    app: AppHandle,
-    number: u64,
-}
-
-impl Answers for Screen {
-    fn serves(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn answer(&self, _serves: &str, _stream: UnixStream) {}
-
-    fn terminal_widths(&self, snapshot: Snapshot) {
-        let shown = self
-            .app
-            .state::<HubState>()
-            .screen
-            .widths_are(self.number, snapshot);
-        show_widths(&self.app, shown);
-    }
 }
 
 fn show_widths(app: &AppHandle, widths: Option<Snapshot>) {

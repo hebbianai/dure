@@ -41,6 +41,8 @@ pub struct Ports {
     pub cursors: Box<dyn Cursors + Send>,
     /// How the host is reached, as its members are told.
     pub route: Route,
+    /// What the host does for them.
+    pub features: &'static [&'static str],
 }
 
 /// What one request stored, and what is to be done now that it is.
@@ -118,6 +120,7 @@ impl TeamStore {
                     keys: ports.keys.as_ref(),
                     cursors: ports.cursors.as_ref(),
                     route: &ports.route,
+                    features: ports.features,
                 };
                 let Served {
                     answer,
@@ -323,6 +326,7 @@ impl Organization {
             keys: self.ports.keys.as_ref(),
             cursors: self.ports.cursors.as_ref(),
             route: &self.ports.route,
+            features: self.ports.features,
         };
         let Served {
             answer,

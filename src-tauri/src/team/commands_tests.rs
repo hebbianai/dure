@@ -45,9 +45,9 @@ fn a_window_sends_only_what_a_person_does_in_the_channels_view() {
         person_requires(&post(Some(4), vec![PrincipalId::new("prn-theo").unwrap()])),
         Some(vec![
             "messages.post.v1",
-            "signatures.v1",
             "threads.v1",
-            "mentions.people.v1"
+            "mentions.people.v1",
+            "signatures.v1"
         ])
     );
     // What the person writes is signed by the app, from its own bytes.

@@ -204,6 +204,7 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
     if place == Place::Waits && query != &Query::Hello {
         return Err(DenyReason::Standing.into());
     }
+    host.offers(caller, query.requires())?;
     let caller = &confirmable(caller);
     // A read is answered as whoever a write would be carried out as: an
     // agent with its requesters, its managers and its own seats.
