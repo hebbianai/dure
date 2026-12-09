@@ -809,6 +809,18 @@
   html {
     @apply font-sans;
     }
+  /* Korean wraps between words, not between syllables (#1521): the default
+     breaks "참여합니다" after any syllable. useAppLanguage sets <html lang>.
+     Only Korean: Chinese and Japanese put no spaces between words, so
+     keep-all would leave them nowhere to wrap. overflow-wrap lets a token
+     longer than the line (a path, a URL, an identifier with a particle on
+     it) still break; `anywhere` rather than `break-word` keeps Korean
+     min-content at one syllable, as it was, so no flex row or grid column
+     grows. */
+  html:lang(ko) {
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+    }
   /* IDE 고정 레이아웃 — 터미널(alt-screen)에서 휠 이벤트가 문서로 새어나가
      앱 전체가 위아래로 스크롤되는 것을 원천 차단 */
   html, body, #root {
