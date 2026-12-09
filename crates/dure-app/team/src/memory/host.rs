@@ -11,7 +11,9 @@ use super::cursors::PlainCursors;
 use super::keys::{Handed, NoKeys};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
 use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
-use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, set_reaction};
+use crate::conversation::{
+    Conversation, Delivery, DeliveryState, Message, Range, looks_like, set_reaction,
+};
 use crate::file::Upload;
 use crate::host::{
     Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded, Founding, Greeted,
@@ -1020,10 +1022,13 @@ impl HostFacts for MemoryHost {
         self.conversations.get(id).cloned()
     }
 
-    fn channel_named(&self, name: &str) -> Option<ResourceId> {
+    fn channel_like(&self, name: &str) -> Option<ResourceId> {
+        let looks = looks_like(name);
         self.conversations
             .values()
-            .find(|conversation| conversation.name.as_deref() == Some(name))
+            .find(|conversation| {
+                conversation.name.as_deref().map(looks_like) == Some(looks.clone())
+            })
             .map(|conversation| conversation.id.clone())
     }
 

@@ -16,7 +16,7 @@ use std::fmt;
 use std::sync::{LazyLock, Mutex, TryLockError};
 
 use dure_team::conversation::check_called;
-use dure_team::id::{Handle, OrgId, PrincipalId, RoleName};
+use dure_team::id::{Handle, OrgId, PrincipalId, ResourceId, RoleName};
 use dure_team::identity::JoinCode;
 use dure_team::names::role;
 use regex::Regex;
@@ -116,6 +116,23 @@ pub(super) enum Action<'a> {
         handle: &'a Handle,
     },
     Leave,
+    /// Someone else's message, as a moderator. A channel's name is the
+    /// host's word, so it is quoted like every name, and the channel's id
+    /// stands in when it can't be shown.
+    TakeDown {
+        author: Author<'a>,
+        channel: &'a str,
+        conversation: &'a ResourceId,
+    },
+}
+
+/// Who wrote a message that is taken down.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Author<'a> {
+    /// A person, by the certificate in the membership log.
+    Person { name: &'a str, handle: &'a Handle },
+    /// An agent, which has no certificate to name it by yet.
+    Agent,
 }
 
 /// The languages a person may read, as the system names them.
@@ -223,6 +240,21 @@ impl Request<'_> {
                 "remove"
             }
             Action::Leave => "leave",
+            Action::TakeDown {
+                author,
+                channel,
+                conversation,
+            } => {
+                values.push(("channel", shown(channel, conversation.as_str())));
+                match author {
+                    Author::Person { name, handle } => {
+                        values.push(("person", shown(name, handle.as_str())));
+                        values.push(("handle", apart(handle.as_str())));
+                        "take_down_person"
+                    }
+                    Author::Agent => "take_down_agent",
+                }
+            }
         };
         Ok(fill(&copy[entry], &values))
     }
@@ -297,7 +329,7 @@ const SHOWN: usize = 40;
 /// quotes, is not drawn over its neighbours and is not too long to take in.
 fn shown(name: &str, stand_in: &str) -> String {
     if check_called(name).is_err() {
-        return apart(stand_in);
+        return apart(&cut(stand_in));
     }
     let mut unquoted = String::with_capacity(name.len());
     for character in name.chars() {
@@ -310,13 +342,18 @@ fn shown(name: &str, stand_in: &str) -> String {
     }
     static STACKED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(\p{M}{2})\p{M}+").expect("a pattern"));
-    let plain = STACKED.replace_all(&unquoted, "$1");
-    let mut characters = plain.chars();
+    apart(&cut(&STACKED.replace_all(&unquoted, "$1")))
+}
+
+/// As many characters as the prompt shows of one value, and an ellipsis for
+/// the rest. An id the core made can be longer than any name.
+fn cut(value: &str) -> String {
+    let mut characters = value.chars();
     let mut short: String = characters.by_ref().take(SHOWN).collect();
     if characters.next().is_some() {
         short.push('…');
     }
-    apart(&short)
+    short
 }
 
 /// Where a code is compared, nobody else's words hold a second one: four
@@ -446,6 +483,7 @@ mod tests {
     fn the_prompt_names_the_action_and_its_subject() {
         let handle = Handle::new("theo").unwrap();
         let principal = PrincipalId::new("person-theo").unwrap();
+        let plans = ResourceId::new("plans").unwrap();
         let (owner, viewer) = (
             role(role::ORGANIZATION_OWNER),
             role(role::ORGANIZATION_VIEWER),
@@ -488,6 +526,25 @@ mod tests {
                 "remove @theo from “Harbor” (“Theo”)".into(),
             ),
             (Action::Leave, "leave “Harbor” for good".into()),
+            (
+                Action::TakeDown {
+                    author: Author::Person {
+                        name: person,
+                        handle: &handle,
+                    },
+                    channel: "plans",
+                    conversation: &plans,
+                },
+                "take down a message by “Theo” (@theo) in “plans” of “Harbor”".into(),
+            ),
+            (
+                Action::TakeDown {
+                    author: Author::Agent,
+                    channel: "plans",
+                    conversation: &plans,
+                },
+                "take down a message by an agent in “plans” of “Harbor”".into(),
+            ),
         ] {
             assert_eq!(asked(action), Ok(reason));
         }
@@ -583,6 +640,7 @@ mod tests {
     fn a_name_that_cannot_be_shown_is_stood_in_for() {
         let handle = Handle::new("zed").unwrap();
         let principal = PrincipalId::new("person-zed").unwrap();
+        let plans = ResourceId::new("plans").unwrap();
         for name in [
             "",
             " Zed",
@@ -605,6 +663,17 @@ mod tests {
             });
             let expected = "turn away the person asking to join “Harbor” as “person-zed”";
             assert_eq!(refused.as_deref(), Ok(expected), "{name:?}");
+            // A channel's name too is the host's word.
+            let taken_down = asked(Action::TakeDown {
+                author: Author::Person {
+                    name,
+                    handle: &handle,
+                },
+                channel: name,
+                conversation: &plans,
+            });
+            let expected = "take down a message by “zed” (@zed) in “plans” of “Harbor”";
+            assert_eq!(taken_down.as_deref(), Ok(expected), "{name:?}");
         }
     }
 
@@ -635,6 +704,26 @@ mod tests {
             });
             let expected = format!("turn away the person asking to join “Harbor” as “{as_shown}”");
             assert_eq!(refused, Ok(expected), "{name:?}");
+        }
+        // The same for an author and a channel of a message taken down.
+        let conversation = ResourceId::new("plans").unwrap();
+        let handle = Handle::new("theo").unwrap();
+        for (name, as_shown) in [
+            ("Theo” in “x", "Theo' in 'x"),
+            (&stacked, "Z\u{0360}\u{0360}oe"),
+            (&long, &cut),
+        ] {
+            let taken_down = asked(Action::TakeDown {
+                author: Author::Person {
+                    name,
+                    handle: &handle,
+                },
+                channel: name,
+                conversation: &conversation,
+            });
+            let expected =
+                format!("take down a message by “{as_shown}” (@theo) in “{as_shown}” of “Harbor”");
+            assert_eq!(taken_down, Ok(expected), "{name:?}");
         }
         // Each value keeps its own reading direction.
         let handle = Handle::new("2024").unwrap();
@@ -758,27 +847,60 @@ mod tests {
     #[test]
     fn the_longest_words_fit_the_prompt() {
         const MAX_HANDLE: usize = 32;
-        let organization = OrgId::new("org-harbor").unwrap();
+        const MAX_ID: usize = 128;
         let owner = role(role::ORGANIZATION_OWNER);
         let handle = Handle::new("h".repeat(MAX_HANDLE)).unwrap();
-        let name = "n".repeat(SHOWN + 1);
         let code = code();
-        let request = Request {
-            organization: &organization,
-            workspace: &name,
-            action: Action::Admit {
-                code: &code,
-                role: &owner,
-                person: &name,
+        let longest = "n".repeat(SHOWN + 1);
+        // A name the core would not take is stood in for by an id the host
+        // made, which can be longer than any name.
+        let unshown = "\n";
+        let id = "i".repeat(MAX_ID);
+        let principal = PrincipalId::new(&id).unwrap();
+        let conversation = ResourceId::new(&id).unwrap();
+        let organization = OrgId::new(&id).unwrap();
+        for name in [longest.as_str(), unshown] {
+            let person = Author::Person {
+                name,
                 handle: &handle,
-            },
-        };
-        let all = ["en", "ko", "ja", "zh", "es", "fr", "pt"];
-        for computer in all {
-            for account in all {
-                let words = request.words(&read(computer, account)).unwrap();
-                let length = words.encode_utf16().count();
-                assert!(length <= 512, "{computer} {account}: {length}");
+            };
+            for action in [
+                Action::Create,
+                Action::Invite { role: &owner },
+                Action::Admit {
+                    code: &code,
+                    role: &owner,
+                    person: &longest,
+                    handle: &handle,
+                },
+                Action::Refuse {
+                    person: name,
+                    principal: &principal,
+                },
+                Action::Remove {
+                    person: name,
+                    handle: &handle,
+                },
+                Action::Leave,
+                Action::TakeDown {
+                    author: person,
+                    channel: name,
+                    conversation: &conversation,
+                },
+            ] {
+                let request = Request {
+                    organization: &organization,
+                    workspace: name,
+                    action,
+                };
+                let all = ["en", "ko", "ja", "zh", "es", "fr", "pt"];
+                for computer in all {
+                    for account in all {
+                        let words = request.words(&read(computer, account)).unwrap();
+                        let length = words.encode_utf16().count();
+                        assert!(length <= 512, "{computer} {account} {action:?}: {length}");
+                    }
+                }
             }
         }
     }

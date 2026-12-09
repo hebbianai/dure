@@ -73,6 +73,10 @@ const NAMES: &[&str] = &[
     "General",
     "random",
     "plans",
+    // The same, with a Cyrillic а, and a name in its two spellings.
+    "pl\u{430}ns",
+    "caf\u{e9}",
+    "cafe\u{301}",
     "ops",
     "a b",
     "日本語",
@@ -915,7 +919,7 @@ fn conversation_lookups(
     clients: &[ClientId],
 ) {
     for name in NAMES {
-        assert_eq!(store.channel_named(name), memory.channel_named(name));
+        assert_eq!(store.channel_like(name), memory.channel_like(name));
     }
     for person in people() {
         for client in clients {

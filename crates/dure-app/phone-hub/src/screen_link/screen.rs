@@ -160,8 +160,14 @@ pub fn attach(
 }
 
 impl Attachment {
-    /// Tell the hub the sidebar the main window published.
-    pub fn publish_layout(&self, layout: SidebarLayout) {
+    /// Tell the hub the sidebar the main window published, each remote box by
+    /// its id and name only: the hub asks this screen to reach a box by its id
+    /// ([`ScreenBoxes`](super::remote_boxes::ScreenBoxes)), so how to reach it
+    /// stays in the app.
+    pub fn publish_layout(&self, mut layout: SidebarLayout) {
+        for host in &mut layout.remote_hosts {
+            host.ssh = None;
+        }
         self.published
             .change(|waiting| waiting.layout = Some(layout));
     }

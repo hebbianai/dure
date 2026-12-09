@@ -89,7 +89,11 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// out is not among them: it takes no place of one that is in use.
     fn devices_of(&self, principal: &PrincipalId, now_ms: i64, limit: usize) -> Vec<DeviceId>;
 
-    fn channel_named(&self, name: &str) -> Option<ResourceId>;
+    /// The channel whose name looks like `name` ([`looks_like`]), if there is
+    /// one.
+    ///
+    /// [`looks_like`]: crate::conversation::looks_like
+    fn channel_like(&self, name: &str) -> Option<ResourceId>;
 
     /// How many channels `creator` made, counted up to `limit`.
     fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize;
