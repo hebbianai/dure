@@ -454,9 +454,10 @@ fn nobody_joins_while_frozen() {
     team.ask_to_join(&kai);
 }
 
-/// A watch goes on while frozen, and tells of the take-down the owner made
-/// there. The member she took out is told so by his own watch, with the
-/// proof (D0 9.3).
+/// A watch goes on while frozen, and tells of the take-down and the removal
+/// the owner made there: the removal as more in the membership log, which
+/// the watcher reads and checks. The member she took out is told so by his
+/// own watch, with the proof (D0 9.3).
 #[test]
 fn a_watch_keeps_going_while_frozen() {
     let Harbor { mut team, .. } = harbor();
@@ -482,6 +483,11 @@ fn a_watch_keeps_going_while_frozen() {
         matches!(event, Event::Deleted(message) if message.seq == 1 && message.body.is_empty())
     });
     assert!(deleted, "the take-down: {:?}", told.events);
+    let members = told
+        .events
+        .iter()
+        .any(|event| matches!(event, Event::Members));
+    assert!(members, "the removal: {:?}", told.events);
     let again = watched(watch(&team, "sam", Some(told.cursor)));
     assert!(again.events.is_empty() && !again.gap, "{again:?}");
     let ended = watch(&team, "theo", Some(his));
