@@ -2237,6 +2237,50 @@
       "signature": "175915e4414df719f6c914767fe41b2afcfcbf250b3e04a898995f9432c0476aa8559b0b6b3795d66d444c2d8639c9aa515a37afe40ac4b4374212c35029b209"
     },
     {
+      "entry": "member",
+      "seq": 3,
+      "prev": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389",
+      "by": "prn-mina",
+      "principal": "prn-theo",
+      "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "role": "organization.member",
+      "handle": "theo",
+      "displayName": "Theo 테오",
+      "signature": "19351e5c88babd5194cfc453c066c628d34fd134945bb85c4afd6a4f9c36347f650dffae3320dd84dd362423abb18b0e09c9214e8ddf341ff8669529aa969700"
+    },
+    {
+      "entry": "removal",
+      "seq": 4,
+      "prev": "2b968085472aa8dbf48e97ebf1ad93830d9bfae5b16db4f1b033306f8f4ecacd",
+      "by": "prn-mina",
+      "principal": "prn-theo",
+      "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "atMs": 1796700000000,
+      "signature": "b7bfe017b3fa2c3ff5ba3c6ce3ef336cb6516a16ebf65ec20343d3df4420906f7384c98401e4f3d9fdf94922bb443ba9aab8e1f3674f9bce7eafc40a3f735206"
+    },
+    {
+      "entry": "member",
+      "seq": 4,
+      "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+      "by": "prn-mina",
+      "principal": "prn-eve",
+      "personKey": "e1bc55d7fa1b16f7a28e7c01627ec6becb17fd823c249eb1909fee698574ac6b",
+      "role": "organization.member",
+      "handle": "eve",
+      "displayName": "Eve",
+      "signature": "038fa18089621beefa559c28b6f84472078d7523c55efcb6e4f7a0925e60d1065953cc37cf4d6c4a5801e4b248b6759fdd54040517f5b46ce34feee2122a8001"
+    },
+    {
+      "entry": "removal",
+      "seq": 5,
+      "prev": "2ee1bfa808741357b177487ba64b53277a993d6ffbea07d9688743c999dc1a27",
+      "by": "prn-ada",
+      "principal": "prn-theo",
+      "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "atMs": 1796700000000,
+      "signature": "888f21a7308a14d31a23d70601ae6061267edeb70f9477e505a5cfff21f7385576f7a2d4ce8f66404b3afc53738681088ba1e5128e1a56a93d52905e3bca2b09"
+    },
+    {
       "entry": "removal",
       "seq": 4,
       "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
@@ -2267,18 +2311,6 @@
       "handle": "zoe",
       "displayName": "Zoe",
       "signature": "ecf6964f92765c280126575f39bb4a9db02555277721bdb4c163a7cbebe0ebda86cadd598a872d83fb540bb5337ca41edd2495ecc455a753e3d49a068ebbd700"
-    },
-    {
-      "entry": "member",
-      "seq": 4,
-      "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
-      "by": "prn-mina",
-      "principal": "prn-eve",
-      "personKey": "e1bc55d7fa1b16f7a28e7c01627ec6becb17fd823c249eb1909fee698574ac6b",
-      "role": "organization.member",
-      "handle": "eve",
-      "displayName": "Eve",
-      "signature": "038fa18089621beefa559c28b6f84472078d7523c55efcb6e4f7a0925e60d1065953cc37cf4d6c4a5801e4b248b6759fdd54040517f5b46ce34feee2122a8001"
     },
     {
       "entry": "removal",
@@ -6639,7 +6671,7 @@
         "atMs": 1796700000000,
         "signature": "b012fcef8e041e2ba0db9f4e0c4d40ec7ca789ea43d279b7b3516d6e72b8767860bbc9c43fc57aaa1fd327819ee5a4541d3b6af3a25e5dc6c9ea54052864c905"
       },
-      "result": true
+      "result": false
     },
     {
       "case": "a removal the log already has",
@@ -6824,6 +6856,70 @@
         "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
         "atMs": 1796700000000,
         "signature": "b7bfe017b3fa2c3ff5ba3c6ce3ef336cb6516a16ebf65ec20343d3df4420906f7384c98401e4f3d9fdf94922bb443ba9aab8e1f3674f9bce7eafc40a3f735206"
+      },
+      "result": false
+    },
+    {
+      "case": "the same, once the app has read that log",
+      "before": [
+        "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+      ],
+      "log": "5758e4126197bc45efa25bcea64d1fef7418a3ed07eac6f52bba7e296672e0fe",
+      "person": {
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+      },
+      "proof": {
+        "entry": "removal",
+        "seq": 4,
+        "prev": "2b968085472aa8dbf48e97ebf1ad93830d9bfae5b16db4f1b033306f8f4ecacd",
+        "by": "prn-mina",
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+        "atMs": 1796700000000,
+        "signature": "b7bfe017b3fa2c3ff5ba3c6ce3ef336cb6516a16ebf65ec20343d3df4420906f7384c98401e4f3d9fdf94922bb443ba9aab8e1f3674f9bce7eafc40a3f735206"
+      },
+      "result": true
+    },
+    {
+      "case": "a removal with the next number that follows another entry than the newest",
+      "before": [],
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "person": {
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+      },
+      "proof": {
+        "entry": "removal",
+        "seq": 5,
+        "prev": "2ee1bfa808741357b177487ba64b53277a993d6ffbea07d9688743c999dc1a27",
+        "by": "prn-ada",
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+        "atMs": 1796700000000,
+        "signature": "888f21a7308a14d31a23d70601ae6061267edeb70f9477e505a5cfff21f7385576f7a2d4ce8f66404b3afc53738681088ba1e5128e1a56a93d52905e3bca2b09"
+      },
+      "result": false
+    },
+    {
+      "case": "the same, once the app follows the log the host went back to",
+      "before": [
+        "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+      ],
+      "log": "8c374e55167b903fcc88c22beb583e8a28e02a9a4332e528c7d636c46419604d",
+      "person": {
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+      },
+      "proof": {
+        "entry": "removal",
+        "seq": 5,
+        "prev": "2ee1bfa808741357b177487ba64b53277a993d6ffbea07d9688743c999dc1a27",
+        "by": "prn-ada",
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+        "atMs": 1796700000000,
+        "signature": "888f21a7308a14d31a23d70601ae6061267edeb70f9477e505a5cfff21f7385576f7a2d4ce8f66404b3afc53738681088ba1e5128e1a56a93d52905e3bca2b09"
       },
       "result": true
     },
@@ -8994,6 +9090,11 @@
       "by": "mina",
       "input": "00000013647572652d7465616d2d72656d6f76616c3a310000000a6f72672d686172626f72000000080000000000000004000000202b968085472aa8dbf48e97ebf1ad93830d9bfae5b16db4f1b033306f8f4ecacd0000000870726e2d6d696e610000000870726e2d7468656f000000203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c00000008000001a253aa4f00",
       "signature": "b7bfe017b3fa2c3ff5ba3c6ce3ef336cb6516a16ebf65ec20343d3df4420906f7384c98401e4f3d9fdf94922bb443ba9aab8e1f3674f9bce7eafc40a3f735206"
+    },
+    {
+      "by": "ada",
+      "input": "00000013647572652d7465616d2d72656d6f76616c3a310000000a6f72672d686172626f72000000080000000000000005000000202ee1bfa808741357b177487ba64b53277a993d6ffbea07d9688743c999dc1a270000000770726e2d6164610000000870726e2d7468656f000000203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c00000008000001a253aa4f00",
+      "signature": "888f21a7308a14d31a23d70601ae6061267edeb70f9477e505a5cfff21f7385576f7a2d4ce8f66404b3afc53738681088ba1e5128e1a56a93d52905e3bca2b09"
     },
     {
       "by": "mina",
