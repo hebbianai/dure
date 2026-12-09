@@ -934,21 +934,13 @@ async fn command<R: Runtime>(
 ) -> Result<TeamReplied, TeamError> {
     caller(&webview)?;
     let command = read_command(command)?;
-    let requires = person_requires(&command).ok_or(TeamError::code(NOT_ALLOWED))?;
+    person_requires(&command).ok_or(TeamError::code(NOT_ALLOWED))?;
     let organization = organization_id(&organization)?;
     blocking(app, move |state| {
         let _flight = state.take_off(&organization)?;
         let device = state.device()?;
         let kept = device.kept(organization.as_str())?;
-        send(
-            &device,
-            &kept,
-            command,
-            &requires,
-            thread,
-            target.as_ref(),
-            now_ms(),
-        )
+        send(&device, &kept, command, thread, target.as_ref(), now_ms())
     })
     .await
 }
@@ -959,7 +951,6 @@ fn send(
     device: &Device,
     kept: &Kept,
     command: Command,
-    requires: &[&str],
     thread: Option<u64>,
     target: Option<&Target>,
     now_ms: u64,
@@ -986,9 +977,11 @@ fn send(
         Some(client_id) => client_id.clone(),
         None => fresh_client_id()?,
     };
+    // What it relies on, as the core says of it signed: signatures.v1 too.
+    let requires = command.requires();
     let replied = device
         .client
-        .command(kept, requires, &command, &client_id)
+        .command(kept, &requires, &command, &client_id)
         .map_err(|failed| {
             let failed = match said {
                 Some(said) => told_too(failed, said),
@@ -1429,17 +1422,7 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         | Command::SetRetention { .. }
         | Command::Unsupported => false,
     };
-    persons.then(|| {
-        let mut requires = command.requires();
-        // What the person writes goes signed (D0 8.2).
-        if matches!(
-            command,
-            Command::Post { .. } | Command::Edit { .. } | Command::Delete { .. }
-        ) {
-            requires.push("signatures.v1");
-        }
-        requires
-    })
+    persons.then(|| command.requires())
 }
 
 /// The client id a command carries of its own, which its call must name too.

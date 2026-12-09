@@ -175,14 +175,38 @@ statements! {
     CONVERSATION =
         "SELECT id, kind, visibility, name, party, other_party, last_seq, purged_through
          FROM conversation WHERE id = ?1";
-    CHANNEL_NAMED = "SELECT id FROM conversation WHERE name = ?1";
+    /// The channels whose names look like one, on which someone holds a row
+    /// of their own.
+    OWN_CHANNELS_LIKE =
+        "SELECT id FROM conversation AS channel
+         WHERE name_looks = looks_like(?3) AND EXISTS (
+             SELECT 1 FROM relation
+             WHERE principal = ?1 AND object_kind = ?2 AND object_id = channel.id
+         )
+         ORDER BY id LIMIT ?4";
+    /// The channels whose names look like one, on which a set someone is in,
+    /// by a row of their own, has one role. Each channel's few set rows are
+    /// read, and for each the one row of theirs that would put them in it.
+    SET_CHANNELS_LIKE =
+        "SELECT id FROM conversation AS channel
+         WHERE name_looks = looks_like(?3) AND EXISTS (
+             SELECT 1 FROM relation AS given
+             WHERE given.object_kind = ?2 AND given.object_id = channel.id
+               AND given.principal IS NULL AND given.role = ?4 AND EXISTS (
+                   SELECT 1 FROM relation AS own
+                   WHERE own.principal = ?1 AND own.object_kind = given.set_kind
+                     AND own.object_id = given.set_id AND own.role = given.set_role
+               )
+         )
+         ORDER BY id LIMIT ?5";
     DM_BETWEEN = "SELECT id FROM conversation WHERE party = ?1 AND other_party = ?2";
     PUT_CONVERSATION =
-        "INSERT INTO conversation (id, organization_id, kind, visibility, name, party,
-                                   other_party, last_seq, purged_through)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO conversation (id, organization_id, kind, visibility, name, name_looks,
+                                   party, other_party, last_seq, purged_through)
+         VALUES (?1, ?2, ?3, ?4, ?5, looks_like(?5), ?6, ?7, ?8, ?9)
          ON CONFLICT (id) DO UPDATE SET
              kind = excluded.kind, visibility = excluded.visibility, name = excluded.name,
+             name_looks = excluded.name_looks,
              party = excluded.party, other_party = excluded.other_party,
              last_seq = excluded.last_seq, purged_through = excluded.purged_through";
     REQUESTED =

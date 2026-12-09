@@ -98,6 +98,12 @@ fn counted_by(kind: &LimitKind) -> Option<&'static str> {
     }
 }
 
+/// What a message's edit or deletion relies on.
+fn posts(signed: bool) -> Vec<&'static str> {
+    let signs = signed.then_some(SIGNATURES);
+    std::iter::once(MESSAGES_POST).chain(signs).collect()
+}
+
 impl Command {
     /// The features it relies on. None for what founds an organization, before
     /// there is a member to offer anything to.
@@ -112,18 +118,22 @@ impl Command {
                 thread,
                 mentions,
                 attachments,
+                signed,
                 ..
             } => {
                 let more = [
                     (thread.is_some(), THREADS),
                     (!mentions.is_empty(), MENTIONS_PEOPLE),
                     (!attachments.is_empty(), FILES),
+                    (signed.is_some(), SIGNATURES),
                 ];
                 let more = more.into_iter().filter(|(relies, _)| *relies);
                 let posts = std::iter::once(MESSAGES_POST);
                 posts.chain(more.map(|(_, feature)| feature)).collect()
             }
-            Self::Edit { .. } | Self::Delete { .. } => vec![MESSAGES_POST],
+            // What is signed relies on a host that checks it (D0 8.2).
+            Self::Edit { signed, .. } => posts(signed.is_some()),
+            Self::Delete { signed, .. } => posts(signed.is_some()),
             Self::Upload { .. } => vec![FILES],
             Self::React { .. } => vec![REACTIONS],
             Self::MarkRead { .. } => vec![READ_STATE],

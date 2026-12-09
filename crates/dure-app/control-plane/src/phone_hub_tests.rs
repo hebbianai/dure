@@ -1083,6 +1083,94 @@ async fn a_home_put_right_on_disk_is_used_again() {
     }
 }
 
+/// A hub on in `dure_home` whose home keeps `sidebar` and is broken now.
+async fn broken_with_a_kept_sidebar(dure_home: &Path, sidebar: &SidebarLayout) -> PhoneHubService {
+    let service = hosting(dure_home).await;
+    turn_on(&service, &relay()).await;
+    service
+        .kept_layout()
+        .await
+        .unwrap()
+        .publish(sidebar.clone());
+    let written = dure_home.join("phone-hub").join(kept_layout::FILE);
+    for _ in 0..200 {
+        if written.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(written.exists(), "the first home has the sidebar");
+    std::fs::remove_file(dure_home.join("phone-hub/hub-certificate-key.der")).unwrap();
+    service
+}
+
+/// What the next backend in `dure_home` reads as the kept sidebar.
+async fn kept_by_the_next_backend(dure_home: &Path) -> SidebarLayout {
+    let next = hosting(dure_home).await;
+    let kept = next.kept_layout().await.unwrap().layout().get();
+    next.shutdown().await;
+    kept
+}
+
+fn work_sidebar() -> SidebarLayout {
+    SidebarLayout {
+        desktop_order: vec!["Work".into()],
+        ..SidebarLayout::default()
+    }
+}
+
+/// The sidebar is the person's, not the identity's: it goes on into the new
+/// home, for the next backend too.
+#[tokio::test]
+async fn starting_over_keeps_the_sidebar() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = broken_with_a_kept_sidebar(dure_home.path(), &work_sidebar()).await;
+    operation(
+        &service,
+        START_OVER,
+        json!({ "schemaVersion": 1, "ownerChannel": "stable" }),
+    )
+    .await;
+    service.shutdown().await;
+
+    assert_eq!(
+        kept_by_the_next_backend(dure_home.path()).await,
+        work_sidebar()
+    );
+}
+
+/// Starting over can fail after the old home went aside, when the new one
+/// cannot be made. The home the hub makes when it is turned on again still
+/// gets the sidebar, though the screen publishes nothing new.
+#[tokio::test]
+async fn a_start_over_that_failed_after_the_move_keeps_the_sidebar() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = broken_with_a_kept_sidebar(dure_home.path(), &work_sidebar()).await;
+    // The new identity cannot be minted: its scratch folder cannot be cleared.
+    let stuck = dure_home.path().join(".phone-hub.minting/stuck");
+    std::fs::create_dir_all(&stuck).unwrap();
+    std::fs::write(stuck.join("left"), b"").unwrap();
+    let mode = |mode| std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    let begin = json!({ "schemaVersion": 1, "ownerChannel": "stable" });
+    let failed = service.dispatch(START_OVER, &begin).await;
+    mode(0o700).unwrap();
+    assert!(failed.is_err(), "{failed:?}");
+    assert!(dure_home.path().join("phone-hub.broken-1").is_dir());
+    assert!(!dure_home.path().join("phone-hub").exists());
+
+    turn_on(&service, &relay()).await;
+    // The screen publishes on change only; it may tell the same sidebar again.
+    service.kept_layout().await.unwrap().publish(work_sidebar());
+    service.shutdown().await;
+
+    assert_eq!(
+        kept_by_the_next_backend(dure_home.path()).await,
+        work_sidebar()
+    );
+}
+
 /// A home that breaks while its hub is on is still dialed for. Starting over
 /// ends that: the old identity is not this computer's any more.
 #[tokio::test]
@@ -1125,6 +1213,89 @@ async fn a_backend_that_cannot_host_yet_tries_again() {
         .expect("it gave up")
         .unwrap();
     operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    service.shutdown().await;
+}
+
+/// A screen that answers the change list, and says so.
+struct ChangeLists(std::sync::Mutex<mpsc::Sender<Value>>);
+
+impl screen_link::screen::Answers for ChangeLists {
+    fn serves(&self) -> Vec<String> {
+        vec![
+            <dure_hub_protocol::HubGitStatusResult as dure_phone_hub::roundtrip::RoundTrip>::PREFIX
+                .into(),
+        ]
+    }
+
+    fn answer(&self, _: &str, stream: std::os::unix::net::UnixStream) {
+        let asked = self.0.lock().unwrap().clone();
+        screen_link::screen::answer_round_trip(stream, |question, _| {
+            let _ = asked.send(question);
+            dure_hub_protocol::HubGitStatusResult::refused("from the desktop's screen")
+        });
+    }
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        Err("this screen answers the change list only".to_string())
+    }
+
+    fn terminal_widths(&self, _: Snapshot) {}
+}
+
+/// What only the desktop answers reaches the phone from the owner's screen:
+/// the launch offer it published and the change list it reads. With no
+/// screen, the phone hears at once that nobody can answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phone_asks_the_owners_screen_what_only_it_answers() {
+    use dure_hub_protocol::hello::GitStatusWant;
+    use dure_hub_protocol::launch_offer::HubLaunchOffer;
+    use dure_phone_hub::roundtrip::RoundTrip as _;
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let phone = Phone::pair(&service).await;
+    let change_list = async || -> dure_hub_protocol::HubGitStatusResult {
+        phone
+            .ask(HubRequest::GitStatus {
+                session_id: "session-1".into(),
+                want: GitStatusWant::Changes,
+            })
+            .await
+    };
+    assert_eq!(
+        change_list().await,
+        dure_hub_protocol::HubGitStatusResult::undeliverable()
+    );
+
+    let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    let socket = PathBuf::from(status["screen"]["socket"].as_str().unwrap());
+    let (told, asked) = mpsc::channel();
+    let screen = tokio::task::spawn_blocking(move || {
+        screen_link::screen::attach(
+            Arc::new(Socket(socket)),
+            "stable",
+            GENERATION,
+            Arc::new(ChangeLists(std::sync::Mutex::new(told))),
+            |_| {},
+        )
+    })
+    .await
+    .unwrap()
+    .expect("the owner's screen");
+    screen.publish_launch_offer(HubLaunchOffer::published(Vec::new(), Vec::new()));
+    until("the phone gets the launch offer", async || {
+        let offer: HubLaunchOffer = phone.ask(HubRequest::LaunchOffer).await;
+        offer.published
+    })
+    .await;
+
+    assert_eq!(
+        change_list().await,
+        dure_hub_protocol::HubGitStatusResult::refused("from the desktop's screen")
+    );
+    let question = asked.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(question["session_id"], "session-1");
+    assert_eq!(question["intent"], "read");
+    drop(screen);
     service.shutdown().await;
 }
 
@@ -1173,6 +1344,7 @@ async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
             "name": "Harbor",
             "state": "unsealed",
             "detail": null,
+            "storeFailed": false,
         }])
     );
     let deleted = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });

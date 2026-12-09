@@ -306,9 +306,11 @@ impl<'a> Draft<'a> {
                 seq,
                 signed,
             } => self.delete(&self.actor()?, conversation, *seq, signed.as_ref()),
-            Command::Moderate { conversation, seq } => {
-                self.moderate(&self.actor()?, conversation, *seq)
-            }
+            Command::Moderate {
+                conversation,
+                seq,
+                name,
+            } => self.moderate(&self.actor()?, conversation, *seq, name),
             Command::Upload {
                 conversation,
                 name,

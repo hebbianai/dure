@@ -11,7 +11,9 @@ use super::cursors::PlainCursors;
 use super::keys::{Handed, NoKeys};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
 use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
-use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, set_reaction};
+use crate::conversation::{
+    Conversation, Delivery, DeliveryState, Message, Range, looks_like, set_reaction,
+};
 use crate::file::Upload;
 use crate::host::{
     Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded, Founding, Greeted,
@@ -1020,11 +1022,24 @@ impl HostFacts for MemoryHost {
         self.conversations.get(id).cloned()
     }
 
-    fn channel_named(&self, name: &str) -> Option<ResourceId> {
-        self.conversations
-            .values()
-            .find(|conversation| conversation.name.as_deref() == Some(name))
-            .map(|conversation| conversation.id.clone())
+    fn channels_like(
+        &self,
+        name: &str,
+        principal: &PrincipalId,
+        set_roles: &[RoleName],
+        limit: usize,
+    ) -> Vec<ResourceId> {
+        let looks = Some(looks_like(name));
+        let kind = kind::of(kind::CONVERSATION);
+        let scope = self.scope();
+        let policy = &self.policy;
+        let candidates =
+            policy.candidate_objects(principal, &scope, &kind, set_roles, None, usize::MAX);
+        let like = candidates.into_iter().filter(|id| {
+            let named = self.conversations.get(id).and_then(|it| it.name.as_deref());
+            named.map(looks_like) == looks
+        });
+        like.take(limit).collect()
     }
 
     fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize {

@@ -9,6 +9,7 @@ pub mod commands;
 pub mod desktop_host;
 pub mod host;
 pub mod host_state;
+mod linked;
 mod phones;
 mod screen;
 mod screen_answers;

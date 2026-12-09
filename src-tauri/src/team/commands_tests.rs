@@ -37,27 +37,23 @@ fn read(document: serde_json::Value) -> Command {
 
 #[test]
 fn a_window_sends_only_what_a_person_does_in_the_channels_view() {
+    // As the core lists them for the command the window sends. Once the app
+    // signs it, the core adds signatures.v1 (see the bridge's send).
     assert_eq!(
         person_requires(&post(None, Vec::new())),
-        Some(vec!["messages.post.v1", "signatures.v1"])
+        Some(vec!["messages.post.v1"])
     );
     assert_eq!(
         person_requires(&post(Some(4), vec![PrincipalId::new("prn-theo").unwrap()])),
-        Some(vec![
-            "messages.post.v1",
-            "threads.v1",
-            "mentions.people.v1",
-            "signatures.v1"
-        ])
+        Some(vec!["messages.post.v1", "threads.v1", "mentions.people.v1"])
     );
-    // What the person writes is signed by the app, from its own bytes.
     for edit in [
         json!({"do": "edit", "conversation": "general", "seq": 3, "body": "hi"}),
         json!({"do": "delete", "conversation": "general", "seq": 3}),
     ] {
         assert_eq!(
             person_requires(&read(edit.clone())),
-            Some(vec!["messages.post.v1", "signatures.v1"]),
+            Some(vec!["messages.post.v1"]),
             "{edit}"
         );
     }
@@ -116,7 +112,7 @@ fn a_window_sends_only_what_a_person_does_in_the_channels_view() {
     // not know are never a window's. (`person_requires` names every command,
     // so a new one is decided on before it compiles.)
     for document in [
-        json!({"do": "moderate", "conversation": "general", "seq": 3}),
+        json!({"do": "moderate", "conversation": "general", "seq": 3, "name": {"principal": "prn-theo", "device": "mdev-theo", "clientId": "c-1"}}),
         json!({"do": "settle", "delivery": "d-1", "settlement": "taken"}),
         json!({"do": "something_new"}),
     ] {
@@ -933,23 +929,27 @@ fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change(
     let device = device(&organization, &host);
     let kept = &organization.member.kept;
     let posted = post(None, Vec::new());
-    let requires = person_requires(&posted).unwrap();
     host.then(opens(
         3,
         json!({ "frame": "reply", "document": { "reply": "posted", "seq": 1, "notDelivered": [] } }),
     ));
-    let sent = send(&device, kept, posted.clone(), &requires, None, None, 5).unwrap();
+    let sent = send(&device, kept, posted.clone(), None, None, 5).unwrap();
     assert_eq!(sent.key_use, KeyUse::Own);
     let frame: Value = serde_json::from_slice(&host.seen().last().unwrap().frames[0]).unwrap();
     assert_eq!(frame["document"]["do"], "post");
     assert_eq!(frame["document"]["sentAtMs"], 5);
     assert!(frame["document"]["signature"].is_string());
+    // It relies on signatures, as the core says of it signed.
+    assert!(frame["requires"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("signatures.v1")));
     assert!(frame["document"]["log"].is_object());
 
     // A thread is looked in only for an edit or a deletion.
     let calls = host.seen().len();
     assert_eq!(
-        send(&device, kept, posted, &requires, Some(4), None, 5),
+        send(&device, kept, posted, Some(4), None, 5),
         Err(TeamError::code(NOT_ALLOWED))
     );
     assert_eq!(host.seen().len(), calls);
@@ -959,7 +959,7 @@ fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change(
     if let Command::Post { conversation, .. } = &mut elsewhere {
         *conversation = ResourceId::new("design").unwrap();
     }
-    let told = send(&device, kept, elsewhere, &requires, None, None, 5).unwrap_err();
+    let told = send(&device, kept, elsewhere, None, None, 5).unwrap_err();
     assert_eq!(told.code, UNKNOWN_CONVERSATION);
     assert_eq!(host.seen().len(), 0, "nothing more was asked");
 }
@@ -1182,7 +1182,6 @@ fn the_bridge_takes_a_target_only_for_an_edit_or_a_deletion_and_needs_one_there(
         client_id: client_id(),
     };
     let edit = read(json!({"do": "edit", "conversation": "general", "seq": 3, "body": "hi"}));
-    let requires = person_requires(&edit).unwrap();
     // An edit without a target, a post with one, and a reply without its
     // root's name.
     for (command, target) in [
@@ -1191,7 +1190,7 @@ fn the_bridge_takes_a_target_only_for_an_edit_or_a_deletion_and_needs_one_there(
         (post(Some(4), Vec::new()), None),
     ] {
         assert_eq!(
-            send(&device, kept, command, &requires, None, target, 5),
+            send(&device, kept, command, None, target, 5),
             Err(TeamError::code(NOT_ALLOWED))
         );
     }

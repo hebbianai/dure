@@ -15,7 +15,7 @@ use dure_team::id::LimitKind;
 use dure_team::memory::LinkRefusal;
 use support::keys::TestKeys;
 use support::member::Team;
-use support::world::{NOW, World, caller, caller_when, conversation, principal};
+use support::world::{NOW, World, caller, caller_when, conversation, principal, take_down};
 
 const WINDOW_MS: i64 = 10 * 60 * 1_000;
 
@@ -279,10 +279,7 @@ fn whoever_manages_is_kept_from_it_by_no_ceiling() {
     let reached = limited("member.writes", Some(WINDOW_MS));
     let post = world.message("general", None, "no", &[]);
     assert_eq!(world.run("prn-mina", post), Err(reached));
-    let moderate = Command::Moderate {
-        conversation: conversation("general"),
-        seq: 1,
-    };
+    let moderate = take_down(&world.host, &conversation("general"), 1);
     assert_eq!(world.run("prn-mina", moderate), Ok(Reply::Done));
     world.limit("member.writes", LimitPlace::Organization, None);
     world.post("prn-mina", "general", None, "yes", &[]);
@@ -325,13 +322,10 @@ fn whoever_manages_does_only_so_much_of_it() {
     for body in ["one", "two"] {
         world.post("prn-theo", "general", None, body, &[]);
     }
-    let moderate = |seq| Command::Moderate {
-        conversation: conversation("general"),
-        seq,
-    };
-    assert_eq!(world.run("prn-mina", moderate(1)), Ok(Reply::Done));
+    let moderate = |world: &World, seq| take_down(&world.host, &conversation("general"), seq);
+    assert_eq!(world.run("prn-mina", moderate(&world, 1)), Ok(Reply::Done));
     let reached = limited("member.managing", Some(WINDOW_MS));
-    assert_eq!(world.run("prn-mina", moderate(2)), Err(reached));
+    assert_eq!(world.run("prn-mina", moderate(&world, 2)), Err(reached));
     world.post("prn-mina", "general", None, "I may write", &[]);
 }
 
@@ -377,10 +371,7 @@ fn everyone_together_fills_no_log() {
         seq: 1,
         signed: None,
     };
-    let moderate = Command::Moderate {
-        conversation: conversation("general"),
-        seq: 2,
-    };
+    let moderate = take_down(&world.host, &conversation("general"), 2);
     let leave = Command::Leave {
         conversation: conversation("general"),
     };
@@ -435,18 +426,15 @@ fn what_takes_something_away_is_held_at_twice_as_much() {
         seq,
         signed: None,
     };
-    let moderate = |seq| Command::Moderate {
-        conversation: conversation("general"),
-        seq,
-    };
+    let moderate = |world: &World, seq| take_down(&world.host, &conversation("general"), seq);
     assert_eq!(world.run("prn-theo", delete(1)), Ok(Reply::Done));
-    assert_eq!(world.run("prn-mina", moderate(2)), Ok(Reply::Done));
+    assert_eq!(world.run("prn-mina", moderate(&world, 2)), Ok(Reply::Done));
     let leave = Command::Leave {
         conversation: conversation("general"),
     };
     for (who, command) in [
         ("prn-theo", delete(3)),
-        ("prn-mina", moderate(4)),
+        ("prn-mina", moderate(&world, 4)),
         ("prn-zoe", leave),
     ] {
         assert_eq!(world.run(who, command), Err(reached.clone()), "{who}");

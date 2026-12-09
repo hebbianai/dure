@@ -12,8 +12,8 @@ use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 
 use super::support::{
-    Both, HARBOR, NOW, Runner, caller, channel, harbor, harbor_run_by, look, org, person_row, post,
-    principal, quiet_ports, resource, run, set_row, sign, stored,
+    Both, HARBOR, NOW, Runner, caller, channel, harbor, harbor_run_by, look, named, org,
+    person_row, post, principal, quiet_ports, resource, run, set_row, sign, stored,
 };
 use crate::disk::Floors;
 use crate::error::StoreError;
@@ -411,7 +411,7 @@ async fn a_request_nobody_waits_for_any_more_is_passed_over() {
     held.let_go().await;
     // Served after it, so its turn has come and gone.
     general(&store).await;
-    let found = look(&store, |facts| facts.channel_named("given-up")).await;
+    let found = look(&store, |facts| named(facts, "given-up")).await;
     assert_eq!(found.expect("looked up"), None);
 }
 
@@ -456,7 +456,7 @@ async fn what_is_stored_is_told_whether_or_not_anybody_waits_for_the_answer() {
     };
     assert!(told.iter().any(posted), "{told:?}");
     // Nobody is told of what was not stored.
-    let general = look(&store, |facts| facts.channel_named("general")).await;
+    let general = look(&store, |facts| named(facts, "general")).await;
     let general = general.expect("looked up").expect("general");
     let on = resource("conversation", general.as_str());
     let row = person_row("r-1", "prn-nobody", "conversation.member", on);
@@ -509,7 +509,7 @@ async fn closing_finishes_what_was_asked_before_and_stops_every_handle() {
         .await
         .expect("opened again");
     let found = look(&store, |facts| {
-        ["before", "after", "late"].map(|name| facts.channel_named(name).is_some())
+        ["before", "after", "late"].map(|name| named(facts, name).is_some())
     });
     assert_eq!(found.await.expect("looked up"), [true, false, false]);
 }
