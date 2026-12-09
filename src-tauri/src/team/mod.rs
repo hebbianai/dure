@@ -7,6 +7,7 @@
 //! that module builds, and asks the person at the system's prompt before a
 //! management command is signed. The join and the commands build on it.
 
+mod chained;
 mod client;
 mod command;
 pub(crate) mod commands;
@@ -16,6 +17,7 @@ mod keystore;
 mod management;
 mod membership;
 mod messages;
+mod pending;
 mod presence;
 mod reading;
 mod record;

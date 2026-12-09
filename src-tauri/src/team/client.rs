@@ -200,6 +200,23 @@ pub enum ClientError {
     /// The log this device follows shows its person removed: the
     /// organization's keys and record are gone (D0 11).
     Removed,
+    /// A change to a message went out and no answer came, for the reason
+    /// given: it is kept, and sent again as it is (`pending.rs`).
+    NotSent(Box<ClientError>),
+    /// As many changes as are kept unsent: no other is signed until the host
+    /// answers some.
+    TooManyUnsent(usize),
+    /// A post's client id names a message this app already holds.
+    ClientIdUsed,
+    /// An earlier change to the message is not sent yet, for the reason
+    /// given: this one was not made.
+    EarlierNotSent(Box<ClientError>),
+    /// As many answered changes are kept as floors, until the memory holds
+    /// them: no other is made until it does.
+    TooManyAnswered(usize),
+    /// The changes kept unsent do not hold: no change to a message is
+    /// signed, since one of them may be kept there.
+    UnsentBroken,
 }
 
 impl fmt::Display for ClientError {
@@ -219,6 +236,16 @@ impl fmt::Display for ClientError {
             Self::UnknownConversation => {
                 formatter.write_str("a conversation this app was not listed")
             }
+            Self::NotSent(error) => write!(formatter, "not sent yet: {error}"),
+            Self::TooManyUnsent(count) => write!(formatter, "{count} changes are not sent yet"),
+            Self::ClientIdUsed => formatter.write_str("that client id names another message"),
+            Self::EarlierNotSent(error) => {
+                write!(formatter, "an earlier change is not sent yet: {error}")
+            }
+            Self::TooManyAnswered(count) => {
+                write!(formatter, "{count} answered changes wait for the memory")
+            }
+            Self::UnsentBroken => formatter.write_str("the changes not yet sent do not hold"),
         }
     }
 }
@@ -282,6 +309,11 @@ pub(super) struct Home {
     pub(super) conversations: Mutex<super::reading::Conversations>,
     /// What the app remembers of the messages it verified, for each record.
     pub(super) held: Mutex<super::held::Memories>,
+    /// The changes sent and not yet answered, for each record.
+    pub(super) pending: Mutex<super::pending::Pendings>,
+    /// The messages a change is being made to now, by record id and the
+    /// message's client id: one change at a time to each.
+    pub(super) changing: Mutex<super::pending::Changing>,
 }
 
 static HOMES: OnceLock<Mutex<HashMap<PathBuf, Arc<Home>>>> = OnceLock::new();
@@ -359,9 +391,21 @@ impl DeviceClient {
         command: &Command,
         client_id: &ClientId,
     ) -> Result<Answered<Reply>, Failed> {
-        let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
-        let attested = sender(kept.joined(), &keys).attest(requires, command, client_id, None)?;
+        let attested = self.attest(kept, requires, command, client_id)?;
         self.send_attested(kept, &attested)
+    }
+
+    /// Frames and attests `command` as this device's, without the person's
+    /// approval: to be sent, and sent again as it is.
+    pub(super) fn attest(
+        &self,
+        kept: &Kept,
+        requires: &[&str],
+        command: &Command,
+        client_id: &ClientId,
+    ) -> Result<Attested, Failed> {
+        let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
+        Ok(sender(kept.joined(), &keys).attest(requires, command, client_id, None)?)
     }
 
     /// Asks this person to approve one change at the system's prompt, and

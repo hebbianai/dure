@@ -385,6 +385,8 @@ impl DeviceClient {
         // The messages, by conversation and thread, each with its place.
         let mut groups: Vec<Group> = Vec::new();
         for (at, event) in events.into_iter().enumerate() {
+            // Only a new post tells a number the watch delivered.
+            let posted = matches!(event, Event::Posted(_));
             let message = match event {
                 Event::Posted(message) | Event::Edited(message) | Event::Deleted(message) => {
                     message
@@ -406,11 +408,16 @@ impl DeviceClient {
             };
             slots.push(None);
             let place = (message.conversation.clone(), message.thread_root);
+            let delivered = posted.then_some(message.seq);
             match groups.iter_mut().find(|group| group.place == place) {
-                Some(group) => group.messages.push((at, message)),
+                Some(group) => {
+                    group.delivered.extend(delivered);
+                    group.messages.push((at, message));
+                }
                 None => groups.push(Group {
                     place,
                     messages: vec![(at, message)],
+                    delivered: delivered.into_iter().collect(),
                 }),
             }
         }
@@ -442,10 +449,10 @@ impl DeviceClient {
         for Group {
             place: (id, thread),
             messages,
+            delivered,
         } in groups
         {
             let (places, messages): (Vec<usize>, Vec<Message>) = messages.into_iter().unzip();
-            let delivered: Vec<u64> = messages.iter().map(|message| message.seq).collect();
             // Not one the app was listed: it gives up on it, and the window
             // reads again.
             let conversation = self.kept_conversation(kept, &id);
@@ -785,6 +792,8 @@ struct Judged {
 struct Group {
     place: (ResourceId, Option<u64>),
     messages: Vec<(usize, Message)>,
+    /// The numbers of the new posts among them.
+    delivered: Vec<u64>,
 }
 
 /// Of what the host's counts said over several calls, what the person must
