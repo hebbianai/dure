@@ -2406,13 +2406,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     runCommandExitCode,
     runReceiptSummary,
   } = await import("./lib/run-presentation.mjs");
-  const { loadSessionClientProjection } = await import(
-    "./lib/session-query.mjs"
-  );
-  const clientRegistry = loadSessionClientProjection({
-    registryPath: REG,
-    clientId: sessionQueryClientId(),
-  });
+  const clientRegistry = loadClientProjection();
   let presentationTarget;
   try {
     presentationTarget = resolveRunPresentationTarget({
