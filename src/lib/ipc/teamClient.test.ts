@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => {
 });
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: mocks.Channel }));
 
-import { createTauriTeamClient } from "@/lib/team/client/tauriTeamClient";
+import { createTauriTeamClient } from "@/lib/ipc/teamClient";
 
 const MESSAGE = {
 	id: "msg-1",

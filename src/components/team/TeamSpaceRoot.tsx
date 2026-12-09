@@ -1,7 +1,7 @@
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
-import { createTauriTeamClient } from "@/lib/team/client/tauriTeamClient";
+import { createTauriTeamClient } from "@/lib/ipc/teamClient";
 import { channelsTabShown, readTeamSpace, type TeamSpaceStatus } from "@/lib/team/teamSpace";
 
 const TeamSpaceShown = createContext(false);

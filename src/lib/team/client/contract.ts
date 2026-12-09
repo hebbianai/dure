@@ -81,7 +81,7 @@ export type TeamCommand =
 /** The message the window shows, by what its author signed: the host's
  * number only says where to look. The device client takes it apart from
  * the core's command. */
-export interface TeamTarget {
+interface TeamTarget {
 	author: PrincipalId;
 	clientId: string;
 }
