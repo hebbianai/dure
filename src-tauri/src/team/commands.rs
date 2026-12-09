@@ -400,6 +400,7 @@ impl TeamState {
             watches: Mutex::default(),
             in_flight: Mutex::default(),
             started: Mutex::default(),
+            tokens: std::sync::atomic::AtomicU64::default(),
         }
     }
 
