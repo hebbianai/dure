@@ -467,6 +467,7 @@ fn a_watcher_reads_a_page_of_events_at_a_time() {
 fn only_how_long_a_watcher_was_away_makes_a_gap() {
     const POSTS: usize = 1_500;
     let (mut world, quiet) = (two_channels(), two_channels());
+    world.without_hurry();
     let cursor = world.watch_at("prn-theo", NOW, None, MAX_EVENTS).cursor;
     for _ in 0..POSTS {
         world.post("prn-mina", "general", None, "busy", &[]);
