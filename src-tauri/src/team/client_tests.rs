@@ -1,6 +1,10 @@
 use base64::Engine as _;
 use dure_team::conversation::Range;
-use dure_team::id::ResourceId;
+use dure_team::id::{Handle, ResourceId, RoleName};
+use dure_team::identity::{
+    Change, Entry, InvalidEntry, LogHead, MembershipLog, NoAuthority, SentCommand, Signed,
+};
+use dure_team::names::role;
 use serde_json::json;
 
 use super::super::record::Progress;
@@ -481,4 +485,123 @@ fn a_pin_is_read_as_its_digest() {
     );
     assert_eq!(host_fingerprint(&pin), Err(ClientError::Host));
     assert_eq!(host_fingerprint("SHA256:AAAA"), Err(ClientError::Host));
+}
+
+/// A change that needs approval goes out as any other, and says that the
+/// person was there. This one's keys are in a disposable test root, where
+/// nobody is asked.
+#[test]
+fn an_approved_change_says_that_the_person_was_there() {
+    let member = member();
+    let host = TestHost::new(
+        &member.organizations,
+        [
+            lost(),
+            opens(
+                2,
+                json!({ "frame": "reply", "document": { "reply": "done" } }),
+            ),
+        ],
+    );
+    let client = client(&member, &host);
+    let client_id = ClientId::new("c-1").unwrap();
+    let joined = member.kept.joined();
+    let log = led_by(&member);
+
+    let cancel = Management::CancelInvite {
+        key: joined.device_key,
+    };
+    let requires = ["members.v1"];
+    let approved = client
+        .approve(&member.kept, sealed(&log), cancel, &requires, &client_id)
+        .unwrap();
+    // The first answer is lost. The same bytes go out again.
+    let lost = client.send_attested(&member.kept, &approved).unwrap_err();
+    assert!(matches!(lost.error, ClientError::Hub(_)));
+    let replied = client.send_attested(&member.kept, &approved).unwrap();
+    assert_eq!(replied.document, Reply::Done);
+
+    let [first, seen] = host.seen().try_into().unwrap();
+    assert_eq!(first.frames, seen.frames);
+    assert_eq!(seen.client_id.as_deref(), Some("c-1"));
+    let [command, attestation] = seen.frames.try_into().unwrap();
+    let read: ToHost<Command> = serde_json::from_slice(&command).unwrap();
+    assert_eq!(
+        read,
+        ToHost::Command {
+            requires: vec!["members.v1".to_owned()],
+            document: Command::CancelInvite {
+                key: joined.device_key
+            },
+        }
+    );
+    let ToHost::Attestation(attestation) =
+        serde_json::from_slice::<ToHost<Value>>(&attestation).unwrap()
+    else {
+        panic!("an attestation");
+    };
+    assert!(attestation.presence);
+    let sent = SentCommand {
+        organization: &joined.organization,
+        client_id: &client_id,
+        bytes: &command,
+    };
+    assert!(attestation.holds(&sent, member.keys.device(), &member.keys));
+}
+
+/// What this app's own log does not allow never reaches the host.
+#[test]
+fn a_change_the_log_does_not_allow_opens_no_session() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    let client_id = ClientId::new("c-1").unwrap();
+    let error = client(&member, &host)
+        .approve(
+            &member.kept,
+            sealed(&led_by(&member)),
+            Management::Leave { at_ms: 1 },
+            &["members.v1"],
+            &client_id,
+        )
+        .unwrap_err();
+    let last_owner = InvalidEntry::NoAuthority(NoAuthority::LastOwner);
+    assert!(matches!(
+        error,
+        ClientError::Management(NotManaged::Log(refused)) if refused == last_owner
+    ));
+    assert!(host.seen().is_empty());
+}
+
+/// What the app's sealed record would say.
+fn sealed(log: &MembershipLog) -> SealedState<'_> {
+    SealedState {
+        name: "Harbor",
+        log,
+    }
+}
+
+/// A log whose one entry says that `member` created the organization.
+fn led_by(member: &Member) -> MembershipLog {
+    let joined = member.kept.joined();
+    let person = dure_team::identity::Member {
+        principal: joined.principal.clone(),
+        person_key: joined.person_key,
+        role: RoleName::new(role::ORGANIZATION_OWNER).unwrap(),
+        handle: Handle::new("mina").unwrap(),
+        display_name: "Mina".into(),
+    };
+    let first = Entry {
+        seq: 1,
+        prev: LogHead::START.hash,
+        change: Change::Member {
+            by: joined.principal.clone(),
+            member: person,
+        },
+    };
+    let (organization, root_key) = (&joined.organization, &joined.root_key);
+    let first = Signed::sign(first, organization, &member.keys, &joined.person_key).unwrap();
+    let mut log = MembershipLog::read_by(joined.person_key, Default::default());
+    log.extend(organization, root_key, &member.keys, [&first])
+        .unwrap();
+    log
 }
