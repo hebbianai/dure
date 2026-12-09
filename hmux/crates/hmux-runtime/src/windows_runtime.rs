@@ -503,28 +503,7 @@ fn launch_managed_with_lineage(
             let reconciled = managed_create_reconcile::reconcile_for_same_create_retry(
                 &discovery_root,
                 &identity,
-                |host_process| {
-                    let Some(ready) = managed_ready(&root, &request)
-                        .map_err(|error| error.to_string())?
-                    else {
-                        return Ok(None);
-                    };
-                    if ready.common.host_process.process_id != host_process.process_id
-                        || ready.common.host_process.start_marker != host_process.start_marker
-                    {
-                        return Err(
-                            "managed create retry Ready Host generation changed".to_string()
-                        );
-                    }
-                    managed_receipt(
-                        &root,
-                        &request,
-                        &discovery_root,
-                        ManagedCreateOutcome::Reused,
-                    )
-                    .map(Some)
-                    .map_err(|error| error.to_string())
-                },
+                |host_process| released_ready_receipt(&discovery_root, &request, host_process),
             )?;
             return match reconciled {
                 managed_create_reconcile::ManagedCreateRetryReconcile::Completed(receipt) => {
@@ -599,6 +578,27 @@ fn launch_managed_with_lineage(
         ManagedCreateOutcome::Created,
     )?;
     Ok(intent.complete(&receipt)?)
+}
+
+/// The receipt of a released managed create whose exact Host got Ready, as
+/// a retry of the same create recovers it. `None` while it is not Ready.
+fn released_ready_receipt(
+    discovery_root: &Path,
+    request: &ManagedCreateRequest,
+    host_process: &ProcessDescriptor,
+) -> std::result::Result<Option<ManagedCreateReceipt>, String> {
+    let root = DiscoveryRoot::open(discovery_root).map_err(|error| error.to_string())?;
+    let Some(ready) = managed_ready(&root, request).map_err(|error| error.to_string())? else {
+        return Ok(None);
+    };
+    if ready.common.host_process.process_id != host_process.process_id
+        || ready.common.host_process.start_marker != host_process.start_marker
+    {
+        return Err("managed create retry Ready Host generation changed".to_string());
+    }
+    managed_receipt(&root, request, discovery_root, ManagedCreateOutcome::Reused)
+        .map(Some)
+        .map_err(|error| error.to_string())
 }
 
 fn managed_ready(

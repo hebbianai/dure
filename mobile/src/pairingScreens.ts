@@ -32,6 +32,7 @@ import { element, glyph, loader } from "./dom";
 import { placeLine } from "./hubs";
 import { t } from "./i18n";
 import { dureWordmark } from "./logo";
+import type { Notice } from "./toast";
 
 /** A 20px glyph inside a 32px tap target — every top-bar icon in the mockups. */
 function iconButton(source: string, label: string, onPress: () => void): HTMLButtonElement {
@@ -411,6 +412,11 @@ export interface ConfirmModel {
    * something it never asked about.
    */
   sessionCount?: number;
+  /**
+   * Why the last try failed. It stands under the card and not in a toast,
+   * which would cover the buttons this screen is waiting on.
+   */
+  notice?: Notice;
   busy: boolean;
 }
 
@@ -458,6 +464,15 @@ export function renderConfirm(model: ConfirmModel, actions: ConfirmActions): HTM
   );
   card.append(facts);
   body.append(card);
+  if (model.notice) {
+    const notice = element("div", "banner banner--warn confirm__notice");
+    notice.setAttribute("role", "alert");
+    notice.append(element("span", undefined, model.notice.title));
+    if (model.notice.detail) {
+      notice.append(element("span", "confirm__notice-detail", model.notice.detail));
+    }
+    body.append(notice);
+  }
   host.append(body);
 
   const footer = element("div", "confirm__footer");

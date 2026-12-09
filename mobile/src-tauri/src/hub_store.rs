@@ -170,19 +170,24 @@ pub fn save(path: &Path, document: &HubDocument) -> Result<(), HubStoreError> {
     fs::rename(&temporary, path).map_err(HubStoreError::Io)
 }
 
+/// Whether computer `id` can be added to `document`, or replaces its own row.
+pub fn can_keep(document: &HubDocument, id: &str) -> Result<(), HubStoreError> {
+    if document.hubs.len() >= MAX_HUBS && !document.hubs.iter().any(|row| row.id == id) {
+        return Err(HubStoreError::TooMany);
+    }
+    Ok(())
+}
+
 /// 같은 기계면 덮어쓰고, 아니면 더한다.
 ///
 /// 같은지는 **지문**으로 본다. 노트북의 주소는 인터페이스나 네트워크가 바뀌면
 /// 달라지므로, 주소로 보면 같은 컴퓨터가 목록에 여러 줄로 쌓인다.
 pub fn upsert(document: &mut HubDocument, entry: HubEntry) -> Result<(), HubStoreError> {
-    if let Some(existing) = document.hubs.iter_mut().find(|row| row.id == entry.id) {
-        *existing = entry;
-        return Ok(());
+    can_keep(document, &entry.id)?;
+    match document.hubs.iter_mut().find(|row| row.id == entry.id) {
+        Some(existing) => *existing = entry,
+        None => document.hubs.push(entry),
     }
-    if document.hubs.len() >= MAX_HUBS {
-        return Err(HubStoreError::TooMany);
-    }
-    document.hubs.push(entry);
     Ok(())
 }
 

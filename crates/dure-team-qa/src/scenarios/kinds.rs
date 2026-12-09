@@ -1,0 +1,230 @@
+//! One request of every kind the hub serves outside team organizations.
+
+use dure_hub_protocol::agent_chat::AgentChatAnswer;
+use dure_hub_protocol::agent_setting::AgentSetting;
+use dure_hub_protocol::hello::{GitStatusWant, HubRequest, SourceControlAction};
+
+/// How many kinds [`existing_kinds`] covers: every kind but the team's four,
+/// and the one no build knows.
+pub const EXISTING_KINDS: usize = 32;
+
+/// One request of every kind that is not a team kind, with ids nothing has.
+#[must_use]
+pub fn existing_kinds() -> Vec<HubRequest> {
+    let id = || "qa-none".to_string();
+    vec![
+        HubRequest::UpdatePushSubscriptionV1 { subscription: None },
+        HubRequest::UpdatePushSubscriptionV2 { registration: None },
+        HubRequest::StageSessionFileV1 { session_id: id() },
+        HubRequest::Catalog,
+        HubRequest::Attach {
+            writable: true,
+            box_id: id(),
+        },
+        HubRequest::GitStatus {
+            session_id: id(),
+            want: GitStatusWant::Changes,
+        },
+        HubRequest::FileDiff {
+            session_id: id(),
+            path: id(),
+            commit: None,
+        },
+        HubRequest::CreatePullRequest {
+            session_id: id(),
+            title: id(),
+            body: id(),
+            draft: true,
+        },
+        HubRequest::CommitDetail {
+            session_id: id(),
+            commit: id(),
+        },
+        HubRequest::SetReviewers {
+            session_id: id(),
+            action_id: id(),
+            number: 1,
+            add: vec![id()],
+            remove: Vec::new(),
+        },
+        HubRequest::SourceControlWrite {
+            session_id: id(),
+            action_id: id(),
+            action: SourceControlAction::Push,
+        },
+        HubRequest::LaunchOffer,
+        HubRequest::BrowseFolder { path: None },
+        HubRequest::CreateFolder {
+            parent: id(),
+            name: id(),
+        },
+        HubRequest::StartAgent {
+            target_id: id(),
+            kind_id: id(),
+            action_id: id(),
+            use_worktree: false,
+            branch: None,
+        },
+        HubRequest::StartAgentInFolder {
+            target_id: id(),
+            folder_path: id(),
+            kind_id: id(),
+            action_id: id(),
+            use_worktree: false,
+            branch: None,
+        },
+        HubRequest::SessionAccountsV1 { session_id: id() },
+        HubRequest::SwitchSessionAccountV1 {
+            session_id: id(),
+            action_id: id(),
+            account_id: None,
+            confirm_restart: false,
+        },
+        HubRequest::ConversationTranscriptV1 {
+            box_id: id(),
+            workspace_id: id(),
+            session_id: id(),
+            limit: None,
+            after: None,
+        },
+        HubRequest::ConversationImageV1 {
+            box_id: id(),
+            workspace_id: id(),
+            session_id: id(),
+            expected_conversation_id: id(),
+            record: 0,
+            index: 0,
+        },
+        HubRequest::AgentPromptV1 {
+            box_id: id(),
+            workspace_id: id(),
+            session_id: id(),
+            text: id(),
+            expected_terminal_epoch: id(),
+            expected_conversation_id: None,
+        },
+        HubRequest::AgentBackgroundWorkV1 {
+            box_id: id(),
+            workspace_id: id(),
+            session_id: id(),
+        },
+        HubRequest::ConversationWatchV1 {
+            box_id: id(),
+            workspace_id: id(),
+            session_id: id(),
+        },
+        HubRequest::AgentChatTimelineV1 {
+            box_id: id(),
+            agent_id: id(),
+            before: None,
+            limit: None,
+        },
+        HubRequest::AgentChatSendV1 {
+            box_id: id(),
+            agent_id: id(),
+            action_id: id(),
+            text: id(),
+        },
+        HubRequest::AgentChatInterruptV1 {
+            box_id: id(),
+            agent_id: id(),
+            action_id: id(),
+            turn_id: id(),
+        },
+        HubRequest::AgentChatAnswerV1 {
+            box_id: id(),
+            agent_id: id(),
+            action_id: id(),
+            request_id: id(),
+            answer: AgentChatAnswer::Permission { allow: true },
+        },
+        HubRequest::AgentChatWatchV1 {
+            box_id: id(),
+            agent_id: id(),
+        },
+        HubRequest::AgentApprovalAnswerV1 {
+            box_id: id(),
+            workspace_id: id(),
+            session_id: id(),
+            expected_terminal_epoch: id(),
+            attention_id: id(),
+            choice: id(),
+        },
+        HubRequest::SetAgentSettingV1 {
+            agent_id: id(),
+            setting: AgentSetting::NotificationsMuted { muted: true },
+        },
+        HubRequest::RedeemOfferV1 {
+            redemption_id: id().into(),
+            device_label: id(),
+        },
+        HubRequest::Unsupported,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dure_hub_protocol::hello::{encode_hello_for, read_hello};
+
+    /// Where `request` stands among the kinds [`existing_kinds`] covers, and
+    /// `None` for a team kind.
+    ///
+    /// No arm is a wildcard: a kind added to the protocol does not compile here
+    /// until it is placed, and the test below then fails until it has a request.
+    fn place(request: &HubRequest) -> Option<usize> {
+        Some(match request {
+            HubRequest::UpdatePushSubscriptionV1 { .. } => 0,
+            HubRequest::UpdatePushSubscriptionV2 { .. } => 1,
+            HubRequest::StageSessionFileV1 { .. } => 2,
+            HubRequest::Catalog => 3,
+            HubRequest::Attach { .. } => 4,
+            HubRequest::GitStatus { .. } => 5,
+            HubRequest::FileDiff { .. } => 6,
+            HubRequest::CreatePullRequest { .. } => 7,
+            HubRequest::CommitDetail { .. } => 8,
+            HubRequest::SetReviewers { .. } => 9,
+            HubRequest::SourceControlWrite { .. } => 10,
+            HubRequest::LaunchOffer => 11,
+            HubRequest::BrowseFolder { .. } => 12,
+            HubRequest::CreateFolder { .. } => 13,
+            HubRequest::StartAgent { .. } => 14,
+            HubRequest::StartAgentInFolder { .. } => 15,
+            HubRequest::SessionAccountsV1 { .. } => 16,
+            HubRequest::SwitchSessionAccountV1 { .. } => 17,
+            HubRequest::ConversationTranscriptV1 { .. } => 18,
+            HubRequest::ConversationImageV1 { .. } => 19,
+            HubRequest::AgentPromptV1 { .. } => 20,
+            HubRequest::AgentBackgroundWorkV1 { .. } => 21,
+            HubRequest::ConversationWatchV1 { .. } => 22,
+            HubRequest::AgentChatTimelineV1 { .. } => 23,
+            HubRequest::AgentChatSendV1 { .. } => 24,
+            HubRequest::AgentChatInterruptV1 { .. } => 25,
+            HubRequest::AgentChatAnswerV1 { .. } => 26,
+            HubRequest::AgentChatWatchV1 { .. } => 27,
+            HubRequest::AgentApprovalAnswerV1 { .. } => 28,
+            HubRequest::SetAgentSettingV1 { .. } => 29,
+            HubRequest::RedeemOfferV1 { .. } => 30,
+            HubRequest::Unsupported => 31,
+            HubRequest::TeamQueryV1 { .. }
+            | HubRequest::TeamCommandV1 { .. }
+            | HubRequest::TeamWatchV1 { .. }
+            | HubRequest::TeamJoinV1 { .. } => return None,
+        })
+    }
+
+    #[test]
+    fn every_existing_kind_has_one_request_that_crosses_the_wire() {
+        let mut places: Vec<_> = existing_kinds()
+            .iter()
+            .map(|request| place(request).expect("not a team kind"))
+            .collect();
+        places.sort_unstable();
+        assert_eq!(places, (0..EXISTING_KINDS).collect::<Vec<_>>());
+
+        for request in existing_kinds() {
+            let framed = encode_hello_for("dk1.qa", request.clone()).expect("fits a hello");
+            assert_eq!(read_hello(&mut framed.as_slice()).unwrap().request, request);
+        }
+    }
+}

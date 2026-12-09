@@ -1,11 +1,14 @@
 //! What a relation row must satisfy before a store writes it.
 
+use serde::{Deserialize, Serialize};
+
 use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
 use crate::policy::relation::{RelationRow, Subject};
 use crate::policy::vocabulary::Policy;
 use crate::resource::Scope;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RowError {
     UnknownRole,
     UnknownResourceKind,
@@ -25,11 +28,12 @@ pub enum RowError {
     /// The role counts only beside another role the subject does not hold
     /// on this object: a moderator is a member first.
     RequiresRole,
-    /// A role that requires another is given to a principal, not to a set.
-    RequiresPrincipal,
     /// The set's role is not one that can be held on the set's object.
     SetRoleNotForObject,
     TooManySetRows,
+    /// A reason a newer peer sent that this build does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Whether `row` may be written. A store calls this inside the transaction
@@ -81,9 +85,9 @@ pub fn check_row(
             }
         }
         Subject::Set(set) => {
-            if role.requires.is_some() {
-                return Err(RowError::RequiresPrincipal);
-            }
+            // A role that requires another may be given to a set. Who holds
+            // the other is not known here and changes later, so it is
+            // asked of each of the set's members when the row is read.
             if set.object.scope != row.object.scope {
                 return Err(RowError::Scope);
             }

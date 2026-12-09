@@ -15,6 +15,7 @@ import {
 	Wrench,
 	TerminalSquare,
 	User,
+	Users,
 } from "lucide-react";
 import { t } from "@/lib/i18n";
 import type { SettingsNavigationGroup } from "@/lib/settings/settingsNavigation";
@@ -35,6 +36,7 @@ export type PageId =
 	| "usage"
 	| "macos"
 	| "mobile"
+	| "workspaces"
 	| "privacy";
 
 
@@ -71,6 +73,8 @@ export function settingsNavigationGroups(
 				{ id: "general" as const, icon: SlidersVertical, label: t("settings.common.general"), keywords: [t("settings.general.tabOrder.title"), t("settings.general.autoSaveFiles.title"), t("settings.general.autoSaveDelay.title"), t("settings.general.defaultDiffView.title"), t("settings.general.diffWordWrap.title"), t("settings.general.minimap.title"), t("settings.general.markdownReviewNotes.title"), t("settings.general.language.title"), t("settings.recovery.title")] },
 				{ id: "terminal" as const, icon: TerminalSquare, label: t("common.terminal"), keywords: [t("settings.terminal.copyOnSelect.title"), t("settings.terminal.osc52.title"), t("settings.terminal.finalResponseOnly.title")] },
 				{ id: "mobile" as const, icon: Smartphone, label: t("settings.mobilePairing.title") },
+				// Shown only where the team's source is mounted (SettingsDialog folds it otherwise).
+				{ id: "workspaces" as const, icon: Users, label: t("team.flows.settings.title"), keywords: [t("team.flows.settings.members"), t("team.flows.settings.leave"), t("team.flows.settings.freeze")] },
 				{ id: "environments" as const, icon: HardDrive, label: t("environments.title"), keywords: ["VM", "SSH", "Beta"] },
 			],
 		},

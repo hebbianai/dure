@@ -38,7 +38,7 @@ import {
   evaluateDiagnosticCheck,
   formatDiagnosticReport,
   formatVersion,
-  inspectAppRuntime,
+  inspectApp,
   inspectCliIdentity,
   parseDiagnosticRequirements,
   supportsHmuxCapability,
@@ -708,9 +708,7 @@ async function cmdDiagnostics(opts) {
     }
   }
   const identity = currentCliIdentity();
-  const app = await inspectAppRuntime({
-    descriptorPath: join(APP_CONTROL_DIR, "server.json"),
-  });
+  const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
   const hmuxInspection = inspectHmuxCompatibility();
   const hub = await inspectLocalHub();
   const runtimeIdentity = inspectRuntimeIdentity({
