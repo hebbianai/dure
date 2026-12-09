@@ -15,7 +15,7 @@ use dure_team::conversation::{
 use dure_team::frame::Cursor;
 use dure_team::host::{
     Answer, CURSOR_LASTS_MS, Caller, Change, Command, CursorAt, CursorFor, Cursors, HostFacts,
-    MAX_EVENTS, Query, Refusal, Reply, Settlement,
+    MAX_EVENTS, Query, Refusal, Reply, Settlement, log_keeps,
 };
 use dure_team::id::{
     Action, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
@@ -1065,10 +1065,11 @@ fn host_lookups(
     }
 }
 
-/// Both keep what happened for as long as a cursor lasts, however much that is,
-/// and drop what is older. Whoever was away for less misses nothing.
+/// Both keep what happened for as long as a watcher may go on from it, however
+/// much that is, and drop what is older. Whoever was away for no longer than a
+/// cursor lasts misses nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn what_happened_is_kept_for_as_long_as_a_cursor_lasts() {
+async fn what_happened_is_kept_for_as_long_as_a_watcher_may_need_it() {
     const POSTS: usize = 1_040;
     let mut both = Both::harbor().await;
     let id = both.general().await;
@@ -1120,9 +1121,10 @@ async fn what_happened_is_kept_for_as_long_as_a_cursor_lasts() {
     assert_eq!(told, POSTS);
     assert!(watch(&both, edge + 1, Some(first.cursor)).await.gap);
 
-    // Nothing goes while a cursor may still need it, and all of it at once
-    // when none can.
-    for (at_ms, body, gone) in [(edge, "at the edge", 0), (edge + 1, "past it", head)] {
+    // Nothing goes while someone may go on from it, and all of it at once when
+    // nobody can.
+    let last = NOW + (NOW - log_keeps(NOW).start());
+    for (at_ms, body, gone) in [(last, "at the edge", 0), (last + 1, "past it", head)] {
         let said = super::support::post(&id, None, body);
         let posted = both.run(&caller("prn-mina", at_ms), &said).await;
         posted.expect("posted");

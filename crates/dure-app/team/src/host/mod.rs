@@ -60,6 +60,7 @@ pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
 pub use serve::{Served, serve_command, serve_query};
 pub use watch::{
     CURSOR_LASTS_MS, CursorAt, CursorFor, Cursors, Event, MAX_EVENTS, MAX_EVENTS_BYTES, Watched,
+    log_keeps,
 };
 
 use crate::id::{Action, DeviceId, OrgId, PrincipalId, ResourceId};
