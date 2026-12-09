@@ -90,16 +90,81 @@ test("a lost mutation response exposes the same retry identity and does not retr
   assert.equal(f.output[0].idempotencyKey, "retain-key");
 });
 
+/** A backend with one Run, `claude-1` (Agent `agent-a`), that answers
+ * recovery reads; every other Agent ID it does not manage. */
+function statusBackend(result) {
+  const requests = [];
+  const run = { agentId: "agent-a", operationId: "operation-a", name: "claude-1", providerId: "claude",
+    workspaceId: "workspace-a", projectId: "project-a", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 2 };
+  const requestBackend = async (_, request) => {
+    requests.push(request);
+    if (request.operation === "agent_spawn.list") {
+      return { result: { schemaVersion: 1, nextCursor: null, runs: [run].filter((entry) =>
+        [entry.name, entry.agentId, entry.operationId].includes(request.body.selector)) } };
+    }
+    if (request.operation === "agent_runtime.projection.inspect") {
+      return { result: { schemaVersion: 1, state: "unmanaged", agentId: request.body.agentId } };
+    }
+    assert.equal(request.operation, "agent_recovery.read");
+    return { result };
+  };
+  return { requests, requestBackend, reads: () => requests.filter((request) =>
+    request.operation === "agent_recovery.read").map((request) => request.body) };
+}
+
+const listed = (...agents) => ({ state: "available", agents });
+
 test("status is read only and returns the backend outcome unchanged", async () => {
   const result = { schemaVersion: 1, recovery: { attemptId: "attempt-a", failureItemId: "failure-a",
     target: accounts[0], stopped: null, turnState: "uncertain", createdAtMs: 123 } };
-  const f = fixture(async (_, request) => {
-    assert.equal(request.operation, "agent_recovery.read");
-    assert.deepEqual(request.body, { schemaVersion: 1, agentId: "agent-a" });
-    return { result };
-  });
+  const backend = statusBackend(result);
+  const f = fixture(backend.requestBackend);
   assert.equal(await runRecoveryCommand(["status", "agent-a"], f.options), true);
+  assert.deepEqual(backend.reads(), [{ schemaVersion: 1, agentId: "agent-a" }]);
   assert.deepEqual(f.output, [result]);
+});
+
+test("status reads the Agent a name selects, as dure runs selects it", async () => {
+  const result = { schemaVersion: 1, recovery: null, moves: [{ attemptId: "attempt-a" }, { attemptId: "attempt-b" }] };
+  const registry = listed({ id: "agent-a", name: "review bot", project: "project-a" });
+  for (const selector of ["agent-a", "claude-1", "review bot", "project-a/review bot"]) {
+    const backend = statusBackend(result);
+    const f = fixture(backend.requestBackend);
+    assert.equal(await runRecoveryCommand(["status", selector, "--backend", "shared"],
+      { ...f.options, loadRegistry: () => registry }), true, selector);
+    assert.deepEqual(backend.reads(), [{ schemaVersion: 1, agentId: "agent-a" }], selector);
+    assert.deepEqual(f.output, [result], selector);
+  }
+});
+
+test("status refuses a selector no Agent on the backend matches instead of reporting no moves", async () => {
+  for (const [selector, registry, message] of [
+    ["review bot", listed(), "No Agent on backend shared matches review bot."],
+    ["ghost", listed(), "Agent ghost has no managed runtime and no Run record on backend shared."],
+    ["review bot", { state: "absent", agents: [] }, "The app's name projection is unavailable to resolve review bot."],
+  ]) {
+    const backend = statusBackend({ schemaVersion: 1, recovery: null, moves: [] });
+    const f = fixture(backend.requestBackend);
+    assert.equal(await runRecoveryCommand(["status", selector], { ...f.options, loadRegistry: () => registry }),
+      false, selector);
+    assert.deepEqual(backend.reads(), [], selector);
+    assert.equal(f.output[0].error.code, "run_not_found", selector);
+    assert.ok(f.output[0].error.message.startsWith(message), f.output[0].error.message);
+  }
+});
+
+test("status refuses a name several Agents share with the command that reads each", async () => {
+  const backend = statusBackend({ schemaVersion: 1, recovery: null, moves: [] });
+  const f = fixture(backend.requestBackend);
+  const registry = listed({ id: "agent-a", name: "reviewer", project: "project-a" },
+    { id: "agent-b", name: "reviewer", project: "project-b" });
+  assert.equal(await runRecoveryCommand(["status", "reviewer"], { ...f.options, loadRegistry: () => registry }), false);
+  assert.deepEqual(backend.reads(), []);
+  assert.equal(f.output[0].error.code, "run_selector_ambiguous");
+  assert.deepEqual(f.output[0].error.candidates.map((candidate) => candidate.retry), [
+    ["recovery", "status", "agent-a", "--backend", "shared"],
+    ["recovery", "status", "agent-b", "--backend", "shared"],
+  ]);
 });
 
 test("waits lists the backend's reset waits read only and requires its capability", async () => {

@@ -55,13 +55,13 @@ impl BackendChats {
     }
 
     /// Wait for `work` for `within`. `None` when it did not end in time.
-    fn wait<T>(&self, within: Duration, work: impl Future<Output = T>) -> Option<T> {
+    pub(super) fn wait<T>(&self, within: Duration, work: impl Future<Output = T>) -> Option<T> {
         self.runtime
             .block_on(async { tokio::time::timeout(within, work).await })
             .ok()
     }
 
-    fn backend(&self) -> Result<Arc<ServiceState>, BackendFailure> {
+    pub(super) fn backend(&self) -> Result<Arc<ServiceState>, BackendFailure> {
         self.backend.upgrade().ok_or_else(|| BackendFailure {
             code: "recovering".to_string(),
             message: "This computer's backend is closing".to_string(),

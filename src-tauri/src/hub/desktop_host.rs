@@ -10,7 +10,7 @@
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use dure_phone_hub::catalog::{serialized_name, HubCatalogEntry};
 use dure_phone_hub::conversation::LocalConversations;
-use dure_phone_hub::host::{ChatAgents, LocalBox, RemoteBoxes, RemoteGateway};
+use dure_phone_hub::host::{ChatAgents, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::push::PushService;
 use dure_phone_hub::server::LocalSessions;
@@ -115,6 +115,8 @@ pub fn local_sessions(
         layout,
         local: Arc::new(ThisDesktop),
         remotes: Arc::new(ThisDesktop),
+        // The screen seats every agent this desktop knows.
+        unplaced: Arc::new(NoUnplacedAgents),
     }
 }
 

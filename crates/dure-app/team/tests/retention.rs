@@ -149,8 +149,8 @@ fn only_who_manages_the_organization_sets_how_long_messages_are_kept() {
     }
     assert_eq!(world.host.written(), written);
 
-    // Setting writes the retention, and one count against what one
-    // person changes. Setting the same again, or removing what is not
+    // Setting writes the retention, and one count against what one person
+    // does to manage the organization. Setting the same again, or removing what is not
     // set, writes nothing.
     assert_eq!(
         world.run("prn-mina", retention(None, a_day)),
@@ -321,6 +321,7 @@ fn a_sweep_removes_a_batch_at_a_time_and_tells_who_reads() {
     world.channel("prn-mina", "general", Visibility::Open);
     world.channel("prn-mina", "plans", Visibility::Private);
     let many = 2 * MAX_PURGED_AT_ONCE + 10;
+    world.without_hurry();
     for nth in 0..many {
         world.post("prn-mina", "general", None, &format!("message {nth}"), &[]);
     }
