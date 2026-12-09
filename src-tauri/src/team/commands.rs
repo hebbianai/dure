@@ -31,6 +31,8 @@ use tauri::plugin::{Builder, TauriPlugin};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, Webview, WindowEvent};
 
+use crate::full_window::FullWindows;
+
 use super::client::{ClientError, DeviceClient, Failed};
 use super::keystore::Keystore;
 use super::lock;
@@ -551,26 +553,19 @@ impl Device {
 
 /// The window page that calls, when it is one of the app's full workspace
 /// windows showing the app's own page. The capability grants the commands
-/// to those windows; this holds whatever else could make a window of such a
-/// name.
+/// by label pattern; a page that may create windows can choose such a label,
+/// so the window must also be one Rust opened as a full window.
 fn caller<R: Runtime>(webview: &Webview<R>) -> Result<String, TeamError> {
     let label = webview.label();
     let url = webview.url().map_err(|_| TeamError::code(NOT_ALLOWED))?;
-    if workspace_window(label) && local_page(&url) {
+    let full_window = webview
+        .try_state::<FullWindows>()
+        .is_some_and(|windows| windows.admits(label));
+    if full_window && local_page(&url) {
         Ok(label.to_owned())
     } else {
         Err(TeamError::code(NOT_ALLOWED))
     }
-}
-
-/// `main`, or a window a desktop tab was torn out into: `win-<time>-<n>`.
-fn workspace_window(label: &str) -> bool {
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    label == "main"
-        || label
-            .strip_prefix("win-")
-            .and_then(|rest| rest.split_once('-'))
-            .is_some_and(|(time, count)| digits(time) && digits(count))
 }
 
 /// The app's own page: never a site a window was led to.

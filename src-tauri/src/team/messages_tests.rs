@@ -622,3 +622,71 @@ fn a_removal_found_while_checking_shows_nothing() {
         Err(ClientError::Removed.into())
     );
 }
+
+#[test]
+fn a_persons_message_is_never_an_agents_also_before_the_log_was_read() {
+    let organization = Organization::new();
+    let channel = conversation(ConversationKind::Channel);
+    // A fresh app, which has not read the log.
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page_with_device(&organization, &organization.log))],
+    );
+    let client = client(&organization.member, &host);
+    let mut owners = agents(&channel, 1, "it is me");
+    owners.author = PrincipalId::new(OWNER).unwrap();
+    let checked = client
+        .check_messages(&organization.member.kept, &channel, vec![owners], None)
+        .unwrap();
+    assert_eq!(checked.shown, []);
+    assert_eq!(checked.dropped, 1);
+}
+
+#[test]
+fn every_message_is_shown_only_where_it_says_it_is() {
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let channel = conversation(ConversationKind::Channel);
+    let root = signed(&organization, &channel, organization.head(), 4, "q", None);
+    let placed = |thread_root: Option<u64>, conversation: &str| {
+        let mut message = agents(&channel, 7, "on it");
+        message.thread_root = thread_root;
+        message.conversation = ResourceId::new(conversation).unwrap();
+        message
+    };
+    // Under the root of thread 4.
+    let in_thread = placed(Some(4), "general");
+    host.then(opens(2, page(&[])));
+    let checked = client
+        .check_messages(
+            kept,
+            &channel,
+            vec![
+                in_thread.clone(),
+                placed(Some(9), "general"),
+                placed(None, "general"),
+                placed(Some(4), "design"),
+            ],
+            Some(&root),
+        )
+        .unwrap();
+    assert_eq!(checked.shown, [Shown::Agent { message: in_thread }]);
+    assert_eq!(checked.dropped, 3);
+
+    // At the top of the conversation; a person's signed message too.
+    let top = placed(None, "general");
+    let mut moved = signed(&organization, &channel, organization.head(), 8, "x", None);
+    moved.conversation = ResourceId::new("design").unwrap();
+    host.then(opens(3, page(&[])));
+    let checked = client
+        .check_messages(
+            kept,
+            &channel,
+            vec![top.clone(), placed(Some(4), "general"), moved],
+            None,
+        )
+        .unwrap();
+    assert_eq!(checked.shown, [Shown::Agent { message: top }]);
+    assert_eq!(checked.dropped, 2);
+}

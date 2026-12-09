@@ -38,6 +38,7 @@ mod existing_worktree;
 mod external_workspace;
 mod feedback_capture;
 mod files;
+mod full_window;
 mod presented_media;
 mod local_directories;
 mod ghx;
@@ -2149,6 +2150,7 @@ pub fn run() {
     let builder = conv::transcript_follow::configure_window_lifecycle(builder);
     let builder = builder.plugin(team::commands::plugin());
     let builder = presented_media::configure(builder);
+    let builder = full_window::configure(builder);
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
         mobile_simulator::live::close_window(webview.label());
@@ -2182,6 +2184,8 @@ pub fn run() {
     webview_storage::apply_dev(&mut context).expect("invalid dev WebView data-store identity");
     let app = builder
         .setup(move |app| {
+            // Tauri has built the configured windows by now.
+            full_window::main_opened(app.handle());
             #[cfg(target_os = "macos")]
             {
                 macos_notification_center::register_app_handle(app.handle());
@@ -2252,6 +2256,7 @@ pub fn run() {
             hmux_convert_session,
             app_caps,
             webview_storage::webview_storage_options,
+            full_window::open_desktop_window,
             dure_backend_transport::dure_backend_profiles,
             dure_backend_transport::dure_backend_request,
             dure_backend_transport::dure_backend_route_assert,
@@ -2490,6 +2495,10 @@ pub fn run() {
         if matches!(event, tauri::RunEvent::Exit) {
             app_run.end(durable_exit.exit_cause());
             app.state::<telemetry::TelemetryRuntime>().shutdown();
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(event, tauri::RunEvent::Reopen { .. }) {
+            return full_window::main_rebuilt_by(app, || durable_exit.handle(app, event));
         }
         durable_exit.handle(app, event)
     });
