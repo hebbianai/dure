@@ -1046,7 +1046,80 @@ async fn only_a_seal_is_carried_as_one() {
     );
     assert!(matches!(
         host.seal(&created.organization, other).await,
-        Err(TeamHostError::NotASeal)
+        Err(TeamHostError::NotThe("seal"))
+    ));
+    host.close().await;
+}
+
+/// The home owner freezes Harbor with no key, as often as they like, and the
+/// home audit says so each time. While it is frozen a command its owner's
+/// device signed is refused `frozen` and a question is answered. Only an
+/// unfreeze is carried as one, and only with Mina there does it open Harbor
+/// again (D0 6).
+#[tokio::test]
+async fn the_home_owner_freezes_and_an_owner_who_is_there_unfreezes() {
+    use super::host::State;
+    use dure_team::host::Reply;
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let mut seeds = Seeds::default();
+    let founding = signing_founding(&mut seeds);
+    let created = host.create(client(), founding.clone()).await;
+    let created = created.expect("hosted").expect("founded");
+    let sealed = sealing(&created, &founding, &seeds, true);
+    let sealed = host.seal(&created.organization, sealed).await.unwrap();
+    assert_eq!(sealed, Ok(Reply::Done));
+    let organization = &created.organization;
+    let key = &founding.root.device_key;
+    let mina = || Proven {
+        principal: created.principal.clone(),
+        device: Some(created.device.clone()),
+    };
+
+    host.freeze(organization).await.unwrap();
+    host.freeze(organization).await.unwrap();
+    assert_eq!(states(&host.list().await.unwrap()), vec![State::Frozen]);
+    let leave = Command::Leave {
+        conversation: dure_team::id::ResourceId::new("cnv-general").unwrap(),
+    };
+    let signed = signed_command(&created, leave.clone(), &seeds, key, true);
+    let refused = host.run_signed(organization, signed).await.unwrap();
+    assert_eq!(refused, Err(Refusal::Frozen));
+    let asked = host.ask(organization, mina(), &[], conversations()).await;
+    assert!(matches!(asked, Ok(Ok(_))), "{asked:?}");
+
+    let other = signed_command(&created, leave.clone(), &seeds, key, true);
+    assert!(matches!(
+        host.unfreeze(organization, other).await,
+        Err(TeamHostError::NotThe("unfreeze"))
+    ));
+    let without_her = signed_command(&created, Command::Unfreeze, &seeds, key, false);
+    let refused = host.unfreeze(organization, without_her).await.unwrap();
+    assert!(matches!(refused, Err(Refusal::Denied(_))), "{refused:?}");
+    assert_eq!(states(&host.list().await.unwrap()), vec![State::Frozen]);
+
+    let with_her = signed_command(&created, Command::Unfreeze, &seeds, key, true);
+    let unfrozen = host.unfreeze(organization, with_her).await.unwrap();
+    assert_eq!(unfrozen, Ok(Reply::Done));
+    assert_eq!(states(&host.list().await.unwrap()), vec![State::Active]);
+
+    let audit = fs::read_to_string(dure_home.path().join("team/home-audit.jsonl")).unwrap();
+    let operations: Vec<String> = audit
+        .lines()
+        .map(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).unwrap();
+            row["operation"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(
+        operations,
+        ["create", "seal", "freeze", "freeze", "unfreeze"],
+        "{audit}"
+    );
+    let unknown = OrgId::new(format!("org-{}", "0".repeat(32))).unwrap();
+    assert!(matches!(
+        host.freeze(&unknown).await,
+        Err(TeamHostError::Unknown)
     ));
     host.close().await;
 }

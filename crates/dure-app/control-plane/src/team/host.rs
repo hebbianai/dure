@@ -9,7 +9,8 @@ use dure_team::frame::Cursor;
 use dure_team::host::{
     Answer, Caller, Change, Command, Effect, FEATURES, Founding, Greeted, Host, HostFacts,
     HostFrame, IdSource, JoinerFrame, Joining, MAX_EVENTS, Query, Refusal, Reply, Route,
-    SEAL_WITHIN_MS, Served, Watched, found, greeted, join, opened, serve_framed_query, serve_query,
+    SEAL_WITHIN_MS, Served, Watched, found, freeze, greeted, join, opened, serve_framed_query,
+    serve_query,
 };
 use dure_team::id::{ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId};
 use dure_team::identity::{Credential, Opener, Session};
@@ -86,6 +87,8 @@ pub(crate) enum State {
     /// Founded, and waiting for its founder to seal it.
     Unsealed,
     Active,
+    /// Frozen by this host: read-only, until an owner opens it again (D0 6).
+    Frozen,
     /// Kept here and not opened, for this reason.
     Unavailable(String),
 }
@@ -127,8 +130,9 @@ pub(crate) enum TeamHostError {
     Unavailable(String),
     /// Its directory holds no organization: its making stopped half way.
     Unfounded,
-    /// What was sent to seal an organization is some other command.
-    NotASeal,
+    /// What was sent to seal an organization, or to open one again, is some
+    /// other command than the one it names.
+    NotThe(&'static str),
     /// This host has stopped hosting.
     Closed,
     /// The hub gives members no route to this host: it is off, or has no
@@ -147,7 +151,7 @@ impl TeamHostError {
         match self {
             Self::Unknown | Self::Unfounded | Self::Closed | Self::NoRoute => false,
             Self::Unavailable(_)
-            | Self::NotASeal
+            | Self::NotThe(_)
             | Self::TooMany
             | Self::Store(_)
             | Self::Storage(_) => true,
@@ -161,7 +165,7 @@ impl fmt::Display for TeamHostError {
             Self::Unknown => formatter.write_str("no such organization is hosted here"),
             Self::Unavailable(why) => write!(formatter, "the organization cannot be opened: {why}"),
             Self::Unfounded => formatter.write_str("no organization is stored here"),
-            Self::NotASeal => formatter.write_str("the command is no seal"),
+            Self::NotThe(what) => write!(formatter, "the command is no {what}"),
             Self::Closed => formatter.write_str("this backend no longer hosts organizations"),
             Self::NoRoute => {
                 formatter.write_str("the phone hub gives members no route to this host")
@@ -439,7 +443,7 @@ impl TeamHost {
         signed: SignedCommand,
     ) -> Result<Result<Reply, Refusal>, TeamHostError> {
         if !matches!(signed.command, Command::Seal { .. }) {
-            return Err(TeamHostError::NotASeal);
+            return Err(TeamHostError::NotThe("seal"));
         }
         let client_id = signed.client_id.clone();
         let sealed = self.run_signed(organization, signed).await?;
@@ -447,6 +451,43 @@ impl TeamHost {
             self.audit("seal", organization, Some(client_id), (self.clock)());
         }
         Ok(sealed)
+    }
+
+    /// Freezes an organization hosted here, as the home owner asks (D0 6):
+    /// from then on it is read-only, but for what its owners do about an
+    /// incident. It takes only away, so it needs no key. One that is frozen
+    /// already stays as it is; either way the home audit says it was asked.
+    pub(crate) async fn freeze(&self, organization: &OrgId) -> Result<(), TeamHostError> {
+        let store = self.store(organization).await?;
+        let frozen = store.serve(|host, _| Served {
+            answer: Ok(()),
+            changes: freeze(host),
+            effects: Vec::new(),
+        });
+        if let Err(refusal) = frozen.await.map_err(TeamHostError::Store)? {
+            return Err(TeamHostError::Unavailable(format!("{refusal:?}")));
+        }
+        self.audit("freeze", organization, None, (self.clock)());
+        Ok(())
+    }
+
+    /// Opens again an organization this host froze, with the command an
+    /// owner's device signed with them present (D0 6). It is carried as the
+    /// seal is: the local socket brings it, and the rules decide it.
+    pub(crate) async fn unfreeze(
+        &self,
+        organization: &OrgId,
+        signed: SignedCommand,
+    ) -> Result<Result<Reply, Refusal>, TeamHostError> {
+        if !matches!(signed.command, Command::Unfreeze) {
+            return Err(TeamHostError::NotThe("unfreeze"));
+        }
+        let client_id = signed.client_id.clone();
+        let unfrozen = self.run_signed(organization, signed).await?;
+        if unfrozen.is_ok() {
+            self.audit("unfreeze", organization, Some(client_id), (self.clock)());
+        }
+        Ok(unfrozen)
     }
 
     /// Carries out a command a device signed, as that device's, or refuses
@@ -576,11 +617,13 @@ impl TeamHost {
                 Ok(store) => {
                     let seen = look(&store, |facts| {
                         let sealed = facts.head().seq > 0;
-                        (facts.charter().map(|charter| charter.name), sealed)
+                        let name = facts.charter().map(|charter| charter.name);
+                        (name, sealed, facts.frozen())
                     });
                     match seen.await {
-                        Ok((name, true)) => (name, State::Active),
-                        Ok((name, false)) => (name, State::Unsealed),
+                        Ok((name, _, true)) => (name, State::Frozen),
+                        Ok((name, true, false)) => (name, State::Active),
+                        Ok((name, false, false)) => (name, State::Unsealed),
                         Err(error) => (None, State::Unavailable(error.to_string())),
                     }
                 }

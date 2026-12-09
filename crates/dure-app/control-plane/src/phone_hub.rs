@@ -8,7 +8,7 @@
 //!
 //! The phone hub takes one slot in the control-plane manifest, [`CAPABILITY`].
 //! What it speaks inside that is negotiated in its own contract:
-//! `phone_hub.status` lists [`FEATURES`], and a client checks a feature there
+//! `phone_hub.status` lists [`features`], and a client checks a feature there
 //! before it relies on it. A new feature adds a name to that list, not a slot
 //! to the manifest.
 //!
@@ -99,8 +99,21 @@ pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 
 /// What this hub speaks inside [`CAPABILITY`], as `phone_hub.status` lists it.
 /// `host.v1`: it hosts the hub on the relay, with pairing, devices, phone
-/// alerts and the operations below.
-pub(crate) const FEATURES: [&str; 1] = ["host.v1"];
+/// alerts and the operations below. `team_host.v1`: it hosts team
+/// organizations, with the host operations of D0 6. That is listed only
+/// where the team link may start, so that a client offers to host a
+/// workspace only where its members can reach it.
+pub(crate) fn features() -> Vec<&'static str> {
+    features_with(starts_team_link())
+}
+
+fn features_with(team_link: bool) -> Vec<&'static str> {
+    let mut features = vec!["host.v1"];
+    if team_link {
+        features.push("team_host.v1");
+    }
+    features
+}
 
 const STATUS: &str = "phone_hub.status";
 const ENABLE: &str = "phone_hub.enable";
@@ -112,7 +125,7 @@ const ALERT: &str = "phone_hub.alert";
 const START_OVER: &str = "phone_hub.start_over";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 12] = [
+pub(crate) const OPERATIONS: [&str; 14] = [
     STATUS,
     ENABLE,
     DISABLE,
@@ -124,6 +137,8 @@ pub(crate) const OPERATIONS: [&str; 12] = [
     team_ops::CREATE,
     team_ops::SEAL,
     team_ops::LIST,
+    team_ops::FREEZE,
+    team_ops::UNFREEZE,
     team_ops::DELETE,
 ];
 
@@ -655,7 +670,7 @@ fn status(hosting: &Hosting) -> Value {
     };
     json!({
         "schemaVersion": 1,
-        "features": FEATURES,
+        "features": features(),
         "home": home,
         "detail": detail,
         "fingerprint": identity.map(|identity| identity.certificate.fingerprint()),

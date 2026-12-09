@@ -1299,11 +1299,11 @@ async fn the_phone_asks_the_owners_screen_what_only_it_answers() {
     service.shutdown().await;
 }
 
-/// The home owner's app founds, lists and deletes a team organization over
-/// the backend transport. Its members reach it under the team's own name at
+/// The home owner's app founds, lists, freezes and deletes a team
+/// organization over the backend transport. Its members reach it under the team's own name at
 /// the relay, never the phones', and only once the hub's relay is on.
 #[tokio::test]
-async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
+async fn the_home_owner_founds_lists_freezes_and_deletes_a_team_organization() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
     let refused = service
@@ -1347,6 +1347,27 @@ async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
             "storeFailed": false,
         }])
     );
+    // The home owner freezes it with no key, and the list says so. Opening it
+    // again takes a command an owner's device signed: without one there is
+    // nothing to open it with.
+    let named = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });
+    operation(&service, team_ops::FREEZE, named.clone()).await;
+    let listed = operation(&service, team_ops::LIST, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(listed["organizations"][0]["state"], "frozen");
+    let unsigned = service
+        .dispatch(team_ops::UNFREEZE, &named)
+        .await
+        .unwrap_err();
+    assert_eq!(unsigned.code, "phone_hub_request_invalid");
+    let unknown = json!({
+        "schemaVersion": 1,
+        "organizationId": format!("org-{}", "0".repeat(32)),
+    });
+    let nowhere = service
+        .dispatch(team_ops::FREEZE, &unknown)
+        .await
+        .unwrap_err();
+    assert_eq!(nowhere.code, "team_organization_unknown");
     let deleted = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });
     operation(&service, team_ops::DELETE, deleted.clone()).await;
     let gone = service
@@ -1365,4 +1386,15 @@ async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
     assert_eq!(off.code, "team_route_unavailable");
     assert_eq!(route().await, None, "a hub that is off still gives a route");
     service.shutdown().await;
+}
+
+/// A client offers to host a workspace only where its members can reach it:
+/// `team_host.v1` is listed where the team link may start, and only there.
+#[test]
+fn team_hosting_is_offered_only_where_the_team_link_may_start() {
+    assert_eq!(super::features_with(false), ["host.v1"]);
+    assert_eq!(super::features_with(true), ["host.v1", "team_host.v1"]);
+    for operation in [team_ops::FREEZE, team_ops::UNFREEZE] {
+        assert!(super::OPERATIONS.contains(&operation), "{operation}");
+    }
 }
