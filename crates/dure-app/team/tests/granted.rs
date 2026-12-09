@@ -2,6 +2,7 @@
 
 mod support;
 
+use dure_team::host::feature::EVERY;
 use dure_team::host::{Answer, Query};
 use dure_team::id::{KeystoreClass, ResourceId, ResourceKind};
 use dure_team::policy::Attested;
@@ -36,9 +37,10 @@ fn a_client_is_told_what_its_device_could_confirm() {
     for action in ["organization.read", "conversation.create", "member.invite"] {
         assert!(mina.contains(&action.to_string()), "{action}: {mina:?}");
     }
-    // What she is shown is what she would be answered: the audit is hers to
-    // read.
+    // What she is shown is what she would be answered where the host offers
+    // it: the audit is hers to read.
     assert!(mina.contains(&"audit.read".to_string()));
+    team.host = team.host.clone().with_features(EVERY);
     let audit = Query::Audit {
         after: 0,
         limit: 10,

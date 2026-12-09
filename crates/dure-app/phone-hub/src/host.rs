@@ -50,6 +50,10 @@ pub fn this_box_label() -> String {
     "This computer".to_string()
 }
 
+/// The profile this computer's own backend is known by, to the app and the CLI.
+/// A chat agent on another is reached over SSH.
+pub const LOCAL_PROFILE: &str = "local";
+
 /// This box's Hmux sessions and processes.
 pub trait LocalBox: Send + Sync {
     /// The catalog one of this box's sessions is looked up in.
@@ -72,8 +76,9 @@ pub trait ChatAgents: Send + Sync {
     /// places, within `within`.
     fn list(&self, layout: &SidebarLayout, within: Duration) -> ListedChats;
 
-    /// The listed agent with this id, within `within`. An error is an agent
-    /// that could not be read, never one that is not there.
+    /// The agent with this id, within `within`: a listed one, or one that is
+    /// listed only while this host reaches it. An error is an agent that could
+    /// not be read, never one that is not there.
     fn find(&self, agent_id: &str, within: Duration) -> Result<Option<ChatAgent>, String>;
 }
 
@@ -113,9 +118,9 @@ impl UnplacedAgents for NoUnplacedAgents {
 /// The remote boxes this hub's host reaches, with the credentials they were
 /// added with. The hub never sees those: it is given rows and open streams.
 pub trait RemoteBoxes: Send + Sync {
-    /// One remote box's sessions, as the rows a phone reads. The layout
-    /// places them afterwards.
-    fn catalog(&self, host: &RemoteHost) -> Result<Vec<HubCatalogEntry>, String>;
+    /// One remote box's sessions within `within`, as the rows a phone reads.
+    /// The layout places them afterwards.
+    fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<Vec<HubCatalogEntry>, String>;
 
     /// Open one remote box's `hmux mobile-gateway`.
     fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String>;
@@ -131,25 +136,9 @@ pub struct RemoteGateway {
     pub interrupt: Arc<dyn TransportInterrupt>,
 }
 
-/// A host that holds no SSH credentials: every remote box is out of reach,
-/// and says so.
-pub struct NoRemoteBoxes;
-
-const NO_REMOTE_BOX: &str = "This computer's hub reaches remote servers only while Dure is open";
-
-impl RemoteBoxes for NoRemoteBoxes {
-    fn catalog(&self, _host: &RemoteHost) -> Result<Vec<HubCatalogEntry>, String> {
-        Err(NO_REMOTE_BOX.to_string())
-    }
-
-    fn gateway(&self, _host: &RemoteHost, _writable: bool) -> Result<RemoteGateway, String> {
-        Err(NO_REMOTE_BOX.to_string())
-    }
-}
-
 #[cfg(test)]
 #[path = "remote_box_tests.rs"]
-mod remote_box_tests;
+pub(crate) mod remote_box_tests;
 
 #[cfg(test)]
 mod tests {

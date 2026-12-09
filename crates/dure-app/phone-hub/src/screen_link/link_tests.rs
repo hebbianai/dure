@@ -9,6 +9,7 @@ use crate::layout::{LayoutState, SidebarLayout};
 use crate::roundtrip::Deliver;
 use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::{Observation, Route, Snapshot, TerminalWidths};
+use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+
+/// What the screen reaches over SSH: remote boxes, and chats on other backends.
+#[path = "reach_tests.rs"]
+mod reach;
 
 /// A kind of round trip that only these tests have.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,11 +144,20 @@ impl Hub {
 
     /// A control stream a test speaks on itself.
     fn control(&self, channel: &str, generation: &str) -> (UnixStream, Greeting) {
+        self.control_serving(channel, generation, Probe::PREFIX)
+    }
+
+    fn control_serving(
+        &self,
+        channel: &str,
+        generation: &str,
+        serves: &str,
+    ) -> (UnixStream, Greeting) {
         let mut stream = UnixStream::connect(&self.path).unwrap();
         let hello = wire::encode_hello(Stream::Control {
             channel: channel.into(),
             generation: generation.into(),
-            serves: vec![Probe::PREFIX.into()],
+            serves: vec![serves.into()],
         })
         .unwrap();
         stream.write_all(&hello).unwrap();
@@ -202,6 +216,10 @@ impl<F: Fn(UnixStream) + Send + Sync + 'static> Answers for Answering<F> {
     fn answer(&self, serves: &str, stream: UnixStream) {
         assert_eq!(serves, Probe::PREFIX);
         (self.answer)(stream);
+    }
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        panic!("no test of the link itself lists a remote box")
     }
 
     fn terminal_widths(&self, snapshot: Snapshot) {

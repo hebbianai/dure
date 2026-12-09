@@ -4,8 +4,8 @@
 use super::decide::Draft;
 use super::{Change, Refusal, Reply};
 use crate::admission::{
-    Admission, Counter, CounterKey, Limit, LimitPlace, LimitSpec, admit, check_limit, count_after,
-    spec_of,
+    Admission, Counter, CounterKey, Limit, LimitPlace, LimitSpec, admit, check_limit, check_place,
+    count_after, spec_of,
 };
 use crate::id::{LimitKind, PrincipalId, ResourceId};
 use crate::names::action;
@@ -186,9 +186,13 @@ impl Draft<'_> {
             &self.host.organization_ref(),
         )?;
         let spec = spec_of(kind).ok_or(Refusal::UnknownLimit)?;
+        let invalid = |why: &'static str| Refusal::InvalidLimit(why.into());
+        if place == &LimitPlace::Unknown {
+            return Err(Refusal::Unsupported);
+        }
+        check_place(spec, place).map_err(invalid)?;
         match place {
-            LimitPlace::Organization => {}
-            LimitPlace::Unknown => return Err(Refusal::Unsupported),
+            LimitPlace::Organization | LimitPlace::Unknown => {}
             LimitPlace::Conversation { id } => {
                 self.conversation(id)?;
             }
@@ -200,7 +204,7 @@ impl Draft<'_> {
             }
         }
         if let Some(limit) = to {
-            check_limit(spec, place, limit).map_err(|why| Refusal::InvalidLimit(why.into()))?;
+            check_limit(spec, place, limit).map_err(invalid)?;
         }
         // Setting what is already set writes nothing.
         if self.host.facts.limit(kind, place).as_ref() != to {

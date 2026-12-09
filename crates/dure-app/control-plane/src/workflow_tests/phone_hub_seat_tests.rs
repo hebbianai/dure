@@ -145,3 +145,97 @@ async fn a_worker_started_from_a_plain_shell_is_managed_by_that_shells_row() {
         None
     );
 }
+
+/// An agent the app launched lives in a bootstrap project, whose name is the
+/// runtime workspace it was made for, and whose folder is that of the first
+/// agent made there, here a worktree. Each agent's seat is named by the folder
+/// of the repository it works in instead, as the desktop names a project by
+/// its folder, and one that works in no repository by its own folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_in_a_bootstrap_project_is_listed_under_its_repositorys_folder() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let checkouts = tempfile::tempdir().unwrap();
+    let repository = checkouts.path().join("dure");
+    let worktree = repository.join(".worktrees/fix-menu");
+    let linked = repository.join(".git/worktrees/fix-menu");
+    let notes = checkouts.path().join("notes");
+    std::fs::create_dir_all(&linked).unwrap();
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", linked.display()),
+    )
+    .unwrap();
+    std::fs::write(linked.join("commondir"), "../..\n").unwrap();
+    let project_id = dure_app::agent_bootstrap_project_id("runtime-workspace").unwrap();
+    state
+        .store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: project_id.clone(),
+            root_path: worktree.display().to_string(),
+            display_name: "runtime-workspace".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let mut chats = Vec::new();
+    for (agent, folder) in [
+        ("worktree-agent", &worktree),
+        ("checkout-agent", &repository),
+        ("folder-agent", &notes),
+    ] {
+        let workspace_id = WorkspaceIdV1::new(format!("agent-workspace:{agent}")).unwrap();
+        state
+            .store
+            .upsert_workspace(&WorkspaceRecordV1 {
+                workspace_id: workspace_id.clone(),
+                project_id: project_id.clone(),
+                root_path: folder.display().to_string(),
+                base_commit_sha: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        state
+            .store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: AgentIdV1::new(agent).unwrap(),
+                workspace_id,
+                provider_id: ProviderIdV1::new("claude").unwrap(),
+                display_name: agent.into(),
+                created_at_ms: 2,
+                updated_at_ms: 2,
+            })
+            .await
+            .unwrap();
+        chats.push(dure_phone_hub::layout::ChatAgent {
+            agent_id: agent.into(),
+            backend_profile_id: "local".into(),
+            provider_id: "claude".into(),
+            name: None,
+        });
+    }
+    let state = Arc::new(state);
+    let agents = crate::phone_hub::PhoneHubService::unplaced_agents(Arc::downgrade(&state));
+
+    let found =
+        tokio::task::spawn_blocking(move || agents.find(&[], &chats, Duration::from_secs(5)))
+            .await
+            .unwrap();
+
+    let named: Vec<_> = found
+        .iter()
+        .map(|agent| (agent.title.as_str(), agent.project.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("checkout-agent", "dure"),
+            ("folder-agent", "notes"),
+            ("worktree-agent", "dure")
+        ]
+    );
+}
