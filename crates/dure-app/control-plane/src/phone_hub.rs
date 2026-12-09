@@ -30,23 +30,30 @@
 //! the toolchain this backend validated, and this backend's own chat agents
 //! (`chats.rs`), and it sends phone alerts ([`PhoneHubService::alert`]). What
 //! the desktop's screen answers (source control, launches, accounts, settings,
-//! files) and remote servers are refused, as they are while the app's window
-//! is closed.
+//! files) is refused, as it is while the app's window is closed.
 //!
 //! # The screen
 //!
 //! The desktop app attaches as the hub's screen over a socket of its own
 //! (`screen.rs`), whose address `phone_hub.status` hands out. Only the app
 //! channel the home belongs to may. It publishes the sidebar's layout and is
-//! told the phones' terminal widths.
+//! told the phones' terminal widths. Remote servers and the chat agents of
+//! other backends are reached through it, and only while it is attached.
+//!
+//! It keeps the sidebar layout the screen last published (`kept_layout.rs`),
+//! and seats this backend's running agents that layout does not place
+//! (`unplaced.rs`), so a phone that remembers the sidebar lists an agent
+//! started while the app was closed.
 
 mod chats;
 mod home;
+mod kept_layout;
 mod local_box;
 mod screen;
 mod team_ops;
 #[cfg(test)]
 pub(crate) mod test_support;
+mod unplaced;
 
 use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::team::{self, TeamHome, TeamHost};
@@ -54,13 +61,16 @@ use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use dure_agent_transcripts::TranscriptLocations;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::conversation::LocalConversations;
-use dure_phone_hub::host::{NoRemoteBoxes, THIS_BOX_ID, this_box_label};
+use dure_phone_hub::host::{THIS_BOX_ID, this_box_label};
 use dure_phone_hub::push::{self, PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
+use dure_phone_hub::screen_link::chats::ChatsByProfile;
+use dure_phone_hub::screen_link::remote_boxes::ScreenBoxes;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
 pub(crate) use home::HostLock;
 use home::{Adoption, HomeState, HostedIdentity, HubHome};
+use kept_layout::KeptLayout;
 use screen::ScreenHost;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -157,6 +167,8 @@ struct Hosting {
     lock: HostLock,
     state: HomeState,
     link: Arc<RelayLink>,
+    /// The sidebar layout this hub keeps for its phones.
+    kept: Arc<KeptLayout>,
     screen: ScreenHost,
     /// The service this hub answers for.
     backend: Weak<ServiceState>,
@@ -412,6 +424,12 @@ impl PhoneHubService {
     }
 
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
+        let directory = self.home.directory();
+        let kept = Arc::new(
+            tokio::task::spawn_blocking(move || KeptLayout::open(&directory))
+                .await
+                .expect("opening the kept layout does not panic"),
+        );
         let team = Arc::new(TeamHost::open(
             self.team.clone(),
             &lock,
@@ -425,7 +443,12 @@ impl PhoneHubService {
             lock,
             state: HomeState::Absent,
             link: Arc::new(RelayLink::default()),
-            screen: ScreenHost::new(self.runtime_root.clone(), &self.generation),
+            screen: ScreenHost::new(
+                self.runtime_root.clone(),
+                &self.generation,
+                Arc::clone(&kept),
+            ),
+            kept,
             backend,
         };
         self.open_home(&mut hosting);
@@ -505,16 +528,23 @@ impl PhoneHubService {
         let local = Arc::new(local_box::BackendBox {
             hmux: self.hmux.clone(),
         });
-        let chats = Arc::new(chats::BackendChats::new(Weak::clone(&hosting.backend)));
+        let screen = &hosting.screen;
+        let own_chats = Arc::new(chats::BackendChats::new(Weak::clone(&hosting.backend)));
+        let chats = Arc::new(ChatsByProfile::new(
+            Arc::clone(&own_chats),
+            Arc::clone(&screen.link),
+            hosting.kept.layout(),
+        ));
         let check_identity = self.hmux.clone();
         let services = HubServices::with_gateway(
             Arc::new(LocalSessions {
                 box_id: THIS_BOX_ID.to_string(),
                 box_label: this_box_label(),
-                layout: Arc::clone(&hosting.screen.published.layout),
+                layout: hosting.kept.layout(),
                 chats: chats.clone(),
                 local: local.clone(),
-                remotes: Arc::new(NoRemoteBoxes),
+                remotes: Arc::new(ScreenBoxes::new(Arc::clone(&screen.link))),
+                unplaced: own_chats,
             }),
             GatewayProcess::new(
                 THIS_BOX_ID.to_string(),
@@ -539,7 +569,7 @@ impl PhoneHubService {
             now_ms: || crate::provider_timeline_journal::now_ms().unwrap_or(0),
             deadline: self.chat_deadline,
         }))
-        .observing_terminal_widths(Arc::clone(&hosting.screen.widths))
+        .observing_terminal_widths(Arc::clone(&screen.widths))
         .registering_push_with(Arc::clone(&self.push));
         match user_home() {
             Some(home) => services.browsing_folders_in(home),
@@ -549,8 +579,9 @@ impl PhoneHubService {
 
     /// Stop hosting. The screen goes first, which answers every phone that
     /// waits for it. The relay link then stops and is joined before the lock
-    /// goes, so the next host's registration is the relay's route, and the
-    /// team organizations are closed, so the next host can open them.
+    /// goes, so the next host's registration is the relay's route, the team
+    /// organizations are closed, so the next host can open them, and the kept
+    /// layout is written, so the next host reads it.
     pub(crate) async fn shutdown(&self) {
         let Some(mut hosting) = self.hosting.lock().await.take() else {
             return;
@@ -560,7 +591,27 @@ impl PhoneHubService {
         hosting.team.set_closer(None);
         stop_link(&hosting.team_link).await;
         hosting.team.close().await;
+        let kept = Arc::clone(&hosting.kept);
+        let _ = tokio::task::spawn_blocking(move || kept.close()).await;
         drop(hosting.lock);
+    }
+
+    /// Who names this backend's agents that no seat names, as the hub asks.
+    #[cfg(test)]
+    pub(crate) fn unplaced_agents(
+        backend: Weak<ServiceState>,
+    ) -> Arc<dyn dure_phone_hub::host::UnplacedAgents> {
+        Arc::new(chats::BackendChats::new(backend))
+    }
+
+    /// The sidebar layout this hub keeps, while it hosts.
+    #[cfg(test)]
+    pub(crate) async fn kept_layout(&self) -> Option<Arc<KeptLayout>> {
+        self.hosting
+            .lock()
+            .await
+            .as_ref()
+            .map(|hosting| Arc::clone(&hosting.kept))
     }
 }
 

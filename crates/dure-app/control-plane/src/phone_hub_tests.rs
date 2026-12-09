@@ -4,6 +4,8 @@ use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::push::{
     ApnsEnvironment, PushLanguage, PushPreference, PushSubscription, PushSubscriptionResult,
 };
+use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
+use dure_phone_hub::catalog::HubCatalogEntry;
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::identity;
 use dure_phone_hub::layout::SidebarLayout;
@@ -11,7 +13,7 @@ use dure_phone_hub::push::{PushHttp, SignedRequest, Unreachable};
 use dure_phone_hub::screen_link::{
     self,
     screen::{AttachError, Attachment},
-    wire::Refusal,
+    wire::{CHAT_REQUEST, Refusal},
 };
 use dure_phone_hub::terminal_width::Snapshot;
 use std::sync::mpsc;
@@ -156,6 +158,52 @@ async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
     let status = wait_registered(&next).await;
     assert_eq!(status["serverId"], registered["serverId"]);
     assert_eq!(status["fingerprint"], registered["fingerprint"]);
+    next.shutdown().await;
+}
+
+/// A backend that restarts while the app is closed still sends the sidebar
+/// its screen last published, without what that screen observed live. A
+/// remote server in it is named, with the reason the phone cannot reach it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_backend_still_sends_the_kept_sidebar() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let first = hosting(dure_home.path()).await;
+    turn_on(&first, &relay()).await;
+    let phone = Phone::pair(&first).await;
+    let published: dure_phone_hub::layout::SidebarLayout = serde_json::from_value(json!({
+        "placements": { "session-1": {
+            "desktop": "Workspace", "project": "dure", "title": "Fix the build", "order": 0,
+            "presentation": { "displayState": "working", "agentId": "agent-1" },
+        } },
+        "desktop_order": ["Workspace"],
+        "remote_hosts": [{
+            "id": "gate", "name": "Gate", "host": "gate.invalid", "port": 22, "user": "dev",
+            "auth": "key", "secret_id": null, "key_path": "/keys/gate",
+        }],
+    }))
+    .unwrap();
+    first
+        .kept_layout()
+        .await
+        .unwrap()
+        .publish(published.clone());
+    first.shutdown().await;
+
+    let next = hosting(dure_home.path()).await;
+    wait_registered(&next).await;
+    let catalog = phone.catalog().await;
+    assert_eq!(catalog.layout, published.to_catalog_layout());
+    let away = catalog
+        .unreachable
+        .iter()
+        .find(|it| it.box_id == "gate")
+        .expect("the remote server is named");
+    assert_eq!(away.box_label, "Gate");
+    assert!(away.detail.contains("only while Dure is open"), "{away:?}");
+    assert_eq!(
+        next.kept_layout().await.unwrap().layout().get(),
+        published.kept()
+    );
     next.shutdown().await;
 }
 
@@ -581,6 +629,10 @@ impl screen_link::screen::Answers for Watching {
         let _ = std::io::Read::read(&mut stream, &mut [0]);
     }
 
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        Err("it reaches nothing".into())
+    }
+
     fn terminal_widths(&self, snapshot: Snapshot) {
         let _ = self.0.lock().unwrap().send(snapshot);
     }
@@ -591,20 +643,29 @@ async fn attach(
     service: &PhoneHubService,
     channel: &str,
 ) -> Result<(Attachment, mpsc::Receiver<Snapshot>), AttachError> {
+    let (told, widths) = mpsc::channel();
+    let watching = Arc::new(Watching(std::sync::Mutex::new(told)));
+    let attachment = attach_as(service, channel, watching).await?;
+    Ok((attachment, widths))
+}
+
+async fn attach_as(
+    service: &PhoneHubService,
+    channel: &str,
+    answers: Arc<dyn screen_link::screen::Answers>,
+) -> Result<Attachment, AttachError> {
     let status = operation(service, STATUS, json!({ "schemaVersion": 1 })).await;
     let socket = PathBuf::from(status["screen"]["socket"].as_str().expect("a socket"));
     let generation = status["screen"]["generation"].as_str().unwrap().to_string();
     let channel = channel.to_string();
     tokio::task::spawn_blocking(move || {
-        let (told, widths) = mpsc::channel();
         screen_link::screen::attach(
             Arc::new(Socket(socket)),
             &channel,
             &generation,
-            Arc::new(Watching(std::sync::Mutex::new(told))),
+            answers,
             |_| {},
         )
-        .map(|attachment| (attachment, widths))
     })
     .await
     .unwrap()
@@ -678,6 +739,165 @@ async fn the_owners_app_is_the_screen_and_phones_get_its_layout() {
     let socket = status["screen"]["socket"].as_str().unwrap().to_string();
     service.shutdown().await;
     assert!(!Path::new(&socket).exists(), "the socket goes with the hub");
+}
+
+/// What the screen publishes is what the hub keeps: once the screen leaves,
+/// phones get its seats without what it observed live, and so does the next
+/// host.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screens_layout_is_kept_once_it_leaves() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let (screen, _) = attach(&service, "stable").await.expect("the owner");
+    let published: SidebarLayout = serde_json::from_value(json!({
+        "placements": { "session-1": {
+            "desktop": "Workspace", "project": "dure", "title": "Fix the build", "order": 0,
+            "presentation": { "displayState": "working", "agentId": "agent-1" },
+        } },
+        "desktop_order": ["Workspace"],
+    }))
+    .unwrap();
+    screen.publish_layout(published.clone());
+    let kept = service.kept_layout().await.unwrap();
+    until("the screen's layout is the hub's", async || {
+        kept.layout().get() == published
+    })
+    .await;
+
+    drop(screen);
+    until("the screen left", async || {
+        attached(&service).await == false
+    })
+    .await;
+    assert_eq!(kept.layout().get(), published.kept());
+    service.shutdown().await;
+
+    let next = hosting(dure_home.path()).await;
+    assert_eq!(
+        next.kept_layout().await.unwrap().layout().get(),
+        published.kept()
+    );
+    next.shutdown().await;
+}
+
+/// A screen that lists every remote box it is asked for, and whose other
+/// backends know no agent. It keeps which of them was asked.
+#[derive(Default)]
+struct Reaching(std::sync::Mutex<Vec<String>>);
+
+impl screen_link::screen::Answers for Reaching {
+    fn serves(&self) -> Vec<String> {
+        vec![CHAT_REQUEST.into()]
+    }
+
+    fn answer(&self, _: &str, stream: std::os::unix::net::UnixStream) {
+        screen_link::chats::answer_request(stream, self);
+    }
+
+    fn remote_rows(&self, host_id: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        let row = json!({
+            "session_id": "far-session", "session_name": null, "workspace_id": "w",
+            "session_class": "standalone", "lifecycle": "ready", "provider_id": "shell",
+            "runner_principal": "p", "runner_instance": "i", "channel_epoch": "1",
+            "host_instance_id": "h", "terminal_epoch": "t", "capabilities": [],
+            "box_id": host_id, "box_label": "Gate",
+        });
+        Ok(vec![serde_json::from_value(row).unwrap()])
+    }
+
+    fn terminal_widths(&self, _: Snapshot) {}
+}
+
+impl ChatBackend for Reaching {
+    fn request(
+        &self,
+        profile_id: &str,
+        _: &str,
+        _: Value,
+        _: Duration,
+    ) -> Result<Value, BackendFailure> {
+        self.0.lock().unwrap().push(profile_id.to_string());
+        Err(BackendFailure {
+            code: "agent_conversation_not_found".into(),
+            message: "no such agent".into(),
+        })
+    }
+
+    fn subscribe(&self, _: &str, _: Value, _: Duration) -> Result<ChatChanges, BackendFailure> {
+        unreachable!("no phone watches")
+    }
+}
+
+/// While the app is attached, a phone sees the remote server and the agent on
+/// another backend that the sidebar shows, and reaches them through the app.
+/// Without it, the server is named with the reason. The agent is not listed, and
+/// a phone that still shows it hears the reason, not that the agent is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_reaches_what_only_the_app_reaches_while_it_is_attached() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let phone = Phone::pair(&service).await;
+    let app = Arc::new(Reaching::default());
+    let screen = attach_as(&service, "stable", app.clone())
+        .await
+        .expect("the owner");
+    let sidebar = json!({
+        "placements": {
+            "far-agent": { "desktop": "Workspace", "project": "dure", "title": "Far", "order": 0 },
+        },
+        "desktop_order": ["Workspace"],
+        "remote_hosts": [{
+            "id": "gate", "name": "Gate", "host": "gate.invalid", "port": 22, "user": "dev",
+            "auth": "agent",
+        }],
+        "chat_agents": [{
+            "agent_id": "far-agent", "backend_profile_id": "remote", "provider_id": "claude",
+        }],
+    });
+    screen.publish_layout(serde_json::from_value(sidebar).unwrap());
+
+    let seen = async || {
+        let catalog = phone.catalog().await;
+        let rows = catalog.sessions.into_iter().map(|row| row.session_id);
+        let chats = catalog.chat_sessions.into_iter().map(|row| row.agent_id);
+        let mut unreachable = catalog.unreachable.into_iter();
+        let away = unreachable.find(|it| it.box_id == "gate");
+        let away = away.map(|it| it.detail);
+        (rows.chain(chats).collect::<Vec<_>>(), away)
+    };
+    until("the phone sees both", async || {
+        seen().await == (vec!["far-session".into(), "far-agent".into()], None)
+    })
+    .await;
+    let read = async || -> Value {
+        phone
+            .ask(HubRequest::AgentChatTimelineV1 {
+                box_id: THIS_BOX_ID.into(),
+                agent_id: "far-agent".into(),
+                before: None,
+                limit: None,
+            })
+            .await
+    };
+    let answer = read().await;
+    assert!(answer.to_string().contains("no such agent"), "{answer}");
+    assert_eq!(*app.0.lock().unwrap(), ["remote"]);
+
+    drop(screen);
+    until("the screen left", async || {
+        attached(&service).await == false
+    })
+    .await;
+    let (listed, away) = seen().await;
+    assert!(listed.is_empty(), "{listed:?}");
+    assert!(away.unwrap().contains("only while Dure is open"));
+    let answer = read().await;
+    assert_eq!(answer["code"], "unavailable", "{answer}");
+    assert_eq!(
+        answer["detail"],
+        "This agent is reached only while Dure is open (screen_unreachable)"
+    );
+    service.shutdown().await;
 }
 
 /// The address is a short alias in the OS's temporary tree, which macOS reaps.

@@ -8,6 +8,7 @@
 
 use dure_phone_hub::app_host::BackendStatus;
 use dure_phone_hub::devices::PairedDevice;
+use dure_phone_hub::host::LOCAL_PROFILE;
 use dure_phone_hub::push::PushEvent;
 use dure_phone_hub::relay_dial::RelayStatus;
 use serde::de::DeserializeOwned;
@@ -16,8 +17,6 @@ use serde_json::{json, Value};
 use std::future::Future;
 use std::path::PathBuf;
 
-/// The backend profile that runs on this computer.
-const LOCAL_PROFILE: &str = "local";
 /// The one capability the backend's phone hub takes.
 const CAPABILITY: &str = "phone_hub.v1";
 

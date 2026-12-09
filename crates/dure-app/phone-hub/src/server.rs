@@ -24,13 +24,16 @@ use super::conversation;
 use super::devices::DeviceRegistry;
 use super::file_diff;
 use super::git_status;
-use super::host::{ChatAgents, LocalBox, RemoteBoxes, RemoteGateway};
+use super::host::{ChatAgents, LocalBox, RemoteBoxes, RemoteGateway, UnplacedAgents};
 use super::identity::HubCertificate;
+use super::layout::{ChatAgent, SidebarLayout};
 use super::listener;
 use super::places::{self, Budget, Holder};
+use super::seats::{self, SessionKey};
 use super::session_account;
 use super::start_agent;
 use super::terminal_width::TerminalWidths;
+use hmux_client::{SessionDescriptor, SessionLifecycle};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -857,29 +860,95 @@ pub struct LocalSessions {
     pub local: Arc<dyn LocalBox>,
     /// How the remote boxes the layout names are reached.
     pub remotes: Arc<dyn RemoteBoxes>,
+    /// Who names this box's agents that no seat names (`seats.rs`).
+    pub unplaced: Arc<dyn UnplacedAgents>,
 }
 
 /// How long a list waits for the chat agents' records.
 const CHAT_LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a list waits for one remote box, when its own time allows.
+const REMOTE_LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How long a list waits for the host to name the agents no seat names.
+const UNPLACED_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl LocalSessions {
+    /// Seat this box's running agents that `layout` does not (`seats.rs`).
+    /// A layout no screen published stays unpublished: the phone keeps the
+    /// one it remembers rather than a layout of these seats alone.
+    fn seat_unplaced(
+        &self,
+        layout: &mut SidebarLayout,
+        sessions: &[SessionDescriptor],
+        chats: &[ChatAgent],
+    ) {
+        if !layout.is_published() {
+            return;
+        }
+        let sessions = sessions
+            .iter()
+            .filter(|session| {
+                session.lifecycle == SessionLifecycle::Ready
+                    && !layout.placements.contains_key(&session.session_id)
+            })
+            .map(|session| SessionKey {
+                session_id: session.session_id.clone(),
+                workspace_id: session.workspace_id.clone(),
+            })
+            .collect::<Vec<_>>();
+        let chats = chats
+            .iter()
+            .filter(|agent| !layout.placements.contains_key(&agent.agent_id))
+            .cloned()
+            .collect::<Vec<_>>();
+        if sessions.is_empty() && chats.is_empty() {
+            return;
+        }
+        seats::seat(
+            layout,
+            self.unplaced.find(&sessions, &chats, UNPLACED_BUDGET),
+        );
+    }
+}
+
 impl CatalogSource for LocalSessions {
     fn catalog(&self) -> HubCatalog {
-        let layout = self.layout.get();
+        let until = std::time::Instant::now() + super::roundtrip::ROUND_TRIP_DEADLINE;
+        let mut layout = self.layout.get();
         // Chat-owned agents live on the backend, not in Hmux: a census that
         // fails does not take their rows away.
         let chats = self.chats.list(&layout, CHAT_LIST_BUDGET);
-        let chat_sessions = layout.chat_sessions(chats.agents, &self.box_id, &self.box_label);
+        let remote_hosts = layout.remote_hosts.clone();
+        let within =
+            REMOTE_LIST_BUDGET.min(until.saturating_duration_since(std::time::Instant::now()));
         std::thread::scope(|scope| {
-            let remote = layout
-                .remote_hosts
+            let remote = remote_hosts
                 .iter()
-                .map(|host| (host, scope.spawn(move || self.remotes.catalog(host))))
+                .map(|host| {
+                    (
+                        host,
+                        scope.spawn(move || self.remotes.catalog(host, within)),
+                    )
+                })
                 .collect::<Vec<_>>();
-            let mut catalog = match self.local.census(std::time::Duration::from_millis(1_500)) {
-                Ok(sessions) => HubCatalog {
-                    chat_sessions,
-                    hub_catalog_version: HUB_CATALOG_VERSION,
-                    sessions: sessions
+            let census = self.local.census(std::time::Duration::from_millis(1_500));
+            self.seat_unplaced(
+                &mut layout,
+                census.as_deref().unwrap_or_default(),
+                &chats.agents,
+            );
+            let mut catalog = HubCatalog {
+                chat_sessions: layout.chat_sessions(chats.agents, &self.box_id, &self.box_label),
+                hub_catalog_version: HUB_CATALOG_VERSION,
+                layout: layout.to_catalog_layout(),
+                push_registration: None,
+                sessions: Vec::new(),
+                unreachable: Vec::new(),
+            };
+            match census {
+                Ok(sessions) => {
+                    catalog.sessions = sessions
                         .iter()
                         .map(|descriptor| {
                             let mut entry =
@@ -887,24 +956,14 @@ impl CatalogSource for LocalSessions {
                             layout.present(&mut entry);
                             entry
                         })
-                        .collect::<Vec<HubCatalogEntry>>(),
-                    unreachable: Vec::new(),
-                    layout: self.layout.to_catalog_layout(),
-                    push_registration: None,
-                },
-                Err(error) => HubCatalog {
-                    chat_sessions,
-                    hub_catalog_version: HUB_CATALOG_VERSION,
-                    layout: self.layout.to_catalog_layout(),
-                    push_registration: None,
-                    sessions: Vec::new(),
-                    unreachable: vec![UnreachableBox {
-                        box_id: self.box_id.clone(),
-                        box_label: self.box_label.clone(),
-                        detail: error.to_string(),
-                    }],
-                },
-            };
+                        .collect::<Vec<HubCatalogEntry>>()
+                }
+                Err(error) => catalog.unreachable.push(UnreachableBox {
+                    box_id: self.box_id.clone(),
+                    box_label: self.box_label.clone(),
+                    detail: error.to_string(),
+                }),
+            }
             catalog
                 .unreachable
                 .extend(chats.unread.map(|detail| UnreachableBox {
@@ -1263,7 +1322,7 @@ pub(super) fn serve_one(
 mod tests {
     use super::*;
     use crate::host::ListedChats;
-    use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
+    use crate::layout::{ChatAgent, LayoutState, RemoteHost, SidebarLayout};
     use std::io::Read as _;
 
     static HUB_TEST_NETWORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1322,6 +1381,20 @@ mod tests {
         }
     }
 
+    impl RemoteBoxes for OnlyChats {
+        fn catalog(
+            &self,
+            _: &RemoteHost,
+            _: std::time::Duration,
+        ) -> Result<Vec<HubCatalogEntry>, String> {
+            unreachable!("the layout names no remote box")
+        }
+
+        fn gateway(&self, _: &RemoteHost, _: bool) -> Result<RemoteGateway, String> {
+            unreachable!("no phone attaches")
+        }
+    }
+
     fn chat(agent_id: &str, name: Option<&str>) -> ChatAgent {
         ChatAgent {
             agent_id: agent_id.into(),
@@ -1338,7 +1411,8 @@ mod tests {
             layout,
             chats,
             local: Arc::new(OnlyChats(ListedChats::default())),
-            remotes: Arc::new(crate::host::NoRemoteBoxes),
+            remotes: Arc::new(OnlyChats(ListedChats::default())),
+            unplaced: Arc::new(crate::host::NoUnplacedAgents),
         }
         .catalog()
     }
@@ -1412,6 +1486,186 @@ mod tests {
         assert!(listed(Arc::clone(&layout), chats).chat_sessions.is_empty());
         let next = listed(Arc::clone(&layout), layout).chat_sessions;
         assert_eq!(next[0].display_title.as_deref(), Some("Late"));
+    }
+
+    /// This box's sessions and chat agents, and who names the agents no
+    /// seat names: it names each one it is asked about and remembers what it
+    /// was asked.
+    struct Census {
+        sessions: Vec<hmux_client::SessionDescriptor>,
+        chats: ListedChats,
+        asked: Mutex<Vec<(Vec<String>, Vec<String>)>>,
+    }
+
+    impl LocalBox for Census {
+        fn catalog(&self) -> Result<hmux_client::LocalSessionCatalog, hmux_client::ClientError> {
+            unreachable!("the list opens no session")
+        }
+
+        fn census(
+            &self,
+            _: std::time::Duration,
+        ) -> Result<Vec<hmux_client::SessionDescriptor>, String> {
+            Ok(self.sessions.clone())
+        }
+
+        fn process_started_unix_ms(&self, _: u32) -> Option<u64> {
+            None
+        }
+    }
+
+    impl ChatAgents for Census {
+        fn list(&self, _: &SidebarLayout, _: std::time::Duration) -> ListedChats {
+            self.chats.clone()
+        }
+
+        fn find(&self, _: &str, _: std::time::Duration) -> Result<Option<ChatAgent>, String> {
+            unreachable!("the list names every agent itself")
+        }
+    }
+
+    impl UnplacedAgents for Census {
+        fn find(
+            &self,
+            sessions: &[SessionKey],
+            chats: &[ChatAgent],
+            _: std::time::Duration,
+        ) -> Vec<seats::UnplacedAgent> {
+            self.asked.lock().unwrap().push((
+                sessions
+                    .iter()
+                    .map(|session| session.session_id.clone())
+                    .collect(),
+                chats.iter().map(|agent| agent.agent_id.clone()).collect(),
+            ));
+            sessions
+                .iter()
+                .map(|session| session.session_id.clone())
+                .chain(chats.iter().map(|agent| agent.agent_id.clone()))
+                .map(|key| seats::UnplacedAgent {
+                    agent_id: format!("agent-of-{key}"),
+                    title: format!("Started while closed: {key}"),
+                    project: "dure".into(),
+                    provider: "claude".into(),
+                    manager: None,
+                    key,
+                })
+                .collect()
+        }
+    }
+
+    fn session(session_id: &str, lifecycle: hmux_client::SessionLifecycle) -> SessionDescriptor {
+        let mut session = crate::test_hub::descriptor();
+        session.session_id = session_id.into();
+        session.lifecycle = lifecycle;
+        session
+    }
+
+    fn census_of(layout: SidebarLayout) -> (Arc<Census>, HubCatalog) {
+        let census = Arc::new(Census {
+            sessions: vec![
+                session("session-placed", SessionLifecycle::Ready),
+                session("session-new", SessionLifecycle::Ready),
+                session("session-ended", SessionLifecycle::Exited),
+            ],
+            chats: ListedChats {
+                agents: vec![chat("agent-chat", Some("Plan the release"))],
+                unread: None,
+            },
+            asked: Mutex::default(),
+        });
+        let state = Arc::new(LayoutState::default());
+        state.set(layout);
+        let catalog = LocalSessions {
+            box_id: "this-laptop".into(),
+            box_label: "Laptop".into(),
+            layout: state,
+            chats: census.clone(),
+            local: census.clone(),
+            remotes: Arc::new(OnlyChats(ListedChats::default())),
+            unplaced: census.clone(),
+        }
+        .catalog();
+        (census, catalog)
+    }
+
+    /// The host is asked only about running rows no seat names, and the
+    /// agents it names are listed under their own titles in the group the
+    /// desktop gives an agent it has not opened.
+    #[test]
+    fn running_agents_nobody_placed_are_listed_in_the_unopened_group() {
+        let seat = serde_json::json!({
+            "desktop": "Workspace", "project": "dure", "title": "Placed", "order": 0,
+        });
+        let (census, catalog) = census_of(SidebarLayout {
+            placements: [(
+                "session-placed".to_string(),
+                serde_json::from_value(seat).unwrap(),
+            )]
+            .into(),
+            desktop_order: vec!["Workspace".into()],
+            ..Default::default()
+        });
+
+        assert_eq!(
+            *census.asked.lock().unwrap(),
+            [(
+                vec!["session-new".to_string()],
+                vec!["agent-chat".to_string()]
+            )],
+            "an exited row and a seated one are not asked about"
+        );
+        let layout = catalog
+            .layout
+            .expect("the screen's layout, with the new seats");
+        assert_eq!(layout.desktop_order, ["Workspace", seats::UNOPENED_DESKTOP]);
+        assert_eq!(
+            layout.placements["session-new"].desktop,
+            seats::UNOPENED_DESKTOP
+        );
+        assert_eq!(
+            layout.placements["agent-chat"].desktop,
+            seats::UNOPENED_DESKTOP
+        );
+        assert!(!layout.placements.contains_key("session-ended"));
+        let title = |session_id: &str| {
+            catalog
+                .sessions
+                .iter()
+                .find(|entry| entry.session_id == session_id)
+                .and_then(|entry| entry.display_title.clone())
+        };
+        assert_eq!(title("session-placed").as_deref(), Some("Placed"));
+        assert_eq!(
+            title("session-new").as_deref(),
+            Some("Started while closed: session-new")
+        );
+        assert_eq!(title("session-ended"), None);
+        let new = catalog
+            .sessions
+            .iter()
+            .find(|entry| entry.session_id == "session-new")
+            .unwrap();
+        assert_eq!(
+            new.presentation
+                .as_ref()
+                .and_then(|presentation| presentation.agent_id.as_deref()),
+            Some("agent-of-session-new")
+        );
+        assert_eq!(
+            catalog.chat_sessions[0].display_title.as_deref(),
+            Some("Started while closed: agent-chat")
+        );
+    }
+
+    /// With no layout a screen published, the host is not asked and no
+    /// layout is sent: a phone keeps the sidebar it remembers.
+    #[test]
+    fn with_no_published_layout_the_host_is_not_asked() {
+        let (census, catalog) = census_of(SidebarLayout::default());
+        assert!(census.asked.lock().unwrap().is_empty());
+        assert_eq!(catalog.layout, None);
+        assert_eq!(catalog.sessions.len(), 3);
     }
 
     fn is_closed(outcome: &std::io::Result<usize>) -> bool {
