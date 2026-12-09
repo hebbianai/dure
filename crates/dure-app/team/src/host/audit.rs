@@ -15,6 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::page::Filling;
 use super::search::searched;
 use super::{Caller, Change, Command, Host, Query, Refusal};
 use crate::admission::LIMITS;
@@ -289,10 +290,13 @@ impl Host<'_> {
             context,
         )?;
         let limit = limit.clamp(1, MAX_PAGE);
-        let mut entries = self.facts.audit_after(after, limit + 1);
-        let more = entries.len() > limit;
-        entries.truncate(limit);
-        Ok(AuditPage { entries, more })
+        let found = self.facts.audit_after(after, limit + 1);
+        let all = found.len();
+        let entries = Filling::up_to(limit).fill(found)?;
+        Ok(AuditPage {
+            more: entries.len() < all,
+            entries,
+        })
     }
 }
 

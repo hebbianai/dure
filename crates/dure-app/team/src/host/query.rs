@@ -9,6 +9,7 @@ use super::files::fetch;
 use super::hello::Hello;
 use super::join::PendingJoinsPage;
 use super::notify::Chosen;
+use super::page::Filling;
 use super::read::Listed;
 use super::search::{Hits, SearchCursor, Wanted, search};
 use super::watch::{Watched, watch};
@@ -272,11 +273,8 @@ pub(super) fn answer_framed(
                 return Err(Refusal::Unsupported);
             }
             let limit = (*limit).clamp(1, MAX_PAGE);
-            Ok(Answer::Messages(page(
-                host.facts.timeline(conversation, *range, limit + 1),
-                *range,
-                limit,
-            )))
+            let found = host.facts.timeline(conversation, *range, limit + 1);
+            page(found, *range, limit).map(Answer::Messages)
         }
         Query::Thread {
             conversation,
@@ -293,13 +291,10 @@ pub(super) fn answer_framed(
                 let thread = host.thread_of(conversation, *root);
                 thread.is_ok_and(|root| host.following(&actor.principal, &root))
             };
+            let found = host.facts.replies(conversation, *root, *range, limit + 1);
             Ok(Answer::Messages(MessagePage {
                 following: caller.acting.is_none().then(follows),
-                ..page(
-                    host.facts.replies(conversation, *root, *range, limit + 1),
-                    *range,
-                    limit,
-                )
+                ..page(found, *range, limit)?
             }))
         }
         Query::Attachment {
@@ -378,20 +373,23 @@ fn read(
 
 /// One page out of `limit + 1` messages read in sequence order: the extra
 /// one only says that more exist, on the side the range reads away from.
-fn page(mut messages: Vec<Message>, range: Range, limit: usize) -> MessagePage {
-    let more = messages.len() > limit;
-    if more {
-        match range {
-            // The newest, or the ones before a point: the extra is the oldest.
-            Range::Latest | Range::Before(_) => {
-                messages.remove(0);
-            }
-            Range::After(_) | Range::Unknown => messages.truncate(limit),
+/// A page of `messages`, oldest first, as many as fit: the newest of them, or
+/// those before a point, from the newest back; those after a point from the
+/// oldest on.
+fn page(messages: Vec<Message>, range: Range, limit: usize) -> Result<MessagePage, Refusal> {
+    let found = messages.len();
+    let mut filling = Filling::up_to(limit);
+    let messages = match range {
+        Range::Latest | Range::Before(_) => {
+            let mut newest = filling.fill(messages.into_iter().rev())?;
+            newest.reverse();
+            newest
         }
-    }
-    MessagePage {
+        Range::After(_) | Range::Unknown => filling.fill(messages)?,
+    };
+    Ok(MessagePage {
+        more: messages.len() < found,
         messages,
-        more,
         following: None,
-    }
+    })
 }

@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use super::page::Filling;
 use super::{Caller, Host, Refusal};
 use crate::conversation::{Message, check_line};
 use crate::id::ResourceId;
@@ -84,7 +85,7 @@ pub(super) fn search(
     let found = host
         .facts
         .search(wanted.text, &asked, wanted.before, limit + 1);
-    Ok(page(found, &readable, limit, complete))
+    page(found, &readable, limit, complete)
 }
 
 /// The conversations one search covers, and whether those are all the
@@ -148,13 +149,14 @@ pub(super) fn searched(
 /// deleted. A store that answers anything else is wrong, and what it
 /// answered wrongly goes no further.
 fn page(
-    mut found: Vec<Message>,
+    found: Vec<Message>,
     readable: &BTreeSet<ResourceId>,
     limit: usize,
     complete: bool,
-) -> Hits {
-    let more = found.len() > limit;
-    found.truncate(limit);
+) -> Result<Hits, Refusal> {
+    let all = found.len();
+    let mut found = Filling::up_to(limit).fill(found)?;
+    let more = found.len() < all;
     // Before anything is said of a hit, where to search on from included.
     found.retain(|hit| readable.contains(&hit.conversation));
     let next = found.last().filter(|_| more).map(SearchCursor::of);
@@ -162,11 +164,11 @@ fn page(
         .into_iter()
         .filter(|hit| hit.deleted_at_ms.is_none())
         .collect();
-    Hits {
+    Ok(Hits {
         hits,
         next,
         complete,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -211,7 +213,7 @@ mod tests {
             message("side", 2, true),
             message("side", 3, false),
         ];
-        let page = page(answered, &readable, 10, true);
+        let page = page(answered, &readable, 10, true).expect("fits");
         let kept: Vec<(String, u64)> = page
             .hits
             .into_iter()
@@ -230,7 +232,7 @@ mod tests {
             message("plans", 7, false),
             message("general", 6, false),
         ];
-        let ended = super::page(answered, &readable, 3, true);
+        let ended = super::page(answered, &readable, 3, true).expect("fits");
         let kept: Vec<u64> = ended.hits.iter().map(|hit| hit.seq).collect();
         assert_eq!(kept, [9]);
         assert_eq!(
@@ -252,7 +254,7 @@ mod tests {
         };
         // One more than the page holds was answered: the page is full, and
         // goes on from its own last hit.
-        let full = page(answered(3), &readable, 2, false);
+        let full = page(answered(3), &readable, 2, false).expect("fits");
         let seqs: Vec<u64> = full.hits.iter().map(|hit| hit.seq).collect();
         assert_eq!(seqs, [3, 2]);
         assert_eq!(
@@ -262,7 +264,7 @@ mod tests {
         assert!(!full.complete);
         // Exactly what the page holds, or fewer: nothing follows.
         for count in [2, 1, 0] {
-            let last = page(answered(count), &readable, 2, true);
+            let last = page(answered(count), &readable, 2, true).expect("fits");
             assert_eq!((last.hits.len() as u64, last.next), (count, None));
         }
     }
