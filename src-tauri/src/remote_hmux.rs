@@ -975,15 +975,18 @@ pub(crate) fn hub_remote_gateway_config(
 fn hub_remote_target(
     host: &dure_phone_hub::layout::RemoteHost,
 ) -> Result<RemoteHmuxTargetRequest, String> {
+    let Some(ssh) = &host.ssh else {
+        return Err(format!("This computer has no SSH address for {}", host.name));
+    };
     Ok(RemoteHmuxTargetRequest {
         host_id: host.id.clone(),
-        host: host.host.clone(),
-        port: host.port,
-        user: host.user.clone(),
-        auth: host.auth.clone(),
-        secret_id: host.secret_id.clone(),
-        key_path: host.key_path.clone(),
-        host_key_fingerprints: known_host_fingerprints(&host.host, host.port)?,
+        host: ssh.host.clone(),
+        port: ssh.port,
+        user: ssh.user.clone(),
+        auth: ssh.auth.clone(),
+        secret_id: ssh.secret_id.clone(),
+        key_path: ssh.key_path.clone(),
+        host_key_fingerprints: known_host_fingerprints(&ssh.host, ssh.port)?,
     })
 }
 
@@ -2182,6 +2185,21 @@ mod tests {
                 initial_prompt_accepted: false,
             },
         )
+    }
+
+    /// A box known by name alone is out of reach, and the phone is told so
+    /// by name, before any SSH is tried.
+    #[test]
+    fn a_box_with_no_ssh_address_is_refused_by_name() {
+        let named = dure_phone_hub::layout::RemoteHost {
+            id: "box-1".into(),
+            name: "Gate".into(),
+            ssh: None,
+        };
+        assert_eq!(
+            hub_remote_target(&named).err().as_deref(),
+            Some("This computer has no SSH address for Gate")
+        );
     }
 
     #[test]
