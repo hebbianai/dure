@@ -321,6 +321,28 @@ impl World {
         self.run("prn-mina", command).expect("the limit is set");
     }
 
+    /// A name for a request that was not sent before.
+    pub fn client_id(&mut self) -> ClientId {
+        self.clients += 1;
+        ClientId::new(format!("c-{}", self.clients)).expect("valid")
+    }
+
+    /// Lets everyone write as much at one moment as a test asks.
+    pub fn without_hurry(&mut self) {
+        for kind in ["member.changes", "member.writes", "organization.events"] {
+            let much = Limit {
+                max: 1_000_000,
+                window_ms: Some(60_000),
+            };
+            self.limit(kind, LimitPlace::Organization, Some(much));
+        }
+        let many = Limit {
+            max: 1_000_000,
+            window_ms: None,
+        };
+        self.limit("member.channels", LimitPlace::Organization, Some(many));
+    }
+
     /// Sends a command that `person` confirmed on their device, through
     /// their backend, which says what it knows of its own agents.
     pub fn confirmed(&mut self, person: &str, command: &Command) -> Result<Reply, LinkRefusal> {

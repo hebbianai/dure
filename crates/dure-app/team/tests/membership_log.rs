@@ -3,12 +3,15 @@
 
 mod support;
 
+use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::{MAX_NAME_BYTES, Range, Visibility};
 use dure_team::host::{
     Answer, Caller, Command, Effect, HostFacts, JoinerFrame, Logged, MAX_REVOKED_ENTRIES, Query,
     Refusal, Reply,
 };
-use dure_team::id::{DeviceId, DeviceKind, Handle, PrincipalId, ResourceId, ResourceKind};
+use dure_team::id::{
+    DeviceId, DeviceKind, Handle, LimitKind, PrincipalId, ResourceId, ResourceKind,
+};
 use dure_team::identity::{
     Broken, Change, Departed, DeviceCertificate, InvalidEntry, LogEntry, LogHead, Member,
     MemberDevice, Membership, MembershipLog, NoAuthority, Trust,
@@ -762,6 +765,26 @@ fn extend(logged: &Logged) -> Command {
         entry: boxed(&logged.entry),
         device_certificate: logged.device.clone().map(Box::new),
     }
+}
+
+/// A restored host gets all its entries back, from someone who can write nothing
+/// more as well: one of them says that someone has gone.
+#[test]
+fn no_ceiling_keeps_a_host_from_its_own_log() {
+    let (mut before, now, entries) = restored();
+    let one = Command::SetLimit {
+        limit: LimitKind::new("member.writes").expect("a limit"),
+        place: LimitPlace::Organization,
+        to: Some(Limit {
+            max: 1,
+            window_ms: Some(600_000),
+        }),
+    };
+    assert_eq!(before.run("mina", &one), Ok(Reply::Done));
+    for logged in &entries[3..] {
+        assert_eq!(before.run("mina", &extend(logged)), Ok(Reply::Done));
+    }
+    assert_eq!(before.host.head(), now.host.head());
 }
 
 #[test]
