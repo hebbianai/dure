@@ -27,6 +27,7 @@ pub const FEATURES: &[&str] = &[
     "members.v1",
     "join.v1",
     "watch.v1",
+    "signatures.v1",
 ];
 
 /// Checks that this build does everything a request relies on. The first

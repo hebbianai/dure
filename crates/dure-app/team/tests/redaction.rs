@@ -127,6 +127,7 @@ fn what_an_agent_writes_is_kept_and_passed_on_without_its_secrets() {
         conversation: conversation("general"),
         seq: 1,
         body: format!("corrected: {SECRET}"),
+        signed: None,
     };
     assert_eq!(
         world.host.run(&world.policy, &as_bot, &edit),
@@ -144,6 +145,7 @@ fn a_person_s_own_words_are_not_rewritten() {
         conversation: conversation("general"),
         seq,
         body: format!("again: {SECRET}"),
+        signed: None,
     };
     assert_eq!(world.run("prn-theo", edit), Ok(Reply::Done));
     assert_eq!(body(&world, seq), format!("again: {SECRET}"));
@@ -161,6 +163,7 @@ fn an_agent_s_text_leaves_its_backend_without_its_secrets() {
         conversation: conversation("general"),
         seq: 1,
         body: SECRET.to_string(),
+        signed: None,
     };
     assert_eq!(
         outgoing(&edit),
@@ -168,6 +171,7 @@ fn an_agent_s_text_leaves_its_backend_without_its_secrets() {
             conversation: conversation("general"),
             seq: 1,
             body: HIDDEN.to_string(),
+            signed: None,
         })
     );
     // Nothing else of a command is text an agent wrote into a message.

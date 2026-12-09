@@ -5,7 +5,7 @@ use dure_team::member::{Attempt, Charter, Device, Invite, Join, Person};
 use rusqlite::Row;
 
 use crate::error::StoreError;
-use crate::row::{decoded, maybe_token, named, number, token};
+use crate::row::{decoded, maybe_decoded, maybe_token, named, number, token};
 
 pub(crate) fn charter(row: &Row<'_>) -> Result<Charter, StoreError> {
     Ok(Charter {
@@ -128,13 +128,4 @@ fn maybe_named<T: serde::de::DeserializeOwned>(
             .map_err(|why| StoreError::corrupt(column, why))
     })
     .transpose()
-}
-
-fn maybe_decoded<T: serde::de::DeserializeOwned>(
-    row: &Row<'_>,
-    column: &'static str,
-) -> Result<Option<T>, StoreError> {
-    let text: Option<String> = row.get(column)?;
-    text.map(|text| serde_json::from_str(&text).map_err(|why| StoreError::corrupt(column, why)))
-        .transpose()
 }

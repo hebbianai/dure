@@ -17,7 +17,7 @@ use dure_team::policy::{Condition, DenyReason, RelationRow, Subject};
 use dure_team::principal::{DeviceFacts, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
 use support::world::{
-    HARBOR, NOW, World, agent, caller, conversation, device_of, member_row, org, principal,
+    HARBOR, NOW, World, agent, caller, certify, conversation, device_of, member_row, org, principal,
 };
 
 const MINUTE: i64 = 60_000;
@@ -427,11 +427,8 @@ fn someone_whose_place_holds_only_on_their_devices_is_reached_all_the_same() {
         },
         ..member_row("r-zoe-plans", "prn-zoe", "plans")
     };
-    world
-        .host
-        .policy_facts()
-        .add_device(laptop.clone(), device(Standing::Active))
-        .add_row(bound);
+    certify(&mut world.host, "prn-zoe", &laptop, KeystoreClass::OS_BOUND);
+    world.host.policy_facts().add_row(bound);
     // Who a message may name, and whom it alerts, is asked about a person
     // as they are, on whichever device of theirs: no request of hers is
     // being answered. She is named there, alerted, and the alert is sent.
@@ -454,8 +451,7 @@ fn someone_whose_place_holds_only_on_their_devices_is_reached_all_the_same() {
     };
     let answer = world.message("plans", None, "Mina?", &[&principal("prn-mina")]);
     world
-        .host
-        .run(&world.policy, &from_laptop, &answer)
+        .run_as(&from_laptop, answer)
         .expect("she writes there from her laptop");
     alerted(&world, &mut seen);
     let policy = dure_team::policy::Policy::v1();
@@ -505,8 +501,8 @@ fn on_her_laptop(world: &mut World, others: usize, standing: Standing, until: Op
     for id in first.chain(more) {
         facts.add_device(id, device(standing, until));
     }
-    facts.add_device(laptop.clone(), device(Standing::Active, None));
-    facts.add_row(RelationRow {
+    certify(&mut world.host, "prn-zoe", &laptop, KeystoreClass::OS_BOUND);
+    world.host.policy_facts().add_row(RelationRow {
         condition: Condition {
             devices: Some(vec![laptop]),
             ..Condition::default()
@@ -544,8 +540,7 @@ fn a_device_that_is_not_in_use_takes_no_place_of_one_that_is() {
         };
         let asks = world.message("plans", None, "lead?", &[&lead]);
         world
-            .host
-            .run(&world.policy, &from_laptop, &asks)
+            .run_as(&from_laptop, asks)
             .expect("she writes there from her laptop");
         let delivered = world.link("prn-mina").deliver(NOW).len();
         assert_eq!(delivered, usize::from(reached), "{others} {what}");
@@ -1096,6 +1091,7 @@ fn an_alert_is_decided_again_when_it_is_sent() {
         conversation: conversation("general"),
         seq,
         body: "the code is 5678".to_string(),
+        signed: None,
     };
     world.run("prn-mina", edit).expect("edited");
     assert_eq!(
@@ -1111,6 +1107,7 @@ fn an_alert_is_decided_again_when_it_is_sent() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq,
+        signed: None,
     };
     world.run("prn-mina", delete).expect("deleted");
     assert!(send(&mut world, NOW).is_empty());
