@@ -1229,7 +1229,7 @@ export function startApp(root: HTMLElement): () => void {
       document.documentElement.removeAttribute("data-screen");
     }
     // `<html lang>` follows the language the copy is drawn in; index.html's
-    // `lang="ko"` is only the pre-render default.
+    // `lang="en"` is only the pre-render default.
     document.documentElement.lang = resolveSettingsLanguage(state.settings.language);
 
     // Notices float over the column rather than sitting in it, so the row
