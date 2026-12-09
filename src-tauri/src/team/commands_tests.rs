@@ -1,3 +1,4 @@
+use super::super::pending::{fresh_client_id, own_client_id};
 use dure_team::id::{PrincipalId, ResourceId};
 use serde_json::{json, Value};
 
@@ -393,8 +394,9 @@ fn a_page_that_loads_again_or_closes_ends_only_what_it_alone_wanted() {
 #[test]
 fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
-    assert!(build.contains(
-        r#".commands(&["workspaces", "query", "command", "told", "watch", "watch_stop", "hello"])"#
+    let listed: String = build.split_whitespace().collect();
+    assert!(listed.contains(
+        r#".commands(&["workspaces","query","command","unsent","try_all_again","told","watch","watch_stop","hello",])"#
     ));
 
     let team: serde_json::Value =
@@ -960,8 +962,14 @@ fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change(
 
     // What the app does not sign never goes.
     let mut elsewhere = post(None, Vec::new());
-    if let Command::Post { conversation, .. } = &mut elsewhere {
+    if let Command::Post {
+        conversation,
+        client_id,
+        ..
+    } = &mut elsewhere
+    {
         *conversation = ResourceId::new("design").unwrap();
+        *client_id = ClientId::new("c-elsewhere").unwrap();
     }
     let told = send(&device, kept, elsewhere, None, None, 5).unwrap_err();
     assert_eq!(told.code, UNKNOWN_CONVERSATION);
@@ -1002,7 +1010,8 @@ fn a_window_is_told_a_watch_page_as_this_app_checked_it() {
         more: true,
         unread: 0,
     };
-    let PageShown::News(news) = show_page(&client, kept, page, &WatchStop::default()) else {
+    let PageShown::News(news) = show_page(&client, kept, page, &WatchStop::default(), &mut false)
+    else {
         panic!("not removed");
     };
     let written = serde_json::to_value(&news).unwrap();
@@ -1055,7 +1064,8 @@ fn a_watch_page_that_finds_this_device_removed_ends_the_watch() {
             &client,
             &organization.member.kept,
             page,
-            &WatchStop::default()
+            &WatchStop::default(),
+            &mut false
         ),
         PageShown::Removed
     ));
@@ -1093,6 +1103,7 @@ fn a_watch_page_that_could_not_be_checked_is_an_empty_gap_and_the_watch_goes_on(
         &organization.member.kept,
         page,
         &WatchStop::default(),
+        &mut false,
     ) else {
         panic!("a page that could not be checked ends nothing");
     };
@@ -1229,6 +1240,7 @@ fn a_watch_page_s_conversation_reaches_a_window_with_only_a_name_it_may_show() {
         &organization.member.kept,
         page,
         &WatchStop::default(),
+        &mut false,
     ) else {
         panic!("not removed");
     };
@@ -1281,6 +1293,7 @@ fn a_window_is_told_a_watched_reply_with_its_root_and_place() {
         &organization.member.kept,
         page,
         &WatchStop::default(),
+        &mut false,
     ) else {
         panic!("not removed");
     };
@@ -1292,4 +1305,112 @@ fn a_window_is_told_a_watched_reply_with_its_root_and_place() {
     );
     assert_eq!(event["root"]["body"], "q");
     assert_eq!(event["root"]["shownAs"], "signed");
+}
+
+#[test]
+fn a_window_is_told_what_is_not_sent_yet_and_why() {
+    let not_sent = failed(ClientError::NotSent(Box::new(ClientError::Hub(
+        dure_hub_client::HubClientError::ConnectionLost,
+    ))));
+    assert_eq!(
+        (not_sent.code, not_sent.because),
+        (NOT_SENT, Some(UNREACHABLE))
+    );
+    let full = failed(ClientError::TooManyUnsent(256));
+    assert_eq!((full.code, full.unsent), (TOO_MANY_UNSENT, Some(256)));
+    assert_eq!(failed(ClientError::ClientIdUsed).code, CLIENT_ID_USED);
+    assert_eq!(failed(ClientError::UnsentBroken).code, UNSENT_BROKEN);
+    let written = serde_json::to_value(&not_sent).unwrap();
+    assert_eq!(
+        written,
+        json!({ "code": "team_not_sent", "because": "team_unreachable" })
+    );
+}
+
+#[test]
+fn a_window_is_shown_a_change_not_sent_yet_by_what_the_person_wrote() {
+    use super::super::test_host::{conversation, listed};
+    let organization = Organization::new();
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    host.then(super::super::test_host::Step {
+        signs: true,
+        opened: super::super::test_host::open(3),
+        ended: Err(dure_hub_client::HubClientError::ConnectionLost),
+    });
+    let device = Device {
+        client,
+        organizations: organization.member.organizations.clone(),
+    };
+    let told = send(&device, kept, post(None, Vec::new()), None, None, 5).unwrap_err();
+    assert_eq!(told.code, NOT_SENT);
+    let all = device.client.all_unsent(kept).unwrap();
+    let shown: Vec<TeamUnsent> = all.into_iter().filter_map(shown_unsent).collect();
+    let written = serde_json::to_value(&shown).unwrap();
+    assert_eq!(written[0]["change"], "post");
+    assert_eq!(written[0]["message"], client_id().as_str());
+    assert_eq!(written[0]["revision"], 0);
+    assert!(written[0].get("signature").is_none() && written[0].get("frame").is_none());
+}
+
+#[test]
+fn a_watch_page_that_could_not_be_checked_makes_the_next_one_start_a_new_run() {
+    use super::super::test_host::{conversation, listed, signed};
+    use dure_team::host::Event;
+    let organization = Organization::new();
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let (_host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let head = organization.head();
+    let page = |seq| WatchedPage {
+        gap: false,
+        events: vec![Event::Posted(signed(
+            &organization,
+            &general,
+            head,
+            seq,
+            "x",
+            None,
+        ))],
+        more: false,
+        unread: 0,
+    };
+    let run = || {
+        let organizations = &organization.member.organizations;
+        let super::super::record::HeldRead::Held { base, lessons, .. } = organizations
+            .read_chain(kept, super::super::record::Chain::Held)
+            .unwrap()
+        else {
+            panic!("tampered");
+        };
+        let held: serde_json::Value =
+            serde_json::from_str(base.as_deref().unwrap_or("{}")).unwrap();
+        let from_lessons = lessons
+            .iter()
+            .filter_map(|lesson| serde_json::from_str::<serde_json::Value>(lesson).ok())
+            .filter_map(|lesson| lesson["watchRun"].as_u64())
+            .next_back();
+        from_lessons.or(held["watchRun"].as_u64()).unwrap_or(0)
+    };
+    let mut owed = false;
+    show_page(&client, kept, page(1), &WatchStop::default(), &mut owed);
+    let before = run();
+    // A page whose check fails: the memory's files cannot be written.
+    let journal = organization
+        .member
+        .organizations
+        .directory()
+        .join(format!("{}.journal", kept.id()));
+    let kept_bytes = std::fs::read(&journal).unwrap();
+    std::fs::remove_file(&journal).unwrap();
+    std::fs::create_dir(&journal).unwrap();
+    show_page(&client, kept, page(2), &WatchStop::default(), &mut owed);
+    assert!(owed);
+    std::fs::remove_dir(&journal).unwrap();
+    std::fs::write(&journal, kept_bytes).unwrap();
+    // The next, with no gap of its own, starts a new run.
+    show_page(&client, kept, page(3), &WatchStop::default(), &mut owed);
+    assert!(!owed);
+    assert_eq!(run(), before + 1);
 }

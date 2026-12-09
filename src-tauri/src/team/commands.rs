@@ -25,7 +25,6 @@ use dure_team::id::{Action, ClientId, OrgId, ResourceId};
 use dure_team::identity::Use;
 use dure_team::principal::Standing;
 use dure_team::resource::Scope;
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::plugin::{Builder, TauriPlugin};
@@ -39,8 +38,9 @@ use super::keystore::Keystore;
 use super::lock;
 use super::membership::{revocation, Reading};
 use super::messages::{Shown, Target};
+use super::pending::{command_of, Unsent};
 use super::reading::{
-    most_telling, told_too, Change, ConversationsRead, MessagesRead, RootShown, ShownEvent,
+    most_telling, Change, ConversationsRead, MessagesRead, RootShown, ShownEvent,
 };
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
@@ -76,6 +76,21 @@ const NOT_SIGNED: &str = "team_not_signed";
 /// A conversation the window has not listed: it lists the conversations
 /// first, and the app reads only those.
 const UNKNOWN_CONVERSATION: &str = "team_unknown_conversation";
+/// A change went out and no answer came, for the reason in `because`: it is
+/// kept, and trying again sends the same bytes (D0 8.1). Not a failure to
+/// discard: the host may hold it.
+const NOT_SENT: &str = "team_not_sent";
+/// As many changes as `unsent` are not sent yet: no other is made until the
+/// host answers some.
+const TOO_MANY_UNSENT: &str = "team_too_many_unsent";
+/// A post's client id names a message this app already holds.
+const CLIENT_ID_USED: &str = "team_client_id_used";
+/// An earlier change to the message is not sent yet, for the reason in
+/// `because`: this one was not made, and the window keeps what the person
+/// wrote.
+const EARLIER_NOT_SENT: &str = "team_earlier_not_sent";
+/// The changes kept unsent do not hold: no change to a message is made.
+const UNSENT_BROKEN: &str = "team_unsent_broken";
 
 /// The most calls one organization has under way at once, a watch's
 /// included: well under the relay's 64 places for a host, so that one page
@@ -125,6 +140,38 @@ impl From<Use> for KeyUse {
 pub struct TeamReplied {
     pub reply: Reply,
     pub key_use: KeyUse,
+}
+
+/// A change the person made that the host has not answered, as a window
+/// shows it on its message: not sent yet, and tried again only as it went.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamUnsent {
+    pub conversation: ResourceId,
+    /// `post`, `edit` or `delete`.
+    pub change: &'static str,
+    /// The client id of the message it changes: the person's own.
+    pub message: ClientId,
+    /// The number of the message an edit or a deletion changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    /// The thread a post answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<u64>,
+    /// What a post or an edit says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    pub revision: u64,
+}
+
+/// What became of the changes not sent yet, sent again together.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamAgain {
+    pub answered: usize,
+    pub refused: usize,
+    /// Still not sent: the host gave no answer, and they stay as they are.
+    pub unsent: usize,
 }
 
 /// What a window read, as the person may see it.
@@ -233,7 +280,15 @@ enum PageShown {
 /// A watch page as a window is told it, its messages checked first. A
 /// page that could not be checked is told as a gap with nothing in it: the
 /// window reads again, through what this app checks.
-fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage, stop: &WatchStop) -> PageShown {
+/// `owed` says a page before could not be checked: the memory takes this one
+/// as after a gap, and it is set again when this one cannot be either.
+fn show_page(
+    client: &DeviceClient,
+    kept: &Kept,
+    page: WatchedPage,
+    stop: &WatchStop,
+    owed: &mut bool,
+) -> PageShown {
     let WatchedPage {
         gap,
         events,
@@ -248,8 +303,9 @@ fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage, stop: &Watch
             });
         }
     };
-    let watched = match client.check_watched(kept, events, stop, gap || unread > 0) {
+    let watched = match client.check_watched(kept, events, stop, gap || unread > 0 || *owed) {
         Ok(shown) => {
+            *owed = false;
             key_use_told(shown.key_use);
             TeamWatchNews::Watched {
                 gap: gap || shown.incomplete,
@@ -266,6 +322,7 @@ fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage, stop: &Watch
             ..
         }) => return PageShown::Removed,
         Err(failed) => {
+            *owed = true;
             key_use_told(failed.key_use);
             TeamWatchNews::Watched {
                 gap: true,
@@ -385,6 +442,12 @@ pub struct TeamError {
     /// What the host's count said, when it was read before the call failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_use: Option<KeyUse>,
+    /// For `team_not_sent`: why no answer came, as its own code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub because: Option<&'static str>,
+    /// For `team_too_many_unsent`: how many changes are not sent yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsent: Option<usize>,
 }
 
 impl TeamError {
@@ -393,13 +456,31 @@ impl TeamError {
             code,
             refusal: None,
             key_use: None,
+            because: None,
+            unsent: None,
         }
     }
 }
 
 impl From<Failed> for TeamError {
     fn from(Failed { error, key_use }: Failed) -> Self {
+        let mut because = None;
+        let mut unsent = None;
         let (code, refusal) = match error {
+            ClientError::NotSent(cause) => {
+                because = Some(TeamError::from(Failed::from(*cause)).code);
+                (NOT_SENT, None)
+            }
+            ClientError::EarlierNotSent(cause) => {
+                because = Some(TeamError::from(Failed::from(*cause)).code);
+                (EARLIER_NOT_SENT, None)
+            }
+            ClientError::TooManyUnsent(count) => {
+                unsent = Some(count);
+                (TOO_MANY_UNSENT, None)
+            }
+            ClientError::ClientIdUsed => (CLIENT_ID_USED, None),
+            ClientError::UnsentBroken => (UNSENT_BROKEN, None),
             // No window manages anything yet. The screens that will can tell
             // its reasons apart.
             ClientError::Management(_)
@@ -427,6 +508,8 @@ impl From<Failed> for TeamError {
             code,
             refusal,
             key_use: key_use.map(KeyUse::from),
+            because,
+            unsent,
         }
     }
 }
@@ -960,6 +1043,83 @@ async fn command<R: Runtime>(
     .await
 }
 
+/// The changes the person made that the host has not answered, the one made
+/// first first: each is shown on its message as not sent yet.
+#[tauri::command]
+async fn unsent<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    organization: String,
+) -> Result<Vec<TeamUnsent>, TeamError> {
+    caller(&webview)?;
+    let organization = organization_id(&organization)?;
+    blocking(app, move |state| {
+        let device = state.device()?;
+        let kept = device.kept(organization.as_str())?;
+        let all = device.client.all_unsent(&kept).map_err(TeamError::from)?;
+        Ok(all.into_iter().filter_map(shown_unsent).collect())
+    })
+    .await
+}
+
+/// Sends every change not sent yet again, as it went: "Try all again".
+#[tauri::command]
+async fn try_all_again<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    organization: String,
+) -> Result<TeamAgain, TeamError> {
+    caller(&webview)?;
+    let organization = organization_id(&organization)?;
+    blocking(app, move |state| {
+        let _flight = state.take_off(&organization)?;
+        let device = state.device()?;
+        let kept = device.kept(organization.as_str())?;
+        let again = device
+            .client
+            .send_all_again(&kept)
+            .map_err(|failed| standing(&device, &kept, failed))?;
+        Ok(TeamAgain {
+            answered: again.answered,
+            refused: again.refused,
+            unsent: again.unsent,
+        })
+    })
+    .await
+}
+
+/// A kept change as a window is told of it: what the person wrote, and
+/// nothing of how it was signed.
+fn shown_unsent(unsent: Unsent) -> Option<TeamUnsent> {
+    let shown = |conversation, change, seq, thread, body| TeamUnsent {
+        conversation,
+        change,
+        message: unsent.message.clone(),
+        seq,
+        thread,
+        body,
+        revision: unsent.revision,
+    };
+    Some(match command_of(&unsent.attested)? {
+        Command::Post {
+            conversation,
+            thread,
+            body,
+            ..
+        } => shown(conversation, "post", None, thread, Some(body)),
+        Command::Edit {
+            conversation,
+            seq,
+            body,
+            ..
+        } => shown(conversation, "edit", Some(seq), None, Some(body)),
+        Command::Delete {
+            conversation, seq, ..
+        } => shown(conversation, "delete", Some(seq), None, None),
+        _ => return None,
+    })
+}
+
 /// Signs what the person writes, over what the host shows now, and sends
 /// the command. Only an edit or a deletion is looked for in a `thread`.
 fn send(
@@ -984,26 +1144,11 @@ fn send(
     if thread.is_some() && !changes || target.is_some() != (changes || replies) {
         return Err(TeamError::code(NOT_ALLOWED));
     }
-    let (command, said) = device
+    // Kept until the host answers it, and sent again as it went.
+    let (replied, said) = device
         .client
-        .sign_as_found(kept, command, thread, target, now_ms)
+        .send_change(kept, command, thread, target, now_ms)
         .map_err(|failed| standing(device, kept, failed))?;
-    let client_id = match own_client_id(&command) {
-        Some(client_id) => client_id.clone(),
-        None => fresh_client_id()?,
-    };
-    // What it relies on, as the core says of it signed: signatures.v1 too.
-    let requires = command.requires();
-    let replied = device
-        .client
-        .command(kept, &requires, &command, &client_id)
-        .map_err(|failed| {
-            let failed = match said {
-                Some(said) => told_too(failed, said),
-                None => failed,
-            };
-            standing(device, kept, failed)
-        })?;
     Ok(TeamReplied {
         reply: replied.document,
         key_use: most_telling(replied.key_use, said).into(),
@@ -1192,6 +1337,7 @@ async fn watch<R: Runtime>(
                     return;
                 }
                 let mut gone = false;
+                let mut owed = false;
                 let end = device.client.watch(&kept, &shared.stop, &mut |news| {
                     // What the watcher may see reaches a window once its
                     // messages are checked against the membership log the
@@ -1202,7 +1348,7 @@ async fn watch<R: Runtime>(
                         }],
                         WatchNews::Silent => vec![TeamWatchNews::Silent],
                         WatchNews::Watched(page) => {
-                            match show_page(&device.client, &kept, page, &shared.stop) {
+                            match show_page(&device.client, &kept, page, &shared.stop, &mut owed) {
                                 PageShown::News(news) => news,
                                 PageShown::Removed => {
                                     gone = true;
@@ -1441,16 +1587,6 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
     persons.then(|| command.requires())
 }
 
-/// The client id a command carries of its own, which its call must name too.
-fn own_client_id(command: &Command) -> Option<&ClientId> {
-    match command {
-        Command::CreateChannel { client_id, .. } | Command::Post { client_id, .. } => {
-            Some(client_id)
-        }
-        _ => None,
-    }
-}
-
 /// The time now, as the person's clock says it.
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -1473,16 +1609,6 @@ fn page_generation(_page: &str) -> Option<u64> {
     None
 }
 
-/// A client id for a call whose command carries none.
-fn fresh_client_id() -> Result<ClientId, TeamError> {
-    let mut bytes = [0_u8; 16];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| TeamError::code(UNAVAILABLE))?;
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    ClientId::new(format!("dc-{hex}")).map_err(|_| TeamError::code(UNAVAILABLE))
-}
-
 /// The plugin, with its state and the end of a window's watches, over the
 /// records in the app's home.
 pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
@@ -1494,7 +1620,15 @@ pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
 fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
     Builder::new(NAME)
         .invoke_handler(tauri::generate_handler![
-            workspaces, query, command, told, watch, watch_stop, hello
+            workspaces,
+            query,
+            command,
+            unsent,
+            try_all_again,
+            told,
+            watch,
+            watch_stop,
+            hello
         ])
         .setup(move |app, _api| {
             app.manage(TeamState::new(root));

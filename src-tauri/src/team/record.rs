@@ -27,21 +27,23 @@ use super::keystore::{Class, Item, Keystore, KeystoreError};
 use super::seal::{Covered, Seal, Unsealed};
 
 /// The file format's own version. Another one is left as it is.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 /// The versions this build reads. A record of version 2 has no `seen`: what
 /// it read as nothing seen. A build that writes 2 does not read 3, so it
-/// never writes a record without what this one saw.
-const READABLE: [u32; 3] = [2, 3, VERSION];
+/// never writes a record without what this one saw. Version 4 has the
+/// memory's link and not the unsent changes': a build that writes 4 does
+/// not read 5, so it never drops their link.
+const READABLE: [u32; 4] = [2, 3, 4, VERSION];
 
 /// The most a record file is read for: the contract's largest frame.
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 
 #[path = "held_files.rs"]
 mod held_files;
+pub(super) use held_files::{Chain, HeldAt, HeldKey, HeldRead};
 #[cfg(test)]
 pub(super) use held_files::{MAX_BASE_BYTES, MAX_LESSON_BYTES};
-pub(super) use held_files::{HeldAt, HeldKey, HeldRead};
 
 /// The most a sweep mark is read for: a generation's digits.
 const MAX_MARK_BYTES: u64 = 32;
@@ -104,6 +106,9 @@ pub struct Progress {
     /// it, or reaches one past it when a save stopped between the memory and
     /// the record, is not this app's memory now.
     pub held: HeldMark,
+    /// The newest link of the changes sent and not yet answered, kept apart
+    /// from the memory: clearing the memory never clears them.
+    pub pending: HeldMark,
 }
 
 /// A link of the memory's chain (`held_files.rs`): its count and its tag.
@@ -123,6 +128,7 @@ impl Default for Progress {
             seen: Seen::default(),
             head: LogHead::START,
             held: HeldMark::default(),
+            pending: HeldMark::default(),
         }
     }
 }
@@ -288,6 +294,10 @@ struct Files {
     /// base, and the journal of the saves since.
     held: PathBuf,
     journal: PathBuf,
+    /// The changes sent and not yet answered (`pending.rs`): the base, and
+    /// the journal of the saves since.
+    pending: PathBuf,
+    pending_journal: PathBuf,
 }
 
 #[derive(Clone, Copy)]
@@ -531,7 +541,7 @@ impl Organizations {
         }
         crash_point("keys dropped");
         self.mark(&files, forgotten.generation)?;
-        held_files::drop_held(&self.keystore, &files, &forgotten.id)?;
+        held_files::drop_chains(&self.keystore, &files, &forgotten.id)?;
         remove(&files.next)?;
         remove(&files.current)?;
         let _ = sync_directory(&self.directory);
@@ -798,6 +808,8 @@ impl Organizations {
             mark: file("sweep"),
             held: file("held"),
             journal: file("journal"),
+            pending: file("pending"),
+            pending_journal: file("pending-journal"),
         })
     }
 
@@ -2073,6 +2085,7 @@ pub(super) mod tests {
                         "seen": { "tookEffect": [], "passedOver": [], "gone": [], "named": [] },
                         "head": { "seq": 0, "hash": "0".repeat(64) },
                         "held": { "count": 0, "tag": "" },
+                        "pending": { "count": 0, "tag": "" },
                     },
                 },
                 "seal": null,
