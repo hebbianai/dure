@@ -30,6 +30,8 @@ pub struct Checked {
     /// Reading the log for this page found that the host shows another
     /// membership: the person is told (D0 4.1).
     pub conflict: bool,
+    /// What the host's counts said when the log was read for this page.
+    pub key_use: Option<Use>,
 }
 
 /// A message that may be shown, and whose word it is.
@@ -52,9 +54,10 @@ impl DeviceClient {
         messages: Vec<Message>,
         root: Option<&Message>,
     ) -> Result<Checked, Failed> {
-        let (verdicts, conflict) = self.verdicts(kept, conversation, messages, root)?;
+        let (verdicts, conflict, key_use) = self.verdicts(kept, conversation, messages, root)?;
         let mut checked = Checked {
             conflict,
+            key_use,
             ..Checked::default()
         };
         for verdict in verdicts {
@@ -75,23 +78,28 @@ impl DeviceClient {
         conversation: &Conversation,
         messages: Vec<Message>,
         root: Option<&Message>,
-    ) -> Result<(Vec<Option<Shown>>, bool), Failed> {
+    ) -> Result<Verdicts, Failed> {
         if Place::of(conversation).is_none() {
             // A conversation of a kind or with parties that contradict each
             // other: nothing in it names anyone.
-            return Ok((messages.iter().map(|_| None).collect(), false));
+            return Ok((messages.iter().map(|_| None).collect(), false, None));
         }
-        let conflict = self.read_on_for(kept, &messages)?;
+        let (conflict, key_use) = self.read_on_for(kept, &messages)?;
         let verdicts = self.judge(kept, conversation, messages, root)?;
-        Ok((verdicts, conflict))
+        Ok((verdicts, conflict, key_use))
     }
 
     /// Reads the log on first when one of `messages` needs it: one names an
     /// entry beyond the log, since what the log does not reach is not shown;
     /// or one claims no signature, since only the log as the host has it now
     /// says whether its author is a person, also one who joined since. Says
-    /// whether the host shows another membership.
-    pub(super) fn read_on_for(&self, kept: &Kept, messages: &[Message]) -> Result<bool, Failed> {
+    /// whether the host shows another membership, and what the host's counts
+    /// said if it was asked.
+    pub(super) fn read_on_for(
+        &self,
+        kept: &Kept,
+        messages: &[Message],
+    ) -> Result<(bool, Option<Use>), Failed> {
         let followed = self.followed(kept)?;
         let read_on = {
             let head = lock(&followed).log_head();
@@ -101,17 +109,21 @@ impl DeviceClient {
             })
         };
         if !read_on {
-            return Ok(false);
+            return Ok((false, None));
         }
-        match self.follow(kept)? {
-            Reading::Removed => Err(ClientError::Removed.into()),
+        let (reading, key_use) = self.follow_telling(kept)?;
+        match reading {
+            Reading::Removed => Err(Failed {
+                error: ClientError::Removed,
+                key_use,
+            }),
             // A log that does not reach what this app followed: the host
             // shows less membership than the app saw.
             Reading::Conflict { .. }
             | Reading::Broken {
                 why: Why::Behind, ..
-            } => Ok(true),
-            Reading::Read { .. } | Reading::Broken { .. } => Ok(false),
+            } => Ok((true, key_use)),
+            Reading::Read { .. } | Reading::Broken { .. } => Ok((false, key_use)),
         }
     }
 
@@ -173,6 +185,26 @@ impl DeviceClient {
         Ok(verdicts)
     }
 }
+
+/// The message a window shows and asks to change, by its name as the window
+/// has it: its author and its client id.
+#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Target {
+    pub author: PrincipalId,
+    pub client_id: dure_team::id::ClientId,
+}
+
+impl Target {
+    /// Whether `message` is the one named.
+    fn names(&self, message: &Message) -> bool {
+        message.author == self.author && message.client_id == self.client_id
+    }
+}
+
+/// Each message's verdict in order, whether the host shows another
+/// membership, and what its counts said when the log was read.
+pub(super) type Verdicts = (Vec<Option<Shown>>, bool, Option<Use>);
 
 /// A signed message with when it was edited or deleted as its author
 /// signed it, not as the host says.
@@ -361,6 +393,7 @@ impl DeviceClient {
         kept: &Kept,
         command: Command,
         thread: Option<u64>,
+        target: Option<&Target>,
         now_ms: u64,
     ) -> Result<(Command, Option<Use>), Failed> {
         let mut said: Option<Use> = None;
@@ -392,9 +425,12 @@ impl DeviceClient {
             }
             _ => return Ok((command, None)),
         };
-        let (conversation, listed) = self.conversation(kept, &id)?;
-        said = heard(said, listed);
-        let conversation = conversation.ok_or_else(|| told(unsignable(), said))?;
+        // An edit or a deletion is of the message the window shows, by its
+        // name: the host's number only says where to look.
+        if changes.is_some() != target.is_some() {
+            return Err(unsignable());
+        }
+        let conversation = self.conversation(kept, &id)?;
         let root = match root {
             Some(seq) => {
                 let (root, fetched) = self
@@ -422,6 +458,11 @@ impl DeviceClient {
                     .current(kept, &conversation, root.as_ref(), seq)
                     .map_err(|failed| told(failed, said))?;
                 said = heard(said, Some(current.key_use));
+                // What the host serves at that number is the message the
+                // window shows, or nothing is signed.
+                if target.is_none_or(|target| !target.names(&current.document)) {
+                    return Err(told(unsignable(), said));
+                }
                 Some(current.document)
             }
             None => None,

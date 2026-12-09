@@ -853,6 +853,11 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
         person_key: *organization.member.keys.person(),
     };
     let read = MessagesRead {
+        place: general.clone(),
+        root: Some(super::super::reading::RootShown::Unverified {
+            seq: 4,
+            author: PrincipalId::new("prn-ada").unwrap(),
+        }),
         checked: super::super::messages::Checked {
             shown: vec![
                 Shown::Signed {
@@ -865,6 +870,7 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
             ],
             dropped: 2,
             conflict: true,
+            key_use: None,
         },
         more: false,
         following: Some(true),
@@ -903,13 +909,23 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
     }
     assert_eq!(with["dropped"], 2);
     assert_eq!(with["conflict"], true);
+    // The place it was checked in, and the root its replies were checked
+    // under.
+    assert_eq!(
+        with["place"],
+        json!({ "id": "general", "kind": "channel", "visibility": "open" })
+    );
+    assert_eq!(
+        with["root"],
+        json!({ "seq": 4, "author": "prn-ada", "shownAs": "unverified" })
+    );
     assert_eq!(with["following"], true);
     assert_eq!(with["more"], false);
 }
 
 #[test]
 fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change() {
-    use super::super::test_host::{listed, listing};
+    use super::super::test_host::listed;
     let organization = Organization::new();
     let general =
         super::super::test_host::conversation(dure_team::conversation::ConversationKind::Channel);
@@ -922,7 +938,7 @@ fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change(
         3,
         json!({ "frame": "reply", "document": { "reply": "posted", "seq": 1, "notDelivered": [] } }),
     ));
-    let sent = send(&device, kept, posted.clone(), &requires, None, 5).unwrap();
+    let sent = send(&device, kept, posted.clone(), &requires, None, None, 5).unwrap();
     assert_eq!(sent.key_use, KeyUse::Own);
     let frame: Value = serde_json::from_slice(&host.seen().last().unwrap().frames[0]).unwrap();
     assert_eq!(frame["document"]["do"], "post");
@@ -933,7 +949,7 @@ fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change(
     // A thread is looked in only for an edit or a deletion.
     let calls = host.seen().len();
     assert_eq!(
-        send(&device, kept, posted, &requires, Some(4), 5),
+        send(&device, kept, posted, &requires, Some(4), None, 5),
         Err(TeamError::code(NOT_ALLOWED))
     );
     assert_eq!(host.seen().len(), calls);
@@ -943,10 +959,9 @@ fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change(
     if let Command::Post { conversation, .. } = &mut elsewhere {
         *conversation = ResourceId::new("design").unwrap();
     }
-    host.then(opens(4, listing(&[&general])));
-    let told = send(&device, kept, elsewhere, &requires, None, 5).unwrap_err();
-    assert_eq!(told.code, NOT_SIGNED);
-    assert_eq!(host.seen().len(), calls + 1);
+    let told = send(&device, kept, elsewhere, &requires, None, None, 5).unwrap_err();
+    assert_eq!(told.code, UNKNOWN_CONVERSATION);
+    assert_eq!(host.seen().len(), 0, "nothing more was asked");
 }
 
 #[test]
@@ -1044,21 +1059,23 @@ fn a_watch_page_that_finds_this_device_removed_ends_the_watch() {
 
 #[test]
 fn a_watch_page_that_could_not_be_checked_is_an_empty_gap_and_the_watch_goes_on() {
-    use super::super::test_host::{conversation, signed};
+    use super::super::test_host::{conversation, listed, signed};
     use dure_team::host::Event;
     let organization = Organization::new();
-    let (host, client) = super::super::test_host::following(&organization);
     let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let root = signed(&organization, &general, organization.head(), 4, "q", None);
     let posted = signed(
         &organization,
         &general,
         organization.head(),
-        1,
-        "hello",
-        None,
+        5,
+        "a",
+        Some(&root),
     );
+    // The reply's root is refused.
     host.then(refused(
-        2,
+        3,
         json!({ "refused": "busy", "why": { "retryAfterMs": 5 } }),
     ));
     let page = WatchedPage {
@@ -1105,4 +1122,109 @@ fn the_plugin_keeps_its_records_and_tidies_only_where_it_is_told() {
     assert!(device.organizations.directory().starts_with(home.path()));
     // Where no record was ever kept, tidying at start made nothing.
     assert!(!device.organizations.directory().exists());
+}
+
+#[test]
+fn a_window_asks_only_of_the_organization_it_names() {
+    let granted = |organization: &str| {
+        read_query(json!({
+            "read": "granted",
+            "resource": { "scope": { "in": "organization", "id": organization },
+                          "kind": "organization", "id": organization }
+        }))
+        .unwrap()
+    };
+    let here = OrgId::new("org-harbor").unwrap();
+    assert!(only_here(&granted("org-harbor"), &here));
+    assert!(!only_here(&granted("org-cove"), &here));
+}
+
+#[test]
+fn a_conversation_s_name_reaches_a_window_only_when_it_may_show() {
+    use super::super::test_host::conversation;
+    let listed = |name: &str| Listed {
+        conversation: dure_team::conversation::Conversation {
+            name: Some(name.into()),
+            ..conversation(dure_team::conversation::ConversationKind::Channel)
+        },
+        last_read_seq: 0,
+        unread: 0,
+        mentions: 0,
+        notifications: None,
+        retention: None,
+    };
+    assert_eq!(
+        named(listed("plans")).conversation.name.as_deref(),
+        Some("plans")
+    );
+    for name in [
+        "plans\u{202E}snalp",
+        "two\nlines",
+        "\u{200B}",
+        &"x".repeat(81),
+    ] {
+        assert_eq!(named(listed(name)).conversation.name, None, "{name:?}");
+    }
+}
+
+#[test]
+fn the_bridge_takes_a_target_only_for_an_edit_or_a_deletion_and_needs_one_there() {
+    use super::super::test_host::listed;
+    let organization = Organization::new();
+    let general =
+        super::super::test_host::conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, _) = listed(&organization, &general);
+    let device = device(&organization, &host);
+    let kept = &organization.member.kept;
+    let target = Target {
+        author: PrincipalId::new("prn-theo").unwrap(),
+        client_id: client_id(),
+    };
+    let edit = read(json!({"do": "edit", "conversation": "general", "seq": 3, "body": "hi"}));
+    let requires = person_requires(&edit).unwrap();
+    for (command, target) in [
+        (edit.clone(), None),
+        (post(None, Vec::new()), Some(&target)),
+    ] {
+        assert_eq!(
+            send(&device, kept, command, &requires, None, target, 5),
+            Err(TeamError::code(NOT_ALLOWED))
+        );
+    }
+    // Strictly read, as the window sends it.
+    assert!(serde_json::from_value::<Target>(
+        json!({ "author": "prn-theo", "clientId": "c-1", "seq": 3 })
+    )
+    .is_err());
+}
+
+#[test]
+fn a_watch_page_s_conversation_reaches_a_window_with_only_a_name_it_may_show() {
+    use super::super::test_host::{conversation, listed};
+    use dure_team::host::Event;
+    let organization = Organization::new();
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let (_host, client) = listed(&organization, &general);
+    let mut renamed = general.clone();
+    renamed.name = Some("plans\u{202E}snalp".into());
+    // The same id as another place: the app keeps what it held.
+    let mut now_a_dm = conversation(dure_team::conversation::ConversationKind::Dm);
+    now_a_dm.id = general.id.clone();
+    let page = WatchedPage {
+        gap: false,
+        events: vec![Event::Conversation(renamed), Event::Conversation(now_a_dm)],
+        more: false,
+        unread: 0,
+    };
+    let PageShown::News(news) = show_page(
+        &client,
+        &organization.member.kept,
+        page,
+        &WatchStop::default(),
+    ) else {
+        panic!("not removed");
+    };
+    let written = serde_json::to_value(&news).unwrap();
+    assert!(written[0]["events"][0].get("name").is_none(), "{written}");
+    assert_eq!(written[0]["conflict"], true);
 }
