@@ -175,14 +175,15 @@ statements! {
     CONVERSATION =
         "SELECT id, kind, visibility, name, party, other_party, last_seq, purged_through
          FROM conversation WHERE id = ?1";
-    CHANNEL_NAMED = "SELECT id FROM conversation WHERE name = ?1";
+    CHANNEL_LIKE = "SELECT id FROM conversation WHERE name_looks = looks_like(?1)";
     DM_BETWEEN = "SELECT id FROM conversation WHERE party = ?1 AND other_party = ?2";
     PUT_CONVERSATION =
-        "INSERT INTO conversation (id, organization_id, kind, visibility, name, party,
-                                   other_party, last_seq, purged_through)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO conversation (id, organization_id, kind, visibility, name, name_looks,
+                                   party, other_party, last_seq, purged_through)
+         VALUES (?1, ?2, ?3, ?4, ?5, looks_like(?5), ?6, ?7, ?8, ?9)
          ON CONFLICT (id) DO UPDATE SET
              kind = excluded.kind, visibility = excluded.visibility, name = excluded.name,
+             name_looks = excluded.name_looks,
              party = excluded.party, other_party = excluded.other_party,
              last_seq = excluded.last_seq, purged_through = excluded.purged_through";
     REQUESTED =

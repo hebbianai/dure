@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 
-use dure_team::host::{Caller, Change, Command, Reply};
+use dure_team::host::{Caller, Change, Command, Refusal, Reply};
 use dure_team::id::{PrincipalId, ResourceId};
 use dure_team::principal::{OrganizationFacts, OrganizationKind};
 use rusqlite::Connection;
@@ -155,7 +155,7 @@ async fn a_file_this_build_does_not_know_is_left_as_it_is() {
             newer,
             Err(StoreError::TooNew {
                 found: 99,
-                known: 3
+                known: 4
             })
         ),
         "{newer:?}"
@@ -248,7 +248,7 @@ async fn what_was_answered_survives_a_host_that_never_closed() {
     served.expect("made");
     let crashed = crashed(&directory);
     let store = open(&crashed, HARBOR).await.expect("opened");
-    let found = look(&store, |facts| facts.channel_named("general")).await;
+    let found = look(&store, |facts| facts.channel_like("general")).await;
     assert!(found.expect("looked up").is_some());
 }
 
@@ -513,7 +513,9 @@ async fn messages_from_before_they_were_signed_stay_as_they_were() {
     store.close().await.expect("closed");
     alter(
         &directory,
-        "ALTER TABLE message DROP COLUMN device;
+        "DROP INDEX conversation_by_looks;
+         ALTER TABLE conversation DROP COLUMN name_looks;
+         ALTER TABLE message DROP COLUMN device;
          ALTER TABLE message DROP COLUMN sent_at_ms;
          ALTER TABLE message DROP COLUMN signed;
          PRAGMA user_version = 2;",
@@ -536,4 +538,41 @@ async fn messages_from_before_they_were_signed_stay_as_they_were() {
     assert_eq!(after.device.expect("a device").as_str(), "dev-mina");
     assert_eq!(after.sent_at_ms, Some(NOW.unsigned_abs()));
     assert!(after.signed.is_some());
+}
+
+/// A file of the version before, with channels in it, two of which look the
+/// same, and one whose name another program wrote as no UTF-8. It opens, each
+/// has what its name looks like from then on, and a third that looks the same
+/// is refused.
+#[tokio::test]
+async fn channels_from_before_know_what_their_names_look_like() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mina = || caller("prn-mina", NOW);
+    let runner = Runner::default();
+    let store = harbor_run_by(&directory, &runner).await;
+    for name in ["general", "plans", "ops"] {
+        let made = store.run(mina(), channel(name)).await.expect("served");
+        assert!(matches!(made, Ok(Reply::Conversation { .. })), "{made:?}");
+    }
+    store.close().await.expect("closed");
+    // The same as "plans", with a Cyrillic а, before anything said so.
+    alter(
+        &directory,
+        "DROP INDEX conversation_by_looks;
+         ALTER TABLE conversation DROP COLUMN name_looks;
+         UPDATE conversation SET name = 'pl\u{430}ns' WHERE name = 'general';
+         UPDATE conversation SET name = CAST(X'6f70ff' AS TEXT) WHERE name = 'ops';
+         PRAGMA user_version = 3;",
+    );
+
+    let store = TeamStore::open(directory.path(), org(HARBOR), runner.ports())
+        .await
+        .expect("opened");
+    for name in ["plans", "pl\u{430}ns", "p\u{217c}ans", "general"] {
+        let found = look(&store, move |facts| facts.channel_like(name)).await;
+        let found = found.expect("looked up");
+        assert_eq!(found.is_some(), name != "general", "{name}");
+    }
+    let third = store.run(mina(), channel("p\u{217c}ans")).await;
+    assert_eq!(third.expect("served"), Err(Refusal::NameTaken));
 }
