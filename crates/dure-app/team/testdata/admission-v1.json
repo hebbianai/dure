@@ -63,6 +63,26 @@
       "after": { "windowStartMs": 600000, "count": 1 }
     },
     {
+      "name": "from a minute before a window's end, what was counted in the next holds",
+      "limit": { "max": 3, "windowMs": 600000 },
+      "over": "refuse",
+      "counter": { "windowStartMs": 1200000, "count": 2 },
+      "adding": 1,
+      "nowMs": 1140000,
+      "admission": { "is": "accept" },
+      "after": { "windowStartMs": 1200000, "count": 3 }
+    },
+    {
+      "name": "from a moment before that, it does not",
+      "limit": { "max": 3, "windowMs": 600000 },
+      "over": "refuse",
+      "counter": { "windowStartMs": 1200000, "count": 2 },
+      "adding": 1,
+      "nowMs": 1139999,
+      "admission": { "is": "accept" },
+      "after": { "windowStartMs": 600000, "count": 1 }
+    },
+    {
       "name": "several at once are taken whole or not at all",
       "limit": { "max": 5, "windowMs": 600000 },
       "over": "refuse",

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::search::searched;
 use super::{Caller, Change, Command, Host, Query, Refusal};
+use crate::admission::LIMITS;
 use crate::audit::{AuditEntry, AuditRecord, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, window};
 use crate::names::action;
 use crate::policy::{Actor, Context, DenyReason, MAX_PAGE};
@@ -373,10 +374,19 @@ pub(super) fn witnessed(
     // asked: registering more agents records no more. The one that
     // reaches the bound is written to say that more follow unrecorded,
     // so nobody uses the bound up to be denied unseen.
+    // A limit someone reached is recorded once for each limit, and apart from
+    // those, so neither keeps the other from being seen.
     let mut record = record;
-    if record.denied.is_some() {
+    if let Some(denied) = &record.denied {
         let bound = MAX_DENIALS_RECORDED;
-        match host.facts.denials_in(&record.caller, &window, bound + 1) {
+        let most = bound + 1 + LIMITS.len();
+        let before = host.facts.denials_in(&record.caller, &window, most);
+        if denied.is_limited() && before.contains(denied) {
+            return Vec::new();
+        }
+        let others = before.iter().filter(|before| !before.is_limited());
+        match others.count() {
+            _ if denied.is_limited() => {}
             recorded if recorded < bound => {}
             recorded if recorded == bound => {
                 record.denied = Some(Denial::more_not_recorded());
@@ -395,6 +405,7 @@ pub(super) fn witnessed(
 mod tests {
     use serde_json::{Value, json};
 
+    use super::super::decide::Ceiling;
     use super::*;
     use crate::file::Received;
     use crate::id::{ClientId, OrgId, ResourceId};
@@ -404,9 +415,10 @@ mod tests {
 
     /// Every request, what is recorded of it, on what and how often. Each is
     /// written out, so that a request that stops being counted, or is recorded
-    /// as something else, is seen here.
+    /// as something else, is seen here. So is a command that another ceiling
+    /// holds.
     #[test]
-    fn each_request_is_recorded_as_written_here() {
+    fn each_request_is_recorded_and_held_as_written_here() {
         let organization = OrgId::new("org-harbor").expect("valid");
         let facts = OrganizationFacts {
             kind: OrganizationKind::Team,
@@ -427,6 +439,24 @@ mod tests {
                 .as_ref()
                 .map(|(action, on, kept)| (*action, on.id.as_str(), *kept));
             assert_eq!(found, expected, "{name}");
+        };
+        let held = |command: &Command, document: &Value| {
+            let ceiling = match document["do"].as_str().expect("a name") {
+                "seal" | "cancel_invite" | "answer_join" | "reveal_join" | "confirm_member"
+                | "refuse_join" | "remove_member" | "leave_organization" | "extend_log"
+                | "moderate" | "set_limit" | "set_retention" | "settle" | "something_newer" => {
+                    Ceiling::None
+                }
+                "mark_read" | "set_notifications" | "mute_person" | "follow_thread" => {
+                    Ceiling::Marks
+                }
+                "leave" | "unseat_agent" | "delete" => Ceiling::Own,
+                "create_channel" | "open_dm" | "join" | "add_member" | "invite"
+                | "keep_superseded" | "register_agent" | "set_managers" | "seat_agent" | "post"
+                | "upload" | "edit" | "react" => Ceiling::Everyones,
+                other => panic!("{other} is not written here"),
+            };
+            assert_eq!(Ceiling::of(command), ceiling, "{document}");
         };
         let org = "org-harbor";
         let there = json!("plans");
@@ -532,6 +562,7 @@ mod tests {
             let newer = document["do"] == "something_newer";
             assert_eq!(command == Command::Unsupported, newer, "{document}");
             check(Request::Command(&command), &document, expected);
+            held(&command, &document);
         }
         // No document says what was received.
         let upload = Command::Upload {
@@ -549,6 +580,7 @@ mod tests {
             &json!("upload"),
             recorded("file.upload", "plans", Kept::OthersOnce),
         );
+        held(&upload, &json!({"do": "upload"}));
 
         let latest = json!("latest");
         let queries = [
@@ -628,6 +660,7 @@ mod tests {
                     &entry["name"],
                     membership(&name("do")),
                 );
+                held(&command, document);
                 seen.insert(name("do"));
             } else if entry["kind"] == "query" {
                 let query: Query = serde_json::from_value(document.clone()).expect("decodes");

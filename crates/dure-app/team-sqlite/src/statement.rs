@@ -287,10 +287,9 @@ statements! {
            AND for_whom = ?10 AND denied IS ?11
          LIMIT 1";
     DENIALS_IN =
-        "SELECT COUNT(*) FROM (
-             SELECT 1 FROM audit
-             WHERE caller = ?1 AND at_ms >= ?2 AND at_ms < ?3 AND denied IS NOT NULL LIMIT ?4
-         )";
+        "SELECT denied FROM audit
+         WHERE caller = ?1 AND at_ms >= ?2 AND at_ms < ?3 AND denied IS NOT NULL
+         ORDER BY at_ms, seq LIMIT ?4";
     ADD_AUDIT =
         "INSERT INTO audit (seq, form, previous_hash, hash, at_ms, principal, caller, device,
                             home, for_whom, action, resource_kind, resource_id, denied)

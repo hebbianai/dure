@@ -149,14 +149,14 @@ fn only_who_manages_the_organization_sets_how_long_messages_are_kept() {
     }
     assert_eq!(world.host.written(), written);
 
-    // Setting writes the retention, and a count each against what one
-    // person changes and writes. Setting the same again, or removing what is not
+    // Setting writes the retention, and one count against what one
+    // person changes. Setting the same again, or removing what is not
     // set, writes nothing.
     assert_eq!(
         world.run("prn-mina", retention(None, a_day)),
         Ok(Reply::Done)
     );
-    assert_eq!(world.host.written(), written + 3);
+    assert_eq!(world.host.written(), written + 2);
     assert_eq!(
         world.run("prn-mina", retention(None, a_day)),
         Ok(Reply::Done)
@@ -165,7 +165,7 @@ fn only_who_manages_the_organization_sets_how_long_messages_are_kept() {
         world.run("prn-mina", retention(Some("side"), None)),
         Ok(Reply::Done)
     );
-    assert_eq!(world.host.written(), written + 3);
+    assert_eq!(world.host.written(), written + 2);
 
     // Everyone who lists a conversation sees how long its messages are
     // kept: its own retention, or else the organization's.

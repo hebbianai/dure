@@ -6,13 +6,16 @@ mod support;
 use dure_team::admission::{
     Limit, LimitPlace, MEMBER_CHANNELS, MEMBER_WRITES, ORGANIZATION_EVENTS,
 };
-use dure_team::conversation::Visibility;
-use dure_team::host::{CURSOR_LASTS_MS, Command, HostFacts, MAX_EVENTS, Refusal, Reply};
+use dure_team::audit::MAX_DENIALS_RECORDED;
+use dure_team::conversation::{Range, Visibility};
+use dure_team::host::{
+    CURSOR_LASTS_MS, Change, Command, HostFacts, MAX_EVENTS, Query, Refusal, Reply,
+};
 use dure_team::id::LimitKind;
 use dure_team::memory::LinkRefusal;
 use support::keys::TestKeys;
 use support::member::Team;
-use support::world::{NOW, World, conversation, principal};
+use support::world::{NOW, World, caller, caller_when, conversation, principal};
 
 const WINDOW_MS: i64 = 10 * 60 * 1_000;
 
@@ -42,6 +45,15 @@ fn harbor() -> World {
     world.post("prn-theo", "general", None, "first", &[]);
     world.post("prn-theo", "mine", None, "note", &[]);
     world
+}
+
+/// A limit for everyone, also one so low that no owner may set it.
+fn stored(kind: &str, max: u32) -> Change {
+    Change::SetLimit {
+        limit: LimitKind::new(kind).expect("a limit"),
+        place: LimitPlace::Organization,
+        to: per_window(max),
+    }
 }
 
 fn react(id: &str, on: bool) -> Command {
@@ -221,23 +233,51 @@ fn what_a_person_says_of_themselves_is_counted_apart() {
     );
 }
 
-/// What someone's agents write counts with them, whoever has how many.
+/// What someone's agents write counts together, however many they are, and uses
+/// up nothing of what their owner may write or must be able to do. Others can
+/// keep an agent busy, and its owner with it.
 #[test]
-fn an_agent_writes_out_of_its_owner_s_ceiling() {
+fn agents_write_out_of_a_ceiling_of_their_own() {
     let mut world = harbor();
     let lead = world.register("prn-mina", "lead", None);
-    world.seat("prn-mina", "general", &lead).expect("seated");
+    let reviewer = world.register("prn-mina", "reviewer", Some("lead"));
+    for agent in [&lead, &reviewer] {
+        world.seat("prn-mina", "general", agent).expect("seated");
+    }
     let mina = LimitPlace::Principal {
         id: principal("prn-mina"),
     };
-    // She made a channel, registered an agent, seated it, and sets this.
-    world.limit("member.writes", mina, per_window(5));
-    let first = world.message("general", None, "one", &[]);
-    let second = world.message("general", None, "two", &[]);
-    assert!(world.as_agent("prn-mina", "lead", NOW, first).is_ok());
-    let refused = world.as_agent("prn-mina", "lead", NOW, second);
-    let reached = LinkRefusal::Host(limited("member.writes", Some(WINDOW_MS)));
-    assert_eq!(refused, Err(reached));
+    world.limit("member.agent_writes", mina, per_window(2));
+    let say = |world: &mut World, name: &str, body: &str| {
+        let post = world.message("general", None, body, &[]);
+        world.as_agent("prn-mina", name, NOW, post).map(|_| ())
+    };
+    assert_eq!(say(&mut world, "lead", "one"), Ok(()));
+    assert_eq!(say(&mut world, "reviewer", "two"), Ok(()));
+    let reached = LinkRefusal::Host(limited("member.agent_writes", Some(WINDOW_MS)));
+    for name in ["lead", "reviewer"] {
+        assert_eq!(say(&mut world, name, "three"), Err(reached.clone()));
+    }
+    world.post("prn-mina", "general", None, "I may", &[]);
+}
+
+/// Whoever manages an organization, and has written as much as they may, still
+/// sets a limit and takes a message down. Otherwise a low limit of their own, or
+/// someone who writes too much, would hold until the window ends.
+#[test]
+fn whoever_manages_is_kept_from_it_by_no_ceiling() {
+    let mut world = harbor();
+    world.host.apply(vec![stored("member.writes", 0)]);
+    let reached = limited("member.writes", Some(WINDOW_MS));
+    let post = world.message("general", None, "no", &[]);
+    assert_eq!(world.run("prn-mina", post), Err(reached));
+    let moderate = Command::Moderate {
+        conversation: conversation("general"),
+        seq: 1,
+    };
+    assert_eq!(world.run("prn-mina", moderate), Ok(Reply::Done));
+    world.limit("member.writes", LimitPlace::Organization, None);
+    world.post("prn-mina", "general", None, "yes", &[]);
 }
 
 /// Everyone together writes only so much. Nobody is kept by that from taking
@@ -246,12 +286,9 @@ fn an_agent_writes_out_of_its_owner_s_ceiling() {
 fn everyone_together_fills_no_log() {
     let mut world = harbor();
     world.post("prn-zoe", "general", None, "zoe's", &[]);
-    let least = ORGANIZATION_EVENTS.least;
-    world.limit(
-        "organization.events",
-        LimitPlace::Organization,
-        per_window(least),
-    );
+    // Less than an owner may set, so that three people come to it.
+    let most = 100;
+    world.host.apply(vec![stored("organization.events", most)]);
     let mut nth = 0;
     let refused = loop {
         let who = ["prn-theo", "prn-zoe", "prn-mina"][nth % 3];
@@ -263,8 +300,7 @@ fn everyone_together_fills_no_log() {
     };
     let reached = limited("organization.events", Some(WINDOW_MS));
     assert_eq!(refused, reached);
-    assert_eq!(world.host.log_head(), u64::from(least));
-    // Vera has written nothing, and is told the same.
+    assert_eq!(world.host.log_head(), u64::from(most));
     let channel = Command::CreateChannel {
         name: "new".to_string(),
         visibility: Visibility::Open,
@@ -306,18 +342,18 @@ fn everyone_together_fills_no_log() {
         );
     }
     // That counts too, so it makes no more room for anyone.
-    world.limit(
-        "organization.events",
-        LimitPlace::Organization,
-        per_window(least + 3),
-    );
+    world
+        .host
+        .apply(vec![stored("organization.events", most + 3)]);
     let post = world.message("general", None, "room?", &[]);
-    assert_eq!(world.run("prn-zoe", post), Err(reached));
-    // Whoever manages the organization lifts it, and time does.
-    let post = world.message("general", None, "next", &[]);
-    assert!(world.run_at("prn-zoe", WINDOW_MS, post).is_ok());
+    assert_eq!(world.run("prn-zoe", post.clone()), Err(reached));
+    // Time lifts it, and whoever manages the organization does at once.
+    let mut later = world.host.clone();
+    let signed = world.sign(&caller("prn-zoe"), post.clone());
+    let next = caller_when("prn-zoe", WINDOW_MS);
+    assert!(later.run(&world.policy, &next, &signed).is_ok());
     world.limit("organization.events", LimitPlace::Organization, None);
-    world.post("prn-zoe", "general", None, "lifted", &[]);
+    assert!(world.run("prn-zoe", post).is_ok());
 }
 
 /// Whoever floods an organization, or an owner's agents, keeps no owner from
@@ -332,14 +368,12 @@ fn no_ceiling_keeps_an_owner_from_taking_someone_out() {
     let open = team.invite("eve", "organization.member", &[]);
     let waits = team.invite("kim", "organization.member", &[]);
     team.ask_to_join(&waits);
-    for (kind, max) in [("organization.events", 100), ("member.writes", 1)] {
-        let command = Command::SetLimit {
-            limit: LimitKind::new(kind).expect("a limit"),
-            place: LimitPlace::Organization,
-            to: per_window(max),
-        };
-        assert_eq!(team.run("mina", &command), Ok(Reply::Done));
-    }
+    let join = Command::Join {
+        conversation: conversation("general"),
+    };
+    assert_eq!(team.run("zoe", &join), Ok(Reply::Done));
+    let low = [stored("organization.events", 1), stored("member.writes", 1)];
+    team.host.apply(low.to_vec());
     let nothing_more = Err(limited("member.writes", Some(WINDOW_MS)));
     assert_eq!(team.post("mina", "general", "hello"), nothing_more);
     let cancel = Command::CancelInvite {
@@ -348,10 +382,6 @@ fn no_ceiling_keeps_an_owner_from_taking_someone_out() {
     for command in [cancel, team.refusal("kim"), team.removal("mina", "theo")] {
         assert!(team.run("mina", &command).is_ok(), "{command:?}");
     }
-    let join = Command::Join {
-        conversation: conversation("general"),
-    };
-    assert_eq!(team.run("zoe", &join), Ok(Reply::Done));
     assert_eq!(team.post("zoe", "general", "hello"), nothing_more);
     let leaving = team.leaving("zoe");
     assert!(team.run("zoe", &leaving).is_ok());
@@ -368,9 +398,10 @@ fn a_backend_settles_what_it_was_sent_at_the_ceiling() {
     let mina = LimitPlace::Principal {
         id: principal("prn-mina"),
     };
-    world.limit("member.writes", mina, per_window(1));
+    world.limit("member.agent_writes", mina, per_window(0));
     let post = world.message("general", None, "no more", &[]);
-    assert!(world.run("prn-mina", post).is_err());
+    assert!(world.as_agent("prn-mina", "lead", NOW, post).is_err());
+    world.host.apply(vec![stored("member.writes", 0)]);
     assert_eq!(world.host.queued(&lead, 9), 1);
     assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
     assert_eq!(world.host.queued(&lead, 9), 0);
@@ -450,23 +481,87 @@ fn whoever_reaches_a_ceiling_is_on_record() {
     assert!(entries.iter().all(|entry| entry.record.denied.is_none()));
 }
 
-/// Nobody sets a ceiling so low that nothing could lift it again.
+/// Nobody sets what everyone may write so low that one member comes to it alone,
+/// and keeps the others from writing.
 #[test]
-fn a_ceiling_always_leaves_something() {
-    for (kind, least) in [("member.writes", 1), ("organization.events", 100)] {
-        let mut world = harbor();
-        let mut set = |max| {
-            let command = Command::SetLimit {
-                limit: LimitKind::new(kind).expect("a limit"),
-                place: LimitPlace::Organization,
-                to: per_window(max),
-            };
-            world.run("prn-mina", command)
+fn one_member_is_never_everyone() {
+    let mut world = harbor();
+    let mut set = |max| {
+        let command = Command::SetLimit {
+            limit: LimitKind::new(ORGANIZATION_EVENTS.kind).expect("a limit"),
+            place: LimitPlace::Organization,
+            to: per_window(max),
         };
-        assert!(
-            matches!(set(least - 1), Err(Refusal::InvalidLimit(_))),
-            "{kind}"
-        );
-        assert_eq!(set(least), Ok(Reply::Done), "{kind}");
+        world.run("prn-mina", command)
+    };
+    let least = ORGANIZATION_EVENTS.least;
+    assert!(matches!(set(least - 1), Err(Refusal::InvalidLimit(_))));
+    assert_eq!(set(least), Ok(Reply::Done));
+    flood(&mut world, NOW);
+    world.post("prn-zoe", "general", None, "still here", &[]);
+}
+
+/// Requests are not served in the order of their times. Two that take turns at
+/// the edge of a window do not start the count over each time.
+#[test]
+fn the_edge_of_a_window_starts_no_count_over() {
+    for (before, again) in [(1, false), (60_000, false), (60_001, true)] {
+        let mut world = harbor();
+        flood(&mut world, WINDOW_MS);
+        let post = world.message("mine", None, "more", &[]);
+        let done = world.run_at("prn-theo", WINDOW_MS - before, post);
+        // Longer before, the clock was set back.
+        assert_eq!(done.is_ok(), again, "{before} before");
     }
+}
+
+/// Someone who comes to one limit after another, or is denied again and again,
+/// hides neither by the other.
+#[test]
+fn a_limit_and_a_denial_hide_each_other_nowhere() {
+    let denied = |world: &World, before: usize| -> Vec<String> {
+        let entries = world.host.audit()[before..].to_vec();
+        let denied = entries.into_iter().filter_map(|entry| entry.record.denied);
+        denied.map(String::from).collect()
+    };
+    let read = |nth: usize| Query::Timeline {
+        conversation: conversation(&format!("c{nth:02}")),
+        range: Range::Latest,
+        limit: 1,
+    };
+    // He comes to a limit in many places, and is then denied once.
+    let mut world = harbor();
+    for nth in 0..30 {
+        world.channel("prn-mina", &format!("c{nth:02}"), Visibility::Open);
+    }
+    world.channel("prn-mina", "c99", Visibility::Private);
+    world.host.apply(vec![stored("member.changes", 0)]);
+    let before = world.host.audit().len();
+    for nth in 0..30 {
+        let join = Command::Join {
+            conversation: conversation(&format!("c{nth:02}")),
+        };
+        let reached = limited("member.changes", Some(WINDOW_MS));
+        assert_eq!(world.run("prn-theo", join), Err(reached));
+    }
+    assert!(world.ask("prn-theo", read(99)).is_err());
+    assert_eq!(
+        denied(&world, before),
+        ["limited_member_changes", "no_grant"]
+    );
+
+    // He is denied as often as is recorded, and then comes to a limit.
+    let mut world = harbor();
+    for nth in 0..30 {
+        world.channel("prn-mina", &format!("c{nth:02}"), Visibility::Private);
+    }
+    let before = world.host.audit().len();
+    for nth in 0..30 {
+        assert!(world.ask("prn-theo", read(nth)).is_err());
+    }
+    flood(&mut world, NOW);
+    let found = denied(&world, before);
+    assert_eq!(found.len(), MAX_DENIALS_RECORDED + 2);
+    assert_eq!(found[MAX_DENIALS_RECORDED], "more_not_recorded");
+    assert_eq!(found[MAX_DENIALS_RECORDED + 1], "limited_member_writes");
 }

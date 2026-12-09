@@ -34,6 +34,9 @@ const MAX_DENIAL_BYTES: usize = 64;
 /// its reason: more were denied them after it, and are not recorded.
 const MORE_NOT_RECORDED: &str = "more_not_recorded";
 
+/// What the reason begins with when a caller reached a limit.
+const LIMITED: &str = "limited_";
+
 /// What the first entry of a log names as the hash before it.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -79,7 +82,11 @@ impl Denial {
 
     /// The caller reached this limit, and was told to come back.
     pub(crate) fn limited(limit: &LimitKind) -> Self {
-        Self(format!("limited_{}", limit.as_str().replace('.', "_")))
+        Self(format!("{LIMITED}{}", limit.as_str().replace('.', "_")))
+    }
+
+    pub(crate) fn is_limited(&self) -> bool {
+        self.0.starts_with(LIMITED)
     }
 
     /// What the entry that reaches the bound says: this was denied, and

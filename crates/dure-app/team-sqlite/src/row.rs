@@ -63,6 +63,11 @@ pub(crate) fn counted_for(key: &CounterKey) -> (&str, &str) {
 }
 
 /// The id in the first column.
+pub(crate) fn denial(row: &Row<'_>) -> Result<Denial, StoreError> {
+    let name: String = row.get(0)?;
+    Denial::try_from(name).map_err(|why| StoreError::corrupt("denied", why))
+}
+
 pub(crate) fn id<T>(row: &Row<'_>) -> Result<T, StoreError>
 where
     T: TryFrom<String, Error = InvalidToken>,

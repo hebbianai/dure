@@ -9,7 +9,8 @@ use super::post::Posting;
 use super::staged::Staged;
 use super::{Caller, Change, Command, Effect, Host, IdSource, Outcome, Refusal, Reply, Settlement};
 use crate::admission::{
-    Counter, CounterKey, MEMBER_CHANGES, MEMBER_MARKS, MEMBER_WRITES, ORGANIZATION_EVENTS,
+    Counter, CounterKey, MEMBER_AGENT_WRITES, MEMBER_CHANGES, MEMBER_MARKS, MEMBER_WRITES,
+    ORGANIZATION_EVENTS,
 };
 use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
@@ -49,16 +50,17 @@ pub fn decide(
 
 /// What may keep someone from a command for a while.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Ceiling {
-    /// Nothing. It is done once for each thing it is about, and whoever may do
-    /// it must be able to: to take someone out, or an invite back, or to say
-    /// what became of a delivery.
+pub(super) enum Ceiling {
+    /// Nothing that counts writes. Whoever may do it must be able to: take
+    /// someone out, an invite back or a message down, set how much others may
+    /// write, or say what became of a delivery. Each is done once for what it is
+    /// about, or is one of only so many changes ([`MEMBER_CHANGES`]).
     None,
     /// What they said of themselves ([`MEMBER_MARKS`]).
     Marks,
-    /// What they wrote themselves ([`MEMBER_WRITES`]), and not what others did.
-    /// It takes something away, or sets how much others may write: whoever
-    /// floods an organization keeps nobody from that.
+    /// What they wrote themselves ([`MEMBER_WRITES`]), or their agents
+    /// ([`MEMBER_AGENT_WRITES`]), and not what others did. It takes something of
+    /// their own away: whoever floods an organization keeps nobody from that.
     Own,
     /// What they wrote themselves, and what everyone wrote together
     /// ([`ORGANIZATION_EVENTS`]).
@@ -66,7 +68,7 @@ enum Ceiling {
 }
 
 impl Ceiling {
-    fn of(command: &Command) -> Self {
+    pub(super) fn of(command: &Command) -> Self {
         match command {
             Command::Seal { .. }
             | Command::CancelInvite { .. }
@@ -77,18 +79,18 @@ impl Ceiling {
             | Command::RemoveMember { .. }
             | Command::LeaveOrganization { .. }
             | Command::ExtendLog { .. }
+            | Command::Moderate { .. }
+            | Command::SetLimit { .. }
+            | Command::SetRetention { .. }
             | Command::Settle { .. }
             | Command::Unsupported => Self::None,
             Command::MarkRead { .. }
             | Command::SetNotifications { .. }
             | Command::MutePerson { .. }
             | Command::FollowThread { .. } => Self::Marks,
-            Command::Leave { .. }
-            | Command::UnseatAgent { .. }
-            | Command::Delete { .. }
-            | Command::Moderate { .. }
-            | Command::SetLimit { .. }
-            | Command::SetRetention { .. } => Self::Own,
+            Command::Leave { .. } | Command::UnseatAgent { .. } | Command::Delete { .. } => {
+                Self::Own
+            }
             Command::CreateChannel { .. }
             | Command::OpenDm { .. }
             | Command::Join { .. }
@@ -159,6 +161,7 @@ impl<'a> Draft<'a> {
         let ceiling = Ceiling::of(command);
         let own = match ceiling {
             Ceiling::None => None,
+            _ if self.caller.acting.is_some() => Some(&MEMBER_AGENT_WRITES),
             Ceiling::Marks => Some(&MEMBER_MARKS),
             Ceiling::Own | Ceiling::Everyones => Some(&MEMBER_WRITES),
         };

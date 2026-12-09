@@ -544,11 +544,9 @@ impl HostFacts for Facts<'_> {
         self.found(recorded).is_some()
     }
 
-    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> usize {
+    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> Vec<Denial> {
         let values = params![caller.as_str(), window.start, window.end, bound(limit)];
-        let denials = sql::DENIALS_IN.number(self.connection, values);
-        // As many as asked for, at most.
-        usize::try_from(self.found(denials)).unwrap_or(limit)
+        self.found(sql::DENIALS_IN.many(self.connection, values, row::denial))
     }
 
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit> {

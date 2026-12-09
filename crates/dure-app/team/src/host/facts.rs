@@ -3,7 +3,7 @@
 use super::log::LogEntry;
 use super::search::SearchCursor;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
-use crate::audit::{AuditEntry, AuditRecord, Window};
+use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
 use crate::conversation::{Conversation, Delivery, Message, Range};
 use crate::file::Upload;
 use crate::id::{
@@ -257,9 +257,9 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// their times: a clock can be set.
     fn audited_in(&self, record: &AuditRecord, window: &Window) -> bool;
 
-    /// How many denials of `window` the audit log holds whose caller is
-    /// `caller`, counted up to `limit`.
-    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> usize;
+    /// Why `caller` was denied, for each denial of theirs that the audit log
+    /// holds of `window`, oldest first, at most `limit`.
+    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> Vec<Denial>;
 
     /// The limit stored for `kind` at exactly `place`, if one was set.
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit>;

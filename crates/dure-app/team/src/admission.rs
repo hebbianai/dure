@@ -60,6 +60,10 @@ pub struct LimitSpec {
 
 const TEN_MINUTES_MS: i64 = 10 * 60 * 1_000;
 
+/// How far apart the times of two requests may be that are served one after the
+/// other, when the clock was not set.
+pub(crate) const CLOCK_SLACK_MS: i64 = 60 * 1_000;
+
 const fn spec(kind: &'static str, max: u32, window_ms: Option<i64>, over: Over) -> LimitSpec {
     LimitSpec {
         kind,
@@ -131,20 +135,25 @@ pub const MEMBER_CHANGES: LimitSpec = LimitSpec {
         Over::Refuse,
     )
 };
-/// What one person writes, with their agents: every command that others may see
-/// something of, or that is kept for them. It is more than anyone does by hand,
-/// and it bounds what one person adds to the organization's log, which everyone
-/// who watches reads through. Setting a limit is one of them, so there is always
-/// one.
-pub const MEMBER_WRITES: LimitSpec = LimitSpec {
-    least: 1,
-    ..spec(
-        limit::MEMBER_WRITES,
-        600,
-        Some(TEN_MINUTES_MS),
-        Over::Refuse,
-    )
-};
+/// What one person writes: every command that others may see something of, or
+/// that is kept for them. It is more than anyone does by hand, and it bounds what
+/// one person adds to the organization's log, which everyone who watches reads
+/// through.
+pub const MEMBER_WRITES: LimitSpec = spec(
+    limit::MEMBER_WRITES,
+    600,
+    Some(TEN_MINUTES_MS),
+    Over::Refuse,
+);
+/// What one person's agents write, all of them together. A budget of its own:
+/// agents that are busy, for their owner or for someone else, use up nothing of
+/// what their owner may write themselves.
+pub const MEMBER_AGENT_WRITES: LimitSpec = spec(
+    limit::MEMBER_AGENT_WRITES,
+    600,
+    Some(TEN_MINUTES_MS),
+    Over::Refuse,
+);
 /// What one person says of themselves: up to where they have read, and what
 /// alerts them. Nobody else sees it. It is counted apart, because an app marks
 /// what its person reads, and reading a busy channel must not use up what they
@@ -158,11 +167,14 @@ pub const MEMBER_MARKS: LimitSpec = spec(
 /// The channels one person made. A channel is there for good.
 pub const MEMBER_CHANNELS: LimitSpec = spec(limit::MEMBER_CHANNELS, 200, None, Over::Refuse);
 /// What happens in the organization, counted in entries of its log: whatever all
-/// its members write together. It is far more than one of them may write
-/// ([`MEMBER_WRITES`]), so nobody uses it up alone.
+/// its members write together. It is more than one of them may write, however low
+/// it is set, so nobody uses it up alone.
+///
+/// Whoever comes to it learns that everyone together wrote as much, also where
+/// they cannot read. Far above what one person writes, that says little.
 pub const ORGANIZATION_EVENTS: LimitSpec = LimitSpec {
     per_principal: false,
-    least: 100,
+    least: 2_000,
     ..spec(
         limit::ORGANIZATION_EVENTS,
         10_000,
@@ -170,8 +182,13 @@ pub const ORGANIZATION_EVENTS: LimitSpec = LimitSpec {
         Over::Refuse,
     )
 };
-// It takes many members, each at their own ceiling, to keep others from writing.
-const _: () = assert!(ORGANIZATION_EVENTS.default.max > 16 * MEMBER_WRITES.default.max);
+// One member with their agents never comes to what everyone may write, and it
+// takes eight of them to come to it where nothing else was set.
+const _: () = {
+    let one = MEMBER_WRITES.default.max + MEMBER_AGENT_WRITES.default.max;
+    assert!(ORGANIZATION_EVENTS.least > one);
+    assert!(ORGANIZATION_EVENTS.default.max > 8 * one);
+};
 
 /// What reaches one agent that is not its owner's own request.
 pub const AGENT_INCOMING: LimitSpec = spec(
@@ -215,6 +232,7 @@ pub const LIMITS: &[LimitSpec] = &[
     MEMBER_RELAY_ALERTS,
     MEMBER_CHANGES,
     MEMBER_WRITES,
+    MEMBER_AGENT_WRITES,
     MEMBER_MARKS,
     MEMBER_CHANNELS,
     AGENT_INCOMING,
@@ -339,17 +357,24 @@ pub(crate) fn window_start(window_ms: i64, now_ms: i64) -> i64 {
 
 /// What counts at `now_ms`: the stored count if it is of the window that
 /// holds now, and nothing if that window has passed.
+///
+/// Requests are not served in the order of their times. One from just before a
+/// window's end counts in the next, once that one has begun: otherwise two that
+/// take turns at the edge would each start the count over. One from longer before
+/// was sent after the clock was set back, and counts in its own.
 fn counted(limit: &Limit, counter: Option<Counter>, now_ms: i64) -> Counter {
     let start = limit
         .window_ms
         .map_or(0, |window| window_start(window, now_ms));
-    let count = counter
-        .filter(|counter| counter.window_start_ms == start)
-        .map_or(0, |counter| counter.count);
-    Counter {
+    let next = limit.window_ms.map(|window| start.saturating_add(window));
+    let next = next.filter(|next| next - now_ms <= CLOCK_SLACK_MS);
+    let holds = |counter: &Counter| {
+        counter.window_start_ms == start || Some(counter.window_start_ms) == next
+    };
+    counter.filter(holds).unwrap_or(Counter {
         window_start_ms: start,
-        count,
-    }
+        count: 0,
+    })
 }
 
 /// Decides whether `adding` more may happen at `now_ms`, given what was
