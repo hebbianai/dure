@@ -460,9 +460,9 @@ fn what_takes_something_away_is_held_at_twice_as_much() {
 }
 
 /// Whoever floods an organization, or an owner's agents, keeps no owner from
-/// taking someone out, or an invite back.
+/// taking someone out, or an invite back, or from letting in whom they invited.
 #[test]
-fn no_ceiling_keeps_an_owner_from_taking_someone_out() {
+fn no_ceiling_keeps_an_owner_from_saying_who_is_in() {
     let mut team = Team::founded("mina");
     team.add("ada", "organization.owner");
     team.add("theo", "organization.member");
@@ -471,6 +471,9 @@ fn no_ceiling_keeps_an_owner_from_taking_someone_out() {
     let open = team.invite("eve", "organization.member", &[]);
     let waits = team.invite("kim", "organization.member", &[]);
     team.ask_to_join(&waits);
+    let comes = team.invite("lee", "organization.member", &["general"]);
+    let challenge = team.ask_to_join(&comes);
+    team.meet("mina", &comes, &challenge);
     let join = Command::Join {
         conversation: conversation("general"),
     };
@@ -485,6 +488,10 @@ fn no_ceiling_keeps_an_owner_from_taking_someone_out() {
     for command in [cancel, team.refusal("kim"), team.removal("mina", "theo")] {
         assert!(team.run("mina", &command).is_ok(), "{command:?}");
     }
+    // Coming into a channel is something that happened there.
+    let logged = team.host.log_head();
+    assert!(team.confirm("mina", "lee").is_empty());
+    assert!(team.host.log_head() > logged);
     assert_eq!(team.post("zoe", "general", "hello"), nothing_more);
     let leaving = team.leaving("zoe");
     assert!(team.run("zoe", &leaving).is_ok());
