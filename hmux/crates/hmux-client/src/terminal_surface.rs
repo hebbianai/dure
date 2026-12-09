@@ -875,22 +875,28 @@ impl TerminalSurfaceAttachment {
         {
             return Ok(());
         }
-        self.collapse_complete_buffered_viewports()?;
+        self.collapse_complete_buffered_viewports(|_| true)?;
         let Some(frame_due) = frame_due else {
             return Ok(());
         };
         let due = frame_due();
-        // Only a frame with nothing behind it waits.
-        while self.delivery_queue.len() == 1
-            && self.front_is_unemitted_replaceable_viewport()
-            && self.deferred_delivery_error.is_none()
-        {
+        while self.holds_only_a_replaceable_viewport() {
             let step = self.connection.read_record_step(Some(due));
             if self.absorb_step(step)?.is_none() {
-                return Ok(());
+                break;
             }
         }
-        Ok(())
+        // A thread that wakes after `due` has not read what arrived before it.
+        // A record behind the frame still ends this, or a frame behind that
+        // record would replace the due one and wait all over again.
+        self.collapse_complete_buffered_viewports(Self::holds_only_a_replaceable_viewport)
+    }
+
+    /// Only a frame with nothing behind it waits for a newer one.
+    fn holds_only_a_replaceable_viewport(&self) -> bool {
+        self.delivery_queue.len() == 1
+            && self.front_is_unemitted_replaceable_viewport()
+            && self.deferred_delivery_error.is_none()
     }
 
     fn stage_next_delivery_blocking(&mut self) -> Result<(), ClientError> {
@@ -911,14 +917,19 @@ impl TerminalSurfaceAttachment {
         }
     }
 
-    fn collapse_complete_buffered_viewports(&mut self) -> Result<(), ClientError> {
+    /// Stages complete buffered records for as long as `may_continue` allows.
+    fn collapse_complete_buffered_viewports(
+        &mut self,
+        may_continue: impl Fn(&Self) -> bool,
+    ) -> Result<(), ClientError> {
         // This is a monotonic work budget, not retained queue memory. The
         // already-staged candidate is deliberately excluded so one complete
         // newer near-limit multipart batch can still replace it atomically.
         let mut consumed_payload_bytes = 0_usize;
         for _ in 0..MAX_BUFFERED_SURFACE_STEPS_PER_PASS {
-            if consumed_payload_bytes
-                > MAX_BUFFERED_SURFACE_PAYLOAD_BYTES_PER_PASS - DEFAULT_MAX_FRAME_BYTES
+            if !may_continue(self)
+                || consumed_payload_bytes
+                    > MAX_BUFFERED_SURFACE_PAYLOAD_BYTES_PER_PASS - DEFAULT_MAX_FRAME_BYTES
             {
                 return Ok(());
             }

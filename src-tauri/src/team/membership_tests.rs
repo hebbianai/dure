@@ -889,6 +889,61 @@ fn a_drop_is_sealed_when_what_was_seen_is_more_than_a_record_holds() {
 }
 
 #[test]
+fn a_log_that_does_not_reach_what_the_app_followed_is_not_its_end() {
+    let mut organization = Organization::new();
+    let kept_now = organization.member.kept.clone();
+    let mina = *organization.owner.1.device();
+    organization.certify("prn-mina", mina, "organization.member", "mina");
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    assert_eq!(
+        client(&organization.member, &host).follow(&kept_now),
+        Ok(Reading::Read { head: 3 })
+    );
+    let newest = organization.head();
+    assert_eq!(kept(&organization).unwrap().joined().progress.head, newest);
+
+    // The app starts again; the host serves a shorter log, then another
+    // entry where the app had Mina's.
+    quit(&organization.member.organizations);
+    host.then(opens(2, page(&organization.log[..2])));
+    let again = client(&organization.member, &host);
+    assert_eq!(
+        again.follow(&kept_now),
+        Ok(Reading::Broken {
+            head: 2,
+            why: Why::Behind
+        })
+    );
+    // What it followed stays as it was.
+    assert_eq!(kept(&organization).unwrap().joined().progress.head, newest);
+
+    quit(&organization.member.organizations);
+    let mut other = organization.log[..2].to_vec();
+    other.push(organization.signed_by(
+        &organization.owner.1,
+        *organization.owner.1.person(),
+        LogHead {
+            seq: 2,
+            hash: other[1].hash(organization.id()).unwrap(),
+        },
+        organization.removal_of("prn-nobody", *organization.owner.1.device()),
+    ));
+    host.then(opens(3, page(&other)));
+    let again = client(&organization.member, &host);
+    assert!(matches!(
+        again.follow(&kept_now),
+        Ok(Reading::Broken {
+            why: Why::Behind,
+            ..
+        })
+    ));
+    assert_eq!(kept(&organization).unwrap().joined().progress.head, newest);
+}
+
+#[test]
 fn only_the_entries_a_reading_took_are_kept_once_with_their_certificates() {
     let organization = Organization::new();
     let joined = organization.member.kept.joined();

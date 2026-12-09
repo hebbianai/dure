@@ -151,6 +151,7 @@ fn two_remote_boxes() -> (LocalSessions, UnixStream) {
         remotes: Arc::new(OneRemoteBox {
             gateway: Mutex::new(Some(hub_end)),
         }),
+        unplaced: Arc::new(NoUnplacedAgents),
     };
     (sessions, box_end)
 }
