@@ -9,7 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime, Webview};
 
 use super::super::client::{ClientError, DeviceClient, Failed};
-use super::super::join::{self, JoinState, LinkRefused, Stage, Stepped, Stopped};
+use super::super::join::{self, LinkRefused, Stage, Stepped, Stopped};
 use super::super::presence;
 use super::{blocking, caller, now_ms, TeamError, TeamState, NOT_ALLOWED, UNAVAILABLE};
 
@@ -341,7 +341,7 @@ fn ask(state: &TeamState, client: &DeviceClient, id: &str) -> Option<Duration> {
     };
     match join::step(client, &state.joins, id, now_ms()) {
         Ok(Stepped::Waiting(after)) => Some(after),
-        Ok(Stepped::Done | Stepped::Joined(_)) => None,
+        Ok(Stepped::Done | Stepped::Joined) => None,
         // The record or the keystore: asked again later, as a hello the host
         // did not answer is.
         Err(_) => Some(state.joins.next_poll(id)),

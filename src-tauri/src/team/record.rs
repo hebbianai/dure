@@ -23,7 +23,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use super::join::{Joining, Stage};
+use super::join::Joining;
 use super::join_record::Invites;
 use super::keys::{KeysError, OrganizationKeys};
 use super::keystore::{Class, Item, Keystore, KeystoreError};

@@ -823,7 +823,7 @@ pub enum Stepped {
     /// It ended, or is not one to ask about.
     Done,
     /// The workspace is joined.
-    Joined(Box<Kept>),
+    Joined,
 }
 
 /// Asks the host once about a join that waits (5.3 step 2, 5.5), and goes
@@ -878,8 +878,8 @@ pub(super) fn step(
     let record = take_answer(client, &record, &hello)?;
     let record = reveal(client, &record)?;
     let record = admit(client, &record, &hello)?;
-    if let Some(kept) = promote(client, state, &record)? {
-        return Ok(Stepped::Joined(Box::new(kept)));
+    if promote(client, state, &record)?.is_some() {
+        return Ok(Stepped::Joined);
     }
     Ok(Stepped::Waiting(state.next_poll(id)))
 }
