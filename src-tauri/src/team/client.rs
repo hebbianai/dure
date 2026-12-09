@@ -27,6 +27,7 @@ use serde_json::Value;
 use super::command::{Attested, Sender};
 use super::keys::{KeysError, OrganizationKeys};
 use super::management::{Management, NotManaged, SealedState, Workspace};
+use super::membership::Followed;
 use super::record::{Joined, Kept, Organizations, Progress, RecordError};
 
 /// Signs the hello of one call over the session's exported value. The hub
@@ -254,33 +255,41 @@ impl Count {
 /// Each record's count while the app runs, by record id.
 type Counts = HashMap<String, Count>;
 
-/// The counts of every directory of records in this process. Every client
-/// over one directory shares its counts: two that kept their own would each
-/// take the other's hellos for someone else's.
-static COUNTS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<Counts>>>>> = OnceLock::new();
+/// What the app holds of one directory of records while it runs. Every
+/// client over one directory shares it: two that kept their own counts would
+/// each take the other's hellos for someone else's, and two that followed a
+/// log each would save less than the other had seen.
+#[derive(Default)]
+pub(super) struct Home {
+    counts: Mutex<Counts>,
+    /// The membership log the app follows for each record, by record id.
+    pub(super) logs: Mutex<HashMap<String, Arc<Mutex<Followed>>>>,
+}
 
-fn counts_of(directory: &Path) -> Arc<Mutex<Counts>> {
-    let mut all = COUNTS
+static HOMES: OnceLock<Mutex<HashMap<PathBuf, Arc<Home>>>> = OnceLock::new();
+
+fn home_of(directory: &Path) -> Arc<Home> {
+    let mut all = HOMES
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     Arc::clone(all.entry(directory.to_path_buf()).or_default())
 }
 
-/// As if the app had quit: the next client reads the counts from the
+/// As if the app had quit: the next client reads everything from the
 /// records.
 #[cfg(test)]
 pub(super) fn quit(organizations: &Organizations) {
-    if let Some(all) = COUNTS.get() {
+    if let Some(all) = HOMES.get() {
         all.lock().unwrap().remove(organizations.directory());
     }
 }
 
 /// This device's side of every organization it belongs to.
 pub struct DeviceClient {
-    organizations: Organizations,
+    pub(super) organizations: Organizations,
     calls: Box<dyn Calls>,
-    counts: Arc<Mutex<Counts>>,
+    pub(super) home: Arc<Home>,
 }
 
 impl DeviceClient {
@@ -289,11 +298,11 @@ impl DeviceClient {
     }
 
     pub(super) fn with_calls(organizations: Organizations, calls: Box<dyn Calls>) -> Self {
-        let counts = counts_of(organizations.directory());
+        let home = home_of(organizations.directory());
         Self {
             organizations,
             calls,
-            counts,
+            home,
         }
     }
 
@@ -548,7 +557,12 @@ impl DeviceClient {
     }
 
     fn counts(&self) -> Ledger<'_> {
-        Ledger(self.counts.lock().unwrap_or_else(PoisonError::into_inner))
+        Ledger(
+            self.home
+                .counts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
     }
 }
 

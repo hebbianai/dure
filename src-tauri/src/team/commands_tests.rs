@@ -4,6 +4,9 @@ use serde_json::json;
 use super::super::keys::KeysError;
 use super::super::keystore::KeystoreError;
 use super::super::record::RecordError;
+use super::super::test_host::{
+    client, opens, page, refused, revoked, Organization, TestHost, THEO,
+};
 use super::*;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -338,9 +341,9 @@ fn a_page_that_loads_again_or_closes_ends_only_what_it_alone_wanted() {
 #[test]
 fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
-    assert!(
-        build.contains(r#".commands(&["workspaces", "command", "told", "watch", "watch_stop"])"#)
-    );
+    assert!(build.contains(
+        r#".commands(&["workspaces", "command", "told", "watch", "watch_stop", "hello"])"#
+    ));
 
     let team: serde_json::Value =
         serde_json::from_str(include_str!("../../capabilities/team.json")).unwrap();
@@ -462,4 +465,175 @@ fn only_the_apps_full_windows_on_its_own_page_are_callers() {
         local_page(&"http://localhost:1420/".parse().unwrap()),
         cfg!(debug_assertions)
     );
+}
+
+fn device(organization: &Organization, host: &TestHost) -> Device {
+    Device {
+        client: client(&organization.member, host),
+        organizations: organization.member.organizations.clone(),
+    }
+}
+
+fn revoked_call(device: &Device, organization: &Organization) -> TeamError {
+    let mark = Command::MarkRead {
+        conversation: conversation(),
+        seq: 1,
+    };
+    let client_id = fresh_client_id().unwrap();
+    let failed = device
+        .client
+        .command(
+            &organization.member.kept,
+            &["read_state.v1"],
+            &mark,
+            &client_id,
+        )
+        .unwrap_err();
+    standing(device, &organization.member.kept, failed)
+}
+
+#[test]
+fn a_window_is_told_its_person_was_removed_only_when_the_log_says_so() {
+    let organization = Organization::new();
+    let removal = organization.next(organization.removal_of(THEO, organization.theo()));
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [
+            refused(1, revoked(removal.clone(), Vec::new())),
+            // The device reads the log: its person was removed there.
+            refused(
+                2,
+                revoked(removal, {
+                    let mut entries = organization.log.clone();
+                    entries.push(
+                        organization.next(organization.removal_of(THEO, organization.theo())),
+                    );
+                    entries
+                }),
+            ),
+        ],
+    );
+    let told = revoked_call(&device(&organization, &host), &organization);
+    assert_eq!(told, TeamError::code(REMOVED));
+    assert!(organization
+        .member
+        .organizations
+        .find(organization.id())
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn a_revoked_without_a_proof_that_holds_is_the_hosts_error() {
+    let organization = Organization::new();
+    // A removal Theo's own key signed.
+    let forged = organization.signed_by(
+        &organization.member.keys,
+        organization.theo(),
+        organization.head(),
+        organization.removal_of(THEO, organization.theo()),
+    );
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [
+            refused(1, revoked(forged.clone(), Vec::new())),
+            opens(2, page(&organization.log)),
+        ],
+    );
+    let told = revoked_call(&device(&organization, &host), &organization);
+    // Not told that it was removed, nor anything of the proof: the host
+    // said so and the log did not. The workspace stays.
+    assert_eq!(
+        serde_json::to_value(&told).unwrap(),
+        json!({ "code": "team_host_error", "keyUse": "own" })
+    );
+    assert!(organization
+        .member
+        .organizations
+        .find(organization.id())
+        .unwrap()
+        .is_some());
+}
+
+fn hello_from_host(
+    organization: &Organization,
+    change: impl FnOnce(&mut Value),
+) -> dure_team::host::Hello {
+    let mut document = json!({
+        "organization": { "id": organization.id().as_str(), "name": "Harbor" },
+        "host": { "serverId": "server-1", "relay": "relay.example:443" },
+        "you": { "principal": THEO, "device": "mdev-theo1", "standing": "active" },
+        "log": 2,
+        "features": ["members.v1", "watch.v1", "a host's own words"],
+    });
+    change(&mut document);
+    serde_json::from_value(document).unwrap()
+}
+
+#[test]
+fn a_window_is_shown_only_what_hello_says_of_this_device_in_the_contracts_words() {
+    let organization = Organization::new();
+    let kept = &organization.member.kept;
+
+    let shown = TeamHello::shown(hello_from_host(&organization, |_| {}), kept).unwrap();
+    assert_eq!(shown.name, "Harbor");
+    assert_eq!(shown.standing, Some(Standing::Active));
+    assert_eq!(shown.features, ["members.v1", "watch.v1"]);
+
+    // That the device's person is gone is never the host's word.
+    let removed = hello_from_host(&organization, |hello| {
+        hello["you"]["standing"] = json!("removed")
+    });
+    assert_eq!(TeamHello::shown(removed, kept).unwrap().standing, None);
+
+    for change in [
+        |hello: &mut Value| hello["organization"]["id"] = json!("org-elsewhere"),
+        |hello: &mut Value| hello["you"]["principal"] = json!("prn-mina"),
+        |hello: &mut Value| hello["you"]["device"] = json!("mdev-other"),
+        |hello: &mut Value| hello["organization"]["name"] = json!("a".repeat(81)),
+        |hello: &mut Value| hello["organization"]["name"] = json!("line\nbreak"),
+        |hello: &mut Value| hello["organization"]["name"] = json!(""),
+    ] {
+        assert_eq!(
+            TeamHello::shown(hello_from_host(&organization, change), kept).err(),
+            Some(TeamError::code(HOST_ERROR))
+        );
+    }
+}
+
+#[test]
+fn a_removal_the_hosts_own_log_does_not_show_is_a_conflict_and_the_workspace_stays() {
+    let organization = Organization::new();
+    // Ada's removal of Theo, numbered past a gap after the device's log.
+    let mut away = organization.log.clone();
+    let filler =
+        organization.next(organization.removal_of("prn-nobody", *organization.owner.1.device()));
+    away.push(filler);
+    let gap = organization.signed_by(
+        &organization.owner.1,
+        *organization.owner.1.person(),
+        dure_team::identity::LogHead {
+            seq: 3,
+            hash: away[2].hash(organization.id()).unwrap(),
+        },
+        organization.removal_of(THEO, organization.theo()),
+    );
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [
+            refused(1, revoked(gap, Vec::new())),
+            // The device reads the log: the proof does not follow it, so the
+            // host's log from its first entry; no removal there.
+            opens(2, page(&organization.log)),
+            opens(3, page(&organization.log)),
+        ],
+    );
+    let told = revoked_call(&device(&organization, &host), &organization);
+    assert_eq!(told, TeamError::code(CONFLICT));
+    assert!(organization
+        .member
+        .organizations
+        .find(organization.id())
+        .unwrap()
+        .is_some());
 }
