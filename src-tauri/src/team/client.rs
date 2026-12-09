@@ -413,10 +413,6 @@ impl DeviceClient {
     /// windows never supply either, since another program can drive them.
     ///
     /// Blocks while they are asked, so never call it on the main thread.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "its caller comes with the record of 4.7 (#1422)")
-    )]
     pub(crate) fn approve(
         &self,
         kept: &Kept,

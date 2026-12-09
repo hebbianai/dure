@@ -446,13 +446,6 @@ impl DeviceClient {
     }
 
     /// The certificates of members' devices that came with the log so far.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "messages are checked with them once they carry signatures"
-        )
-    )]
     pub(super) fn devices(&self, kept: &Kept) -> Result<Vec<DeviceCertificate>, Failed> {
         let followed = self.followed(kept)?;
         let devices = lock(&followed).devices.clone();
@@ -492,10 +485,6 @@ impl DeviceClient {
     /// what it should not. Reading the log again settles both. `then` gets
     /// a copy of the log as it stood, so the system's prompt it may wait on
     /// holds up no reading; the host judges the change again on its own log.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "#1422's owner moderation route calls it")
-    )]
     pub(super) fn with_sealed_state<T>(
         &self,
         kept: &Kept,

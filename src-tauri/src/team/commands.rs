@@ -36,6 +36,7 @@ use crate::full_window::FullWindows;
 use super::client::{ClientError, DeviceClient, Failed};
 use super::keystore::{Class, Keystore};
 use super::lock;
+use super::management::NotManaged;
 use super::membership::{revocation, Reading};
 use super::messages::{Shown, Target};
 use super::pending::{command_of, Unsent};
@@ -45,6 +46,9 @@ use super::reading::{
 };
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
+
+#[path = "join_commands.rs"]
+mod join_commands;
 
 /// The plugin's name.
 pub(crate) const NAME: &str = "team";
@@ -97,6 +101,8 @@ const MEMORY_HOLDS: &str = "team_memory_holds";
 /// The person did not confirm at the system's prompt, for the reason in
 /// `because`: `cancelled`, `failed`, `unavailable`, `busy` or `unnamed`.
 const NOT_CONFIRMED: &str = "team_not_confirmed";
+/// Only an owner may do this, by the log this app read just before.
+const NOT_AN_OWNER: &str = "team_not_an_owner";
 
 /// The most calls one organization has under way at once, a watch's
 /// included: well under the relay's 64 places for a host, so that one page
@@ -465,7 +471,9 @@ pub struct TeamError {
     /// What the host's count said, when it was read before the call failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_use: Option<KeyUse>,
-    /// For `team_not_sent`: why no answer came, as its own code.
+    /// For `team_not_sent`: why no answer came, as its own code. For
+    /// `team_not_allowed` from a join's command: what the owner's record of
+    /// invites does not allow (D0 4.7).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub because: Option<&'static str>,
     /// For `team_too_many_unsent`: how many changes are not sent yet.
@@ -505,10 +513,14 @@ impl From<Failed> for TeamError {
             ClientError::ClientIdUsed => (CLIENT_ID_USED, None),
             ClientError::UnsentBroken => (UNSENT_BROKEN, None),
             ClientError::MemoryHolds => (MEMORY_HOLDS, None),
-            // No window manages anything yet. The screens that will can tell
-            // its reasons apart.
-            ClientError::Management(_)
-            | ClientError::Record(_)
+            // Why a change was not managed, by its own name: the person's
+            // prompt, or what this app's sealed log and record allow.
+            ClientError::Management(why) => {
+                let (code, why) = not_managed(&why);
+                because = why;
+                (code, None)
+            }
+            ClientError::Record(_)
             | ClientError::Keys(_)
             | ClientError::NotSigned
             | ClientError::Host => (UNAVAILABLE, None),
@@ -593,6 +605,42 @@ fn shown(refusal: &Refusal) -> Value {
     written
 }
 
+/// Why a change was not managed, as a window branches on it: the person's
+/// prompt as `team_not_confirmed`, as a reset's is; someone this app's log
+/// does not show as an owner as `team_not_an_owner`; a message whose author
+/// is not the one the sealed log has as `team_not_signed`; anything else the
+/// sealed record and log do not allow as `team_not_allowed`, by its reason.
+fn not_managed(why: &NotManaged) -> (&'static str, Option<&'static str>) {
+    use dure_team::identity::{InvalidEntry, NoAuthority};
+    let not_allowed = |because| (NOT_ALLOWED, Some(because));
+    match why {
+        NotManaged::Presence(error) => (
+            NOT_CONFIRMED,
+            Some(match error {
+                PresenceError::Cancelled => "cancelled",
+                PresenceError::Failed => "failed",
+                PresenceError::Busy => "busy",
+                PresenceError::Unnamed => "unnamed",
+                PresenceError::Unavailable | PresenceError::Unbound => "unavailable",
+            }),
+        ),
+        NotManaged::Log(InvalidEntry::NoAuthority(NoAuthority::NotAnOwner)) => (NOT_AN_OWNER, None),
+        NotManaged::UnknownAuthor => (NOT_SIGNED, None),
+        NotManaged::HandleTaken => not_allowed("handle_taken"),
+        NotManaged::OtherJoin => not_allowed("another_join"),
+        NotManaged::OwnerUnbound => not_allowed("invalid_invite.role"),
+        NotManaged::Log(InvalidEntry::NoAuthority(missing)) => not_allowed(match missing {
+            NoAuthority::NotAnOwner | NoAuthority::SeenGone => "invalid_entry.not_an_owner",
+            NoAuthority::AlreadyIn => "invalid_entry.already_in",
+            NoAuthority::NotIn => "invalid_entry.not_in",
+            NoAuthority::LastOwner => "invalid_entry.last_owner",
+            NoAuthority::Themselves => "invalid_entry.self",
+        }),
+        NotManaged::Log(InvalidEntry::Broken(_)) => not_allowed("invalid_entry.broken"),
+        NotManaged::Signing(_) => not_allowed("not_signed"),
+    }
+}
+
 fn names_only(value: &Value) -> bool {
     match value {
         Value::String(text) => {
@@ -642,6 +690,8 @@ pub struct TeamState {
     started: Mutex<HashMap<String, Instant>>,
     /// The token the next subscription is given.
     tokens: std::sync::atomic::AtomicU64,
+    /// The answers to waiting joins the host took in this process (D0 4.7).
+    answers: super::join_record::Sent,
 }
 
 /// One call under way for an organization, until it is dropped.
@@ -710,6 +760,7 @@ impl TeamState {
             in_flight: Mutex::default(),
             started: Mutex::default(),
             tokens: std::sync::atomic::AtomicU64::default(),
+            answers: super::join_record::Sent::default(),
         }
     }
 
@@ -1768,7 +1819,13 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             told,
             watch,
             watch_stop,
-            hello
+            hello,
+            join_commands::invite,
+            join_commands::invites,
+            join_commands::cancel_invite,
+            join_commands::waiting,
+            join_commands::admit,
+            join_commands::refuse
         ])
         .setup(move |app, _api| {
             app.manage(TeamState::new(root));
