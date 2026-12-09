@@ -1,5 +1,4 @@
 use dure_team::conversation::ConversationKind;
-use dure_team::host::{Answer, Listed, MessagePage};
 use dure_team::id::PrincipalId;
 use dure_team::identity::Place;
 use serde_json::{json, Value};
@@ -7,37 +6,6 @@ use serde_json::{json, Value};
 use super::super::messages::Shown;
 use super::super::test_host::*;
 use super::*;
-
-/// The host's answer `document`, as a call ends with it.
-fn answered(document: Answer) -> Value {
-    json!({ "frame": "answer", "document": serde_json::to_value(document).unwrap() })
-}
-
-fn listing(conversations: &[&Conversation]) -> Value {
-    answered(Answer::Conversations {
-        items: conversations
-            .iter()
-            .map(|conversation| Listed {
-                conversation: (*conversation).clone(),
-                last_read_seq: 0,
-                unread: 0,
-                mentions: 0,
-                notifications: None,
-                retention: None,
-            })
-            .collect(),
-        next: None,
-        valid_until_ms: None,
-    })
-}
-
-fn messages_page(messages: Vec<Message>) -> Value {
-    answered(Answer::Messages(MessagePage {
-        messages,
-        more: true,
-        following: None,
-    }))
-}
 
 /// What each call asked the host, by its `read`; a call to read the log on
 /// is a `members` one.
@@ -52,16 +20,6 @@ fn asked(host: &TestHost) -> Vec<String> {
                 .to_string()
         })
         .collect()
-}
-
-/// A client that followed the log and was listed `general`.
-fn listed(organization: &Organization, general: &Conversation) -> (TestHost, DeviceClient) {
-    let (host, client) = following(organization);
-    host.then(opens(2, listing(&[general])));
-    client
-        .conversations(&organization.member.kept, None, 50)
-        .unwrap();
-    (host, client)
 }
 
 #[test]

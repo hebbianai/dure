@@ -230,6 +230,15 @@ impl DeviceClient {
         }
     }
 
+    /// The messages the host answers a timeline or thread `query` with.
+    pub(super) fn messages_page(&self, kept: &Kept, query: &Query) -> Result<Vec<Message>, Failed> {
+        let requires: &[&str] = match query {
+            Query::Thread { .. } => &[READ, THREADS, SIGNATURES],
+            _ => &[READ, SIGNATURES],
+        };
+        Ok(self.messages(kept, requires, query)?.document.messages)
+    }
+
     /// A page of messages the host answers `query` with.
     fn messages(
         &self,

@@ -179,6 +179,9 @@ pub enum ClientError {
     Keys(KeysError),
     /// The device's key could not sign.
     NotSigned,
+    /// What a command names is not there as the host shows it and this app
+    /// checks it, or is not the person's own: this device does not sign it.
+    Unsignable,
     /// The record names no host a call can reach.
     Host,
     /// A frame this device would write is over its bound. Nothing was sent.
@@ -200,6 +203,7 @@ impl fmt::Display for ClientError {
             Self::Record(error) => error.fmt(formatter),
             Self::Keys(error) => error.fmt(formatter),
             Self::NotSigned => formatter.write_str("the device's key could not sign"),
+            Self::Unsignable => formatter.write_str("this device does not sign that"),
             Self::Host => formatter.write_str("the workspace's host cannot be reached as kept"),
             Self::TooLarge => formatter.write_str("the request is too large to send"),
             Self::Frame => formatter.write_str("the host wrote something else"),

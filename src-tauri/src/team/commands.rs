@@ -65,6 +65,9 @@ const REMOVED: &str = "team_removed";
 const CONFLICT: &str = "team_membership_conflict";
 /// Too much is already under way for this organization.
 const BUSY: &str = "team_busy";
+/// What the command names is not there as the host shows it and the app
+/// checks it, or is not the person's own: the app did not sign it.
+const NOT_SIGNED: &str = "team_not_signed";
 
 /// The most calls one organization has under way at once, a watch's
 /// included: well under the relay's 64 places for a host, so that one page
@@ -227,6 +230,7 @@ impl From<Failed> for TeamError {
             ClientError::Frame => (HOST_ERROR, None),
             ClientError::Hub(_) => (UNREACHABLE, None),
             ClientError::Removed => (REMOVED, None),
+            ClientError::Unsignable => (NOT_SIGNED, None),
             // Read as the core's refusal, which keeps only its reason. One
             // that is not a refusal at all is the host's error.
             ClientError::Refused(document) => match serde_json::from_value::<Refusal>(document) {
@@ -706,15 +710,24 @@ async fn command<R: Runtime>(
     webview: Webview<R>,
     organization: String,
     command: Value,
+    thread: Option<u64>,
 ) -> Result<TeamReplied, TeamError> {
     caller(&webview)?;
     let command = read_command(command)?;
     let requires = person_requires(&command).ok_or(TeamError::code(NOT_ALLOWED))?;
+    // Only an edit or a deletion is looked for in a thread.
+    if thread.is_some() && !matches!(command, Command::Edit { .. } | Command::Delete { .. }) {
+        return Err(TeamError::code(NOT_ALLOWED));
+    }
     let organization = organization_id(&organization)?;
     blocking(app, move |state| {
         let _flight = state.take_off(&organization)?;
         let device = state.device()?;
         let kept = device.kept(organization.as_str())?;
+        let command = device
+            .client
+            .sign_as_found(&kept, command, thread, now_ms())
+            .map_err(|failed| standing(&device, &kept, failed))?;
         let client_id = match own_client_id(&command) {
             Some(client_id) => client_id.clone(),
             None => fresh_client_id()?,
@@ -1064,12 +1077,24 @@ fn removed(device: &Device, kept: &Kept) -> bool {
 fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
     const MANAGE: &str = "conversations.manage.v1";
     const POST: &str = "messages.post.v1";
+    const SIGNATURES: &str = "signatures.v1";
     match command {
         Command::CreateChannel { .. }
         | Command::OpenDm { .. }
         | Command::Join { .. }
         | Command::Leave { .. }
         | Command::AddMember { .. } => Some(vec![MANAGE]),
+        // What the person writes the app signs itself, from its own bytes:
+        // a signature a window sends is never one.
+        Command::Post {
+            signed: Some(_), ..
+        }
+        | Command::Edit {
+            signed: Some(_), ..
+        }
+        | Command::Delete {
+            signed: Some(_), ..
+        } => None,
         Command::Post {
             thread,
             mentions,
@@ -1080,7 +1105,7 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
             if !attachments.is_empty() {
                 return None;
             }
-            let mut requires = vec![POST];
+            let mut requires = vec![POST, SIGNATURES];
             if thread.is_some() {
                 requires.push("threads.v1");
             }
@@ -1089,7 +1114,7 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
             }
             Some(requires)
         }
-        Command::Edit { .. } | Command::Delete { .. } => Some(vec![POST]),
+        Command::Edit { .. } | Command::Delete { .. } => Some(vec![POST, SIGNATURES]),
         Command::React { .. } => Some(vec!["reactions.v1"]),
         Command::MarkRead { .. } => Some(vec!["read_state.v1"]),
         // The membership and the organization's own: signed at the
@@ -1133,6 +1158,15 @@ fn own_client_id(command: &Command) -> Option<&ClientId> {
         }
         _ => None,
     }
+}
+
+/// The time now, as the person's clock says it.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 /// A client id for a call whose command carries none.

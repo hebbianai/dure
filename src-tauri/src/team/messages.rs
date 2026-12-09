@@ -8,8 +8,8 @@
 //! Whatever claims a person's authorship without a signature that holds is
 //! dropped and counted, never shown, also briefly.
 
-use dure_team::conversation::{Conversation, Message};
-use dure_team::host::{Command, SignedDelete, SignedEdit, SignedPost};
+use dure_team::conversation::{Conversation, Message, Range};
+use dure_team::host::{Command, Query, SignedDelete, SignedEdit, SignedPost};
 use dure_team::identity::{
     Content, LogHead, Membership, MessageName, PersonRef, Place, RootName, Trust, Version, Written,
 };
@@ -176,7 +176,7 @@ impl DeviceClient {
             device: joined.device.clone(),
             client_id: client_id.clone(),
         };
-        let not_ours = || ClientError::NotSigned;
+        let not_ours = || ClientError::Unsignable;
         let signature = |name: &MessageName, content: Option<Content<'_>>, version: Version| {
             Written {
                 name,
@@ -287,6 +287,128 @@ impl DeviceClient {
                 })
             }
             _ => Err(not_ours()),
+        }
+    }
+
+    /// Signs what the person writes, over what the host shows now as this
+    /// app checks it (D0 8.2): the conversation as the host lists it, the
+    /// message a reply's thread began with, which must show, and for an
+    /// edit or a deletion the message as it stands, which must be the
+    /// person's own and signed.
+    ///
+    /// `thread` says in which thread an edit or a deletion finds a reply.
+    /// It only says where to look: what is signed is what the app finds
+    /// there and checks. Any command but a post, an edit or a deletion comes
+    /// back as it is; one that carries a signature already is not signed.
+    pub fn sign_as_found(
+        &self,
+        kept: &Kept,
+        command: Command,
+        thread: Option<u64>,
+        now_ms: u64,
+    ) -> Result<Command, Failed> {
+        let unsignable = || Failed::from(ClientError::Unsignable);
+        let (id, root, changes) = match &command {
+            Command::Post {
+                conversation,
+                thread,
+                signed: None,
+                ..
+            } => (conversation.clone(), *thread, None),
+            Command::Edit {
+                conversation,
+                seq,
+                signed: None,
+                ..
+            }
+            | Command::Delete {
+                conversation,
+                seq,
+                signed: None,
+            } => (conversation.clone(), thread, Some(*seq)),
+            Command::Post { .. } | Command::Edit { .. } | Command::Delete { .. } => {
+                return Err(unsignable())
+            }
+            _ => return Ok(command),
+        };
+        let (conversation, _) = self.conversation(kept, &id)?;
+        let conversation = conversation.ok_or_else(unsignable)?;
+        let root = match root {
+            Some(seq) => {
+                let (root, _) = self.root(kept, &conversation, seq)?;
+                let root = root.ok_or_else(unsignable)?;
+                // A new reply answers what the person sees: a root that shows.
+                // An edit's or deletion's reply already names its root.
+                if changes.is_none() {
+                    let checked =
+                        self.check_messages(kept, &conversation, vec![root.clone()], None)?;
+                    if checked.shown.is_empty() {
+                        return Err(unsignable());
+                    }
+                }
+                Some(root)
+            }
+            None => None,
+        };
+        let current = match changes {
+            Some(seq) => Some(self.current(kept, &conversation, root.as_ref(), seq)?),
+            None => None,
+        };
+        self.sign(
+            kept,
+            &conversation,
+            root.as_ref(),
+            current.as_ref(),
+            command,
+            now_ms,
+        )
+        .map_err(Failed::from)
+    }
+
+    /// Message `seq` of `conversation`, under `root` for a reply, as this
+    /// app checks it now: one a person signed.
+    fn current(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        root: Option<&Message>,
+        seq: u64,
+    ) -> Result<Message, Failed> {
+        let unsignable = || Failed::from(ClientError::Unsignable);
+        let before = seq.checked_sub(1).ok_or_else(unsignable)?;
+        let range = Range::After(before);
+        let page = match root {
+            Some(root) => self.messages_page(
+                kept,
+                &Query::Thread {
+                    conversation: conversation.id.clone(),
+                    root: root.seq,
+                    range,
+                    limit: 1,
+                },
+            )?,
+            None => self.messages_page(
+                kept,
+                &Query::Timeline {
+                    conversation: conversation.id.clone(),
+                    range,
+                    limit: 1,
+                },
+            )?,
+        };
+        let found: Vec<Message> = page
+            .into_iter()
+            .filter(|message| message.seq == seq)
+            .take(1)
+            .collect();
+        match self
+            .check_messages(kept, conversation, found, root)?
+            .shown
+            .into_iter()
+            .next()
+        {
+            Some(Shown::Signed { message, .. }) => Ok(message),
+            _ => Err(unsignable()),
         }
     }
 

@@ -39,24 +39,62 @@ fn read(document: serde_json::Value) -> Command {
 fn a_window_sends_only_what_a_person_does_in_the_channels_view() {
     assert_eq!(
         person_requires(&post(None, Vec::new())),
-        Some(vec!["messages.post.v1"])
+        Some(vec!["messages.post.v1", "signatures.v1"])
     );
     assert_eq!(
         person_requires(&post(Some(4), vec![PrincipalId::new("prn-theo").unwrap()])),
-        Some(vec!["messages.post.v1", "threads.v1", "mentions.people.v1"])
+        Some(vec![
+            "messages.post.v1",
+            "signatures.v1",
+            "threads.v1",
+            "mentions.people.v1"
+        ])
     );
+    // What the person writes is signed by the app, from its own bytes.
+    for edit in [
+        json!({"do": "edit", "conversation": "general", "seq": 3, "body": "hi"}),
+        json!({"do": "delete", "conversation": "general", "seq": 3}),
+    ] {
+        assert_eq!(
+            person_requires(&read(edit.clone())),
+            Some(vec!["messages.post.v1", "signatures.v1"]),
+            "{edit}"
+        );
+    }
+    let signature =
+        json!({"version": {"by": "mdev-theo1", "revision": 1}, "value": "00".repeat(64)});
+    let head = json!({"seq": 2, "hash": "00".repeat(32)});
+    for signed in [
+        json!({"do": "post", "conversation": "general", "body": "hi", "mentions": [], "attachments": [],
+               "clientId": "c-1", "sentAtMs": 1, "log": head, "signature": signature["value"]}),
+        json!({"do": "edit", "conversation": "general", "seq": 3, "body": "hi",
+               "revision": 1, "editedAtMs": 1, "log": head, "signature": signature["value"]}),
+        json!({"do": "delete", "conversation": "general", "seq": 3,
+               "revision": 1, "deletedAtMs": 1, "log": head, "signature": signature["value"]}),
+    ] {
+        let command: Command = serde_json::from_value(signed.clone()).unwrap();
+        assert!(
+            matches!(
+                &command,
+                Command::Post {
+                    signed: Some(_),
+                    ..
+                } | Command::Edit {
+                    signed: Some(_),
+                    ..
+                } | Command::Delete {
+                    signed: Some(_),
+                    ..
+                }
+            ),
+            "{signed}"
+        );
+        assert_eq!(person_requires(&command), None, "{signed}");
+    }
     for (document, feature) in [
         (
             json!({"do": "create_channel", "id": "plans", "name": "plans", "visibility": "private", "clientId": "c-2"}),
             "conversations.manage.v1",
-        ),
-        (
-            json!({"do": "edit", "conversation": "general", "seq": 3, "body": "hi"}),
-            "messages.post.v1",
-        ),
-        (
-            json!({"do": "delete", "conversation": "general", "seq": 3}),
-            "messages.post.v1",
         ),
         (
             json!({"do": "react", "conversation": "general", "seq": 3, "emoji": "+1", "on": true}),
@@ -140,6 +178,18 @@ fn a_record_that_is_not_there_reads_as_one_that_fails_its_check() {
         told.iter()
             .all(|one| one == r#"{"code":"team_unavailable"}"#),
         "{told:?}"
+    );
+}
+
+#[test]
+fn what_the_app_would_not_sign_is_told_apart_from_a_key_that_could_not() {
+    assert_eq!(
+        serde_json::to_value(failed(ClientError::Unsignable)).unwrap(),
+        json!({ "code": "team_not_signed" })
+    );
+    assert_eq!(
+        serde_json::to_value(failed(ClientError::NotSigned)).unwrap(),
+        json!({ "code": "team_unavailable" })
     );
 }
 
