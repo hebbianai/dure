@@ -9,7 +9,7 @@ use dure_team::policy::{Condition, MAX_LIST_PASSED, RelationRow, SetRef, Subject
 use dure_team::resource::{ResourceRef, Scope};
 use serde_json::Value;
 use support::member::Team;
-use support::world::{World, conversation};
+use support::world::{NOW, World, conversation};
 
 fn pairs(which: &str) -> Vec<(String, String, String)> {
     let file: Value =
@@ -109,6 +109,46 @@ fn a_name_is_taken_only_among_what_someone_sees() {
         person: team.id("zoe"),
     };
     assert_eq!(team.run("theo", &add), Ok(Reply::Done));
+}
+
+/// A channel someone holds a row on that lets them read it no more, such as one
+/// that ran out, is not one they see: its name is free for them.
+#[test]
+fn a_channel_someone_reads_no_more_leaves_its_name_free() {
+    let mut team = Team::founded("mina");
+    team.add("theo", "organization.member");
+    let organization = team.host.organization().clone();
+    let id = "old-plans";
+    let channel = Conversation {
+        id: conversation(id),
+        kind: ConversationKind::Channel,
+        visibility: Visibility::Private,
+        name: Some("plans".to_string()),
+        parties: None,
+        last_seq: 0,
+        purged_through: 0,
+    };
+    let ran_out = RelationRow {
+        id: RelationId::new("r-old-plans-theo").expect("an id"),
+        subject: Subject::Principal {
+            id: team.id("theo"),
+        },
+        role: RoleName::new("conversation.member").expect("a role"),
+        object: ResourceRef::new(
+            Scope::Organization(organization),
+            ResourceKind::new("conversation").expect("a kind"),
+            conversation(id),
+        ),
+        condition: Condition {
+            expires_at_ms: Some(NOW - 1),
+            ..Condition::default()
+        },
+    };
+    team.host.apply(vec![
+        Change::PutConversation(channel),
+        Change::AddRelation(ran_out),
+    ]);
+    made(create(&mut team, "theo", "plans", Visibility::Private));
 }
 
 /// Channels someone may not read change nothing they are told, however many
