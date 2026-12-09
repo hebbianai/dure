@@ -1,0 +1,18 @@
+{
+  "about": "What a team's host has offered in any build, by the contract's names. A name is added with the build that first offers it, and none is ever taken away: whatever was made with a feature would stay, and nobody could take it back.",
+  "offered": [
+    "conversations.read.v1",
+    "conversations.manage.v1",
+    "messages.post.v1",
+    "threads.v1",
+    "reactions.v1",
+    "mentions.people.v1",
+    "read_state.v1",
+    "members.v1",
+    "join.v1",
+    "watch.v1",
+    "signatures.v1",
+    "limits.v1",
+    "moderation.v1"
+  ]
+}

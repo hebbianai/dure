@@ -9,6 +9,8 @@
 //! take it out.
 
 use super::{Caller, Command, Host, Query, Refusal};
+use crate::id::LimitKind;
+use crate::names::limit;
 
 macro_rules! features {
     ($($name:ident = $value:literal,)*) => {
@@ -77,6 +79,25 @@ fn offered<'r>(
     })
 }
 
+/// The feature whose use a limit counts. There is nothing to set a limit on where
+/// it is not offered. None for what every organization has.
+fn counted_by(kind: &LimitKind) -> Option<&'static str> {
+    match kind.as_str() {
+        limit::AGENT_POSTS
+        | limit::AGENT_REACTIONS
+        | limit::AGENT_INCOMING
+        | limit::AGENT_QUEUED
+        | limit::AGENT_RUN
+        | limit::MEMBER_AGENT_WRITES
+        | limit::MEMBER_MENTIONS
+        | limit::MEMBER_RELAYS
+        | limit::MEMBER_RELAY_ALERTS => Some(AGENTS),
+        limit::MEMBER_ALERTS => Some(NOTIFICATIONS),
+        limit::MEMBER_STORAGE => Some(FILES),
+        _ => None,
+    }
+}
+
 impl Command {
     /// The features it relies on. None for what founds an organization, before
     /// there is a member to offer anything to.
@@ -107,7 +128,10 @@ impl Command {
             Self::React { .. } => vec![REACTIONS],
             Self::MarkRead { .. } => vec![READ_STATE],
             Self::Moderate { .. } => vec![MODERATION],
-            Self::SetLimit { .. } => vec![LIMITS],
+            Self::SetLimit { limit, .. } => {
+                let counts = counted_by(limit);
+                std::iter::once(LIMITS).chain(counts).collect()
+            }
             Self::SetRetention { .. } => vec![RETENTION],
             Self::SetNotifications { .. } | Self::MutePerson { .. } | Self::FollowThread { .. } => {
                 vec![NOTIFICATIONS]

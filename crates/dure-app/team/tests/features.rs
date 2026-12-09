@@ -3,7 +3,7 @@
 
 mod support;
 
-use dure_team::admission::LimitPlace;
+use dure_team::admission::{LIMITS, Limit, LimitPlace};
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::feature::EVERY;
 use dure_team::host::{Acting, Caller, Command, FEATURES, HostFacts, Query, Refusal, Reply};
@@ -225,4 +225,65 @@ fn a_host_says_what_it_offers_and_first_where_someone_stands() {
     for gone in [asked, sent] {
         assert!(matches!(gone, Err(Refusal::Revoked { .. })), "{gone:?}");
     }
+}
+
+/// What a host offers only grows from build to build. A limit that was set, or
+/// anything else that was made, could otherwise not be taken back.
+#[test]
+fn what_was_offered_once_is_offered_for_good() {
+    let file: serde_json::Value =
+        serde_json::from_str(include_str!("../testdata/offered-v1.json")).expect("a document");
+    let offered: Vec<&str> = file["offered"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|name| name.as_str().expect("a name"))
+        .collect();
+    assert_eq!(FEATURES, offered, "one that is new is added to the file");
+}
+
+/// An owner who is not in a private channel does not learn from a limit whether
+/// it is there. What is counted in one conversation counts agents, and a team has
+/// none. What is not is refused before the conversation is looked for.
+#[test]
+fn a_limit_tells_nobody_which_conversations_there_are() {
+    let mut team = harbor();
+    team.add("ada", "organization.owner");
+    team.channel("ada", "plans", Visibility::Private);
+    let set = |kind: &str, place: LimitPlace, to: Option<Limit>| Command::SetLimit {
+        limit: LimitKind::new(kind).expect("a limit"),
+        place,
+        to,
+    };
+    let a_minute = Limit {
+        max: 5,
+        window_ms: Some(60_000),
+    };
+    let not_there = Refusal::InvalidLimit("not_counted_there".into());
+    for spec in LIMITS {
+        let expected = match spec.kind {
+            "member.alerts" => missing("notifications.v1"),
+            "member.storage" => missing("files.v1"),
+            "member.mentions" | "member.relays" | "member.relay_alerts" | "member.agent_writes" => {
+                missing("agents.v1")
+            }
+            kind if kind.contains("agent") => missing("agents.v1"),
+            _ => not_there.clone(),
+        };
+        for to in [Some(a_minute), None] {
+            let told = ["plans", "nowhere"].map(|id| {
+                let id = conversation(id);
+                let place = LimitPlace::Conversation { id };
+                team.run("mina", &set(spec.kind, place, to))
+            });
+            let same = Err(expected.clone());
+            assert_eq!(told, [same.clone(), same], "{}", spec.kind);
+        }
+    }
+    // Nor which people there are, from what is everyone's together.
+    let told = [team.id("theo"), principal("prn-nobody")].map(|id| {
+        let place = LimitPlace::Principal { id };
+        team.run("mina", &set("organization.events", place, None))
+    });
+    assert_eq!(told, [Err(not_there.clone()), Err(not_there)]);
 }
