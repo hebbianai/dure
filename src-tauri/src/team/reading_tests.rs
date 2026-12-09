@@ -1,7 +1,7 @@
 use dure_team::conversation::ConversationKind;
 use dure_team::host::Event;
 use dure_team::id::PrincipalId;
-use dure_team::identity::Place;
+use dure_team::identity::{Place, Use};
 use serde_json::{json, Value};
 
 use super::super::messages::Shown;
@@ -355,6 +355,7 @@ fn a_watch_page_shows_its_checked_messages_and_its_other_events_in_order() {
                 Event::Posted(reply.clone()),
                 Event::Posted(agents.clone()),
             ],
+            &WatchStop::default(),
         )
         .unwrap();
     assert_eq!(shown.dropped, 1);
@@ -388,6 +389,7 @@ fn a_conversation_a_watch_page_tells_of_is_known_from_then_on() {
         .check_events(
             kept,
             vec![Event::Conversation(design.clone()), Event::Posted(posted)],
+            &WatchStop::default(),
         )
         .unwrap();
     assert_eq!(shown.dropped, 0);
@@ -411,8 +413,141 @@ fn a_conversation_a_watch_page_tells_of_is_known_from_then_on() {
     host.then(opens(2, listing(&[&design])));
     host.then(opens(3, messages_page(Vec::new())));
     let shown = client
-        .check_events(kept, vec![Event::Posted(elsewhere), Event::Posted(reply)])
+        .check_events(
+            kept,
+            vec![Event::Posted(elsewhere), Event::Posted(reply)],
+            &WatchStop::default(),
+        )
         .unwrap();
     assert_eq!(shown.events, []);
     assert_eq!(shown.dropped, 2);
+}
+
+#[test]
+fn a_watch_page_reads_the_log_once_and_shows_what_messages_say_of_themselves() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let mut design = conversation(ConversationKind::Channel);
+    design.id = ResourceId::new("design").unwrap();
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let posted = signed(&organization, &general, organization.head(), 1, "hi", None);
+    host.then(opens(3, page(&[])));
+    let shown = client
+        .check_events(
+            kept,
+            vec![
+                Event::Conversation(design.clone()),
+                Event::Posted(agents(&general, 2, "on it")),
+                Event::Posted(agents(&design, 3, "on it too")),
+                // A message never deleted, told as deleted.
+                Event::Deleted(posted.clone()),
+            ],
+            &WatchStop::default(),
+        )
+        .unwrap();
+    assert_eq!(shown.dropped, 0);
+    assert_eq!(asked(&host)[2..], ["members"]);
+    assert!(matches!(
+        shown.events.last(),
+        Some(ShownEvent::Message {
+            change: Change::Posted,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_watch_page_asks_for_few_unknown_conversations_and_nothing_once_stopped() {
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let elsewhere = |n: usize| {
+        let mut conversation = conversation(ConversationKind::Channel);
+        conversation.id = ResourceId::new(format!("c-{n}")).unwrap();
+        Event::Posted(signed(
+            &organization,
+            &conversation,
+            organization.head(),
+            1,
+            "x",
+            None,
+        ))
+    };
+    for uses in 2..2 + MAX_LOOKUPS as u64 {
+        host.then(opens(uses, listing(&[])));
+    }
+    let shown = client
+        .check_events(kept, (0..6).map(elsewhere).collect(), &WatchStop::default())
+        .unwrap();
+    assert_eq!(shown.dropped, 6);
+    assert!(shown.incomplete);
+    assert_eq!(host.seen().len(), 1 + MAX_LOOKUPS);
+
+    // Stopped: nothing is asked.
+    let stop = WatchStop::default();
+    stop.stop();
+    let shown = client
+        .check_events(kept, vec![elsewhere(7)], &stop)
+        .unwrap();
+    assert_eq!(shown.dropped, 1);
+    assert!(shown.incomplete);
+    assert_eq!(host.seen().len(), 0, "nothing more was asked");
+}
+
+#[test]
+fn a_watch_page_that_fails_still_tells_that_the_key_was_used_elsewhere() {
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let general = conversation(ConversationKind::Channel);
+    let mut design = conversation(ConversationKind::Channel);
+    design.id = ResourceId::new("design").unwrap();
+    let in_general = signed(&organization, &general, organization.head(), 1, "x", None);
+    let in_design = signed(&organization, &design, organization.head(), 2, "y", None);
+    host.then(opens(9, listing(&[&general])));
+    host.then(refused(
+        10,
+        json!({ "refused": "busy", "why": { "retryAfterMs": 5 } }),
+    ));
+    let failed = client
+        .check_events(
+            kept,
+            vec![Event::Posted(in_general), Event::Posted(in_design)],
+            &WatchStop::default(),
+        )
+        .unwrap_err();
+    assert_eq!(failed.key_use, Some(Use::Elsewhere));
+}
+
+#[test]
+fn a_reply_in_a_watch_page_is_shown_only_under_the_message_it_answers() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let root = signed(&organization, &general, organization.head(), 4, "q", None);
+    let reply = signed(
+        &organization,
+        &general,
+        organization.head(),
+        5,
+        "a",
+        Some(&root),
+    );
+    let mut another = signed(
+        &organization,
+        &general,
+        organization.head(),
+        4,
+        "else",
+        None,
+    );
+    another.client_id = dure_team::id::ClientId::new("c-other").unwrap();
+    host.then(opens(3, messages_page(vec![another])));
+    let shown = client
+        .check_events(kept, vec![Event::Posted(reply)], &WatchStop::default())
+        .unwrap();
+    assert_eq!(shown.events, []);
+    assert_eq!(shown.dropped, 1);
 }

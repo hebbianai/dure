@@ -20,6 +20,7 @@ use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::lock;
 use super::messages::{Checked, Shown};
 use super::record::Kept;
+use super::watch::WatchStop;
 
 /// The most conversations the app keeps the host's word on, for each
 /// organization. Past it, one it kept goes for each it learns.
@@ -54,6 +55,8 @@ pub struct EventsShown {
     pub dropped: usize,
     /// The host shows another membership than the log this app follows.
     pub conflict: bool,
+    /// Not every message could be checked: the window reads again.
+    pub incomplete: bool,
     /// The most telling of what the host's counts said, when the app asked
     /// the host anything to check them.
     pub key_use: Option<Use>,
@@ -69,12 +72,37 @@ pub enum ShownEvent {
     Other(Event),
 }
 
-/// What happened to a message.
+/// What happened to a message, as it reads now.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Change {
     Posted,
     Edited,
     Deleted,
+}
+
+impl Change {
+    /// What a message as checked says of itself: a signed one by what its
+    /// author signed.
+    fn of(message: &Message) -> Self {
+        if message.deleted_at_ms.is_some() {
+            Self::Deleted
+        } else if message.edited_at_ms.is_some() {
+            Self::Edited
+        } else {
+            Self::Posted
+        }
+    }
+}
+
+/// The most conversations one watch page makes the app look for, beyond
+/// those it knows. Each can take pages of the host's list.
+pub const MAX_LOOKUPS: usize = 4;
+
+/// The message a verdict shows.
+fn shown_message(shown: &Shown) -> &Message {
+    match shown {
+        Shown::Signed { message, .. } | Shown::Agent { message } => message,
+    }
 }
 
 /// A page of messages, as the person may see it.
@@ -249,10 +277,23 @@ impl DeviceClient {
     /// conversation or thread is (D0 8.3, 9.3), and the rest as the core
     /// reads them, in their order.
     ///
-    /// What the page says a conversation is, it is from then on. A reply is
-    /// checked under the message at its root's number, by that message's
-    /// name.
-    pub fn check_events(&self, kept: &Kept, events: Vec<Event>) -> Result<EventsShown, Failed> {
+    /// - What the page says a conversation is, it is from then on.
+    /// - A reply is checked under the message at its root's number, by that
+    ///   message's name.
+    /// - The log is read on at most once for the page.
+    /// - At most [`MAX_LOOKUPS`] conversations the app does not know are
+    ///   looked for.
+    /// - Once `stop` is set, nothing more is asked of the host.
+    ///
+    /// What is left unchecked is dropped, and the page is incomplete.
+    /// Whether a message was posted, edited or deleted is read from it as
+    /// checked, not from the host's word.
+    pub fn check_events(
+        &self,
+        kept: &Kept,
+        events: Vec<Event>,
+        stop: &WatchStop,
+    ) -> Result<EventsShown, Failed> {
         self.keep_conversations(
             kept,
             events.iter().filter_map(|event| match event {
@@ -264,10 +305,10 @@ impl DeviceClient {
         // The messages, by conversation and thread, each with its place.
         let mut groups: Vec<Group> = Vec::new();
         for (at, event) in events.into_iter().enumerate() {
-            let (change, message) = match event {
-                Event::Posted(message) => (Change::Posted, message),
-                Event::Edited(message) => (Change::Edited, message),
-                Event::Deleted(message) => (Change::Deleted, message),
+            let message = match event {
+                Event::Posted(message) | Event::Edited(message) | Event::Deleted(message) => {
+                    message
+                }
                 other => {
                     slots.push(Some(ShownEvent::Other(other)));
                     continue;
@@ -276,10 +317,10 @@ impl DeviceClient {
             slots.push(None);
             let place = (message.conversation.clone(), message.thread_root);
             match groups.iter_mut().find(|group| group.place == place) {
-                Some(group) => group.messages.push((at, change, message)),
+                Some(group) => group.messages.push((at, message)),
                 None => groups.push(Group {
                     place,
-                    messages: vec![(at, change, message)],
+                    messages: vec![(at, message)],
                 }),
             }
         }
@@ -287,43 +328,70 @@ impl DeviceClient {
             events: Vec::new(),
             dropped: 0,
             conflict: false,
+            incomplete: false,
             key_use: None,
         };
+        let told = |failed: Failed, said: Option<Use>| match said {
+            Some(said) => told_too(failed, said),
+            None => failed,
+        };
+        let all: Vec<&Message> = groups
+            .iter()
+            .flat_map(|group| group.messages.iter().map(|(_, message)| message))
+            .collect();
+        if !all.is_empty() && !stop.stopped() {
+            let all: Vec<Message> = all.into_iter().cloned().collect();
+            shown.conflict = self.read_on_for(kept, &all)?;
+        }
+        let mut lookups = 0;
         for Group {
             place: (id, thread),
             messages,
         } in groups
         {
-            let (conversation, listed) = self.conversation(kept, &id)?;
-            shown.key_use = heard(shown.key_use, listed);
+            let (places, messages): (Vec<usize>, Vec<Message>) = messages.into_iter().unzip();
+            let known = self.kept_conversation(kept, &id);
+            let unasked = known.is_none() && (lookups >= MAX_LOOKUPS || stop.stopped());
+            let conversation = if unasked {
+                shown.incomplete = true;
+                None
+            } else if known.is_some() {
+                known
+            } else {
+                lookups += 1;
+                let (conversation, listed) = self
+                    .conversation(kept, &id)
+                    .map_err(|failed| told(failed, shown.key_use))?;
+                shown.key_use = heard(shown.key_use, listed);
+                conversation
+            };
             let root = match (&conversation, thread) {
+                (Some(_), Some(_)) if stop.stopped() => {
+                    shown.incomplete = true;
+                    None
+                }
                 (Some(conversation), Some(seq)) => {
-                    let (root, fetched) = self.root(kept, conversation, seq)?;
+                    let (root, fetched) = self
+                        .root(kept, conversation, seq)
+                        .map_err(|failed| told(failed, shown.key_use))?;
                     shown.key_use = heard(shown.key_use, fetched);
                     root
                 }
                 _ => None,
             };
-            let (places, messages): (Vec<_>, Vec<_>) = messages
-                .into_iter()
-                .map(|(at, change, message)| ((at, change), message))
-                .unzip();
             // A reply with nothing at its root's number is out of place there,
             // and not shown.
             let verdicts = match conversation {
-                Some(conversation) => {
-                    let (verdicts, conflict) =
-                        self.verdicts(kept, &conversation, messages, root.as_ref())?;
-                    shown.conflict |= conflict;
-                    verdicts
-                }
+                Some(conversation) => self
+                    .judge(kept, &conversation, messages, root.as_ref())
+                    .map_err(|failed| told(failed, shown.key_use))?,
                 None => messages.iter().map(|_| None).collect(),
             };
-            for ((at, change), verdict) in places.into_iter().zip(verdicts) {
+            for (at, verdict) in places.into_iter().zip(verdicts) {
                 match verdict {
                     Some(message) => {
                         slots[at] = Some(ShownEvent::Message {
-                            change,
+                            change: Change::of(shown_message(&message)),
                             shown: message,
                         })
                     }
@@ -469,7 +537,7 @@ pub(super) fn heard(said: Option<Use>, also: Option<Use>) -> Option<Use> {
 /// of its threads.
 struct Group {
     place: (ResourceId, Option<u64>),
-    messages: Vec<(usize, Change, Message)>,
+    messages: Vec<(usize, Message)>,
 }
 
 /// A call that failed after an earlier one of the same read said `said`.

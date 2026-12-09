@@ -978,8 +978,9 @@ fn a_window_is_told_a_watch_page_as_this_app_checked_it() {
             Event::Posted(agents),
         ],
         more: true,
+        unread: 0,
     };
-    let PageShown::News(news) = show_page(&client, kept, page) else {
+    let PageShown::News(news) = show_page(&client, kept, page, &WatchStop::default()) else {
         panic!("not removed");
     };
     let written = serde_json::to_value(&news).unwrap();
@@ -994,7 +995,12 @@ fn a_window_is_told_a_watch_page_as_this_app_checked_it() {
     assert_eq!(events[0]["shownAs"], "signed");
     assert_eq!(events[0]["body"], "hello");
     let signed_as = serde_json::to_value(posted.signed.as_ref().unwrap()).unwrap();
-    for field in signed_as.as_object().unwrap().keys() {
+    for field in signed_as
+        .as_object()
+        .unwrap()
+        .keys()
+        .chain(["device".into()].iter())
+    {
         assert!(events[0].get(field).is_none(), "{field} reached the window");
     }
     assert_eq!(
@@ -1020,9 +1026,60 @@ fn a_watch_page_that_finds_this_device_removed_ends_the_watch() {
         gap: false,
         events: vec![Event::Posted(agents(&general, 1, "on it"))],
         more: false,
+        unread: 0,
     };
     assert!(matches!(
-        show_page(&client, &organization.member.kept, page),
+        show_page(
+            &client,
+            &organization.member.kept,
+            page,
+            &WatchStop::default()
+        ),
         PageShown::Removed
     ));
+}
+
+#[test]
+fn a_watch_page_that_could_not_be_checked_is_an_empty_gap_and_the_watch_goes_on() {
+    use super::super::test_host::{conversation, signed};
+    use dure_team::host::Event;
+    let organization = Organization::new();
+    let (host, client) = super::super::test_host::following(&organization);
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let posted = signed(
+        &organization,
+        &general,
+        organization.head(),
+        1,
+        "hello",
+        None,
+    );
+    host.then(refused(
+        2,
+        json!({ "refused": "busy", "why": { "retryAfterMs": 5 } }),
+    ));
+    let page = WatchedPage {
+        gap: false,
+        events: vec![Event::Posted(posted)],
+        more: true,
+        unread: 2,
+    };
+    let PageShown::News(news) = show_page(
+        &client,
+        &organization.member.kept,
+        page,
+        &WatchStop::default(),
+    ) else {
+        panic!("a page that could not be checked ends nothing");
+    };
+    assert_eq!(
+        news,
+        [TeamWatchNews::Watched {
+            gap: true,
+            events: Vec::new(),
+            more: true,
+            dropped: 2,
+            conflict: false,
+        }]
+    );
 }

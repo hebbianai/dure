@@ -25,6 +25,7 @@ fn told(seq: u64, gap: bool) -> WatchNews {
             through: seq,
         }],
         more: false,
+        unread: 0,
     })
 }
 
@@ -496,9 +497,81 @@ fn a_watch_without_a_cursor_starts_with_a_gap_also_when_nothing_happened() {
         gap: true,
         events: Vec::new(),
         more: false,
+        unread: 0,
     });
     assert_eq!(
         pages,
         [&empty_gap, &told(2, false), &told(4, true), &told(5, false)]
     );
+}
+
+#[test]
+fn an_event_this_build_cannot_read_makes_a_gap_and_the_watch_goes_on() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    let mut bad = document(2);
+    bad["events"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "event": "posted", "conversation": "not an id!" }));
+    bad["cursor"] = json!("c-2");
+    let mut long = document(4);
+    long["events"] = json!(vec![
+        json!({ "event": "purged", "conversation": "general", "through": 4 });
+        MAX_EVENTS + 10
+    ]);
+    long["cursor"] = json!("c-4");
+    let frame_of = |document: Value| {
+        Ok(WatchFrame::Watched(frame(
+            json!({ "frame": "watched", "document": document }),
+        )))
+    };
+    host.then_watch(streams(
+        1,
+        vec![
+            watched("c-1"),
+            frame_of(bad),
+            watched("c-3"),
+            frame_of(long),
+            Err(refusal(revoked())),
+        ],
+    ));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    let pages: Vec<&WatchedPage> = watched
+        .news
+        .iter()
+        .filter_map(|told| match told {
+            WatchNews::Watched(page) => Some(page),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pages.len(), 4, "{pages:?}");
+    // The event it reads stays; the other is counted, and the page is a gap.
+    assert!(pages[1].gap);
+    assert_eq!(pages[1].events.len(), 1);
+    assert_eq!(pages[1].unread, 1);
+    assert!(!pages[2].gap);
+    // No more than a page holds.
+    assert!(pages[3].gap);
+    assert_eq!(pages[3].events.len(), MAX_EVENTS);
+    assert_eq!(pages[3].unread, 10);
+    // All on one stream.
+    assert_eq!(cursors(&host), [None]);
+}
+
+#[test]
+fn every_stream_opened_without_a_cursor_owes_a_gap() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    // The first stream ends before anything came: still no cursor.
+    host.then_watch(streams(
+        1,
+        vec![Err(HubClientError::Unreachable("gone".into()))],
+    ));
+    host.then_watch(streams(2, vec![watched("c-2"), Err(refusal(revoked()))]));
+
+    let watched = watch(&member, &host, &WatchStop::default(), |_| true);
+    assert!(watched.news.contains(&told(2, true)), "{:?}", watched.news);
+    assert_eq!(cursors(&host), [None, None]);
 }

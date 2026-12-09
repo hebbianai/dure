@@ -76,15 +76,22 @@ impl DeviceClient {
         messages: Vec<Message>,
         root: Option<&Message>,
     ) -> Result<(Vec<Option<Shown>>, bool), Failed> {
-        let Some(place) = Place::of(conversation) else {
+        if Place::of(conversation).is_none() {
             // A conversation of a kind or with parties that contradict each
             // other: nothing in it names anyone.
             return Ok((messages.iter().map(|_| None).collect(), false));
-        };
-        // The log is read on first when a message names an entry beyond it,
-        // since what it does not reach is not shown. It is also read on when
-        // a message claims no signature: only the log as the host has it now
-        // says whether its author is a person, also one who joined since.
+        }
+        let conflict = self.read_on_for(kept, &messages)?;
+        let verdicts = self.judge(kept, conversation, messages, root)?;
+        Ok((verdicts, conflict))
+    }
+
+    /// Reads the log on first when one of `messages` needs it: one names an
+    /// entry beyond the log, since what the log does not reach is not shown;
+    /// or one claims no signature, since only the log as the host has it now
+    /// says whether its author is a person, also one who joined since. Says
+    /// whether the host shows another membership.
+    pub(super) fn read_on_for(&self, kept: &Kept, messages: &[Message]) -> Result<bool, Failed> {
         let followed = self.followed(kept)?;
         let read_on = {
             let head = lock(&followed).log_head();
@@ -93,20 +100,34 @@ impl DeviceClient {
                 None => true,
             })
         };
-        let mut conflict = false;
-        if read_on {
-            match self.follow(kept)? {
-                Reading::Removed => return Err(ClientError::Removed.into()),
-                // A log that does not reach what this app followed: the host
-                // shows less membership than the app saw.
-                Reading::Conflict { .. }
-                | Reading::Broken {
-                    why: Why::Behind, ..
-                } => conflict = true,
-                Reading::Read { .. } | Reading::Broken { .. } => {}
-            }
+        if !read_on {
+            return Ok(false);
         }
+        match self.follow(kept)? {
+            Reading::Removed => Err(ClientError::Removed.into()),
+            // A log that does not reach what this app followed: the host
+            // shows less membership than the app saw.
+            Reading::Conflict { .. }
+            | Reading::Broken {
+                why: Why::Behind, ..
+            } => Ok(true),
+            Reading::Read { .. } | Reading::Broken { .. } => Ok(false),
+        }
+    }
 
+    /// Each message's verdict by the log as this app follows it now, which
+    /// it does not read on: what may be shown of it, or nothing.
+    pub(super) fn judge(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        messages: Vec<Message>,
+        root: Option<&Message>,
+    ) -> Result<Vec<Option<Shown>>, Failed> {
+        let Some(place) = Place::of(conversation) else {
+            return Ok(messages.iter().map(|_| None).collect());
+        };
+        let followed = self.followed(kept)?;
         let joined = kept.joined();
         let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
         let followed = lock(&followed);
@@ -149,7 +170,7 @@ impl DeviceClient {
                 None => None,
             });
         }
-        Ok((verdicts, conflict))
+        Ok(verdicts)
     }
 }
 

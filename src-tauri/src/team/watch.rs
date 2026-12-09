@@ -15,8 +15,9 @@ use dure_hub_client::team::WatchFrame;
 use dure_hub_client::{Backoff, HubClientError};
 use dure_hub_protocol::team::MAX_TEAM_SMALL_BYTES;
 use dure_team::frame::{Cursor, FromHost, ToHost};
-use dure_team::host::{Event, Watched};
+use dure_team::host::{Event, MAX_EVENTS};
 use dure_team::identity::Use;
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::client::{written, ClientError, DeviceClient, Failed, Watching};
@@ -41,10 +42,13 @@ pub enum WatchNews {
 #[derive(Debug, PartialEq)]
 pub struct WatchedPage {
     /// The watcher was away: it reads again whatever it shows. Always so at
-    /// the start of a watch without a cursor, whatever the host says.
+    /// the start of a watch without a cursor, whatever the host says, and
+    /// when not every event could be read.
     pub gap: bool,
     pub events: Vec<Event>,
     pub more: bool,
+    /// Events this build could not read, or more than a page holds.
+    pub unread: usize,
 }
 
 /// Why a watch ended.
@@ -260,6 +264,7 @@ fn read(
                 gap: true,
                 events: Vec::new(),
                 more: false,
+                unread: 0,
             }),
         };
         if let Some(page) = page {
@@ -269,20 +274,46 @@ fn read(
     }
 }
 
+/// A `watched` document with its events not read yet.
+#[derive(Deserialize)]
+struct Unread {
+    gap: bool,
+    events: Vec<Value>,
+    cursor: Cursor,
+    more: bool,
+}
+
 /// A `watched` frame's page, and the cursor taken out of it.
+///
+/// Its events are read one by one, at most as many as a page holds. One
+/// this build cannot read, or one past that, is left out and makes the page
+/// a gap: the watch goes on from the cursor, and the window reads again.
 fn watched(frame: &[u8]) -> Option<(Cursor, Option<WatchedPage>)> {
     let FromHost::Watched { document } =
-        serde_json::from_slice::<FromHost<Watched, Value>>(frame).ok()?
+        serde_json::from_slice::<FromHost<Unread, Value>>(frame).ok()?
     else {
         return None;
     };
-    let Watched {
+    let Unread {
         gap,
-        events,
+        events: written,
         cursor,
         more,
     } = document;
-    Some((cursor, Some(WatchedPage { gap, events, more })))
+    let total = written.len();
+    let events: Vec<Event> = written
+        .into_iter()
+        .take(MAX_EVENTS)
+        .filter_map(|event| serde_json::from_value(event).ok())
+        .collect();
+    let unread = total - events.len();
+    let page = WatchedPage {
+        gap: gap || unread > 0,
+        events,
+        more,
+        unread,
+    };
+    Some((cursor, Some(page)))
 }
 
 fn quiet(frame: &[u8]) -> Option<Cursor> {

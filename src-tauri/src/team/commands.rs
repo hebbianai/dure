@@ -188,8 +188,13 @@ enum PageShown {
 /// A watch page as a window is told it, its messages checked first. A
 /// page that could not be checked is told as a gap with nothing in it: the
 /// window reads again, through what this app checks.
-fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage) -> PageShown {
-    let WatchedPage { gap, events, more } = page;
+fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage, stop: &WatchStop) -> PageShown {
+    let WatchedPage {
+        gap,
+        events,
+        more,
+        unread,
+    } = page;
     let mut news = Vec::new();
     let mut key_use_told = |key_use: Option<Use>| {
         if let Some(key_use) = key_use.filter(|key_use| *key_use != Use::Own) {
@@ -198,14 +203,14 @@ fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage) -> PageShown
             });
         }
     };
-    let watched = match client.check_events(kept, events) {
+    let watched = match client.check_events(kept, events, stop) {
         Ok(shown) => {
             key_use_told(shown.key_use);
             TeamWatchNews::Watched {
-                gap,
+                gap: gap || shown.incomplete,
                 events: shown.events.into_iter().map(shown_event).collect(),
                 more,
-                dropped: shown.dropped,
+                dropped: shown.dropped + unread,
                 conflict: shown.conflict,
             }
         }
@@ -219,7 +224,7 @@ fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage) -> PageShown
                 gap: true,
                 events: Vec::new(),
                 more,
-                dropped: 0,
+                dropped: unread,
                 conflict: false,
             }
         }
@@ -1008,14 +1013,16 @@ async fn watch<R: Runtime>(
                             key_use: key_use.into(),
                         }],
                         WatchNews::Silent => vec![TeamWatchNews::Silent],
-                        WatchNews::Watched(page) => match show_page(&device.client, &kept, page) {
-                            PageShown::News(news) => news,
-                            PageShown::Removed => {
-                                gone = true;
-                                shared.stop.stop();
-                                return;
+                        WatchNews::Watched(page) => {
+                            match show_page(&device.client, &kept, page, &shared.stop) {
+                                PageShown::News(news) => news,
+                                PageShown::Removed => {
+                                    gone = true;
+                                    shared.stop.stop();
+                                    return;
+                                }
                             }
-                        },
+                        }
                     };
                     for told in &told {
                         if !shared.tell(told) {
