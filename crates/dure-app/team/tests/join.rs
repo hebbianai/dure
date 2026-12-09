@@ -96,14 +96,14 @@ fn a_hello_says_how_the_host_is_reached_and_what_it_speaks() {
     let team = Team::founded("mina");
     let hello = team.hello("mina").expect("greeted");
     assert_eq!(hello.host, team.host.route().clone());
-    for feature in ["members.v1", "join.v1", "conversations.read.v1"] {
+    for feature in ["signatures.v1", "members.v1", "join.v1"] {
         assert!(
             hello.features.iter().any(|spoken| spoken == feature),
             "{feature}"
         );
     }
     // What nothing here does yet is not promised.
-    for feature in ["signatures.v1", "agents.v1", "files.v1"] {
+    for feature in ["agents.v1", "files.v1"] {
         assert!(
             !hello.features.iter().any(|spoken| spoken == feature),
             "{feature}"
@@ -159,7 +159,10 @@ fn someone_who_waits_is_answered_hello_and_their_reveal_and_nothing_else() {
         search(Some(general())),
         Query::Notifications,
         Query::Granted { resource: harbor() },
-        Query::Watch { after: 0, limit: 1 },
+        Query::Watch {
+            cursor: None,
+            limit: 1,
+        },
         Query::Audit { after: 0, limit: 1 },
     ] {
         assert_eq!(team.ask("eve", &query), Err(waits.clone()), "{query:?}");

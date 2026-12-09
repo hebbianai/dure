@@ -1,3 +1,10 @@
+// What people's apps sign, and the keys they sign with: the core's own, so
+// that both crates' tests mean the same by a signature.
+#[path = "../../../team/tests/support/app.rs"]
+mod app;
+#[path = "../../../team/tests/support/keys.rs"]
+mod keys;
+
 mod differential;
 mod file;
 mod members;

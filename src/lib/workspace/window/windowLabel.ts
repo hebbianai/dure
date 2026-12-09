@@ -1,7 +1,7 @@
 import type { Space } from "@/types";
 
 const MAIN_WINDOW_LABEL = "main";
-/** Must match the `win-*` capability glob in capabilities/default.json. */
+/** Must match the `win-*` capability globs in src-tauri/capabilities/. */
 export const SECONDARY_WINDOW_LABEL_PREFIX = "win-";
 
 const WINDOW_LABEL = /^[A-Za-z0-9_-]{1,128}$/;
@@ -14,8 +14,10 @@ export function popoutWindowLabel(desktopId: string): string {
 	return label;
 }
 
-/** A full workspace window: main, or one openDesktopWindow minted
- *  (`win-<time>-<n>`) when a desktop tab was torn out. */
+/** A full workspace window by its label's shape: main, or `win-<time>-<n>`,
+ *  the label the native app mints when a desktop tab is torn out. Any page
+ *  may name a window like this, so a native command meant only for full
+ *  windows checks the native record instead (src-tauri full_window.rs). */
 export function isFullDesktopWindowLabel(label: string): boolean {
 	return label === MAIN_WINDOW_LABEL || /^win-\d+-\d+$/.test(label);
 }

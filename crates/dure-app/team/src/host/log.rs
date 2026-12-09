@@ -137,6 +137,7 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
         Change::Purge {
             conversation,
             through,
+            ..
         } => Some(Happened::Purged {
             conversation: conversation.clone(),
             through: *through,

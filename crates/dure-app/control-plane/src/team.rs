@@ -4,7 +4,7 @@
 //! The rules are `dure-team`'s and the storage is `dure-team-sqlite`'s. This
 //! module gives them what only a running host has: where organizations are
 //! kept (`home.rs`), the time, new ids and the check of a signature
-//! (`ports.rs`), and the one way a request reaches an organization
+//! (`ports.rs`), what seals a watcher's cursor (`cursor.rs`), and the one way a request reaches an organization
 //! (`host.rs`).
 //!
 //! # Under the phone hub's host lock
@@ -18,12 +18,15 @@
 //! store still holds its file; the next host then opens that organization
 //! when it is next asked for.
 
+mod attested;
+mod cursor;
 mod home;
 mod host;
 mod ports;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use attested::SignedCommand;
 pub(crate) use home::TeamHome;
-pub(crate) use host::TeamHost;
+pub(crate) use host::{Listed, State, TeamHost, TeamHostError};
 pub(crate) use ports::system_clock;

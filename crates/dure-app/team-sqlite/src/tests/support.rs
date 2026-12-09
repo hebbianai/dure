@@ -12,15 +12,17 @@ use dure_team::id::{
     ClientId, DeviceId, OrgId, PrincipalId, PrincipalKind, RelationId, ResourceId, ResourceKind,
     RoleName,
 };
-use dure_team::memory::{Ids, MemoryHost, NoKeys};
+use dure_team::identity::LogHead;
+use dure_team::member::Charter;
+use dure_team::memory::{Ids, MemoryHost, NoKeys, PlainCursors};
 use dure_team::policy::{Attested, Condition, Context, Policy, RelationRow, SetRef, Subject};
-use dure_team::principal::{
-    DeviceFacts, OrganizationFacts, OrganizationKind, PrincipalFacts, Standing,
-};
+use dure_team::principal::{DeviceFacts, OrganizationKind, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
 use rusqlite::params;
 use tempfile::TempDir;
 
+use super::app;
+use super::keys::TestKeys;
 use crate::error::StoreError;
 use crate::row;
 use crate::store::{Organization, Ports, TeamStore};
@@ -75,6 +77,11 @@ const EVERYONE: &[Someone] = &[
 ];
 
 impl Someone {
+    /// Whether the membership log let them in: a person who is here.
+    fn is_member(&self) -> bool {
+        self.owner.is_none() && self.standing == Standing::Active
+    }
+
     fn facts(&self) -> PrincipalFacts {
         let kind = match self.owner {
             Some(_) => PrincipalKind::AGENT,
@@ -211,6 +218,7 @@ pub(super) fn post(conversation: &ResourceId, thread: Option<u64>, body: &str) -
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: client("post", body),
+        signed: None,
     }
 }
 
@@ -220,6 +228,7 @@ pub(super) fn quiet_ports() -> Ports {
     Ports {
         stored: Box::new(|_| {}),
         keys: Box::new(NoKeys),
+        cursors: Box::new(PlainCursors),
         route: Route {
             server_id: "team-hub".to_string(),
             relay: "relay.example:443".to_string(),
@@ -241,6 +250,7 @@ impl Runner {
                 let told = &mut told.lock().expect("no test fails here");
                 told.extend(stored.changes);
             }),
+            keys: Box::new(TestKeys::default()),
             ..quiet_ports()
         }
     }
@@ -257,13 +267,14 @@ pub(super) async fn harbor(directory: &TempDir) -> TeamStore {
 }
 
 pub(super) async fn harbor_run_by(directory: &TempDir, runner: &Runner) -> TeamStore {
-    let facts = OrganizationFacts {
-        kind: OrganizationKind::Team,
-        person: None,
-    };
-    let store = TeamStore::create(directory.path(), org(HARBOR), facts, runner.ports())
-        .await
-        .expect("Harbor is created");
+    let made = TeamStore::found(directory.path(), org(HARBOR), runner.ports(), |_, _| {
+        Served {
+            answer: Ok(()),
+            changes: on_record(),
+            effects: Vec::new(),
+        }
+    });
+    let (store, ()) = made.await.expect("stored").expect("Harbor is founded");
     in_a_hurry(&store).await;
     store.with(|harbor| seed(&harbor.connection)).await;
     stored(&store, founding()).await.expect("the first rows");
@@ -286,11 +297,38 @@ async fn in_a_hurry(store: &TeamStore) {
     store.with(set).await.expect("a pragma");
 }
 
-/// The people and devices no change writes yet, straight into the tables.
+/// Harbor as Mina founded it: everyone who is in it, let in by her, and the
+/// devices they have, each with its person's word.
+fn on_record() -> Vec<Change> {
+    let organization = org(HARBOR);
+    let mina = principal("prn-mina");
+    let mut changes = vec![Change::Found(Charter {
+        name: "Harbor".to_string(),
+        kind: OrganizationKind::Team,
+        root: mina.clone(),
+    })];
+    let mut head = LogHead::START;
+    for someone in EVERYONE.iter().filter(|someone| someone.is_member()) {
+        let person = principal(someone.id);
+        let (let_in, then) = app::let_in(&organization, head, &mina, &person, someone.roles[0]);
+        changes.extend(let_in);
+        head = then;
+        let theirs = DEVICES.iter().filter(|(_, of, ..)| *of == someone.id);
+        changes.extend(theirs.map(|(id, ..)| {
+            let id = DeviceId::new(*id).expect("a device id");
+            app::certify(&organization, &person, &id, KeystoreClass::OS_BOUND)
+        }));
+    }
+    changes
+}
+
+/// Everyone and every device in the standing a test finds them in, straight
+/// into the tables: what no change writes.
 fn seed(connection: &rusqlite::Connection) {
     for someone in EVERYONE {
-        let insert = "INSERT INTO principal (id, kind, standing, owner, expires_at_ms)
-                      VALUES (?1, ?2, ?3, ?4, ?5)";
+        let put = "INSERT INTO principal (id, kind, standing, owner, expires_at_ms)
+                   VALUES (?1, ?2, ?3, ?4, ?5)
+                   ON CONFLICT (id) DO UPDATE SET standing = ?3, expires_at_ms = ?5";
         let facts = someone.facts();
         let standing = row::name(&facts.standing).expect("a name");
         let owner = facts.owner.as_ref().map(PrincipalId::as_str);
@@ -301,14 +339,15 @@ fn seed(connection: &rusqlite::Connection) {
             owner,
             facts.expires_at_ms
         ];
-        connection.execute(insert, values).expect("someone");
+        connection.execute(put, values).expect("someone");
     }
     for (id, of, standing, until_ms) in DEVICES {
-        let insert = "INSERT INTO device (id, principal, standing, expires_at_ms, keystore)
-                      VALUES (?1, ?2, ?3, ?4, ?5)";
+        let put = "INSERT INTO device (id, principal, standing, expires_at_ms, keystore)
+                   VALUES (?1, ?2, ?3, ?4, ?5)
+                   ON CONFLICT (id) DO UPDATE SET standing = ?3, expires_at_ms = ?4";
         let standing = row::name(standing).expect("a name");
         let values = params![id, of, standing, until_ms, KeystoreClass::OS_BOUND];
-        connection.execute(insert, values).expect("a device");
+        connection.execute(put, values).expect("a device");
     }
 }
 
@@ -334,6 +373,23 @@ pub(super) async fn stored(store: &TeamStore, changes: Vec<Change>) -> Result<()
     written
         .await
         .map(|answer| answer.expect("not asked of the rules"))
+}
+
+/// `command` as the app of its caller sends it, with what they write signed.
+pub(super) fn sign(facts: &dyn HostFacts, caller: &Caller, command: Command) -> Command {
+    let key = app::device_key(&caller.principal);
+    app::sign(facts, &org(HARBOR), caller, &key, command)
+}
+
+/// Sends a command to the store as the app of its caller does.
+pub(super) async fn run(
+    store: &TeamStore,
+    caller: Caller,
+    command: Command,
+) -> Result<Result<Reply, Refusal>, StoreError> {
+    let asks = caller.clone();
+    let command = look(store, move |facts| sign(facts, &asks, command)).await?;
+    store.run(caller, command).await
 }
 
 /// Looks at the store through the core's own lookups.
@@ -371,11 +427,8 @@ impl Both {
         // compared.
         let ids = Ids::default();
         store.with(count_with(&ids)).await;
-        let organization = OrganizationFacts {
-            kind: OrganizationKind::Team,
-            person: None,
-        };
-        let mut memory = MemoryHost::new(org(HARBOR), organization);
+        let mut memory = MemoryHost::empty(org(HARBOR)).with_keys(Arc::new(TestKeys::default()));
+        memory.apply(on_record());
         for someone in EVERYONE {
             let policy = memory.policy_facts();
             policy.add_principal(principal(someone.id), someone.facts());
@@ -409,11 +462,14 @@ impl Both {
         self.runner.told();
     }
 
+    /// Sends a command as the app of its caller does, with what they write
+    /// signed.
     pub(super) async fn run(
         &mut self,
         caller: &Caller,
         command: &Command,
     ) -> Result<Reply, Refusal> {
+        let command = &sign(&self.memory, caller, command.clone());
         let expected = self.memory.run(&self.policy, caller, command);
         let answer = self
             .store

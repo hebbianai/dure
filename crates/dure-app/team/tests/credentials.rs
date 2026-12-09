@@ -4,24 +4,35 @@
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use dure_team::conversation::{Conversation, ConversationKind, Visibility};
+use dure_team::host::{self, Command, HostFacts, Reply};
 use dure_team::id::{
-    ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId, ResourceId, RoleName,
+    ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId, PrincipalKind, ResourceId,
+    ResourceKind, RoleName,
 };
 use dure_team::identity::{
     Attestation, Broken, Change, Commitment, CommittedJoin, Content, Credential, DeviceCertificate,
     Entry, EntryHash, Gone, HostFingerprint, IdentityKeys, Introduction, InvalidEntry, Invitation,
     InviteStatement, JoinAnswer, JoinCode, Joiner, JoinerKeys, KeyUnavailable, LogEntry, LogHead,
     LoggedPerson, Malformed, Member, MemberDevice, Membership, MembershipLog, MessageName,
-    MessageSignature, NotSigned, Opener, PersonRef, Place, PublicKey, Random, Seen, SentCommand,
-    Session, Signature, Signed, SigningInput, Statement, Trust, Unverified, Version, Written,
+    MessageSignature, NotSigned, Opener, PersonRef, Place, PublicKey, Random, RootName, Seen,
+    SentCommand, Session, Signature, Signed, SigningInput, Statement, Trust, Unverified, Version,
+    Written,
 };
+use dure_team::member::{Charter, Device, Person};
+use dure_team::memory::MemoryHost;
+use dure_team::policy::{Attested, Policy, RelationRow};
+use dure_team::principal::{OrganizationKind, PrincipalFacts, Standing};
+use dure_team::resource::{ResourceRef, Scope};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use support::keys::TestKeys;
+use support::member::on_device;
+use support::world::row_on;
 
 // --- The file ---------------------------------------------------------------
 
@@ -41,11 +52,41 @@ struct Vectors {
     entries: Vec<Offered>,
     readings: Vec<Reading>,
     messages: Vec<Served>,
+    devices: Vec<DeviceCertificate>,
+    hosted: Vec<Hosted>,
     removals: Vec<Proof>,
     introductions: Vec<Introduced>,
     invites: Vec<Invited>,
     answers: Vec<Answered>,
     signatures: Vec<Made>,
+}
+
+/// A command that a device sends to a host, as it travels.
+#[derive(Deserialize)]
+struct Sent {
+    from: From,
+    command: Value,
+}
+
+#[derive(Deserialize)]
+struct From {
+    principal: PrincipalId,
+    device: DeviceId,
+}
+
+/// What a host answers to one, after it took others.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Hosted {
+    case: String,
+    log: EntryHash,
+    /// The name of an agent's message that is there already.
+    agent_starts: Option<RootName>,
+    before: Vec<Sent>,
+    #[serde(flatten)]
+    sent: Sent,
+    refused: Option<Value>,
+    kept: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -200,7 +241,7 @@ struct Message {
     name: MessageName,
     place: ServedIn,
     head: LogHead,
-    thread_root: Option<MessageName>,
+    thread_root: Option<RootName>,
     #[serde(flatten)]
     content: Option<Said>,
 }
@@ -811,6 +852,175 @@ fn a_message_is_checked_from_the_root_key_down() {
     assert_eq!(found.len(), 9, "every result has a case: {found:?}");
 }
 
+/// The host of the file's organization, with the log that ends with `newest`.
+/// Everyone it ever had was in both conversations.
+fn host_of(vectors: &Vectors, newest: &EntryHash) -> MemoryHost {
+    let organization = &vectors.organization;
+    let mut host = MemoryHost::empty(organization.clone()).with_keys(Arc::new(vectors.file_keys()));
+    host.apply(vec![host::Change::Found(Charter {
+        name: "Harbor".to_string(),
+        kind: OrganizationKind::Team,
+        root: principal("prn-mina"),
+    })]);
+    let [general, direct] = [
+        ("cnv-general", None),
+        ("cnv-dm-7", Some(["prn-mina", "prn-theo"])),
+    ]
+    .map(|(id, parties)| Conversation {
+        id: ResourceId::new(id).expect("an id"),
+        kind: parties.map_or(ConversationKind::Channel, |_| ConversationKind::Dm),
+        visibility: parties.map_or(Visibility::Open, |_| Visibility::Private),
+        name: parties.is_none().then(|| "general".to_string()),
+        parties: parties.map(|two| two.map(principal)),
+        last_seq: 0,
+        purged_through: 0,
+    });
+    let places = [general.id.clone(), direct.id.clone()];
+    host.apply(vec![
+        host::Change::PutConversation(general),
+        host::Change::PutConversation(direct),
+    ]);
+    for entry in vectors.entries_to(newest) {
+        let hash = entry.hash(organization).expect("a known change");
+        if let Change::Member { member, .. } = &entry.statement.change {
+            host.apply(vec![on_record(organization, member)]);
+            let theirs = vectors.devices.iter();
+            let theirs = theirs.filter(|it| it.statement.principal == member.principal);
+            host.apply(theirs.map(certified).collect());
+            let on = ResourceRef::new(
+                Scope::Organization(organization.clone()),
+                ResourceKind::new("organization").expect("a kind"),
+                ResourceId::of_organization(organization),
+            );
+            let role = RelationRow {
+                object: on,
+                role: member.role.clone(),
+                ..row_on(
+                    &format!("r-{}", member.principal),
+                    &member.principal,
+                    "conversation.member",
+                    "cnv-general",
+                )
+            };
+            host.policy_facts().add_row(role);
+            for place in &places {
+                let id = format!("r-{}-{place}", member.principal);
+                let row = row_on(
+                    &id,
+                    &member.principal,
+                    "conversation.member",
+                    place.as_str(),
+                );
+                host.policy_facts().add_row(row);
+            }
+        }
+        let entry = Box::new(entry.clone());
+        host.apply(vec![host::Change::Record { entry, hash }]);
+    }
+    host
+}
+
+/// A message that nobody signed, the first in the channel.
+fn agent_message(name: &RootName) -> host::Change {
+    let message = serde_json::json!({
+        "id": "msg-agent",
+        "conversation": "cnv-general",
+        "seq": 1,
+        "author": name.principal,
+        "onBehalfOf": [],
+        "body": "May I?",
+        "mentions": [],
+        "clientId": name.client_id,
+        "createdAtMs": 0,
+    });
+    host::Change::AppendMessage(read(&message))
+}
+
+fn on_record(organization: &OrgId, member: &Member) -> host::Change {
+    host::Change::AddPerson {
+        facts: PrincipalFacts {
+            scope: Scope::Organization(organization.clone()),
+            kind: PrincipalKind::new(PrincipalKind::PERSON).expect("a kind"),
+            standing: Standing::Pending,
+            owner: None,
+            expires_at_ms: None,
+        },
+        person: Box::new(Person {
+            id: member.principal.clone(),
+            key: member.person_key,
+            handle: member.handle.clone(),
+            display_name: member.display_name.clone(),
+            role: member.role.clone(),
+            came: None,
+            gone: None,
+            join: None,
+        }),
+    }
+}
+
+fn certified(certificate: &DeviceCertificate) -> host::Change {
+    let device = certificate.statement.clone();
+    host::Change::AddDevice(Device {
+        id: device.device,
+        principal: device.principal,
+        key: device.device_key,
+        kind: device.device_kind,
+        keystore: device.keystore_class,
+        added_at_ms: 0,
+        uses: 0,
+        certificate: Some(certificate.clone()),
+    })
+}
+
+/// What people's devices send, with signatures that Ed25519 made: a host takes
+/// it, keeps the signature as it came, or says what is wrong with it.
+#[test]
+fn a_host_takes_what_its_author_signed_and_nothing_else() {
+    let vectors = Vectors::load();
+    let policy = Policy::v1();
+    let mut refusals = BTreeSet::new();
+    for case in &vectors.hosted {
+        let mut host = host_of(&vectors, &case.log);
+        if let Some(agents) = &case.agent_starts {
+            host.apply(vec![agent_message(agents)]);
+        }
+        let mut sends = |sent: &Sent| {
+            let caller = on_device(&sent.from.principal, &sent.from.device, Attested::No);
+            let command: Command = read(&sent.command);
+            // It is written as the contract has it, whoever writes it.
+            let written = serde_json::to_value(&command).expect("encodes");
+            if sent.command.get("signature").is_some() {
+                assert_eq!(written, sent.command, "{}", case.case);
+            }
+            host.run(&policy, &caller, &command)
+        };
+        for earlier in &case.before {
+            sends(earlier).unwrap_or_else(|no| panic!("{}: {no:?}", case.case));
+        }
+        let answer = sends(&case.sent);
+        let refused = answer.as_ref().err().map(|refusal| {
+            let refusal = serde_json::to_value(refusal).expect("encodes");
+            refusals.insert(refusal["refused"].to_string());
+            refusal
+        });
+        assert_eq!(refused, case.refused, "{}", case.case);
+        let Some(kept) = &case.kept else {
+            continue;
+        };
+        let seq = match answer {
+            Ok(Reply::Posted { seq, .. }) => seq,
+            _ => case.sent.command["seq"].as_u64().expect("a message"),
+        };
+        let place: ResourceId = read(&case.sent.command["conversation"]);
+        let message = host.message(&place, seq).expect("the message");
+        let served = serde_json::to_value(message).expect("encodes");
+        for part in ["device", "sentAtMs", "log", "signature"] {
+            assert_eq!(served.get(part), kept.get(part), "{}: {part}", case.case);
+        }
+    }
+    assert_eq!(refusals.len(), 5, "each refusal has a case: {refusals:?}");
+}
+
 #[test]
 fn an_app_drops_its_keys_only_when_an_owner_took_its_person_out() {
     let vectors = Vectors::load();
@@ -1160,7 +1370,7 @@ fn the_bytes_are_those_of_the_contract_s_worked_example() {
     );
 
     let posted = message_name("prn-theo", "mdev-theo1", "c-0001");
-    let root = message_name("prn-mina", "mdev-mina1", "c-0042");
+    let root = RootName::from(message_name("prn-mina", "mdev-mina1", "c-0042"));
     let conversation = |id: &str| ResourceId::new(id).expect("valid");
     let (general, direct) = (conversation("cnv-general"), conversation("cnv-dm-7"));
     let channel = Place::Channel {
@@ -1171,7 +1381,7 @@ fn the_bytes_are_those_of_the_contract_s_worked_example() {
         conversation: &direct,
         parties: &[principal("prn-theo"), principal("prn-mina")],
     };
-    let cases: [(Place<'_>, Option<&MessageName>, &[&str], &str); 4] = [
+    let cases: [(Place<'_>, Option<&RootName>, &[&str], &str); 4] = [
         (
             channel,
             None,

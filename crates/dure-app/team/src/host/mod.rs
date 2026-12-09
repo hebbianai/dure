@@ -32,6 +32,7 @@ mod read;
 mod retention;
 mod search;
 mod serve;
+mod signed;
 mod staged;
 mod watch;
 
@@ -58,7 +59,11 @@ pub use read::{Listed, MAX_MENTIONS_COUNTED};
 pub use retention::swept;
 pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
 pub use serve::{Served, serve_command, serve_query};
-pub use watch::{Event, MAX_BEHIND, Sent, Watched};
+pub use signed::{SignedDelete, SignedEdit, SignedPost};
+pub use watch::{
+    CURSOR_LASTS_MS, CursorAt, CursorFor, Cursors, Event, MAX_EVENTS, MAX_EVENTS_BYTES, Watched,
+    log_keeps,
+};
 
 use crate::id::{Action, DeviceId, OrgId, PrincipalId, ResourceId};
 use crate::identity::IdentityKeys;
@@ -75,6 +80,8 @@ pub struct Host<'a> {
     pub organization: &'a OrgId,
     /// What checks the signatures people send. A host signs nothing.
     pub keys: &'a dyn IdentityKeys,
+    /// What makes and reads the cursors of whoever watches.
+    pub cursors: &'a dyn Cursors,
     /// How this host is reached.
     pub route: &'a Route,
 }

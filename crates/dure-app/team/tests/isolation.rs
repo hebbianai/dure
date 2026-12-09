@@ -56,7 +56,7 @@ fn a_person_of_one_organization_does_nothing_in_another() {
     // The same holds for watching Harbor's log, for a read mark, a
     // reaction and a file there, and for its limits.
     let watch = Query::Watch {
-        after: 0,
+        cursor: None,
         limit: 10,
     };
     assert_eq!(
@@ -234,6 +234,7 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
         mentions: vec![lead],
         attachments: Vec::new(),
         client_id: dure_team::id::ClientId::new("c-1").expect("valid"),
+        signed: None,
     };
     assert_eq!(
         personal.run(&policy, &local, &ask),
@@ -258,6 +259,7 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: dure_team::id::ClientId::new("c-2").expect("valid"),
+        signed: None,
     };
     assert_eq!(
         link.as_agent(&agent("lead"), &answer, NOW),

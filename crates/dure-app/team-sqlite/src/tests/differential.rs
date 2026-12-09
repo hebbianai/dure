@@ -10,22 +10,25 @@ use dure_team::admission::{
 };
 use dure_team::audit::{AUDIT_WINDOW_MS, AuditRecord, GENESIS, seal, window};
 use dure_team::conversation::{
-    Conversation, ConversationKind, Message, NotDelivered, Range, Visibility, dm_parties,
+    Conversation, ConversationKind, Message, NotDelivered, Range, SignedAs, Visibility, dm_parties,
 };
+use dure_team::frame::Cursor;
 use dure_team::host::{
-    Answer, Caller, Change, Command, HostFacts, MAX_BEHIND, Query, Refusal, Reply, Settlement,
+    Answer, CURSOR_LASTS_MS, Caller, Change, Command, CursorAt, CursorFor, Cursors, HostFacts,
+    MAX_EVENTS, Query, Refusal, Reply, Settlement, log_keeps,
 };
 use dure_team::id::{
     Action, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
     ResourceId, RoleName,
 };
-use dure_team::memory::MemoryHost;
+use dure_team::identity::{EntryHash, LogHead, MessageSignature, Signature, Version};
+use dure_team::memory::{MemoryHost, PlainCursors};
 use dure_team::policy::{Attested, Context, MAX_SET_ROWS, Policy};
 use dure_team::resource::{ResourceRef, Scope};
 
 use super::support::{
     Both, DEVICE_UNTIL, HARBOR, NOW, caller, device_of, devices, look, org, people, person_row,
-    principal, resource, set_row,
+    principal, resource, set_row, sign,
 };
 
 /// Numbers that look drawn at random and are the same for the same seed.
@@ -248,7 +251,7 @@ impl Script {
     /// Who sends what. Now and then it was sent before, as a client does
     /// that got no answer, and a few of those say something else under the
     /// same client id.
-    fn request(&mut self) -> (Caller, Command) {
+    fn request(&mut self, memory: &MemoryHost) -> (Caller, Command) {
         if !self.sent.is_empty() && self.draw.one_in(10) {
             let (mut asks, mut command) = self.draw.of(&self.sent).clone();
             asks.context.now_ms = self.now_ms;
@@ -271,7 +274,9 @@ impl Script {
             Command::Edit {
                 conversation, seq, ..
             }
-            | Command::Delete { conversation, seq } => self.author(conversation, *seq),
+            | Command::Delete {
+                conversation, seq, ..
+            } => self.author(conversation, *seq),
             Command::Moderate { .. } | Command::SetLimit { .. } => Some(principal("prn-mina")),
             Command::Join { conversation } => self.outsider(conversation),
             Command::Post { conversation, .. }
@@ -289,7 +294,9 @@ impl Script {
             Some(entitled) => entitled,
             None => self.person(),
         };
-        let sent = (self.caller(asks), command);
+        let asks = self.caller(asks);
+        let command = sign(memory, &asks, command);
+        let sent = (asks, command);
         self.sent.push(sent.clone());
         sent
     }
@@ -345,14 +352,20 @@ impl Script {
                     mentions,
                     attachments: Vec::new(),
                     client_id: self.client(),
+                    signed: None,
                 }
             }
             41..45 => Command::Edit {
                 conversation,
                 seq,
                 body: "said better".to_string(),
+                signed: None,
             },
-            45..51 => Command::Delete { conversation, seq },
+            45..51 => Command::Delete {
+                conversation,
+                seq,
+                signed: None,
+            },
             51..59 => Command::Moderate { conversation, seq },
             59..66 => Command::React {
                 conversation,
@@ -388,6 +401,7 @@ impl Script {
                     mentions: Vec::new(),
                     attachments: vec![AttachmentId::new("att-none").expect("an id")],
                     client_id: self.client(),
+                    signed: None,
                 },
                 _ => Command::Unsupported,
             },
@@ -412,10 +426,38 @@ impl Script {
     /// Who asks what. Anyone asks: what they may not see is compared too.
     fn question(&mut self, memory: &MemoryHost) -> (Caller, Query) {
         let asks = self.person();
-        (self.caller(asks), self.query(memory))
+        let caller = self.caller(asks);
+        let query = self.query(memory, &caller);
+        (caller, query)
     }
 
-    fn query(&mut self, memory: &MemoryHost) -> Query {
+    /// Mostly a cursor `asks` could have, and now and then none, one that is
+    /// somebody else's, or one that is too old.
+    fn cursor(&mut self, memory: &MemoryHost, asks: &Caller) -> Option<Cursor> {
+        let back = *self.draw.of(&[0, 1, 3, 30, 200, 700]);
+        let seq = match self.draw.below(12) {
+            0 => u64::MAX,
+            1 => memory.log_head() + 1,
+            _ => memory.log_head().saturating_sub(back),
+        };
+        let lasts = CURSOR_LASTS_MS;
+        let age = *self
+            .draw
+            .of(&[0, 0, 0, 1, lasts - 1, lasts, lasts + 1, -5_000]);
+        let at = CursorAt {
+            seq,
+            at_ms: asks.context.now_ms - age,
+        };
+        let mut whose = asks.clone();
+        if self.draw.one_in(9) {
+            whose.principal = self.person();
+        }
+        let watcher = CursorFor::caller(memory.organization(), &whose);
+        let cursor = PlainCursors.seal(&watcher, at);
+        (!self.draw.one_in(9)).then_some(cursor)
+    }
+
+    fn query(&mut self, memory: &MemoryHost, asks: &Caller) -> Query {
         let (conversation, seq) = self.message();
         let limit = self.size();
         match self.draw.below(9) {
@@ -453,7 +495,7 @@ impl Script {
                 },
             },
             6..8 => Query::Watch {
-                after: *self.draw.of(&[0, 1, 30, 200, 700, u64::MAX]),
+                cursor: self.cursor(memory, asks),
                 limit,
             },
             _ => Query::Audit {
@@ -539,7 +581,7 @@ async fn the_same_requests_get_the_same_answers() {
         let mut script = Script::new(seed);
         for step in 0..STEPS {
             script.tick();
-            let (asks, command) = script.request();
+            let (asks, command) = script.request(&both.memory);
             let written = both.memory.written();
             match both.run(&asks, &command).await {
                 Ok(reply) => {
@@ -675,6 +717,25 @@ fn odd_records() -> Vec<Change> {
         }],
         reactions: Vec::new(),
         attachments: Vec::new(),
+        // As large as its author's clock can be, with a signature nobody asks
+        // about: both are kept as they came.
+        device: Some(DeviceId::new("dev-theo").expect("an id")),
+        sent_at_ms: Some(u64::MAX),
+        signed: Some(SignedAs {
+            log: LogHead {
+                seq: i64::MAX as u64,
+                hash: EntryHash::new([3; 32]),
+            },
+            signature: MessageSignature {
+                version: Version {
+                    by: DeviceId::new("dev-theo-2").expect("an id"),
+                    revision: 4,
+                    edited_at_ms: Some(u64::MAX),
+                    deleted_at_ms: None,
+                },
+                value: Signature::new([5; 64]),
+            },
+        }),
     };
     let record = AuditRecord {
         at_ms: NOW,
@@ -696,7 +757,7 @@ fn odd_records() -> Vec<Change> {
     };
     let written = [
         Change::PutConversation(channel),
-        Change::AppendMessage(message),
+        Change::AppendMessage(Box::new(message)),
         counted,
         Change::Audit(seal(1, GENESIS, record)),
     ];
@@ -968,7 +1029,7 @@ fn host_lookups(
 
     let head = store.log_head();
     assert_eq!(head, memory.log_head());
-    for back in [0, 1, 40, MAX_BEHIND] {
+    for back in [0, 1, 40, 1_000, u64::MAX] {
         for limit in SIZES {
             let after = head.saturating_sub(back);
             assert_eq!(
@@ -1035,44 +1096,77 @@ fn host_lookups(
     }
 }
 
-/// A watcher far behind is told so, by both, from where the store still has
-/// the log.
+/// Both keep what happened for as long as a watcher may go on from it, however
+/// much that is, and drop what is older. Whoever was away for no longer than a
+/// cursor lasts misses nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_watcher_behind_what_is_kept_of_the_log_gets_the_same() {
+async fn what_happened_is_kept_for_as_long_as_a_watcher_may_need_it() {
+    const POSTS: usize = 1_040;
     let mut both = Both::harbor().await;
-    let mina = caller("prn-mina", NOW);
     let id = both.general().await;
-    let posts = MAX_BEHIND + 40;
-    for number in 0..posts {
-        both.post("prn-mina", &id, None, &format!("number {number}"))
+    let watch = async |both: &Both, at_ms: i64, cursor: Option<Cursor>| {
+        let limit = MAX_EVENTS;
+        let watched = both
+            .ask(&caller("prn-mina", at_ms), &Query::Watch { cursor, limit })
             .await;
-    }
-    let kept: i64 = both
-        .store
-        .with(|harbor| {
-            let count = "SELECT COUNT(*) FROM log";
+        match watched {
+            Ok(Answer::Watched(watched)) => watched,
+            other => panic!("mina watches: {other:?}"),
+        }
+    };
+    // The oldest entry, the newest and how many there are.
+    let kept = async |both: &Both| {
+        let found = both.store.with(|harbor| {
+            let range = "SELECT MIN(seq), MAX(seq), COUNT(*) FROM log";
             let connection = &harbor.connection;
-            connection
-                .query_row(count, [], |row| row.get(0))
-                .expect("a count")
-        })
-        .await;
-    assert_eq!(kept, MAX_BEHIND as i64);
-
-    let head = both.memory.log_head();
-    assert!(head > posts);
-    for after in [0, head - MAX_BEHIND - 1, head - MAX_BEHIND, head - 3, head] {
-        let watch = Query::Watch { after, limit: 50 };
-        let Ok(Answer::Watched(watched)) = both.ask(&mina, &watch).await else {
-            panic!("mina watches from {after}");
-        };
-        assert_eq!(watched.gap, after < head - MAX_BEHIND, "from {after}");
+            let read = connection.query_row(range, [], |row| {
+                let found: [i64; 3] = [row.get(0)?, row.get(1)?, row.get(2)?];
+                Ok(found)
+            });
+            read.expect("the log")
+        });
+        let [oldest, newest, count] = found.await.map(i64::cast_unsigned);
+        (oldest, newest, count)
+    };
+    let first = watch(&both, NOW, None).await;
+    assert!(first.gap);
+    for number in 0..POSTS {
+        let body = format!("number {number}");
+        both.post("prn-mina", &id, None, &body).await;
     }
-    let denied = both
-        .ask(
-            &caller("prn-nobody", NOW),
-            &Query::Watch { after: 0, limit: 5 },
-        )
-        .await;
+    let head = both.memory.log_head();
+    assert_eq!(kept(&both).await, (1, head, head));
+
+    let edge = NOW + CURSOR_LASTS_MS;
+    let (mut told, mut cursor) = (0, first.cursor.clone());
+    loop {
+        let page = watch(&both, edge, Some(cursor)).await;
+        assert!(!page.gap);
+        told += page.events.len();
+        assert!(told <= POSTS, "it goes on, and tells nothing twice");
+        cursor = page.cursor;
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(told, POSTS);
+    assert!(watch(&both, edge + 1, Some(first.cursor)).await.gap);
+
+    // Nothing goes while someone may go on from it, and all of it at once when
+    // nobody can.
+    let last = NOW + (NOW - log_keeps(NOW).start());
+    for (at_ms, body, gone) in [(last, "at the edge", 0), (last + 1, "past it", head)] {
+        let said = super::support::post(&id, None, body);
+        let posted = both.run(&caller("prn-mina", at_ms), &said).await;
+        posted.expect("posted");
+        let newest = both.memory.log_head();
+        assert_eq!(kept(&both).await, (gone + 1, newest, newest - gone));
+        assert_eq!(both.memory.log_after(0, 1)[0].seq, gone + 1);
+    }
+    let query = Query::Watch {
+        cursor: None,
+        limit: 5,
+    };
+    let denied = both.ask(&caller("prn-nobody", NOW), &query).await;
     assert!(matches!(denied, Err(Refusal::Denied(_))), "{denied:?}");
 }

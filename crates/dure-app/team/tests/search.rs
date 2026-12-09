@@ -98,11 +98,13 @@ fn a_search_finds_what_its_asker_may_read_newest_first() {
         conversation: conversation("general"),
         seq: 2,
         body: "which one?".to_string(),
+        signed: None,
     };
     world.run("prn-theo", edit).expect("edited");
     let delete = Command::Delete {
         conversation: conversation("side"),
         seq: 1,
+        signed: None,
     };
     world.run("prn-mina", delete).expect("deleted");
     assert_eq!(
