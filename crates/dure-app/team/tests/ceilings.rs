@@ -305,6 +305,14 @@ fn everyone_together_fills_no_log() {
             "{command:?}"
         );
     }
+    // That counts too, so it makes no more room for anyone.
+    world.limit(
+        "organization.events",
+        LimitPlace::Organization,
+        per_window(least + 3),
+    );
+    let post = world.message("general", None, "room?", &[]);
+    assert_eq!(world.run("prn-zoe", post), Err(reached));
     // Whoever manages the organization lifts it, and time does.
     let post = world.message("general", None, "next", &[]);
     assert!(world.run_at("prn-zoe", WINDOW_MS, post).is_ok());
@@ -340,8 +348,32 @@ fn no_ceiling_keeps_an_owner_from_taking_someone_out() {
     for command in [cancel, team.refusal("kim"), team.removal("mina", "theo")] {
         assert!(team.run("mina", &command).is_ok(), "{command:?}");
     }
+    let join = Command::Join {
+        conversation: conversation("general"),
+    };
+    assert_eq!(team.run("zoe", &join), Ok(Reply::Done));
+    assert_eq!(team.post("zoe", "general", "hello"), nothing_more);
     let leaving = team.leaving("zoe");
     assert!(team.run("zoe", &leaving).is_ok());
+}
+
+/// What someone's agents were sent is taken by their backend, also when they can
+/// write nothing more: otherwise it would be sent for ever.
+#[test]
+fn a_backend_settles_what_it_was_sent_at_the_ceiling() {
+    let mut world = harbor();
+    let lead = world.register("prn-mina", "lead", None);
+    world.seat("prn-mina", "general", &lead).expect("seated");
+    world.post("prn-zoe", "general", None, "look at this", &[&lead]);
+    let mina = LimitPlace::Principal {
+        id: principal("prn-mina"),
+    };
+    world.limit("member.writes", mina, per_window(1));
+    let post = world.message("general", None, "no more", &[]);
+    assert!(world.run("prn-mina", post).is_err());
+    assert_eq!(world.host.queued(&lead, 9), 1);
+    assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
+    assert_eq!(world.host.queued(&lead, 9), 0);
 }
 
 /// A channel is there for good, so one person makes only so many.
@@ -402,6 +434,20 @@ fn whoever_reaches_a_ceiling_is_on_record() {
         .collect();
     let reached = ("prn-theo".to_string(), "limited_member_writes".to_string());
     assert_eq!(denied, [reached]);
+
+    // An agent that is told to gather what it has did nothing to record.
+    let lead = world.register("prn-mina", "lead", None);
+    world.seat("prn-mina", "general", &lead).expect("seated");
+    let one = per_window(1);
+    world.limit("agent.posts", LimitPlace::Organization, one);
+    let before = world.host.audit().len();
+    for (body, posted) in [("one", true), ("two", false)] {
+        let post = world.message("general", None, body, &[]);
+        let done = world.as_agent("prn-mina", "lead", NOW, post);
+        assert_eq!(done.is_ok(), posted, "{done:?}");
+    }
+    let entries = &world.host.audit()[before..];
+    assert!(entries.iter().all(|entry| entry.record.denied.is_none()));
 }
 
 /// Nobody sets a ceiling so low that nothing could lift it again.
