@@ -65,10 +65,6 @@ pub(super) const MAX_DECLINES: usize = 4;
 /// for its gate ([`crate::team_gate`]), so that one that is waiting gets to it.
 pub(super) const LAST_WORDS: Duration = Duration::from_secs(10);
 
-/// How long a removed member's device may still be told so. Longer than a watch waits
-/// for its gate ([`crate::team_gate`]), so that one that is waiting gets to it.
-pub(super) const LAST_WORDS: Duration = Duration::from_secs(10);
-
 /// 화면이 보는 릴레이 상태.
 ///
 /// `running` 과 `registered` 를 나누는 것이 요점이다. 스위치가 켜져 있다는 것과

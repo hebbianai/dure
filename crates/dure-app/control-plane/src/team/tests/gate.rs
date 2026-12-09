@@ -511,7 +511,7 @@ async fn an_invite_opens_a_join_and_nothing_else() {
     let (invite, invite_key) = harbor.invite().await;
     let opener = Opener::Invite(invite.clone());
     let token = harbor.token(opener, &organization, &invite_key, 8);
-    for kind in [TeamKind::Query, TeamKind::Command] {
+    for kind in [TeamKind::Query, TeamKind::Command, TeamKind::Watch] {
         let caller = admit(&harbor.gate, &organization, kind, &token, 8).await;
         let (_, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
         assert_eq!(refusal(&opened), Refusal::KindNotAllowed);
@@ -1145,15 +1145,49 @@ impl Harbor {
         }
     }
 
-    /// Mina posts `body` in `conversation`.
+    /// Mina posts `body` in the open channel `conversation`, signed as her
+    /// app signs it.
     async fn post(&self, conversation: &dure_team::id::ResourceId, body: &str) {
+        use dure_team::host::SignedPost;
+        use dure_team::identity::{Content, MessageName, Place, Version, Written};
+        let organization = &self.created.organization;
+        let device = &self.created.device;
+        let head = self.host.head(organization).await.expect("a log");
+        let name = MessageName {
+            principal: self.created.principal.clone(),
+            device: device.clone(),
+            client_id: client(),
+        };
+        let sent_at_ms = NOW.unsigned_abs();
+        let written = Written {
+            name: &name,
+            place: Place::Channel {
+                conversation,
+                visibility: Visibility::Open,
+            },
+            head,
+            thread_root: None,
+            content: Some(Content {
+                sent_at_ms,
+                body,
+                mentions: &[],
+            }),
+        };
+        let key = &self.founding.root.device_key;
+        let version = Version::posted(device.clone());
+        let signature = written.sign(organization, version, &self.seeds, key);
         let posting = Command::Post {
             conversation: conversation.clone(),
             thread: None,
             body: body.to_string(),
             mentions: Vec::new(),
             attachments: Vec::new(),
-            client_id: client(),
+            client_id: name.client_id.clone(),
+            signed: Some(SignedPost {
+                sent_at_ms,
+                log: head,
+                signature: signature.expect("signed").value,
+            }),
         };
         let posted = self.as_mina(&posting).await;
         assert!(matches!(posted, Ok(Reply::Posted { .. })), "{posted:?}");

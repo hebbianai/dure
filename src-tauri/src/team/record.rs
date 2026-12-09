@@ -17,17 +17,22 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use dure_team::id::{DeviceId, KeystoreClass, OrgId, PrincipalId};
-use dure_team::identity::{KeyUses, PublicKey};
+use dure_team::identity::{KeyUses, PublicKey, Seen};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::keys::{KeysError, OrganizationKeys};
-use super::keystore::{Class, Keystore, KeystoreError};
+use super::keystore::{Class, Item, Keystore, KeystoreError};
 use super::seal::{Covered, Seal, Unsealed};
 
 /// The file format's own version. Another one is left as it is.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+
+/// The versions this build reads. A record of version 2 has no `seen`: what
+/// it read as nothing seen. A build that writes 2 does not read 3, so it
+/// never writes a record without what this one saw.
+const READABLE: [u32; 2] = [2, VERSION];
 
 /// The most a record file is read for: the contract's largest frame.
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
@@ -70,7 +75,7 @@ pub struct Host {
 }
 
 /// What moves while the device takes part.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Progress {
     /// What it knows of how often its device key proved itself.
@@ -80,6 +85,10 @@ pub struct Progress {
     pub noticed: u64,
     /// How many of those the person was told.
     pub told: u64,
+    /// What this app has seen of the organization's membership, in every
+    /// log it read (D0 4.1). It only grows, and it is read with every log
+    /// the app reads from then on.
+    pub seen: Seen,
 }
 
 impl Progress {
@@ -362,13 +371,25 @@ impl Organizations {
         Ok((next, changed))
     }
 
-    /// Forgets the record and deletes what is left of it. Only a record
-    /// whose seal holds is forgotten: trusted state that fails its check
-    /// drops nothing. A record that is not there is `Missing`.
+    /// Forgets the record and deletes what is left of it, its keys first.
+    /// Only a record whose seal holds is forgotten: trusted state that fails
+    /// its check drops nothing. A record that is not there is `Missing`.
     pub fn forget(&self, kept: &Kept) -> Result<(), RecordError> {
+        self.forget_with(kept, |_| {})
+    }
+
+    /// As [`Self::forget`], with `change` made to the record's progress in
+    /// the same sealed write: what the reading that decided it had seen is
+    /// kept together with the decision, before anything is dropped.
+    pub fn forget_with(
+        &self,
+        kept: &Kept,
+        change: impl FnOnce(&mut Progress),
+    ) -> Result<(), RecordError> {
         let _lock = self.lock(Lock::Write)?;
         self.tidy();
-        let current = self.open(&kept.id)?;
+        let mut current = self.open(&kept.id)?;
+        change(&mut current.joined.progress);
         let before = current.generation;
         let forgotten = Kept {
             generation: before + 1,
@@ -437,6 +458,14 @@ impl Organizations {
     /// that a stop in between leaves nothing the next write does not sweep.
     fn drop_forgotten(&self, forgotten: &Kept) -> Result<(), RecordError> {
         let files = self.files(&forgotten.id)?;
+        // The keys first, while the forgotten record still says they go: a
+        // drop that stops here is made again by the next write.
+        for key in [&forgotten.joined.person_key, &forgotten.joined.device_key] {
+            self.keystore
+                .remove(Item::Key(key))
+                .map_err(RecordError::Keystore)?;
+        }
+        crash_point("keys dropped");
         self.mark(&files, forgotten.generation)?;
         remove(&files.next)?;
         remove(&files.current)?;
@@ -504,7 +533,7 @@ impl Organizations {
             Err(error) => return Err(io(error)),
         };
         let Version { version } = serde_json::from_slice(&bytes).map_err(unreadable)?;
-        if version != VERSION {
+        if !READABLE.contains(&version) {
             return Err(RecordError::Version(version));
         }
         let saved: Saved = serde_json::from_slice(&bytes).map_err(unreadable)?;
@@ -523,6 +552,7 @@ impl Organizations {
                 Unsealed::Keystore(error) => RecordError::Keystore(error),
             })?;
         let covered = Covered {
+            version: saved.version,
             record: id,
             generation: saved.generation,
             state: saved.state.as_str(),
@@ -550,6 +580,7 @@ impl Organizations {
         crash_point("sealed");
         let body = serde_json::to_string(&kept.joined).map_err(io)?;
         let covered = Covered {
+            version: VERSION,
             record: &kept.id,
             generation: kept.generation,
             state: state.as_str(),
@@ -565,6 +596,10 @@ impl Organizations {
         };
         let mut bytes = serde_json::to_vec_pretty(&saved).map_err(io)?;
         bytes.push(b'\n');
+        // Never written larger than it may be read.
+        if bytes.len() as u64 > MAX_RECORD_BYTES {
+            return Err(RecordError::Invalid("size"));
+        }
         // On Unix, created readable by this account only.
         let mut file = tempfile::Builder::new()
             .prefix(".joined.")
@@ -1048,7 +1083,7 @@ mod tests {
                 *progress = Progress {
                     noticed: 42,
                     uses,
-                    told: 0,
+                    ..Progress::default()
                 }
             })
             .unwrap();
@@ -1056,7 +1091,7 @@ mod tests {
         assert_eq!(next.joined().progress.noticed, 42);
         assert_eq!(
             Joined {
-                progress: harbor.progress,
+                progress: harbor.progress.clone(),
                 ..next.joined().clone()
             },
             harbor
@@ -1299,6 +1334,47 @@ mod tests {
         assert_eq!(advance(&organizations, &next, 2), Err(RecordError::Missing));
         // The organization can be added again.
         organizations.add(joined("org-harbor")).unwrap();
+    }
+
+    #[test]
+    fn a_forget_seals_its_change_and_a_drop_cut_short_takes_the_keys_at_the_next_write() {
+        let (_temporary, organizations) = home();
+        let keys = super::super::keys::OrganizationKeys::generate(&organizations.keystore).unwrap();
+        let kept = organizations
+            .add(Joined {
+                person_key: *keys.person(),
+                device_key: *keys.device(),
+                ..joined("org-harbor")
+            })
+            .unwrap();
+        let staged = staged(&organizations, &kept);
+
+        // The app stops once the forgetting is written, before anything is
+        // dropped.
+        assert!(stopping_at("committed", || {
+            let _ = organizations.forget_with(&kept, |progress| progress.noticed = 7);
+        }));
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&staged).unwrap()).unwrap();
+        assert_eq!(written["state"], "forgotten");
+        assert_eq!(written["joined"]["progress"]["noticed"], 7);
+        assert!(organizations
+            .keystore
+            .read(Item::Key(keys.person()))
+            .is_ok());
+
+        // The next write drops what is left: the keys first.
+        organizations.add(joined("org-cove")).unwrap();
+        for key in [keys.person(), keys.device()] {
+            assert_eq!(
+                organizations.keystore.read(Item::Key(key)).err(),
+                Some(KeystoreError::Missing)
+            );
+        }
+        assert!(organizations
+            .find(&OrgId::new("org-harbor").unwrap())
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -1844,6 +1920,45 @@ mod tests {
     }
 
     #[test]
+    fn the_seal_covers_the_version_and_a_record_sealed_as_version_2_reads() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let version_now = format!("\"version\": {VERSION}");
+        assert!(written.contains(&version_now));
+
+        // Version 3 said to be 2: an older build would read it, and drop
+        // what this one saw. Its seal says no.
+        let as_2 = written.replacen(&version_now, "\"version\": 2", 1);
+        std::fs::write(&path, &as_2).unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+
+        // A record that version 2 wrote and sealed reads as before.
+        let saved: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let body = {
+            let start = written.find("\"joined\": ").unwrap() + "\"joined\": ".len();
+            let end = written.rfind(",\n  \"seal\"").unwrap();
+            written[start..end].to_string()
+        };
+        let seal = Seal::read(&organizations.keystore, kept.id(), kept.generation).unwrap();
+        let tag = seal.tag(Covered {
+            version: 2,
+            record: kept.id(),
+            generation: kept.generation,
+            state: "kept",
+            body: body.as_bytes(),
+        });
+        let old_tag = saved["seal"].as_str().unwrap();
+        std::fs::write(&path, as_2.replacen(old_tag, &tag, 1)).unwrap();
+        assert_eq!(only(&organizations), Ok(kept.clone()));
+
+        // A later version is not read at all.
+        std::fs::write(&path, written.replacen(&version_now, "\"version\": 4", 1)).unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Version(4)));
+    }
+
+    #[test]
     fn the_file_is_the_contract_s_spelling() {
         let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
@@ -1858,7 +1973,7 @@ mod tests {
         assert_eq!(
             saved,
             serde_json::json!({
-                "version": 2,
+                "version": 3,
                 "id": kept.id(),
                 "generation": 1,
                 "state": "kept",
@@ -1875,7 +1990,12 @@ mod tests {
                     "personKey": key(2).to_string(),
                     "deviceKey": key(3).to_string(),
                     "keystoreClass": "file",
-                    "progress": { "uses": { "counted": 0, "unanswered": 0 }, "noticed": 0, "told": 0 },
+                    "progress": {
+                        "uses": { "counted": 0, "unanswered": 0 },
+                        "noticed": 0,
+                        "told": 0,
+                        "seen": { "tookEffect": [], "passedOver": [], "gone": [], "named": [] },
+                    },
                 },
                 "seal": null,
             })
@@ -1955,6 +2075,7 @@ mod tests {
         saved["joined"]["rootKey"] = serde_json::json!(key(9).to_string());
         let body = serde_json::to_string(&saved["joined"]).unwrap();
         let covered = Covered {
+            version: VERSION,
             record: kept.id(),
             generation: kept.generation,
             state: "kept",

@@ -209,6 +209,17 @@ impl TeamHost {
         &self.cursors
     }
 
+    /// The newest entry of `organization`'s membership log, as a member's
+    /// app holds it when it signs.
+    #[cfg(test)]
+    pub(crate) async fn head(
+        &self,
+        organization: &OrgId,
+    ) -> Result<dure_team::identity::LogHead, TeamHostError> {
+        let store = self.store(organization).await?;
+        look(&store, |facts| facts.head()).await
+    }
+
     /// What each store of `organization` is given: the keys members sign
     /// with, the route, and a hook that, once a change is stored, ends the
     /// connections of each device the rules said to close, and wakes the

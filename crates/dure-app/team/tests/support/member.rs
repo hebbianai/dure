@@ -16,9 +16,9 @@ use dure_team::id::{
     RoleName,
 };
 use dure_team::identity::{
-    Change, CommittedJoin, Departed, DeviceCertificate, Entry, HostFingerprint, Invitation,
-    InviteStatement, JoinAnswer, JoinCode, JoinRequest, Joiner, JoinerKeys, LogEntry, LogHead,
-    Member, MemberDevice, Membership, MembershipLog, PublicKey, Random, Seen,
+    BesideRead, Change, CommittedJoin, Departed, DeviceCertificate, Entry, HostFingerprint,
+    Invitation, InviteStatement, JoinAnswer, JoinCode, JoinRequest, Joiner, JoinerKeys, LogEntry,
+    LogHead, Member, MemberDevice, Membership, MembershipLog, PublicKey, Random, Seen,
 };
 use dure_team::memory::MemoryHost;
 use dure_team::policy::{Attested, Context, Policy, PolicyFacts};
@@ -289,6 +289,14 @@ impl Team {
             .expect("the host's log holds");
             superseded.extend(page.superseded.into_iter().map(|logged| logged.entry));
             if !page.more {
+                // An app finds no fault with what an honest host kept.
+                let read = log.clone().read_beside(
+                    &org(HARBOR),
+                    &self.root_key(),
+                    &TestKeys::default(),
+                    &superseded,
+                );
+                assert_eq!(read, BesideRead::All);
                 return (log, superseded);
             }
         }
