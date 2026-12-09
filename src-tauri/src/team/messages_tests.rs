@@ -1,5 +1,5 @@
 use dure_team::conversation::{ConversationKind, SignedAs, Visibility};
-use dure_team::host::{Answer, Logged, MembersPage};
+use dure_team::host::{Answer, Command, Logged, MembersPage};
 use dure_team::id::{ClientId, DeviceKind, PrincipalId, ResourceId};
 use dure_team::identity::{Content, LogEntry, LogHead, MemberDevice, Signed, Version, Written};
 use serde_json::{json, Value};
@@ -261,4 +261,201 @@ fn a_message_beyond_the_log_is_shown_once_the_log_reaches_it() {
         )
         .unwrap();
     assert_eq!(checked.shown, [message]);
+}
+
+/// The message a host keeps of a post this device signed.
+fn kept_post(organization: &Organization, command: &Command, seq: u64) -> Message {
+    let Command::Post {
+        conversation,
+        thread,
+        body,
+        mentions,
+        client_id,
+        signed: Some(signed),
+        ..
+    } = command
+    else {
+        panic!("a signed post");
+    };
+    let joined = organization.member.kept.joined();
+    Message {
+        id: ResourceId::new(format!("m-{seq}")).unwrap(),
+        conversation: conversation.clone(),
+        seq,
+        thread_root: *thread,
+        author: joined.principal.clone(),
+        on_behalf_of: Vec::new(),
+        body: body.clone(),
+        mentions: mentions.clone(),
+        client_id: client_id.clone(),
+        created_at_ms: 0,
+        edited_at_ms: None,
+        deleted_at_ms: None,
+        replies: 0,
+        not_delivered: Vec::new(),
+        reactions: Vec::new(),
+        attachments: Vec::new(),
+        device: Some(joined.device.clone()),
+        sent_at_ms: Some(signed.sent_at_ms),
+        signed: Some(SignedAs {
+            log: signed.log,
+            signature: dure_team::identity::MessageSignature {
+                version: Version::posted(joined.device.clone()),
+                value: signed.signature,
+            },
+        }),
+    }
+}
+
+fn post_command(body: &str, thread: Option<u64>) -> Command {
+    Command::Post {
+        conversation: ResourceId::new("general").unwrap(),
+        thread,
+        body: body.into(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: ClientId::new("c-9").unwrap(),
+        signed: None,
+    }
+}
+
+#[test]
+fn what_this_device_signs_it_shows_after_the_host_keeps_it() {
+    let organization = Organization::new();
+    let (_host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let channel = conversation(ConversationKind::Channel);
+
+    // A post.
+    let post = client
+        .sign(
+            kept,
+            &channel,
+            None,
+            None,
+            post_command("hello", None),
+            5_000,
+        )
+        .unwrap();
+    let message = kept_post(&organization, &post, 7);
+    let checked = client
+        .check_messages(kept, &channel, vec![message.clone()], None)
+        .unwrap();
+    assert_eq!(checked.shown, std::slice::from_ref(&message));
+
+    // An edit of it.
+    let edit = Command::Edit {
+        conversation: channel.id.clone(),
+        seq: 7,
+        body: "hello again".into(),
+        signed: None,
+    };
+    let Command::Edit {
+        signed: Some(edited),
+        ..
+    } = client
+        .sign(kept, &channel, None, Some(&message), edit, 6_000)
+        .unwrap()
+    else {
+        panic!("a signed edit");
+    };
+    assert_eq!(edited.revision, 1);
+    let mut after_edit = message.clone();
+    after_edit.body = "hello again".into();
+    after_edit.edited_at_ms = Some(6_000);
+    after_edit.signed = Some(SignedAs {
+        log: edited.log,
+        signature: dure_team::identity::MessageSignature {
+            version: Version {
+                by: kept.joined().device.clone(),
+                revision: 1,
+                edited_at_ms: Some(6_000),
+                deleted_at_ms: None,
+            },
+            value: edited.signature,
+        },
+    });
+    let checked = client
+        .check_messages(kept, &channel, vec![after_edit.clone()], None)
+        .unwrap();
+    assert_eq!(checked.shown, [after_edit.clone()]);
+
+    // Its deletion: the host keeps the name and drops what it said.
+    let delete = Command::Delete {
+        conversation: channel.id.clone(),
+        seq: 7,
+        signed: None,
+    };
+    let Command::Delete {
+        signed: Some(deleted),
+        ..
+    } = client
+        .sign(kept, &channel, None, Some(&after_edit), delete, 7_000)
+        .unwrap()
+    else {
+        panic!("a signed deletion");
+    };
+    assert_eq!(deleted.revision, 2);
+    let mut gone = after_edit.clone();
+    gone.body = String::new();
+    gone.sent_at_ms = None;
+    gone.deleted_at_ms = Some(7_000);
+    gone.signed = Some(SignedAs {
+        log: deleted.log,
+        signature: dure_team::identity::MessageSignature {
+            version: Version {
+                by: kept.joined().device.clone(),
+                revision: 2,
+                edited_at_ms: None,
+                deleted_at_ms: Some(7_000),
+            },
+            value: deleted.signature,
+        },
+    });
+    let checked = client
+        .check_messages(kept, &channel, vec![gone.clone()], None)
+        .unwrap();
+    assert_eq!(checked.shown, [gone]);
+}
+
+#[test]
+fn only_what_fits_and_is_unsigned_and_its_own_is_signed() {
+    let organization = Organization::new();
+    let (_host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let channel = conversation(ConversationKind::Channel);
+    let signed_already = client
+        .sign(kept, &channel, None, None, post_command("hi", None), 1)
+        .unwrap();
+
+    // A window never brings a signature of its own.
+    assert_eq!(
+        client.sign(kept, &channel, None, None, signed_already, 2),
+        Err(ClientError::NotSigned)
+    );
+    // A reply without the root it names.
+    assert_eq!(
+        client.sign(kept, &channel, None, None, post_command("hi", Some(3)), 2),
+        Err(ClientError::NotSigned)
+    );
+    // Someone else's message is not this person's to edit.
+    let mut theirs = signed(
+        &organization,
+        &channel,
+        organization.head(),
+        4,
+        "theirs",
+        None,
+    );
+    theirs.author = PrincipalId::new(OWNER).unwrap();
+    let edit = Command::Edit {
+        conversation: channel.id.clone(),
+        seq: 4,
+        body: "mine now".into(),
+        signed: None,
+    };
+    assert_eq!(
+        client.sign(kept, &channel, None, Some(&theirs), edit, 2),
+        Err(ClientError::NotSigned)
+    );
 }

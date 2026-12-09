@@ -5,7 +5,10 @@
 //! briefly.
 
 use dure_team::conversation::{Conversation, Message};
-use dure_team::identity::{MessageName, Place, RootName, Trust};
+use dure_team::host::{Command, SignedDelete, SignedEdit, SignedPost};
+use dure_team::identity::{
+    Content, LogHead, Membership, MessageName, Place, RootName, Trust, Version, Written,
+};
 
 use super::client::{ClientError, DeviceClient, Failed};
 use super::record::Kept;
@@ -80,6 +83,178 @@ impl DeviceClient {
         }
         Ok(checked)
     }
+}
+
+impl DeviceClient {
+    /// Signs what the person writes as this device (D0 8.2): a post, or an
+    /// edit or deletion of their own message.
+    ///
+    /// - `conversation` is the place as this app holds it.
+    /// - `root` is the message a reply's thread began with.
+    /// - `current` is the message as this app last checked it, for an edit
+    ///   or a deletion.
+    ///
+    /// The signature names the newest entry of the log this device follows.
+    /// A command that is signed already, or does not fit what it is given,
+    /// is not this device's to sign.
+    pub fn sign(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        root: Option<&Message>,
+        current: Option<&Message>,
+        command: Command,
+        now_ms: u64,
+    ) -> Result<Command, ClientError> {
+        let place = Place::of(conversation).ok_or(ClientError::Frame)?;
+        let joined = kept.joined();
+        let keys = self.organizations.keys(kept)?;
+        let head = self.head(kept)?;
+        let root_name = root.map(RootName::of);
+        let by_this_device = |client_id: &dure_team::id::ClientId| MessageName {
+            principal: joined.principal.clone(),
+            device: joined.device.clone(),
+            client_id: client_id.clone(),
+        };
+        let not_ours = || ClientError::NotSigned;
+        let signature = |name: &MessageName, content: Option<Content<'_>>, version: Version| {
+            Written {
+                name,
+                place,
+                head,
+                thread_root: root_name.as_ref(),
+                content,
+            }
+            .sign(&joined.organization, version, &keys, &joined.device_key)
+            .map(|signed| signed.value)
+            .map_err(|_| ClientError::NotSigned)
+        };
+        match command {
+            Command::Post {
+                conversation: id,
+                thread,
+                body,
+                mentions,
+                attachments,
+                client_id,
+                signed: None,
+            } if id == conversation.id
+                && attachments.is_empty()
+                && thread == root.map(|root| root.seq) =>
+            {
+                let name = by_this_device(&client_id);
+                let content = Content {
+                    sent_at_ms: now_ms,
+                    body: &body,
+                    mentions: &mentions,
+                };
+                let value =
+                    signature(&name, Some(content), Version::posted(joined.device.clone()))?;
+                Ok(Command::Post {
+                    conversation: id,
+                    thread,
+                    body,
+                    mentions,
+                    attachments,
+                    client_id,
+                    signed: Some(SignedPost {
+                        sent_at_ms: now_ms,
+                        log: head,
+                        signature: value,
+                    }),
+                })
+            }
+            Command::Edit {
+                conversation: id,
+                seq,
+                body,
+                signed: None,
+            } => {
+                let current = own(current, &id, seq, &joined.principal).ok_or_else(not_ours)?;
+                let (name, revision, sent_at_ms) = versioned(current).ok_or_else(not_ours)?;
+                let version = Version {
+                    by: joined.device.clone(),
+                    revision: revision + 1,
+                    edited_at_ms: Some(now_ms),
+                    deleted_at_ms: None,
+                };
+                let content = Content {
+                    sent_at_ms,
+                    body: &body,
+                    mentions: &current.mentions,
+                };
+                let value = signature(&name, Some(content), version)?;
+                Ok(Command::Edit {
+                    conversation: id,
+                    seq,
+                    body,
+                    signed: Some(SignedEdit {
+                        revision: revision + 1,
+                        edited_at_ms: now_ms,
+                        log: head,
+                        signature: value,
+                    }),
+                })
+            }
+            Command::Delete {
+                conversation: id,
+                seq,
+                signed: None,
+            } => {
+                let current = own(current, &id, seq, &joined.principal).ok_or_else(not_ours)?;
+                let (name, revision, _) = versioned(current).ok_or_else(not_ours)?;
+                let version = Version {
+                    by: joined.device.clone(),
+                    revision: revision + 1,
+                    edited_at_ms: None,
+                    deleted_at_ms: Some(now_ms),
+                };
+                let value = signature(&name, None, version)?;
+                Ok(Command::Delete {
+                    conversation: id,
+                    seq,
+                    signed: Some(SignedDelete {
+                        revision: revision + 1,
+                        deleted_at_ms: now_ms,
+                        log: head,
+                        signature: value,
+                    }),
+                })
+            }
+            _ => Err(not_ours()),
+        }
+    }
+
+    /// The newest entry of the log this device follows, read first when
+    /// it has read none.
+    fn head(&self, kept: &Kept) -> Result<LogHead, ClientError> {
+        let followed = self.followed(kept).map_err(|failed| failed.error)?;
+        if lock(&followed).log_head() == 0 {
+            self.follow(kept).map_err(|failed| failed.error)?;
+        }
+        let head = lock(&followed).log.head();
+        Ok(head)
+    }
+}
+
+/// `current`, when it is the person's own message `seq` in `conversation`.
+fn own<'m>(
+    current: Option<&'m Message>,
+    conversation: &dure_team::id::ResourceId,
+    seq: u64,
+    author: &dure_team::id::PrincipalId,
+) -> Option<&'m Message> {
+    current.filter(|message| {
+        &message.conversation == conversation && message.seq == seq && &message.author == author
+    })
+}
+
+/// The name a message is signed under, its newest revision and the time it
+/// was first sent: an edit or a deletion signs over them.
+fn versioned(message: &Message) -> Option<(MessageName, u64, u64)> {
+    let name = MessageName::of(message)?;
+    let signed = message.signed.as_ref()?;
+    Some((name, signed.signature.version.revision, message.sent_at_ms?))
 }
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
