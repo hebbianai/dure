@@ -468,7 +468,9 @@ pub struct TeamError {
     /// What the host's count said, when it was read before the call failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_use: Option<KeyUse>,
-    /// For `team_not_sent`: why no answer came, as its own code.
+    /// For `team_not_sent`: why no answer came, as its own code. For
+    /// `team_not_allowed` from a join's command: what the owner's record of
+    /// invites does not allow (D0 4.7).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub because: Option<&'static str>,
     /// For `team_too_many_unsent`: how many changes are not sent yet.

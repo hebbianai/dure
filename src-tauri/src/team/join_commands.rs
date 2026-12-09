@@ -18,7 +18,7 @@ use super::super::membership::Reading;
 use super::super::record::Kept;
 use super::{
     blocking, caller, now_ms, organization_id, TeamError, CONFLICT, HOST_ERROR, NOT_ALLOWED,
-    REMOVED, UNAVAILABLE,
+    REMOVED,
 };
 
 /// What a window may invite someone as, by the words its screens use.
@@ -94,8 +94,14 @@ impl From<JoinFailed> for TeamError {
     fn from(failed: JoinFailed) -> Self {
         match failed {
             JoinFailed::Client(failed) => failed.into(),
-            JoinFailed::NotAllowed(_) => TeamError::code(NOT_ALLOWED),
-            JoinFailed::NotKept(_) => TeamError::code(UNAVAILABLE),
+            JoinFailed::NotAllowed(why) => TeamError {
+                because: Some(why.as_str()),
+                ..TeamError::code(NOT_ALLOWED)
+            },
+            JoinFailed::NotKept(why) => TeamError {
+                because: Some(why.as_str()),
+                ..TeamError::code(NOT_ALLOWED)
+            },
             JoinFailed::Unexpected => TeamError::code(HOST_ERROR),
         }
     }

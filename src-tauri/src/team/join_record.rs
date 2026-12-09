@@ -61,13 +61,18 @@ pub enum InviteState {
     Open,
     /// The join it answered, and the random this app drew for it: kept here
     /// before the answer went out, and never drawn again.
-    Answered {
-        commitment: Commitment,
-        joiner: Joiner,
-        random: Random,
-    },
+    Answered(Box<AnsweredInvite>),
     /// Confirmed, refused or cancelled: nothing more is answered for it.
     Decided,
+}
+
+/// The join an invite answered.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnsweredInvite {
+    pub commitment: Commitment,
+    pub joiner: Joiner,
+    pub random: Random,
 }
 
 /// Why an invite is not kept.
@@ -77,6 +82,16 @@ pub enum NotKept {
     Full,
     /// The host named an invite this record has already.
     Exists,
+}
+
+impl NotKept {
+    /// As a window is told it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "invites_full",
+            Self::Exists => "invite_exists",
+        }
+    }
 }
 
 /// Why a waiting join is not one this app answers (4.7 rule 1).
@@ -92,6 +107,19 @@ pub enum NotAnswered {
     Known,
     /// A name that could be read as a code.
     Number,
+}
+
+impl NotAnswered {
+    /// As a window is told it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotOpen => "not_open",
+            Self::Request => "request",
+            Self::Device => "device",
+            Self::Known => "known",
+            Self::Number => "number",
+        }
+    }
 }
 
 impl Invites {
@@ -180,11 +208,11 @@ impl Invites {
         if invite.state != InviteState::Open {
             return Err(NotAnswered::NotOpen);
         }
-        invite.state = InviteState::Answered {
+        invite.state = InviteState::Answered(Box::new(AnsweredInvite {
             commitment: join.commitment,
             joiner: join.request.statement.clone(),
             random,
-        };
+        }));
         Ok(())
     }
 
@@ -193,16 +221,14 @@ impl Invites {
     pub fn answered(&self, invite: &InviteId, principal: &PrincipalId) -> Option<Answered<'_>> {
         let kept = self.find(invite)?;
         match &kept.state {
-            InviteState::Answered {
-                commitment,
-                joiner,
-                random,
-            } if &joiner.principal == principal => Some(Answered {
-                invite: kept,
-                commitment,
-                joiner,
-                random: *random,
-            }),
+            InviteState::Answered(answered) if answered.joiner.principal == *principal => {
+                Some(Answered {
+                    invite: kept,
+                    commitment: &answered.commitment,
+                    joiner: &answered.joiner,
+                    random: answered.random,
+                })
+            }
             _ => None,
         }
     }
