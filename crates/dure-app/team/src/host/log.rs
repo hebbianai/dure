@@ -94,10 +94,15 @@ pub struct LogEntry {
     pub happened: Happened,
 }
 
-/// How many entries of the log `changes` make.
+/// How many entries of the log `changes` make that count against what
+/// everyone together may write. Those of the membership log are not among
+/// them: who may write it, and how much may be kept beside it, holds them
+/// already, and nothing others write may keep anyone from what says who is a
+/// member.
 pub(super) fn entries_of(policy: &Policy, changes: &[Change]) -> u32 {
     let logged = changes.iter().filter_map(|change| logged(policy, change));
-    u32::try_from(logged.count()).unwrap_or(u32::MAX)
+    let counted = logged.filter(|happened| *happened != Happened::Members);
+    u32::try_from(counted.count()).unwrap_or(u32::MAX)
 }
 
 /// `changes`, and after them a log entry for each one that people may see.

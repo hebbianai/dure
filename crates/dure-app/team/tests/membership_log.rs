@@ -1239,6 +1239,17 @@ fn what_an_app_set_aside_is_kept_beside_the_log() {
     );
     let people = served(&team, "mina");
     let watching = team.watch("mina", None);
+    // However much everyone else wrote, they are kept: nothing others write
+    // holds back what says who went.
+    let everyones = dure_team::host::Change::SetLimit {
+        limit: LimitKind::new("organization.events").expect("a limit"),
+        place: LimitPlace::Organization,
+        to: Some(Limit {
+            max: 1,
+            window_ms: Some(600_000),
+        }),
+    };
+    team.host.apply(vec![everyones]);
     for entry in &lost {
         assert_eq!(team.run("ada", &keep(entry)), Ok(Reply::Done));
     }
