@@ -3,7 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{Action, DeviceId, PrincipalId, PrincipalKind, RelationId, RoleName};
+use crate::id::{
+    Action, DeviceId, KeystoreClass, PrincipalId, PrincipalKind, RelationId, RoleName,
+};
 use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
 use crate::policy::relation::{RelationRow, SetRef, Subject};
 use crate::policy::vocabulary::{ActionSpec, MAX_ANCESTRY, Policy};
@@ -50,9 +52,35 @@ impl Actor {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Context {
     pub now_ms: i64,
-    /// Whether the request was made or confirmed on a device that holds the
-    /// organization's key. A local command-line caller is not attested.
-    pub attested: bool,
+    pub attested: Attested,
+}
+
+/// What the actor's device proved of this one request, beyond being the
+/// device it says it is.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Attested {
+    /// Nothing: a local command-line caller, a backend's own link, and
+    /// whatever else comes from no device that was proved.
+    No,
+    /// The device signed the request with its key.
+    Signed,
+    /// It signed the request after its operating system checked that the
+    /// person is there.
+    Present,
+}
+
+impl Attested {
+    /// Whether this is enough for what needs attestation, and with
+    /// `presence`, for what needs the person there. Otherwise what is
+    /// missing.
+    pub(crate) fn suffices(self, presence: bool) -> Result<(), DenyReason> {
+        match self {
+            Self::No => Err(DenyReason::NeedsAttestation),
+            Self::Signed if presence => Err(DenyReason::NeedsPresence),
+            Self::Signed | Self::Present => Ok(()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -133,6 +161,10 @@ pub enum DenyReason {
     /// A person must make or confirm this on a device that holds the
     /// organization's key.
     NeedsAttestation,
+    /// The person must be there for this, as their device's operating
+    /// system checks: it decides who is in the organization, or what it is
+    /// set to.
+    NeedsPresence,
     /// A reason a newer peer sent that this build does not know.
     #[serde(other)]
     Unknown,
@@ -141,23 +173,80 @@ pub enum DenyReason {
 /// Decides one request. Pure: the same policy, facts and request always give
 /// the same answer.
 pub fn authorize(policy: &Policy, facts: &dyn PolicyFacts, request: &AccessRequest) -> Decision {
-    match evaluate(policy, facts, request) {
+    let asked = Asked {
+        actor: &request.actor,
+        action: &request.action,
+        resource: &request.resource,
+        now_ms: request.context.now_ms,
+        word: Word::Given(request.context.attested),
+    };
+    match evaluate(policy, facts, &asked) {
         Ok(allowance) => Decision::Allow(allowance),
         Err(reason) => Decision::Deny(reason),
+    }
+}
+
+/// Whether `actor` could do `action`, were it theirs to confirm and they
+/// did. A host asks this about someone, and never about a request that came
+/// in: nothing outside this crate can ask it.
+pub(crate) fn could(
+    policy: &Policy,
+    facts: &dyn PolicyFacts,
+    actor: &Actor,
+    action: &Action,
+    resource: &ResourceRef,
+    now_ms: i64,
+) -> bool {
+    let asked = Asked {
+        actor,
+        action,
+        resource,
+        now_ms,
+        word: Word::Assumed,
+    };
+    evaluate(policy, facts, &asked).is_ok()
+}
+
+/// What is decided: a request, or a question about someone.
+struct Asked<'a> {
+    actor: &'a Actor,
+    action: &'a Action,
+    resource: &'a ResourceRef,
+    now_ms: i64,
+    word: Word,
+}
+
+/// What stands for the actor's own word.
+enum Word {
+    /// What their request says its device proved.
+    Given(Attested),
+    /// That they would confirm it, on a device that can.
+    Assumed,
+}
+
+impl Word {
+    /// What it is worth on a device with such a keystore, or on none.
+    fn on(&self, policy: &Policy, keystore: Option<&KeystoreClass>) -> Attested {
+        match (self, keystore) {
+            (Self::Given(said), _) => policy.proved(keystore, *said),
+            (Self::Assumed, Some(_)) => policy.proved(keystore, Attested::Present),
+            (Self::Assumed, None) => Attested::Present,
+        }
     }
 }
 
 fn evaluate(
     policy: &Policy,
     facts: &dyn PolicyFacts,
-    request: &AccessRequest,
+    asked: &Asked<'_>,
 ) -> Result<Allowance, DenyReason> {
-    let AccessRequest {
+    let Asked {
         actor,
         action,
         resource,
-        context,
-    } = request;
+        now_ms,
+        word,
+    } = asked;
     let spec = policy.action(action).ok_or(DenyReason::UnknownAction)?;
     let kind = policy
         .kind(&resource.kind)
@@ -171,7 +260,7 @@ fn evaluate(
         action,
         spec,
         resource,
-        now_ms: context.now_ms,
+        now_ms: *now_ms,
     };
 
     // 1 and 2: scope and standing.
@@ -233,12 +322,14 @@ fn evaluate(
         }
     }
 
-    if spec.needs_attestation
+    // What a person says in a team organization must be theirs, and not
+    // that of something else on their machine.
+    if (spec.needs_attestation || spec.needs_presence)
         && admitted.organization == Some(OrganizationKind::Team)
         && admitted.principal.kind.is(PrincipalKind::PERSON)
-        && !context.attested
     {
-        return Err(DenyReason::NeedsAttestation);
+        word.on(policy, admitted.keystore.as_ref())
+            .suffices(spec.needs_presence)?;
     }
 
     Ok(Allowance { by, valid_until_ms })
@@ -257,6 +348,8 @@ struct Check<'a> {
 
 struct Admitted {
     principal: PrincipalFacts,
+    /// What guards the keys of the device the request came from.
+    keystore: Option<KeystoreClass>,
     organization: Option<OrganizationKind>,
     valid_until_ms: Option<i64>,
 }
@@ -291,15 +384,14 @@ impl Check<'_> {
             return Err(DenyReason::Standing);
         }
         let mut valid_until_ms = principal.expires_at_ms;
+        let mut keystore = None;
         if let Some(device) = device {
             let device = self.facts.device(device).ok_or(DenyReason::Device)?;
-            if &device.principal != id
-                || device.standing != Standing::Active
-                || self.expired(device.expires_at_ms)
-            {
+            if &device.principal != id || !device.in_use(self.now_ms) {
                 return Err(DenyReason::Device);
             }
             valid_until_ms = earliest(valid_until_ms, device.expires_at_ms);
+            keystore = Some(device.keystore);
         }
         let organization = match &self.resource.scope {
             Scope::Home(_) => None,
@@ -319,6 +411,7 @@ impl Check<'_> {
         };
         Ok(Admitted {
             principal,
+            keystore,
             organization,
             valid_until_ms,
         })

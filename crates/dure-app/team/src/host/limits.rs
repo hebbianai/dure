@@ -16,8 +16,8 @@ pub(super) struct Gate {
     pub(super) key: CounterKey,
     spec: &'static LimitSpec,
     limit: Limit,
-    /// How much is there now, for a limit on what exists: a queue. Nothing
-    /// is kept for it, since the queue itself is the count.
+    /// How much is there now, for a limit on what exists: a queue, what is
+    /// stored. Nothing is counted for it, since what exists is the count.
     existing: Option<u32>,
 }
 
@@ -55,6 +55,48 @@ impl Draft<'_> {
         }
     }
 
+    /// The limit on the files kept for `member`.
+    pub(super) fn storage_gate(&self, spec: &'static LimitSpec, member: &PrincipalId) -> Gate {
+        Gate {
+            existing: Some(self.host.facts.stored_kibibytes(member)),
+            ..self.gate(spec, Some(member), None)
+        }
+    }
+
+    /// The limit on the invites open at once.
+    pub(super) fn invite_gate(&self, spec: &'static LimitSpec) -> Gate {
+        let gate = self.gate(spec, None, None);
+        let most = gate.limit.max as usize;
+        let open = self.host.facts.open_invites(self.context.now_ms, most);
+        Gate {
+            existing: Some(u32::try_from(open).unwrap_or(u32::MAX)),
+            ..gate
+        }
+    }
+
+    /// The limit on the entries kept beside the membership log for `member`.
+    pub(super) fn superseded_gate(&self, spec: &'static LimitSpec, member: &PrincipalId) -> Gate {
+        let kept = self.host.facts.superseded_by(member);
+        Gate {
+            existing: Some(u32::try_from(kept).unwrap_or(u32::MAX)),
+            ..self.gate(spec, Some(member), None)
+        }
+    }
+
+    /// Refuses `adding` more when that is above the limit, with the time to
+    /// come back when there is one.
+    pub(super) fn admitted(&self, gate: &Gate, adding: u32) -> Result<(), Refusal> {
+        let admission = self.admission(gate, adding);
+        if admission.is_accepted() {
+            return Ok(());
+        }
+        Err(Refusal::Limited {
+            limit: gate.key.limit.clone(),
+            digest: matches!(admission, Admission::Digest { .. }),
+            until_ms: admission.until_ms(),
+        })
+    }
+
     /// What is counted under `key`: by this transition so far, else as
     /// stored.
     fn counter(&self, key: &CounterKey) -> Option<Counter> {
@@ -64,8 +106,8 @@ impl Draft<'_> {
             .or_else(|| self.host.facts.counter(key))
     }
 
-    /// Whether one more may happen now.
-    pub(super) fn admission(&self, gate: &Gate) -> Admission {
+    /// Whether `adding` more may happen now.
+    pub(super) fn admission(&self, gate: &Gate, adding: u32) -> Admission {
         let counter = match gate.existing {
             Some(count) => Some(Counter {
                 window_start_ms: 0,
@@ -73,7 +115,13 @@ impl Draft<'_> {
             }),
             None => self.counter(&gate.key),
         };
-        admit(&gate.limit, gate.spec.over, counter, 1, self.context.now_ms)
+        admit(
+            &gate.limit,
+            gate.spec.over,
+            counter,
+            adding,
+            self.context.now_ms,
+        )
     }
 
     /// Counts one more that was admitted.
@@ -111,6 +159,7 @@ impl Draft<'_> {
         let spec = spec_of(kind).ok_or(Refusal::UnknownLimit)?;
         match place {
             LimitPlace::Organization => {}
+            LimitPlace::Unknown => return Err(Refusal::Unsupported),
             LimitPlace::Conversation { id } => {
                 self.conversation(id)?;
             }
@@ -122,7 +171,7 @@ impl Draft<'_> {
             }
         }
         if let Some(limit) = to {
-            check_limit(spec, place, limit).map_err(Refusal::InvalidLimit)?;
+            check_limit(spec, place, limit).map_err(|why| Refusal::InvalidLimit(why.into()))?;
         }
         // Setting what is already set writes nothing.
         if self.host.facts.limit(kind, place).as_ref() != to {

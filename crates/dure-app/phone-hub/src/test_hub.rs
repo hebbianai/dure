@@ -3,7 +3,7 @@
 
 use super::catalog::{HUB_CATALOG_VERSION, HubCatalog};
 use super::devices::DeviceRegistry;
-use super::identity;
+use super::identity::{self, DeviceToken};
 use super::server::{CatalogSource, GatewayProcess, HubServer, HubServices};
 use dure_hub_protocol::hello::{self, HubRequest};
 use hmux_client::SessionDescriptor;
@@ -38,9 +38,10 @@ impl CatalogSource for NoSessions {
 pub struct TestHub {
     server: HubServer,
     port: u16,
-    token: String,
+    registry: Arc<DeviceRegistry>,
+    phone: DeviceToken,
     certificate: Vec<u8>,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
 impl TestHub {
@@ -50,7 +51,7 @@ impl TestHub {
         let root = tempfile::tempdir().unwrap();
         let certificate = identity::load_or_create_certificate(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let token = registry.register("test phone".into()).unwrap().token;
+        let phone = registry.register("test phone".into()).unwrap();
         let services = serve(HubServices::with_gateway(
             Arc::new(NoSessions),
             GatewayProcess::new(
@@ -61,22 +62,68 @@ impl TestHub {
         ));
         let server = HubServer::default();
         let port = server
-            .start_with_gateway("127.0.0.1", 0, &certificate, registry, services)
+            .start_with_gateway(
+                "127.0.0.1",
+                0,
+                &certificate,
+                Arc::clone(&registry),
+                services,
+            )
             .unwrap()
             .port
             .unwrap();
         Self {
             server,
             port,
-            token,
+            registry,
+            phone,
             certificate: certificate.der,
-            _root: root,
+            root,
         }
+    }
+
+    /// The paired phone's device token.
+    pub fn token(&self) -> &str {
+        &self.phone.token
+    }
+
+    /// Remove the paired phone, as the person does on this computer.
+    pub fn remove_phone(&self) {
+        assert!(self.registry.revoke(&self.phone.device_id).unwrap());
+    }
+
+    /// Rename the device list aside, as the backend does to the app's copy
+    /// when it takes the hub (`phone_hub::home::adopt`), while this hub runs.
+    pub fn move_device_list_away(&self) {
+        let list = self.root.path().join("hub-devices.json");
+        let mut moved = list.clone().into_os_string();
+        moved.push(super::app_host::app_data::MOVED_SUFFIX);
+        std::fs::rename(list, moved).unwrap();
+    }
+
+    /// The labels of the devices registered now.
+    pub fn devices(&self) -> Vec<String> {
+        DeviceRegistry::new(self.root.path())
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|device| device.label)
+            .collect()
     }
 
     /// Greet the hub with `request` as the paired phone; the stream is left
     /// just past the acknowledgement.
     pub fn ask(&self, request: HubRequest) -> PhoneStream {
+        let mut tls = self.connect();
+        tls.write_all(&hello::encode_phone_hello_for(self.token(), request).unwrap())
+            .unwrap();
+        tls.flush().unwrap();
+        hello::read_ack(&mut tls).unwrap();
+        tls
+    }
+
+    /// A TLS connection to the hub that has not greeted it yet.
+    pub fn connect(&self) -> PhoneStream {
         let mut roots = rustls::RootCertStore::empty();
         roots
             .add(rustls::pki_types::CertificateDer::from(
@@ -90,19 +137,14 @@ impl TestHub {
         socket
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        let mut tls = rustls::StreamOwned::new(
+        rustls::StreamOwned::new(
             rustls::ClientConnection::new(
                 Arc::new(config),
                 "hebbian-hub.local".try_into().unwrap(),
             )
             .unwrap(),
             socket,
-        );
-        tls.write_all(&hello::encode_hello_for(&self.token, request).unwrap())
-            .unwrap();
-        tls.flush().unwrap();
-        hello::read_ack(&mut tls).unwrap();
-        tls
+        )
     }
 }
 

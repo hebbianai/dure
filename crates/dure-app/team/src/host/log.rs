@@ -36,6 +36,17 @@ pub enum Happened {
         conversation: ResourceId,
         seq: u64,
     },
+    /// The reactions of a message changed.
+    Reacted {
+        conversation: ResourceId,
+        seq: u64,
+    },
+    /// Retention removed every message of the conversation up to this
+    /// sequence number.
+    Purged {
+        conversation: ResourceId,
+        through: u64,
+    },
     /// A principal came to hold a row of its own that lets it read the
     /// conversation: it joined, was added, or was seated.
     Entered {
@@ -60,6 +71,8 @@ impl Happened {
             | Self::Posted { conversation, .. }
             | Self::Edited { conversation, .. }
             | Self::Deleted { conversation, .. }
+            | Self::Reacted { conversation, .. }
+            | Self::Purged { conversation, .. }
             | Self::Entered { conversation, .. }
             | Self::Left { conversation, .. } => Some(conversation),
             Self::Unknown => None,
@@ -77,10 +90,24 @@ pub struct LogEntry {
     pub happened: Happened,
 }
 
+/// `changes`, and after them a log entry for each one that people may see.
+pub(super) fn with_log(policy: &Policy, mut changes: Vec<Change>, now_ms: i64) -> Vec<Change> {
+    let entries: Vec<Change> = changes
+        .iter()
+        .filter_map(|change| logged(policy, change))
+        .map(|happened| Change::Log {
+            at_ms: now_ms,
+            happened,
+        })
+        .collect();
+    changes.extend(entries);
+    changes
+}
+
 /// What a change makes visible to the people who may see it, if anything.
 /// This is the one place that says what is logged: a transition logs
 /// nothing by hand.
-pub(super) fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
+fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
     match change {
         Change::PutConversation(conversation) => Some(Happened::Conversation {
             conversation: conversation.id.clone(),
@@ -101,6 +128,20 @@ pub(super) fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
             conversation: conversation.clone(),
             seq: *seq,
         }),
+        Change::SetReaction {
+            conversation, seq, ..
+        } => Some(Happened::Reacted {
+            conversation: conversation.clone(),
+            seq: *seq,
+        }),
+        Change::Purge {
+            conversation,
+            through,
+            ..
+        } => Some(Happened::Purged {
+            conversation: conversation.clone(),
+            through: *through,
+        }),
         Change::AddRelation(row) => {
             place_of(policy, row).map(|(conversation, principal)| Happened::Entered {
                 conversation,
@@ -113,15 +154,39 @@ pub(super) fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
                 principal,
             })
         }
-        // Nothing a reader of a conversation sees: an agent's registration
-        // and chain, deliveries, limits and counts, read marks, the log.
-        Change::AddAgent { .. }
+        // Nothing a reader of a conversation sees: the organization, its
+        // people, their devices and their invites, an agent's registration
+        // and chain, a file no message carries, deliveries, what one person
+        // chose to be alerted by and their alerts, what is set for retention,
+        // limits and counts, read marks, the log.
+        Change::Found(_)
+        | Change::AddPerson { .. }
+        | Change::AddDevice(_)
+        | Change::CertifyDevice(_)
+        | Change::UseDevice { .. }
+        | Change::Record { .. }
+        | Change::Supersede { .. }
+        | Change::AddInvite { .. }
+        | Change::PutInvite(_)
+        | Change::SetJoin { .. }
+        | Change::TurnAway(_)
+        | Change::Forget(_)
+        | Change::AddAgent { .. }
+        | Change::Requested { .. }
+        | Change::PutUpload(_)
+        | Change::DropUpload { .. }
+        | Change::SetRetention { .. }
+        | Change::SetNotifications { .. }
+        | Change::Mute { .. }
+        | Change::Follow { .. }
+        | Change::Alert(_)
         | Change::SetManagers { .. }
         | Change::AddDelivery(_)
         | Change::SettleDelivery { .. }
         | Change::SetLimit { .. }
         | Change::Count { .. }
         | Change::MarkRead { .. }
+        | Change::Audit(_)
         | Change::Log { .. } => None,
     }
 }

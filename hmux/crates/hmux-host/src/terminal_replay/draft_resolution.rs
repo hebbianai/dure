@@ -96,7 +96,7 @@ impl TerminalReplay {
 
     /// Whether keys written now reach the line editor: no dialog, question
     /// or approval takes them instead.
-    fn keys_reach_line_editor(&self) -> bool {
+    pub(super) fn keys_reach_line_editor(&self) -> bool {
         !self.terminal_dialog_open() && !self.has_open_provider_prompt()
     }
 
@@ -129,8 +129,10 @@ impl TerminalReplay {
     /// cannot count stand there and the program had `LINE_SETTLE` to draw
     /// the last of them. A line that reads empty holds nothing: the keys put
     /// no text there, such as Right over a placeholder, so the draft ends
-    /// and the prompts it held are released. Returns whether the draft a
-    /// person may decide about, or whether there is one, changed.
+    /// and the prompts it held are released. After a key a card offered,
+    /// the card must show it took the key (`choice_keys`). Returns whether
+    /// the draft a person may decide about, or whether there is one,
+    /// changed.
     pub(super) fn read_person_line(&mut self, now: Instant) -> bool {
         if !matches!(
             self.unsubmitted_controller_draft,
@@ -140,15 +142,12 @@ impl TerminalReplay {
             return false;
         }
         // A row the core cannot project reads as no line at all.
-        let changed = match self.cursor_row() {
-            Ok(row) => self.line_view.read(&row),
+        let row = self.cursor_row();
+        let changed = match &row {
+            Ok(row) => self.line_view.read(row),
             Err(_) => self.line_view.forget_reading(),
         };
-        if self
-            .line_view
-            .reading()
-            .is_some_and(|text| text.chars() == 0)
-        {
+        if row.is_ok_and(|row| self.line_shows_key_put_nothing(&row, now)) {
             self.end_draft_the_screen_shows_gone();
             return true;
         }

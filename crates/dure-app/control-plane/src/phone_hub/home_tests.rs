@@ -1,4 +1,5 @@
 use super::*;
+use dure_phone_hub::identity::TEAM_SERVER_ID_FILE;
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -284,4 +285,48 @@ fn a_first_identity_is_minted_only_where_none_is() {
         hosted(&home, &lock).certificate.fingerprint(),
         minted.certificate.fingerprint()
     );
+}
+
+/// The team organizations' name at the relay belongs to the backend's home.
+/// An identity moved from the app brings none, even one the app's directory
+/// holds, and the home makes its own.
+#[test]
+fn an_identity_moved_from_the_app_brings_no_team_name() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+    app_identity(app_data.path());
+    let apps = identity::load_or_create_team_server_id(app_data.path()).unwrap();
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+
+    home.adopt(&lock, app_data.path(), "stable").unwrap();
+    assert!(!home.directory().join(TEAM_SERVER_ID_FILE).exists());
+    let own = identity::load_or_create_team_server_id(&hosted(&home, &lock).directory).unwrap();
+    assert_ne!(own, apps);
+    assert_eq!(
+        identity::load_team_server_id(app_data.path()).unwrap(),
+        apps,
+        "the app's directory was changed"
+    );
+}
+
+/// Starting over takes the team name away with the certificate: every
+/// member's pin breaks with it anyway, and a new identity is no continuation
+/// of the old one. The old name stays beside it, with the rest.
+#[test]
+fn starting_over_takes_the_team_name_away_with_the_certificate() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+    home.create(&lock, "stable").unwrap();
+    let team = identity::load_or_create_team_server_id(&home.directory()).unwrap();
+    fs::remove_file(home.directory().join(DEVICES)).unwrap();
+
+    home.start_over(&lock, "stable").unwrap();
+    assert!(matches!(
+        identity::load_team_server_id(&hosted(&home, &lock).directory),
+        Err(IdentityError::Missing(TEAM_SERVER_ID_FILE))
+    ));
+    let aside = dure_home.path().join(format!("{DIRECTORY}.broken-1"));
+    assert_eq!(identity::load_team_server_id(&aside).unwrap(), team);
 }
