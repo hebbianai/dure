@@ -10,9 +10,8 @@
 use std::collections::HashMap;
 
 use dure_team::conversation::{Conversation, Message, Range};
-use dure_team::host::{Answer, Event, Listed, MessagePage, Query};
+use dure_team::host::{Answer, Event, Listed, MessagePage, Query, MAX_PAGE_ITEMS};
 use dure_team::id::{Action, PrincipalId, ResourceId};
-use dure_team::policy::MAX_PAGE;
 use dure_team::resource::ResourceRef;
 
 use dure_team::identity::Use;
@@ -759,10 +758,11 @@ enum Under<'a> {
     Thread(Option<&'a Message>),
 }
 
-/// Keeps at most `limit` of `items`, and no more than a page holds. Says how
-/// many it let go.
+/// Keeps at most `limit` of `items`, and no more than an answer holds (D0
+/// 9.5: fifty). Says how many it let go. A page may also end sooner, on its
+/// bytes: a window pages on while `more` is true, whatever it holds.
 fn cut<T>(items: &mut Vec<T>, limit: usize) -> usize {
-    let most = limit.clamp(1, MAX_PAGE);
+    let most = limit.clamp(1, MAX_PAGE_ITEMS);
     let past = items.len().saturating_sub(most);
     items.truncate(most);
     past
