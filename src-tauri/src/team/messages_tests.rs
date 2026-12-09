@@ -1,7 +1,7 @@
 use dure_team::conversation::{ConversationKind, SignedAs};
 use dure_team::host::Command;
 use dure_team::id::{ClientId, PrincipalId, ResourceId};
-use dure_team::identity::Version;
+use dure_team::identity::{Use, Version};
 use serde_json::{json, Value};
 
 use super::super::test_host::*;
@@ -630,7 +630,7 @@ fn a_post_is_signed_in_the_conversation_as_the_host_lists_it() {
     let general = conversation(ConversationKind::Channel);
     let (host, client) = listed(&organization, &general);
     let kept = &organization.member.kept;
-    let post = client
+    let (post, _) = client
         .sign_as_found(kept, post_command("hello", None), None, 5)
         .unwrap();
     let hosted = kept_post(&organization, &post, 1);
@@ -645,10 +645,9 @@ fn a_post_is_signed_in_the_conversation_as_the_host_lists_it() {
         *conversation = ResourceId::new("design").unwrap();
     }
     host.then(opens(3, listing(&[&general])));
-    assert_eq!(
-        client.sign_as_found(kept, elsewhere, None, 5),
-        Err(ClientError::Unsignable.into())
-    );
+    assert!(refused_to_sign(
+        client.sign_as_found(kept, elsewhere, None, 5)
+    ));
 }
 
 #[test]
@@ -659,7 +658,7 @@ fn a_reply_is_signed_only_under_a_root_that_shows() {
     let kept = &organization.member.kept;
     let root = signed(&organization, &general, organization.head(), 4, "q", None);
     host.then(opens(3, messages_page(vec![root.clone()])));
-    let reply = client
+    let (reply, _) = client
         .sign_as_found(kept, post_command("a", Some(4)), None, 5)
         .unwrap();
     let hosted = kept_post(&organization, &reply, 5);
@@ -672,10 +671,12 @@ fn a_reply_is_signed_only_under_a_root_that_shows() {
     let mut changed = root;
     changed.body = "another q".into();
     host.then(opens(4, messages_page(vec![changed])));
-    assert_eq!(
-        client.sign_as_found(kept, post_command("a", Some(4)), None, 5),
-        Err(ClientError::Unsignable.into())
-    );
+    assert!(refused_to_sign(client.sign_as_found(
+        kept,
+        post_command("a", Some(4)),
+        None,
+        5
+    )));
 }
 
 #[test]
@@ -702,7 +703,7 @@ fn an_edit_is_signed_over_the_message_as_it_stands_and_only_the_persons_own() {
     let Command::Edit {
         signed: Some(signed_edit),
         ..
-    } = client.sign_as_found(kept, edit(), None, 9).unwrap()
+    } = client.sign_as_found(kept, edit(), None, 9).unwrap().0
     else {
         panic!("a signed edit");
     };
@@ -744,9 +745,8 @@ fn an_edit_is_signed_over_the_message_as_it_stands_and_only_the_persons_own() {
             host.then(opens(uses, page(&[])));
             uses += 1;
         }
-        assert_eq!(
-            client.sign_as_found(kept, edit(), None, 9),
-            Err(ClientError::Unsignable.into()),
+        assert!(
+            refused_to_sign(client.sign_as_found(kept, edit(), None, 9)),
             "{served:?}"
         );
     }
@@ -777,7 +777,7 @@ fn a_reply_is_deleted_where_the_window_says_its_thread_is() {
     let Command::Delete {
         signed: Some(deleted),
         ..
-    } = client.sign_as_found(kept, delete(), Some(4), 9).unwrap()
+    } = client.sign_as_found(kept, delete(), Some(4), 9).unwrap().0
     else {
         panic!("a signed deletion");
     };
@@ -791,15 +791,19 @@ fn a_reply_is_deleted_where_the_window_says_its_thread_is() {
     // Another thread, where it is not; or no thread, where it is no top-level
     // message.
     host.then(opens(5, messages_page(Vec::new())));
-    assert_eq!(
-        client.sign_as_found(kept, delete(), Some(9), 9),
-        Err(ClientError::Unsignable.into())
-    );
+    assert!(refused_to_sign(client.sign_as_found(
+        kept,
+        delete(),
+        Some(9),
+        9
+    )));
     host.then(opens(6, messages_page(Vec::new())));
-    assert_eq!(
-        client.sign_as_found(kept, delete(), None, 9),
-        Err(ClientError::Unsignable.into())
-    );
+    assert!(refused_to_sign(client.sign_as_found(
+        kept,
+        delete(),
+        None,
+        9
+    )));
 }
 
 #[test]
@@ -815,15 +819,107 @@ fn what_is_not_written_passes_and_what_is_signed_already_is_not_signed_again() {
     };
     assert_eq!(
         client.sign_as_found(kept, react.clone(), None, 9),
-        Ok(react)
+        Ok((react, None))
     );
     let general = conversation(ConversationKind::Channel);
     host.then(opens(2, listing(&[&general])));
-    let signed_post = client
+    let (signed_post, _) = client
         .sign_as_found(kept, post_command("hello", None), None, 5)
         .unwrap();
-    assert_eq!(
-        client.sign_as_found(kept, signed_post, None, 5),
-        Err(ClientError::Unsignable.into())
-    );
+    assert!(refused_to_sign(client.sign_as_found(
+        kept,
+        signed_post,
+        None,
+        5
+    )));
+}
+
+/// Whether `signed` is the app declining to sign.
+fn refused_to_sign(signed: Result<(Command, Option<Use>), Failed>) -> bool {
+    matches!(
+        signed,
+        Err(Failed {
+            error: ClientError::Unsignable,
+            ..
+        })
+    )
+}
+
+#[test]
+fn a_reply_is_changed_only_in_the_thread_it_names() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let head = organization.head();
+    let root = signed(&organization, &general, head, 4, "q", None);
+    let reply = signed(&organization, &general, head, 5, "a", Some(&root));
+    let another = signed(&organization, &general, head, 9, "else", None);
+    let delete = || Command::Delete {
+        conversation: general.id.clone(),
+        seq: 5,
+        signed: None,
+    };
+    // The window names thread 9: the reply is served there.
+    host.then(opens(3, messages_page(vec![another])));
+    host.then(opens(4, messages_page(vec![reply.clone()])));
+    assert!(refused_to_sign(client.sign_as_found(
+        kept,
+        delete(),
+        Some(9),
+        9
+    )));
+    // No thread: the reply is served at the top, as it is or claiming to be.
+    let mut at_the_top = reply.clone();
+    at_the_top.thread_root = None;
+    for (uses, served) in (5..).zip([reply, at_the_top]) {
+        host.then(opens(uses, messages_page(vec![served.clone()])));
+        assert!(
+            refused_to_sign(client.sign_as_found(kept, delete(), None, 9)),
+            "{served:?}"
+        );
+    }
+}
+
+#[test]
+fn nothing_is_signed_in_a_place_this_build_has_no_signed_form_for() {
+    let organization = Organization::new();
+    let mut odd = conversation(ConversationKind::Channel);
+    odd.visibility = dure_team::conversation::Visibility::Unknown;
+    let (_host, client) = listed(&organization, &odd);
+    assert!(refused_to_sign(client.sign_as_found(
+        &organization.member.kept,
+        post_command("hello", None),
+        None,
+        5
+    )));
+}
+
+#[test]
+fn signing_tells_what_the_hosts_counts_said_on_the_way() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    // The host counts uses this app did not make as it lists.
+    host.then(opens(9, listing(&[&general])));
+    let (_, said) = client
+        .sign_as_found(kept, post_command("hello", None), None, 5)
+        .unwrap();
+    assert_eq!(said, Some(Use::Elsewhere));
+
+    // Also when what it read is then not signed.
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    host.then(opens(9, listing(&[])));
+    let failed = client
+        .sign_as_found(
+            &organization.member.kept,
+            post_command("hello", None),
+            None,
+            5,
+        )
+        .unwrap_err();
+    assert_eq!(failed.error, ClientError::Unsignable);
+    assert_eq!(failed.key_use, Some(Use::Elsewhere));
 }

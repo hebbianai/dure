@@ -1,5 +1,5 @@
 use dure_team::id::{PrincipalId, ResourceId};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::super::keys::KeysError;
 use super::super::keystore::KeystoreError;
@@ -902,4 +902,46 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
     assert_eq!(with["conflict"], true);
     assert_eq!(with["following"], true);
     assert_eq!(with["more"], false);
+}
+
+#[test]
+fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change() {
+    use super::super::test_host::{listed, listing};
+    let organization = Organization::new();
+    let general =
+        super::super::test_host::conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, _) = listed(&organization, &general);
+    let device = device(&organization, &host);
+    let kept = &organization.member.kept;
+    let posted = post(None, Vec::new());
+    let requires = person_requires(&posted).unwrap();
+    host.then(opens(
+        3,
+        json!({ "frame": "reply", "document": { "reply": "posted", "seq": 1, "notDelivered": [] } }),
+    ));
+    let sent = send(&device, kept, posted.clone(), &requires, None, 5).unwrap();
+    assert_eq!(sent.key_use, KeyUse::Own);
+    let frame: Value = serde_json::from_slice(&host.seen().last().unwrap().frames[0]).unwrap();
+    assert_eq!(frame["document"]["do"], "post");
+    assert_eq!(frame["document"]["sentAtMs"], 5);
+    assert!(frame["document"]["signature"].is_string());
+    assert!(frame["document"]["log"].is_object());
+
+    // A thread is looked in only for an edit or a deletion.
+    let calls = host.seen().len();
+    assert_eq!(
+        send(&device, kept, posted, &requires, Some(4), 5),
+        Err(TeamError::code(NOT_ALLOWED))
+    );
+    assert_eq!(host.seen().len(), calls);
+
+    // What the app does not sign never goes.
+    let mut elsewhere = post(None, Vec::new());
+    if let Command::Post { conversation, .. } = &mut elsewhere {
+        *conversation = ResourceId::new("design").unwrap();
+    }
+    host.then(opens(4, listing(&[&general])));
+    let told = send(&device, kept, elsewhere, &requires, None, 5).unwrap_err();
+    assert_eq!(told.code, NOT_SIGNED);
+    assert_eq!(host.seen().len(), calls + 1);
 }

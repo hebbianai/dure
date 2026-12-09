@@ -231,12 +231,20 @@ impl DeviceClient {
     }
 
     /// The messages the host answers a timeline or thread `query` with.
-    pub(super) fn messages_page(&self, kept: &Kept, query: &Query) -> Result<Vec<Message>, Failed> {
+    pub(super) fn messages_page(
+        &self,
+        kept: &Kept,
+        query: &Query,
+    ) -> Result<Answered<Vec<Message>>, Failed> {
         let requires: &[&str] = match query {
             Query::Thread { .. } => &[READ, THREADS, SIGNATURES],
             _ => &[READ, SIGNATURES],
         };
-        Ok(self.messages(kept, requires, query)?.document.messages)
+        let page = self.messages(kept, requires, query)?;
+        Ok(Answered {
+            document: page.document.messages,
+            key_use: page.key_use,
+        })
     }
 
     /// A page of messages the host answers `query` with.
@@ -320,7 +328,7 @@ impl DeviceClient {
 
 /// Of what the host's counts said over several calls, what the person must
 /// be told: that the key was used elsewhere above all.
-fn most_telling(said: Use, also: Option<Use>) -> Use {
+pub(super) fn most_telling(said: Use, also: Option<Use>) -> Use {
     match (said, also) {
         (Use::Elsewhere, _) | (_, Some(Use::Elsewhere)) => Use::Elsewhere,
         (Use::HostWentBack, _) | (_, Some(Use::HostWentBack)) => Use::HostWentBack,
@@ -329,7 +337,7 @@ fn most_telling(said: Use, also: Option<Use>) -> Use {
 }
 
 /// A call that failed after an earlier one of the same read said `said`.
-fn told_too(failed: Failed, said: Use) -> Failed {
+pub(super) fn told_too(failed: Failed, said: Use) -> Failed {
     Failed {
         key_use: Some(most_telling(said, failed.key_use)),
         ..failed

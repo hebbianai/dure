@@ -11,12 +11,14 @@
 use dure_team::conversation::{Conversation, Message, Range};
 use dure_team::host::{Command, Query, SignedDelete, SignedEdit, SignedPost};
 use dure_team::identity::{
-    Content, LogHead, Membership, MessageName, PersonRef, Place, RootName, Trust, Version, Written,
+    Content, LogHead, Membership, MessageName, NotSigned, PersonRef, Place, RootName, Trust, Use,
+    Version, Written,
 };
 
-use super::client::{ClientError, DeviceClient, Failed};
+use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::lock;
 use super::membership::Reading;
+use super::reading::{most_telling, told_too};
 use super::record::Kept;
 
 /// The messages of one page that may be shown, and how many were not.
@@ -127,6 +129,14 @@ impl DeviceClient {
     }
 }
 
+/// What the host's counts said so far, with what one more call said.
+fn heard(said: Option<Use>, also: Option<Use>) -> Option<Use> {
+    match (said, also) {
+        (Some(said), also) => Some(most_telling(said, also)),
+        (None, also) => also,
+    }
+}
+
 /// A signed message with when it was edited or deleted as its author
 /// signed it, not as the host says.
 fn as_signed(message: Message) -> Message {
@@ -187,7 +197,11 @@ impl DeviceClient {
             }
             .sign(&joined.organization, version, &keys, &joined.device_key)
             .map(|signed| signed.value)
-            .map_err(|_| ClientError::NotSigned)
+            .map_err(|error| match error {
+                // A place this build has no signed form for: nothing to sign.
+                NotSigned::NoForm => ClientError::Unsignable,
+                NotSigned::Key(_) => ClientError::NotSigned,
+            })
         };
         match command {
             Command::Post {
@@ -300,13 +314,21 @@ impl DeviceClient {
     /// It only says where to look: what is signed is what the app finds
     /// there and checks. Any command but a post, an edit or a deletion comes
     /// back as it is; one that carries a signature already is not signed.
+    ///
+    /// With the most telling of what the host's counts said on the way, as
+    /// a failure carries it too.
     pub fn sign_as_found(
         &self,
         kept: &Kept,
         command: Command,
         thread: Option<u64>,
         now_ms: u64,
-    ) -> Result<Command, Failed> {
+    ) -> Result<(Command, Option<Use>), Failed> {
+        let mut said: Option<Use> = None;
+        let told = |failed: Failed, said: Option<Use>| match said {
+            Some(said) => told_too(failed, said),
+            None => failed,
+        };
         let unsignable = || Failed::from(ClientError::Unsignable);
         let (id, root, changes) = match &command {
             Command::Post {
@@ -329,21 +351,26 @@ impl DeviceClient {
             Command::Post { .. } | Command::Edit { .. } | Command::Delete { .. } => {
                 return Err(unsignable())
             }
-            _ => return Ok(command),
+            _ => return Ok((command, None)),
         };
-        let (conversation, _) = self.conversation(kept, &id)?;
-        let conversation = conversation.ok_or_else(unsignable)?;
+        let (conversation, listed) = self.conversation(kept, &id)?;
+        said = heard(said, listed);
+        let conversation = conversation.ok_or_else(|| told(unsignable(), said))?;
         let root = match root {
             Some(seq) => {
-                let (root, _) = self.root(kept, &conversation, seq)?;
-                let root = root.ok_or_else(unsignable)?;
+                let (root, fetched) = self
+                    .root(kept, &conversation, seq)
+                    .map_err(|failed| told(failed, said))?;
+                said = heard(said, fetched);
+                let root = root.ok_or_else(|| told(unsignable(), said))?;
                 // A new reply answers what the person sees: a root that shows.
                 // An edit's or deletion's reply already names its root.
                 if changes.is_none() {
-                    let checked =
-                        self.check_messages(kept, &conversation, vec![root.clone()], None)?;
+                    let checked = self
+                        .check_messages(kept, &conversation, vec![root.clone()], None)
+                        .map_err(|failed| told(failed, said))?;
                     if checked.shown.is_empty() {
-                        return Err(unsignable());
+                        return Err(told(unsignable(), said));
                     }
                 }
                 Some(root)
@@ -351,18 +378,26 @@ impl DeviceClient {
             None => None,
         };
         let current = match changes {
-            Some(seq) => Some(self.current(kept, &conversation, root.as_ref(), seq)?),
+            Some(seq) => {
+                let current = self
+                    .current(kept, &conversation, root.as_ref(), seq)
+                    .map_err(|failed| told(failed, said))?;
+                said = heard(said, Some(current.key_use));
+                Some(current.document)
+            }
             None => None,
         };
-        self.sign(
-            kept,
-            &conversation,
-            root.as_ref(),
-            current.as_ref(),
-            command,
-            now_ms,
-        )
-        .map_err(Failed::from)
+        let signed = self
+            .sign(
+                kept,
+                &conversation,
+                root.as_ref(),
+                current.as_ref(),
+                command,
+                now_ms,
+            )
+            .map_err(|error| told(error.into(), said))?;
+        Ok((signed, said))
     }
 
     /// Message `seq` of `conversation`, under `root` for a reply, as this
@@ -373,42 +408,43 @@ impl DeviceClient {
         conversation: &Conversation,
         root: Option<&Message>,
         seq: u64,
-    ) -> Result<Message, Failed> {
-        let unsignable = || Failed::from(ClientError::Unsignable);
-        let before = seq.checked_sub(1).ok_or_else(unsignable)?;
-        let range = Range::After(before);
-        let page = match root {
-            Some(root) => self.messages_page(
-                kept,
-                &Query::Thread {
-                    conversation: conversation.id.clone(),
-                    root: root.seq,
-                    range,
-                    limit: 1,
-                },
-            )?,
-            None => self.messages_page(
-                kept,
-                &Query::Timeline {
-                    conversation: conversation.id.clone(),
-                    range,
-                    limit: 1,
-                },
-            )?,
+    ) -> Result<Answered<Message>, Failed> {
+        let unsignable = |key_use| Failed {
+            error: ClientError::Unsignable,
+            key_use,
         };
+        let before = seq.checked_sub(1).ok_or_else(|| unsignable(None))?;
+        let range = Range::After(before);
+        let query = match root {
+            Some(root) => Query::Thread {
+                conversation: conversation.id.clone(),
+                root: root.seq,
+                range,
+                limit: 1,
+            },
+            None => Query::Timeline {
+                conversation: conversation.id.clone(),
+                range,
+                limit: 1,
+            },
+        };
+        let page = self.messages_page(kept, &query)?;
+        let key_use = page.key_use;
         let found: Vec<Message> = page
+            .document
             .into_iter()
             .filter(|message| message.seq == seq)
             .take(1)
             .collect();
-        match self
-            .check_messages(kept, conversation, found, root)?
-            .shown
-            .into_iter()
-            .next()
-        {
-            Some(Shown::Signed { message, .. }) => Ok(message),
-            _ => Err(unsignable()),
+        let checked = self
+            .check_messages(kept, conversation, found, root)
+            .map_err(|failed| told_too(failed, key_use))?;
+        match checked.shown.into_iter().next() {
+            Some(Shown::Signed { message, .. }) => Ok(Answered {
+                document: message,
+                key_use,
+            }),
+            _ => Err(unsignable(Some(key_use))),
         }
     }
 

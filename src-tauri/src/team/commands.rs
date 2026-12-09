@@ -36,7 +36,7 @@ use super::keystore::Keystore;
 use super::lock;
 use super::membership::{revocation, Reading};
 use super::messages::Shown;
-use super::reading::MessagesRead;
+use super::reading::{most_telling, told_too, MessagesRead};
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop};
 
@@ -715,33 +715,51 @@ async fn command<R: Runtime>(
     caller(&webview)?;
     let command = read_command(command)?;
     let requires = person_requires(&command).ok_or(TeamError::code(NOT_ALLOWED))?;
-    // Only an edit or a deletion is looked for in a thread.
-    if thread.is_some() && !matches!(command, Command::Edit { .. } | Command::Delete { .. }) {
-        return Err(TeamError::code(NOT_ALLOWED));
-    }
     let organization = organization_id(&organization)?;
     blocking(app, move |state| {
         let _flight = state.take_off(&organization)?;
         let device = state.device()?;
         let kept = device.kept(organization.as_str())?;
-        let command = device
-            .client
-            .sign_as_found(&kept, command, thread, now_ms())
-            .map_err(|failed| standing(&device, &kept, failed))?;
-        let client_id = match own_client_id(&command) {
-            Some(client_id) => client_id.clone(),
-            None => fresh_client_id()?,
-        };
-        let replied = device
-            .client
-            .command(&kept, &requires, &command, &client_id)
-            .map_err(|failed| standing(&device, &kept, failed))?;
-        Ok(TeamReplied {
-            reply: replied.document,
-            key_use: replied.key_use.into(),
-        })
+        send(&device, &kept, command, &requires, thread, now_ms())
     })
     .await
+}
+
+/// Signs what the person writes, over what the host shows now, and sends
+/// the command. Only an edit or a deletion is looked for in a `thread`.
+fn send(
+    device: &Device,
+    kept: &Kept,
+    command: Command,
+    requires: &[&str],
+    thread: Option<u64>,
+    now_ms: u64,
+) -> Result<TeamReplied, TeamError> {
+    if thread.is_some() && !matches!(command, Command::Edit { .. } | Command::Delete { .. }) {
+        return Err(TeamError::code(NOT_ALLOWED));
+    }
+    let (command, said) = device
+        .client
+        .sign_as_found(kept, command, thread, now_ms)
+        .map_err(|failed| standing(device, kept, failed))?;
+    let client_id = match own_client_id(&command) {
+        Some(client_id) => client_id.clone(),
+        None => fresh_client_id()?,
+    };
+    let replied = device
+        .client
+        .command(kept, requires, &command, &client_id)
+        .map_err(|failed| {
+            let failed = match said {
+                Some(said) => told_too(failed, said),
+                None => failed,
+            };
+            standing(device, kept, failed)
+        })?;
+    Ok(TeamReplied {
+        reply: replied.document,
+        key_use: most_telling(replied.key_use, said).into(),
+    })
 }
 
 /// What a window reads of an organization: only what [`person_reads`]
