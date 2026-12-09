@@ -25,7 +25,9 @@ pub use client::{Answered, ClientError, DeviceClient};
 pub use command::Attested;
 pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
-pub use management::{AnsweredJoin, Management, NotManaged, SealedState};
+pub use management::{
+    AnsweredJoin, Management, MessageAuthor, ModeratedMessage, NotManaged, SealedState,
+};
 pub use membership::{Reading, Why};
 pub use presence::PresenceError;
 pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};

@@ -19,7 +19,7 @@ use dure_team::names::role;
 use super::client::ClientError;
 use super::command::{Attested, Sender};
 use super::keystore::Class;
-use super::presence::{self, Action, Presence, PresenceError, Request};
+use super::presence::{self, Action, Author, Presence, PresenceError, Request};
 
 /// What the app's sealed record of an organization says beside its pins: what
 /// it is called, and the membership log with everything the app has seen.
@@ -84,6 +84,37 @@ pub enum Management {
     Leave {
         at_ms: u64,
     },
+    /// Takes down someone else's message, as an owner moderating it.
+    TakeDown {
+        message: ModeratedMessage,
+    },
+}
+
+/// A message to take down, as this app checked it before showing it.
+///
+/// The prompt names its author and its channel, so only the code that
+/// verified the message makes this. Its fields are closed to the rest of the
+/// app for that reason.
+#[derive(Clone, Debug)]
+pub struct ModeratedMessage {
+    pub(super) conversation: ResourceId,
+    /// What the host calls the channel. It is not signed by anyone.
+    pub(super) channel: String,
+    /// Its place in the conversation, as the check saw it.
+    pub(super) seq: u64,
+    pub(super) author: MessageAuthor,
+}
+
+/// Who wrote a message, as far as the app could verify it.
+#[derive(Clone, Debug)]
+pub enum MessageAuthor {
+    /// A person, by their certificate in the membership log.
+    Person {
+        display_name: String,
+        handle: Handle,
+    },
+    /// An agent, which has no certificate yet.
+    Agent,
 }
 
 /// A join this app answered, as its sealed record has it (contract D0, 4.7).
@@ -188,6 +219,7 @@ enum Unsigned {
     /// With whom the log has under that id.
     Remove(Change, Member),
     Leave(Change),
+    TakeDown(ModeratedMessage),
 }
 
 impl Workspace<'_> {
@@ -309,6 +341,7 @@ impl Workspace<'_> {
                 let departed = departed(&member, at_ms);
                 Unsigned::Remove(self.allowed(Change::Removal { by, departed })?, member)
             }
+            Management::TakeDown { message } => Unsigned::TakeDown(message),
             Management::Leave { at_ms } => {
                 let departed = departed(&self.own()?, at_ms);
                 Unsigned::Leave(self.allowed(Change::Leave { departed })?)
@@ -342,6 +375,20 @@ impl Workspace<'_> {
                     handle: &member.handle,
                 },
                 Unsigned::Leave(_) => Action::Leave,
+                Unsigned::TakeDown(message) => Action::TakeDown {
+                    author: match &message.author {
+                        MessageAuthor::Person {
+                            display_name,
+                            handle,
+                        } => Author::Person {
+                            name: display_name,
+                            handle,
+                        },
+                        MessageAuthor::Agent => Author::Agent,
+                    },
+                    channel: &message.channel,
+                    conversation: &message.conversation,
+                },
             },
         }
     }
@@ -369,6 +416,9 @@ impl Workspace<'_> {
             Unsigned::Remove(change, _) => Command::RemoveMember {
                 statement: self.entry(change)?,
             },
+            Unsigned::TakeDown(ModeratedMessage {
+                conversation, seq, ..
+            }) => Command::Moderate { conversation, seq },
             Unsigned::Leave(change) => Command::LeaveOrganization {
                 statement: self.entry(change)?,
             },
@@ -583,6 +633,19 @@ mod tests {
         }
     }
 
+    /// A message of Theo's in the channel "plans", as the app checked it.
+    fn by_theo(seq: u64) -> ModeratedMessage {
+        ModeratedMessage {
+            conversation: ResourceId::new("plans").unwrap(),
+            channel: "plans".into(),
+            seq,
+            author: MessageAuthor::Person {
+                display_name: "Theo".into(),
+                handle: Handle::new("theo").unwrap(),
+            },
+        }
+    }
+
     fn create() -> Management {
         Management::Create {
             handle: Handle::new("mina").unwrap(),
@@ -775,6 +838,18 @@ mod tests {
         let principal = eve.principal;
         assert_eq!(refused, Command::RefuseJoin { principal });
 
+        let taken_down = app.make(Management::TakeDown {
+            message: by_theo(4),
+        });
+        let conversation = ResourceId::new("plans").unwrap();
+        assert_eq!(
+            taken_down,
+            Command::Moderate {
+                conversation,
+                seq: 4
+            }
+        );
+
         // The code of exactly this join, from what this app pinned.
         let (join, random) = answered(theo, role::ORGANIZATION_MEMBER);
         let keys = JoinerKeys {
@@ -798,6 +873,7 @@ mod tests {
                 ),
                 "remove @theo from “Harbor” (“theo”)",
                 "turn away the person asking to join “Harbor” as “eve”",
+                "take down a message by “Theo” (@theo) in “plans” of “Harbor”",
             ]
         );
     }
@@ -830,6 +906,12 @@ mod tests {
                 (&mina, admit(eve(), role::ORGANIZATION_MEMBER)),
                 (&mina, Management::Refuse { joiner: eve() }),
                 (&mina, remove("theo")),
+                (
+                    &mina,
+                    Management::TakeDown {
+                        message: by_theo(4),
+                    },
+                ),
                 (&theo, Management::Leave { at_ms: 20 }),
             ]
         };
@@ -871,6 +953,9 @@ mod tests {
                 joiner: joiner("eve", test_key(10)),
             },
             remove("mina"),
+            Management::TakeDown {
+                message: by_theo(4),
+            },
         ] {
             let answer = theo.sign_as(Class::OsUnbound, management);
             let unbound = NotManaged::Presence(PresenceError::Unbound);
@@ -945,6 +1030,9 @@ mod tests {
                 joiner: joiner("eve", test_key(10)),
             },
             remove("mina"),
+            Management::TakeDown {
+                message: by_theo(4),
+            },
         ] {
             assert_eq!(theo.refused(management), log(NoAuthority::NotAnOwner));
         }
