@@ -17,7 +17,7 @@ use dure_team::identity::{
 };
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
-use super::held::{Page, Remembered};
+use super::held::{Page, Remembered, Span};
 use super::lock;
 use super::membership::{Followed, Reading, Why};
 use super::reading::{heard, told_too, RootShown};
@@ -87,6 +87,29 @@ impl DeviceClient {
         messages: Vec<Message>,
         root: Option<&Message>,
     ) -> Result<Checked, Failed> {
+        self.check_page(kept, conversation, messages, root, None)
+    }
+
+    /// As [`Self::check_messages`], for a page of a conversation's top level
+    /// read in order: the memory takes note of the numbers it was read over.
+    pub(super) fn check_timeline(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        messages: Vec<Message>,
+        span: Option<Span>,
+    ) -> Result<Checked, Failed> {
+        self.check_page(kept, conversation, messages, None, span)
+    }
+
+    fn check_page(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        messages: Vec<Message>,
+        root: Option<&Message>,
+        span: Option<Span>,
+    ) -> Result<Checked, Failed> {
         let (verdicts, conflict, key_use) = self.verdicts(kept, conversation, messages, root)?;
         // What the memory lets show, kept before anything of it is shown.
         let mut remembered = self.remembered(
@@ -94,6 +117,8 @@ impl DeviceClient {
             vec![Page {
                 conversation,
                 verdicts,
+                span,
+                delivered: Vec::new(),
             }],
         )?;
         let verdicts = remembered.pages.pop().unwrap_or_default();
@@ -102,13 +127,15 @@ impl DeviceClient {
 
     /// As [`Self::check_messages`] for a thread's replies, with `root` itself
     /// checked as a timeline message in the same breath: the memory learns
-    /// what both teach in one save. With the root as a window is shown it.
+    /// what both teach in one save. The replies are a page of the thread
+    /// read over `span`. With the root as a window is shown it.
     pub(super) fn check_with_root(
         &self,
         kept: &Kept,
         conversation: &Conversation,
         messages: Vec<Message>,
         root: &Message,
+        span: Option<Span>,
     ) -> Result<(Checked, RootShown), Failed> {
         let (root_verdicts, root_conflict, root_use) =
             self.verdicts(kept, conversation, vec![root.clone()], None)?;
@@ -120,10 +147,14 @@ impl DeviceClient {
                 Page {
                     conversation,
                     verdicts: root_verdicts,
+                    span: None,
+                    delivered: Vec::new(),
                 },
                 Page {
                     conversation,
                     verdicts,
+                    span,
+                    delivered: Vec::new(),
                 },
             ],
         )?;

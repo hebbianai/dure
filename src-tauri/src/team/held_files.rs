@@ -39,14 +39,16 @@ const MEMORY: &[u8] = b"dure-team-memory";
 const BASE: &str = "held-base";
 const LESSON: &str = "held-lesson";
 
-/// The most a base may hold.
-const MAX_BASE_BYTES: u64 = 48 * 1024 * 1024;
+/// The most a base may hold: the memory with every room full and the
+/// longest ids, with room to spare (see the bound's test in `held.rs`).
+pub(in crate::team) const MAX_BASE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The journal is written as the base, rather than grow past this or the
 /// base's size.
 pub(in crate::team) const MIN_JOURNAL_BYTES: u64 = if cfg!(test) { 8 * 1024 } else { 1024 * 1024 };
 
-/// The most one save's line may hold. A page's lesson is far below it.
+/// The most one save's line may hold. A page's lesson is far below it; a
+/// save that changed more is written as the base.
 pub(in crate::team) const MAX_LESSON_BYTES: u64 = 1024 * 1024;
 
 /// The most a journal is read for: as large as the largest base, and a line.
@@ -360,10 +362,10 @@ impl Organizations {
         .map_err(io)?;
         line.push(b'\n');
         let line_bytes = line.len() as u64;
-        if line_bytes > MAX_LESSON_BYTES {
-            return Err(RecordError::Invalid("size"));
-        }
-        let compact = at.end + line_bytes > MIN_JOURNAL_BYTES.max(at.base_bytes);
+        // A line past its bound, or a journal that would outgrow the base:
+        // the whole memory goes as the base instead.
+        let compact = line_bytes > MAX_LESSON_BYTES
+            || at.end + line_bytes > MIN_JOURNAL_BYTES.max(at.base_bytes);
         let (tag, end, base_bytes) = if compact {
             let body = base()?;
             let tag = key.tag(counter, BASE, &prev, &body);

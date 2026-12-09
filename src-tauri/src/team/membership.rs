@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 
 use dure_team::host::{Answer, Hello, Query, Refusal};
 use dure_team::identity::{
-    Broken, DeviceCertificate, LogEntry, LogHead, Membership, MembershipLog, PersonRef, Seen,
-    Trust, Use,
+    Broken, DeviceCertificate, LogEntry, LogHead, Membership, MembershipLog, PersonRef, PublicKey,
+    Seen, Trust, Use,
 };
 use serde_json::Value;
 
@@ -46,6 +46,9 @@ pub(super) struct Followed {
     entries: Vec<LogEntry>,
     /// What the record had seen when this log last read or saved it.
     began_with: Seen,
+    /// Whether a reading in this process reached the host's end: until one
+    /// did, what this log holds may stop at a page that failed.
+    read_through: bool,
 }
 
 /// Why a reading stopped before the host's newest entry.
@@ -298,6 +301,8 @@ impl DeviceClient {
         }
         followed.began_with = followed.log.seen().clone();
         let head = followed.log.head().seq;
+        let read_through = read.broken.is_none() && !behind && !conflict;
+        followed.read_through |= read_through;
         // A log read again may end sooner; it keeps only its own entries.
         followed.entries.retain(|entry| entry.statement.seq <= head);
         let key_use = read.key_use;
@@ -445,6 +450,30 @@ impl DeviceClient {
         Ok(devices)
     }
 
+    /// The person keys of everyone the log this device follows has as gone.
+    ///
+    /// They are everyone the app saw go in any log it read, as the record
+    /// keeps it, with what this process read since. Nothing until this
+    /// process read the log: a first reading before would take everyone who
+    /// left long ago for someone who just went.
+    ///
+    /// For a `first` reading, also nothing until a reading in this process
+    /// reached the host's end: one that failed on a later page would take
+    /// everyone who left in the entries it did not reach for someone who
+    /// had not, and give them marks of nothing when they are read.
+    pub(super) fn gone_keys(
+        &self,
+        kept: &Kept,
+        first: bool,
+    ) -> Result<Option<Vec<PublicKey>>, Failed> {
+        let followed = self.followed(kept)?;
+        let followed = lock(&followed);
+        if followed.log_head() == 0 || (first && !followed.read_through) {
+            return Ok(None);
+        }
+        Ok(Some(followed.log.seen().gone().copied().collect()))
+    }
+
     /// The log this app follows for `kept`, read with what the record has
     /// seen. Every client over one directory of records shares it.
     pub(super) fn followed(&self, kept: &Kept) -> Result<Arc<Mutex<Followed>>, Failed> {
@@ -464,6 +493,7 @@ impl DeviceClient {
             devices: Vec::new(),
             entries: Vec::new(),
             began_with: joined.progress.seen.clone(),
+            read_through: false,
         }));
         logs.insert(kept.id().to_owned(), Arc::clone(&followed));
         Ok(followed)
