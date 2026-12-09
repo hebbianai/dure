@@ -9,8 +9,8 @@ use super::post::Posting;
 use super::staged::Staged;
 use super::{Caller, Change, Command, Effect, Host, IdSource, Outcome, Refusal, Reply, Settlement};
 use crate::admission::{
-    Counter, CounterKey, MEMBER_AGENT_WRITES, MEMBER_CHANGES, MEMBER_MARKS, MEMBER_WRITES,
-    ORGANIZATION_EVENTS,
+    Counter, CounterKey, MEMBER_AGENT_WRITES, MEMBER_CHANGES, MEMBER_MANAGING, MEMBER_MARKS,
+    MEMBER_WRITES, ORGANIZATION_EVENTS,
 };
 use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
@@ -51,11 +51,13 @@ pub fn decide(
 /// What may keep someone from a command for a while.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Ceiling {
-    /// Nothing that counts writes. Whoever may do it must be able to: take
-    /// someone out, an invite back or a message down, set how much others may
-    /// write, or say what became of a delivery. Each is done once for what it is
-    /// about, or is one of only so many changes ([`MEMBER_CHANGES`]).
+    /// Nothing that counts writes. It is done once for what it is about, and
+    /// whoever may do it must be able to: take someone out or an invite back, or
+    /// say what became of a delivery.
     None,
+    /// What they did to manage the organization ([`MEMBER_MANAGING`]), and
+    /// nothing else. Whoever floods it, or busy agents, keep nobody from that.
+    Managing,
     /// What they said of themselves ([`MEMBER_MARKS`]).
     Marks,
     /// What they wrote themselves ([`MEMBER_WRITES`]), or their agents
@@ -79,11 +81,11 @@ impl Ceiling {
             | Command::RemoveMember { .. }
             | Command::LeaveOrganization { .. }
             | Command::ExtendLog { .. }
-            | Command::Moderate { .. }
-            | Command::SetLimit { .. }
-            | Command::SetRetention { .. }
             | Command::Settle { .. }
             | Command::Unsupported => Self::None,
+            Command::Moderate { .. } | Command::SetLimit { .. } | Command::SetRetention { .. } => {
+                Self::Managing
+            }
             Command::MarkRead { .. }
             | Command::SetNotifications { .. }
             | Command::MutePerson { .. }
@@ -141,7 +143,8 @@ impl<'a> Draft<'a> {
     /// like. A command that changed nothing is not counted, and one that
     /// is over the limit changes nothing.
     fn admit_change(&mut self, command: &Command) -> Result<(), Refusal> {
-        if self.changes.is_empty() || !self.host.counts_as_change(command) {
+        let managing = Ceiling::of(command) == Ceiling::Managing;
+        if self.changes.is_empty() || managing || !self.host.counts_as_change(command) {
             return Ok(());
         }
         let gate = self.gate(&MEMBER_CHANGES, Some(&self.caller.principal), None);
@@ -162,6 +165,7 @@ impl<'a> Draft<'a> {
         let own = match ceiling {
             Ceiling::None => None,
             _ if self.caller.acting.is_some() => Some(&MEMBER_AGENT_WRITES),
+            Ceiling::Managing => Some(&MEMBER_MANAGING),
             Ceiling::Marks => Some(&MEMBER_MARKS),
             Ceiling::Own | Ceiling::Everyones => Some(&MEMBER_WRITES),
         };

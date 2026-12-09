@@ -431,8 +431,8 @@ fn only_who_manages_the_organization_sets_a_limit_and_only_one_that_can_hold() {
     }
     assert_eq!(world.host.written(), written);
 
-    // Setting writes the limit, and one count against what one person
-    // changes. Setting the same again, or removing what is not there,
+    // Setting writes the limit, and one count against what one person does to
+    // manage the organization. Setting the same again, or removing what is not there,
     // writes nothing.
     assert_eq!(world.run("prn-mina", posts(per_minute(5))), Ok(Reply::Done));
     assert_eq!(world.host.written(), written + 2);

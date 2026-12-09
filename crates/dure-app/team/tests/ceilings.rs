@@ -259,6 +259,14 @@ fn agents_write_out_of_a_ceiling_of_their_own() {
         assert_eq!(say(&mut world, name, "three"), Err(reached.clone()));
     }
     world.post("prn-mina", "general", None, "I may", &[]);
+    // What an agent has read counts there as well, and not with what its owner
+    // has.
+    let mark = Command::MarkRead {
+        conversation: conversation("general"),
+        seq: 3,
+    };
+    let marked = world.as_agent("prn-mina", "lead", NOW, mark);
+    assert_eq!(marked.map(|_| ()), Err(reached));
 }
 
 /// Whoever manages an organization, and has written as much as they may, still
@@ -278,6 +286,53 @@ fn whoever_manages_is_kept_from_it_by_no_ceiling() {
     assert_eq!(world.run("prn-mina", moderate), Ok(Reply::Done));
     world.limit("member.writes", LimitPlace::Organization, None);
     world.post("prn-mina", "general", None, "yes", &[]);
+
+    // Nor by how often they change who is where: she sets it to once a day, and
+    // takes that back at once.
+    let once_a_day = Some(Limit {
+        max: 1,
+        window_ms: Some(24 * 6 * WINDOW_MS),
+    });
+    let everyone = || LimitPlace::Organization;
+    world.limit("member.changes", everyone(), once_a_day);
+    world.limit("member.changes", everyone(), None);
+
+    // That has a limit of its own, which nobody sets so low, or over so long,
+    // that they could not lift it.
+    let set = |max, window_ms| Command::SetLimit {
+        limit: LimitKind::new("member.managing").expect("a limit"),
+        place: LimitPlace::Organization,
+        to: Some(Limit {
+            max,
+            window_ms: Some(window_ms),
+        }),
+    };
+    for (max, window_ms, why) in [
+        (59, WINDOW_MS, "too_low"),
+        (60, WINDOW_MS + 1, "window_out_of_range"),
+    ] {
+        let refused = Err(Refusal::InvalidLimit(why.into()));
+        assert_eq!(world.run("prn-mina", set(max, window_ms)), refused);
+    }
+}
+
+/// Taking messages down is bounded too: each is something that happened, and is
+/// in the audit. It uses up nothing of what someone may write.
+#[test]
+fn whoever_manages_does_only_so_much_of_it() {
+    let mut world = harbor();
+    world.host.apply(vec![stored("member.managing", 1)]);
+    for body in ["one", "two"] {
+        world.post("prn-theo", "general", None, body, &[]);
+    }
+    let moderate = |seq| Command::Moderate {
+        conversation: conversation("general"),
+        seq,
+    };
+    assert_eq!(world.run("prn-mina", moderate(1)), Ok(Reply::Done));
+    let reached = limited("member.managing", Some(WINDOW_MS));
+    assert_eq!(world.run("prn-mina", moderate(2)), Err(reached));
+    world.post("prn-mina", "general", None, "I may write", &[]);
 }
 
 /// Everyone together writes only so much. Nobody is kept by that from taking
@@ -486,17 +541,24 @@ fn whoever_reaches_a_ceiling_is_on_record() {
 #[test]
 fn one_member_is_never_everyone() {
     let mut world = harbor();
-    let mut set = |max| {
+    let mut set = |max, window_ms| {
         let command = Command::SetLimit {
             limit: LimitKind::new(ORGANIZATION_EVENTS.kind).expect("a limit"),
             place: LimitPlace::Organization,
-            to: per_window(max),
+            to: Some(Limit {
+                max,
+                window_ms: Some(window_ms),
+            }),
         };
         world.run("prn-mina", command)
     };
     let least = ORGANIZATION_EVENTS.least;
-    assert!(matches!(set(least - 1), Err(Refusal::InvalidLimit(_))));
-    assert_eq!(set(least), Ok(Reply::Done));
+    let too_low = Err(Refusal::InvalidLimit("too_low".into()));
+    assert_eq!(set(least - 1, WINDOW_MS), too_low);
+    // Over a day, one member would come to it alone.
+    let too_long = Err(Refusal::InvalidLimit("window_out_of_range".into()));
+    assert_eq!(set(least, WINDOW_MS + 1), too_long);
+    assert_eq!(set(least, WINDOW_MS), Ok(Reply::Done));
     flood(&mut world, NOW);
     world.post("prn-zoe", "general", None, "still here", &[]);
 }
@@ -549,6 +611,13 @@ fn a_limit_and_a_denial_hide_each_other_nowhere() {
         denied(&world, before),
         ["limited_member_changes", "no_grant"]
     );
+    // However many denials follow, as many are recorded as ever.
+    for nth in 0..40 {
+        assert!(world.ask("prn-theo", read(100 + nth)).is_err());
+    }
+    let found = denied(&world, before);
+    assert_eq!(found.len(), MAX_DENIALS_RECORDED + 2);
+    assert_eq!(found.last().expect("one"), "more_not_recorded");
 
     // He is denied as often as is recorded, and then comes to a limit.
     let mut world = harbor();

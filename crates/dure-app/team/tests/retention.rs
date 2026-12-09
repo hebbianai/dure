@@ -149,8 +149,8 @@ fn only_who_manages_the_organization_sets_how_long_messages_are_kept() {
     }
     assert_eq!(world.host.written(), written);
 
-    // Setting writes the retention, and one count against what one
-    // person changes. Setting the same again, or removing what is not
+    // Setting writes the retention, and one count against what one person
+    // does to manage the organization. Setting the same again, or removing what is not
     // set, writes nothing.
     assert_eq!(
         world.run("prn-mina", retention(None, a_day)),

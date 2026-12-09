@@ -44,7 +44,8 @@ pub struct AuditPage {
 enum Kept {
     /// Each time it changes something. It can be done and undone for
     /// ever, so it is one of only so many changes its caller makes in a
-    /// while ([`MEMBER_CHANGES`]).
+    /// while ([`MEMBER_CHANGES`]), or of so many to manage the organization
+    /// ([`MEMBER_MANAGING`]).
     Change,
     /// Each time it changes something. Bounded by what it acts on: a
     /// message is removed once.
@@ -444,9 +445,8 @@ mod tests {
             let ceiling = match document["do"].as_str().expect("a name") {
                 "seal" | "cancel_invite" | "answer_join" | "reveal_join" | "confirm_member"
                 | "refuse_join" | "remove_member" | "leave_organization" | "extend_log"
-                | "moderate" | "set_limit" | "set_retention" | "settle" | "something_newer" => {
-                    Ceiling::None
-                }
+                | "settle" | "something_newer" => Ceiling::None,
+                "moderate" | "set_limit" | "set_retention" => Ceiling::Managing,
                 "mark_read" | "set_notifications" | "mute_person" | "follow_thread" => {
                     Ceiling::Marks
                 }

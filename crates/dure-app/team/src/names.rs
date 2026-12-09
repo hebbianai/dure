@@ -108,6 +108,7 @@ names!(
         MEMBER_WRITES = "member.writes",
         MEMBER_AGENT_WRITES = "member.agent_writes",
         MEMBER_MARKS = "member.marks",
+        MEMBER_MANAGING = "member.managing",
         MEMBER_CHANNELS = "member.channels",
         MEMBER_ALERTS = "member.alerts",
         MEMBER_RELAY_ALERTS = "member.relay_alerts",

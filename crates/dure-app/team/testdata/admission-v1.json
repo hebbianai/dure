@@ -73,6 +73,26 @@
       "after": { "windowStartMs": 1200000, "count": 3 }
     },
     {
+      "name": "so does what was counted in any window that begins within a minute",
+      "limit": { "max": 3, "windowMs": 20000 },
+      "over": "refuse",
+      "counter": { "windowStartMs": 1200000, "count": 2 },
+      "adding": 1,
+      "nowMs": 1140000,
+      "admission": { "is": "accept" },
+      "after": { "windowStartMs": 1200000, "count": 3 }
+    },
+    {
+      "name": "a window that was counted over another length holds nothing",
+      "limit": { "max": 3, "windowMs": 600000 },
+      "over": "refuse",
+      "counter": { "windowStartMs": 1180000, "count": 2 },
+      "adding": 1,
+      "nowMs": 1170000,
+      "admission": { "is": "accept" },
+      "after": { "windowStartMs": 600000, "count": 1 }
+    },
+    {
       "name": "from a moment before that, it does not",
       "limit": { "max": 3, "windowMs": 600000 },
       "over": "refuse",
