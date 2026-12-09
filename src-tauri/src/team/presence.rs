@@ -517,6 +517,34 @@ mod tests {
         asked_in("Harbor", action)
     }
 
+    /// The joiner keeps a workspace only if the inviter said that the number
+    /// they heard was this one (D0 5.4). The inviter's name is the link's: it
+    /// is quoted after the code and brings no number of its own.
+    #[test]
+    fn the_joiner_keeps_a_join_only_for_the_number_the_inviter_heard() {
+        let code = code();
+        let digits = code.to_string();
+        let compared = format!("{}\u{00A0}{}", &digits[..3], &digits[3..]);
+        let kept = |workspace: &str, inviter: &str| {
+            asked_in(
+                workspace,
+                Action::KeepJoin {
+                    code: &code,
+                    inviter,
+                },
+            )
+        };
+        assert_eq!(
+            kept("Harbor", "Ada").unwrap(),
+            format!("join “Harbor” only if “Ada” told you that {compared} matched")
+        );
+        assert_eq!(
+            kept("Harbor 19", "Ada 51").unwrap(),
+            format!("join “Harbor ••” only if “Ada ••” told you that {compared} matched")
+        );
+        assert_eq!(kept("Harbor", "A\u{202e}da"), Err(PresenceError::Unnamed));
+    }
+
     #[test]
     fn a_reset_of_the_memory_names_the_workspace_or_its_id() {
         assert_eq!(

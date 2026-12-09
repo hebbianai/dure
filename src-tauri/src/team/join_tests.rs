@@ -580,3 +580,129 @@ fn a_join_is_joined_only_with_its_certificate_in_the_followed_log_and_the_match_
     zoe.client.follow(&kept).unwrap();
     assert_eq!(asked_after(&zoe.host), [organization.log.len() as u64]);
 }
+
+/// A join is never an organization this device belongs to before it is
+/// promoted: no list or lookup of organizations shows it, its hellos keep it
+/// a join, and only a join the host named is made one.
+#[test]
+fn a_join_is_no_organization_until_it_is_promoted() {
+    let organization = Organization::new();
+    let zoe = zoe();
+    let state = JoinState::default();
+    let record = waiting_join(&organization, &zoe, &state);
+    let organizations = &zoe.organizations;
+    assert!(organizations.list().unwrap().is_empty());
+    assert!(organizations.find(organization.id()).unwrap().is_none());
+    let kept = record.kept().unwrap();
+    assert!(kept.is_joining());
+    let (counted, ()) = organizations.update_progress(&kept, |_| ()).unwrap();
+    assert!(counted.is_joining());
+    assert_eq!(organizations.joinings().unwrap().len(), 1);
+    // A link spent and not named yet is no device anyone can be.
+    let other = self::zoe();
+    let spent = Frames::new(
+        &other,
+        Script {
+            opens: true,
+            challenge: Some(Err(HubClientError::ConnectionLost)),
+            ..Script::default()
+        },
+    );
+    let started = start(
+        &other.client,
+        &spent,
+        &state,
+        &link(&organization),
+        "Zoe",
+        NOW,
+    );
+    assert!(matches!(started, Err(Stopped::App("join.silent"))));
+    let [ended] = <[_; 1]>::try_from(other.organizations.joinings().unwrap()).unwrap();
+    assert!(ended.kept().is_none());
+    assert!(matches!(
+        other.organizations.promote(&ended),
+        Err(RecordError::Changed)
+    ));
+    // A copy of the join from before it was promoted is not written back.
+    let promoted = {
+        let mut joining = record.joining().clone();
+        joining.admitted = true;
+        joining.matched = true;
+        let (record, ()) = organizations
+            .update_joining(&record, |kept| *kept = joining)
+            .unwrap();
+        organizations.promote(&record).unwrap()
+    };
+    assert!(!promoted.is_joining());
+    assert!(matches!(
+        organizations.update_progress(&kept, |_| ()),
+        Err(RecordError::Changed)
+    ));
+}
+
+#[test]
+fn a_link_is_read_before_anything_is_made_and_says_why_it_is_not_one() {
+    let organization = Organization::new();
+    let zoe = zoe();
+    let organizations = &zoe.organizations;
+    let link = link(&organization);
+    let read = read_link(organizations, &link, NOW).unwrap();
+    assert_eq!(read.organization_name, "Harbor");
+    assert_eq!(read.inviter_name, "Ada");
+    assert_eq!(
+        read_link(organizations, "https://example.com/not-a-link", NOW).unwrap_err(),
+        LinkRefused::Malformed
+    );
+    assert_eq!(
+        read_link(organizations, &link, NOW + 60_000).unwrap_err(),
+        LinkRefused::Expired
+    );
+    // An organization this device already belongs to is not joined again.
+    let theo = &organization.member.organizations;
+    assert_eq!(read_link(theo, &link, NOW).unwrap_err(), LinkRefused::Held);
+    // Nothing was made or kept for any of it.
+    assert!(organizations.joinings().unwrap().is_empty());
+}
+
+#[test]
+fn a_join_given_up_drops_its_keys_stays_until_its_link_ran_out_then_goes() {
+    let organization = Organization::new();
+    let zoe = zoe();
+    let state = JoinState::default();
+    let record = waiting_join(&organization, &zoe, &state);
+    // No number yet to confirm.
+    assert!(matches!(
+        confirm_match(&zoe.client, &state, record.id(), |_, _| Ok(())),
+        Err(Stopped::App("join.no_code"))
+    ));
+    assert!(matches!(
+        dismiss(&zoe.client, &state, record.id()),
+        Err(Stopped::App("join.running"))
+    ));
+    cancel(&zoe.client, &state, record.id()).unwrap();
+    let ended = again(&zoe, &record);
+    assert_eq!(
+        ended.joining().stage,
+        Stage::Ended {
+            reason: "join.cancelled".into()
+        }
+    );
+    assert!(!keys_sign(&zoe, ended.joining()));
+    dismiss(&zoe.client, &state, record.id()).unwrap();
+    assert!(again(&zoe, &record).joining().dismissed);
+    // Hidden, and still the link's: it is not run again.
+    let link = link(&organization);
+    assert_eq!(
+        read_link(&zoe.organizations, &link, NOW).unwrap_err(),
+        LinkRefused::Spent
+    );
+    // A day after the invite ran out, it goes.
+    let expired = record.joining().expires_at_ms + ENDED_KEPT_MS;
+    assert!(matches!(
+        step(&zoe.client, &state, record.id(), expired),
+        Ok(Stepped::Done)
+    ));
+    assert!(zoe.organizations.find_joining(record.id()).is_ok());
+    step(&zoe.client, &state, record.id(), expired + 1).unwrap();
+    assert!(zoe.organizations.joinings().unwrap().is_empty());
+}

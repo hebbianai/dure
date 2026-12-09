@@ -373,7 +373,7 @@ impl State {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 enum Body {
-    Joined(Joined),
+    Joined(Box<Joined>),
     Joining(Box<Joining>),
 }
 
@@ -422,7 +422,7 @@ impl Record {
         Self {
             id: kept.id.clone(),
             generation: kept.generation,
-            body: Body::Joined(kept.joined.clone()),
+            body: Body::Joined(Box::new(kept.joined.clone())),
         }
     }
 
@@ -512,8 +512,7 @@ impl Organizations {
         &self.directory
     }
 
-    /// The keystore the records are sealed in.
-    #[cfg(test)]
+    /// The keystore the records are sealed in, and a join's keys are made in.
     pub(super) fn keystore(&self) -> &Keystore {
         &self.keystore
     }
@@ -1201,7 +1200,7 @@ fn kept(opened: Result<Opened, RecordError>) -> Option<Result<Kept, RecordError>
                     body: Body::Joined(joined),
                 },
             state: State::Kept,
-        }) => Some(Ok(joined.kept(id, generation))),
+        }) => Some(Ok((*joined).kept(id, generation))),
         Ok(_) => None,
         Err(error) => Some(Err(error)),
     }
