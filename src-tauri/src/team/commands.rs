@@ -839,10 +839,18 @@ fn send(
     target: Option<&Target>,
     now_ms: u64,
 ) -> Result<TeamReplied, TeamError> {
-    // An edit or a deletion names the message the window shows, and only it
-    // is looked for in a thread; nothing else names one.
+    // An edit or a deletion names the message the window shows, and a reply
+    // names the root it answers; nothing else names one. Only an edit or a
+    // deletion is looked for in a thread.
     let changes = matches!(command, Command::Edit { .. } | Command::Delete { .. });
-    if (thread.is_some() || target.is_some()) && !changes || changes && target.is_none() {
+    let replies = matches!(
+        command,
+        Command::Post {
+            thread: Some(_),
+            ..
+        }
+    );
+    if thread.is_some() && !changes || target.is_some() != (changes || replies) {
         return Err(TeamError::code(NOT_ALLOWED));
     }
     let (command, said) = device

@@ -1042,9 +1042,12 @@ fn the_bridge_takes_a_target_only_for_an_edit_or_a_deletion_and_needs_one_there(
     };
     let edit = read(json!({"do": "edit", "conversation": "general", "seq": 3, "body": "hi"}));
     let requires = person_requires(&edit).unwrap();
+    // An edit without a target, a post with one, and a reply without its
+    // root's name.
     for (command, target) in [
         (edit.clone(), None),
         (post(None, Vec::new()), Some(&target)),
+        (post(Some(4), Vec::new()), None),
     ] {
         assert_eq!(
             send(&device, kept, command, &requires, None, target, 5),

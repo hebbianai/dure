@@ -389,9 +389,10 @@ impl DeviceClient {
             }
             _ => return Ok((command, None)),
         };
-        // An edit or a deletion is of the message the window shows, by its
-        // name: the host's number only says where to look.
-        if changes.is_some() != target.is_some() {
+        // An edit or a deletion is of the message the window shows, and a
+        // reply answers the root the window shows, each by its name: the
+        // host's number only says where to look.
+        if (changes.is_some() || root.is_some()) != target.is_some() {
             return Err(unsignable());
         }
         let conversation = self.conversation(kept, &id)?;
@@ -402,9 +403,13 @@ impl DeviceClient {
                     .map_err(|failed| told(failed, said))?;
                 said = heard(said, fetched);
                 let root = root.ok_or_else(|| told(unsignable(), said))?;
-                // A new reply answers what the person sees: a root that shows.
-                // An edit's or deletion's reply already names its root.
+                // A new reply answers what the person sees: the root the
+                // window names, and one that shows. An edit's or deletion's
+                // reply already names its root.
                 if changes.is_none() {
+                    if target.is_none_or(|target| !target.names(&root)) {
+                        return Err(told(unsignable(), said));
+                    }
                     let checked = self
                         .check_messages(kept, &conversation, vec![root.clone()], None)
                         .map_err(|failed| told(failed, said))?;

@@ -666,7 +666,7 @@ fn a_reply_is_signed_only_under_a_root_that_shows() {
     let root = signed(&organization, &general, organization.head(), 4, "q", None);
     host.then(opens(3, messages_page(vec![root.clone()])));
     let (reply, _) = client
-        .sign_as_found(kept, post_command("a", Some(4)), None, None, 5)
+        .sign_as_found(kept, post_command("a", Some(4)), None, Some(&theos(4)), 5)
         .unwrap();
     let hosted = kept_post(&organization, &reply, 5);
     let checked = client
@@ -682,9 +682,46 @@ fn a_reply_is_signed_only_under_a_root_that_shows() {
         kept,
         post_command("a", Some(4)),
         None,
+        Some(&theos(4)),
+        5
+    )));
+}
+
+#[test]
+fn a_reply_is_signed_only_under_the_root_the_window_names() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    // The window shows Theo's message 4. The host serves another of his own
+    // at that number: a relabel.
+    let mut relabelled = signed(
+        &organization,
+        &general,
+        organization.head(),
+        9,
+        "other",
+        None,
+    );
+    relabelled.seq = 4;
+    host.then(opens(3, messages_page(vec![relabelled])));
+    assert!(refused_to_sign(client.sign_as_found(
+        kept,
+        post_command("a", Some(4)),
+        None,
+        Some(&theos(4)),
+        5
+    )));
+    // A reply that names no root asks the host nothing.
+    let calls = host.seen().len();
+    assert!(refused_to_sign(client.sign_as_found(
+        kept,
+        post_command("a", Some(4)),
+        None,
         None,
         5
     )));
+    assert_eq!(host.seen().len(), 0, "after {calls} before");
 }
 
 #[test]
@@ -1123,11 +1160,16 @@ fn the_bridge_signs_no_reply_to_a_persons_message_posing_as_an_agents() {
     host.then(opens(3, messages_page(vec![posing])));
     // Checking the root reads the log on: it claims no signature.
     host.then(opens(4, page(&[])));
+    // The window names it as it was served: the posing is what refuses it.
+    let named = Target {
+        author: PrincipalId::new(OWNER).unwrap(),
+        client_id: ClientId::new("a-4").unwrap(),
+    };
     assert!(refused_to_sign(client.sign_as_found(
         &organization.member.kept,
         post_command("a", Some(4)),
         None,
-        None,
+        Some(&named),
         5
     )));
 }
