@@ -873,19 +873,6 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         | Command::SetNotifications { .. }
         | Command::MutePerson { .. }
         | Command::FollowThread { .. }
-        // Who is in an organization. The app carries these out itself, with
-        // the person there and over what it checked: no window words one.
-        | Command::Seal { .. }
-        | Command::Invite { .. }
-        | Command::CancelInvite { .. }
-        | Command::AnswerJoin { .. }
-        | Command::RevealJoin { .. }
-        | Command::ConfirmMember { .. }
-        | Command::RefuseJoin { .. }
-        | Command::RemoveMember { .. }
-        | Command::LeaveOrganization { .. }
-        | Command::ExtendLog { .. }
-        | Command::KeepSuperseded { .. }
         // An agent's backend's, the host's adapter's, a moderator's and an
         // owner's: never what a window sends for its person.
         | Command::RegisterAgent { .. }
