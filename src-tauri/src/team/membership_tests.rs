@@ -1088,3 +1088,53 @@ fn a_managed_change_is_judged_by_the_record_s_name_and_a_log_read_to_the_end() {
     client.follow(kept).unwrap();
     client.with_sealed_state(kept, |_| ()).unwrap();
 }
+
+#[test]
+fn people_come_from_the_log_read_to_its_end_and_from_nothing_before() {
+    let mut organization = Organization::new();
+    let mina = *organization.owner.1.device();
+    organization.certify("prn-mina", mina, "organization.member", "mina");
+    let removal = organization.next(organization.removal_of("prn-mina", mina));
+    organization.log.push(removal);
+    let kept = &organization.member.kept;
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    let client = client(&organization.member, &host);
+    // Nobody before the log is read to its end.
+    assert!(client.people(kept).unwrap().is_empty());
+    assert_eq!(client.follow(kept), Ok(Reading::Read { head: 4 }));
+    let mut people: Vec<_> = client
+        .people(kept)
+        .unwrap()
+        .into_iter()
+        .map(|person| {
+            (
+                person.member.principal.as_str().to_owned(),
+                person.member.role.as_str().to_owned(),
+                person.gone,
+            )
+        })
+        .collect();
+    people.sort();
+    assert_eq!(
+        people,
+        [
+            (OWNER.to_owned(), "organization.owner".to_owned(), false),
+            (
+                "prn-mina".to_owned(),
+                "organization.member".to_owned(),
+                true
+            ),
+            (THEO.to_owned(), "organization.member".to_owned(), false),
+        ]
+    );
+    // Another program saved what it saw: nobody until the log is read again.
+    organization
+        .member
+        .organizations
+        .update_progress(kept, |progress| progress.seen = Seen::default())
+        .unwrap();
+    assert!(client.people(kept).unwrap().is_empty());
+}

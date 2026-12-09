@@ -12,7 +12,7 @@ import {
 export function currentLanguage(): ResolvedLanguage {
   return typeof navigator !== "undefined"
     ? resolveSettingsLanguage(loadSettingsPreferences().language, navigator.language)
-    : "ko";
+    : "en";
 }
 
 /** The `lang` a message's element needs on this phone: set where the phone's
