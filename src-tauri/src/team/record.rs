@@ -1406,7 +1406,7 @@ pub(super) mod tests {
             ..kept.joined.clone()
         };
         let next = next(kept.id.clone(), kept.generation + 1, &joined).unwrap();
-        organizations.stage(&next, State::Kept).unwrap();
+        organizations.stage(&Record::of(&next), State::Kept).unwrap();
         next
     }
 

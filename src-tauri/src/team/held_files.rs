@@ -668,8 +668,8 @@ impl Organizations {
         let mut joined = current.joined;
         *chain.mark_mut(&mut joined.progress) = mark;
         let next = next(current.id, current.generation + 1, &joined)?;
-        self.write(&next, State::Kept, current.generation)?;
-        self.place(&next);
+        self.write(&Record::of(&next), State::Kept, current.generation)?;
+        self.place(&Record::of(&next));
         Ok(())
     }
 
