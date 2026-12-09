@@ -23,6 +23,9 @@ export interface JoinedWorkspace {
 	 * then. */
 	name?: string;
 	personal?: boolean;
+	/** Whether the system asks the person to confirm it's them before what
+	 * needs their presence, such as a reset of this app's record. */
+	prompts?: boolean;
 }
 
 export interface TeamClient {
@@ -35,4 +38,7 @@ export interface TeamClient {
 	 * cursor stays with it. Hands over each batch as it comes; `gap` means
 	 * read again what is shown. Returns the way to stop. */
 	watch(organization: OrganizationId, onWatched: (watched: TeamWatched) => void): () => void;
+	/** Resets this app's record of what it checked in the organization, while
+	 * it does not hold, once the person confirmed it. */
+	resetMemory(organization: OrganizationId): Promise<TeamReply | TeamRefused>;
 }

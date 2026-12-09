@@ -88,6 +88,21 @@ export interface TeamWatched {
 	/** The watch passed something over: read again whatever is shown. */
 	gap: boolean;
 	events: readonly TeamEvent[];
+	/** What this app checked and would not show. */
+	checked?: TeamChecked;
+}
+
+/** What this app found when it checked what a host sent: the view says it
+ * plainly, and shows nothing it could not check as signed. */
+export interface TeamChecked {
+	/** How many it would not show. */
+	dropped?: number;
+	/** The host shows another membership than the log this app follows. */
+	membershipConflict?: boolean;
+	/** A conversation is another place than this app holds it as. */
+	placeConflict?: boolean;
+	/** This app's own record of what it checked does not hold. */
+	memoryBroken?: boolean;
 }
 
 export interface TeamMessagePage {
@@ -95,6 +110,7 @@ export interface TeamMessagePage {
 	messages: readonly TeamMessage[];
 	/** More lie beyond this page, in the direction asked. */
 	more: boolean;
+	checked?: TeamChecked;
 }
 
 export type TeamAnswer =
@@ -102,6 +118,7 @@ export type TeamAnswer =
 			answer: "conversations";
 			items: readonly Omit<TeamListedConversation, "granted">[];
 			next?: ConversationId;
+			checked?: TeamChecked;
 	  }
 	| ({ answer: "messages" } & TeamMessagePage)
 	| { answer: "granted"; actions: readonly string[] }
@@ -369,5 +386,131 @@ export function readReply(value: unknown): TeamReply | TeamRefused {
 			return UNREADABLE;
 		default:
 			return { reply: "unknown" };
+	}
+}
+
+// --- reading what the device client hands over ----------------------------
+// The device client (src-tauri/src/team/commands.rs) checks what a host sends
+// and hands over its own typed forms: a read with how it was checked, a
+// reply, a watch's news, and an error by its code. These read them.
+
+/** What this app found on a checked page or watch batch, when anything. */
+function readChecked(doc: Document): TeamChecked | undefined {
+	const checked: TeamChecked = {
+		...(count(doc.dropped) && doc.dropped > 0 ? { dropped: doc.dropped } : {}),
+		...(doc.conflict === true || doc.membershipConflict === true ? { membershipConflict: true } : {}),
+		...(doc.placeConflict === true ? { placeConflict: true } : {}),
+		...(doc.memoryBroken === true ? { memoryBroken: true } : {}),
+	};
+	return Object.keys(checked).length ? checked : undefined;
+}
+
+/** A checked message: the core's form with how this app checked it. */
+function readShownMessage(value: unknown): TeamMessage | undefined {
+	const message = readMessage(value);
+	const shownAs = record(value)?.shownAs;
+	return message && (shownAs === "signed" || shownAs === "agent") ? { ...message, shownAs } : undefined;
+}
+
+/** A device client's read (`{ read: { answer, with }, keyUse }`). */
+export function readShown(value: unknown): TeamAnswer | TeamRefused {
+	const doc = record(record(value)?.read);
+	const body = record(doc?.with);
+	switch (doc?.answer) {
+		case "conversations": {
+			if (!body) return UNREADABLE;
+			const checked = readChecked(body);
+			return {
+				answer: "conversations",
+				items: each(body.items, readListed),
+				...(text(body.next) ? { next: body.next } : {}),
+				...(checked ? { checked } : {}),
+			};
+		}
+		case "messages": {
+			if (!body) return UNREADABLE;
+			const checked = readChecked(body);
+			return {
+				answer: "messages",
+				// A message that did not come checked is not shown.
+				messages: each(body.messages, readShownMessage),
+				more: body.more === true,
+				...(checked ? { checked } : {}),
+			};
+		}
+		case "granted":
+			return { answer: "granted", actions: texts(doc?.with) ?? [] };
+		default:
+			return UNREADABLE;
+	}
+}
+
+/** A device client's reply (`{ reply, keyUse }`): the core's reply. */
+export function readReplied(value: unknown): TeamReply | TeamRefused {
+	return readReply(record(value)?.reply);
+}
+
+/** People as the device client reads them from the log it followed. */
+export function readPeople(value: unknown): readonly TeamPrincipal[] {
+	return each(value, (item) => {
+		const doc = record(item);
+		if (!doc || !text(doc.principal) || !text(doc.handle) || doc.gone === true) return undefined;
+		return {
+			kind: "person" as const,
+			id: doc.principal,
+			name: text(doc.name) ? doc.name : doc.handle,
+			handle: doc.handle,
+		};
+	});
+}
+
+/** A device client's error, as the view's notice: the host's refusal by
+ * its own reason, a refusal at the system's prompt by why, and anything
+ * else by its code. */
+export function readTeamError(value: unknown): TeamRefused {
+	const doc = record(value);
+	if (!doc || !text(doc.code)) return UNREADABLE;
+	if (doc.code === "team_refused") return readRefusal(doc.refusal) ?? { refused: { reason: "refused" } };
+	if (doc.code === "team_unreachable") return { refused: { reason: "unavailable" } };
+	if (doc.code === "team_not_confirmed" && text(doc.because))
+		return { refused: { reason: `presence.${doc.because}` } };
+	return { refused: { reason: doc.code.replace(/^team_/, "") } };
+}
+
+/** What a device client's watch tells: a checked batch, that the watch
+ * ended (by its code), or nothing the view acts on. */
+export type TeamNews =
+	| { news: "watched"; watched: TeamWatched; more: boolean }
+	| { news: "ended"; code: string }
+	| { news: "other" };
+
+export function readNews(value: unknown): TeamNews {
+	const doc = record(value);
+	switch (doc?.news) {
+		case "watched": {
+			if (!Array.isArray(doc.events)) return { news: "other" };
+			const checked = readChecked(doc);
+			return {
+				news: "watched",
+				watched: {
+					gap: doc.gap === true,
+					events: doc.events.map((item) => {
+						const event = readEvent(item);
+						// A message event's message came checked, or not at all.
+						if ("message" in event) {
+							const message = readShownMessage(item);
+							return message ? { ...event, message } : { event: "unknown" as const };
+						}
+						return event;
+					}),
+					...(checked ? { checked } : {}),
+				},
+				more: doc.more === true,
+			};
+		}
+		case "ended":
+			return { news: "ended", code: text(doc.code) ? doc.code : "team_stopped" };
+		default:
+			return { news: "other" };
 	}
 }

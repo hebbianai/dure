@@ -4,6 +4,7 @@
 // answered, so the store only sequences requests.
 import type {
 	TeamAnswer,
+	TeamChecked,
 	TeamEvent,
 	TeamMessagePage,
 	TeamRange,
@@ -43,6 +44,9 @@ export interface WorkspaceState {
 	threads: ReadonlyMap<string, MessageWindow>;
 	/** A watch gap: what is held may be behind, so read it all again. */
 	stale: boolean;
+	/** This app's own record of what it checked here does not hold: nothing
+	 * shows as signed until the person resets it. */
+	memoryBroken: boolean;
 }
 
 export const threadKey = (conversation: ConversationId, root: number) => `${conversation}\u0000${root}`;
@@ -58,6 +62,7 @@ export function emptyWorkspace(workspace: JoinedWorkspace): WorkspaceState {
 		timelines: new Map(),
 		threads: new Map(),
 		stale: false,
+		memoryBroken: false,
 	};
 }
 
@@ -89,8 +94,27 @@ export function withPage(
 const withEntry = <K, V>(map: ReadonlyMap<K, V>, key: K, value: V): ReadonlyMap<K, V> =>
 	new Map(map).set(key, value);
 
-/** What a query's answer adds to the workspace. */
+/** What this app's check found, kept where the view says it: a record that
+ * does not hold stays so until it is reset. */
+function noteChecked(state: WorkspaceState, checked: TeamChecked | undefined): WorkspaceState {
+	return checked?.memoryBroken && !state.memoryBroken ? { ...state, memoryBroken: true } : state;
+}
+
+/** The reset of this app's record taken: what it read is read again. */
+export function withMemoryReset(state: WorkspaceState): WorkspaceState {
+	return { ...state, memoryBroken: false, stale: true };
+}
+
+/** What a query's answer adds to the workspace, with what its check found. */
 export function withAnswer(
+	state: WorkspaceState,
+	answer: TeamAnswer,
+	asked: Parameters<typeof answerOnto>[2],
+): WorkspaceState {
+	return answerOnto(noteChecked(state, "checked" in answer ? answer.checked : undefined), answer, asked);
+}
+
+function answerOnto(
 	state: WorkspaceState,
 	answer: TeamAnswer,
 	asked:
@@ -340,7 +364,7 @@ export function withReadMark(
 /** What the watch told, folded in. A gap means something was passed over:
  * what is held may be behind, so it is read again (`stale`). */
 export function applyWatched(state: WorkspaceState, watched: TeamWatched): WorkspaceState {
-	const next = replayEvents(state, watched.events);
+	const next = replayEvents(noteChecked(state, watched.checked), watched.events);
 	return { ...next, stale: next.stale || watched.gap };
 }
 

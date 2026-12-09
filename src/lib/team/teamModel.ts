@@ -148,6 +148,9 @@ export interface TeamMessage {
 	deletedAtMs?: number;
 	/** How many replies a top-level message has. */
 	replies: number;
+	/** How this app checked it: a person signed it, or it is an agent's,
+	 * which only the host vouches for. Absent where nothing was checked. */
+	shownAs?: "signed" | "agent";
 	reactions?: readonly TeamReaction[];
 	attachments?: readonly TeamAttachment[];
 	notDelivered?: readonly TeamNotDelivered[];

@@ -126,6 +126,9 @@ describe("the team client store over a fake host", () => {
 			command: async () => {
 				throw new Error("offline");
 			},
+			resetMemory: async () => {
+				throw new Error("offline");
+			},
 			watch: () => () => {},
 		};
 		const cut = createTeamClientStore(offline);

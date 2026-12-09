@@ -25,6 +25,7 @@ import {
 import type { ChannelsPanel } from "@/lib/team/channelsViewStore";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { timelineRows } from "@/lib/team/timelineRows";
+import { workspaceLabel } from "@/lib/team/workspaceLabel";
 import { cn } from "@/lib/utils";
 
 function ConversationHeader({
@@ -189,7 +190,7 @@ export function TeamChannelsMain() {
 			{organization && broken && (
 				<TeamMemoryNotice
 					organization={organization.id}
-					name={organization.name}
+					name={workspaceLabel(organization)}
 					prompt={broken.prompt}
 				/>
 			)}

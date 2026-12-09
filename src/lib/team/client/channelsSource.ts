@@ -50,11 +50,12 @@ export function channelsSnapshot(
 	}
 	return {
 		viewer: shown?.workspace.principal ?? "",
-		organizations: workspaces.map(({ workspace, granted }: WorkspaceState) => ({
+		organizations: workspaces.map(({ workspace, granted, memoryBroken }: WorkspaceState) => ({
 			id: workspace.id,
 			name: workspace.name,
 			personal: workspace.personal,
 			granted,
+			...(memoryBroken ? { memoryBroken: { prompt: workspace.prompts === true } } : {}),
 		})),
 		organizationMembers,
 		directory,
@@ -131,6 +132,7 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 				? { taken: true, conversation: outcome.conversation }
 				: { taken: false, notice: outcome.taken ? { reason: "unreadable" } : outcome.notice };
 		},
+		resetMemory: (organization) => store.resetMemory(organization),
 		openDirectMessage: async (organization, principal) => {
 			const via = await store.sharedConversation(organization, principal);
 			if (!via) return { taken: false, notice: { reason: "not_shared" } };

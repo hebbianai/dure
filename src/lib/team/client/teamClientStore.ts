@@ -20,6 +20,7 @@ import {
 	replayEvents,
 	threadKey,
 	withAnswer,
+	withMemoryReset,
 	withReadMark,
 	type WorkspaceState,
 } from "@/lib/team/client/workspaceState";
@@ -394,6 +395,23 @@ export function createTeamClientStore(
 		/** A conversation both the person and `principal` read, for opening
 		 * a direct conversation (`open_dm` names one): the members already
 		 * read, else those of each channel in turn. */
+		/** Resets this app's record of what it checked in `organization`, which
+		 * does not hold. Once taken, everything shown is read again through
+		 * what this app checks. */
+		async resetMemory(organization: OrganizationId): Promise<TeamOutcome> {
+			let reply: TeamReply | TeamRefused;
+			try {
+				reply = await client.resetMemory(organization);
+			} catch {
+				return { taken: false, notice: UNREACHABLE.refused };
+			}
+			if ("refused" in reply) return { taken: false, notice: reply.refused };
+			update(organization, withMemoryReset);
+			const watch = watching.get(organization);
+			if (watch) void reread(organization, watch, generation);
+			return { taken: true };
+		},
+
 		async sharedConversation(organization: OrganizationId, principal: string) {
 			const held = () => state.workspaces.get(organization);
 			const shares = (conversation: ConversationId) =>

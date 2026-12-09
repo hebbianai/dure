@@ -315,6 +315,10 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 
 	const client: TeamClient = {
 		workspaces: async () => [...organizations.values()].map((org) => org.workspace),
+		// This host keeps no record of what an app checked: there is always
+		// one to reset.
+		resetMemory: async (organization) =>
+			held(organization) ? { reply: "done" } : readReply(refused("not_in_organization")),
 		query: async (organization, query) => {
 			const org = held(organization);
 			if (!org) return readAnswer(refused("not_in_organization"));
