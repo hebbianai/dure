@@ -1111,6 +1111,7 @@ async fn what_happened_is_kept_for_as_long_as_a_cursor_lasts() {
         let page = watch(&both, edge, Some(cursor)).await;
         assert!(!page.gap);
         told += page.events.len();
+        assert!(told <= POSTS, "it goes on, and tells nothing twice");
         cursor = page.cursor;
         if !page.more {
             break;

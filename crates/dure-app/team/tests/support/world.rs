@@ -248,12 +248,17 @@ impl World {
         cursor: Option<Cursor>,
         limit: usize,
     ) -> Watched {
+        let from = cursor.as_ref().and_then(|it| self.place(person, it));
         let query = Query::Watch { cursor, limit };
         let caller = caller_when(person, now_ms);
-        match self.host.ask(&self.policy, &caller, &query) {
+        let watched = match self.host.ask(&self.policy, &caller, &query) {
             Ok(Answer::Watched(watched)) => watched,
             other => panic!("{person} watches: {other:?}"),
-        }
+        };
+        // Whoever goes on while more wait comes to an end.
+        let to = self.place(person, &watched.cursor);
+        assert!(!watched.more || to > from, "from {from:?} to {to:?}");
+        watched
     }
 
     /// Everything `person` is told that happened after entry `seq` of the
