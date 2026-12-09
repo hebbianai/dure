@@ -1119,11 +1119,11 @@ fn reset(
     match Class::named(&joined.keystore_class) {
         Some(Class::OsUnbound) => {}
         Some(class) => {
-            // The workspace's name is not in the record yet: the prompt
-            // names its id instead.
+            // A record kept before its name was gives none: the prompt names
+            // the organization's id instead.
             let request = Request {
                 organization: &joined.organization,
-                workspace: "",
+                workspace: &joined.name,
                 action: presence::Action::ResetMemory,
             };
             approve(class, &request).map_err(|error| TeamError {
