@@ -20,8 +20,14 @@ const LOCAL_ORIGIN: &str = if cfg!(windows) {
 /// before any window opens (the mock opens configured windows only once it
 /// runs).
 pub(crate) fn app_without_windows(builder: tauri::Builder<MockRuntime>) -> MockApp {
+    let mut context = tauri::generate_context!(test = true);
+    // Tauri applies window effects to the native window, which the mock has
+    // none of: on macOS, main's glass would crash the test process.
+    for window in &mut context.config_mut().app.windows {
+        window.window_effects = None;
+    }
     configure(builder)
-        .build(tauri::generate_context!(test = true))
+        .build(context)
         .expect("the mock app builds")
 }
 
