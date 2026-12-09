@@ -420,6 +420,20 @@ impl Organizations {
         Ok(())
     }
 
+    /// Finishes, under the write lock, what a stopped drop or add left: the
+    /// keys and files of forgotten records, and marked seals. The app does
+    /// it once as it starts, so that no private key of a forgotten record
+    /// waits in the keystore for some later write. Makes nothing where no
+    /// record was ever kept.
+    pub fn tidy_at_start(&self) -> Result<(), RecordError> {
+        if absent(&self.directory)? {
+            return Ok(());
+        }
+        let _lock = self.lock(Lock::Write)?;
+        self.tidy();
+        Ok(())
+    }
+
     /// What every write does first, and nothing depends on: drops what is
     /// left of forgotten records, then sweeps the marked records that have
     /// no file, which a stopped add or drop leaves.
@@ -552,6 +566,7 @@ impl Organizations {
                 Unsealed::Keystore(error) => RecordError::Keystore(error),
             })?;
         let covered = Covered {
+            version: saved.version,
             record: id,
             generation: saved.generation,
             state: saved.state.as_str(),
@@ -579,6 +594,7 @@ impl Organizations {
         crash_point("sealed");
         let body = serde_json::to_string(&kept.joined).map_err(io)?;
         let covered = Covered {
+            version: VERSION,
             record: &kept.id,
             generation: kept.generation,
             state: state.as_str(),
@@ -1335,7 +1351,7 @@ mod tests {
     }
 
     #[test]
-    fn a_forget_seals_its_change_and_a_drop_cut_short_takes_the_keys_at_the_next_write() {
+    fn a_forget_seals_its_change_and_a_drop_cut_short_takes_the_keys_as_the_app_starts() {
         let (_temporary, organizations) = home();
         let keys = super::super::keys::OrganizationKeys::generate(&organizations.keystore).unwrap();
         let kept = organizations
@@ -1361,8 +1377,9 @@ mod tests {
             .read(Item::Key(keys.person()))
             .is_ok());
 
-        // The next write drops what is left: the keys first.
-        organizations.add(joined("org-cove")).unwrap();
+        // The app starts again: what is left goes, the keys first, with no
+        // other write.
+        organizations.tidy_at_start().unwrap();
         for key in [keys.person(), keys.device()] {
             assert_eq!(
                 organizations.keystore.read(Item::Key(key)).err(),
@@ -1373,6 +1390,13 @@ mod tests {
             .find(&OrgId::new("org-harbor").unwrap())
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn tidying_at_start_makes_nothing_where_no_record_was_kept() {
+        let (_temporary, organizations) = home();
+        organizations.tidy_at_start().unwrap();
+        assert!(!organizations.directory().exists());
     }
 
     #[test]
@@ -1918,22 +1942,41 @@ mod tests {
     }
 
     #[test]
-    fn a_record_of_the_version_before_is_read_and_one_of_a_later_is_not() {
+    fn the_seal_covers_the_version_and_a_record_sealed_as_version_2_reads() {
         let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
         let path = file(&organizations, &kept);
-        // The seal covers the record's body as stored, not the version
-        // beside it: only the version's text changes.
         let written = std::fs::read_to_string(&path).unwrap();
         let version_now = format!("\"version\": {VERSION}");
         assert!(written.contains(&version_now));
-        let with_version = |version: u32| {
-            let text = written.replacen(&version_now, &format!("\"version\": {version}"), 1);
-            std::fs::write(&path, text).unwrap();
+
+        // Version 3 said to be 2: an older build would read it, and drop
+        // what this one saw. Its seal says no.
+        let as_2 = written.replacen(&version_now, "\"version\": 2", 1);
+        std::fs::write(&path, &as_2).unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+
+        // A record that version 2 wrote and sealed reads as before.
+        let saved: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let body = {
+            let start = written.find("\"joined\": ").unwrap() + "\"joined\": ".len();
+            let end = written.rfind(",\n  \"seal\"").unwrap();
+            written[start..end].to_string()
         };
-        with_version(2);
+        let seal = Seal::read(&organizations.keystore, kept.id(), kept.generation).unwrap();
+        let tag = seal.tag(Covered {
+            version: 2,
+            record: kept.id(),
+            generation: kept.generation,
+            state: "kept",
+            body: body.as_bytes(),
+        });
+        let old_tag = saved["seal"].as_str().unwrap();
+        std::fs::write(&path, as_2.replacen(old_tag, &tag, 1)).unwrap();
         assert_eq!(only(&organizations), Ok(kept.clone()));
-        with_version(4);
+
+        // A later version is not read at all.
+        std::fs::write(&path, written.replacen(&version_now, "\"version\": 4", 1)).unwrap();
         assert_eq!(only(&organizations), Err(RecordError::Version(4)));
     }
 
@@ -2054,6 +2097,7 @@ mod tests {
         saved["joined"]["rootKey"] = serde_json::json!(key(9).to_string());
         let body = serde_json::to_string(&saved["joined"]).unwrap();
         let covered = Covered {
+            version: VERSION,
             record: kept.id(),
             generation: kept.generation,
             state: "kept",

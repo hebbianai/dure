@@ -149,8 +149,11 @@ impl From<Failed> for TeamError {
             // Read as the core's refusal, which keeps only its reason. One
             // that is not a refusal at all is the host's error.
             ClientError::Refused(document) => match serde_json::from_value::<Refusal>(document) {
+                // That a person is gone is never the host's word: a removal
+                // the log proved is told as `team_removed`, and any other is
+                // the host's error.
+                Ok(Refusal::Revoked { .. }) | Err(_) => (HOST_ERROR, None),
                 Ok(refusal) => (REFUSED, Some(shown(&refusal))),
-                Err(_) => (HOST_ERROR, None),
             },
         };
         Self {
@@ -684,14 +687,9 @@ async fn watch<R: Runtime>(
                     _ => None,
                 };
                 let mut ended = TeamWatchNews::from(end);
-                if let TeamWatchNews::Ended {
-                    refusal: Some(refusal),
-                    ..
-                } = &ended
-                {
-                    if says_revoked(refusal) {
-                        let proof = revoked_proof.take();
-                        let code = match device.client.follow_after(&kept, proof) {
+                if let Some(proof) = revoked_proof.take() {
+                    {
+                        let code = match device.client.follow_after(&kept, Some(proof)) {
                             Ok(Reading::Removed) => Some(REMOVED),
                             Ok(Reading::Conflict { .. }) => Some(CONFLICT),
                             _ => None,
@@ -815,10 +813,6 @@ fn standing(device: &Device, kept: &Kept, failed: Failed) -> TeamError {
     }
 }
 
-fn says_revoked(refusal: &Value) -> bool {
-    refusal.get("refused").and_then(Value::as_str) == Some("revoked")
-}
-
 fn removed(device: &Device, kept: &Kept) -> bool {
     matches!(device.client.follow(kept), Ok(Reading::Removed))
 }
@@ -917,6 +911,15 @@ pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
         ])
         .setup(|app, _api| {
             app.manage(TeamState::default());
+            // What a drop cut short left goes now, off the launch's way.
+            let app = app.clone();
+            let _ = std::thread::Builder::new()
+                .name("team-tidy".into())
+                .spawn(move || {
+                    if let Ok(device) = app.state::<TeamState>().device() {
+                        let _ = device.organizations.tidy_at_start();
+                    }
+                });
             Ok(())
         })
         .on_page_load(|webview, payload| {
