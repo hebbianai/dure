@@ -21,6 +21,18 @@ pub(super) struct Gate {
     existing: Option<u32>,
 }
 
+impl Gate {
+    /// The same limit, at twice as much.
+    pub(super) fn doubled(&self) -> Self {
+        let max = self.limit.max.saturating_mul(2);
+        Self {
+            key: self.key.clone(),
+            limit: Limit { max, ..self.limit },
+            ..*self
+        }
+    }
+}
+
 impl Draft<'_> {
     /// The limit of `spec` as it holds for these two: the narrowest one
     /// stored, else the built-in.

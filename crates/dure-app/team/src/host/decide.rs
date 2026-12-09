@@ -56,14 +56,16 @@ pub(super) enum Ceiling {
     /// whoever may do it must be able to: take someone out or an invite back, or
     /// say what became of a delivery.
     None,
-    /// What they did to manage the organization ([`MEMBER_MANAGING`]), and
-    /// nothing else. Whoever floods it, or busy agents, keep nobody from that.
+    /// What they did to manage the organization ([`MEMBER_MANAGING`]). Neither
+    /// what they write nor busy agents keep them from that, and what everyone
+    /// writes does only at twice [`ORGANIZATION_EVENTS`].
     Managing,
     /// What they said of themselves ([`MEMBER_MARKS`]).
     Marks,
     /// What they wrote themselves ([`MEMBER_WRITES`]), or their agents
-    /// ([`MEMBER_AGENT_WRITES`]), and not what others did. It takes something of
-    /// their own away: whoever floods an organization keeps nobody from that.
+    /// ([`MEMBER_AGENT_WRITES`]), and what everyone wrote at twice
+    /// [`ORGANIZATION_EVENTS`]. It takes something of their own away: whoever
+    /// writes as much as everyone may keeps nobody from that.
     Own,
     /// What they wrote themselves, and what everyone wrote together
     /// ([`ORGANIZATION_EVENTS`]).
@@ -178,8 +180,12 @@ impl<'a> Draft<'a> {
         let entries = entries_of(self.host.policy, &self.changes);
         if entries > 0 {
             let gate = self.gate(&ORGANIZATION_EVENTS, None, None);
-            if ceiling == Ceiling::Everyones {
-                self.admitted(&gate, entries)?;
+            match ceiling {
+                Ceiling::None => {}
+                Ceiling::Everyones => self.admitted(&gate, entries)?,
+                Ceiling::Managing | Ceiling::Marks | Ceiling::Own => {
+                    self.admitted(&gate.doubled(), entries)?;
+                }
             }
             self.count_more(&gate, entries);
         }
