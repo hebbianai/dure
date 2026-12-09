@@ -28,17 +28,18 @@
 //! It reaches phones through the relay only: shipped phones never dial a
 //! listener. It serves this box's sessions and their conversations, read with
 //! the toolchain this backend validated, and this backend's own chat agents
-//! (`chats.rs`), and it sends phone alerts ([`PhoneHubService::alert`]). What
-//! the desktop's screen answers (source control, launches, accounts, settings,
-//! files) is refused, as it is while the app's window is closed.
+//! (`chats.rs`), and it sends phone alerts ([`PhoneHubService::alert`]).
 //!
 //! # The screen
 //!
 //! The desktop app attaches as the hub's screen over a socket of its own
 //! (`screen.rs`), whose address `phone_hub.status` hands out. Only the app
-//! channel the home belongs to may. It publishes the sidebar's layout and is
-//! told the phones' terminal widths. Remote servers and the chat agents of
-//! other backends are reached through it, and only while it is attached.
+//! channel the home belongs to may. It publishes the sidebar's layout and the
+//! launch offer, is told the phones' terminal widths, and answers what only
+//! it can: source control, patches, launches, accounts, settings and staged
+//! files. Remote servers and the chat agents of other backends are reached
+//! through it. With no screen attached, the hub refuses all of those itself,
+//! at once.
 //!
 //! It keeps the sidebar layout the screen last published (`kept_layout.rs`),
 //! and seats this backend's running agents that layout does not place
@@ -570,6 +571,7 @@ impl PhoneHubService {
             deadline: self.chat_deadline,
         }))
         .observing_terminal_widths(Arc::clone(&screen.widths))
+        .asking_screen(&screen.link, Arc::clone(&screen.published.launch))
         .registering_push_with(Arc::clone(&self.push));
         match user_home() {
             Some(home) => services.browsing_folders_in(home),
