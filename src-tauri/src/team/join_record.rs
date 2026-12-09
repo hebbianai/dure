@@ -3,15 +3,25 @@
 //! record (`record.rs`): an answer is built only from what is kept here, and
 //! what it answers with is written here before the answer goes out.
 
-use dure_team::host::PendingJoin;
-use dure_team::id::{InviteId, OrgId, PrincipalId, ResourceId, RoleName};
+use dure_hub_client::invite_link;
+use dure_team::host::feature::JOIN;
+use dure_team::host::{Command, PendingJoin, Reply};
+use dure_team::id::{DeviceKind, InviteId, OrgId, PrincipalId, ResourceId, RoleName};
 use dure_team::identity::{
-    Commitment, CommittedJoin, IdentityKeys, Joiner, Membership, MembershipLog, PublicKey, Random,
+    Commitment, CommittedJoin, IdentityKeys, JoinAnswer, Joiner, MemberDevice, Membership,
+    MembershipLog, PublicKey, Random, Signed,
 };
+use dure_team::invite_link::{InviteLink, InviteSeed};
+use ring::rand::{SecureRandom, SystemRandom};
+use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
-use super::management::AnsweredJoin;
+use super::client::{ClientError, DeviceClient, Failed};
+use super::management::{AnsweredJoin, Management, SealedState};
+use super::pending::fresh_client_id;
 use super::presence::holds_a_number;
+use super::record::Kept;
 
 /// The most invites one record keeps. The host keeps fewer open at once (D0
 /// 11), so only invites that ended and are not yet dropped come near it.
@@ -232,4 +242,268 @@ impl Answered<'_> {
             random: self.random,
         })
     }
+}
+
+/// What an owner draws an invite up with.
+#[derive(Clone, Debug)]
+pub struct InviteDraft {
+    pub role: RoleName,
+    pub conversations: Vec<ResourceId>,
+    pub expires_at_ms: u64,
+}
+
+/// An invite the host made: the link that is the invite, shown once and kept
+/// nowhere, and when it runs out.
+pub struct InviteMade {
+    pub link: String,
+    pub expires_at_ms: u64,
+}
+
+/// What the joins of an invite came to.
+#[derive(Debug)]
+pub enum JoinFailed {
+    /// The call, the person's approval or the record failed.
+    Client(Failed),
+    /// What this app keeps does not allow it (4.7).
+    NotAllowed(NotAnswered),
+    /// The record of invites is full.
+    NotKept(NotKept),
+    /// The host answered something else than such a change brings.
+    Unexpected,
+}
+
+impl From<Failed> for JoinFailed {
+    fn from(failed: Failed) -> Self {
+        Self::Client(failed)
+    }
+}
+
+impl From<ClientError> for JoinFailed {
+    fn from(error: ClientError) -> Self {
+        Self::Client(Failed {
+            error,
+            key_use: None,
+        })
+    }
+}
+
+/// Makes an invite at the person's prompt and keeps it, then gives its link.
+/// The invite's key is made here and its seed goes only into the link: once
+/// the host took the invite and this app kept it, the link is the invite.
+pub(super) fn invite(
+    client: &DeviceClient,
+    kept: &Kept,
+    state: SealedState<'_>,
+    inviter: &str,
+    draft: InviteDraft,
+    now_ms: u64,
+) -> Result<InviteMade, JoinFailed> {
+    let (seed, key) = invite_key()?;
+    let management = Management::Invite {
+        key,
+        role: draft.role.clone(),
+        conversations: draft.conversations.clone(),
+        expires_at_ms: draft.expires_at_ms,
+    };
+    let client_id = fresh_client_id()?;
+    let attested = client.approve(kept, state, management, &[JOIN], &client_id)?;
+    let Reply::Invited { invite } = client.send_attested(kept, &attested)?.document else {
+        return Err(JoinFailed::Unexpected);
+    };
+    let own = OwnInvite {
+        id: invite.clone(),
+        key,
+        role: draft.role,
+        conversations: draft.conversations,
+        expires_at_ms: draft.expires_at_ms,
+        state: InviteState::Open,
+    };
+    let (_, kept_it) = client
+        .organizations
+        .update_invites(kept, |invites| invites.add(own, now_ms))
+        .map_err(ClientError::from)?;
+    kept_it.map_err(JoinFailed::NotKept)?;
+    let joined = kept.joined();
+    let link = InviteLink {
+        relay: joined.host.relay_endpoint.clone(),
+        server_id: joined.host.server_id.clone(),
+        host_fingerprint: joined.host.fingerprint.clone(),
+        organization_id: joined.organization.clone(),
+        invite_id: invite,
+        invite_key: InviteSeed::new(*seed),
+        root_key: joined.root_key,
+        expires_at_ms: draft.expires_at_ms,
+        organization_name: state.name.to_owned(),
+        inviter_name: inviter.to_owned(),
+    };
+    Ok(InviteMade {
+        link: invite_link::wrap(&link.written()),
+        expires_at_ms: draft.expires_at_ms,
+    })
+}
+
+/// A new invite key: its seed, which only the link holds, and its public
+/// half.
+fn invite_key() -> Result<(Zeroizing<[u8; 32]>, PublicKey), ClientError> {
+    let mut seed = Zeroizing::new([0_u8; 32]);
+    SystemRandom::new()
+        .fill(seed.as_mut())
+        .map_err(|_| ClientError::NotSigned)?;
+    let pair =
+        Ed25519KeyPair::from_seed_unchecked(seed.as_ref()).map_err(|_| ClientError::NotSigned)?;
+    let public: [u8; 32] = pair
+        .public_key()
+        .as_ref()
+        .try_into()
+        .map_err(|_| ClientError::NotSigned)?;
+    let key = PublicKey::from_bytes(public).map_err(|_| ClientError::NotSigned)?;
+    Ok((seed, key))
+}
+
+/// Answers `join`, the first this app reads for one of its open invites, as
+/// 4.7 rule 1 allows: the random is drawn and kept in the sealed record before
+/// the answer goes out. A join this app answered already is answered again
+/// with the random it kept, and never with another.
+pub(super) fn answer(
+    client: &DeviceClient,
+    kept: &Kept,
+    log: &MembershipLog,
+    join: &PendingJoin,
+    now_ms: u64,
+) -> Result<(), JoinFailed> {
+    let joined = kept.joined();
+    let principal = &join.request.statement.principal;
+    let invites = &joined.invites;
+    let keys = client.organizations.keys(kept).map_err(ClientError::from)?;
+    let random = match invites.answered(&join.invite, principal) {
+        Some(answered) => answered.random,
+        None => {
+            invites
+                .may_answer(join, &joined.organization, log, &keys, now_ms)
+                .map_err(JoinFailed::NotAllowed)?;
+            let random = draw()?;
+            let (_, answered) = client
+                .organizations
+                .update_invites(kept, |invites| invites.answer(join, random))
+                .map_err(ClientError::from)?;
+            answered.map_err(JoinFailed::NotAllowed)?;
+            random
+        }
+    };
+    let committed = CommittedJoin {
+        invite_key: &invite_key_of(invites, &join.invite)?,
+        commitment: &join.commitment,
+        joiner: &join.request.statement,
+    };
+    let device = own_device(kept, &keys)?;
+    let answer = JoinAnswer::sign(&committed, random, device, &joined.organization, &keys)
+        .map_err(|_| ClientError::NotSigned)?;
+    let command = Command::AnswerJoin {
+        principal: principal.clone(),
+        answer: Box::new(answer),
+    };
+    match client.command(kept, &[JOIN], &command, &fresh_client_id()?)?.document {
+        Reply::Done => Ok(()),
+        _ => Err(JoinFailed::Unexpected),
+    }
+}
+
+/// The key of an invite this app made, as it kept it: never what a host says.
+fn invite_key_of(invites: &Invites, invite: &InviteId) -> Result<PublicKey, JoinFailed> {
+    let kept = invites.find(invite).ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
+    Ok(kept.key)
+}
+
+/// This device's certificate, as its person's key signs it.
+fn own_device(kept: &Kept, keys: &dyn IdentityKeys) -> Result<Signed<MemberDevice>, ClientError> {
+    let joined = kept.joined();
+    let device = MemberDevice {
+        principal: joined.principal.clone(),
+        device: joined.device.clone(),
+        device_key: joined.device_key,
+        device_kind: DeviceKind::new("desktop").map_err(|_| ClientError::NotSigned)?,
+        keystore_class: joined.keystore_class.clone(),
+    };
+    Signed::sign(device, &joined.organization, keys, &joined.person_key)
+        .map_err(|_| ClientError::NotSigned)
+}
+
+fn draw() -> Result<Random, ClientError> {
+    let mut random = [0_u8; 32];
+    SystemRandom::new()
+        .fill(&mut random)
+        .map_err(|_| ClientError::NotSigned)?;
+    Ok(Random::new(random))
+}
+
+/// Lets in whoever this app answered for an invite, once they showed the
+/// random that opens what they committed to: at the person's prompt, which
+/// begins with the code (K3). The join is the one this record kept, never
+/// what a host lists; the invite is decided once the host took it.
+pub(super) fn admit(
+    client: &DeviceClient,
+    kept: &Kept,
+    state: SealedState<'_>,
+    join: &PendingJoin,
+) -> Result<Reply, JoinFailed> {
+    let principal = &join.request.statement.principal;
+    let invites = &kept.joined().invites;
+    let answered = invites
+        .answered(&join.invite, principal)
+        .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
+    let revealed = join.random.ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
+    let admitted = answered
+        .admitted(revealed)
+        .ok_or(JoinFailed::NotAllowed(NotAnswered::Request))?;
+    let management = Management::Admit {
+        join: admitted,
+        revealed,
+        handle: join.handle.clone(),
+    };
+    decided(client, kept, state, management, &join.invite)
+}
+
+/// Turns away whoever waits under an invite of this app's: at the person's
+/// prompt, and the invite is decided.
+pub(super) fn refuse(
+    client: &DeviceClient,
+    kept: &Kept,
+    state: SealedState<'_>,
+    join: &PendingJoin,
+) -> Result<Reply, JoinFailed> {
+    let joiner = join.request.statement.clone();
+    decided(client, kept, state, Management::Refuse { joiner }, &join.invite)
+}
+
+/// Takes an invite of this app's back, at the person's prompt.
+pub(super) fn cancel(
+    client: &DeviceClient,
+    kept: &Kept,
+    state: SealedState<'_>,
+    key: &PublicKey,
+) -> Result<Reply, JoinFailed> {
+    let invites = &kept.joined().invites;
+    let invite = invites
+        .with_key(key)
+        .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?
+        .id
+        .clone();
+    decided(client, kept, state, Management::CancelInvite { key: *key }, &invite)
+}
+
+/// Asks the person, sends, and decides the invite once the host took it.
+fn decided(
+    client: &DeviceClient,
+    kept: &Kept,
+    state: SealedState<'_>,
+    management: Management,
+    invite: &InviteId,
+) -> Result<Reply, JoinFailed> {
+    let attested = client.approve(kept, state, management, &[JOIN], &fresh_client_id()?)?;
+    let reply = client.send_attested(kept, &attested)?.document;
+    client
+        .organizations
+        .update_invites(kept, |invites| invites.decide(invite))
+        .map_err(ClientError::from)?;
+    Ok(reply)
 }
