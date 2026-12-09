@@ -540,8 +540,15 @@ fn an_unfreeze_opens_only_the_freeze_it_answers() {
     assert_eq!(replayed, Err(Refusal::FreezeMismatch { freeze: 2 }));
     let ahead = team.run("mina", &Command::Unfreeze { freeze: 3 });
     assert_eq!(ahead, Err(Refusal::FreezeMismatch { freeze: 2 }));
-    let member = team.run("theo", &Command::Unfreeze { freeze: 2 });
-    assert!(matches!(member, Err(Refusal::Denied(_))), "{member:?}");
+    // A member is told nothing of freezes: the policy is asked before the
+    // number, whichever number they send.
+    for freeze in [1, 2, 3] {
+        let member = team.run("theo", &Command::Unfreeze { freeze });
+        assert!(
+            matches!(member, Err(Refusal::Denied(_))),
+            "{freeze}: {member:?}"
+        );
+    }
     assert_eq!(team.host.written(), written, "nothing is written");
     assert!(team.hello("mina").expect("greeted").organization.frozen);
 
