@@ -2111,6 +2111,8 @@ pub(super) mod tests {
                     "personKey": key(2).to_string(),
                     "deviceKey": key(3).to_string(),
                     "keystoreClass": "file",
+                    "name": "",
+                    "invites": [],
                     "progress": {
                         "uses": { "counted": 0, "unanswered": 0 },
                         "noticed": 0,
