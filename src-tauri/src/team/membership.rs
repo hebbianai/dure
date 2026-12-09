@@ -18,13 +18,15 @@ use std::sync::{Arc, Mutex};
 
 use dure_team::host::{Answer, Hello, Query, Refusal};
 use dure_team::identity::{
-    Broken, DeviceCertificate, LogEntry, LogHead, Membership, MembershipLog, PersonRef, Seen, Trust,
+    Broken, DeviceCertificate, LogEntry, LogHead, Membership, MembershipLog, PersonRef, Seen,
+    Trust, Use,
 };
 use serde_json::Value;
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::keys::OrganizationKeys;
 use super::lock;
+use super::reading::heard;
 use super::record::{Joined, Kept};
 
 /// The most entries asked for at a time (D0 9.5 bounds the page).
@@ -139,6 +141,8 @@ struct Pages {
     broken: Option<Why>,
     /// Entries of a `revoked` did not continue the log.
     revoked_broke: bool,
+    /// The most telling of what the host's counts said on the way.
+    key_use: Option<Use>,
 }
 
 /// What a reading of the log found.
@@ -173,6 +177,20 @@ impl DeviceClient {
     /// `proof`: the reading weighs it as if the host had sent it with the
     /// log, unless the host sends one with the log itself.
     pub fn follow_after(&self, kept: &Kept, proof: Option<LogEntry>) -> Result<Reading, Failed> {
+        self.follow_heard(kept, proof).map(|(reading, _)| reading)
+    }
+
+    /// As [`Self::follow`], with the most telling of what the host's counts
+    /// said, when the host was asked.
+    pub fn follow_telling(&self, kept: &Kept) -> Result<(Reading, Option<Use>), Failed> {
+        self.follow_heard(kept, None)
+    }
+
+    fn follow_heard(
+        &self,
+        kept: &Kept,
+        proof: Option<LogEntry>,
+    ) -> Result<(Reading, Option<Use>), Failed> {
         let followed = self.followed(kept)?;
         let mut followed = lock(&followed);
         let joined = kept.joined();
@@ -214,7 +232,8 @@ impl DeviceClient {
                 // nobody.
                 let mut theirs =
                     MembershipLog::read_by(joined.person_key, followed.log.seen().clone());
-                self.read_on(kept, &keys, &mut theirs, None)?;
+                let again = self.read_on(kept, &keys, &mut theirs, None)?;
+                read.key_use = heard(read.key_use, again.key_use);
                 removed = Trust {
                     log: &theirs,
                     ..trust
@@ -227,7 +246,7 @@ impl DeviceClient {
             let seen = followed.log.seen().clone();
             drop(followed);
             self.drop_organization(kept, seen)?;
-            return Ok(Reading::Removed);
+            return Ok((Reading::Removed, read.key_use));
         }
 
         // What this reading saw is saved over what it began with. If another
@@ -274,23 +293,27 @@ impl DeviceClient {
                 let seen = followed.log.seen().clone();
                 drop(followed);
                 self.drop_organization(kept, seen)?;
-                return Ok(Reading::Removed);
+                return Ok((Reading::Removed, read.key_use));
             }
         }
         followed.began_with = followed.log.seen().clone();
         let head = followed.log.head().seq;
         // A log read again may end sooner; it keeps only its own entries.
         followed.entries.retain(|entry| entry.statement.seq <= head);
-        Ok(match read.broken {
-            _ if conflict => Reading::Conflict { head },
-            Some(why) => Reading::Broken { head, why },
-            // Not the log's end: what the host did not serve.
-            None if behind => Reading::Broken {
-                head,
-                why: Why::Behind,
+        let key_use = read.key_use;
+        Ok((
+            match read.broken {
+                _ if conflict => Reading::Conflict { head },
+                Some(why) => Reading::Broken { head, why },
+                // Not the log's end: what the host did not serve.
+                None if behind => Reading::Broken {
+                    head,
+                    why: Why::Behind,
+                },
+                None => Reading::Read { head },
             },
-            None => Reading::Read { head },
-        })
+            key_use,
+        ))
     }
 
     /// Reads `log` on through `members` until the host has no more or ends it
@@ -317,8 +340,9 @@ impl DeviceClient {
             {
                 Ok(Answered {
                     document: Answer::Members(page),
-                    ..
+                    key_use,
                 }) => {
+                    pages.key_use = heard(pages.key_use, Some(key_use));
                     let entries = page
                         .entries
                         .into_iter()

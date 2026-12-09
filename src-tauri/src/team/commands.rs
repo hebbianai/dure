@@ -19,11 +19,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use dure_team::conversation::{Message, Range};
+use dure_team::conversation::{check_called, ConversationKind, Message, Range, Visibility};
 use dure_team::host::{Command, Listed, Query, Refusal, Reply};
 use dure_team::id::{Action, ClientId, OrgId, ResourceId};
 use dure_team::identity::Use;
 use dure_team::principal::Standing;
+use dure_team::resource::Scope;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -38,7 +39,7 @@ use super::keystore::Keystore;
 use super::lock;
 use super::membership::{revocation, Reading};
 use super::messages::Shown;
-use super::reading::MessagesRead;
+use super::reading::{ConversationsRead, MessagesRead, RootShown};
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop};
 
@@ -67,6 +68,9 @@ const REMOVED: &str = "team_removed";
 const CONFLICT: &str = "team_membership_conflict";
 /// Too much is already under way for this organization.
 const BUSY: &str = "team_busy";
+/// A conversation the window has not listed: it lists the conversations
+/// first, and the app reads only those.
+const UNKNOWN_CONVERSATION: &str = "team_unknown_conversation";
 
 /// The most calls one organization has under way at once, a watch's
 /// included: well under the relay's 64 places for a host, so that one page
@@ -132,9 +136,17 @@ pub struct TeamRead {
 #[serde(tag = "answer", content = "with", rename_all = "snake_case")]
 pub enum ShownAnswer {
     Conversations {
+        /// Each with its name only when it is one a window may show: one
+        /// line, short, nothing undrawn or that turns the reading.
         items: Vec<Listed>,
         #[serde(skip_serializing_if = "Option::is_none")]
         next: Option<ResourceId>,
+        /// Items past what a page holds, not shown.
+        #[serde(skip_serializing_if = "is_zero")]
+        dropped: usize,
+        /// A conversation this app holds was listed as another place.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        conflict: bool,
     },
     Messages(ShownPage),
     Granted(Vec<Action>),
@@ -153,6 +165,14 @@ pub struct ShownPage {
     /// - `agent`: an agent's, which nobody signs; all of it is the host's
     ///   word, except that it is in this conversation and thread.
     pub messages: Vec<Value>,
+    /// The conversation as this app checked the page in it: a window draws
+    /// its kind, visibility and parties from here.
+    pub place: ShownPlace,
+    /// For a thread: the message its replies were checked under, shown as a
+    /// message of the timeline, or as `{ seq, author, shownAs: "unverified"
+    /// }`. A window draws the replies under this one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<Value>,
     pub more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub following: Option<bool>,
@@ -163,9 +183,33 @@ pub struct ShownPage {
     pub conflict: bool,
 }
 
+/// What makes a conversation's place.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownPlace {
+    pub id: ResourceId,
+    pub kind: ConversationKind,
+    pub visibility: Visibility,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parties: Option<[dure_team::id::PrincipalId; 2]>,
+}
+
 impl From<MessagesRead> for ShownPage {
     fn from(read: MessagesRead) -> Self {
+        let root = read.root.map(|root| match root {
+            RootShown::Checked(shown) => shown_message(*shown),
+            RootShown::Unverified { seq, author } => {
+                serde_json::json!({ "seq": seq, "author": author, "shownAs": "unverified" })
+            }
+        });
         Self {
+            place: ShownPlace {
+                id: read.place.id,
+                kind: read.place.kind,
+                visibility: read.place.visibility,
+                parties: read.place.parties,
+            },
+            root,
             messages: read.checked.shown.into_iter().map(shown_message).collect(),
             more: read.more,
             following: read.following,
@@ -173,6 +217,19 @@ impl From<MessagesRead> for ShownPage {
             conflict: read.checked.conflict,
         }
     }
+}
+
+/// A listed conversation with its name only when a window may show it.
+fn named(mut listed: Listed) -> Listed {
+    listed.conversation.name = listed
+        .conversation
+        .name
+        .filter(|name| check_called(name).is_ok());
+    listed
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// A shown message as a window gets it.
@@ -232,6 +289,7 @@ impl From<Failed> for TeamError {
             ClientError::Frame => (HOST_ERROR, None),
             ClientError::Hub(_) => (UNREACHABLE, None),
             ClientError::Removed => (REMOVED, None),
+            ClientError::UnknownConversation => (UNKNOWN_CONVERSATION, None),
             // Read as the core's refusal, which keeps only its reason. One
             // that is not a refusal at all is the host's error.
             ClientError::Refused(document) => match serde_json::from_value::<Refusal>(document) {
@@ -636,6 +694,15 @@ fn strictly<T: serde::de::DeserializeOwned + Serialize>(document: Value) -> Resu
     }
 }
 
+/// Whether `query` asks only of `organization`: a host is told nothing of
+/// any other.
+fn only_here(query: &Query, organization: &OrgId) -> bool {
+    match query {
+        Query::Granted { resource } => resource.scope == Scope::Organization(organization.clone()),
+        _ => true,
+    }
+}
+
 /// Whether a window may read `query` for its person: the conversations, a
 /// conversation's or a thread's messages, and what the person may do. A
 /// search mixes conversations, and stays unread until its messages can be
@@ -769,10 +836,10 @@ async fn query<R: Runtime>(
 ) -> Result<TeamRead, TeamError> {
     caller(&webview)?;
     let query = read_query(query)?;
-    if !person_reads(&query) {
+    let organization = organization_id(&organization)?;
+    if !person_reads(&query) || !only_here(&query, &organization) {
         return Err(TeamError::code(NOT_ALLOWED));
     }
-    let organization = organization_id(&organization)?;
     blocking(app, move |state| {
         let _flight = state.take_off(&organization)?;
         let device = state.device()?;
@@ -782,9 +849,20 @@ async fn query<R: Runtime>(
         let (read, key_use) = match query {
             Query::Conversations { after, limit } => {
                 let read = client.conversations(&kept, after, limit).map_err(failed)?;
-                let items = read.document.items;
-                let next = read.document.next;
-                (ShownAnswer::Conversations { items, next }, read.key_use)
+                let ConversationsRead {
+                    items,
+                    next,
+                    dropped,
+                    conflict,
+                } = read.document;
+                let items = items.into_iter().map(named).collect();
+                let shown = ShownAnswer::Conversations {
+                    items,
+                    next,
+                    dropped,
+                    conflict,
+                };
+                (shown, read.key_use)
             }
             Query::Timeline {
                 conversation,
@@ -859,14 +937,25 @@ async fn watch<R: Runtime>(
     let organization = organization_id.as_str().to_owned();
     // Held before anything waits, so that a page that loads again or closes
     // meanwhile ends it, and only for the page that is there now.
-    let (token, shared) = app.state::<TeamState>().subscribe_page(
-        &organization_id,
-        &page,
-        generation,
-        on_news,
-        Instant::now(),
-        |page| dure_agent_transcripts::follow::page_generation(page).ok(),
-    )?;
+    // The page's generation is asked of another thread and waited for: off
+    // the async runtime.
+    let (token, shared) = tauri::async_runtime::spawn_blocking({
+        let app = app.clone();
+        let organization_id = organization_id.clone();
+        let page = page.clone();
+        move || {
+            app.state::<TeamState>().subscribe_page(
+                &organization_id,
+                &page,
+                generation,
+                on_news,
+                Instant::now(),
+                |page| dure_agent_transcripts::follow::page_generation(page).ok(),
+            )
+        }
+    })
+    .await
+    .map_err(|_| TeamError::code(UNAVAILABLE))??;
     let Some(shared) = shared else {
         return Ok(token);
     };

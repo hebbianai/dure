@@ -12,7 +12,8 @@ use dure_team::conversation::{Conversation, Message};
 use dure_team::host::{Command, SignedDelete, SignedEdit, SignedPost};
 use dure_team::id::PrincipalId;
 use dure_team::identity::{
-    Content, LogHead, Membership, MessageName, PersonRef, Place, RootName, Trust, Version, Written,
+    Content, LogHead, Membership, MessageName, PersonRef, Place, RootName, Trust, Use, Version,
+    Written,
 };
 
 use super::client::{ClientError, DeviceClient, Failed};
@@ -28,6 +29,8 @@ pub struct Checked {
     /// Reading the log for this page found that the host shows another
     /// membership: the person is told (D0 4.1).
     pub conflict: bool,
+    /// What the host's counts said when the log was read for this page.
+    pub key_use: Option<Use>,
 }
 
 /// A message that may be shown, and whose word it is.
@@ -71,9 +74,17 @@ impl DeviceClient {
             })
         };
         let mut conflict = false;
+        let mut key_use = None;
         if read_on {
-            match self.follow(kept)? {
-                Reading::Removed => return Err(ClientError::Removed.into()),
+            let (reading, said) = self.follow_telling(kept)?;
+            key_use = said;
+            match reading {
+                Reading::Removed => {
+                    return Err(Failed {
+                        error: ClientError::Removed,
+                        key_use,
+                    })
+                }
                 // A log that does not reach what this app followed: the host
                 // shows less membership than the app saw.
                 Reading::Conflict { .. }
@@ -97,6 +108,7 @@ impl DeviceClient {
         let root = root.map(RootName::of);
         let mut checked = Checked {
             conflict,
+            key_use,
             ..Checked::default()
         };
         for message in messages {

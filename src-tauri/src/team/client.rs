@@ -191,6 +191,9 @@ pub enum ClientError {
     Refused(Value),
     /// The host was not reached, or the call ended without its last frame.
     Hub(HubClientError),
+    /// A conversation the host did not list to this app: the app does not
+    /// look for one, and the window lists the conversations first.
+    UnknownConversation,
     /// The log this device follows shows its person removed: the
     /// organization's keys and record are gone (D0 11).
     Removed,
@@ -209,6 +212,9 @@ impl fmt::Display for ClientError {
             Self::Refused(_) => formatter.write_str("the host refused"),
             Self::Hub(error) => formatter.write_str(error.code()),
             Self::Removed => formatter.write_str("this device is no longer in the workspace"),
+            Self::UnknownConversation => {
+                formatter.write_str("a conversation this app was not listed")
+            }
         }
     }
 }

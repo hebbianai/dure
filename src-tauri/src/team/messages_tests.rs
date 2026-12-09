@@ -618,8 +618,10 @@ fn a_removal_found_while_checking_shows_nothing() {
     host.then(opens(2, page(&[organization.log[2].clone(), removal])));
 
     assert_eq!(
-        client.check_messages(&organization.member.kept, &channel, vec![message], None),
-        Err(ClientError::Removed.into())
+        client
+            .check_messages(&organization.member.kept, &channel, vec![message], None)
+            .map_err(|failed| failed.error),
+        Err(ClientError::Removed)
     );
 }
 

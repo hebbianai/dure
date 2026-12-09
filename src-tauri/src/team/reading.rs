@@ -11,25 +11,20 @@ use std::collections::HashMap;
 
 use dure_team::conversation::{Conversation, Message, Range};
 use dure_team::host::{Answer, Listed, MessagePage, Query};
-use dure_team::id::{Action, ResourceId};
+use dure_team::id::{Action, PrincipalId, ResourceId};
+use dure_team::policy::MAX_PAGE;
 use dure_team::resource::ResourceRef;
 
 use dure_team::identity::Use;
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::lock;
-use super::messages::Checked;
+use super::messages::{Checked, Shown};
 use super::record::Kept;
 
 /// The most conversations the app keeps the host's word on, for each
 /// organization. Past it, one it kept goes for each it learns.
 const MAX_CONVERSATIONS: usize = 4096;
-
-/// The conversations asked for at a time to find one the app does not know.
-const CONVERSATION_PAGE: usize = 200;
-
-/// The most pages read to find one conversation.
-const MAX_CONVERSATION_PAGES: usize = 20;
 
 /// What the host lists the conversations with, and the features asked.
 const READ: &str = "conversations.read.v1";
@@ -44,11 +39,21 @@ pub(super) type Conversations = HashMap<String, HashMap<ResourceId, Conversation
 pub struct ConversationsRead {
     pub items: Vec<Listed>,
     pub next: Option<ResourceId>,
+    /// Items past what the page may hold, not kept.
+    pub dropped: usize,
+    /// A conversation this app holds was listed as another place: its kind,
+    /// visibility or parties changed. The app keeps what it held.
+    pub conflict: bool,
 }
 
 /// A page of messages, as the person may see it.
 #[derive(Debug, PartialEq)]
 pub struct MessagesRead {
+    /// The conversation as this app checked the page in it: its place.
+    pub place: Conversation,
+    /// For a thread: the message its replies were checked under, as it is
+    /// checked itself. A window draws the replies under this one.
+    pub root: Option<RootShown>,
     pub checked: Checked,
     /// More messages lie beyond the page, in the direction asked.
     pub more: bool,
@@ -56,9 +61,21 @@ pub struct MessagesRead {
     pub following: Option<bool>,
 }
 
+/// The message a thread's replies were checked under.
+#[derive(Debug, PartialEq)]
+pub enum RootShown {
+    /// Checked as a message of the timeline: a person's signed, or an
+    /// agent's.
+    Checked(Box<Shown>),
+    /// It does not verify, or is deleted: its replies are its authors', and
+    /// it shows only as whose message it was, and where.
+    Unverified { seq: u64, author: PrincipalId },
+}
+
 impl DeviceClient {
     /// The conversations the person may read, after `after`, as the host
-    /// lists them. Each is kept, for the messages read there.
+    /// lists them, at most `limit` and a page's worth. Each is kept, for the
+    /// messages read there, unless the app holds it as another place.
     pub fn conversations(
         &self,
         kept: &Kept,
@@ -68,10 +85,19 @@ impl DeviceClient {
         let answered =
             self.query::<Answer>(kept, &[READ], &Query::Conversations { after, limit })?;
         match answered.document {
-            Answer::Conversations { items, next, .. } => {
-                self.keep_conversations(kept, items.iter().map(|listed| &listed.conversation));
+            Answer::Conversations {
+                mut items, next, ..
+            } => {
+                let dropped = cut(&mut items, limit);
+                let conflict =
+                    self.keep_conversations(kept, items.iter().map(|listed| &listed.conversation));
                 Ok(Answered {
-                    document: ConversationsRead { items, next },
+                    document: ConversationsRead {
+                        items,
+                        next,
+                        dropped,
+                        conflict,
+                    },
                     key_use: answered.key_use,
                 })
             }
@@ -79,7 +105,8 @@ impl DeviceClient {
         }
     }
 
-    /// The top-level messages of `conversation`, checked.
+    /// The top-level messages of `conversation`, checked. One the app was
+    /// not listed is not read: the window lists the conversations first.
     pub fn timeline(
         &self,
         kept: &Kept,
@@ -87,6 +114,7 @@ impl DeviceClient {
         range: Range,
         limit: usize,
     ) -> Result<Answered<MessagesRead>, Failed> {
+        let place = self.conversation(kept, conversation)?;
         let query = Query::Timeline {
             conversation: conversation.clone(),
             range,
@@ -94,19 +122,14 @@ impl DeviceClient {
         };
         let page = self.messages(kept, &[READ, SIGNATURES], &query)?;
         let said = page.key_use;
-        let (place, listed) = self
-            .conversation(kept, conversation)
-            .map_err(|failed| told_too(failed, said))?;
-        let said = most_telling(said, listed);
-        let mut read = self
-            .checked(kept, place, page, None)
-            .map_err(|failed| told_too(failed, said))?;
-        read.key_use = most_telling(read.key_use, Some(said));
-        Ok(read)
+        self.checked(kept, place, page, limit, Under::Top)
+            .map_err(|failed| told_too(failed, said))
     }
 
     /// The replies to message `root` of `conversation`, each checked under
-    /// that message's name. Without the message there, no reply is shown.
+    /// that message's name, and the message itself as it is checked: the
+    /// window draws the replies under it. Without a message there, no reply
+    /// is shown.
     pub fn thread(
         &self,
         kept: &Kept,
@@ -115,6 +138,7 @@ impl DeviceClient {
         range: Range,
         limit: usize,
     ) -> Result<Answered<MessagesRead>, Failed> {
+        let place = self.conversation(kept, conversation)?;
         let query = Query::Thread {
             conversation: conversation.clone(),
             root,
@@ -123,73 +147,44 @@ impl DeviceClient {
         };
         let page = self.messages(kept, &[READ, THREADS, SIGNATURES], &query)?;
         let said = page.key_use;
-        let (place, listed) = self
-            .conversation(kept, conversation)
+        let (root, fetched) = self
+            .root(kept, &place, root)
             .map_err(|failed| told_too(failed, said))?;
-        let said = most_telling(said, listed);
-        let (root, fetched) = match &place {
-            Some(place) => self
-                .root(kept, place, root)
-                .map_err(|failed| told_too(failed, said))?,
-            None => (None, None),
-        };
         let said = most_telling(said, fetched);
-        // Nothing to check the replies under: none is shown.
-        let place = place.filter(|_| root.is_some());
+        let root_shown = match &root {
+            Some(root) => Some(
+                self.root_shown(kept, &place, root)
+                    .map_err(|failed| told_too(failed, said))?,
+            ),
+            None => None,
+        };
         let mut read = self
-            .checked(kept, place, page, root.as_ref())
+            .checked(kept, place, page, limit, Under::Thread(root.as_ref()))
             .map_err(|failed| told_too(failed, said))?;
+        read.document.root = root_shown;
         read.key_use = most_telling(read.key_use, Some(said));
         Ok(read)
     }
 
-    /// The conversation `id`, as the host listed it: from what the app
-    /// keeps, or else from the host's list, read until it is found. `None`
-    /// when the host does not list it. With what the host's count said, when
-    /// it was asked.
+    /// The conversation `id`, as the host listed it to this app. The app does
+    /// not search the host's list for one it was not shown: a window lists
+    /// the conversations, page by page, first.
     pub(super) fn conversation(
         &self,
         kept: &Kept,
         id: &ResourceId,
-    ) -> Result<(Option<Conversation>, Option<Use>), Failed> {
-        if let Some(conversation) = self.kept_conversation(kept, id) {
-            return Ok((Some(conversation), None));
-        }
-        let mut after = None;
-        let mut key_use = None;
-        for _ in 0..MAX_CONVERSATION_PAGES {
-            let page = self
-                .conversations(kept, after, CONVERSATION_PAGE)
-                .map_err(|failed| match key_use {
-                    Some(said) => told_too(failed, said),
-                    None => failed,
-                })?;
-            key_use = Some(most_telling(page.key_use, key_use));
-            let found = page
-                .document
-                .items
-                .into_iter()
-                .map(|listed| listed.conversation)
-                .find(|conversation| &conversation.id == id);
-            if found.is_some() {
-                return Ok((found, key_use));
-            }
-            match page.document.next {
-                Some(next) => after = Some(next),
-                None => break,
-            }
-        }
-        Ok((None, key_use))
+    ) -> Result<Conversation, Failed> {
+        self.kept_conversation(kept, id)
+            .ok_or_else(|| ClientError::UnknownConversation.into())
     }
 
     /// Message `seq` of `conversation`, when it begins a thread there. With
     /// what the host's count said, when it was asked.
     ///
-    /// It need not be shown itself: a reply's signature names the message it
-    /// answers, by its author, device and client id, so a host that serves
-    /// another message here makes no reply show. A message whose signature a
-    /// moderator or retention took away keeps that name, and its replies
-    /// stay readable. Whether it shows is decided where it is listed.
+    /// The replies are checked by its name, which no host can make another
+    /// message's for a reply's signature. Its number is the host's: so it is
+    /// returned to the window as checked, and the window draws the replies
+    /// under it, not under what it holds at that number.
     pub(super) fn root(
         &self,
         kept: &Kept,
@@ -212,6 +207,24 @@ impl DeviceClient {
                 && message.conversation == conversation.id
         });
         Ok((candidate, Some(key_use)))
+    }
+
+    /// `root` as a window is shown it: checked as a timeline message, or
+    /// only as whose message it was, and where.
+    fn root_shown(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        root: &Message,
+    ) -> Result<RootShown, Failed> {
+        let checked = self.check_messages(kept, conversation, vec![root.clone()], None)?;
+        Ok(match checked.shown.into_iter().next() {
+            Some(shown) => RootShown::Checked(Box::new(shown)),
+            None => RootShown::Unverified {
+                seq: root.seq,
+                author: root.author.clone(),
+            },
+        })
     }
 
     /// What the person may do on `resource`, as the host says.
@@ -247,34 +260,44 @@ impl DeviceClient {
         }
     }
 
-    /// `page` as the person may see it in `conversation`. In one the host
-    /// does not list, nothing is shown.
+    /// `page` as the person may see it in `conversation`, at most `limit`
+    /// messages and a page's worth: the rest are dropped.
     fn checked(
         &self,
         kept: &Kept,
-        conversation: Option<Conversation>,
+        conversation: Conversation,
         page: Answered<MessagePage>,
-        root: Option<&Message>,
+        limit: usize,
+        under: Under<'_>,
     ) -> Result<Answered<MessagesRead>, Failed> {
         let MessagePage {
-            messages,
+            mut messages,
             more,
             following,
         } = page.document;
-        let checked = match conversation {
-            Some(conversation) => self.check_messages(kept, &conversation, messages, root)?,
-            None => Checked {
+        let past = cut(&mut messages, limit);
+        let mut checked = match under {
+            Under::Top => self.check_messages(kept, &conversation, messages, None)?,
+            Under::Thread(Some(root)) => {
+                self.check_messages(kept, &conversation, messages, Some(root))?
+            }
+            // Nothing to check the replies under: none is shown.
+            Under::Thread(None) => Checked {
                 dropped: messages.len(),
                 ..Checked::default()
             },
         };
+        checked.dropped += past;
+        let key_use = most_telling(page.key_use, checked.key_use);
         Ok(Answered {
             document: MessagesRead {
+                place: conversation,
+                root: None,
                 checked,
                 more,
                 following,
             },
-            key_use: page.key_use,
+            key_use,
         })
     }
 
@@ -285,14 +308,23 @@ impl DeviceClient {
             .cloned()
     }
 
-    fn keep_conversations<'c>(
+    /// Keeps what makes the place of each of `listed`. One this app holds
+    /// as another place is a fault: it keeps what it held, and says so.
+    pub(super) fn keep_conversations<'c>(
         &self,
         kept: &Kept,
         listed: impl IntoIterator<Item = &'c Conversation>,
-    ) {
+    ) -> bool {
         let mut all = lock(&self.home.conversations);
         let known = all.entry(kept.id().to_string()).or_default();
+        let mut conflict = false;
         for conversation in listed {
+            if let Some(held) = known.get(&conversation.id) {
+                if !same_place(held, conversation) {
+                    conflict = true;
+                    continue;
+                }
+            }
             // Only what makes its place: a name can be as long as a page.
             let conversation = Conversation {
                 name: None,
@@ -306,16 +338,49 @@ impl DeviceClient {
             }
             known.insert(conversation.id.clone(), conversation);
         }
+        conflict
     }
+}
+
+/// Whether two are the same place: kind, visibility and parties.
+fn same_place(held: &Conversation, listed: &Conversation) -> bool {
+    held.kind == listed.kind
+        && held.visibility == listed.visibility
+        && held.parties == listed.parties
+}
+
+/// What a page's messages are: the conversation's top, or the replies under
+/// a thread's root, when there is one.
+#[derive(Clone, Copy)]
+enum Under<'a> {
+    Top,
+    Thread(Option<&'a Message>),
+}
+
+/// Keeps at most `limit` of `items`, and no more than a page holds. Says how
+/// many it let go.
+fn cut<T>(items: &mut Vec<T>, limit: usize) -> usize {
+    let most = limit.clamp(1, MAX_PAGE);
+    let past = items.len().saturating_sub(most);
+    items.truncate(most);
+    past
 }
 
 /// Of what the host's counts said over several calls, what the person must
 /// be told: that the key was used elsewhere above all.
-fn most_telling(said: Use, also: Option<Use>) -> Use {
+pub(super) fn most_telling(said: Use, also: Option<Use>) -> Use {
     match (said, also) {
         (Use::Elsewhere, _) | (_, Some(Use::Elsewhere)) => Use::Elsewhere,
         (Use::HostWentBack, _) | (_, Some(Use::HostWentBack)) => Use::HostWentBack,
         _ => Use::Own,
+    }
+}
+
+/// What the host's counts said so far, with what one more call said.
+pub(super) fn heard(said: Option<Use>, also: Option<Use>) -> Option<Use> {
+    match (said, also) {
+        (Some(said), also) => Some(most_telling(said, also)),
+        (None, also) => also,
     }
 }
 
