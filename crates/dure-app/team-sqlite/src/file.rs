@@ -6,9 +6,11 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
 
+use dure_team::conversation::looks_like;
 use dure_team::id::OrgId;
 use dure_team::principal::OrganizationFacts;
 use rusqlite::config::DbConfig;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, MAIN_DB, OpenFlags, TransactionBehavior, params};
 
 use crate::error::StoreError;
@@ -28,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema.sql"),
     include_str!("member/schema.sql"),
     include_str!("message.sql"),
+    include_str!("names.sql"),
 ];
 
 /// Makes the file for a new organization, with `first` writing what it
@@ -159,6 +162,12 @@ fn connect(path: &Path) -> Result<Connection, StoreError> {
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     connection.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
     connection.pragma_update(None, "foreign_keys", true)?;
+    // The core's rule for what a name looks like, for the tables to keep it.
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    connection.create_scalar_function("looks_like", 1, flags, |context| {
+        let name: Option<String> = context.get(0)?;
+        Ok(name.as_deref().map(looks_like))
+    })?;
     // Each statement is prepared once, for as long as the file is open.
     connection.set_prepared_statement_cache_capacity(sql::ALL.len() + member::statement::ALL.len());
     Ok(connection)

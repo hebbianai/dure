@@ -915,7 +915,7 @@ fn conversation_lookups(
     clients: &[ClientId],
 ) {
     for name in NAMES {
-        assert_eq!(store.channel_named(name), memory.channel_named(name));
+        assert_eq!(store.channel_like(name), memory.channel_like(name));
     }
     for person in people() {
         for client in clients {
