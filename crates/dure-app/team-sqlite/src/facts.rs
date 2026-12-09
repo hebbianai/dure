@@ -6,7 +6,7 @@ use std::path::Path;
 
 use dure_team::admission::{Counter, CounterKey, Limit, LimitPlace};
 use dure_team::audit::{AuditEntry, AuditRecord, Denial, Window};
-use dure_team::conversation::{Conversation, Delivery, Message, Range};
+use dure_team::conversation::{Conversation, Delivery, Message, Range, Visibility};
 use dure_team::file::Upload;
 use dure_team::host::{Disk, HostFacts, LogEntry, SearchCursor};
 use dure_team::id::{
@@ -343,8 +343,12 @@ impl HostFacts for Facts<'_> {
         self.found(sql::CONVERSATION.one(self.connection, [id.as_str()], row::conversation))
     }
 
-    fn channel_like(&self, name: &str) -> Option<ResourceId> {
-        self.found(sql::CHANNEL_LIKE.one(self.connection, [name], row::id))
+    fn channels_like(&self, name: &str, visibility: Visibility, limit: usize) -> Vec<ResourceId> {
+        let like = || {
+            let values = params![name, row::name(&visibility)?, bound(limit)];
+            sql::CHANNELS_LIKE.many(self.connection, values, row::id)
+        };
+        self.found(like())
     }
 
     fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize {

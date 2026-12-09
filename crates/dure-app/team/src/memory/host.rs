@@ -12,7 +12,7 @@ use super::keys::{Handed, NoKeys};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
 use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
 use crate::conversation::{
-    Conversation, Delivery, DeliveryState, Message, Range, looks_like, set_reaction,
+    Conversation, Delivery, DeliveryState, Message, Range, Visibility, looks_like, set_reaction,
 };
 use crate::file::Upload;
 use crate::host::{
@@ -1022,14 +1022,15 @@ impl HostFacts for MemoryHost {
         self.conversations.get(id).cloned()
     }
 
-    fn channel_like(&self, name: &str) -> Option<ResourceId> {
-        let looks = looks_like(name);
-        self.conversations
-            .values()
-            .find(|conversation| {
-                conversation.name.as_deref().map(looks_like) == Some(looks.clone())
-            })
+    fn channels_like(&self, name: &str, visibility: Visibility, limit: usize) -> Vec<ResourceId> {
+        let looks = Some(looks_like(name));
+        let like = self.conversations.values().filter(|conversation| {
+            conversation.visibility == visibility
+                && conversation.name.as_deref().map(looks_like) == looks
+        });
+        like.take(limit)
             .map(|conversation| conversation.id.clone())
+            .collect()
     }
 
     fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize {

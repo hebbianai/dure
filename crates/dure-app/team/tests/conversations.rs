@@ -181,17 +181,17 @@ fn asking_for_a_channel_twice_makes_it_once() {
             "{other:?}"
         );
     }
-    // A client's name for its request is its own. Mina's request of the
-    // same name is another request, and finds the name taken; so does a
-    // new request of Theo's.
-    for (person, client) in [("prn-mina", "c-1"), ("prn-theo", "c-2")] {
-        assert_eq!(
-            world.run(person, create("plans", Visibility::Private, client)),
-            Err(Refusal::NameTaken),
-            "{person}"
-        );
-    }
+    // A new request of Theo's finds the name taken.
+    assert_eq!(
+        world.run("prn-theo", create("plans", Visibility::Private, "c-2")),
+        Err(Refusal::NameTaken)
+    );
     assert_eq!(world.host.written(), written);
+    // A client's name for its request is its own: Mina's of the same name is
+    // another request. She sees no channel of that name, so it makes her one
+    // (D0 11).
+    let hers = world.run("prn-mina", create("plans", Visibility::Private, "c-1"));
+    assert!(matches!(hers, Ok(Reply::Conversation { id: hers }) if hers != id));
     // Someone who may not create one learns nothing of what was made.
     assert_eq!(
         world.run("prn-vera", create("plans", Visibility::Private, "c-1")),

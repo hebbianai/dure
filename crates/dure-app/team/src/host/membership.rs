@@ -6,7 +6,7 @@ use crate::admission::MEMBER_CHANNELS;
 use crate::conversation::{Conversation, ConversationKind, Visibility, check_name, dm_parties};
 use crate::id::{ClientId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
-use crate::policy::{Actor, SetRef, Subject};
+use crate::policy::{Actor, MAX_LIST_PASSED, SetRef, Subject};
 use crate::resource::ResourceRef;
 
 /// The role of someone in a conversation, by whether they take part in the
@@ -20,6 +20,28 @@ fn place(takes_part: bool) -> &'static str {
 }
 
 impl Draft<'_> {
+    /// Whether `actor` may read a channel whose name looks like `name`. A name
+    /// is one channel's among what someone sees, and only that counts: a
+    /// refusal tells nobody of a channel kept from them (D0 11). Open channels
+    /// are looked at first, so private ones, however many look the same, hide
+    /// none of them. As a list, it stops after [`MAX_LIST_PASSED`], and what
+    /// it did not come to leaves the name free.
+    fn sees_like(&self, actor: &Actor, name: &str) -> bool {
+        let mut left = MAX_LIST_PASSED;
+        for visibility in [Visibility::Open, Visibility::Private] {
+            let like = self.host.facts.channels_like(name, visibility, left);
+            left = left.saturating_sub(like.len());
+            let reads = |id: &ResourceId| {
+                let channel = self.host.conversation_ref(id);
+                self.allows(actor, action::CONVERSATION_READ, &channel)
+            };
+            if like.iter().any(reads) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// The role a person holds in a conversation someone else puts them
     /// in: a member's when they take part in the organization's
     /// conversations, and a viewer's when they only view the organization.
@@ -88,7 +110,7 @@ impl Draft<'_> {
             };
         }
         check_name(name).map_err(|why| Refusal::InvalidName(why.into()))?;
-        if self.host.facts.channel_like(name).is_some() {
+        if self.sees_like(actor, name) {
             return Err(Refusal::NameTaken);
         }
         let made = self.channel_gate(&MEMBER_CHANNELS, &actor.principal);

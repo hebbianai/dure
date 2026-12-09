@@ -175,7 +175,9 @@ statements! {
     CONVERSATION =
         "SELECT id, kind, visibility, name, party, other_party, last_seq, purged_through
          FROM conversation WHERE id = ?1";
-    CHANNEL_LIKE = "SELECT id FROM conversation WHERE name_looks = looks_like(?1)";
+    CHANNELS_LIKE =
+        "SELECT id FROM conversation WHERE name_looks = looks_like(?1) AND visibility = ?2
+         ORDER BY id LIMIT ?3";
     DM_BETWEEN = "SELECT id FROM conversation WHERE party = ?1 AND other_party = ?2";
     PUT_CONVERSATION =
         "INSERT INTO conversation (id, organization_id, kind, visibility, name, name_looks,

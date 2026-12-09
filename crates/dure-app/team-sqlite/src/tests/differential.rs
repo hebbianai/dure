@@ -919,7 +919,10 @@ fn conversation_lookups(
     clients: &[ClientId],
 ) {
     for name in NAMES {
-        assert_eq!(store.channel_like(name), memory.channel_like(name));
+        for visibility in [Visibility::Open, Visibility::Private] {
+            let like = |facts: &dyn HostFacts| facts.channels_like(name, visibility, 3);
+            assert_eq!(like(store), like(memory), "{name}");
+        }
     }
     for person in people() {
         for client in clients {

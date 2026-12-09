@@ -4,7 +4,7 @@ use super::log::LogEntry;
 use super::search::SearchCursor;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
-use crate::conversation::{Conversation, Delivery, Message, Range};
+use crate::conversation::{Conversation, Delivery, Message, Range, Visibility};
 use crate::file::Upload;
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -89,11 +89,11 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// out is not among them: it takes no place of one that is in use.
     fn devices_of(&self, principal: &PrincipalId, now_ms: i64, limit: usize) -> Vec<DeviceId>;
 
-    /// The channel whose name looks like `name` ([`looks_like`]), if there is
-    /// one.
+    /// The channels of `visibility` whose names look like `name`
+    /// ([`looks_like`]), in the order of their ids, at most `limit`.
     ///
     /// [`looks_like`]: crate::conversation::looks_like
-    fn channel_like(&self, name: &str) -> Option<ResourceId>;
+    fn channels_like(&self, name: &str, visibility: Visibility, limit: usize) -> Vec<ResourceId>;
 
     /// How many channels `creator` made, counted up to `limit`.
     fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize;

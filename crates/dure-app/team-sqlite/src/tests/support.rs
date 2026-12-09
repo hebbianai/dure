@@ -541,3 +541,10 @@ impl Both {
         self.store.with(count_with(&self.ids)).await;
     }
 }
+
+/// The channel whose name looks like `name`, open or private, if there is one.
+pub fn named(facts: &dyn HostFacts, name: &str) -> Option<ResourceId> {
+    let visibilities = [Visibility::Open, Visibility::Private];
+    let mut like = visibilities.map(|visibility| facts.channels_like(name, visibility, 1));
+    like.iter_mut().find_map(Vec::pop)
+}
