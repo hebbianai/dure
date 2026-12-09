@@ -417,7 +417,7 @@ mod tests {
     /// Every request, what is recorded of it, on what and how often. Each is
     /// written out, so that a request that stops being counted, or is recorded
     /// as something else, is seen here. So is a command that another ceiling
-    /// holds.
+    /// holds, and a request that relies on another feature.
     #[test]
     fn each_request_is_recorded_and_held_as_written_here() {
         let organization = OrgId::new("org-harbor").expect("valid");
@@ -433,6 +433,7 @@ mod tests {
             keys: &crate::memory::NoKeys,
             cursors: &crate::memory::PlainCursors,
             route: store.route(),
+            features: crate::host::feature::EVERY,
         };
         let check = |request: Request<'_>, name: &Value, expected: Option<(&str, &str, Kept)>| {
             let found = host.attempted(request);
@@ -457,6 +458,50 @@ mod tests {
                 other => panic!("{other} is not written here"),
             };
             assert_eq!(Ceiling::of(command), ceiling, "{document}");
+            let requires = match document["do"].as_str().expect("a name") {
+                "create_channel" | "open_dm" | "join" | "leave" | "add_member" => {
+                    vec!["conversations.manage.v1"]
+                }
+                "post" => {
+                    let more = [("thread", "threads.v1"), ("mentions", "mentions.people.v1")];
+                    let more = more.iter().filter(|(field, _)| !document[field].is_null());
+                    let posts = std::iter::once("messages.post.v1");
+                    posts.chain(more.map(|(_, feature)| *feature)).collect()
+                }
+                "edit" | "delete" => vec!["messages.post.v1"],
+                "react" => vec!["reactions.v1"],
+                "mark_read" => vec!["read_state.v1"],
+                "upload" => vec!["files.v1"],
+                "moderate" => vec!["moderation.v1"],
+                "set_limit" => vec!["limits.v1"],
+                "set_retention" => vec!["retention.v1"],
+                "set_notifications" | "mute_person" | "follow_thread" => {
+                    vec!["notifications.v1"]
+                }
+                "register_agent" | "set_managers" | "seat_agent" | "unseat_agent" | "settle" => {
+                    vec!["agents.v1"]
+                }
+                "extend_log" | "keep_superseded" => vec!["members.v1"],
+                "seal" | "something_newer" => vec![],
+                _ => vec!["join.v1"],
+            };
+            assert_eq!(command.requires(), requires, "{document}");
+        };
+        let relies = |query: &Query, document: &Value| {
+            let requires = match document["read"].as_str().expect("a name") {
+                "conversations" | "timeline" | "granted" => Some("conversations.read.v1"),
+                "thread" => Some("threads.v1"),
+                "members" => Some("members.v1"),
+                "pending_joins" => Some("join.v1"),
+                "watch" => Some("watch.v1"),
+                "attachment" => Some("files.v1"),
+                "search" => Some("search.v1"),
+                "notifications" => Some("notifications.v1"),
+                "audit" => Some("audit.v1"),
+                "hello" | "something_newer" => None,
+                other => panic!("{other} is not written here"),
+            };
+            assert_eq!(query.requires(), requires, "{document}");
         };
         let org = "org-harbor";
         let there = json!("plans");
@@ -517,6 +562,10 @@ mod tests {
             (
                 json!({"do": "post", "conversation": there, "thread": 1, "body": "x", "clientId": "c"}),
                 recorded("thread.reply", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "post", "conversation": there, "body": "x", "mentions": ["prn-theo"], "clientId": "c"}),
+                recorded("message.post", "plans", Kept::OthersOnce),
             ),
             (
                 json!({"do": "edit", "conversation": there, "seq": 1, "body": "x"}),
@@ -629,6 +678,7 @@ mod tests {
             let newer = document["read"] == "something_newer";
             assert_eq!(query == Query::Unsupported, newer, "{document}");
             check(Request::Query(&query), &document, expected);
+            relies(&query, &document);
         }
 
         // Who is in, as the contract writes each request.
@@ -669,6 +719,7 @@ mod tests {
                     &entry["name"],
                     membership(&name("read")),
                 );
+                relies(&query, document);
                 seen.insert(name("read"));
             }
         }

@@ -6,9 +6,9 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dure_team::host::{
-    Answer, Caller, Change, Command, Founding, Greeted, Host, HostFacts, HostFrame, IdSource,
-    JoinerFrame, Joining, Query, Refusal, Reply, Route, SEAL_WITHIN_MS, Served, found, greeted,
-    join, opened, serve_query,
+    Answer, Caller, Change, Command, FEATURES, Founding, Greeted, Host, HostFacts, HostFrame,
+    IdSource, JoinerFrame, Joining, Query, Refusal, Reply, Route, SEAL_WITHIN_MS, Served, found,
+    greeted, join, opened, serve_query,
 };
 use dure_team::id::{ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId};
 use dure_team::identity::{Credential, Opener, Session};
@@ -189,6 +189,7 @@ impl TeamHost {
             keys: Box::new(HostKeys),
             cursors: Box::new(SealedCursors(Arc::clone(&self.cursors))),
             route,
+            features: FEATURES,
         }
     }
 
