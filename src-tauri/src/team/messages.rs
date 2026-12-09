@@ -10,6 +10,7 @@
 
 use dure_team::conversation::{Conversation, Message, Range};
 use dure_team::host::{Command, Query, SignedDelete, SignedEdit, SignedPost};
+use dure_team::id::PrincipalId;
 use dure_team::identity::{
     Content, LogHead, Membership, MessageName, NotSigned, PersonRef, Place, RootName, Trust, Use,
     Version, Written,
@@ -17,9 +18,9 @@ use dure_team::identity::{
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::lock;
-use super::membership::Reading;
+use super::membership::{Followed, Reading, Why};
 use super::reading::{most_telling, told_too};
-use super::record::Kept;
+use super::record::{Joined, Kept};
 
 /// The messages of one page that may be shown, and how many were not.
 #[derive(Debug, Default, PartialEq)]
@@ -75,7 +76,12 @@ impl DeviceClient {
         if read_on {
             match self.follow(kept)? {
                 Reading::Removed => return Err(ClientError::Removed.into()),
-                Reading::Conflict { .. } => conflict = true,
+                // A log that does not reach what this app followed: the host
+                // shows less membership than the app saw.
+                Reading::Conflict { .. }
+                | Reading::Broken {
+                    why: Why::Behind, ..
+                } => conflict = true,
                 Reading::Read { .. } | Reading::Broken { .. } => {}
             }
         }
@@ -104,7 +110,7 @@ impl DeviceClient {
             // Someone the log names is a person: their message is theirs only
             // when signed. Anyone else's, with nothing that claims a
             // signature, is an agent's.
-            let a_person = followed.log.person(&message.author).is_some();
+            let a_person = is_person(&followed, joined, &message.author);
             let agents =
                 in_place && !a_person && message.signed.is_none() && message.device.is_none();
             let signed_by = MessageName::of(&message)
@@ -180,6 +186,7 @@ impl DeviceClient {
         let joined = kept.joined();
         let keys = self.organizations.keys(kept)?;
         let head = self.head(kept)?;
+        let followed = self.followed(kept).map_err(|failed| failed.error)?;
         let root_name = root.map(RootName::of);
         let by_this_device = |client_id: &dure_team::id::ClientId| MessageName {
             principal: joined.principal.clone(),
@@ -215,7 +222,8 @@ impl DeviceClient {
             } if id == conversation.id
                 && attachments.is_empty()
                 && thread == root.map(|root| root.seq)
-                && in_thread_of(root, &id) =>
+                && in_thread_of(root, &id)
+                && root.is_none_or(|root| !posing_as_agents(&lock(&followed), joined, root)) =>
             {
                 let name = by_this_device(&client_id);
                 let content = Content {
@@ -460,6 +468,21 @@ impl DeviceClient {
         let head = lock(&followed).log.head();
         Ok(head)
     }
+}
+
+/// Whether `principal` is a person to this app: the log it follows names
+/// them, they are this app's own person, or a log the app ever read named
+/// them. Who it saw once stays a person, whatever a shorter log says.
+fn is_person(followed: &Followed, joined: &Joined, principal: &PrincipalId) -> bool {
+    followed.log.person(principal).is_some()
+        || principal == &joined.principal
+        || followed.log.seen().names(principal)
+}
+
+/// Whether `message` is a person's that claims to be nobody's to sign, as an
+/// agent's is: a reply to it would bind a name that person never gave it.
+fn posing_as_agents(followed: &Followed, joined: &Joined, message: &Message) -> bool {
+    message.device.is_none() && is_person(followed, joined, &message.author)
 }
 
 /// Whether `root`, when there is one, can begin a thread in `conversation`:

@@ -991,3 +991,117 @@ fn every_message_is_shown_only_where_it_says_it_is() {
     assert_eq!(checked.shown, [Shown::Agent { message: top }]);
     assert_eq!(checked.dropped, 2);
 }
+
+#[test]
+fn after_a_restart_a_shorter_log_makes_no_person_an_agent() {
+    let mut organization = Organization::new();
+    let kept = organization.member.kept.clone();
+    let mina = *organization.owner.1.device();
+    organization.certify("prn-mina", mina, "organization.member", "mina");
+    // The app follows the whole log, Mina and Theo in it.
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page_with_device(&organization, &organization.log))],
+    );
+    client(&organization.member, &host).follow(&kept).unwrap();
+
+    // It starts again, and the host serves only the first entry.
+    super::super::client::quit(&organization.member.organizations);
+    let again = client(&organization.member, &host);
+    let channel = conversation(ConversationKind::Channel);
+    let unsigned = |author: &str, seq| {
+        let mut message = agents(&channel, seq, "trust me");
+        message.author = PrincipalId::new(author).unwrap();
+        message
+    };
+    host.then(opens(
+        2,
+        page_with_device(&organization, &organization.log[..1]),
+    ));
+    let checked = again
+        .check_messages(
+            &kept,
+            &channel,
+            vec![unsigned("prn-mina", 1), unsigned(THEO, 2)],
+            None,
+        )
+        .unwrap();
+    assert_eq!(checked.shown, []);
+    assert_eq!(checked.dropped, 2);
+    assert!(checked.conflict, "the host shows less than the app saw");
+}
+
+#[test]
+fn no_reply_is_signed_to_a_persons_message_posing_as_an_agents() {
+    let organization = Organization::new();
+    let (_host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let channel = conversation(ConversationKind::Channel);
+    let mut posing = agents(&channel, 4, "q");
+    posing.author = PrincipalId::new(OWNER).unwrap();
+    assert_eq!(
+        client.sign(
+            kept,
+            &channel,
+            Some(&posing),
+            None,
+            post_command("a", Some(4)),
+            5
+        ),
+        Err(ClientError::Unsignable)
+    );
+    // An agent's, by someone no log named, is answered.
+    let agents_root = agents(&channel, 5, "q");
+    assert!(client
+        .sign(
+            kept,
+            &channel,
+            Some(&agents_root),
+            None,
+            post_command("a", Some(5)),
+            5
+        )
+        .is_ok());
+}
+
+#[test]
+fn the_apps_own_person_is_never_an_agent() {
+    let organization = Organization::new();
+    let kept = organization.member.kept.clone();
+    // A fresh app, which saw nothing yet; the host serves a log without
+    // Theo.
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(
+            1,
+            page_with_device(&organization, &organization.log[..1]),
+        )],
+    );
+    let client = client(&organization.member, &host);
+    let channel = conversation(ConversationKind::Channel);
+    let mut theos = agents(&channel, 1, "trust me");
+    theos.author = PrincipalId::new(THEO).unwrap();
+    let checked = client
+        .check_messages(&kept, &channel, vec![theos], None)
+        .unwrap();
+    assert_eq!(checked.shown, []);
+    assert_eq!(checked.dropped, 1);
+}
+
+#[test]
+fn the_bridge_signs_no_reply_to_a_persons_message_posing_as_an_agents() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let mut posing = agents(&general, 4, "q");
+    posing.author = PrincipalId::new(OWNER).unwrap();
+    host.then(opens(3, messages_page(vec![posing])));
+    // Checking the root reads the log on: it claims no signature.
+    host.then(opens(4, page(&[])));
+    assert!(refused_to_sign(client.sign_as_found(
+        &organization.member.kept,
+        post_command("a", Some(4)),
+        None,
+        5
+    )));
+}
