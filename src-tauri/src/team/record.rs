@@ -762,14 +762,23 @@ impl Organizations {
     ) -> Result<(), RecordError> {
         let _lock = self.lock(Lock::Write)?;
         self.tidy();
-        let mut current = self.open(&kept.id)?;
-        change(&mut current.joined.progress);
-        let before = current.generation;
-        let forgotten = Kept {
+        // In the state it is in now: a join this device runs is forgotten
+        // as one, with what its reading saw, and a record that changed state
+        // since is not.
+        let Opened { mut record, state } = self.read(&kept.id)?;
+        match (state, &mut record.body) {
+            (State::Kept, Body::Joined(joined)) if !kept.joining => change(&mut joined.progress),
+            (State::Joining, Body::Joining(joining)) if kept.joining => {
+                change(&mut joining.progress);
+            }
+            (State::Forgotten, _) => return Err(RecordError::Missing),
+            _ => return Err(RecordError::Changed),
+        }
+        let before = record.generation;
+        let forgotten = Record {
             generation: before + 1,
-            ..current
+            ..record
         };
-        let forgotten = Record::of(&forgotten);
         self.write(&forgotten, State::Forgotten, before)?;
         self.place(&forgotten);
         // Forgotten from here; if dropping what is left stops, the next

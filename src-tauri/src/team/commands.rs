@@ -49,6 +49,8 @@ use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
 
 #[path = "join_commands.rs"]
 mod join_commands;
+#[path = "joiner_commands.rs"]
+mod joiner_commands;
 
 /// The plugin's name.
 pub(crate) const NAME: &str = "team";
@@ -681,6 +683,8 @@ pub struct TeamState {
     tokens: std::sync::atomic::AtomicU64,
     /// The answers to waiting joins the host took in this process (D0 4.7).
     answers: super::join_record::Sent,
+    /// The joins this device runs as the joiner (D0 5.2-5.5).
+    joins: super::join::JoinState,
 }
 
 /// One call under way for an organization, until it is dropped.
@@ -750,6 +754,7 @@ impl TeamState {
             started: Mutex::default(),
             tokens: std::sync::atomic::AtomicU64::default(),
             answers: super::join_record::Sent::default(),
+            joins: super::join::JoinState::default(),
         }
     }
 
@@ -1764,7 +1769,13 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             join_commands::cancel_invite,
             join_commands::waiting,
             join_commands::admit,
-            join_commands::refuse
+            join_commands::refuse,
+            joiner_commands::read_link,
+            joiner_commands::join,
+            joiner_commands::joins,
+            joiner_commands::confirm_match,
+            joiner_commands::cancel_join,
+            joiner_commands::dismiss_join
         ])
         .setup(move |app, _api| {
             app.manage(TeamState::new(root));
@@ -1775,6 +1786,14 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
                 .spawn(move || {
                     if let Ok(device) = app.state::<TeamState>().device() {
                         let _ = device.organizations.tidy_at_start();
+                        // Joins that waited when the app last ran go on.
+                        if device
+                            .organizations
+                            .joinings()
+                            .is_ok_and(|joins| !joins.is_empty())
+                        {
+                            joiner_commands::run_joins(&app);
+                        }
                     }
                 });
             Ok(())

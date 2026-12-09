@@ -1,0 +1,582 @@
+use std::sync::{Arc, Mutex};
+
+use dure_team::frame::ToHost;
+use dure_team::host::{Answer, Answered as HostAnswer, Challenge, Greeting, Query, Route, You};
+use dure_team::id::{ResourceId, RoleName};
+use dure_team::identity::{Invitation, Member as Certified, MemberDevice};
+use dure_team::names::role;
+use serde_json::json;
+
+use super::super::join_record::AnsweredJoin;
+use super::super::keys::test_key;
+use super::super::keystore::test_file_store;
+use super::super::test_host::{
+    answered, frame, opens, page, principal, refused, unreachable, Organization, TestHost, OWNER,
+    PIN_DIGEST,
+};
+use super::*;
+
+const INVITE: u8 = 50;
+const NOW: u64 = 1_000;
+
+/// Zoe's app, which holds no record yet.
+struct Zoe {
+    _home: tempfile::TempDir,
+    organizations: Organizations,
+    host: TestHost,
+    client: DeviceClient,
+}
+
+fn zoe() -> Zoe {
+    let (home, keystore) = test_file_store();
+    let organizations = Organizations::new(home.path(), keystore);
+    let host = TestHost::new(&organizations, []);
+    let client = DeviceClient::with_calls(organizations.clone(), Box::new(host.clone()));
+    Zoe {
+        _home: home,
+        organizations,
+        host,
+        client,
+    }
+}
+
+/// Ada's invite to Harbor, as its link says.
+fn link(organization: &Organization) -> String {
+    let joined = organization.member.kept.joined();
+    let link = InviteLink {
+        relay: joined.host.relay_endpoint.clone(),
+        server_id: joined.host.server_id.clone(),
+        host_fingerprint: joined.host.fingerprint.clone(),
+        organization_id: joined.organization.clone(),
+        invite_id: InviteId::new("inv-1").unwrap(),
+        invite_key: InviteSeed::new([INVITE; 32]),
+        root_key: joined.root_key,
+        expires_at_ms: NOW + 60_000,
+        organization_name: "Harbor".into(),
+        inviter_name: "Ada".into(),
+    };
+    wrapping::wrap(&link.written())
+}
+
+/// The invite, as whoever made it signed it.
+fn invitation(organization: &Organization, by: &str, keys: &OrganizationKeys) -> Vec<u8> {
+    let invite = Invitation {
+        by: principal(by),
+        key: test_key(INVITE),
+        role: RoleName::new(role::ORGANIZATION_MEMBER).unwrap(),
+        conversations: Vec::<ResourceId>::new(),
+        expires_at_ms: NOW + 60_000,
+    };
+    let invite = Signed::sign(invite, organization.id(), keys, keys.person()).unwrap();
+    let challenge = HostFrame::Challenge(Box::new(Challenge {
+        principal: principal("prn-zoe"),
+        device: DeviceId::new("mdev-zoe").unwrap(),
+        // Ada's own certificate: she founded Harbor.
+        owners: vec![organization.log[0].clone()],
+        invite,
+    }));
+    serde_json::to_vec(&challenge).unwrap()
+}
+
+fn challenge(organization: &Organization) -> Vec<u8> {
+    invitation(organization, OWNER, &organization.owner.1)
+}
+
+/// The three frames, as a host runs them: what it was sent, and what the
+/// join's record said as each went out.
+#[derive(Default)]
+struct Script {
+    opens: bool,
+    challenge: Option<Result<Vec<u8>, HubClientError>>,
+    joined: Option<Result<Vec<u8>, HubClientError>>,
+    token: Option<String>,
+    written: Vec<(Vec<u8>, Vec<Stage>)>,
+}
+
+#[derive(Clone)]
+struct Frames {
+    script: Arc<Mutex<Script>>,
+    organizations: Organizations,
+}
+
+impl Frames {
+    fn new(zoe: &Zoe, script: Script) -> Self {
+        Self {
+            script: Arc::new(Mutex::new(script)),
+            organizations: zoe.organizations.clone(),
+        }
+    }
+
+    fn stages(&self) -> Vec<Stage> {
+        let joinings = self.organizations.joinings().unwrap();
+        joinings
+            .iter()
+            .map(|record| record.joining().stage.clone())
+            .collect()
+    }
+
+    fn written(&self) -> Vec<(Vec<u8>, Vec<Stage>)> {
+        std::mem::take(&mut self.script.lock().unwrap().written)
+    }
+}
+
+impl JoinCalls for Frames {
+    fn open(&self, _: &TeamHost, sign: Signer<'_>) -> Result<Box<dyn Committing>, HubClientError> {
+        let mut script = self.script.lock().unwrap();
+        if !script.opens {
+            return Err(HubClientError::Unreachable("no route".into()));
+        }
+        script.token = sign(&[3; 32]).ok();
+        drop(script);
+        Ok(Box::new(self.clone()))
+    }
+}
+
+impl Committing for Frames {
+    fn commit(
+        self: Box<Self>,
+        commit: &[u8],
+    ) -> Result<(Vec<u8>, Box<dyn Requesting>), HubClientError> {
+        let stages = self.stages();
+        let mut script = self.script.lock().unwrap();
+        script.written.push((commit.to_vec(), stages));
+        let challenge = script.challenge.take().expect("a challenge")?;
+        drop(script);
+        Ok((challenge, self))
+    }
+}
+
+impl Requesting for Frames {
+    fn request(self: Box<Self>, request: &[u8]) -> Result<Vec<u8>, HubClientError> {
+        let stages = self.stages();
+        let mut script = self.script.lock().unwrap();
+        script.written.push((request.to_vec(), stages));
+        script.joined.take().expect("joined")
+    }
+}
+
+fn joined_as(handle: &str) -> Vec<u8> {
+    frame(json!({ "frame": "joined", "handle": handle }))
+}
+
+/// A join that the host took, named and waiting.
+fn waiting_join(organization: &Organization, zoe: &Zoe, state: &JoinState) -> JoiningRecord {
+    let frames = Frames::new(
+        zoe,
+        Script {
+            opens: true,
+            challenge: Some(Ok(challenge(organization))),
+            joined: Some(Ok(joined_as("zoe"))),
+            ..Script::default()
+        },
+    );
+    let link = link(organization);
+    start(&zoe.client, &frames, state, &link, "Zoe", NOW).unwrap()
+}
+
+fn again(zoe: &Zoe, record: &JoiningRecord) -> JoiningRecord {
+    zoe.organizations.find_joining(record.id()).unwrap()
+}
+
+/// Whether the keys made for the join still sign.
+fn keys_sign(zoe: &Zoe, joining: &Joining) -> bool {
+    let keys = joining.keys(&zoe.organizations).unwrap();
+    let session = Session {
+        organization: joining.organization.clone(),
+        host: HostFingerprint::new(PIN_DIGEST),
+        exported: [1; 32],
+    };
+    let input = Opener::Invite(joining.invite.clone()).signing_input(&session);
+    keys.sign(&joining.person_key, &input).is_ok()
+}
+
+#[test]
+fn a_join_spends_its_link_before_frame_one_and_keeps_its_ids_before_frame_three() {
+    let organization = Organization::new();
+    let zoe = zoe();
+    let state = JoinState::default();
+    let frames = Frames::new(
+        &zoe,
+        Script {
+            opens: true,
+            challenge: Some(Ok(challenge(&organization))),
+            joined: Some(Ok(joined_as("zoe"))),
+            ..Script::default()
+        },
+    );
+    let link = link(&organization);
+    let record = start(&zoe.client, &frames, &state, &link, "Zoe", NOW).unwrap();
+    let joining = record.joining();
+
+    let token = frames.script.lock().unwrap().token.clone().unwrap();
+    assert!(token.starts_with("inv1.inv-1."), "{token}");
+    let [(commit, at_commit), (request, at_request)] =
+        <[_; 2]>::try_from(frames.written()).unwrap();
+    // Frame 1 went out once the link was spent, and fixes this app's keys.
+    assert_eq!(at_commit, [Stage::Spent]);
+    let JoinerFrame::Commit { commitment } = serde_json::from_slice(&commit).unwrap() else {
+        panic!("a commit");
+    };
+    assert_eq!(commitment, joining.joiner_keys().commitment());
+    // Frame 3 went out once the ids of frame 2 were kept, and is signed over
+    // them: by the invite's key, and the device by this person's own.
+    let [Stage::Named { named }] = at_request.as_slice() else {
+        panic!("{at_request:?}");
+    };
+    assert_eq!(named.principal.as_str(), "prn-zoe");
+    assert_eq!(named.inviter.principal.as_str(), OWNER);
+    let JoinerFrame::Request(sent) = serde_json::from_slice(&request).unwrap() else {
+        panic!("a request");
+    };
+    let invite = InviteKeys::of(&InviteSeed::new([INVITE; 32])).unwrap();
+    let joiner = joining.joiner(named).unwrap();
+    let asked = Signed {
+        statement: joiner.clone(),
+        signature: sent.join_request,
+    };
+    let device = Signed {
+        statement: joiner.device(),
+        signature: sent.device_certificate,
+    };
+    assert!(asked.holds_with(&device, organization.id(), &test_key(INVITE), &invite));
+    assert_eq!(sent.joiner.display_name, "Zoe");
+
+    let Stage::Named { named } = &joining.stage else {
+        panic!("{:?}", joining.stage);
+    };
+    assert_eq!(named.handle.as_ref().map(Handle::as_str), Some("zoe"));
+    assert_eq!(joining.organization_name, "Harbor");
+    // The link runs one join.
+    let refused = read_link(&zoe.organizations, &link, NOW).unwrap_err();
+    assert_eq!(refused, LinkRefused::Spent);
+    let started = start(&zoe.client, &frames, &state, &link, "Zoe", NOW);
+    assert!(matches!(started, Err(Stopped::App("link.spent"))));
+}
+
+#[test]
+fn a_failure_before_frame_one_leaves_the_link_to_be_tried_again() {
+    let organization = Organization::new();
+    let zoe = zoe();
+    let frames = Frames::new(&zoe, Script::default());
+    let link = link(&organization);
+    let state = JoinState::default();
+    let started = start(&zoe.client, &frames, &state, &link, "Zoe", NOW);
+    assert!(matches!(started, Err(Stopped::Client(_))));
+    assert!(frames.written().is_empty());
+    assert!(zoe.organizations.joinings().unwrap().is_empty());
+    assert!(read_link(&zoe.organizations, &link, NOW).is_ok());
+}
+
+#[test]
+fn a_challenge_that_does_not_lead_to_the_inviter_ends_the_join_and_its_keys() {
+    let organization = Organization::new();
+    let zoe = zoe();
+    // Signed by Theo, who is no owner, as if Ada had made it: what a host
+    // that holds the seed could show.
+    let forged = invitation(&organization, OWNER, &organization.member.keys);
+    let frames = Frames::new(
+        &zoe,
+        Script {
+            opens: true,
+            challenge: Some(Ok(forged)),
+            ..Script::default()
+        },
+    );
+    let state = JoinState::default();
+    let started = start(
+        &zoe.client,
+        &frames,
+        &state,
+        &link(&organization),
+        "Zoe",
+        NOW,
+    );
+    assert!(matches!(started, Err(Stopped::App("join.mismatch"))));
+    // Nothing was shown to the host: frame 3 never went.
+    assert_eq!(frames.written().len(), 1);
+    let [record] = <[_; 1]>::try_from(zoe.organizations.joinings().unwrap()).unwrap();
+    let joining = record.joining();
+    assert_eq!(
+        joining.stage,
+        Stage::Ended {
+            reason: "join.mismatch".into()
+        }
+    );
+    assert!(!keys_sign(&zoe, joining));
+}
+
+/// The inviter's answer over `joining`, with `random`: what Ada's app
+/// signs.
+fn answer_of(organization: &Organization, joining: &Joining, random: Random) -> JoinAnswer {
+    let named = joining.named().unwrap();
+    let joiner = joining.joiner(named).unwrap();
+    let commitment = joining.joiner_keys().commitment();
+    let committed = CommittedJoin {
+        invite_key: &joining.invite_key,
+        commitment: &commitment,
+        joiner: &joiner,
+    };
+    let owner = &organization.owner.1;
+    let device = MemberDevice {
+        principal: principal(OWNER),
+        device: DeviceId::new("mdev-ada").unwrap(),
+        device_key: *owner.device(),
+        device_kind: DeviceKind::new("desktop").unwrap(),
+        keystore_class: owner.class(),
+    };
+    let device = Signed::sign(device, organization.id(), owner, owner.person()).unwrap();
+    JoinAnswer::sign(&committed, random, device, organization.id(), owner).unwrap()
+}
+
+fn hello(
+    organization: &Organization,
+    standing: Standing,
+    answer: Option<JoinAnswer>,
+    certificate: Option<LogEntry>,
+) -> Value {
+    answered(Answer::Hello(Box::new(Hello {
+        organization: Greeting {
+            id: organization.id().clone(),
+            name: "Harbor".into(),
+            frozen: false,
+        },
+        host: Route {
+            server_id: "server-1".into(),
+            relay: "relay.example:443".into(),
+        },
+        you: You {
+            principal: principal("prn-zoe"),
+            device: DeviceId::new("mdev-zoe").unwrap(),
+            standing,
+        },
+        join: answer.map(|answer| HostAnswer { answer }),
+        certificate,
+        log: organization.log.len() as u64,
+        features: vec!["join.v1".into()],
+    })))
+}
+
+fn done() -> Value {
+    json!({ "frame": "reply", "document": { "reply": "done" } })
+}
+
+/// The command the host was sent last.
+fn sent_command(host: &TestHost) -> Command {
+    let seen = host.seen();
+    let last = seen.last().expect("a call");
+    match serde_json::from_slice(&last.frames[0]).unwrap() {
+        ToHost::Command { document, .. } => document,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_first_answer_that_holds_is_kept_revealed_and_gives_both_apps_one_code() {
+    let organization = Organization::new();
+    let zoe = zoe();
+    let state = JoinState::default();
+    let record = waiting_join(&organization, &zoe, &state);
+    let owner_random = Random::new([4; 32]);
+    let good = answer_of(&organization, record.joining(), owner_random);
+    // One over another commitment, which a host could have swapped in.
+    let mut other = record.joining().clone();
+    other.random = Random::new([8; 32]);
+    let swapped = answer_of(&organization, &other, Random::new([5; 32]));
+    zoe.host.then(opens(
+        1,
+        hello(&organization, Standing::Pending, Some(swapped), None),
+    ));
+    let id = record.id();
+    assert!(matches!(
+        step(&zoe.client, &state, id, NOW),
+        Ok(Stepped::Waiting(_))
+    ));
+    assert!(again(&zoe, &record).joining().named().is_some());
+    assert!(again(&zoe, &record).joining().code().is_none());
+
+    zoe.host.then(opens(
+        2,
+        hello(&organization, Standing::Pending, Some(good.clone()), None),
+    ));
+    zoe.host.then(opens(3, done()));
+    assert!(matches!(
+        step(&zoe.client, &state, id, NOW),
+        Ok(Stepped::Waiting(_))
+    ));
+    let record = again(&zoe, &record);
+    let joining = record.joining();
+    let Stage::Answered {
+        answer, revealed, ..
+    } = &joining.stage
+    else {
+        panic!("{:?}", joining.stage);
+    };
+    assert_eq!(**answer, good);
+    assert!(*revealed);
+    let Command::RevealJoin { random } = sent_command(&zoe.host) else {
+        panic!("a reveal");
+    };
+    assert_eq!(random, joining.random);
+    // Ada's app, from what it pinned and kept, comes to the same six digits.
+    let named = joining.named().unwrap();
+    let owners = AnsweredJoin::answered(
+        test_key(INVITE),
+        RoleName::new(role::ORGANIZATION_MEMBER).unwrap(),
+        joining.joiner_keys().commitment(),
+        joining.joiner(named).unwrap(),
+        owner_random,
+    );
+    let theirs = owners
+        .code(
+            random,
+            &HostFingerprint::new(PIN_DIGEST),
+            organization.id(),
+            &joining.root_key,
+        )
+        .unwrap();
+    assert_eq!(joining.code().unwrap(), theirs);
+    // A later answer changes nothing.
+    let later = answer_of(&organization, joining, Random::new([6; 32]));
+    zoe.host.then(opens(
+        4,
+        hello(&organization, Standing::Pending, Some(later), None),
+    ));
+    step(&zoe.client, &state, id, NOW).unwrap();
+    assert_eq!(again(&zoe, &record).joining().code().unwrap(), theirs);
+}
+
+#[test]
+fn a_refusal_or_three_silences_end_a_waiting_join_and_drop_its_keys() {
+    let organization = Organization::new();
+    let zoe = zoe();
+    let state = JoinState::default();
+    let record = waiting_join(&organization, &zoe, &state);
+    let turned_away = json!({ "frame": "refused", "document": { "refused": "join_refused" } });
+    zoe.host.then(refused(1, turned_away));
+    assert!(matches!(
+        step(&zoe.client, &state, record.id(), NOW),
+        Ok(Stepped::Done)
+    ));
+    let ended = again(&zoe, &record);
+    assert_eq!(
+        ended.joining().stage,
+        Stage::Ended {
+            reason: "join_refused".into()
+        }
+    );
+    assert!(!keys_sign(&zoe, ended.joining()));
+
+    let other = Organization::new();
+    let zoe = self::zoe();
+    let record = waiting_join(&other, &zoe, &state);
+    for silence in 1..=3 {
+        zoe.host.then(unreachable());
+        let stepped = step(&zoe.client, &state, record.id(), NOW).unwrap();
+        assert_eq!(matches!(stepped, Stepped::Done), silence == 3, "{silence}");
+    }
+    let ended = again(&zoe, &record);
+    assert_eq!(
+        ended.joining().stage,
+        Stage::Ended {
+            reason: "join.silent".into()
+        }
+    );
+    assert!(!keys_sign(&zoe, ended.joining()));
+}
+
+/// What the host was asked for the log, by where it began.
+fn asked_after(host: &TestHost) -> Vec<u64> {
+    host.seen()
+        .iter()
+        .filter_map(|seen| match serde_json::from_slice(&seen.frames[0]).ok()? {
+            ToHost::Query {
+                document: Query::Members { after, .. },
+                ..
+            } => Some(after),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_join_is_joined_only_with_its_certificate_in_the_followed_log_and_the_match_said() {
+    let mut organization = Organization::new();
+    let zoe = zoe();
+    let state = JoinState::default();
+    let record = waiting_join(&organization, &zoe, &state);
+    let id = record.id().to_owned();
+    let answer = answer_of(&organization, record.joining(), Random::new([4; 32]));
+    zoe.host.then(opens(
+        1,
+        hello(&organization, Standing::Pending, Some(answer), None),
+    ));
+    zoe.host.then(opens(2, done()));
+    step(&zoe.client, &state, &id, NOW).unwrap();
+    let joining = again(&zoe, &record).joining().clone();
+
+    // Ada certifies Zoe. A host that says so without the log holding it
+    // admits nobody.
+    let certificate = organization.next(Change::Member {
+        by: principal(OWNER),
+        member: Certified {
+            principal: principal("prn-zoe"),
+            person_key: joining.person_key,
+            role: RoleName::new(role::ORGANIZATION_MEMBER).unwrap(),
+            handle: Handle::new("zoe").unwrap(),
+            display_name: "Zoe".into(),
+        },
+    });
+    let without = organization.log.clone();
+    organization.log.push(certificate.clone());
+    let active = || {
+        hello(
+            &organization,
+            Standing::Active,
+            None,
+            Some(certificate.clone()),
+        )
+    };
+    zoe.host.then(opens(3, active()));
+    zoe.host.then(opens(4, page(&without)));
+    step(&zoe.client, &state, &id, NOW).unwrap();
+    assert!(!again(&zoe, &record).joining().admitted);
+    let _ = zoe.host.seen();
+
+    // The log holds it now, from the root key on: condition 1. Not joined
+    // until Zoe says that Ada heard her number.
+    zoe.host.then(opens(5, active()));
+    zoe.host
+        .then(opens(6, page(&organization.log[without.len()..])));
+    assert!(matches!(
+        step(&zoe.client, &state, &id, NOW),
+        Ok(Stepped::Waiting(_))
+    ));
+    assert!(again(&zoe, &record).joining().admitted);
+    assert!(zoe.organizations.find(organization.id()).unwrap().is_none());
+    let after_join = asked_after(&zoe.host);
+    assert_eq!(after_join.last(), Some(&(without.len() as u64)));
+
+    let mut asked = Vec::new();
+    let kept = confirm_match(&zoe.client, &state, &id, |class, request| {
+        asked.push((class, request.workspace.to_owned()));
+        Ok(())
+    })
+    .unwrap()
+    .expect("joined");
+    assert_eq!(asked, [(Class::File, "Harbor".to_owned())]);
+    assert!(zoe.organizations.joinings().unwrap().is_empty());
+    let found = zoe.organizations.find(organization.id()).unwrap().unwrap();
+    assert_eq!(found, kept);
+    assert!(!kept.is_joining());
+    let joined = kept.joined();
+    assert_eq!(joined.principal.as_str(), "prn-zoe");
+    assert_eq!(joined.name, "Harbor");
+    assert_eq!(joined.person_key, joining.person_key);
+    assert_eq!(state.joined().len(), 1);
+
+    // The organization reads on from where the join's reading stopped:
+    // nothing is read twice.
+    zoe.host.then(opens(7, page(&[])));
+    zoe.client.follow(&kept).unwrap();
+    assert_eq!(asked_after(&zoe.host), [organization.log.len() as u64]);
+}

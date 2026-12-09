@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use dure_hub_client::invite_link::{self as wrapping, InviteLinkError};
@@ -21,9 +21,9 @@ use dure_team::host::feature::JOIN;
 use dure_team::host::{Command, Hello, HostFrame, JoinerFrame, Newcomer, Reply, RequestFrame};
 use dure_team::id::{DeviceId, DeviceKind, Handle, InviteId, KeystoreClass, OrgId, PrincipalId};
 use dure_team::identity::{
-    Change, CommittedJoin, Credential, HostFingerprint, IdentityKeys, JoinAnswer, JoinCode,
-    Joiner, JoinerKeys, KeyUnavailable, LogEntry, Member, Membership, Opener, PublicKey, Random,
-    Session, Signature, Signed, SigningInput, MEMBER_DEVICE,
+    Change, CommittedJoin, Credential, HostFingerprint, IdentityKeys, JoinAnswer, JoinCode, Joiner,
+    JoinerKeys, KeyUnavailable, LogEntry, Member, Membership, Opener, PublicKey, Random, Session,
+    Signature, Signed, SigningInput, MEMBER_DEVICE,
 };
 use dure_team::invite_link::{InviteLink, InviteSeed};
 use dure_team::principal::Standing;
@@ -38,6 +38,7 @@ use super::client::{
 use super::keys::{verify, OrganizationKeys};
 use super::keystore::Class;
 use super::lock;
+use super::management::NotManaged;
 use super::membership::Reading;
 use super::pending::fresh_client_id;
 use super::presence::{self, Action, PresenceError, Request};
@@ -263,6 +264,16 @@ pub struct JoinState {
     /// Joins made organizations in this process, until the person takes
     /// them off the list.
     joined: Mutex<HashMap<String, Joined>>,
+    /// Whether the task that asks after waiting joins runs, and whether it
+    /// was told of a change since it last looked.
+    running: Mutex<Running>,
+    woken: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Running {
+    running: bool,
+    woken: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -313,6 +324,44 @@ impl JoinState {
             .collect();
         joined.sort_by(|a, b| a.0.cmp(&b.0));
         joined
+    }
+
+    /// Says whether the caller is to start the task. One that runs is told
+    /// to look again instead.
+    pub fn begin_running(&self) -> bool {
+        let mut running = lock(&self.running);
+        if running.running {
+            running.woken = true;
+            self.woken.notify_all();
+            return false;
+        }
+        *running = Running {
+            running: true,
+            woken: false,
+        };
+        true
+    }
+
+    /// The task found nothing waiting. It ends, unless it was told of a
+    /// change meanwhile: then it looks again.
+    pub fn finish(&self) -> bool {
+        let mut running = lock(&self.running);
+        if running.woken {
+            running.woken = false;
+            return false;
+        }
+        running.running = false;
+        true
+    }
+
+    /// Waits until `after` has passed, or the task is told of a change.
+    pub fn wait_until(&self, after: Duration) {
+        let running = lock(&self.running);
+        let (mut running, _) = self
+            .woken
+            .wait_timeout_while(running, after, |running| !running.woken)
+            .unwrap_or_else(PoisonError::into_inner);
+        running.woken = false;
     }
 
     /// When a waiting join is next asked about.
@@ -437,7 +486,11 @@ fn check_display_name(name: &str) -> Result<(), &'static str> {
 pub(super) trait JoinCalls: Send + Sync {
     /// Opens a join with the `inv1` hello `sign` makes. When this fails,
     /// nothing of the join was written.
-    fn open(&self, host: &TeamHost, sign: Signer<'_>) -> Result<Box<dyn Committing>, HubClientError>;
+    fn open(
+        &self,
+        host: &TeamHost,
+        sign: Signer<'_>,
+    ) -> Result<Box<dyn Committing>, HubClientError>;
 }
 
 /// A join the host opened.
@@ -459,7 +512,11 @@ pub(super) trait Requesting: Send {
 pub(super) struct Hub;
 
 impl JoinCalls for Hub {
-    fn open(&self, host: &TeamHost, sign: Signer<'_>) -> Result<Box<dyn Committing>, HubClientError> {
+    fn open(
+        &self,
+        host: &TeamHost,
+        sign: Signer<'_>,
+    ) -> Result<Box<dyn Committing>, HubClientError> {
         JoinCall::open(host, sign).map(|call| Box::new(call) as Box<dyn Committing>)
     }
 }
@@ -526,8 +583,8 @@ pub(super) fn start(
     let organizations = &client.organizations;
     let link = read_link(organizations, link, now_ms).map_err(|why| Stopped::App(why.as_str()))?;
     check_display_name(display_name).map_err(Stopped::App)?;
-    let invite = InviteKeys::of(&link.invite_key)
-        .ok_or(Stopped::App(LinkRefused::Malformed.as_str()))?;
+    let invite =
+        InviteKeys::of(&link.invite_key).ok_or(Stopped::App(LinkRefused::Malformed.as_str()))?;
     let host = Host {
         relay_endpoint: link.relay.clone(),
         server_id: link.server_id.clone(),
@@ -639,14 +696,9 @@ fn invite_hello<'a>(
             host,
             exported: *exported,
         };
-        Credential::sign(
-            Opener::Invite(id.clone()),
-            &session,
-            invite,
-            &invite.public,
-        )
-        .map(|credential| credential.to_string())
-        .map_err(|_| ClientError::NotSigned.to_string())
+        Credential::sign(Opener::Invite(id.clone()), &session, invite, &invite.public)
+            .map(|credential| credential.to_string())
+            .map_err(|_| ClientError::NotSigned.to_string())
     })
 }
 
@@ -703,7 +755,11 @@ fn request(
 }
 
 /// Ends a join whose frame 1 may have gone out, by what ended its call.
-fn end_for(organizations: &Organizations, record: &JoiningRecord, error: &HubClientError) -> Stopped {
+fn end_for(
+    organizations: &Organizations,
+    record: &JoiningRecord,
+    error: &HubClientError,
+) -> Stopped {
     match error {
         HubClientError::Refused(frame) => end_refused(organizations, record, frame),
         _ => end(organizations, record, "join.silent"),
@@ -905,7 +961,13 @@ fn take_answer(
 /// is sent again.
 fn reveal(client: &DeviceClient, record: &JoiningRecord) -> Result<JoiningRecord, Failed> {
     let joining = record.joining();
-    if !matches!(joining.stage, Stage::Answered { revealed: false, .. }) {
+    if !matches!(
+        joining.stage,
+        Stage::Answered {
+            revealed: false,
+            ..
+        }
+    ) {
         return Ok(record.clone());
     }
     let Some(kept) = record.kept() else {
@@ -940,9 +1002,11 @@ fn admit(
     hello: &Hello,
 ) -> Result<JoiningRecord, Failed> {
     let joining = record.joining();
-    let (false, Some(named), Some(entry)) =
-        (joining.admitted, joining.named(), hello.certificate.as_ref())
-    else {
+    let (false, Some(named), Some(entry)) = (
+        joining.admitted,
+        joining.named(),
+        hello.certificate.as_ref(),
+    ) else {
         return Ok(record.clone());
     };
     if hello.you.standing != Standing::Active
@@ -1049,7 +1113,8 @@ pub(super) fn confirm_match(
                 inviter: &joining.inviter_name,
             },
         };
-        approve(class, &request).map_err(|error| ClientError::Presence(error))?;
+        approve(class, &request)
+            .map_err(|error| ClientError::Management(NotManaged::Presence(error)))?;
     }
     let (record, ()) = organizations.update_joining(&record, |joining| joining.matched = true)?;
     Ok(promote(client, state, &record)?)
@@ -1110,3 +1175,7 @@ fn draw() -> Result<Random, ClientError> {
 fn desktop() -> Result<DeviceKind, ClientError> {
     DeviceKind::new("desktop").map_err(|_| ClientError::NotSigned)
 }
+
+#[cfg(test)]
+#[path = "join_tests.rs"]
+mod tests;

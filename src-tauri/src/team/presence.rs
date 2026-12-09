@@ -127,6 +127,13 @@ pub(super) enum Action<'a> {
     /// This app's memory of the workspace, which no longer holds, cleared:
     /// it gives up what it remembered against a host going back.
     ResetMemory,
+    /// The joiner's own confirmation (D0 5.4, 5.5): only if the inviter said
+    /// that the number they heard was this one. The inviter's name is the
+    /// link's, so it is quoted after the code.
+    KeepJoin {
+        code: &'a JoinCode,
+        inviter: &'a str,
+    },
 }
 
 /// Who wrote a message that is taken down.
@@ -244,6 +251,17 @@ impl Request<'_> {
                 values.push(("person", shown(person, handle.as_str())));
                 values.push(("handle", apart(handle.as_str())));
                 "remove"
+            }
+            Action::KeepJoin { code, inviter } => {
+                check_called(inviter).map_err(|_| PresenceError::Unnamed)?;
+                let [workspace, inviter] =
+                    without_a_number([values[0].1.clone(), shown(inviter, "")]);
+                values = vec![
+                    ("workspace", workspace),
+                    ("code", compared(code)),
+                    ("inviter", inviter),
+                ];
+                "keep_join"
             }
             Action::Leave => "leave",
             Action::ResetMemory => "reset_memory",

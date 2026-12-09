@@ -482,6 +482,7 @@ impl DeviceClient {
         kept: &Kept,
         then: impl FnOnce(SealedState<'_>) -> T,
     ) -> Result<T, Failed> {
+        debug_assert!(!kept.is_joining(), "a join manages nothing");
         let current = self
             .organizations
             .find(&kept.joined().organization)

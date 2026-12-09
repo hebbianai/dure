@@ -19,7 +19,7 @@ use dure_hub_client::{HubAddress, HubClientError, HubPin};
 use dure_hub_protocol::team::{SessionValue, MAX_TEAM_REQUEST_BYTES, MAX_TEAM_SMALL_BYTES};
 use dure_team::frame::{FromHost, ToHost};
 use dure_team::host::{Command, Query, Reply};
-use dure_team::id::ClientId;
+use dure_team::id::{ClientId, OrgId};
 use dure_team::identity::{Credential, HostFingerprint, KeyUses, Opener, SentHello, Session, Use};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -28,7 +28,7 @@ use super::command::{Attested, Sender};
 use super::keys::{KeysError, OrganizationKeys};
 use super::management::{Management, NotManaged, SealedState, Workspace};
 use super::membership::Followed;
-use super::record::{Joined, Kept, Organizations, Progress, RecordError};
+use super::record::{Host, Joined, Kept, Organizations, Progress, RecordError};
 
 /// Signs the hello of one call over the session's exported value. The hub
 /// client calls it last, just before the hello goes out.
@@ -691,20 +691,24 @@ fn refusal(frame: &[u8]) -> ClientError {
 
 /// Where the record says its organization's host is.
 fn team_host(joined: &Joined) -> Result<TeamHost, ClientError> {
-    let host = &joined.host;
+    team_host_at(&joined.host, &joined.organization)
+}
+
+/// Where an organization's host is, as a record or a link says.
+pub(super) fn team_host_at(host: &Host, organization: &OrgId) -> Result<TeamHost, ClientError> {
     Ok(TeamHost {
         address: HubAddress {
             relay_endpoint: host.relay_endpoint.clone(),
             server_id: host.server_id.clone(),
             pin: HubPin::new(host.fingerprint.as_str()).map_err(|_| ClientError::Host)?,
         },
-        organization_id: joined.organization.as_str().to_owned(),
+        organization_id: organization.as_str().to_owned(),
         clocks: TeamClocks::default(),
     })
 }
 
 /// The pin as signed bytes carry it: the certificate's SHA-256 itself.
-fn host_fingerprint(pin: &str) -> Result<HostFingerprint, ClientError> {
+pub(super) fn host_fingerprint(pin: &str) -> Result<HostFingerprint, ClientError> {
     pin.strip_prefix(dure_hub_protocol::fingerprint::PREFIX)
         .and_then(|digest| {
             base64::engine::general_purpose::STANDARD_NO_PAD
