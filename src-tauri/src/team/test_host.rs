@@ -271,6 +271,7 @@ pub(super) fn member_under(
     let kept = organizations
         .add(Joined {
             organization: OrgId::new("org-harbor").unwrap(),
+            name: "Harbor".into(),
             host: Host {
                 relay_endpoint: "relay.example:443".into(),
                 server_id: "server-1".into(),

@@ -1,6 +1,7 @@
 // Development-only root for the Channels view (#1394): the real sidebar
 // column and main area over an in-memory organization, at
-// `?qaTeamChannels=empty|few|many`. main.tsx mounts it under
+// `?qaTeamChannels=empty|few|many|memory|memory-unbound`, with
+// `&qaTeamRefuse=<reason>` to have a reset refused. main.tsx mounts it under
 // import.meta.env.DEV only, so release builds leave it out. Everything a
 // person does here changes the fixture the way the host would answer.
 import {
@@ -253,6 +254,17 @@ export function fixtureActions(
 				members: withEntry(snapshot.members, id, [snapshot.viewer, principal]),
 			}));
 			return { taken: true, conversation: id };
+		},
+		resetMemory: async (organization) => {
+			const refused = new URLSearchParams(window.location.search).get("qaTeamRefuse");
+			if (refused) return { taken: false, notice: { reason: refused } };
+			update((snapshot) => ({
+				...snapshot,
+				organizations: snapshot.organizations.map((each) =>
+					each.id === organization ? { ...each, memoryBroken: undefined } : each,
+				),
+			}));
+			return { taken: true };
 		},
 	};
 }

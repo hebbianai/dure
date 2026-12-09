@@ -71,6 +71,7 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["invalid_invite.expiry", "team.notice.inviteClock"],
 	["organization.invites", "team.notice.openInvites"],
 	["frozen", "team.notice.frozen"],
+	["memory_holds", "team.notice.memoryHolds"],
 	["feature_missing", "team.notice.featureMissing"],
 	["hosting.backend", "team.notice.hostingBackend"],
 	["hosting.update", "team.notice.hostingUpdate"],

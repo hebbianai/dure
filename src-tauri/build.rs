@@ -147,6 +147,7 @@ fn main() {
             "command",
             "unsent",
             "try_all_again",
+            "reset_memory",
             "told",
             "watch",
             "watch_stop",
