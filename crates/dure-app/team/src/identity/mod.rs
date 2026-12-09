@@ -34,7 +34,7 @@ pub use log::{
     Change, Departed, Entry, EntryHash, Gone, LogEntry, LogHead, LoggedPerson, Member, Membership,
     MembershipLog, PersonRef, Seen,
 };
-pub use signature::{Content, MessageName, MessageSignature, Place, Version, Written};
+pub use signature::{Content, MessageName, MessageSignature, Place, RootName, Version, Written};
 pub use statement::{NotSigned, Signed, Statement};
 pub use uses::{KeyUses, SentHello, Use};
 pub use verify::{Broken, InvalidEntry, NoAuthority, Trust, Unverified};

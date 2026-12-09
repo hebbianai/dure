@@ -115,6 +115,15 @@ pub(crate) fn decoded<T: DeserializeOwned>(
     serde_json::from_str(&text).map_err(|why| StoreError::corrupt(column, why))
 }
 
+pub(crate) fn maybe_decoded<T: DeserializeOwned>(
+    row: &Row<'_>,
+    column: &'static str,
+) -> Result<Option<T>, StoreError> {
+    let text: Option<String> = row.get(column)?;
+    text.map(|text| serde_json::from_str(&text).map_err(|why| StoreError::corrupt(column, why)))
+        .transpose()
+}
+
 pub(crate) fn organization(row: &Row<'_>) -> Result<OrganizationFacts, StoreError> {
     Ok(OrganizationFacts {
         kind: named(row, "kind")?,
@@ -208,6 +217,9 @@ pub(crate) fn message(row: &Row<'_>) -> Result<Message, StoreError> {
         reactions: decoded(row, "reactions")?,
         // No file is kept, so no message that carries one was stored.
         attachments: Vec::new(),
+        device: maybe_token(row, "device")?,
+        sent_at_ms: maybe_decoded(row, "sent_at_ms")?,
+        signed: maybe_decoded(row, "signed")?,
     })
 }
 

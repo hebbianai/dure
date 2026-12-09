@@ -6,8 +6,10 @@ use serde_json::Value;
 
 use crate::file::Attachment;
 use crate::id::{
-    AgentRef, ClientId, DeliveryId, HomeId, LimitKind, PrincipalId, PrincipalKind, ResourceId,
+    AgentRef, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId, PrincipalKind,
+    ResourceId,
 };
+use crate::identity::{Content, LogHead, MessageName, MessageSignature, Place, RootName, Written};
 use crate::policy::MAX_REQUESTERS;
 
 /// The longest message body, in bytes.
@@ -68,7 +70,9 @@ pub struct Conversation {
     /// The sequence number of its newest message, or zero.
     pub last_seq: u64,
     /// Every message up to this sequence number was removed by retention.
-    /// Zero when none was.
+    /// Zero when none was. Of a thread that goes on, a mark of the first
+    /// message is still there ([`Message::mark`]): whoever reads a reply
+    /// finds it below this number.
     #[serde(default)]
     pub purged_through: u64,
 }
@@ -116,6 +120,99 @@ pub struct Message {
     /// The files it carries. None once deleted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// The device its author posted it with. Beside the author and the
+    /// client id it is what names the message in what people sign
+    /// ([`MessageName`]), so it stays once the message is deleted. `None`
+    /// where nobody signs: in a personal organization, and for an agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceId>,
+    /// The author's clock when they sent it, as they signed it: for showing.
+    /// `None` once deleted, and where nobody signs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at_ms: Option<u64>,
+    /// Its author's signature on it as it now stands. `None` where nobody
+    /// signs, once a moderator removed it, and for a signature of a form
+    /// this build does not know: such a message is nobody's word, and costs
+    /// nobody the page it came in.
+    #[serde(flatten)]
+    pub signed: Option<SignedAs>,
+}
+
+/// An author's signature on a message as it now stands.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SignedAs {
+    /// The newest entry of the membership log that the author's app held
+    /// when it signed.
+    pub log: LogHead,
+    pub signature: MessageSignature,
+}
+
+impl Message {
+    /// Takes away what it said and whom it named, and keeps its place and its
+    /// name. `signed` is its author's word that they deleted it, when it is
+    /// theirs.
+    pub fn empty(&mut self, at_ms: i64, signed: Option<SignedAs>) {
+        self.body.clear();
+        self.mentions.clear();
+        self.reactions.clear();
+        self.attachments.clear();
+        self.sent_at_ms = None;
+        self.deleted_at_ms = Some(at_ms);
+        self.signed = signed;
+    }
+
+    /// Leaves a mark of it, once retention takes away the first message of a
+    /// thread that goes on: that it was there and when, and what its replies
+    /// name it by. It has no text and no signature.
+    pub fn mark(&mut self, at_ms: i64) {
+        self.empty(self.deleted_at_ms.unwrap_or(at_ms), None);
+        self.on_behalf_of.clear();
+        self.edited_at_ms = None;
+        self.not_delivered.clear();
+    }
+
+    /// What its author signed of it and the signature, for
+    /// [`Trust::message`](crate::identity::Trust::message). A host asks this
+    /// before it keeps a message, and an app before it shows one. `name` is
+    /// its own ([`MessageName::of`]), and `thread_root` that of the message
+    /// its thread began with ([`RootName::of`]).
+    ///
+    /// `None` when no signature covers it whole: without one, with files,
+    /// written for someone else, as a reply when that message is not given,
+    /// in another conversation than `place`, and once it was deleted if it
+    /// still says something.
+    pub fn written<'a>(
+        &'a self,
+        name: &'a MessageName,
+        place: Place<'a>,
+        thread_root: Option<&'a RootName>,
+    ) -> Option<(Written<'a>, &'a MessageSignature)> {
+        let SignedAs { log, signature } = self.signed.as_ref()?;
+        let whole = self.attachments.is_empty()
+            && self.on_behalf_of.is_empty()
+            && self.thread_root.is_some() == thread_root.is_some()
+            && place.conversation() == &self.conversation;
+        if !whole {
+            return None;
+        }
+        let content = match (self.deleted_at_ms, self.sent_at_ms) {
+            (None, Some(sent_at_ms)) => Some(Content {
+                sent_at_ms,
+                body: &self.body,
+                mentions: &self.mentions,
+            }),
+            (Some(_), None) if self.body.is_empty() && self.mentions.is_empty() => None,
+            _ => return None,
+        };
+        let written = Written {
+            name,
+            place,
+            head: *log,
+            thread_root,
+            content,
+        };
+        Some((written, signature))
+    }
 }
 
 /// One kind of reaction on a message, and who gave it, in the order they
@@ -453,6 +550,39 @@ pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mark says that a message was there, and what its replies name it by.
+    #[test]
+    fn a_mark_is_a_name_and_nothing_else() {
+        let whole: Message = serde_json::from_value(serde_json::json!({
+            "id": "msg-1", "conversation": "general", "seq": 1, "author": "prn-bot",
+            "onBehalfOf": ["prn-zoe"], "body": "done", "mentions": ["prn-mina"],
+            "clientId": "c-1", "createdAtMs": 10, "editedAtMs": 20, "replies": 2,
+            "notDelivered": [{"agent": "prn-lead", "limit": "agent.run"}],
+            "reactions": [{"emoji": "+1", "by": ["prn-mina"]}],
+            "attachments": [{"id": "att-1", "name": "a.png", "mediaType": "image/png",
+                "bytes": 1, "sha256": "ab".repeat(32)}],
+            "device": "mdev-1", "sentAtMs": 9,
+            "log": {"seq": 1, "hash": "ab".repeat(32)},
+            "signature": {"by": "mdev-1", "revision": 0, "value": "cd".repeat(64)},
+        }))
+        .expect("a message");
+        assert!(whole.signed.is_some());
+        let name = serde_json::json!({
+            "id": "msg-1", "conversation": "general", "seq": 1, "author": "prn-bot",
+            "onBehalfOf": [], "body": "", "mentions": [], "clientId": "c-1",
+            "createdAtMs": 10, "deletedAtMs": 30, "replies": 2, "device": "mdev-1",
+        });
+        let mut swept = whole.clone();
+        swept.mark(30);
+        assert_eq!(serde_json::to_value(&swept).expect("encodes"), name);
+        // The same of one that its author had deleted, with their signature.
+        let mut deleted = whole.clone();
+        deleted.empty(30, whole.signed);
+        assert!(deleted.signed.is_some());
+        deleted.mark(40);
+        assert_eq!(serde_json::to_value(&deleted).expect("encodes"), name);
+    }
 
     fn id(name: &str) -> PrincipalId {
         PrincipalId::new(name).expect("valid")

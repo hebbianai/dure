@@ -89,6 +89,7 @@ pub fn swept(host: &Host<'_>, conversation: &ResourceId, now_ms: i64) -> Vec<Cha
         changes.push(Change::Purge {
             conversation: conversation.clone(),
             through,
+            at_ms: now_ms,
         });
     }
     let stale = host.facts.stale_uploads(

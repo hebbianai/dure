@@ -192,6 +192,9 @@ mod tests {
             not_delivered: Vec::new(),
             reactions: Vec::new(),
             attachments: Vec::new(),
+            device: None,
+            sent_at_ms: None,
+            signed: None,
         }
     }
 

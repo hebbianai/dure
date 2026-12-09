@@ -19,6 +19,7 @@ fn a_command_keeps_its_shape() {
         mentions: vec![principal("prn-theo")],
         attachments: Vec::new(),
         client_id: ClientId::new("c-1").expect("valid"),
+        signed: None,
     };
     let document = json!({
         "do": "post",
@@ -123,6 +124,7 @@ fn a_field_a_newer_peer_adds_is_ignored_and_one_it_omits_takes_its_default() {
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id: ClientId::new("c-1").expect("valid"),
+            signed: None,
         }
     );
     // An id is checked where it is decoded, whatever else the document says.
@@ -614,6 +616,7 @@ fn what_files_add_keeps_its_shape_and_no_document_is_an_upload() {
         mentions: Vec::new(),
         attachments: vec![file.clone()],
         client_id: ClientId::new("c-1").expect("valid"),
+        signed: None,
     };
     let document = json!({
         "do": "post", "conversation": "general", "body": "the plan", "mentions": [],
