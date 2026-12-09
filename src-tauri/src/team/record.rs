@@ -40,7 +40,7 @@ const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 #[path = "held_files.rs"]
 mod held_files;
 #[cfg(test)]
-pub(super) use held_files::MAX_LESSON_BYTES;
+pub(super) use held_files::{MAX_BASE_BYTES, MAX_LESSON_BYTES};
 pub(super) use held_files::{HeldAt, HeldKey, HeldRead};
 
 /// The most a sweep mark is read for: a generation's digits.

@@ -18,7 +18,7 @@ use dure_team::resource::ResourceRef;
 use dure_team::identity::Use;
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
-use super::held::Page;
+use super::held::{Asked, Page, Span};
 use super::lock;
 use super::messages::{Checked, Shown};
 use super::record::Kept;
@@ -225,6 +225,11 @@ impl DeviceClient {
         limit: usize,
     ) -> Result<Answered<MessagesRead>, Failed> {
         let place = self.conversation(kept, conversation)?;
+        // How far it had verified, before the host is asked.
+        let asked = Asked {
+            range,
+            recorded: self.verified_highest(kept, conversation.as_str())?,
+        };
         let query = Query::Timeline {
             conversation: conversation.clone(),
             range,
@@ -232,7 +237,7 @@ impl DeviceClient {
         };
         let page = self.messages(kept, &[READ, SIGNATURES], &query)?;
         let said = page.key_use;
-        self.checked(kept, place, page, limit, Under::Top)
+        self.checked(kept, place, page, limit, Under::Top, asked)
             .map_err(|failed| told_too(failed, said))
     }
 
@@ -249,6 +254,10 @@ impl DeviceClient {
         limit: usize,
     ) -> Result<Answered<MessagesRead>, Failed> {
         let place = self.conversation(kept, conversation)?;
+        let asked = Asked {
+            range,
+            recorded: self.verified_highest(kept, conversation.as_str())?,
+        };
         let query = Query::Thread {
             conversation: conversation.clone(),
             root,
@@ -262,7 +271,14 @@ impl DeviceClient {
             .map_err(|failed| told_too(failed, said))?;
         let said = most_telling(said, fetched);
         let mut read = self
-            .checked(kept, place, page, limit, Under::Thread(root.as_ref()))
+            .checked(
+                kept,
+                place,
+                page,
+                limit,
+                Under::Thread(root.as_ref()),
+                asked,
+            )
             .map_err(|failed| told_too(failed, said))?;
         read.key_use = most_telling(read.key_use, Some(said));
         Ok(read)
@@ -498,6 +514,7 @@ impl DeviceClient {
                             .map(move |verdicts| Page {
                                 conversation,
                                 verdicts,
+                                span: None,
                             })
                     })
                     .collect(),
@@ -599,6 +616,7 @@ impl DeviceClient {
         page: Answered<MessagePage>,
         limit: usize,
         under: Under<'_>,
+        asked: Asked,
     ) -> Result<Answered<MessagesRead>, Failed> {
         let MessagePage {
             mut messages,
@@ -606,13 +624,19 @@ impl DeviceClient {
             following,
         } = page.document;
         let past = cut(&mut messages, limit);
+        let span = |root| Span::read(&messages, root, asked, more, past > 0);
         let (mut checked, root) = match under {
-            Under::Top => (
-                self.check_messages(kept, &conversation, messages, None)?,
-                None,
-            ),
+            Under::Top => {
+                let span = span(None);
+                (
+                    self.check_timeline(kept, &conversation, messages, span)?,
+                    None,
+                )
+            }
             Under::Thread(Some(root)) => {
-                let (checked, root) = self.check_with_root(kept, &conversation, messages, root)?;
+                let span = span(Some(root.seq));
+                let (checked, root) =
+                    self.check_with_root(kept, &conversation, messages, root, span)?;
                 (checked, Some(root))
             }
             // Nothing to check the replies under: none is shown.

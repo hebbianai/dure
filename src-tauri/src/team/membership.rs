@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 
 use dure_team::host::{Answer, Hello, Query, Refusal};
 use dure_team::identity::{
-    Broken, DeviceCertificate, LogEntry, LogHead, Membership, MembershipLog, PersonRef, Seen,
-    Trust, Use,
+    Broken, DeviceCertificate, LogEntry, LogHead, Membership, MembershipLog, PersonRef, PublicKey,
+    Seen, Trust, Use,
 };
 use serde_json::Value;
 
@@ -443,6 +443,18 @@ impl DeviceClient {
         let followed = self.followed(kept)?;
         let devices = lock(&followed).devices.clone();
         Ok(devices)
+    }
+
+    /// The person keys of everyone the log this device follows has as gone.
+    pub(super) fn gone_keys(&self, kept: &Kept) -> Result<Vec<PublicKey>, Failed> {
+        let followed = self.followed(kept)?;
+        let followed = lock(&followed);
+        Ok(followed
+            .log
+            .people()
+            .filter(|person| person.gone.is_some())
+            .map(|person| person.member.person_key)
+            .collect())
     }
 
     /// The log this app follows for `kept`, read with what the record has
