@@ -168,9 +168,9 @@ pub struct AuditRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub denied: Option<Denial>,
     /// Whom it was about, when that is someone besides who asked and the
-    /// resource does not name them: whom a member put in a conversation, whose
-    /// join was answered, confirmed or refused, who was taken out, whose
-    /// message was taken down, whom a limit holds, which agent was seated.
+    /// resource does not name them: whom a member put in a conversation, who
+    /// was let in or taken out, whose message was taken down, whom a limit
+    /// holds, which agent was seated.
     /// Only owners read the audit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<PrincipalId>,

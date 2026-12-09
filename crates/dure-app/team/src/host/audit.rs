@@ -424,9 +424,10 @@ fn about(request: Request<'_>) -> Option<PrincipalId> {
     };
     match command {
         Command::AddMember { person, .. } => Some(person.clone()),
-        Command::AnswerJoin { principal, .. } | Command::RefuseJoin { principal } => {
-            Some(principal.clone())
-        }
+        // Someone who waits under an invite is nobody to the owners who did
+        // not make it (D0 11), and all owners read the audit: answering or
+        // turning them away names nobody. Confirming them names a member of
+        // the log.
         // Whom the entry lets in or takes out, also one given back to a host.
         Command::ConfirmMember { certificate: entry }
         | Command::RemoveMember { statement: entry }

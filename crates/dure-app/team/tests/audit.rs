@@ -1315,6 +1315,25 @@ fn whom_a_request_was_about_is_recorded() {
         person: team.id("zoe"),
     };
     assert_eq!(team.run("mina", &add), Ok(Reply::Done));
+    let held = Command::SetLimit {
+        limit: LimitKind::new("member.writes").expect("a limit"),
+        place: LimitPlace::Principal {
+            id: team.id("theo"),
+        },
+        to: Some(Limit {
+            max: 5,
+            window_ms: Some(AUDIT_WINDOW_MS),
+        }),
+    };
+    assert_eq!(team.run("mina", &held), Ok(Reply::Done));
+    let theo_held = {
+        let entries = team.host.audit();
+        let set = entries
+            .iter()
+            .rev()
+            .find(|entry| entry.record.action.as_str() == "organization.manage");
+        set.expect("the limit is recorded").record.about.clone()
+    };
     team.remove("mina", "theo");
     let about = |action: &str| {
         let entries = team.host.audit();
@@ -1335,7 +1354,18 @@ fn whom_a_request_was_about_is_recorded() {
         about("conversation.member.add"),
         (FORM_ABOUT.to_string(), zoe)
     );
-    assert_eq!(about("member.revoke"), (FORM_ABOUT.to_string(), theo));
+    assert_eq!(
+        about("member.revoke"),
+        (FORM_ABOUT.to_string(), theo.clone())
+    );
+    assert_eq!(theo_held, theo);
+    // Zoe was let in last: her entry names her. Whom an owner answered while
+    // they waited is nobody to the other owners (D0 11), so it names nobody.
+    assert_eq!(
+        about("member.confirm"),
+        (FORM_ABOUT.to_string(), Some(team.id("zoe")))
+    );
+    assert_eq!(about("member.answer"), (FORM.to_string(), None));
     // What is about nobody else stays in the first form.
     assert_eq!(about("conversation.join"), (FORM.to_string(), None));
     assert_eq!(verify(&team.host.audit(), None), Ok(()));
@@ -1370,4 +1400,20 @@ fn a_join_that_failed_is_recorded_with_why() {
     let audited = team.host.audit().len();
     assert!(team.send(&nobody, &JoinerFrame::Unsupported).is_err());
     assert_eq!(team.host.audit().len(), audited);
+}
+
+/// Seating an agent names it: the conversation is what it is recorded on.
+#[test]
+fn seating_an_agent_names_it() {
+    let mut world = general();
+    let scout = world.register("prn-theo", "scout", None);
+    assert_eq!(world.seat("prn-theo", "general", &scout), Ok(Reply::Done));
+    let entries = world.host.audit();
+    let seated = entries
+        .iter()
+        .rev()
+        .find(|entry| entry.record.action.as_str() == "agent.seat.add");
+    let seated = seated.expect("the seat is recorded");
+    assert_eq!(seated.record.about, Some(scout));
+    assert_eq!(seated.form, FORM_ABOUT);
 }
