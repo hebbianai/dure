@@ -87,7 +87,7 @@ import {
   settleDelivery,
 } from "./chatQueue";
 import { messageRow } from "./chatMessageRow";
-import { agentDot, element, glyph, loader } from "./dom";
+import { agentDot, element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
 import type {
@@ -518,8 +518,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
     if (!pending) return;
     const answer = approvalAnswer?.attentionId === pending.attentionId ? approvalAnswer : undefined;
     approvalTitle.textContent = t("chat.approval.title", { tool: pending.request.toolName });
-    approvalSummary.textContent = pending.request.summary ?? "";
-    approvalSummary.hidden = !pending.request.summary;
+    const requestSummary = pending.request.summary ?? "";
+    withMessageLang(approvalSummary, requestSummary).textContent = requestSummary;
+    approvalSummary.hidden = !requestSummary;
     approvalProblem.textContent = answer?.problem ? t(answer.problem) : "";
     approvalProblem.hidden = !answer?.problem;
     const buttons = approvalButtons(pending.request).map((choice) => {

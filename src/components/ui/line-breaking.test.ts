@@ -22,11 +22,13 @@ function sources(dir: string): string[] {
 
 describe("Korean line breaking", () => {
 	it("keys keep-all on Korean only, with a fallback for long tokens", () => {
-		const rule = readFileSync(OWNER, "utf8").match(
-			/html:lang\(ko\)\s*\{([^}]*)\}/,
-		);
-		expect(rule?.[1]).toMatch(/word-break:\s*keep-all;/);
-		expect(rule?.[1]).toMatch(/overflow-wrap:\s*anywhere;/);
+		const css = readFileSync(OWNER, "utf8");
+		const korean = css.match(/\[lang\]:lang\(ko\)\s*\{([^}]*)\}/);
+		expect(korean?.[1]).toMatch(/word-break:\s*keep-all;/);
+		expect(korean?.[1]).toMatch(/overflow-wrap:\s*anywhere;/);
+		// A message in another language inside a Korean window.
+		const other = css.match(/\[lang\]:not\(:lang\(ko\)\)\s*\{([^}]*)\}/);
+		expect(other?.[1]).toMatch(/word-break:\s*normal;/);
 	});
 
 	it("is imported by both the desktop and the phone", () => {
