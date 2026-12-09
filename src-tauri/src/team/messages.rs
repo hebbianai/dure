@@ -19,7 +19,7 @@ use dure_team::identity::{
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::lock;
 use super::membership::{Followed, Reading, Why};
-use super::reading::{most_telling, told_too};
+use super::reading::{heard, told_too};
 use super::record::{Joined, Kept};
 
 /// The messages of one page that may be shown, and how many were not.
@@ -52,13 +52,34 @@ impl DeviceClient {
         messages: Vec<Message>,
         root: Option<&Message>,
     ) -> Result<Checked, Failed> {
+        let (verdicts, conflict) = self.verdicts(kept, conversation, messages, root)?;
+        let mut checked = Checked {
+            conflict,
+            ..Checked::default()
+        };
+        for verdict in verdicts {
+            match verdict {
+                Some(shown) => checked.shown.push(shown),
+                None => checked.dropped += 1,
+            }
+        }
+        Ok(checked)
+    }
+
+    /// As [`Self::check_messages`], with a verdict for each message in its
+    /// order: what may be shown of it, or nothing. With whether the host
+    /// shows another membership.
+    pub(super) fn verdicts(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        messages: Vec<Message>,
+        root: Option<&Message>,
+    ) -> Result<(Vec<Option<Shown>>, bool), Failed> {
         let Some(place) = Place::of(conversation) else {
             // A conversation of a kind or with parties that contradict each
             // other: nothing in it names anyone.
-            return Ok(Checked {
-                dropped: messages.len(),
-                ..Checked::default()
-            });
+            return Ok((messages.iter().map(|_| None).collect(), false));
         };
         // The log is read on first when a message names an entry beyond it,
         // since what it does not reach is not shown. It is also read on when
@@ -97,10 +118,7 @@ impl DeviceClient {
         };
         let root_seq = root.map(|root| root.seq);
         let root = root.map(RootName::of);
-        let mut checked = Checked {
-            conflict,
-            ..Checked::default()
-        };
+        let mut verdicts = Vec::with_capacity(messages.len());
         for message in messages {
             // Each message is shown only where it says it is: in this
             // conversation, at the top of it or under the root of this
@@ -122,24 +140,16 @@ impl DeviceClient {
                             trust.message(&followed.devices, &written, signature).ok()
                         })
                 });
-            match signed_by {
-                Some(author) => checked.shown.push(Shown::Signed {
+            verdicts.push(match signed_by {
+                Some(author) => Some(Shown::Signed {
                     message: as_signed(message),
                     author,
                 }),
-                None if agents => checked.shown.push(Shown::Agent { message }),
-                None => checked.dropped += 1,
-            }
+                None if agents => Some(Shown::Agent { message }),
+                None => None,
+            });
         }
-        Ok(checked)
-    }
-}
-
-/// What the host's counts said so far, with what one more call said.
-fn heard(said: Option<Use>, also: Option<Use>) -> Option<Use> {
-    match (said, also) {
-        (Some(said), also) => Some(most_telling(said, also)),
-        (None, also) => also,
+        Ok((verdicts, conflict))
     }
 }
 

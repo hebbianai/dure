@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use dure_team::conversation::{Conversation, Message, Range};
-use dure_team::host::{Answer, Listed, MessagePage, Query};
+use dure_team::host::{Answer, Event, Listed, MessagePage, Query};
 use dure_team::id::{Action, ResourceId};
 use dure_team::resource::ResourceRef;
 
@@ -18,7 +18,7 @@ use dure_team::identity::Use;
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::lock;
-use super::messages::Checked;
+use super::messages::{Checked, Shown};
 use super::record::Kept;
 
 /// The most conversations the app keeps the host's word on, for each
@@ -44,6 +44,37 @@ pub(super) type Conversations = HashMap<String, HashMap<ResourceId, Conversation
 pub struct ConversationsRead {
     pub items: Vec<Listed>,
     pub next: Option<ResourceId>,
+}
+
+/// A watch page's events, as the person may see them, in their order.
+#[derive(Debug, PartialEq)]
+pub struct EventsShown {
+    pub events: Vec<ShownEvent>,
+    /// How many message events were not shown.
+    pub dropped: usize,
+    /// The host shows another membership than the log this app follows.
+    pub conflict: bool,
+    /// The most telling of what the host's counts said, when the app asked
+    /// the host anything to check them.
+    pub key_use: Option<Use>,
+}
+
+/// One event a watch page may show.
+#[derive(Debug, PartialEq)]
+pub enum ShownEvent {
+    /// A message posted, edited or deleted, as checked.
+    Message { change: Change, shown: Shown },
+    /// Any other, as the core reads it: a conversation, reactions, a purge,
+    /// someone entering or leaving, or one this build does not know.
+    Other(Event),
+}
+
+/// What happened to a message.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Change {
+    Posted,
+    Edited,
+    Deleted,
 }
 
 /// A page of messages, as the person may see it.
@@ -214,6 +245,96 @@ impl DeviceClient {
         Ok((candidate, Some(key_use)))
     }
 
+    /// A watch page's events, each message checked as a page of its
+    /// conversation or thread is (D0 8.3, 9.3), and the rest as the core
+    /// reads them, in their order.
+    ///
+    /// What the page says a conversation is, it is from then on. A reply is
+    /// checked under the message at its root's number, by that message's
+    /// name.
+    pub fn check_events(&self, kept: &Kept, events: Vec<Event>) -> Result<EventsShown, Failed> {
+        self.keep_conversations(
+            kept,
+            events.iter().filter_map(|event| match event {
+                Event::Conversation(conversation) => Some(conversation),
+                _ => None,
+            }),
+        );
+        let mut slots: Vec<Option<ShownEvent>> = Vec::with_capacity(events.len());
+        // The messages, by conversation and thread, each with its place.
+        let mut groups: Vec<Group> = Vec::new();
+        for (at, event) in events.into_iter().enumerate() {
+            let (change, message) = match event {
+                Event::Posted(message) => (Change::Posted, message),
+                Event::Edited(message) => (Change::Edited, message),
+                Event::Deleted(message) => (Change::Deleted, message),
+                other => {
+                    slots.push(Some(ShownEvent::Other(other)));
+                    continue;
+                }
+            };
+            slots.push(None);
+            let place = (message.conversation.clone(), message.thread_root);
+            match groups.iter_mut().find(|group| group.place == place) {
+                Some(group) => group.messages.push((at, change, message)),
+                None => groups.push(Group {
+                    place,
+                    messages: vec![(at, change, message)],
+                }),
+            }
+        }
+        let mut shown = EventsShown {
+            events: Vec::new(),
+            dropped: 0,
+            conflict: false,
+            key_use: None,
+        };
+        for Group {
+            place: (id, thread),
+            messages,
+        } in groups
+        {
+            let (conversation, listed) = self.conversation(kept, &id)?;
+            shown.key_use = heard(shown.key_use, listed);
+            let root = match (&conversation, thread) {
+                (Some(conversation), Some(seq)) => {
+                    let (root, fetched) = self.root(kept, conversation, seq)?;
+                    shown.key_use = heard(shown.key_use, fetched);
+                    root
+                }
+                _ => None,
+            };
+            let (places, messages): (Vec<_>, Vec<_>) = messages
+                .into_iter()
+                .map(|(at, change, message)| ((at, change), message))
+                .unzip();
+            // A reply with nothing at its root's number is out of place there,
+            // and not shown.
+            let verdicts = match conversation {
+                Some(conversation) => {
+                    let (verdicts, conflict) =
+                        self.verdicts(kept, &conversation, messages, root.as_ref())?;
+                    shown.conflict |= conflict;
+                    verdicts
+                }
+                None => messages.iter().map(|_| None).collect(),
+            };
+            for ((at, change), verdict) in places.into_iter().zip(verdicts) {
+                match verdict {
+                    Some(message) => {
+                        slots[at] = Some(ShownEvent::Message {
+                            change,
+                            shown: message,
+                        })
+                    }
+                    None => shown.dropped += 1,
+                }
+            }
+        }
+        shown.events = slots.into_iter().flatten().collect();
+        Ok(shown)
+    }
+
     /// What the person may do on `resource`, as the host says.
     pub fn granted(
         &self,
@@ -334,6 +455,21 @@ pub(super) fn most_telling(said: Use, also: Option<Use>) -> Use {
         (Use::HostWentBack, _) | (_, Some(Use::HostWentBack)) => Use::HostWentBack,
         _ => Use::Own,
     }
+}
+
+/// What the host's counts said so far, with what one more call said.
+pub(super) fn heard(said: Option<Use>, also: Option<Use>) -> Option<Use> {
+    match (said, also) {
+        (Some(said), also) => Some(most_telling(said, also)),
+        (None, also) => also,
+    }
+}
+
+/// The messages of a watch page at one place: a conversation's top, or one
+/// of its threads.
+struct Group {
+    place: (ResourceId, Option<u64>),
+    messages: Vec<(usize, Change, Message)>,
 }
 
 /// A call that failed after an earlier one of the same read said `said`.

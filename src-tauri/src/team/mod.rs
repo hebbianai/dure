@@ -25,9 +25,9 @@ pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
 pub use membership::{Reading, Why};
 pub use messages::{Checked, Shown};
-pub use reading::{ConversationsRead, MessagesRead};
+pub use reading::{Change, ConversationsRead, EventsShown, MessagesRead, ShownEvent};
 pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};
-pub use watch::{WatchEnd, WatchNews, WatchStop};
+pub use watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
 
 /// A lock, also after a thread that held it panicked: what it guards is
 /// kept whole by each writer.

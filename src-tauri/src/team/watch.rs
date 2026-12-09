@@ -15,6 +15,7 @@ use dure_hub_client::team::WatchFrame;
 use dure_hub_client::{Backoff, HubClientError};
 use dure_hub_protocol::team::MAX_TEAM_SMALL_BYTES;
 use dure_team::frame::{Cursor, FromHost, ToHost};
+use dure_team::host::{Event, Watched};
 use dure_team::identity::Use;
 use serde_json::Value;
 
@@ -26,15 +27,24 @@ use super::record::{Kept, RecordError};
 pub enum WatchNews {
     /// The host's count, read as a watch opened, said this about the key.
     KeyUse(Use),
-    /// What the watcher may see since its cursor: the host's `watched`
-    /// document, without the cursor, which stays here. With `gap`, the app
-    /// reads again what it shows.
-    Watched(Value),
+    /// What the watcher may see since its cursor, without the cursor, which
+    /// stays here. With `gap`, the app reads again what it shows.
+    Watched(WatchedPage),
     /// The host closed the stream without a word (D0 3.4). It says nothing
     /// about this device's standing, and the watch comes back at the
     /// slowest pace. An app that hears it again and again says the host may
     /// no longer serve this device (11); a stream that opens counts anew.
     Silent,
+}
+
+/// One page of what the watcher may see, as the core reads it.
+#[derive(Debug, PartialEq)]
+pub struct WatchedPage {
+    /// The watcher was away: it reads again whatever it shows. Always so at
+    /// the start of a watch without a cursor, whatever the host says.
+    pub gap: bool,
+    pub events: Vec<Event>,
+    pub more: bool,
 }
 
 /// Why a watch ended.
@@ -211,6 +221,9 @@ impl DeviceClient {
 }
 
 /// Reads one stream until it ends, keeping the newest cursor.
+///
+/// A stream opened without a cursor is a gap on this app's own account (9.3):
+/// its first news says so, also when that is a quiet frame.
 fn read(
     stream: &mut dyn Watching,
     stop: &WatchStop,
@@ -218,6 +231,7 @@ fn read(
     backoff: &mut Backoff,
     news: &mut dyn FnMut(WatchNews),
 ) -> Ended {
+    let mut gap_owed = cursor.is_none();
     loop {
         // Also where the stream has no closer: a quiet frame comes every
         // few seconds.
@@ -237,22 +251,38 @@ fn read(
         // The stream works: the next wait starts over.
         backoff.succeeded();
         *cursor = Some(newer);
-        if let Some(document) = document {
-            news(WatchNews::Watched(document));
+        let page = match document {
+            Some(mut page) => {
+                page.gap |= gap_owed;
+                Some(page)
+            }
+            None => gap_owed.then(|| WatchedPage {
+                gap: true,
+                events: Vec::new(),
+                more: false,
+            }),
+        };
+        if let Some(page) = page {
+            gap_owed = false;
+            news(WatchNews::Watched(page));
         }
     }
 }
 
-/// A `watched` frame's document, and the cursor taken out of it.
-fn watched(frame: &[u8]) -> Option<(Cursor, Option<Value>)> {
-    let FromHost::Watched { mut document } =
-        serde_json::from_slice::<FromHost<Value, Value>>(frame).ok()?
+/// A `watched` frame's page, and the cursor taken out of it.
+fn watched(frame: &[u8]) -> Option<(Cursor, Option<WatchedPage>)> {
+    let FromHost::Watched { document } =
+        serde_json::from_slice::<FromHost<Watched, Value>>(frame).ok()?
     else {
         return None;
     };
-    let cursor = document.as_object_mut()?.remove("cursor")?;
-    let cursor = cursor.as_str().and_then(|text| Cursor::new(text).ok())?;
-    Some((cursor, Some(document)))
+    let Watched {
+        gap,
+        events,
+        cursor,
+        more,
+    } = document;
+    Some((cursor, Some(WatchedPage { gap, events, more })))
 }
 
 fn quiet(frame: &[u8]) -> Option<Cursor> {

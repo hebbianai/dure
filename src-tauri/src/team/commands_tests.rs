@@ -945,3 +945,84 @@ fn the_bridge_sends_what_the_app_signed_and_looks_in_a_thread_only_for_a_change(
     assert_eq!(told.code, NOT_SIGNED);
     assert_eq!(host.seen().len(), calls + 1);
 }
+
+#[test]
+fn a_window_is_told_a_watch_page_as_this_app_checked_it() {
+    use super::super::test_host::{agents, conversation, listed, signed};
+    use dure_team::host::Event;
+    let organization = Organization::new();
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let posted = signed(
+        &organization,
+        &general,
+        organization.head(),
+        1,
+        "hello",
+        None,
+    );
+    let mut changed = posted.clone();
+    changed.body = "changed".into();
+    let agents = agents(&general, 2, "on it");
+    host.then(opens(3, super::super::test_host::page(&[])));
+    let page = WatchedPage {
+        gap: false,
+        events: vec![
+            Event::Posted(posted.clone()),
+            Event::Edited(changed),
+            Event::Left {
+                conversation: general.id.clone(),
+                principal: PrincipalId::new("prn-ada").unwrap(),
+            },
+            Event::Posted(agents),
+        ],
+        more: true,
+    };
+    let PageShown::News(news) = show_page(&client, kept, page) else {
+        panic!("not removed");
+    };
+    let written = serde_json::to_value(&news).unwrap();
+    assert_eq!(written.as_array().unwrap().len(), 1, "{written}");
+    let watched = &written[0];
+    assert_eq!(watched["news"], "watched");
+    assert_eq!(watched["gap"], false);
+    assert_eq!(watched["more"], true);
+    assert_eq!(watched["dropped"], 1);
+    let events = watched["events"].as_array().unwrap();
+    assert_eq!(events[0]["event"], "posted");
+    assert_eq!(events[0]["shownAs"], "signed");
+    assert_eq!(events[0]["body"], "hello");
+    let signed_as = serde_json::to_value(posted.signed.as_ref().unwrap()).unwrap();
+    for field in signed_as.as_object().unwrap().keys() {
+        assert!(events[0].get(field).is_none(), "{field} reached the window");
+    }
+    assert_eq!(
+        events[1],
+        json!({ "event": "left", "conversation": "general", "principal": "prn-ada" })
+    );
+    assert_eq!(events[2]["event"], "posted");
+    assert_eq!(events[2]["shownAs"], "agent");
+}
+
+#[test]
+fn a_watch_page_that_finds_this_device_removed_ends_the_watch() {
+    use super::super::test_host::{agents, conversation, listed};
+    use dure_team::host::Event;
+    let mut organization = Organization::new();
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    // An agent's message has the log read on: Theo was removed there.
+    let removal = organization.next(organization.removal_of(THEO, organization.theo()));
+    organization.log.push(removal.clone());
+    host.then(opens(3, super::super::test_host::page(&[removal])));
+    let page = WatchedPage {
+        gap: false,
+        events: vec![Event::Posted(agents(&general, 1, "on it"))],
+        more: false,
+    };
+    assert!(matches!(
+        show_page(&client, &organization.member.kept, page),
+        PageShown::Removed
+    ));
+}

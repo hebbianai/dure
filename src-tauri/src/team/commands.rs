@@ -38,9 +38,9 @@ use super::keystore::Keystore;
 use super::lock;
 use super::membership::{revocation, Reading};
 use super::messages::Shown;
-use super::reading::{most_telling, told_too, MessagesRead};
+use super::reading::{most_telling, told_too, Change, MessagesRead, ShownEvent};
 use super::record::{Kept, Organizations};
-use super::watch::{WatchEnd, WatchNews, WatchStop};
+use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
 
 /// The plugin's name.
 pub(crate) const NAME: &str = "team";
@@ -178,6 +178,75 @@ impl From<MessagesRead> for ShownPage {
     }
 }
 
+/// What a window is told of a watch page.
+enum PageShown {
+    News(Vec<TeamWatchNews>),
+    /// Checking it found this device's person removed.
+    Removed,
+}
+
+/// A watch page as a window is told it, its messages checked first. A
+/// page that could not be checked is told as a gap with nothing in it: the
+/// window reads again, through what this app checks.
+fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage) -> PageShown {
+    let WatchedPage { gap, events, more } = page;
+    let mut news = Vec::new();
+    let mut key_use_told = |key_use: Option<Use>| {
+        if let Some(key_use) = key_use.filter(|key_use| *key_use != Use::Own) {
+            news.push(TeamWatchNews::KeyUse {
+                key_use: key_use.into(),
+            });
+        }
+    };
+    let watched = match client.check_events(kept, events) {
+        Ok(shown) => {
+            key_use_told(shown.key_use);
+            TeamWatchNews::Watched {
+                gap,
+                events: shown.events.into_iter().map(shown_event).collect(),
+                more,
+                dropped: shown.dropped,
+                conflict: shown.conflict,
+            }
+        }
+        Err(Failed {
+            error: ClientError::Removed,
+            ..
+        }) => return PageShown::Removed,
+        Err(failed) => {
+            key_use_told(failed.key_use);
+            TeamWatchNews::Watched {
+                gap: true,
+                events: Vec::new(),
+                more,
+                dropped: 0,
+                conflict: false,
+            }
+        }
+    };
+    news.push(watched);
+    PageShown::News(news)
+}
+
+/// An event of a watch page as a window gets it.
+fn shown_event(event: ShownEvent) -> Value {
+    match event {
+        ShownEvent::Message { change, shown } => {
+            let mut written = shown_message(shown);
+            let change = match change {
+                Change::Posted => "posted",
+                Change::Edited => "edited",
+                Change::Deleted => "deleted",
+            };
+            if let Some(fields) = written.as_object_mut() {
+                fields.insert("event".into(), change.into());
+            }
+            written
+        }
+        ShownEvent::Other(event) => serde_json::to_value(event).unwrap_or_default(),
+    }
+}
+
 /// A shown message as a window gets it.
 fn shown_message(shown: Shown) -> Value {
     let (message, shown_as) = match shown {
@@ -261,6 +330,19 @@ impl From<Failed> for TeamError {
 pub enum TeamWatchNews {
     /// A stream opened, and the host's count said this about the key.
     KeyUse { key_use: KeyUse },
+    /// A page of what the watcher may see, rebuilt from what this app
+    /// checked: each message event as [`ShownPage`] shows a message, with
+    /// its `event`, and every other event as the core writes it. With
+    /// `gap`, the window reads again what it shows.
+    Watched {
+        gap: bool,
+        events: Vec<Value>,
+        more: bool,
+        /// How many message events were not shown.
+        dropped: usize,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        conflict: bool,
+    },
     /// The host closed a stream without a word. Heard again and again, the
     /// host may no longer serve this device; a stream that opens counts anew.
     Silent,
@@ -916,19 +998,30 @@ async fn watch<R: Runtime>(
                     state.ended(&organization, &shared);
                     return;
                 }
+                let mut gone = false;
                 let end = device.client.watch(&kept, &shared.stop, &mut |news| {
                     // What the watcher may see reaches a window once its
                     // messages are checked against the membership log the
                     // device follows.
                     let told = match news {
-                        WatchNews::KeyUse(key_use) => TeamWatchNews::KeyUse {
+                        WatchNews::KeyUse(key_use) => vec![TeamWatchNews::KeyUse {
                             key_use: key_use.into(),
+                        }],
+                        WatchNews::Silent => vec![TeamWatchNews::Silent],
+                        WatchNews::Watched(page) => match show_page(&device.client, &kept, page) {
+                            PageShown::News(news) => news,
+                            PageShown::Removed => {
+                                gone = true;
+                                shared.stop.stop();
+                                return;
+                            }
                         },
-                        WatchNews::Silent => TeamWatchNews::Silent,
-                        WatchNews::Watched(_) => return,
                     };
-                    if !shared.tell(&told) {
-                        shared.stop.stop();
+                    for told in &told {
+                        if !shared.tell(told) {
+                            shared.stop.stop();
+                            return;
+                        }
                     }
                 });
                 let mut revoked_proof = match &end {
@@ -938,7 +1031,14 @@ async fn watch<R: Runtime>(
                     }
                     _ => None,
                 };
-                let mut ended = TeamWatchNews::from(end);
+                let mut ended = if gone {
+                    TeamWatchNews::Ended {
+                        code: REMOVED,
+                        refusal: None,
+                    }
+                } else {
+                    TeamWatchNews::from(end)
+                };
                 if let Some(proof) = revoked_proof.take() {
                     {
                         let code = match device.client.follow_after(&kept, Some(proof)) {
