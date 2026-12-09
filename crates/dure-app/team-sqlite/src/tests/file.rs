@@ -3,13 +3,16 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 
-use dure_team::host::{Command, Reply};
-use dure_team::id::PrincipalId;
+use dure_team::host::{Caller, Change, Command, Reply};
+use dure_team::id::{PrincipalId, ResourceId};
 use dure_team::principal::{OrganizationFacts, OrganizationKind};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-use super::support::{HARBOR, NOW, Runner, caller, channel, harbor, look, org, post};
+use super::support::{
+    HARBOR, NOW, Runner, caller, channel, harbor, harbor_run_by, look, org, post, run,
+};
+use crate::apply::apply;
 use crate::error::StoreError;
 use crate::store::TeamStore;
 
@@ -152,7 +155,7 @@ async fn a_file_this_build_does_not_know_is_left_as_it_is() {
             newer,
             Err(StoreError::TooNew {
                 found: 99,
-                known: 2
+                known: 3
             })
         ),
         "{newer:?}"
@@ -326,47 +329,100 @@ async fn opening_the_files_leaves_them_to_their_owner() {
     drop((store, opened));
 }
 
-/// A message its author deleted, or what it said before it was changed, is
-/// gone from the host's disk when that is answered: also from a host that
-/// runs for weeks, and also when the message was in the file for long.
-#[tokio::test]
-async fn text_that_is_taken_away_is_in_no_file() {
-    let directory = tempfile::tempdir().expect("a directory");
-    let store = harbor(&directory).await;
-    let mina = || caller("prn-mina", NOW);
+/// Whether any file in the directory has `text` in it.
+fn held(directory: &TempDir, text: &str) -> bool {
+    let files = files(directory).into_values();
+    let mut found = files.map(|bytes| {
+        bytes
+            .windows(text.len())
+            .any(|part| part == text.as_bytes())
+    });
+    found.any(|found| found)
+}
+
+const SECRET: &str = "the launch is on the ninth";
+
+/// Harbor with `general`, and the messages in it, by Mina.
+async fn harbor_saying(directory: &TempDir, bodies: &[&str]) -> (TeamStore, ResourceId) {
+    let store = harbor(directory).await;
     let made = store.run(mina(), channel("general")).await.expect("served");
     let Ok(Reply::Conversation { id }) = made else {
         panic!("general is made: {made:?}");
     };
-    let secret = "the launch is on the ninth";
-    let long = [secret].repeat(300).join(", ");
-    let held = || {
-        let bytes: Vec<u8> = files(&directory).into_values().flatten().collect();
-        bytes
-            .windows(secret.len())
-            .any(|part| part == secret.as_bytes())
-    };
-    for body in [secret, &long] {
-        let posted = store.run(mina(), post(&id, None, body)).await;
+    for body in bodies {
+        let posted = run(&store, mina(), post(&id, None, body)).await;
         posted.expect("served").expect("posted");
     }
-    store.close().await.expect("closed");
-    let store = open(&directory, HARBOR).await.expect("opened again");
-    assert!(held(), "the text was in the files");
-    let delete = Command::Delete {
-        conversation: id.clone(),
-        seq: 1,
-    };
-    let edit = Command::Edit {
-        conversation: id.clone(),
-        seq: 2,
-        body: "soon".to_string(),
-    };
-    for command in [delete, edit] {
-        let served = store.run(mina(), command).await;
-        served.expect("served").expect("taken away");
+    (store, id)
+}
+
+fn mina() -> Caller {
+    caller("prn-mina", NOW)
+}
+
+fn delete(conversation: &ResourceId, seq: u64) -> Command {
+    Command::Delete {
+        conversation: conversation.clone(),
+        seq,
+        signed: None,
     }
-    assert!(!held(), "the text is gone");
+}
+
+fn edit(conversation: &ResourceId, seq: u64) -> Command {
+    Command::Edit {
+        conversation: conversation.clone(),
+        seq,
+        body: "soon".to_string(),
+        signed: None,
+    }
+}
+
+/// What a message said before it was deleted or changed is in no file once
+/// that is answered: not beside the main file, where it was just written,
+/// and not in it, where it may have been for weeks.
+#[tokio::test]
+async fn text_that_is_taken_away_is_in_no_file() {
+    let long = [SECRET].repeat(300).join(", ");
+    for takes_away in [delete, edit] {
+        for body in [SECRET, &long] {
+            for written_into_the_file in [false, true] {
+                let directory = tempfile::tempdir().expect("a directory");
+                let (mut store, id) = harbor_saying(&directory, &[body]).await;
+                if written_into_the_file {
+                    store.close().await.expect("closed");
+                    store = open(&directory, HARBOR).await.expect("opened again");
+                }
+                assert!(held(&directory, SECRET), "the text was in the files");
+                let served = run(&store, mina(), takes_away(&id, 1)).await;
+                served.expect("served").expect("taken away");
+                assert!(!held(&directory, SECRET), "{written_into_the_file}");
+            }
+        }
+    }
+}
+
+/// A host can stop after a delete is stored and before its text is out of
+/// the files. Nobody can delete the message again, so opening them does the
+/// rest.
+#[tokio::test]
+async fn text_a_crash_left_behind_goes_when_the_file_is_opened() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let (store, id) = harbor_saying(&directory, &[SECRET]).await;
+    let deleted = Change::DeleteMessage {
+        conversation: id,
+        seq: 1,
+        deleted_at_ms: NOW,
+        signed: None,
+    };
+    store
+        .with(move |harbor| apply(&harbor.connection, &org(HARBOR), &[deleted]))
+        .await
+        .expect("stored, and no more than that");
+    let crashed = crashed(&directory);
+    assert!(held(&crashed, SECRET), "the text was left behind");
+    let store = open(&crashed, HARBOR).await.expect("opened");
+    assert!(!held(&crashed, SECRET), "the text is gone");
+    drop(store);
 }
 
 /// A host whose disk has nothing free can still be opened, to remove
@@ -437,4 +493,47 @@ async fn a_restored_file_gives_no_id_again() {
         made.push(id);
     }
     assert_ne!(made[0], made[1]);
+}
+
+/// A file of the version before, with a message in it that nobody signed. It
+/// opens, the message is there as it was, and what is written from now on is
+/// kept with its signature.
+#[tokio::test]
+async fn messages_from_before_they_were_signed_stay_as_they_were() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mina = || caller("prn-mina", NOW);
+    let runner = Runner::default();
+    let store = harbor_run_by(&directory, &runner).await;
+    let made = store.run(mina(), channel("general")).await.expect("served");
+    let Ok(Reply::Conversation { id }) = made else {
+        panic!("general is made: {made:?}");
+    };
+    let posted = run(&store, mina(), post(&id, None, "before")).await;
+    posted.expect("served").expect("posted");
+    store.close().await.expect("closed");
+    alter(
+        &directory,
+        "ALTER TABLE message DROP COLUMN device;
+         ALTER TABLE message DROP COLUMN sent_at_ms;
+         ALTER TABLE message DROP COLUMN signed;
+         PRAGMA user_version = 2;",
+    );
+
+    let store = TeamStore::open(directory.path(), org(HARBOR), runner.ports())
+        .await
+        .expect("opened");
+    let posted = run(&store, mina(), post(&id, None, "after")).await;
+    posted.expect("served").expect("posted");
+    let kept = look(&store, move |facts| {
+        [1, 2].map(|seq| facts.message(&id, seq).expect("a message"))
+    });
+    let [before, after] = kept.await.expect("looked up");
+    assert_eq!(before.body, "before");
+    assert_eq!(
+        (before.device, before.sent_at_ms, before.signed),
+        (None, None, None)
+    );
+    assert_eq!(after.device.expect("a device").as_str(), "dev-mina");
+    assert_eq!(after.sent_at_ms, Some(NOW.unsigned_abs()));
+    assert!(after.signed.is_some());
 }
