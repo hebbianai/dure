@@ -7,8 +7,11 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use dure_hub_client::invite_link;
+use dure_team::conversation::check_called;
 use dure_team::host::feature::JOIN;
-use dure_team::host::{Command, PendingJoin, Reply, MAX_INVITE_CONVERSATIONS};
+use dure_team::host::{
+    Answer, Command, PendingJoin, Query, Reply, MAX_INVITE_CONVERSATIONS, MAX_PAGE_ITEMS,
+};
 use dure_team::id::{DeviceKind, InviteId, OrgId, PrincipalId, ResourceId, RoleName};
 use dure_team::identity::{
     Commitment, CommittedJoin, DeviceCertificate, HostFingerprint, IdentityKeys, JoinAnswer,
@@ -122,6 +125,9 @@ pub enum NotAnswered {
     Known,
     /// A name that could be read as a code.
     Number,
+    /// A name no person could be called by, which the admit prompt would not
+    /// show.
+    Name,
     /// Not the join this app answered for the invite: another commitment,
     /// request or invite under the same id, or a random that does not open
     /// what was committed to.
@@ -139,6 +145,7 @@ impl NotAnswered {
             Self::Device => "device",
             Self::Known => "known",
             Self::Number => "number",
+            Self::Name => "name",
             Self::Another => "another_join",
             Self::Unrevealed => "unrevealed",
         }
@@ -198,7 +205,7 @@ impl Invites {
     /// request is signed with its key, the device certificate is the
     /// joiner's own for the device the request names, no id or key of theirs
     /// is in the log, and their name holds no number.
-    pub fn may_answer(
+    fn may_answer(
         &self,
         join: &PendingJoin,
         organization: &OrgId,
@@ -227,13 +234,18 @@ impl Invites {
         if holds_a_number(&joiner.display_name) {
             return Err(NotAnswered::Number);
         }
+        // Sealed with the answer and shown in the admit prompt: one it could
+        // not show, or larger than a name, uses up no invite.
+        if check_called(&joiner.display_name).is_err() {
+            return Err(NotAnswered::Name);
+        }
         Ok(())
     }
 
     /// Keeps `join` as the one answered for its invite, with `random`. Only
     /// an open invite takes one: an invite answered once is never answered
     /// again, and never with another random.
-    pub fn answer(&mut self, join: &PendingJoin, random: Random) -> Result<(), NotAnswered> {
+    fn answer(&mut self, join: &PendingJoin, random: Random) -> Result<(), NotAnswered> {
         let invite = self.find_mut(&join.invite).ok_or(NotAnswered::NotOpen)?;
         if invite.state != InviteState::Open {
             return Err(NotAnswered::NotOpen);
@@ -248,7 +260,7 @@ impl Invites {
 
     /// The join answered for `invite`, with the random kept for it, when that
     /// is `principal`'s and the invite has not run out (4.7 rule 4).
-    pub fn answered(
+    fn answered(
         &self,
         invite: &InviteId,
         principal: &PrincipalId,
@@ -261,7 +273,7 @@ impl Invites {
     /// The join this app answered for `principal`, under whichever of its
     /// invites, while that invite has not run out. The record names it, and
     /// never what a host lists.
-    pub fn answered_by(&self, principal: &PrincipalId, now_ms: u64) -> Option<Answered<'_>> {
+    fn answered_by(&self, principal: &PrincipalId, now_ms: u64) -> Option<Answered<'_>> {
         self.0.iter().find_map(|kept| match &kept.state {
             InviteState::Answered(answered)
                 if answered.joiner.principal == *principal && kept.expires_at_ms > now_ms =>
@@ -278,7 +290,7 @@ impl Invites {
     }
 
     /// Decides the invite: nothing more is answered or admitted under it.
-    pub fn decide(&mut self, invite: &InviteId) {
+    fn decide(&mut self, invite: &InviteId) {
         if let Some(invite) = self.find_mut(invite) {
             invite.state = InviteState::Decided;
         }
@@ -288,6 +300,30 @@ impl Invites {
     pub fn with_key(&self, key: &PublicKey) -> Option<&OwnInvite> {
         self.0.iter().find(|invite| &invite.key == key)
     }
+}
+
+/// The join this app answered for `invite`, with the random kept for it, when
+/// that is `principal`'s and the invite has not run out (4.7 rule 4): read
+/// from the sealed record only. `Invites` can be made or read from anywhere;
+/// an answered join can't.
+pub fn answered<'a>(
+    kept: &'a Kept,
+    invite: &InviteId,
+    principal: &PrincipalId,
+    now_ms: u64,
+) -> Option<Answered<'a>> {
+    kept.joined().invites.answered(invite, principal, now_ms)
+}
+
+/// The join this app answered for `principal`, under whichever of its
+/// invites, while that invite has not run out: read from the sealed record
+/// only.
+pub fn answered_by<'a>(
+    kept: &'a Kept,
+    principal: &PrincipalId,
+    now_ms: u64,
+) -> Option<Answered<'a>> {
+    kept.joined().invites.answered_by(principal, now_ms)
 }
 
 /// Whether any id or key of `joiner` is one this app knows as someone
@@ -592,19 +628,29 @@ pub(super) fn answer(
     let principal = &join.request.statement.principal;
     let keys = client.organizations.keys(kept).map_err(ClientError::from)?;
     let invites = &kept.joined().invites;
-    let kept = match invites.answered(&join.invite, principal, now_ms) {
+    let kept = match answered(kept, &join.invite, principal, now_ms) {
         // Only ever the join it answered, as it kept it.
         Some(answered) if is_the_join(&answered, join) => kept.clone(),
         Some(_) => return Err(JoinFailed::NotAllowed(NotAnswered::Another)),
+        // Someone answered under another invite joins with that one.
+        None if answered_by(kept, principal, now_ms).is_some() => {
+            return Err(JoinFailed::NotAllowed(NotAnswered::Another));
+        }
         None => {
             let organization = &kept.joined().organization;
             invites
                 .may_answer(join, organization, log, devices, &keys, now_ms)
                 .map_err(JoinFailed::NotAllowed)?;
             let random = draw()?;
+            // Asked again of the record as it is under the write: another
+            // window may have answered meanwhile, or an invite of that id be
+            // another one now.
             let (kept, answered) = client
                 .organizations
-                .update_invites(kept, |invites| invites.answer(join, random))
+                .update_invites(kept, |invites| {
+                    invites.may_answer(join, organization, log, devices, &keys, now_ms)?;
+                    invites.answer(join, random)
+                })
                 .map_err(ClientError::from)?;
             answered.map_err(JoinFailed::NotAllowed)?;
             kept
@@ -612,9 +658,7 @@ pub(super) fn answer(
     };
     let joined = kept.joined();
     // Signed over what the record keeps, never over what a host lists.
-    let answered = joined
-        .invites
-        .answered(&join.invite, principal, now_ms)
+    let answered = answered(&kept, &join.invite, principal, now_ms)
         .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
     let device = own_device(&kept, &keys)?;
     let organization = &joined.organization;
@@ -660,9 +704,76 @@ impl Sent {
     }
 }
 
+/// The most pages of waiting joins read at once. An owner's app answers at
+/// most one join per invite it keeps, so a host that lists more than this
+/// lists joins it answers nothing for.
+pub(super) const MAX_PENDING_PAGES: usize = MAX_INVITES.div_ceil(MAX_PAGE_ITEMS) + 1;
+
+/// What the host lists as waiting under this person's invites, page by page,
+/// each joiner once.
+pub(super) fn pending(client: &DeviceClient, kept: &Kept) -> Result<Vec<PendingJoin>, Failed> {
+    let mut joins: Vec<PendingJoin> = Vec::new();
+    let mut after = None;
+    for _ in 0..MAX_PENDING_PAGES {
+        let query = Query::PendingJoins {
+            after: after.clone(),
+            limit: MAX_PAGE_ITEMS,
+        };
+        let Answer::PendingJoins(page) = client.query::<Answer>(kept, &[JOIN], &query)?.document
+        else {
+            return Err(ClientError::Frame.into());
+        };
+        for join in page.joins {
+            let principal = &join.request.statement.principal;
+            if !joins
+                .iter()
+                .any(|seen| &seen.request.statement.principal == principal)
+            {
+                joins.push(join);
+            }
+        }
+        // Asked again only from further on: a host cannot keep it here.
+        match page.next {
+            Some(next) if after.as_ref().is_none_or(|after| &next > after) => after = Some(next),
+            _ => break,
+        }
+    }
+    Ok(joins)
+}
+
+/// Answers each of `joins` this app may (4.7 rule 1), once in this process
+/// for each the host took. What this app keeps that can't be read or
+/// written stops it, and is told; a join it may not answer, or an answer the
+/// host did not take, is left for the next read.
+pub(super) fn answer_all(
+    client: &DeviceClient,
+    kept: &Kept,
+    log: &MembershipLog,
+    devices: &[DeviceCertificate],
+    joins: &[PendingJoin],
+    sent: &Sent,
+    now_ms: u64,
+) -> Result<(), Failed> {
+    for join in joins {
+        if sent.has(kept, join) {
+            continue;
+        }
+        match answer(client, kept, log, devices, join, now_ms) {
+            Ok(()) => sent.add(kept, join),
+            Err(JoinFailed::Client(failed))
+                if matches!(failed.error, ClientError::Record(_) | ClientError::Keys(_)) =>
+            {
+                return Err(failed);
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(())
+}
+
 /// Whether the host lists exactly the join this record answered: its
 /// invite, commitment and request.
-fn is_the_join(answered: &Answered<'_>, join: &PendingJoin) -> bool {
+pub(super) fn is_the_join(answered: &Answered<'_>, join: &PendingJoin) -> bool {
     answered.invite.id == join.invite
         && *answered.commitment == join.commitment
         && *answered.joiner == join.request.statement
@@ -702,10 +813,8 @@ pub(super) fn admit(
     now_ms: u64,
 ) -> Result<Reply, JoinFailed> {
     let principal = &join.request.statement.principal;
-    let invites = &kept.joined().invites;
-    let answered = invites
-        .answered_by(principal, now_ms)
-        .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
+    let answered =
+        answered_by(kept, principal, now_ms).ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
     if !is_the_join(&answered, join) {
         return Err(JoinFailed::NotAllowed(NotAnswered::Another));
     }
@@ -736,11 +845,8 @@ pub(super) fn refuse(
     principal: &PrincipalId,
     now_ms: u64,
 ) -> Result<Reply, JoinFailed> {
-    let answered = kept
-        .joined()
-        .invites
-        .answered_by(principal, now_ms)
-        .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
+    let answered =
+        answered_by(kept, principal, now_ms).ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
     let joiner = answered.joiner.clone();
     let invite = answered.invite.id.clone();
     let management = Management::Refuse { joiner };

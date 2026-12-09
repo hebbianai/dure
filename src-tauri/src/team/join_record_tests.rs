@@ -17,8 +17,11 @@ use super::super::keys::{test_key, verify};
 use super::super::management::SealedState;
 use super::super::record::tests::stopping_at;
 use super::super::record::Kept;
-use super::super::test_host::{client, member, opens, Member, TestHost};
+use super::super::test_host::{
+    answered as answer_frame, client, member, opens, saves_fail, Member, TestHost,
+};
 use super::*;
+use dure_team::host::{Answer, PendingJoinsPage, Query};
 
 const NOW: u64 = 1_000;
 const INVITE: u8 = 30;
@@ -678,4 +681,209 @@ fn an_invite_s_seed_is_in_its_link_and_nowhere_in_the_record() {
     let record = serde_json::to_string(kept_again(&member).joined()).unwrap();
     assert!(record.contains("inv-1"));
     assert!(!record.contains(&seed));
+}
+
+fn done() -> serde_json::Value {
+    json!({ "frame": "reply", "document": { "reply": "done" } })
+}
+
+/// 4.7 rule 1 is asked where the answer is made, not only beside it: a join
+/// it does not allow is answered by nothing, and nothing is kept.
+#[test]
+fn an_answer_is_made_only_for_a_join_rule_one_allows() {
+    let member = member();
+    let kept = with_invite(&member);
+    let host = TestHost::new(&member.organizations, []);
+    let client = client(&member, &host);
+    let log = led_by(&member);
+    let forged = waiting(zoe("Zoe"), OTHER, None);
+    assert!(matches!(
+        answer(&client, &kept, &log, &[], &forged, NOW),
+        Err(JoinFailed::NotAllowed(NotAnswered::Request))
+    ));
+    // A name the admit prompt could not show uses up no invite.
+    let unshown = waiting(zoe("Zo\u{202e}e"), INVITE, None);
+    assert!(matches!(
+        answer(&client, &kept, &log, &[], &unshown, NOW),
+        Err(JoinFailed::NotAllowed(NotAnswered::Name))
+    ));
+    assert!(host.seen().is_empty());
+    let kept = kept_again(&member);
+    assert_eq!(
+        kept.joined().invites.iter().next().unwrap().state,
+        InviteState::Open
+    );
+}
+
+/// A window that read the record before another answered it draws no second
+/// random: the record is asked again under its write.
+#[test]
+fn a_stale_copy_of_the_record_draws_no_second_random() {
+    let member = member();
+    let stale = with_invite(&member);
+    let host = TestHost::new(&member.organizations, [opens(1, done())]);
+    let client = client(&member, &host);
+    let log = led_by(&member);
+    let join = waiting(zoe("Zoe"), INVITE, None);
+    answer(&client, &stale, &log, &[], &join, NOW).unwrap();
+    let _ = host.seen();
+    let zoe_id = &join.request.statement.principal;
+    let kept = kept_again(&member);
+    let random = answered(&kept, &invite_id(), zoe_id, NOW).unwrap().random;
+    assert!(matches!(
+        answer(&client, &stale, &log, &[], &join, NOW),
+        Err(JoinFailed::NotAllowed(NotAnswered::NotOpen))
+    ));
+    assert!(host.seen().is_empty());
+    let kept = kept_again(&member);
+    assert_eq!(
+        answered(&kept, &invite_id(), zoe_id, NOW).unwrap().random,
+        random
+    );
+}
+
+/// Someone this app answered joins with that invite: a join of theirs under
+/// another of its invites is not answered.
+#[test]
+fn someone_answered_is_not_answered_under_another_invite() {
+    let member = member();
+    let kept = with_invite(&member);
+    let second = OwnInvite {
+        id: InviteId::new("inv-2").unwrap(),
+        key: test_key(34),
+        ..open_invite()
+    };
+    let (kept, added) = member
+        .organizations
+        .update_invites(&kept, |invites| invites.add(second, NOW))
+        .unwrap();
+    added.unwrap();
+    let host = TestHost::new(&member.organizations, [opens(1, done())]);
+    let client = client(&member, &host);
+    let log = led_by(&member);
+    answer(
+        &client,
+        &kept,
+        &log,
+        &[],
+        &waiting(zoe("Zoe"), INVITE, None),
+        NOW,
+    )
+    .unwrap();
+    let kept = kept_again(&member);
+    let mut elsewhere = waiting(zoe("Zoe"), 34, None);
+    elsewhere.invite = InviteId::new("inv-2").unwrap();
+    let _ = host.seen();
+    assert!(matches!(
+        answer(&client, &kept, &log, &[], &elsewhere, NOW),
+        Err(JoinFailed::NotAllowed(NotAnswered::Another))
+    ));
+    assert!(host.seen().is_empty());
+}
+
+fn joiner_named(id: &str) -> Joiner {
+    Joiner {
+        principal: PrincipalId::new(id).unwrap(),
+        ..zoe("Zoe")
+    }
+}
+
+fn pending_page(joins: Vec<PendingJoin>, next: Option<&str>) -> serde_json::Value {
+    answer_frame(Answer::PendingJoins(PendingJoinsPage {
+        joins,
+        next: next.map(|next| PrincipalId::new(next).unwrap()),
+    }))
+}
+
+/// The waiting joins are read page by page to the end, each joiner once,
+/// and a host that sends the reading back stops it.
+#[test]
+fn waiting_joins_are_read_to_the_end_each_once() {
+    let member = member();
+    let a = waiting(joiner_named("prn-a"), INVITE, None);
+    let b = waiting(joiner_named("prn-b"), INVITE, None);
+    let c = waiting(joiner_named("prn-c"), INVITE, None);
+    let host = TestHost::new(
+        &member.organizations,
+        [
+            opens(1, pending_page(vec![a.clone(), b.clone()], Some("prn-b"))),
+            opens(2, pending_page(vec![b.clone(), c.clone()], Some("prn-a"))),
+        ],
+    );
+    let client = client(&member, &host);
+    let read = pending(&client, &member.kept).unwrap();
+    let principals: Vec<_> = read
+        .iter()
+        .map(|join| join.request.statement.principal.as_str())
+        .collect();
+    assert_eq!(principals, ["prn-a", "prn-b", "prn-c"]);
+    let after: Vec<Option<String>> = host
+        .seen()
+        .iter()
+        .map(|seen| {
+            let frame: ToHost<Query> = serde_json::from_slice(&seen.frames[0]).unwrap();
+            match frame {
+                ToHost::Query {
+                    document: Query::PendingJoins { after, .. },
+                    ..
+                } => after.map(|after| after.as_str().to_owned()),
+                other => panic!("{other:?}"),
+            }
+        })
+        .collect();
+    assert_eq!(after, [None, Some("prn-b".to_owned())]);
+}
+
+/// A window's reads send each answer the host took once in this process.
+#[test]
+fn each_answer_the_host_took_is_sent_once() {
+    let member = member();
+    let kept = with_invite(&member);
+    let host = TestHost::new(&member.organizations, [opens(1, done())]);
+    let client = client(&member, &host);
+    let log = led_by(&member);
+    let answers = Sent::default();
+    let joins = [waiting(zoe("Zoe"), INVITE, None)];
+    answer_all(&client, &kept, &log, &[], &joins, &answers, NOW).unwrap();
+    assert!(matches!(sent(&host), Command::AnswerJoin { .. }));
+    let kept = kept_again(&member);
+    answer_all(&client, &kept, &log, &[], &joins, &answers, NOW).unwrap();
+    assert!(host.seen().is_empty());
+}
+
+/// What this app keeps that can't be written stops the answers and is told,
+/// not passed over as a join it may not answer.
+#[cfg(unix)]
+#[test]
+fn a_record_that_can_t_keep_an_answer_is_told() {
+    let member = member();
+    let kept = with_invite(&member);
+    let host = TestHost::new(&member.organizations, []);
+    let client = client(&member, &host);
+    let log = led_by(&member);
+    let answers = Sent::default();
+    let second = OwnInvite {
+        id: InviteId::new("inv-2").unwrap(),
+        key: test_key(34),
+        ..open_invite()
+    };
+    let (kept, added) = member
+        .organizations
+        .update_invites(&kept, |invites| invites.add(second, NOW))
+        .unwrap();
+    added.unwrap();
+    let mut yan = waiting(joiner_named("prn-yan"), 34, None);
+    yan.invite = InviteId::new("inv-2").unwrap();
+    let Some(_read_only) = saves_fail(&member) else {
+        return;
+    };
+    let told = answer_all(&client, &kept, &log, &[], &[yan], &answers, NOW);
+    assert!(matches!(
+        told,
+        Err(Failed {
+            error: ClientError::Record(_),
+            ..
+        })
+    ));
+    assert!(host.seen().is_empty());
 }

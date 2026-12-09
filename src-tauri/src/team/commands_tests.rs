@@ -1471,3 +1471,28 @@ fn a_reset_asks_the_person_only_for_a_memory_that_does_not_hold() {
     reset(&device, kept, |_, _| Ok(())).unwrap();
     assert!(device.client.memory_holds(kept).unwrap());
 }
+
+/// A change the person or the sealed record did not allow reaches a window
+/// by one name per kind: the prompt as a reset's is, an owner's authority as
+/// its own, and the rest as `team_not_allowed` with its reason.
+#[test]
+fn a_change_not_managed_is_told_by_its_reason() {
+    use dure_team::identity::{InvalidEntry, NoAuthority};
+    let told = |why: NotManaged| {
+        let error = TeamError::from(Failed::from(ClientError::Management(why)));
+        (error.code, error.because)
+    };
+    let presence = NotManaged::Presence(PresenceError::Cancelled);
+    assert_eq!(told(presence), (NOT_CONFIRMED, Some("cancelled")));
+    let unbound = NotManaged::Presence(PresenceError::Unbound);
+    assert_eq!(told(unbound), (NOT_CONFIRMED, Some("unavailable")));
+    let not_owner = NotManaged::Log(InvalidEntry::NoAuthority(NoAuthority::NotAnOwner));
+    assert_eq!(told(not_owner), (NOT_AN_OWNER, None));
+    assert_eq!(told(NotManaged::UnknownAuthor), (NOT_SIGNED, None));
+    assert_eq!(
+        told(NotManaged::OtherJoin),
+        (NOT_ALLOWED, Some("another_join"))
+    );
+    let last = NotManaged::Log(InvalidEntry::NoAuthority(NoAuthority::LastOwner));
+    assert_eq!(told(last), (NOT_ALLOWED, Some("invalid_entry.last_owner")));
+}
