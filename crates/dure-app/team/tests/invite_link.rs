@@ -34,6 +34,8 @@ fn what_is_no_link_is_refused_by_what_is_wrong() {
             "organization name" => BadLink::Field("organization name"),
             "inviter name" => BadLink::Field("inviter name"),
             "relay" => BadLink::Field("relay"),
+            "server" => BadLink::Field("server"),
+            "fingerprint" => BadLink::Field("fingerprint"),
             other => panic!("{other}"),
         };
         let read = InviteLink::read(&bytes(&refused["document"]));

@@ -8,7 +8,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::conversation::MAX_NAME_BYTES;
+use crate::conversation::check_called;
 use crate::id::{InviteId, OrgId};
 use crate::identity::{Malformed, PublicKey, hex};
 
@@ -48,8 +48,8 @@ pub struct InviteLink {
 pub enum BadLink {
     /// It does not read as one.
     Unreadable,
-    /// A route, a fingerprint or a name is empty, too long or holds a control
-    /// character.
+    /// A route or the fingerprint is empty, too long or holds a control
+    /// character, or a name is not one a person could be called by.
     Field(&'static str),
 }
 
@@ -82,18 +82,26 @@ impl InviteLink {
     }
 
     fn check(&self) -> Result<(), BadLink> {
-        let lines = [
-            ("relay", &self.relay, MAX_ROUTE_BYTES),
-            ("server", &self.server_id, MAX_ROUTE_BYTES),
-            ("fingerprint", &self.host_fingerprint, MAX_ROUTE_BYTES),
-            ("organization name", &self.organization_name, MAX_NAME_BYTES),
-            ("inviter name", &self.inviter_name, MAX_NAME_BYTES),
+        let routes = [
+            ("relay", &self.relay),
+            ("server", &self.server_id),
+            ("fingerprint", &self.host_fingerprint),
         ];
-        for (field, text, most) in lines {
-            let shown = !text.trim().is_empty() && text.len() <= most;
-            if !shown || text.chars().any(char::is_control) {
+        for (field, text) in routes {
+            let dialed = !text.trim().is_empty() && text.len() <= MAX_ROUTE_BYTES;
+            if !dialed || text.chars().any(char::is_control) {
                 return Err(BadLink::Field(field));
             }
+        }
+        // Shown to a person before joining, as the crate's own rule for what
+        // someone is called allows: no character that is not drawn, that turns
+        // a line around, or a blank at either end.
+        let names = [
+            ("organization name", &self.organization_name),
+            ("inviter name", &self.inviter_name),
+        ];
+        for (field, name) in names {
+            check_called(name).map_err(|_| BadLink::Field(field))?;
         }
         Ok(())
     }
