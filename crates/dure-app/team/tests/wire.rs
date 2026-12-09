@@ -525,6 +525,10 @@ fn what_admission_the_log_and_read_marks_add_keeps_its_shape() {
             principal: principal("prn-theo"),
         }
     );
+    // The membership log has more: it names nobody, and no conversation.
+    let members = serde_json::from_value::<Happened>(json!({"what": "members"}));
+    assert_eq!(members.expect("decodes"), Happened::Members);
+    assert_eq!(Happened::Members.conversation(), None);
     let newer = json!({"what": "pinned", "conversation": "general", "seq": 4});
     let unknown: Happened = serde_json::from_value(newer).expect("decodes");
     assert_eq!(unknown, Happened::Unknown);
