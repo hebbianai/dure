@@ -149,6 +149,7 @@ fn main() {
             "try_all_again",
             "reset_memory",
             "take_down",
+            "people",
             "told",
             "watch",
             "watch_stop",

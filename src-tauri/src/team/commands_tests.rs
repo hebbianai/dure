@@ -396,7 +396,7 @@ fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
     let listed: String = build.split_whitespace().collect();
     assert!(listed.contains(
-        r#".commands(&["workspaces","query","command","unsent","try_all_again","reset_memory","take_down","told","watch","watch_stop","hello",])"#
+        r#".commands(&["workspaces","query","command","unsent","try_all_again","reset_memory","take_down","people","told","watch","watch_stop","hello",])"#
     ));
 
     let team: serde_json::Value =
@@ -1429,6 +1429,29 @@ fn a_window_is_told_why_a_change_it_manages_was_not_made() {
     )));
     assert_eq!(not_an_owner.code, NOT_AN_OWNER);
     assert_eq!(told(NotManaged::UnknownAuthor).code, NOT_SIGNED);
+}
+
+#[test]
+fn a_window_is_shown_a_person_by_a_name_it_can_read_or_by_their_handle() {
+    use dure_team::id::{Handle, RoleName};
+    let person = |name: &str| super::super::membership::Person {
+        member: dure_team::identity::Member {
+            principal: PrincipalId::new("prn-mina").unwrap(),
+            person_key: Organization::new().theo(),
+            role: RoleName::new("organization.member").unwrap(),
+            handle: Handle::new("mina").unwrap(),
+            display_name: name.into(),
+        },
+        gone: false,
+    };
+    let shown = serde_json::to_value(TeamPerson::of(person("Mina Park"))).unwrap();
+    assert_eq!(
+        shown,
+        json!({ "principal": "prn-mina", "name": "Mina Park", "handle": "mina", "role": "organization.member" })
+    );
+    // A name that hides what it holds is not shown: the window has the handle.
+    let hidden = TeamPerson::of(person("Mina\u{200b}"));
+    assert_eq!(hidden.name, None);
 }
 
 #[test]
