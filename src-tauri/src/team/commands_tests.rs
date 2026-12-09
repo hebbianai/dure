@@ -396,7 +396,7 @@ fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
     let listed: String = build.split_whitespace().collect();
     assert!(listed.contains(
-        r#".commands(&["workspaces","query","command","unsent","try_all_again","told","watch","watch_stop","hello",])"#
+        r#".commands(&["workspaces","query","command","unsent","try_all_again","reset_memory","told","watch","watch_stop","hello",])"#
     ));
 
     let team: serde_json::Value =
@@ -1413,4 +1413,59 @@ fn a_watch_page_that_could_not_be_checked_makes_the_next_one_start_a_new_run() {
     show_page(&client, kept, page(3), &WatchStop::default(), &mut owed);
     assert!(!owed);
     assert_eq!(run(), before + 1);
+}
+
+#[test]
+fn a_window_is_told_whether_the_system_will_ask_the_person() {
+    let organization = Organization::new();
+    let shown = TeamWorkspace::of(&organization.member.kept);
+    // A test root's keys are a plain file: the window's confirm is all.
+    assert!(!shown.prompts);
+    let told = serde_json::to_value(&shown).unwrap();
+    assert_eq!(told["prompts"], json!(false));
+    assert_eq!(told["untoldUses"], json!(0));
+}
+
+#[test]
+fn a_reset_asks_the_person_only_for_a_memory_that_does_not_hold() {
+    use super::super::presence::Action;
+    use super::super::test_host::{conversation, listed, signed};
+    let organization = Organization::new();
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let device = Device {
+        client,
+        organizations: organization.member.organizations.clone(),
+    };
+    // A memory that holds: nothing to reset, and nobody is asked.
+    let posted = signed(&organization, &general, organization.head(), 1, "hi", None);
+    device
+        .client
+        .check_messages(kept, &general, vec![posted], None)
+        .unwrap();
+    let told = reset(&device, kept, |_, _| panic!("nobody is asked")).unwrap_err();
+    assert_eq!(told.code, MEMORY_HOLDS);
+    // Once it does not hold: the person is asked about the reset, and a
+    // cancel leaves it as it is.
+    let journal = organization
+        .member
+        .organizations
+        .directory()
+        .join(format!("{}.journal", kept.id()));
+    std::fs::remove_file(journal).unwrap();
+    let told = reset(&device, kept, |_, request| {
+        assert!(matches!(request.action, Action::ResetMemory));
+        Err(PresenceError::Cancelled)
+    })
+    .unwrap_err();
+    assert_eq!(
+        (told.code, told.because),
+        (NOT_CONFIRMED, Some("cancelled"))
+    );
+    assert!(!device.client.memory_holds(kept).unwrap());
+    // Confirmed: reset, and the log read again.
+    host.then(opens(3, super::super::test_host::page(&[])));
+    reset(&device, kept, |_, _| Ok(())).unwrap();
+    assert!(device.client.memory_holds(kept).unwrap());
 }
