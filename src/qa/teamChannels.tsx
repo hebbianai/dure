@@ -124,6 +124,9 @@ export function fixtureActions(
 		show: () => {},
 		post: async (conversation, draft, threadRoot) => {
 			if (tooLong(draft.body)) return refused("invalid_body.too_long");
+			// The bound of changes kept unsent, for the capture of what it says.
+			if (new URLSearchParams(window.location.search).get("qaTeamRefuse") === "too_many_unsent")
+				return { taken: false, notice: { reason: "too_many_unsent", count: 256 } };
 			const agents = draft.mentions.filter((id) => latest().directory.get(id)?.kind === "agent");
 			// Past two agents in one message, this person's reach is spent.
 			const limited = agents.length >= 2;

@@ -12,6 +12,7 @@ import {
 } from "@/components/team/TeamMessageParts";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { TeamQuestion } from "@/components/team/TeamQuestion";
+import { TeamUnsentChangeLine } from "@/components/team/TeamUnsent";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
 import { messageControls } from "@/lib/team/grantedControls";
@@ -68,6 +69,13 @@ export function TeamMessageRow({
 		[message.mentions, directory],
 	);
 	const deleted = message.deletedAtMs !== undefined;
+	// An edit or deletion of one's own message the host has not answered.
+	const unsentChange =
+		message.author === viewer
+			? snapshot.unsent
+					?.get(message.conversation)
+					?.find((kept) => kept.change !== "post" && kept.message === message.clientId)
+			: undefined;
 	const line = author && teamPrincipalLine(snapshot, author);
 
 	useEffect(() => {
@@ -184,6 +192,7 @@ export function TeamMessageRow({
 						}
 					/>
 				)}
+				{unsentChange && <TeamUnsentChangeLine conversation={message.conversation} kept={unsentChange} />}
 				{notice && <TeamInlineNotice notice={notice} />}
 			</div>
 			{mode === "read" && (
