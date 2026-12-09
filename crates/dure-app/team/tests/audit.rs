@@ -25,7 +25,7 @@ use dure_team::retention::Retention;
 use serde::Deserialize;
 use support::world::{
     HARBOR, NOW, World, agent, caller, caller_at, caller_when, conversation, member_row, org,
-    principal, put_on_device,
+    principal, put_on_device, take_down,
 };
 
 #[derive(Deserialize)]
@@ -170,10 +170,7 @@ fn what_changes_who_is_where_or_what_is_set_is_recorded_each_time_it_does() {
     world.post("prn-theo", "general", None, "something rude", &[]);
     // Mina made the channel and is in it: joining it changes nothing.
     world.join("prn-mina", "general");
-    let moderate = Command::Moderate {
-        conversation: conversation("general"),
-        seq: 1,
-    };
+    let moderate = take_down(&world.host, &conversation("general"), 1);
     world.run("prn-mina", moderate).expect("removed");
     assert_eq!(
         recorded(&world, &mut from),

@@ -7,7 +7,7 @@ use dure_team::conversation::Visibility;
 use dure_team::host::{Command, HostFacts, Refusal, Reply};
 use dure_team::policy::{Attested, DenyReason};
 use support::member::Team;
-use support::world::conversation;
+use support::world::{conversation, take_down};
 
 /// A key that was copied, or an app that was left open, takes nothing down.
 #[test]
@@ -20,10 +20,7 @@ fn a_message_is_taken_down_only_with_the_person_there() {
     };
     assert_eq!(team.run("theo", &join), Ok(Reply::Done));
     assert!(team.post("theo", "general", "spam").is_ok());
-    let moderate = Command::Moderate {
-        conversation: conversation("general"),
-        seq: 1,
-    };
+    let moderate = take_down(&team.host, &conversation("general"), 1);
     let body = |team: &Team| {
         let message = team.host.message(&conversation("general"), 1);
         message.expect("there").body
@@ -41,4 +38,38 @@ fn a_message_is_taken_down_only_with_the_person_there() {
     let done = team.run_attested("mina", Attested::Present, &moderate);
     assert_eq!(done, Ok(Reply::Done));
     assert_eq!(body(&team), "");
+}
+
+/// A take-down names the message the moderator was shown. A host that put
+/// another at that number has it refused, as one that is not there.
+#[test]
+fn a_take_down_names_its_message() {
+    let mut team = Team::founded("mina");
+    team.add("theo", "organization.member");
+    team.channel("mina", "general", Visibility::Open);
+    let join = Command::Join {
+        conversation: conversation("general"),
+    };
+    assert_eq!(team.run("theo", &join), Ok(Reply::Done));
+    for body in ["first", "second"] {
+        assert!(team.post("theo", "general", body).is_ok());
+    }
+    let general = conversation("general");
+    let Command::Moderate { name: second, .. } = take_down(&team.host, &general, 2) else {
+        unreachable!()
+    };
+    let shown_first = Command::Moderate {
+        conversation: general.clone(),
+        seq: 1,
+        name: second,
+    };
+    let written = team.host.written();
+    let refused = team.run("mina", &shown_first);
+    assert_eq!(refused, Err(Refusal::UnknownMessage));
+    let nowhere = take_down(&team.host, &general, 9);
+    assert_eq!(team.run("mina", &nowhere), Err(Refusal::UnknownMessage));
+    assert_eq!(team.host.written(), written);
+    // A moderator's request names what they saw, and nothing else holds it.
+    let document = serde_json::json!({"do": "moderate", "conversation": "general", "seq": 1});
+    assert!(serde_json::from_value::<Command>(document).is_err());
 }
