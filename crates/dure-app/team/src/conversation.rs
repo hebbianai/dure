@@ -493,11 +493,11 @@ pub(crate) fn check_line(line: &str, max_bytes: usize) -> Result<(), &'static st
     Ok(())
 }
 
-/// Why what a person or an organization is called is not acceptable: one
-/// line that shows what it holds. Names need not differ, so this does not
-/// keep two from looking alike. It keeps out what has no place in any name:
-/// characters that are never drawn, that turn the reading direction, or that
-/// draw a blank.
+/// Why what a person, an organization or a channel is called is not
+/// acceptable: one line that shows what it holds. It keeps out what has no
+/// place in any name: characters that are never drawn, that turn the reading
+/// direction, or that draw a blank. It does not keep two names from looking
+/// alike: where they must differ, as a channel's do, the caller checks that.
 pub fn check_called(name: &str) -> Result<(), &'static str> {
     check_line(name, MAX_NAME_BYTES)?;
     if name.chars().any(is_unseen)
