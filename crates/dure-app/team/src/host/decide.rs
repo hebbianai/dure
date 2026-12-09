@@ -477,6 +477,7 @@ mod tests {
             facts: &store,
             organization: &organization,
             keys: &crate::memory::NoKeys,
+            cursors: &crate::memory::PlainCursors,
             route: store.route(),
         };
         let caller = Caller {

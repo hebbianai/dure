@@ -268,7 +268,11 @@ statements! {
     LOG_HEAD = "SELECT COALESCE(MAX(seq), 0) FROM log";
     LOG_AFTER = "SELECT seq, at_ms, happened FROM log WHERE seq > ?1 ORDER BY seq LIMIT ?2";
     ADD_LOG = "INSERT INTO log (seq, at_ms, happened) VALUES (?1, ?2, ?3)";
-    TRIM_LOG = "DELETE FROM log WHERE seq <= ?1";
+    // Reads what goes and the first entry that stays, and nothing after it.
+    TRIM_LOG =
+        "DELETE FROM log WHERE seq <
+         (SELECT seq FROM log WHERE seq > 0 AND at_ms BETWEEN ?1 AND ?2
+          ORDER BY seq LIMIT 1)";
 
     AUDIT_TAIL = audit_where!("seq = (SELECT MAX(seq) FROM audit)");
     AUDIT_AFTER = audit_where!("seq > ?1 ORDER BY seq LIMIT ?2");

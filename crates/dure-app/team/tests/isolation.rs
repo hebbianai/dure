@@ -56,7 +56,7 @@ fn a_person_of_one_organization_does_nothing_in_another() {
     // The same holds for watching Harbor's log, for a read mark, a
     // reaction and a file there, and for its limits.
     let watch = Query::Watch {
-        after: 0,
+        cursor: None,
         limit: 10,
     };
     assert_eq!(

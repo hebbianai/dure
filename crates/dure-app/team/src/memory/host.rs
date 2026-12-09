@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
+use super::cursors::PlainCursors;
 use super::keys::{Handed, NoKeys};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
 use crate::audit::{AuditEntry, AuditRecord, Window};
@@ -16,7 +17,7 @@ use crate::host::{
     Answer, Caller, Change, Command, Deliver, Disk, Dispatch, Founded, Founding, Greeted, Host,
     HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal, Reply,
     Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found, greeted, join,
-    opened, serve_command, serve_query, swept,
+    log_keeps, opened, serve_command, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -192,6 +193,7 @@ impl MemoryHost {
             facts: self,
             organization: &self.organization,
             keys: &*self.keys.0,
+            cursors: &PlainCursors,
             route: &self.route,
         }
     }
@@ -670,6 +672,10 @@ impl MemoryHost {
                         at_ms,
                         happened,
                     });
+                    let keeps = log_keeps(at_ms);
+                    let stays = |entry: &LogEntry| keeps.contains(&entry.at_ms);
+                    let first = self.log.iter().position(stays).unwrap_or(0);
+                    self.log.drain(..first);
                 }
             }
         }
