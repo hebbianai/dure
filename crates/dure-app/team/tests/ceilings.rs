@@ -411,6 +411,54 @@ fn everyone_together_fills_no_log() {
     assert!(world.run("prn-zoe", post).is_ok());
 }
 
+/// What takes something away has a bound too, at twice as much: whoever wrote a
+/// lot could otherwise take it all away at once, and everyone who watches would
+/// read through that.
+#[test]
+fn what_takes_something_away_is_held_at_twice_as_much() {
+    let mut world = harbor();
+    for nth in 0..10 {
+        world.post("prn-theo", "general", None, &format!("{nth}"), &[]);
+    }
+    // Everyone wrote more than they may by now, and two less than twice that.
+    if world.host.log_head() % 2 == 1 {
+        world.post("prn-theo", "general", None, "even", &[]);
+    }
+    let wrote = u32::try_from(world.host.log_head()).expect("a few");
+    let most = (wrote + 2) / 2;
+    world.host.apply(vec![stored("organization.events", most)]);
+    let reached = limited("organization.events", Some(WINDOW_MS));
+    let post = world.message("general", None, "no", &[]);
+    assert_eq!(world.run("prn-zoe", post), Err(reached.clone()));
+    let delete = |seq| Command::Delete {
+        conversation: conversation("general"),
+        seq,
+        signed: None,
+    };
+    let moderate = |seq| Command::Moderate {
+        conversation: conversation("general"),
+        seq,
+    };
+    assert_eq!(world.run("prn-theo", delete(1)), Ok(Reply::Done));
+    assert_eq!(world.run("prn-mina", moderate(2)), Ok(Reply::Done));
+    let leave = Command::Leave {
+        conversation: conversation("general"),
+    };
+    for (who, command) in [
+        ("prn-theo", delete(3)),
+        ("prn-mina", moderate(4)),
+        ("prn-zoe", leave),
+    ] {
+        assert_eq!(world.run(who, command), Err(reached.clone()), "{who}");
+    }
+    assert_eq!(world.host.log_head(), u64::from(2 * most));
+    // What makes nothing happen is not held: she sets a limit.
+    let theo = LimitPlace::Principal {
+        id: principal("prn-theo"),
+    };
+    world.limit("member.writes", theo, per_window(1));
+}
+
 /// Whoever floods an organization, or an owner's agents, keeps no owner from
 /// taking someone out, or an invite back.
 #[test]
@@ -536,8 +584,8 @@ fn whoever_reaches_a_ceiling_is_on_record() {
     assert!(entries.iter().all(|entry| entry.record.denied.is_none()));
 }
 
-/// Nobody sets what everyone may write so low that one member comes to it alone,
-/// and keeps the others from writing.
+/// Nobody sets what everyone may write lower than it is. One member would come
+/// to it alone, keep the others from writing, and learn how much they write.
 #[test]
 fn one_member_is_never_everyone() {
     let mut world = harbor();

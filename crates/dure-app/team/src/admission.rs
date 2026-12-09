@@ -184,14 +184,16 @@ pub const MEMBER_MANAGING: LimitSpec = LimitSpec {
 /// The channels one person made. A channel is there for good.
 pub const MEMBER_CHANNELS: LimitSpec = spec(limit::MEMBER_CHANNELS, 200, None, Over::Refuse);
 /// What happens in the organization, counted in entries of its log: whatever all
-/// its members write together. It is more than one of them may write in the same
-/// time, however low it is set, so nobody uses it up alone.
+/// its members write together. It is far more than one of them may write in the
+/// same time, so nobody uses it up alone. What takes something away is held at
+/// twice as much, so that one window has no more than that.
 ///
 /// Whoever comes to it learns that everyone together wrote as much, also where
-/// they cannot read. Far above what one person writes, that says little.
+/// they cannot read. So it is raised and never lowered: whoever wants less sets
+/// what one person may write.
 pub const ORGANIZATION_EVENTS: LimitSpec = LimitSpec {
     per_principal: false,
-    least: 2_000,
+    least: 10_000,
     longest_ms: TEN_MINUTES_MS,
     ..spec(
         limit::ORGANIZATION_EVENTS,
@@ -200,11 +202,11 @@ pub const ORGANIZATION_EVENTS: LimitSpec = LimitSpec {
         Over::Refuse,
     )
 };
-// One member with their agents never comes to what everyone may write. Some of
-// what they do makes several entries, so there is room between the two.
+// One member with their agents is far from what everyone may write, though some
+// of what they do makes several entries.
 const _: () = {
     let one = MEMBER_WRITES.default.max + MEMBER_AGENT_WRITES.default.max;
-    assert!(ORGANIZATION_EVENTS.least > one + one / 2);
+    assert!(ORGANIZATION_EVENTS.least > 5 * one);
 };
 
 /// What reaches one agent that is not its owner's own request.

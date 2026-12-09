@@ -89,16 +89,19 @@ async fn one_member_s_flood_is_bounded_and_a_watch_over_it_is_cheap() {
     assert!(took < SOON, "{took:?}");
 }
 
-/// As much as everyone together may write in as long as a cursor lasts, all of
-/// it where the watcher cannot read.
+/// The most that a watch ever reads through, all of it where the watcher cannot
+/// read. In one window, what everyone does makes at most twice
+/// [`ORGANIZATION_EVENTS`] entries: what takes something away is held there, and
+/// the rest at once that. Beside it are only the few of joins that an owner
+/// confirms. A cursor goes on from an event that waited for twenty minutes at
+/// most, and those reach into three windows.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_watch_over_all_that_may_be_written_is_cheap() {
     let directory = tempfile::tempdir().expect("a directory");
     let store = harbor(&directory).await;
     let id = apart(&store).await;
     let first = watch(&store, NOW, None).await;
-    // A cursor reaches into two windows.
-    let most = 2 * ORGANIZATION_EVENTS.default.max;
+    let most = 3 * 2 * ORGANIZATION_EVENTS.default.max;
     let entry = Change::Log {
         at_ms: NOW,
         happened: Happened::Reacted {
