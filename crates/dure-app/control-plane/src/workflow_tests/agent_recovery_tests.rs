@@ -1427,7 +1427,7 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     // A Chat Agent's sign-out is its failed turn, not a terminal to move.
     assert_eq!(
         waits["result"],
-        json!({ "schemaVersion": 1, "waits": [wait], "signedOutSwitches": [], "held": [], "pinned": [] })
+        json!({ "schemaVersion": 1, "waits": [wait], "signedOutSwitches": [], "held": [], "pinned": [], "kept": [] })
     );
     // A stopped wait leaves the list, and its Agent's read omits it.
     state
@@ -1896,6 +1896,7 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
         "{waits}"
     );
     assert_eq!(waits["result"]["pinned"], json!([agent_id]), "{waits}");
+    assert_eq!(waits["result"]["kept"], json!([agent_id]), "{waits}");
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
     assert_eq!(selected_reference(&state, &agent_id).await, "default");
 
@@ -1939,4 +1940,5 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
     )
     .await;
     assert_eq!(waits["result"]["pinned"], json!([]), "{waits}");
+    assert_eq!(waits["result"]["kept"], json!([]), "{waits}");
 }

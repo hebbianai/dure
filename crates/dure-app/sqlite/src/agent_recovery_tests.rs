@@ -2548,6 +2548,12 @@ async fn an_unlisted_source_is_not_moved() {
         store.agent_recovery_kept(&agent_id).await.unwrap(),
         Some(dure_app::AgentRecoveryHoldV1::Unlisted)
     );
+    assert_eq!(
+        store.agent_recovery_kept_agents().await.unwrap(),
+        vec![agent_id.clone()]
+    );
+    // An older client's list of pins keeps its meaning: nobody pinned it.
+    assert!(store.agent_recovery_pinned().await.unwrap().is_empty());
     let record = prepare(&store).await;
     assert!(record.unlisted);
     assert!(!record.pinned);
@@ -2590,6 +2596,7 @@ async fn an_unlisted_source_with_recovery_turned_on_follows_that_choice() {
         .await
         .unwrap();
     assert_eq!(store.agent_recovery_kept(&agent_id).await.unwrap(), None);
+    assert!(store.agent_recovery_kept_agents().await.unwrap().is_empty());
     let record = prepare(&store).await;
     assert!(!record.unlisted);
     assert_eq!(
@@ -2604,4 +2611,24 @@ async fn an_unlisted_source_with_recovery_turned_on_follows_that_choice() {
         store.agent_recovery_kept(&agent_id).await.unwrap(),
         Some(dure_app::AgentRecoveryHoldV1::Pinned)
     );
+}
+
+/// With switching accounts off, nothing is held for its account: the Agent
+/// waits for the reset or stops as every other Agent does.
+#[tokio::test]
+async fn an_unlisted_source_is_not_held_when_switching_is_off() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_with(
+        &root.path().join("unlisted-off.sqlite"),
+        ProviderRecoveryPolicyPutV1 {
+            enabled: false,
+            continue_after_reset: true,
+            ..policy_without_the_source()
+        },
+        vec![super::failure::failure_row(1, Some("usage_limit"))],
+    )
+    .await;
+    let agent_id = interaction_binding().agent_id;
+    assert_eq!(store.agent_recovery_kept(&agent_id).await.unwrap(), None);
+    assert!(store.agent_recovery_kept_agents().await.unwrap().is_empty());
 }

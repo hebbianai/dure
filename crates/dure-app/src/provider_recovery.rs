@@ -517,6 +517,15 @@ mod tests {
             Some(AgentRecoveryHoldV1::Pinned)
         );
         assert_eq!(kept(None, None), None, "no policy keeps nobody");
+        let switching_off = ProviderRecoveryPolicyV1 {
+            enabled: false,
+            ..listed.clone()
+        };
+        assert_eq!(
+            kept(None, Some(&switching_off)),
+            None,
+            "a policy that switches no account keeps nobody"
+        );
         assert_eq!(
             AgentRecoveryHoldV1::kept(None, Some(&listed), &login("listed")),
             None

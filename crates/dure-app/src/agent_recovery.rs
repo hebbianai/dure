@@ -391,8 +391,9 @@ pub enum AgentRecoveryHoldV1 {
 impl AgentRecoveryHoldV1 {
     /// Why recovery keeps an Agent on `source` whatever other accounts are
     /// free, before it looks at any: the person's choice for the Agent when
-    /// they made one, and otherwise whether its provider's policy shares
-    /// `source` with the listed accounts. `None` when recovery may move it.
+    /// they made one, and otherwise whether its provider's policy, switching
+    /// accounts, shares `source` with the listed accounts. `None` when
+    /// recovery may move it, or switches no account at all.
     #[must_use]
     pub fn kept(
         pin: Option<&AgentRecoveryPinV1>,
@@ -402,7 +403,7 @@ impl AgentRecoveryHoldV1 {
         match pin {
             Some(pin) => pin.pinned.then_some(Self::Pinned),
             None => policy
-                .is_some_and(|policy| !policy.shares(source))
+                .is_some_and(|policy| policy.enabled && !policy.shares(source))
                 .then_some(Self::Unlisted),
         }
     }
@@ -511,6 +512,11 @@ pub trait AgentRecoveryStore: Send + Sync {
         &'a self,
         agent_id: &'a AgentIdV1,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryHoldV1>>;
+
+    /// Every open Agent recovery would keep on its account at its next limit
+    /// (`AgentRecoveryHoldV1::kept`), and every Agent a person pinned, in
+    /// Agent order, so a client shows the hold without asking for each Agent.
+    fn agent_recovery_kept_agents(&self) -> DomainStoreFuture<'_, Vec<AgentIdV1>>;
 
     /// Every Agent a person kept on its account, in Agent order. It may name
     /// an Agent whose Run has not started yet, or one that no longer runs.

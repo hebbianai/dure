@@ -14,7 +14,8 @@ const capable = (capabilities) => ({
 });
 
 /** A backend that plans and starts Runs and keeps each Agent's choice. With
- * `unlisted`, every Agent runs on an account the recovery list leaves out. */
+ * `unlisted`, every Agent runs on an account the recovery list leaves out,
+ * held for the reason `unlisted` names. */
 function pinBackend({ pinFailure, unlisted = false } = {}) {
   let preview;
   const pins = new Map();
@@ -27,7 +28,8 @@ function pinBackend({ pinFailure, unlisted = false } = {}) {
       case "agent_recovery.pin.get": {
         const choice = pins.get(envelope.body.agentId);
         const pinnedAtMs = choice ?? null;
-        const kept = pinnedAtMs !== null ? "pinned" : unlisted && choice === undefined ? "unlisted" : undefined;
+        const kept = pinnedAtMs !== null ? "pinned"
+          : unlisted && choice === undefined ? (unlisted === true ? "unlisted" : unlisted) : undefined;
         return { result: { schemaVersion: 1, agentId: envelope.body.agentId, pinned: pinnedAtMs !== null,
           pinnedAtMs, ...(kept ? { kept } : {}) } };
       }
@@ -132,6 +134,12 @@ describe("dure runs recovery", () => {
     const on = await test.run(["recovery", test.entry.name, "on"]);
     expect(on.pin).toEqual({ schemaVersion: 1, agentId: test.entry.agentId, pinned: false, pinnedAtMs: null });
     expect(formatRunsCommand(on)).toBe(`${test.entry.name}: automatic account recovery on`);
+  });
+
+  it("reads a hold a newer backend names as kept on its account", async () => {
+    const test = runsFixture([RECOVERY_BOUNDARY_CAPABILITY], { unlisted: "some_later_reason" });
+    const shown = await test.run(["recovery", test.entry.name]);
+    expect(formatRunsCommand(shown)).toBe(`${test.entry.name}: automatic account recovery off (kept on its account)`);
   });
 
   it("refuses an unknown value before asking the backend", async () => {

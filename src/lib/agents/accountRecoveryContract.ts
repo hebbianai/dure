@@ -253,6 +253,10 @@ export interface RecoveryWaits {
 	/** Every Agent a person kept on its account, waiting or not. Absent from
 	 * a backend that predates the list, which says nothing either way. */
 	pinned?: string[];
+	/** Every Agent recovery keeps on its account at its next limit: the
+	 * pinned ones, and those on an account not allowed for recovery. Absent
+	 * from a backend that predates it, where only a pin keeps an Agent. */
+	kept?: string[];
 }
 
 /** The organization a provider reports for a login (Claude's organization,
@@ -315,10 +319,12 @@ export function parseRecoveryHeld(value: unknown): RecoveryHeld[] | undefined {
 	});
 }
 
-/** A backend's `pinned` list of Agent IDs: `null` when a backend that
- * predates it omits it, `undefined` when it is not a list. An entry that is
- * no Agent ID is left out on its own. */
-export function parseRecoveryPinned(value: unknown): string[] | null | undefined {
+/** A backend's list of Agent IDs (`pinned`, `kept`): `null` when a backend
+ * that predates it omits it, `undefined` when it is not a list. An entry that
+ * is no Agent ID is left out on its own. */
+export function parseRecoveryAgentList(
+	value: unknown,
+): string[] | null | undefined {
 	if (value === undefined) return null;
 	if (!Array.isArray(value)) return;
 	return value.filter(isDureDomainIdV1);

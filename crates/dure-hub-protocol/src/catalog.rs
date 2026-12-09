@@ -205,11 +205,13 @@ pub struct SessionPresentation {
     /// phone names in its own language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_account: Option<String>,
-    /// A person kept the Agent on its account, from either screen or the
-    /// CLI: at a usage limit its recovery waits instead of moving it. The
-    /// phone shows it on the switch that `agent_settings` offers as
-    /// `recovery_pinned`, which a desktop lists only when it knows the pin.
-    /// Absent means not pinned, and from older desktops.
+    /// Recovery keeps the Agent on its account: a person pinned it, from
+    /// either screen or the CLI, or its account is not allowed for recovery.
+    /// At a usage limit its recovery waits instead of moving it. The phone
+    /// shows it on the switch that `agent_settings` offers as
+    /// `recovery_pinned`, which a desktop lists only when it knows it;
+    /// turning that switch off lets recovery move the Agent. Absent means
+    /// recovery may move it, and from older desktops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_pinned: Option<bool>,
     /// The agent's account is signed out: it waits for someone to sign it

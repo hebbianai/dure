@@ -75,9 +75,11 @@ export interface SessionPresentation
 	/** The name of the account the held Agent waits for; absent for the
 	 * provider's default account, which the phone names itself. */
 	readonly heldAccount?: string;
-	/** A person kept the Agent on its account, here, from the phone or with
-	 * the CLI. Known only where `agentSettings` lists `recovery_pinned`;
-	 * absent means not pinned. */
+	/** Recovery keeps the Agent on its account at its next limit: a person
+	 * pinned it, here, from the phone or with the CLI, or its account is not
+	 * allowed for recovery. Turning the phone's switch off then lets recovery
+	 * move it. Known only where `agentSettings` lists `recovery_pinned`;
+	 * absent means recovery may move it. */
 	readonly recoveryPinned?: true;
 	/** The Agent reads connecting because its backend's recovery is moving
 	 * its expired sign-in to another account, as the desktop's attention

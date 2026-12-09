@@ -21,11 +21,12 @@ export const recoveryPinUnsupported = (backend) =>
 
 // `kept` says why recovery would keep the Agent on its account at its next
 // limit: "pinned", or "unlisted" for a registered account the recovery list
-// leaves out. Absent when recovery may move it, and from older backends.
+// leaves out. Absent when recovery may move it, and from older backends; a
+// reason a newer backend adds still reads as kept.
 function validPin(value, agentId) {
   return value?.schemaVersion === 1 && value.agentId === agentId && typeof value.pinned === "boolean" &&
     (value.pinned ? Number.isSafeInteger(value.pinnedAtMs) && value.pinnedAtMs >= 0 : value.pinnedAtMs === null) &&
-    (value.kept === undefined || (typeof value.kept === "string" && (value.kept === "pinned") === value.pinned));
+    (value.kept === undefined || (typeof value.kept === "string" && value.kept !== ""));
 }
 
 /** The Agent's pin; with `pinned`, records it first. */

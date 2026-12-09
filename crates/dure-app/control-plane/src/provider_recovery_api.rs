@@ -293,12 +293,21 @@ pub(crate) async fn invoke(
                 .agent_recovery_pinned()
                 .await
                 .map_err(store_error)?;
+            // Every Agent recovery would keep on its account at its next
+            // limit: the pinned ones, and those on an account the recovery
+            // list leaves out. The switch every screen offers shows this.
+            let kept = state
+                .store
+                .agent_recovery_kept_agents()
+                .await
+                .map_err(store_error)?;
             Ok(json!({
                 "schemaVersion": 1,
                 "waits": waits,
                 "signedOutSwitches": signed_out_switches,
                 "held": held,
                 "pinned": pinned,
+                "kept": kept,
             }))
         }
         _ => Err("provider_recovery_operation_unsupported".into()),
