@@ -34,6 +34,11 @@ export const webviewStorageOptions = () =>
 		"webview_storage_options",
 	);
 
+/** Opens a full workspace window on `desktopId`. The native app gives it the
+ *  main window's options and its own label; only a full window may ask. */
+export const openNativeDesktopWindow = (desktopId: string, title: string) =>
+	invoke<void>("open_desktop_window", { desktopId, title });
+
 let backendCapabilitiesPromise: Promise<BackendCapabilities | null> | undefined;
 
 export function backendCapabilities(

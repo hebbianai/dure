@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "window-creation",
+  "description": "Creating windows, for the windows that open others: main and the full windows a desktop tab was torn out into (win-<time>-<n>, minted by full_window.rs), popouts and session windows, whose panes open diff, session, source control and popout windows. Presentation, diff, source control and QA (desktop-*) windows open none, so a page in them cannot give a new window a label another capability trusts. A label any page may choose is not proof of a full window: full_window.rs keeps the record.",
+  "windows": [
+    "main",
+    "win-[0-9]*-[0-9]*",
+    "win-popout-*",
+    "win-session-*"
+  ],
+  "permissions": [
+    "core:webview:allow-create-webview-window"
+  ]
+}

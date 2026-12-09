@@ -24,7 +24,7 @@ use serde_json::Value;
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::keys::OrganizationKeys;
-use super::record::Kept;
+use super::record::{Joined, Kept};
 
 /// The most entries asked for at a time (D0 9.5 bounds the page).
 const PAGE: usize = 50;
@@ -45,6 +45,80 @@ pub(super) struct Followed {
     began_with: Seen,
 }
 
+/// Why a reading stopped before the host's newest entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Why {
+    /// An entry that does not hold.
+    Entry(Broken),
+    /// What the app has seen would pass what its record can keep: a host
+    /// that grows it with entries that change nothing.
+    TooMuchSeen,
+}
+
+/// The most of `Seen` a reading lets grow, written: well under what a
+/// record may hold, so that a drop can always be sealed beside it. The
+/// tests reach a small one.
+const SEEN_BUDGET: usize = if cfg!(test) {
+    8 * 1024
+} else {
+    2 * 1024 * 1024
+};
+
+/// The most one entry adds to `Seen`, written: its hash (67 bytes), a key
+/// (under 70) and whom it names (an id of at most 128 bytes and a key, under
+/// 240).
+const MOST_SEEN_PER_ENTRY: usize = 512;
+
+/// How much of `Seen` there is, written.
+fn seen_size(log: &MembershipLog) -> usize {
+    serde_json::to_vec(log.seen()).map_or(usize::MAX, |written| written.len())
+}
+
+/// What one reading lets a log's `Seen` grow to. It writes `Seen` out only
+/// when the entries taken since could have passed the budget.
+struct SeenBudget {
+    written: usize,
+    since: usize,
+}
+
+impl SeenBudget {
+    fn of(log: &MembershipLog) -> Self {
+        Self {
+            written: seen_size(log),
+            since: 0,
+        }
+    }
+
+    /// Takes `entries` into `log` in order, and stops at the first that does
+    /// not hold or that takes `Seen` past the budget.
+    fn extend<'e>(
+        &mut self,
+        log: &mut MembershipLog,
+        joined: &Joined,
+        keys: &OrganizationKeys,
+        entries: impl IntoIterator<Item = &'e LogEntry>,
+    ) -> Result<(), Why> {
+        for entry in entries {
+            log.extend(
+                &joined.organization,
+                &joined.root_key,
+                keys,
+                std::iter::once(entry),
+            )
+            .map_err(Why::Entry)?;
+            self.since += 1;
+            if self.written + self.since * MOST_SEEN_PER_ENTRY > SEEN_BUDGET {
+                self.written = seen_size(log);
+                self.since = 0;
+                if self.written > SEEN_BUDGET {
+                    return Err(Why::TooMuchSeen);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Followed {
     /// The number of the newest entry of the log.
     pub(super) fn log_head(&self) -> u64 {
@@ -57,7 +131,7 @@ impl Followed {
 struct Pages {
     /// The proof of a `revoked` that answered it.
     proof: Option<LogEntry>,
-    broken: Option<Broken>,
+    broken: Option<Why>,
     /// Entries of a `revoked` did not continue the log.
     revoked_broke: bool,
 }
@@ -68,9 +142,10 @@ pub enum Reading {
     /// The log as far as the host gave it, which held. `head` is its newest
     /// entry's number.
     Read { head: u64 },
-    /// An entry did not hold: the log ends before it, and the app keeps what
-    /// came before (4.1). The host shows something this app does not take.
-    Broken { head: u64, broken: Broken },
+    /// The reading stopped before the host's newest entry, and the app keeps
+    /// what came before (4.1): the host shows something this app does not
+    /// take.
+    Broken { head: u64, why: Why },
     /// The log shows this device's person removed, by an owner it has not
     /// seen go. The organization's keys and record are gone.
     Removed,
@@ -160,12 +235,7 @@ impl DeviceClient {
             .update_progress(kept, |progress| {
                 if progress.seen != began_with {
                     let mut log = MembershipLog::read_by(joined.person_key, progress.seen.clone());
-                    let _ = log.extend(
-                        &joined.organization,
-                        &joined.root_key,
-                        &keys,
-                        &followed.entries,
-                    );
+                    let _ = SeenBudget::of(&log).extend(&mut log, joined, &keys, &followed.entries);
                     progress.seen = log.seen().clone();
                     again = Some(log);
                 } else {
@@ -174,13 +244,30 @@ impl DeviceClient {
             })
             .map_err(ClientError::from)?;
         if let Some(log) = again {
+            // What another program saw, read with this log, may show the
+            // removal too: it is decided as for any reading.
+            let removed = Trust {
+                organization: &joined.organization,
+                root_key: &joined.root_key,
+                log: &log,
+                keys: &keys,
+            }
+            .was_removed(&me);
             followed.log = log;
+            if removed {
+                let seen = followed.log.seen().clone();
+                drop(followed);
+                self.drop_organization(kept, seen)?;
+                return Ok(Reading::Removed);
+            }
         }
         followed.began_with = followed.log.seen().clone();
         let head = followed.log.head().seq;
+        // A log read again may end sooner; it keeps only its own entries.
+        followed.entries.retain(|entry| entry.statement.seq <= head);
         Ok(match read.broken {
             _ if conflict => Reading::Conflict { head },
-            Some(broken) => Reading::Broken { head, broken },
+            Some(why) => Reading::Broken { head, why },
             None => Reading::Read { head },
         })
     }
@@ -197,6 +284,7 @@ impl DeviceClient {
     ) -> Result<Pages, Failed> {
         let joined = kept.joined();
         let mut pages = Pages::default();
+        let mut budget = SeenBudget::of(log);
         for _ in 0..MAX_PAGES {
             let after = log.head().seq;
             let asked = Query::Members {
@@ -237,12 +325,7 @@ impl DeviceClient {
                     None => return Err(failed),
                 },
             };
-            let read = log.extend(
-                &joined.organization,
-                &joined.root_key,
-                keys,
-                entries.iter().map(|(entry, _)| entry),
-            );
+            let read = budget.extend(log, joined, keys, entries.iter().map(|(entry, _)| entry));
             // Only the entries that held, and their members' certificates.
             let head = log.head().seq;
             if let Some((devices, held)) = kept_with.as_mut() {
@@ -304,7 +387,7 @@ impl DeviceClient {
 
     /// The log this app follows for `kept`, read with what the record has
     /// seen. Every client over one directory of records shares it.
-    pub(super) fn followed(&self, kept: &Kept) -> Result<Arc<Mutex<Followed>>, Failed> {
+    fn followed(&self, kept: &Kept) -> Result<Arc<Mutex<Followed>>, Failed> {
         let mut logs = lock(&self.home.logs);
         if let Some(followed) = logs.get(kept.id()) {
             return Ok(Arc::clone(followed));
@@ -330,9 +413,17 @@ impl DeviceClient {
     /// reading that made it saw are sealed in one write, before anything is
     /// dropped; then the record drops its keys and itself.
     fn drop_organization(&self, kept: &Kept, seen: Seen) -> Result<(), Failed> {
-        self.organizations
+        // What the reading saw is kept beside the decision, unless the
+        // record cannot hold it: then the record forgets with what it held.
+        // A forgotten record's progress is never read again.
+        match self
+            .organizations
             .forget_with(kept, |progress| progress.seen = seen)
-            .map_err(ClientError::from)?;
+        {
+            Err(super::record::RecordError::Invalid("size")) => self.organizations.forget(kept),
+            done => done,
+        }
+        .map_err(ClientError::from)?;
         lock(&self.home.logs).remove(kept.id());
         Ok(())
     }

@@ -30,6 +30,8 @@ use tauri::plugin::{Builder, TauriPlugin};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, Webview, WindowEvent};
 
+use crate::full_window::FullWindows;
+
 use super::client::{ClientError, DeviceClient, Failed};
 use super::keystore::Keystore;
 use super::membership::{revocation, Reading};
@@ -149,8 +151,11 @@ impl From<Failed> for TeamError {
             // Read as the core's refusal, which keeps only its reason. One
             // that is not a refusal at all is the host's error.
             ClientError::Refused(document) => match serde_json::from_value::<Refusal>(document) {
+                // That a person is gone is never the host's word: a removal
+                // the log proved is told as `team_removed`, and any other is
+                // the host's error.
+                Ok(Refusal::Revoked { .. }) | Err(_) => (HOST_ERROR, None),
                 Ok(refusal) => (REFUSED, Some(shown(&refusal))),
-                Err(_) => (HOST_ERROR, None),
             },
         };
         Self {
@@ -419,26 +424,19 @@ impl Device {
 
 /// The window page that calls, when it is one of the app's full workspace
 /// windows showing the app's own page. The capability grants the commands
-/// to those windows; this holds whatever else could make a window of such a
-/// name.
+/// by label pattern; a page that may create windows can choose such a label,
+/// so the window must also be one Rust opened as a full window.
 fn caller<R: Runtime>(webview: &Webview<R>) -> Result<String, TeamError> {
     let label = webview.label();
     let url = webview.url().map_err(|_| TeamError::code(NOT_ALLOWED))?;
-    if workspace_window(label) && local_page(&url) {
+    let full_window = webview
+        .try_state::<FullWindows>()
+        .is_some_and(|windows| windows.admits(label));
+    if full_window && local_page(&url) {
         Ok(label.to_owned())
     } else {
         Err(TeamError::code(NOT_ALLOWED))
     }
-}
-
-/// `main`, or a window a desktop tab was torn out into: `win-<time>-<n>`.
-fn workspace_window(label: &str) -> bool {
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    label == "main"
-        || label
-            .strip_prefix("win-")
-            .and_then(|rest| rest.split_once('-'))
-            .is_some_and(|(time, count)| digits(time) && digits(count))
 }
 
 /// The app's own page: never a site a window was led to.
@@ -684,14 +682,9 @@ async fn watch<R: Runtime>(
                     _ => None,
                 };
                 let mut ended = TeamWatchNews::from(end);
-                if let TeamWatchNews::Ended {
-                    refusal: Some(refusal),
-                    ..
-                } = &ended
-                {
-                    if says_revoked(refusal) {
-                        let proof = revoked_proof.take();
-                        let code = match device.client.follow_after(&kept, proof) {
+                if let Some(proof) = revoked_proof.take() {
+                    {
+                        let code = match device.client.follow_after(&kept, Some(proof)) {
                             Ok(Reading::Removed) => Some(REMOVED),
                             Ok(Reading::Conflict { .. }) => Some(CONFLICT),
                             _ => None,
@@ -813,10 +806,6 @@ fn standing(device: &Device, kept: &Kept, failed: Failed) -> TeamError {
         Ok(Reading::Conflict { .. }) => TeamError::code(CONFLICT),
         _ => failed.into(),
     }
-}
-
-fn says_revoked(refusal: &Value) -> bool {
-    refusal.get("refused").and_then(Value::as_str) == Some("revoked")
 }
 
 fn removed(device: &Device, kept: &Kept) -> bool {
