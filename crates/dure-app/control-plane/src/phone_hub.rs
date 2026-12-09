@@ -268,6 +268,10 @@ impl PhoneHubService {
                 hosting.stop_link().await;
                 let begun = self.home.start_over(&hosting.lock, &request.owner_channel);
                 hosting.read(&self.home);
+                // Also when it failed: the old home, and the sidebar kept in
+                // it, may have gone aside before the new one could be made.
+                // Until there is a home, the write waits for the next one.
+                hosting.kept.home_is_new();
                 begun.map_err(storage_failure)?;
                 Ok(status(hosting))
             }
