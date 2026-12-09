@@ -536,11 +536,18 @@ impl Organizations {
     /// link is spent from here (D0 5.2). An organization it already holds or
     /// joins is never joined again.
     pub fn add_joining(&self, joining: Joining) -> Result<JoiningRecord, RecordError> {
+        // Only a join that starts: everything after is written by the join
+        // itself, as it goes.
+        let fresh = joining.stage == Stage::Made
+            && !(joining.admitted || joining.matched || joining.dismissed || joining.route_changed);
+        if !fresh {
+            return Err(RecordError::Invalid("joining"));
+        }
         let body = Body::Joining(Box::new(joining.clone()));
         body.check(&self.keystore)?;
         let _lock = self.lock(Lock::Write)?;
         self.tidy();
-        if self.holds(&joining.organization)? {
+        if self.holds_beside_ended_joins(&joining.organization)? {
             return Err(RecordError::Exists);
         }
         let record = JoiningRecord {
@@ -595,11 +602,17 @@ impl Organizations {
     pub fn update_joining<T>(
         &self,
         record: &JoiningRecord,
+        still: impl FnOnce(&Joining) -> bool,
         change: impl FnOnce(&mut Joining) -> T,
     ) -> Result<(JoiningRecord, T), RecordError> {
         let _lock = self.lock(Lock::Write)?;
         self.tidy();
         let mut current = joining(self.read(&record.id)?).ok_or(RecordError::Changed)?;
+        // Only from the stage the caller expects: a join that ended, or went
+        // on, since is not changed from under it.
+        if !still(&current.joining) {
+            return Err(RecordError::Changed);
+        }
         let changed = change(&mut current.joining);
         let next = JoiningRecord {
             generation: current.generation + 1,
@@ -617,6 +630,16 @@ impl Organizations {
         let _lock = self.lock(Lock::Write)?;
         self.tidy();
         let current = joining(self.read(&record.id)?).ok_or(RecordError::Changed)?;
+        // Both conditions of 5.5, asked of the record as it is under the
+        // write: condition 1 on a join answered and revealed, and the match
+        // the person said.
+        let joined = &current.joining;
+        let both = joined.admitted
+            && joined.matched
+            && matches!(joined.stage, Stage::Answered { revealed: true, .. });
+        if !both {
+            return Err(RecordError::Changed);
+        }
         let named = current.kept().ok_or(RecordError::Changed)?;
         let kept = next(named.id, current.generation + 1, &named.joined)?;
         self.write(&Record::of(&kept), State::Kept, current.generation)?;
@@ -713,9 +736,6 @@ impl Organizations {
             .collect())
     }
 
-    /// The record of `organization`, compared byte for byte. A record that
-    /// fails its check is that error if one of its files names the
-    /// organization.
     /// The record `kept` names as it holds now: the organization's, or the
     /// join's, once its host named the device. One that changed state since
     /// is not the same record.
@@ -730,6 +750,9 @@ impl Organizations {
         }
     }
 
+    /// The record of `organization`, compared byte for byte. A record that
+    /// fails its check is that error if one of its files names the
+    /// organization.
     pub fn find(&self, organization: &OrgId) -> Result<Option<Kept>, RecordError> {
         let Some(_lock) = self.lock(Lock::Read)? else {
             return Ok(None);
@@ -781,15 +804,21 @@ impl Organizations {
                 Ok((next, changed))
             }
             (State::Joining, Body::Joining(mut joining)) if kept.joining => {
+                // Only a join its host named, and that goes on, says hello:
+                // refused before anything is written.
+                if joining.named().is_none() {
+                    return Err(RecordError::Changed);
+                }
                 let changed = change(&mut joining.progress);
                 let next = JoiningRecord {
                     id: record.id,
                     generation: record.generation + 1,
                     joining: *joining,
                 };
+                let kept = next.kept().ok_or(RecordError::Changed)?;
                 self.write(&Record::joining(&next), State::Joining, record.generation)?;
                 self.place(&Record::joining(&next));
-                Ok((next.kept().ok_or(RecordError::Changed)?, changed))
+                Ok((kept, changed))
             }
             (State::Forgotten, _) => Err(RecordError::Missing),
             _ => Err(RecordError::Changed),
@@ -1128,6 +1157,32 @@ impl Organizations {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(io(error)),
         }
+    }
+
+    /// Whether a record names `organization` that is not a join that ended.
+    /// An ended join keeps its link from being run again (D0 5.2), never the
+    /// workspace from being joined with another invite. A record that can't
+    /// be read holds it.
+    fn holds_beside_ended_joins(&self, organization: &OrgId) -> Result<bool, RecordError> {
+        for id in self.ids()? {
+            if !self.names(&id, organization)? {
+                continue;
+            }
+            let ended = matches!(
+                self.read(&id),
+                Ok(Opened {
+                    record: Record {
+                        body: Body::Joining(ref joining),
+                        ..
+                    },
+                    state: State::Joining,
+                }) if matches!(joining.stage, Stage::Ended { .. })
+            );
+            if !ended {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn holds(&self, organization: &OrgId) -> Result<bool, RecordError> {
@@ -2548,6 +2603,68 @@ pub(super) mod tests {
         let read = only(&organizations).unwrap();
         assert_eq!(read.joined().invites, Invites::default());
         assert_eq!(read.joined().name, kept.joined().name);
+    }
+
+    /// What a record holds and the state it is kept in are sealed together,
+    /// and must fit: an organization's body is never read as a join's, nor
+    /// the other way round.
+    #[test]
+    fn a_record_s_state_fits_what_it_holds() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let as_join = written.replacen("\"state\": \"kept\"", "\"state\": \"joining\"", 1);
+        assert_ne!(as_join, written);
+        let body = {
+            let start = as_join.find("\"joined\": ").unwrap() + "\"joined\": ".len();
+            let end = as_join.rfind(",\n  \"seal\"").unwrap();
+            as_join[start..end].to_string()
+        };
+        let seal = Seal::read(&organizations.keystore, kept.id(), kept.generation).unwrap();
+        let tag = seal.tag(Covered {
+            version: VERSION,
+            record: kept.id(),
+            generation: kept.generation,
+            state: "joining",
+            body: body.as_bytes(),
+        });
+        let saved: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let old_tag = saved["seal"].as_str().unwrap();
+        std::fs::write(&path, as_join.replacen(old_tag, &tag, 1)).unwrap();
+        assert!(matches!(
+            organizations.find(&kept.joined().organization),
+            Err(RecordError::Invalid("state"))
+        ));
+        assert!(organizations.joinings().unwrap().is_empty());
+    }
+
+    /// A record version 7 wrote, before joins this device runs were kept,
+    /// reads as it was.
+    #[test]
+    fn a_record_version_7_wrote_reads() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let as_7 = written.replacen(&format!("\"version\": {VERSION}"), "\"version\": 7", 1);
+        let body = {
+            let start = as_7.find("\"joined\": ").unwrap() + "\"joined\": ".len();
+            let end = as_7.rfind(",\n  \"seal\"").unwrap();
+            as_7[start..end].to_string()
+        };
+        let seal = Seal::read(&organizations.keystore, kept.id(), kept.generation).unwrap();
+        let tag = seal.tag(Covered {
+            version: 7,
+            record: kept.id(),
+            generation: kept.generation,
+            state: "kept",
+            body: body.as_bytes(),
+        });
+        let saved: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let old_tag = saved["seal"].as_str().unwrap();
+        std::fs::write(&path, as_7.replacen(old_tag, &tag, 1)).unwrap();
+        assert_eq!(only(&organizations).unwrap(), kept);
     }
 
     #[test]

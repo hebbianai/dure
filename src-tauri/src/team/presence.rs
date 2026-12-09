@@ -128,8 +128,9 @@ pub(super) enum Action<'a> {
     /// it gives up what it remembered against a host going back.
     ResetMemory,
     /// The joiner's own confirmation (D0 5.4, 5.5): only if the inviter said
-    /// that the number they heard was this one. The inviter's name is the
-    /// link's, so it is quoted after the code.
+    /// that the number they heard was this one. The inviter is named as the
+    /// owners' certificates name them, quoted, before the code, and brings no
+    /// number of their own.
     KeepJoin {
         code: &'a JoinCode,
         inviter: &'a str,

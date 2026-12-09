@@ -18,7 +18,9 @@ use dure_hub_protocol::team::{MAX_TEAM_REQUEST_BYTES, MAX_TEAM_SMALL_BYTES};
 use dure_team::conversation::check_called;
 use dure_team::frame::FromHost;
 use dure_team::host::feature::JOIN;
-use dure_team::host::{Command, Hello, HostFrame, JoinerFrame, Newcomer, Reply, RequestFrame};
+use dure_team::host::{
+    Command, Hello, HostFrame, JoinerFrame, Newcomer, Refusal, Reply, RequestFrame, Route,
+};
 use dure_team::id::{
     ClientId, DeviceId, DeviceKind, Handle, InviteId, KeystoreClass, OrgId, PrincipalId,
 };
@@ -41,7 +43,7 @@ use super::keys::{verify, OrganizationKeys};
 use super::keystore::Class;
 use super::lock;
 use super::management::NotManaged;
-use super::membership::Reading;
+use super::membership::{revocation, Reading};
 use super::pending::fresh_client_id;
 use super::presence::{self, Action, PresenceError, Request};
 use super::record::{Host, JoiningRecord, Kept, Organizations, Progress, RecordError};
@@ -56,6 +58,10 @@ const SLOW_POLL: Duration = Duration::from_secs(15);
 /// device's certificate does not hold yet gives up (9.4).
 const SILENCES: u8 = 3;
 
+/// The longest a busy host's word holds a join back before it is asked
+/// again.
+const MAX_BUSY_MS: u64 = 60 * 60 * 1_000;
+
 /// How long an ended join is kept after its invite ran out: it keeps the
 /// link from being run again while the link could still be used.
 const ENDED_KEPT_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -65,46 +71,51 @@ const ENDED_KEPT_MS: u64 = 24 * 60 * 60 * 1_000;
 #[serde(rename_all = "camelCase")]
 pub struct Joining {
     /// Trusted from the link, and covered by the code.
-    pub organization: OrgId,
+    pub(super) organization: OrgId,
     /// From the link, for the join's dials: the fingerprint is trusted from it.
-    pub host: Host,
+    pub(super) host: Host,
     /// Trusted from the link, and covered by the code.
-    pub root_key: PublicKey,
-    pub invite: InviteId,
+    pub(super) root_key: PublicKey,
+    pub(super) invite: InviteId,
     /// The public half of the link's seed. The seed itself is kept nowhere:
     /// the three frames run in one connection, and a join cut short in them
     /// ends.
-    pub invite_key: PublicKey,
+    pub(super) invite_key: PublicKey,
     /// The link's hints, shown while it waits. The workspace's name is the
     /// one the person chose to join, so it is the one its record keeps.
-    pub organization_name: String,
-    pub inviter_name: String,
+    pub(super) organization_name: String,
+    pub(super) inviter_name: String,
     /// When the invite ends, as the link hints; the host's clock decides.
-    pub expires_at_ms: u64,
+    pub(super) expires_at_ms: u64,
     /// As this person chose it.
-    pub display_name: String,
-    pub person_key: PublicKey,
-    pub device_key: PublicKey,
-    pub keystore_class: KeystoreClass,
+    pub(super) display_name: String,
+    pub(super) person_key: PublicKey,
+    pub(super) device_key: PublicKey,
+    pub(super) keystore_class: KeystoreClass,
     /// What this app committed to. It goes to the host only once this app
     /// holds an answer, and is never used twice.
-    pub random: Random,
-    pub stage: Stage,
+    pub(super) random: Random,
+    pub(super) stage: Stage,
     /// Condition 1 of 5.5 held: the host said active with this device's own
     /// certificate, and the log this app followed holds it.
     #[serde(default)]
-    pub admitted: bool,
+    pub(super) admitted: bool,
     /// Condition 2 of 5.5: the person said that the inviter heard the same
     /// number.
     #[serde(default)]
-    pub matched: bool,
+    pub(super) matched: bool,
     /// An ended join the person took off the list. It is kept until its
     /// invite ran out, so the link is not run again.
     #[serde(default)]
-    pub dismissed: bool,
+    pub(super) dismissed: bool,
     /// How far this device's key came, from its first hello on.
     #[serde(default)]
-    pub progress: Progress,
+    pub(super) progress: Progress,
+    /// The host, inside the session the link's fingerprint pins, gave
+    /// another route than the link's: the workspace keeps the host's, and
+    /// the person is told.
+    #[serde(default)]
+    pub(super) route_changed: bool,
 }
 
 /// The random is the joiner's own until it reveals it: never printed.
@@ -156,15 +167,15 @@ pub enum Stage {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Named {
-    pub principal: PrincipalId,
-    pub device: DeviceId,
+    pub(super) principal: PrincipalId,
+    pub(super) device: DeviceId,
     /// The inviting owner's certificate, as frame 2 led to it from the root
     /// key: whose answer, and whose certificate of this person, this app
     /// takes.
-    pub inviter: Member,
+    pub(super) inviter: Member,
     /// The host's choice, once it answered frame 3.
     #[serde(default)]
-    pub handle: Option<Handle>,
+    pub(super) handle: Option<Handle>,
 }
 
 impl Joining {
@@ -293,6 +304,8 @@ pub struct Joined {
     pub organization_name: String,
     pub inviter_name: String,
     pub display_name: String,
+    /// The workspace keeps the route its host stated, not the link's.
+    pub route_changed: bool,
 }
 
 /// Marks a join as running its three frames while it lives.
@@ -459,14 +472,24 @@ pub fn read_link(
         Ok(Some(_)) | Err(_) => return Err(LinkRefused::Held),
     }
     let joinings = organizations.joinings().map_err(|_| LinkRefused::Held)?;
-    for record in &joinings {
+    // This link's own join first, whatever came of it: it is never run
+    // again (5.2).
+    if joinings
+        .iter()
+        .any(|record| record.joining().invite == link.invite_id)
+    {
+        return Err(LinkRefused::Spent);
+    }
+    // A join of that workspace that goes on holds it. One that ended keeps
+    // only its own link from being run again: someone can be invited anew
+    // after a code that did not match.
+    let running = joinings.iter().any(|record| {
         let joining = record.joining();
-        if joining.invite == link.invite_id {
-            return Err(LinkRefused::Spent);
-        }
-        if joining.organization == link.organization_id {
-            return Err(LinkRefused::Held);
-        }
+        joining.organization == link.organization_id
+            && !matches!(joining.stage, Stage::Ended { .. })
+    });
+    if running {
+        return Err(LinkRefused::Held);
     }
     Ok(link)
 }
@@ -617,6 +640,7 @@ pub(super) fn start(
         matched: false,
         dismissed: false,
         progress: Progress::default(),
+        route_changed: false,
     };
     let record = match organizations.add_joining(joining) {
         Ok(record) => record,
@@ -641,8 +665,10 @@ pub(super) fn start(
         }
     };
     // Spent before frame 1 goes out. If that can't be kept, nothing goes.
-    let record = match organizations.update_joining(&record, |joining| joining.stage = Stage::Spent)
-    {
+    let made = |joining: &Joining| joining.stage == Stage::Made;
+    let record = match organizations.update_joining(&record, made, |joining| {
+        joining.stage = Stage::Spent;
+    }) {
         Ok((record, ())) => record,
         Err(error) => {
             drop(call);
@@ -663,7 +689,8 @@ pub(super) fn start(
     // The ids are kept before frame 3: a host that took it holds a device
     // this app can then ask as. The invite's own end, as its maker signed
     // it, keeps the record no shorter than the link could be used.
-    let (record, ()) = organizations.update_joining(&record, |joining| {
+    let spent = |joining: &Joining| joining.stage == Stage::Spent;
+    let (record, ()) = organizations.update_joining(&record, spent, |joining| {
         joining.stage = Stage::Named {
             named: named.clone(),
         };
@@ -673,7 +700,7 @@ pub(super) fn start(
     match requesting.request(&request) {
         Ok(frame) => match serde_json::from_slice::<HostFrame>(&frame) {
             Ok(HostFrame::Joined { handle }) => {
-                let (record, ()) = organizations.update_joining(&record, |joining| {
+                let (record, ()) = organizations.update_joining(&record, is_named, |joining| {
                     if let Stage::Named { named } = &mut joining.stage {
                         named.handle = Some(handle);
                     }
@@ -811,6 +838,14 @@ fn ended(
     )
 }
 
+fn is_named(joining: &Joining) -> bool {
+    matches!(joining.stage, Stage::Named { .. })
+}
+
+fn is_answered(joining: &Joining) -> bool {
+    matches!(joining.stage, Stage::Answered { .. })
+}
+
 /// A refusal's reason, as a record keeps it: a name and nothing else.
 fn is_code(code: &str) -> bool {
     (1..=64).contains(&code.len())
@@ -886,7 +921,7 @@ pub(super) fn step(
     };
     let hello = match client.hello(&kept) {
         Ok(answered) => answered.document,
-        Err(failed) => return failed_hello(organizations, state, &record, failed),
+        Err(failed) => return failed_hello(client, state, &record, &kept, failed),
     };
     state.answered(id);
     let record = take_answer(client, &record, &hello)?;
@@ -907,29 +942,46 @@ pub(super) fn step(
 /// certificate held, a refusal or a third silence in a row ends the join
 /// (5.5); after, only section 11 or the person does.
 fn failed_hello(
-    organizations: &Organizations,
+    client: &DeviceClient,
     state: &JoinState,
     record: &JoiningRecord,
+    kept: &Kept,
     failed: Failed,
 ) -> Result<Stepped, Failed> {
+    let organizations = &client.organizations;
     let id = record.id();
+    let refusal = match &failed.error {
+        ClientError::Refused(document) => serde_json::from_value::<Refusal>(document.clone()).ok(),
+        _ => None,
+    };
+    // A busy host is asked again once it said, never sooner than the next
+    // look (9.6, 11).
+    if let Some(Refusal::Busy { retry_after_ms }) = refusal {
+        let asked = Duration::from_millis(retry_after_ms.min(MAX_BUSY_MS));
+        return Ok(Stepped::Waiting(asked.max(state.next_poll(id))));
+    }
     if record.joining().admitted {
+        // Once condition 1 held, only the log removes this device (section
+        // 11): a host that says so with a proof is followed with it, and a
+        // removal it proves ends the join as it ends an organization.
+        if let Some((proof, _)) = revocation(&failed) {
+            if let Ok(Reading::Removed) = client.follow_after(kept, Some(proof)) {
+                state.done(id);
+                return Ok(Stepped::Done);
+            }
+        }
         return Ok(Stepped::Waiting(state.next_poll(id)));
     }
-    let reason = match &failed.error {
-        ClientError::Refused(document) => document
-            .get("refused")
-            .and_then(Value::as_str)
-            .filter(|code| is_code(code))
-            .unwrap_or("refused")
-            .to_owned(),
-        // Only the host's own closing counts as its silence (9.4). A
-        // connection that was lost, a relay, or this computer's keystore
-        // says nothing of the join.
-        ClientError::Hub(HubClientError::Silent) if state.silent(id) => "join.silent".to_owned(),
+    // Only the inviter turning it away, or the host's own closing three
+    // times in a row (9.4), ends a join that waits (5.5); the person may
+    // cancel it. A lost connection, a relay, this computer's keystore or
+    // any other refusal says nothing of it.
+    let reason = match (&failed.error, refusal) {
+        (_, Some(Refusal::JoinRefused)) => "join_refused",
+        (ClientError::Hub(HubClientError::Silent), _) if state.silent(id) => "join.silent",
         _ => return Ok(Stepped::Waiting(state.next_poll(id))),
     };
-    ended(organizations, record, &reason).map_err(ClientError::from)?;
+    ended(organizations, record, reason).map_err(ClientError::from)?;
     state.done(id);
     Ok(Stepped::Done)
 }
@@ -964,7 +1016,7 @@ fn take_answer(
     let reveal_id = fresh_client_id()?;
     let (record, ()) = client
         .organizations
-        .update_joining(record, |joining| {
+        .update_joining(record, is_named, |joining| {
             if let Stage::Named { named } = &joining.stage {
                 joining.stage = Stage::Answered {
                     named: named.clone(),
@@ -1010,7 +1062,7 @@ fn reveal(client: &DeviceClient, record: &JoiningRecord) -> Result<JoiningRecord
     }
     let (record, ()) = client
         .organizations
-        .update_joining(record, |joining| {
+        .update_joining(record, is_answered, |joining| {
             if let Stage::Answered { revealed, .. } = &mut joining.stage {
                 *revealed = true;
             }
@@ -1063,18 +1115,50 @@ fn admit(
     let followed = client.followed(&kept)?;
     let holds = {
         let followed = lock(&followed);
-        entry
+        let log = &followed.log;
+        let in_log = entry
             .hash(&joining.organization)
-            .is_some_and(|hash| followed.log.hash_at(entry.statement.seq) == Some(hash))
+            .is_some_and(|hash| log.hash_at(entry.statement.seq) == Some(hash));
+        // And it took effect: the log let this person in by that very entry,
+        // with this app's key. One passed over, as an inviter removed before
+        // it signed, lets nobody in.
+        let took_effect = log.person(&named.principal).is_some_and(|person| {
+            person.came == Some(entry.statement.seq)
+                && person.member.person_key == joining.person_key
+        });
+        in_log && took_effect
     };
     if !holds {
         return Ok(record.clone());
     }
+    // The route the host states inside the session the link's fingerprint
+    // pins is the workspace's from here (5.5), told when it is another.
+    let route = usable_route(&hello.host);
     let (record, ()) = client
         .organizations
-        .update_joining(record, |joining| joining.admitted = true)
+        .update_joining(record, is_answered, |joining| {
+            joining.admitted = true;
+            if let Some((relay, server)) = route {
+                let host = &mut joining.host;
+                if host.relay_endpoint != relay || host.server_id != server {
+                    joining.route_changed = true;
+                    host.relay_endpoint = relay;
+                    host.server_id = server;
+                }
+            }
+        })
         .map_err(ClientError::from)?;
     Ok(record)
+}
+
+/// A route a link could carry: not blank, at most 256 bytes, and no
+/// control character.
+fn usable_route(route: &Route) -> Option<(String, String)> {
+    let usable = |text: &str| {
+        !text.trim().is_empty() && text.len() <= 256 && !text.chars().any(char::is_control)
+    };
+    (usable(&route.relay) && usable(&route.server_id))
+        .then(|| (route.relay.clone(), route.server_id.clone()))
 }
 
 /// Whether `entry` is this person's own certificate, as the inviter signed
@@ -1118,6 +1202,7 @@ fn promote(
             organization_name: joining.organization_name.clone(),
             inviter_name: joining.inviter_name.clone(),
             display_name: joining.display_name.clone(),
+            route_changed: joining.route_changed,
         },
     );
     Ok(Some(kept))
@@ -1135,7 +1220,7 @@ pub(super) fn confirm_match(
     let organizations = &client.organizations;
     let record = organizations.find_joining(id)?;
     let joining = record.joining();
-    let (Some(code), Some(_)) = (joining.code(), joining.named()) else {
+    let (Some(code), Some(named)) = (joining.code(), joining.named()) else {
         return Err(Stopped::App("join.no_code"));
     };
     let class = Class::named(&joining.keystore_class).ok_or(ClientError::NotSigned)?;
@@ -1143,15 +1228,18 @@ pub(super) fn confirm_match(
         let request = Request {
             organization: &joining.organization,
             workspace: &joining.organization_name,
+            // The inviter as the owners' certificates name them, never the
+            // link's unsigned hint.
             action: Action::KeepJoin {
                 code: &code,
-                inviter: &joining.inviter_name,
+                inviter: &named.inviter.display_name,
             },
         };
         approve(class, &request)
             .map_err(|error| ClientError::Management(NotManaged::Presence(error)))?;
     }
-    let (record, ()) = organizations.update_joining(&record, |joining| joining.matched = true)?;
+    let (record, ()) =
+        organizations.update_joining(&record, is_answered, |joining| joining.matched = true)?;
     Ok(promote(client, state, &record)?)
 }
 
@@ -1182,7 +1270,8 @@ pub(super) fn dismiss(client: &DeviceClient, state: &JoinState, id: &str) -> Res
     if !matches!(record.joining().stage, Stage::Ended { .. }) {
         return Err(Stopped::App("join.running"));
     }
-    organizations.update_joining(&record, |joining| joining.dismissed = true)?;
+    let ended = |joining: &Joining| matches!(joining.stage, Stage::Ended { .. });
+    organizations.update_joining(&record, ended, |joining| joining.dismissed = true)?;
     Ok(())
 }
 

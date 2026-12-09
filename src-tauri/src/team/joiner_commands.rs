@@ -33,6 +33,9 @@ pub struct TeamJoin {
     inviter_name: String,
     display_name: String,
     progress: TeamJoinProgress,
+    /// The host stated another route than the link's, and the workspace
+    /// keeps the host's.
+    route_changed: bool,
 }
 
 /// Where a join stands (5.2 to 5.5), as F3's `TeamJoinProgress`.
@@ -165,6 +168,7 @@ pub(super) async fn joins<R: Runtime>(
                     inviter_name: joining.inviter_name.clone(),
                     display_name: joining.display_name.clone(),
                     progress: progress(joining),
+                    route_changed: joining.route_changed,
                 }
             })
             .collect();
@@ -181,6 +185,7 @@ pub(super) async fn joins<R: Runtime>(
                     progress: TeamJoinProgress::Joined {
                         organization: joined.organization.as_str().to_owned(),
                     },
+                    route_changed: joined.route_changed,
                 }),
         );
         Ok(shown)
