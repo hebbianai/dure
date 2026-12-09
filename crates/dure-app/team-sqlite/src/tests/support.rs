@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use dure_team::conversation::Visibility;
 use dure_team::host::feature::EVERY;
 use dure_team::host::{
-    Answer, Caller, Change, Command, HostFacts, Query, Refusal, Reply, Route, Served,
+    Answer, Caller, Change, Command, HostFacts, Query, Refusal, Reply, Route, Served, freeze,
 };
 use dure_team::id::KeystoreClass;
 use dure_team::id::{
@@ -466,6 +466,22 @@ impl Both {
     pub(super) async fn apply(&mut self, changes: Vec<Change>) {
         self.memory.apply(changes.clone());
         stored(&self.store, changes).await.expect("stored");
+        self.runner.told();
+    }
+
+    /// Freezes the organization in both, as its host does by itself.
+    pub(super) async fn freeze(&mut self) {
+        let froze = self.memory.freeze(&self.policy);
+        let stored = self.store.serve(|host, _| {
+            let changes = freeze(host);
+            let froze = !changes.is_empty();
+            Served {
+                answer: Ok(froze),
+                changes,
+                effects: Vec::new(),
+            }
+        });
+        assert_eq!(stored.await.expect("served"), Ok(froze));
         self.runner.told();
     }
 

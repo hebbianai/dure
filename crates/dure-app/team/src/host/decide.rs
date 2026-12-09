@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use super::audit::{Request, witnessed};
 use super::directory::Place;
+use super::frozen::goes_on_frozen;
 use super::log::{entries_of, with_log};
 use super::post::Posting;
 use super::staged::Staged;
@@ -43,6 +44,11 @@ pub(super) fn decide_framed(
     match (host.place(caller)?, command) {
         (Place::Asked, _) | (_, Command::Seal { .. } | Command::RevealJoin { .. }) => {}
         (Place::Waits, _) => return Err(DenyReason::Standing.into()),
+    }
+    // A frozen organization is read-only, but for what its owners do about an
+    // incident and anyone's leave (D0 6).
+    if !goes_on_frozen(command) {
+        host.unfrozen()?;
     }
     host.offers(caller, command.requires())?;
     host.speaks(frame)?;
@@ -90,6 +96,7 @@ impl Ceiling {
     pub(super) fn of(command: &Command) -> Self {
         match command {
             Command::Seal { .. }
+            | Command::Unfreeze
             | Command::CancelInvite { .. }
             | Command::AnswerJoin { .. }
             | Command::RevealJoin { .. }
@@ -255,6 +262,7 @@ impl<'a> Draft<'a> {
                 certificate,
                 device_certificate,
             } => self.seal(certificate, device_certificate),
+            Command::Unfreeze => self.unfreeze(&self.themselves()?),
             Command::Invite { statement } => self.invite(&self.actor()?, statement),
             Command::CancelInvite { key } => self.cancel_invite(&self.actor()?, key),
             Command::AnswerJoin { principal, answer } => {
