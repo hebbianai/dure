@@ -814,9 +814,11 @@
      Only Korean: Chinese and Japanese put no spaces between words, so
      keep-all would leave them nowhere to wrap. overflow-wrap lets a token
      longer than the line (a path, a URL, an identifier with a particle on
-     it) still break; `anywhere` rather than `break-word` keeps Korean
+     it) still break. `anywhere` rather than `break-word` keeps Korean
      min-content at one syllable, as it was, so no flex row or grid column
-     grows. */
+     grows; the cost is that a squeezed Latin word may split where the
+     English UI lets it overflow. The rule follows the UI language, not the
+     text: a Japanese reply in a Korean window gets keep-all too. */
   html:lang(ko) {
     word-break: keep-all;
     overflow-wrap: anywhere;
