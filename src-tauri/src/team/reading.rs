@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use dure_team::conversation::{check_called, Conversation, Message, Range};
+use dure_team::conversation::{Conversation, Message, Range, MAX_NAME_BYTES};
 use dure_team::host::{Answer, Event, Listed, MessagePage, Query, MAX_PAGE_ITEMS};
 use dure_team::id::{Action, PrincipalId, ResourceId};
 use dure_team::resource::ResourceRef;
@@ -762,16 +762,18 @@ impl DeviceClient {
     }
 }
 
-/// Whether two are the same place: kind, visibility and parties.
-/// The name the host lists `conversation` by, when it is one a person can
-/// read: what an owner's take-down quotes, as the host's word. A host can
-/// make one as long as a page; the app keeps none of those.
+/// The name the host lists `conversation` by, as the host takes a channel's
+/// name: one line of at most 80 bytes. What an owner's take-down quotes, as
+/// the host's word; the prompt shows the id for one a person cannot read. A
+/// host can make one as long as a page, and the app keeps none of those.
 fn listed_name(conversation: &Conversation) -> Option<String> {
     conversation
         .name
         .clone()
-        .filter(|name| check_called(name).is_ok())
+        .filter(|name| name.len() <= MAX_NAME_BYTES && !name.chars().any(char::is_control))
 }
+
+/// Whether two are the same place: kind, visibility and parties.
 
 fn same_place(held: &Conversation, listed: &Conversation) -> bool {
     held.kind == listed.kind

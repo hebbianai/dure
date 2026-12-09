@@ -826,8 +826,16 @@ fn a_conversation_keeps_the_name_the_host_lists_it_by_now_when_a_person_can_read
             .as_deref(),
         Some("launch")
     );
+    // One a person cannot read is the host's word all the same: the prompt
+    // shows the id for it.
+    host.then(opens(4, listing(&[&named("spam\u{200b}")])));
+    client.conversations(kept, None, 50).unwrap();
+    assert_eq!(
+        client.kept_conversation(kept, &general.id).unwrap().name.as_deref(),
+        Some("spam\u{200b}")
+    );
     // A name as long as a page is not kept.
-    host.then(opens(4, listing(&[&named(&"x".repeat(81))])));
+    host.then(opens(5, listing(&[&named(&"x".repeat(81))])));
     client.conversations(kept, None, 50).unwrap();
     assert_eq!(
         client.kept_conversation(kept, &general.id).unwrap().name,

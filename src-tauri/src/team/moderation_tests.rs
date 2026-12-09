@@ -1,6 +1,6 @@
 use dure_team::conversation::{Conversation, ConversationKind, Message};
-use dure_team::id::{ClientId, PrincipalId};
-use dure_team::identity::{InvalidEntry, NoAuthority};
+use dure_team::id::{ClientId, Handle, PrincipalId, RoleName};
+use dure_team::identity::{Change, InvalidEntry, Member as Certified, NoAuthority};
 use serde_json::{json, Value};
 
 use super::super::management::NotManaged;
@@ -148,4 +148,118 @@ fn a_direct_conversation_s_message_is_not_taken_down() {
         .unwrap_err();
     assert_eq!(failed.error, ClientError::Unsignable);
     assert_eq!(sent(&host).len(), 2, "nothing was sent");
+}
+
+/// An owner's organization with `conversation` listed, and nothing asked
+/// of the host since.
+fn owner(conversation: &Conversation) -> (Organization, TestHost, DeviceClient) {
+    let organization = Organization::with_theo_as("organization.owner");
+    let (host, client) = listed(&organization, conversation);
+    host.seen();
+    (organization, host, client)
+}
+
+fn done(uses: u64) -> Step {
+    opens(
+        uses,
+        json!({ "frame": "reply", "document": { "reply": "done" } }),
+    )
+}
+
+/// The window's name for `message`.
+fn naming(message: &Message) -> Target {
+    Target {
+        author: message.author.clone(),
+        client_id: message.client_id.clone(),
+    }
+}
+
+#[test]
+fn an_agent_s_message_and_a_reply_are_taken_down_too() {
+    let general = conversation(ConversationKind::Channel);
+    let (organization, host, client) = owner(&general);
+    let kept = &organization.member.kept;
+    let agents = agents(&general, 6, "spam");
+    host.then(opens(3, page(&[])));
+    host.then(opens(4, messages_page(vec![agents.clone()])));
+    // A message that claims no signature: the log is read on first.
+    host.then(opens(5, page(&[])));
+    host.then(done(6));
+    client
+        .take_down(kept, &general.id, 6, None, &naming(&agents), &client_id())
+        .unwrap();
+    assert_eq!(sent(&host)[3]["do"], "moderate");
+
+    let root = signed(&organization, &general, organization.head(), 7, "ok", None);
+    let reply = signed(&organization, &general, organization.head(), 8, "spam", Some(&root));
+    host.then(opens(7, page(&[])));
+    host.then(opens(8, messages_page(vec![root])));
+    host.then(opens(9, messages_page(vec![reply.clone()])));
+    host.then(done(10));
+    client
+        .take_down(kept, &general.id, 8, Some(7), &naming(&reply), &client_id())
+        .unwrap();
+    let sent = sent(&host);
+    assert_eq!(sent[2]["read"], "thread");
+    assert_eq!((&sent[3]["do"], &sent[3]["seq"]), (&json!("moderate"), &json!(8)));
+}
+
+#[test]
+fn a_channel_named_with_nothing_a_person_can_read_is_still_moderated() {
+    // A name the prompt cannot show, and one too long to keep: the prompt
+    // gives the channel's id.
+    for name in ["spam\u{200b}".to_owned(), "x".repeat(81)] {
+        let general = Conversation {
+            name: Some(name),
+            ..conversation(ConversationKind::Channel)
+        };
+        let (organization, host, client, message) = ready(&general);
+        host.then(done(5));
+        client
+            .take_down(
+                &organization.member.kept,
+                &general.id,
+                6,
+                None,
+                &naming(&message),
+                &client_id(),
+            )
+            .unwrap();
+        assert_eq!(sent(&host)[2]["do"], "moderate");
+    }
+}
+
+#[test]
+fn a_log_that_does_not_hold_judges_nothing() {
+    let general = conversation(ConversationKind::Channel);
+    let (organization, host, client) = owner(&general);
+    // Said to be the owner's, and signed with Theo's key.
+    let forged = organization.signed_by(
+        &organization.member.keys,
+        organization.theo(),
+        organization.head(),
+        Change::Member {
+            by: principal(OWNER),
+            member: Certified {
+                principal: principal("prn-eve"),
+                person_key: organization.theo(),
+                role: RoleName::new("organization.owner").unwrap(),
+                handle: Handle::new("eve").unwrap(),
+                display_name: "eve".into(),
+            },
+        },
+    );
+    host.then(opens(3, page(&[forged])));
+    let failed = client
+        .take_down(
+            &organization.member.kept,
+            &general.id,
+            6,
+            None,
+            &theos(6),
+            &client_id(),
+        )
+        .unwrap_err();
+    assert_eq!(failed.error, ClientError::Unsignable);
+    assert_eq!(sent(&host).len(), 1, "only the log was read");
 }
