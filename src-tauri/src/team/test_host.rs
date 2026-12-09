@@ -21,6 +21,7 @@ use dure_team::identity::{
 };
 
 use super::client::{Called, Calls, DeviceClient, Signer, Watching};
+use super::join_record::Invites;
 use super::keys::OrganizationKeys;
 use super::keystore::{test_file_store, Class};
 use super::record::{Host, Joined, Kept, Organizations, Progress};
@@ -281,6 +282,8 @@ pub(super) fn member_under(
             person_key: *keys.person(),
             device_key: *keys.device(),
             keystore_class: Class::File.name(),
+            name: String::new(),
+            invites: Invites::default(),
             progress: Progress::default(),
         })
         .unwrap();

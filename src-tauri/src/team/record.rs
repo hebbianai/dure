@@ -22,19 +22,22 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+use super::join_record::Invites;
 use super::keys::{KeysError, OrganizationKeys};
 use super::keystore::{Class, Item, Keystore, KeystoreError};
 use super::seal::{Covered, Seal, Unsealed};
 
 /// The file format's own version. Another one is left as it is.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 /// The versions this build reads. A record of version 2 has no `seen`: what
 /// it read as nothing seen. A build that writes 2 does not read 3, so it
 /// never writes a record without what this one saw. Version 4 has the
 /// memory's link and not the unsent changes': a build that writes 4 does
-/// not read 5, so it never drops their link.
-const READABLE: [u32; 4] = [2, 3, 4, VERSION];
+/// not read 5, so it never drops their link. Version 5 has neither the
+/// workspace's name nor an owner's invites: a build that writes 5 does not
+/// read 6, so it never drops the joins an owner answered (D0 4.7).
+const READABLE: [u32; 5] = [2, 3, 4, 5, VERSION];
 
 /// The most a record file is read for: the contract's largest frame.
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
@@ -66,6 +69,14 @@ pub struct Joined {
     pub device_key: PublicKey,
     /// Where the two private keys are kept, as the device certificate says.
     pub keystore_class: KeystoreClass,
+    /// What the organization is called, as this app took it in when it
+    /// created or joined it. Empty in a record from before it was kept.
+    #[serde(default)]
+    pub name: String,
+    /// The invites this device's person made, with the join each answered
+    /// (D0 4.7). Only `join_record.rs` changes them.
+    #[serde(default)]
+    pub invites: Invites,
     pub progress: Progress,
 }
 
@@ -425,6 +436,26 @@ impl Organizations {
         let current = self.open(&kept.id)?;
         let mut joined = current.joined;
         let changed = change(&mut joined.progress);
+        let next = next(current.id, current.generation + 1, &joined)?;
+        self.write(&next, State::Kept, current.generation)?;
+        self.place(&next);
+        Ok((next, changed))
+    }
+
+    /// Changes the invites this device's person made, as [`Self::update_progress`]
+    /// changes how far it came: from the record as it is kept now, under the
+    /// lock, as the next generation. Nothing that depends on the change is
+    /// sent before it returns.
+    pub fn update_invites<T>(
+        &self,
+        kept: &Kept,
+        change: impl FnOnce(&mut Invites) -> T,
+    ) -> Result<(Kept, T), RecordError> {
+        let _lock = self.lock(Lock::Write)?;
+        self.tidy();
+        let current = self.open(&kept.id)?;
+        let mut joined = current.joined;
+        let changed = change(&mut joined.invites);
         let next = next(current.id, current.generation + 1, &joined)?;
         self.write(&next, State::Kept, current.generation)?;
         self.place(&next);
@@ -996,6 +1027,8 @@ pub(super) mod tests {
             person_key: key(2),
             device_key: key(3),
             keystore_class: Class::File.name(),
+            name: String::new(),
+            invites: Invites::default(),
             progress: Progress::default(),
         }
     }
@@ -2145,6 +2178,8 @@ pub(super) mod tests {
                 person_key: *keys.person(),
                 device_key: *keys.device(),
                 keystore_class: Class::OsBound.name(),
+                name: String::new(),
+                invites: Invites::default(),
                 ..joined("org-harbor")
             })
             .unwrap();

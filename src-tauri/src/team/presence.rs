@@ -363,11 +363,17 @@ fn cut(value: &str) -> String {
 /// and 1 like the letters O and l, so those letters stay. Numerals that are
 /// spelled out stay too: many are ordinary parts of a name.
 fn without_a_number(words: &str) -> String {
-    if words.chars().filter(|character| digit(*character)).count() < 4 {
+    if !holds_a_number(words) {
         return words.to_owned();
     }
     let blotted = |character| if digit(character) { '•' } else { character };
     words.chars().map(blotted).collect()
+}
+
+/// Whether `words` hold four digits or more, counting what is drawn like one:
+/// a name that does could be read as a code (D0 4.7 rule 1).
+pub(super) fn holds_a_number(words: &str) -> bool {
+    words.chars().filter(|character| digit(*character)).count() >= 4
 }
 
 /// Whether `character` is a digit, or is drawn like one. A mark it carries
