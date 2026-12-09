@@ -60,7 +60,7 @@ struct Pending {
     next: Option<SidebarLayout>,
     /// The last kept layout handed to the file, so an unchanged one is not
     /// written again: the screen publishes on every live change. None once a
-    /// write failed, so the next publish writes again.
+    /// write failed or the home is a new one, so the next publish writes again.
     queued: Option<SidebarLayout>,
     /// The kept layout whose write failed, if nothing newer came since. It
     /// is tried once more before the host lock goes.
