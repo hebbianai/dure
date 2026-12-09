@@ -58,6 +58,10 @@ pub enum Happened {
         conversation: ResourceId,
         principal: PrincipalId,
     },
+    /// The membership log, or what is kept beside it, has more. It names
+    /// nobody: who came, went or holds another role is said by the entries
+    /// themselves, which whoever watches reads and checks.
+    Members,
     /// Something this build does not know. It is passed over.
     #[serde(other)]
     Unknown,
@@ -75,7 +79,7 @@ impl Happened {
             | Self::Purged { conversation, .. }
             | Self::Entered { conversation, .. }
             | Self::Left { conversation, .. } => Some(conversation),
-            Self::Unknown => None,
+            Self::Members | Self::Unknown => None,
         }
     }
 }
@@ -160,18 +164,18 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
                 principal,
             })
         }
-        // Nothing a reader of a conversation sees: the organization, its
-        // people, their devices and their invites, an agent's registration
-        // and chain, a file no message carries, deliveries, what one person
-        // chose to be alerted by and their alerts, what is set for retention,
-        // limits and counts, read marks, the log.
+        Change::Record { .. } | Change::Supersede { .. } => Some(Happened::Members),
+        // Nothing a reader of a conversation sees, or that the membership log
+        // does not say: the organization, its people, their devices and their
+        // invites as the host keeps them, an agent's registration and chain, a
+        // file no message carries, deliveries, what one person chose to be
+        // alerted by and their alerts, what is set for retention, limits and
+        // counts, read marks, the log.
         Change::Found(_)
         | Change::AddPerson { .. }
         | Change::AddDevice(_)
         | Change::CertifyDevice(_)
         | Change::UseDevice { .. }
-        | Change::Record { .. }
-        | Change::Supersede { .. }
         | Change::AddInvite { .. }
         | Change::PutInvite(_)
         | Change::SetJoin { .. }
