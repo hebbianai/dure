@@ -7,6 +7,7 @@ import { sourceControl } from "./pt/sourceControl";
 import { terminal } from "./pt/terminal";
 import { workspace } from "./pt/workspace";
 import { work } from "./pt/work";
+import { team } from "./pt/team";
 import { agents } from "./pt/agents";
 import { sessions } from "./pt/sessions";
 import { plugins } from "./pt/plugins";
@@ -40,6 +41,7 @@ export const pt: Record<string, string> = {
 	...terminal,
 	...workspace,
 	...work,
+	...team,
 	...agents,
 	...sessions,
 	...plugins,

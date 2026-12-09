@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hubReach, hubTitle, placeLine, shownEndpoint, sortHubs } from "./hubs";
+import { hubReach, hubTitle, placeLine, shownEndpoint, sortHubs, unreadHubs } from "./hubs";
 import type { HubRow } from "./ipc";
 
 function hub(overrides: Partial<HubRow> = {}): HubRow {
@@ -44,6 +44,33 @@ describe("sortHubs", () => {
       hub({ id: "SHA256:aaa", box_label: "맥북" }),
     ]).map((row) => row.id);
     expect(order).toEqual(["SHA256:aaa", "SHA256:bbb"]);
+  });
+});
+
+describe("unreadHubs", () => {
+  const hubs = [
+    hub({ id: "SHA256:c", box_label: "studio" }),
+    hub({ id: "SHA256:b", box_label: "lab" }),
+    hub({ id: "SHA256:a", box_label: "answered" }),
+  ];
+  const answered = { "SHA256:a": { sessions: [] } };
+
+  it("names the paired computers that have not listed their sessions yet", () => {
+    expect(unreadHubs(hubs, answered, {})).toEqual({ awaiting: ["lab", "studio"], lost: false });
+    expect(unreadHubs([], {}, {})).toEqual({ awaiting: [], lost: false });
+  });
+
+  /** Waiting for one of these would promise an answer that never comes. */
+  it("does not wait for a computer that has to be paired again", () => {
+    for (const code of ["hub_not_this_machine", "hub_relay_required", "hub_unusable_pin"]) {
+      expect(unreadHubs(hubs, answered, { "SHA256:b": code })).toEqual({
+        awaiting: ["studio"],
+        lost: true,
+      });
+    }
+    expect(unreadHubs(hubs, answered, { "SHA256:b": "hub_computer_offline" }).lost).toBe(false);
+    // What it once answered still stands.
+    expect(unreadHubs(hubs, answered, { "SHA256:a": "hub_not_this_machine" }).lost).toBe(false);
   });
 });
 
