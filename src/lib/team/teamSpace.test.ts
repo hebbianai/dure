@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ request: vi.fn() }));
-vi.mock("@/lib/ipc/dureBackend", () => ({ createDureBackendRequester: () => mocks.request }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: class {} }));
 
 import { channelsTabShown, readTeamSpace } from "@/lib/team/teamSpace";
 
-beforeEach(() => mocks.request.mockReset());
+beforeEach(() => mocks.invoke.mockReset());
 
 describe("the team space's one switch", () => {
 	it("shows the tab only where the link may start and a workspace is joined or hosted here", () => {
@@ -16,21 +16,19 @@ describe("the team space's one switch", () => {
 		expect(channelsTabShown({ link: false, hosted: 2 }, 3)).toBe(false);
 	});
 
-	it("reads the hub's word: the link, and how many workspaces it hosts", async () => {
-		mocks.request.mockImplementation(async (operation: string) =>
-			operation === "phone_hub.status"
-				? { result: { features: ["host.v1", "team_link.v1"] } }
-				: { result: { organizations: [{}, {}] } },
-		);
+	it("reads the hub's word from the app's native side", async () => {
+		mocks.invoke.mockResolvedValueOnce({ link: true, hosted: 2 });
 		expect(await readTeamSpace()).toEqual({ link: true, hosted: 2 });
+		expect(mocks.invoke).toHaveBeenCalledWith("hub_team_space");
 	});
 
 	it("is off without the link, and unknown when the hub cannot say", async () => {
-		mocks.request.mockResolvedValueOnce({ result: { features: ["host.v1"] } });
+		mocks.invoke.mockResolvedValueOnce({ link: false, hosted: 0 });
 		expect(await readTeamSpace()).toEqual({ link: false, hosted: 0 });
-		expect(mocks.request).toHaveBeenCalledTimes(1);
 		// A hub that cannot say is asked again: not the same as off.
-		mocks.request.mockRejectedValueOnce(new Error("no hub"));
+		mocks.invoke.mockResolvedValueOnce(null);
+		expect(await readTeamSpace()).toBeUndefined();
+		mocks.invoke.mockRejectedValueOnce(new Error("no plugin"));
 		expect(await readTeamSpace()).toBeUndefined();
 	});
 });
