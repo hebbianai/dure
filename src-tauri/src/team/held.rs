@@ -139,20 +139,31 @@ fn name_of(key: &HeldKey, message: &Message) -> Option<String> {
 }
 
 /// The tag of what one revision of a message says: whether it is deleted,
-/// its text, and whom it mentions, as the signature reads them: each once,
-/// in order.
+/// its text, whom it mentions as the signature reads them (each once, in
+/// order), and the signature itself, which covers its times, its device and
+/// the head it names.
 fn form_of(key: &HeldKey, message: &Message, revision: u64) -> String {
     let revision = revision.to_be_bytes();
     let deleted = [u8::from(message.deleted_at_ms.is_some())];
+    let signature = message
+        .signed
+        .as_ref()
+        .map(|signed| signed.signature.value.to_string())
+        .unwrap_or_default();
     let mentions: BTreeSet<&str> = message
         .mentions
         .iter()
         .map(|mention| mention.as_str())
         .collect();
     let input = framed(
-        [&revision[..], &deleted[..], message.body.as_bytes()]
-            .into_iter()
-            .chain(mentions.into_iter().map(str::as_bytes)),
+        [
+            &revision[..],
+            &deleted[..],
+            signature.as_bytes(),
+            message.body.as_bytes(),
+        ]
+        .into_iter()
+        .chain(mentions.into_iter().map(str::as_bytes)),
     );
     key.name("form", &input)
 }

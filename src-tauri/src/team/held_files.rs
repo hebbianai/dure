@@ -25,8 +25,15 @@ use super::*;
 /// the record's other seals.
 const HELD_SEAL: u64 = u64::MAX;
 
-/// The version of the memory's own form.
+/// The version of the memory's own form. A build that changes it changes
+/// the record's version too, so no older build reads a newer memory. Every
+/// tag covers it.
 const HELD_VERSION: u32 = 1;
+const HELD_VERSION_BYTES: [u8; 4] = HELD_VERSION.to_be_bytes();
+
+/// What every tag of the memory's key is named as: apart from every
+/// record's seal.
+const MEMORY: &[u8] = b"dure-team-memory";
 
 /// What a base's and a line's tags are over, besides the link before.
 const BASE: &str = "held-base";
@@ -86,36 +93,50 @@ impl HeldKey {
     /// of the key's tag, in hex. Without the key, no file or copy of one says
     /// what a short message said, or whom a direct message is between.
     pub(in crate::team) fn name(&self, what: &str, input: &[u8]) -> String {
-        let mut tag = self.seal.tag(Covered {
-            version: HELD_VERSION,
-            record: &self.record,
-            generation: 0,
-            state: what,
-            body: input,
-        });
+        let mut tag = self.seal.tag_parts(
+            MEMORY,
+            &[
+                &HELD_VERSION_BYTES,
+                self.record.as_bytes(),
+                what.as_bytes(),
+                input,
+            ],
+        );
         tag.truncate(32);
         tag
     }
 
     /// The tag of link `counter`, after `prev`, holding `body` as `what`.
     fn tag(&self, counter: u64, what: &str, prev: &str, body: &str) -> String {
-        let state = format!("{what} {prev}");
-        self.seal.tag(self.covered(counter, &state, body))
+        self.seal
+            .tag_parts(MEMORY, &self.link(&counter.to_be_bytes(), what, prev, body))
     }
 
     fn holds(&self, counter: u64, what: &str, prev: &str, body: &str, tag: &str) -> bool {
-        let state = format!("{what} {prev}");
-        self.seal.holds(self.covered(counter, &state, body), tag)
+        self.seal.holds_parts(
+            MEMORY,
+            &self.link(&counter.to_be_bytes(), what, prev, body),
+            tag,
+        )
     }
 
-    fn covered<'a>(&'a self, counter: u64, state: &'a str, body: &'a str) -> Covered<'a> {
-        Covered {
-            version: HELD_VERSION,
-            record: &self.record,
-            generation: counter,
-            state,
-            body: body.as_bytes(),
-        }
+    /// What a link's tag is over: the memory's version and record, its
+    /// count, what it is, the tag before it, and what it holds.
+    fn link<'a>(
+        &'a self,
+        counter: &'a [u8; 8],
+        what: &'a str,
+        prev: &'a str,
+        body: &'a str,
+    ) -> [&'a [u8]; 6] {
+        [
+            &HELD_VERSION_BYTES,
+            self.record.as_bytes(),
+            counter,
+            what.as_bytes(),
+            prev.as_bytes(),
+            body.as_bytes(),
+        ]
     }
 }
 
@@ -213,8 +234,10 @@ enum Found {
         /// One link past the record's.
         ahead: bool,
     },
-    /// No key, and no save counted: one is made under the write lock.
-    NoKey,
+    /// No save counted, and no key or files that do not hold: nothing was
+    /// ever shown from them. Under the write lock they are cleared, and the
+    /// key is made if there is none.
+    Fresh,
     Tampered(HeldAt),
 }
 
@@ -241,7 +264,7 @@ impl Organizations {
                     })
                 }
                 Found::Tampered(at) => return Ok(HeldRead::Tampered(at)),
-                Found::Chain { ahead: true, .. } | Found::NoKey => {}
+                Found::Chain { ahead: true, .. } | Found::Fresh => {}
             }
         }
         let _lock = self.lock(Lock::Write)?;
@@ -265,13 +288,17 @@ impl Organizations {
                     at,
                 })
             }
-            Found::NoKey => {
+            Found::Fresh => {
                 let files = self.files(&kept.id)?;
-                // Nothing was saved under a key: what lies there is no one's.
                 remove(&files.held)?;
                 remove(&files.journal)?;
-                let seal = Seal::add(&self.keystore, &kept.id, HELD_SEAL)
-                    .map_err(RecordError::Keystore)?;
+                sync_directory(&self.directory)?;
+                let seal = match Seal::read(&self.keystore, &kept.id, HELD_SEAL) {
+                    Ok(seal) => seal,
+                    Err(Unsealed::Broken) => Seal::add(&self.keystore, &kept.id, HELD_SEAL)
+                        .map_err(RecordError::Keystore)?,
+                    Err(Unsealed::Keystore(error)) => return Err(RecordError::Keystore(error)),
+                };
                 Ok(HeldRead::Held {
                     key: HeldKey {
                         seal,
@@ -368,8 +395,9 @@ impl Organizations {
         };
         self.set_held(current, mark.clone())?;
         if compact {
-            // The base holds these lines now. One left is skipped as read,
-            // and cut at the next save.
+            crash_point("held compacted");
+            // The base holds these lines now. One left is no link after it,
+            // and the next save cuts it.
             let _ = truncate(&files.journal);
         }
         Ok(HeldAt {
@@ -385,18 +413,23 @@ impl Organizations {
         let mark = self.open(&kept.id)?.joined.progress.held;
         let files = self.files(&kept.id)?;
         let stamp = HeldStamp::of(&files)?;
+        // Before any save is counted, nothing was shown from what lies there:
+        // it is cleared, not taken as tampered.
         let tampered = || {
-            Ok(Found::Tampered(HeldAt {
-                stamp,
-                ..HeldAt::default()
-            }))
+            Ok(if mark.count == 0 {
+                Found::Fresh
+            } else {
+                Found::Tampered(HeldAt {
+                    stamp,
+                    ..HeldAt::default()
+                })
+            })
         };
         let key = match Seal::read(&self.keystore, &kept.id, HELD_SEAL) {
             Ok(seal) => HeldKey {
                 seal,
                 record: kept.id.clone(),
             },
-            Err(Unsealed::Broken) if mark.count == 0 => return Ok(Found::NoKey),
             Err(Unsealed::Broken) => return tampered(),
             Err(Unsealed::Keystore(error)) => return Err(RecordError::Keystore(error)),
         };
@@ -409,9 +442,8 @@ impl Organizations {
             let Ok(saved) = serde_json::from_slice::<SavedBase>(&bytes) else {
                 return tampered();
             };
-            if saved.version > HELD_VERSION {
-                return Err(RecordError::Version(saved.version));
-            }
+            // Another version's is not read: a build that writes one also
+            // writes a record this build does not read.
             if saved.version != HELD_VERSION
                 || saved.id != kept.id
                 || saved.counter == 0
@@ -449,13 +481,6 @@ impl Organizations {
             let Ok(saved) = serde_json::from_slice::<SavedLesson>(line) else {
                 break;
             };
-            if saved.version > HELD_VERSION {
-                return Err(RecordError::Version(saved.version));
-            }
-            // Saved before the base, which holds it.
-            if lessons.is_empty() && saved.counter <= link.count {
-                continue;
-            }
             if saved.version != HELD_VERSION
                 || saved.counter != link.count + 1
                 || saved.prev != link.tag
@@ -512,8 +537,17 @@ impl Organizations {
         Ok(())
     }
 
-    /// Writes a base beside its place and renames it over it.
+    /// Writes a base beside its place and renames it over it. One a stop
+    /// left beside it before goes first: under the write lock, no other
+    /// program is writing one.
     fn replace_held_base(&self, path: &Path, bytes: &[u8]) -> Result<(), RecordError> {
+        for entry in std::fs::read_dir(&self.directory).map_err(io)? {
+            let name = entry.map_err(io)?.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(".held.") && name.ends_with(".tmp") {
+                remove(&self.directory.join(&*name))?;
+            }
+        }
         let mut file = tempfile::Builder::new()
             .prefix(".held.")
             .suffix(".tmp")
@@ -580,5 +614,31 @@ fn truncate(path: &Path) -> Result<(), RecordError> {
         Ok(file) => file.set_len(0).and_then(|()| file.sync_all()).map_err(io),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(io(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::team::keystore::test_file_store;
+
+    #[test]
+    fn a_lines_tag_is_no_bases_and_no_name() {
+        let (_home, keystore) = test_file_store();
+        let key = HeldKey {
+            seal: Seal::add(&keystore, "record", HELD_SEAL).unwrap(),
+            record: "record".into(),
+        };
+        let tag = key.tag(1, LESSON, "", "{}");
+        assert!(key.holds(1, LESSON, "", "{}", &tag));
+        assert!(!key.holds(1, BASE, "", "{}", &tag));
+        assert!(!key.holds(2, LESSON, "", "{}", &tag));
+        // Nor is it a record's seal over the same, or another record's.
+        let other = HeldKey {
+            seal: Seal::read(&keystore, "record", HELD_SEAL).unwrap(),
+            record: "other".into(),
+        };
+        assert!(!other.holds(1, LESSON, "", "{}", &tag));
+        assert_ne!(key.name(LESSON, b"{}"), tag[..32]);
     }
 }

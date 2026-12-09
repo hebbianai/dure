@@ -196,8 +196,26 @@ fn a_message_shows_only_where_and_as_the_app_verified_it_newest() {
         &key,
         map(at(4, 0, "hi"), |message| message.thread_root = Some(2))
     ));
-    // Another form at the same revision.
+    // Another form at the same revision: other words, or the same words
+    // under another signature (another time, device or head).
     assert!(!admits(&mut held, &key, at(4, 0, "ho")));
+    let other = signed(
+        &organization,
+        &general,
+        organization.head(),
+        5,
+        "other",
+        None,
+    );
+    assert!(!admits(
+        &mut held,
+        &key,
+        map(at(4, 0, "hi"), |message| {
+            if let (Some(signed), Some(other)) = (message.signed.as_mut(), other.signed) {
+                signed.signature.value = other.signature.value;
+            }
+        })
+    ));
     // An edit, then the form before it.
     assert!(admits(&mut held, &key, at(4, 1, "hey")));
     assert!(!admits(&mut held, &key, at(4, 0, "hi")));
@@ -470,11 +488,16 @@ fn neither_what_a_message_said_nor_whom_a_direct_message_is_between_is_kept_in_c
     client
         .check_messages(kept, &direct, vec![posted], None)
         .unwrap();
-    let (_, journal) = files(&organization);
-    let kept_text = std::fs::read_to_string(journal).unwrap();
-    for clear in ["\"ok\"", OWNER, THEO, "c-1"] {
-        assert!(!kept_text.contains(clear), "{clear} in {kept_text}");
-    }
+    let (base, journal) = files(&organization);
+    let in_clear = |kept_text: &str| {
+        for clear in ["\"ok\"", OWNER, THEO, "c-1"] {
+            assert!(!kept_text.contains(clear), "{clear} in {kept_text}");
+        }
+    };
+    in_clear(&std::fs::read_to_string(&journal).unwrap());
+    // Nor once the journal is written as the base.
+    saves_until_compacted(&organization, 100);
+    in_clear(&std::fs::read_to_string(&base).unwrap());
     // Each is a tag of the memory's own key: the same message and place
     // under another organization's key read otherwise.
     let other = Organization::new();
@@ -582,9 +605,28 @@ fn a_save_cut_short_between_the_memory_and_the_record_is_finished() {
         })
         .unwrap();
     assert!(read(&organization).is_none());
-    // Two links past the record are not this app's.
     organizations
-        .update_progress(kept, |progress| progress.held = HeldMark::default())
+        .update_progress(kept, |progress| progress.held = saved)
+        .unwrap();
+    // Two links past the record are not this app's.
+    saves_message(&organization, 3).unwrap();
+    let (_, journal) = files(&organization);
+    let first: serde_json::Value = serde_json::from_str(
+        std::fs::read_to_string(&journal)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    let saved = record(&organization).joined().progress.held.clone();
+    organizations
+        .update_progress(kept, |progress| {
+            progress.held = HeldMark {
+                count: 1,
+                tag: first["seal"].as_str().unwrap().into(),
+            }
+        })
         .unwrap();
     assert!(read(&organization).is_none());
     // The record's own link reads again.
@@ -633,9 +675,11 @@ fn a_journal_line_moved_between_files_is_no_link() {
     let (held, mark) = read(&other).unwrap();
     assert_eq!((held.messages.len(), mark.count), (0, 0));
     assert_eq!(record(&other).joined().progress.held.count, 0);
-    // Nor the base of either.
+    // Nor its base: before any save counts there, what is no link is
+    // cleared.
     std::fs::write(&other_base, &first).unwrap();
-    assert!(read(&other).is_none());
+    assert_eq!(read(&other).unwrap().1.count, 0);
+    assert!(!other_base.exists());
 
     // Within its own journal: again after the next link, it is no link and
     // is not read; before it, the chain does not reach the record.
@@ -647,9 +691,19 @@ fn a_journal_line_moved_between_files_is_no_link() {
     assert_eq!((held.messages.len(), mark.count), (2, 2));
     std::fs::write(&one_journal, format!("{second}{first}")).unwrap();
     assert!(read(&one).is_none());
-    // A line as the base, and the base's place empty in the journal.
+    // A line's fields as the base, in the base's own shape: its tag is the
+    // key's over a line, not a base, so it is no link.
+    let line: serde_json::Value = serde_json::from_str(&second).unwrap();
+    let as_base = serde_json::json!({
+        "version": line["version"],
+        "id": one.member.kept.id(),
+        "counter": line["counter"],
+        "prev": line["prev"],
+        "held": line["lesson"],
+        "seal": line["seal"],
+    });
     std::fs::write(&one_journal, "").unwrap();
-    std::fs::write(&one_base, &second).unwrap();
+    std::fs::write(&one_base, as_base.to_string()).unwrap();
     assert!(read(&one).is_none());
 }
 
@@ -674,7 +728,15 @@ fn the_journal_is_written_as_a_base_of_the_same_chain_once_it_outgrows_it() {
     let key = key_of(&organization);
     let general = conversation(ConversationKind::Channel);
     let (_, journal) = files(&organization);
+    // A base a stop left half written: the next base clears it.
+    let left = organization
+        .member
+        .organizations
+        .directory()
+        .join(".held.left.tmp");
+    std::fs::write(&left, "half").unwrap();
     let last = saves_until_compacted(&organization, 1);
+    assert!(!left.exists());
     // The base is the record's link, and the journal starts again from it.
     let (held, mark) = read(&organization).unwrap();
     assert_eq!(mark.count, last);
@@ -947,4 +1009,245 @@ fn what_a_full_page_teaches_is_one_bounded_line() {
     assert!(3 * 201 * 360 + 1_024 < MAX_LESSON_BYTES as usize);
     let bytes = serde_json::to_vec(&lesson).unwrap().len();
     assert!(bytes <= 3 * 2 * verdicts as usize * 360, "{bytes} bytes");
+}
+
+#[test]
+fn a_save_over_files_another_program_changed_is_refused_though_the_record_is_the_same() {
+    let organization = Organization::new();
+    let organizations = &organization.member.organizations;
+    let kept = &organization.member.kept;
+    saves_message(&organization, 1).unwrap();
+    let HeldRead::Held { key, at, .. } = organizations.held(kept).unwrap() else {
+        panic!("tampered");
+    };
+    // A line another program wrote and could not record.
+    let (_, journal) = files(&organization);
+    let mut written = std::fs::read(&journal).unwrap();
+    written.extend_from_slice(b"{}\n");
+    std::fs::write(&journal, &written).unwrap();
+    assert!(matches!(
+        organizations.save_held(kept, &key, &at, "{}", || unreachable!()),
+        Err(RecordError::Stale)
+    ));
+    assert_eq!(std::fs::read(&journal).unwrap(), written);
+}
+
+#[test]
+fn before_any_save_counts_what_lies_there_is_cleared_not_taken_as_tampered() {
+    let organization = Organization::new();
+    let (base, journal) = files(&organization);
+    key_of(&organization);
+    std::fs::write(&base, "not a base").unwrap();
+    std::fs::write(&journal, "not a line\n").unwrap();
+    let (held, mark) = read(&organization).unwrap();
+    assert_eq!((held.messages.len(), mark.count), (0, 0));
+    assert!(!base.exists() && !journal.exists());
+    saves_message(&organization, 1).unwrap();
+    assert_eq!(read(&organization).unwrap().1.count, 1);
+    // Once one counts, the same is tampering.
+    std::fs::write(&base, "not a base").unwrap();
+    assert!(read(&organization).is_none());
+}
+
+#[test]
+fn a_line_or_base_of_another_version_is_not_read_and_stops_nothing_else() {
+    let organization = Organization::new();
+    let (base, journal) = files(&organization);
+    saves_message(&organization, 1).unwrap();
+    // A line of another version after the chain: not a link, not an error.
+    let mut written = std::fs::read(&journal).unwrap();
+    written.extend_from_slice(
+        b"{\"version\":2,\"counter\":2,\"prev\":\"\",\"lesson\":0,\"seal\":\"\"}\n",
+    );
+    std::fs::write(&journal, &written).unwrap();
+    assert_eq!(read(&organization).unwrap().1.count, 1);
+    saves_message(&organization, 2).unwrap();
+    assert_eq!(read(&organization).unwrap().1.count, 2);
+    // A base of another version is not this app's.
+    let last = saves_until_compacted(&organization, 3);
+    let written = std::fs::read_to_string(&base).unwrap();
+    std::fs::write(&base, written.replacen("\"version\":1", "\"version\":2", 1)).unwrap();
+    assert!(read(&organization).is_none(), "after {last}");
+}
+
+#[test]
+fn a_compaction_stopped_before_its_record_or_before_its_journal_is_cut_reads_whole() {
+    let organization = Organization::new();
+    let (base, journal) = files(&organization);
+    let last = saves_until_compacted(&organization, 1);
+    // Stopped after the new base, before the record: one link ahead.
+    let mut n = last + 1;
+    loop {
+        let before = std::fs::read(&base).unwrap();
+        let stopped = stopping_at("held saved", || {
+            let _ = saves_message(&organization, n);
+        });
+        assert!(stopped);
+        if std::fs::read(&base).unwrap() != before {
+            break;
+        }
+        // An ordinary line: read and caught up, and on.
+        assert_eq!(read(&organization).unwrap().1.count, n);
+        n += 1;
+    }
+    assert_eq!(record(&organization).joined().progress.held.count, n - 1);
+    let (held, mark) = read(&organization).unwrap();
+    assert_eq!(mark.count, n);
+    assert_eq!(record(&organization).joined().progress.held, mark);
+    assert!(held.messages.len() <= MAX_HELD_MESSAGES);
+    // Stopped after the record, before the journal is cut: the old lines
+    // are no link after the base, and the next save cuts them.
+    let last = n;
+    let mut n = last + 1;
+    loop {
+        let before = std::fs::read(&base).unwrap();
+        let stopped = stopping_at("held compacted", || {
+            saves_message(&organization, n).unwrap();
+        });
+        if stopped {
+            assert_ne!(std::fs::read(&base).unwrap(), before);
+            break;
+        }
+        n += 1;
+    }
+    assert!(std::fs::metadata(&journal).unwrap().len() > 0);
+    assert_eq!(read(&organization).unwrap().1.count, n);
+    saves_message(&organization, n + 1).unwrap();
+    assert_eq!(read(&organization).unwrap().1.count, n + 1);
+    assert_eq!(
+        std::fs::read_to_string(&journal).unwrap().lines().count(),
+        1
+    );
+}
+
+#[test]
+fn a_save_stopped_inside_its_record_write_reads_whole() {
+    for (n, point) in ["sealed", "staged", "committed", "placed"]
+        .into_iter()
+        .enumerate()
+    {
+        let organization = Organization::new();
+        saves_message(&organization, 1).unwrap();
+        assert!(
+            stopping_at(point, || {
+                let _ = saves_message(&organization, 2);
+            }),
+            "{point}"
+        );
+        let (held, mark) = read(&organization).unwrap();
+        assert_eq!((held.messages.len(), mark.count), (2, 2), "{point} ({n})");
+        assert_eq!(
+            record(&organization).joined().progress.held,
+            mark,
+            "{point}"
+        );
+    }
+}
+
+#[test]
+fn nothing_is_signed_while_the_memory_does_not_hold() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (_host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let posted = signed(&organization, &general, organization.head(), 1, "hi", None);
+    client
+        .check_messages(kept, &general, vec![posted], None)
+        .unwrap();
+    let (_, journal) = files(&organization);
+    std::fs::remove_file(&journal).unwrap();
+    let post = Command::Post {
+        conversation: general.id.clone(),
+        thread: None,
+        body: "hello".into(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: dure_team::id::ClientId::new("c-new").unwrap(),
+        signed: None,
+    };
+    let failed = client.sign_as_found(kept, post, None, None, 5).unwrap_err();
+    assert_eq!(failed.error, ClientError::Unsignable);
+}
+
+#[test]
+fn a_watch_page_of_top_level_and_thread_messages_keeps_each_in_its_place() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let head = organization.head();
+    let two = signed(&organization, &general, head, 2, "two", None);
+    let root = signed(&organization, &general, head, 4, "root", None);
+    let reply = signed(&organization, &general, head, 5, "reply", Some(&root));
+    let six = signed(&organization, &general, head, 6, "six", None);
+    host.then(opens(3, messages_page(vec![root])));
+    let shown = client
+        .check_events(
+            kept,
+            vec![Event::Posted(two), Event::Posted(reply), Event::Posted(six)],
+            &WatchStop::default(),
+        )
+        .unwrap();
+    let bodies: Vec<(String, Option<String>)> = shown
+        .events
+        .iter()
+        .map(|event| match event {
+            super::super::reading::ShownEvent::Message { shown, root, .. } => {
+                let body = |shown: &Shown| match shown {
+                    Shown::Signed { message, .. } | Shown::Agent { message } => {
+                        message.body.clone()
+                    }
+                };
+                let root = root.as_deref().map(|root| match root {
+                    super::super::reading::RootShown::Checked(shown) => body(shown),
+                    super::super::reading::RootShown::Unverified { .. } => "unverified".into(),
+                });
+                (body(shown), root)
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            ("two".into(), None),
+            ("reply".into(), Some("root".into())),
+            ("six".into(), None),
+        ]
+    );
+    assert_eq!(read(&organization).unwrap().1.count, 1);
+}
+
+#[test]
+fn a_watch_page_says_when_the_memory_does_not_hold_and_drops_a_place_it_holds_otherwise() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (_host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let head = organization.head();
+    let posted = signed(&organization, &general, head, 1, "hi", None);
+    client
+        .check_messages(kept, &general, vec![posted], None)
+        .unwrap();
+    // A conversation event telling of another place than the memory holds.
+    let mut private = general.clone();
+    private.visibility = Visibility::Private;
+    let shown = client
+        .check_events(
+            kept,
+            vec![Event::Conversation(private)],
+            &WatchStop::default(),
+        )
+        .unwrap();
+    assert!(shown.events.is_empty());
+    assert!(shown.place_conflict && !shown.memory_broken);
+    // The memory taken away: nothing signed, and the person is told.
+    let (_, journal) = files(&organization);
+    std::fs::remove_file(&journal).unwrap();
+    let again = signed(&organization, &general, head, 2, "again", None);
+    let shown = client
+        .check_events(kept, vec![Event::Posted(again)], &WatchStop::default())
+        .unwrap();
+    assert!(shown.events.is_empty());
+    assert!(shown.memory_broken);
 }
