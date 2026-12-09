@@ -15,7 +15,6 @@ use super::Refusal;
 use super::page::{Filling, page_limit};
 use crate::id::{PrincipalId, ResourceId, RoleName};
 use crate::names::action;
-use crate::policy::Subject;
 
 /// One who is in a conversation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -66,13 +65,9 @@ impl Host<'_> {
             if !self.may(principal, action::CONVERSATION_READ, &place, now_ms) {
                 continue;
             }
-            let roles: BTreeSet<RoleName> = self
-                .facts
-                .own_rows(principal, &place)
-                .into_iter()
-                .filter(|row| matches!(&row.subject, Subject::Principal { id } if id == principal))
-                .map(|row| row.role)
-                .collect();
+            // Their own rows only: a set's row there is nobody's place.
+            let own = self.facts.own_rows(principal, &place);
+            let roles: BTreeSet<RoleName> = own.into_iter().map(|row| row.role).collect();
             let member = ChannelMember {
                 principal: principal.clone(),
                 roles: roles.into_iter().collect(),
