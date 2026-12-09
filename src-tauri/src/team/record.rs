@@ -37,48 +37,11 @@ const READABLE: [u32; 3] = [2, 3, VERSION];
 /// The most a record file is read for: the contract's largest frame.
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The generation of the key a record's memory is sealed with: one no
-/// record reaches. It goes with the record's other seals.
-const HELD_SEAL: u64 = u64::MAX;
-
-/// What a memory file is sealed as: its state beside the record's own.
-const HELD_STATE: &str = "held";
-
-/// The version of the memory's own form.
-const HELD_VERSION: u32 = 1;
-
-/// The most a memory file may hold.
-const MAX_HELD_BYTES: u64 = 48 * 1024 * 1024;
-
-/// A memory file as it is kept.
-#[derive(Deserialize, Serialize)]
-struct SavedHeld {
-    version: u32,
-    id: String,
-    counter: u64,
-    held: Box<RawValue>,
-    /// The tag of the memory's key over `held`, as this count of this
-    /// record's memory.
-    seal: String,
-}
-
-/// The memory kept beside a record, as read.
-#[derive(Debug, PartialEq)]
-pub(super) enum HeldRead {
-    /// None was ever saved.
-    Empty,
-    Held {
-        counter: u64,
-        body: String,
-        /// One save ahead of the record: a save cut short between the two
-        /// writes. The record is caught up before anything relies on it.
-        ahead: bool,
-    },
-    /// Its seal does not hold, or it is older than the record says: not this
-    /// app's memory now. An older copy brought back would bring back what it
-    /// had not seen yet, deleted messages too.
-    Tampered,
-}
+#[path = "held_files.rs"]
+mod held_files;
+pub(super) use held_files::{HeldAt, HeldKey, HeldRead};
+#[cfg(test)]
+pub(super) use held_files::MAX_LESSON_BYTES;
 
 /// The most a sweep mark is read for: a generation's digits.
 const MAX_MARK_BYTES: u64 = 32;
@@ -136,10 +99,19 @@ pub struct Progress {
     /// not reach it, or has another entry there, shows less than this app
     /// saw: its reading is not the log's end.
     pub head: LogHead,
-    /// How often the memory kept beside the record was saved. A memory
-    /// file is read only at this count, or one past it, when a save stopped
-    /// between the two writes: an older one is not this app's memory now.
-    pub held: u64,
+    /// The newest link of the memory kept beside the record: how many saves
+    /// it had, and the tag of the last. A memory whose chain does not reach
+    /// it, or reaches one past it when a save stopped between the memory and
+    /// the record, is not this app's memory now.
+    pub held: HeldMark,
+}
+
+/// A link of the memory's chain (`held_files.rs`): its count and its tag.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HeldMark {
+    pub count: u64,
+    pub tag: String,
 }
 
 impl Default for Progress {
@@ -150,7 +122,7 @@ impl Default for Progress {
             told: 0,
             seen: Seen::default(),
             head: LogHead::START,
-            held: 0,
+            held: HeldMark::default(),
         }
     }
 }
@@ -312,8 +284,10 @@ struct Files {
     current: PathBuf,
     next: PathBuf,
     mark: PathBuf,
-    /// What the app remembers of the messages it verified (D0 8.3).
+    /// What the app remembers of the messages it verified (D0 8.3): the
+    /// base, and the journal of the saves since.
     held: PathBuf,
+    journal: PathBuf,
 }
 
 #[derive(Clone, Copy)]
@@ -496,134 +470,6 @@ impl Organizations {
         Ok(())
     }
 
-    /// The memory kept beside `kept`'s record, checked against the record:
-    /// its seal, and the count of saves the record keeps.
-    pub(super) fn held(&self, kept: &Kept) -> Result<HeldRead, RecordError> {
-        let _lock = self.lock(Lock::Read)?;
-        let counted = self.open(&kept.id)?.joined.progress.held;
-        let path = self.files(&kept.id)?.held;
-        let bytes = match read_bounded(&path, MAX_HELD_BYTES) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(if counted == 0 {
-                    HeldRead::Empty
-                } else {
-                    HeldRead::Tampered
-                });
-            }
-            // Not read now: read again at the next call.
-            Err(error) => return Err(io(error)),
-        };
-        let Ok(saved) = serde_json::from_slice::<SavedHeld>(&bytes) else {
-            return Ok(HeldRead::Tampered);
-        };
-        if saved.version > HELD_VERSION {
-            return Err(RecordError::Version(saved.version));
-        }
-        if saved.id != kept.id || saved.version != HELD_VERSION {
-            return Ok(HeldRead::Tampered);
-        }
-        let seal = match Seal::read(&self.keystore, &kept.id, HELD_SEAL) {
-            Ok(seal) => seal,
-            Err(Unsealed::Broken) => return Ok(HeldRead::Tampered),
-            Err(Unsealed::Keystore(error)) => return Err(RecordError::Keystore(error)),
-        };
-        let covered = Covered {
-            version: HELD_VERSION,
-            record: &kept.id,
-            generation: saved.counter,
-            state: HELD_STATE,
-            body: saved.held.get().as_bytes(),
-        };
-        if !seal.holds(covered, &saved.seal) {
-            return Ok(HeldRead::Tampered);
-        }
-        // A save stopped between the memory and the record leaves the memory
-        // one ahead; anything else older or newer is not this app's.
-        if saved.counter != counted && saved.counter != counted + 1 {
-            return Ok(HeldRead::Tampered);
-        }
-        Ok(HeldRead::Held {
-            counter: saved.counter,
-            body: saved.held.get().to_owned(),
-            ahead: saved.counter == counted + 1,
-        })
-    }
-
-    /// Catches the record up with a memory one save ahead of it.
-    pub(super) fn catch_up_held(&self, kept: &Kept, counter: u64) -> Result<(), RecordError> {
-        self.update_progress(kept, |progress| {
-            if progress.held + 1 == counter {
-                progress.held = counter;
-            }
-        })
-        .map(|_| ())
-    }
-
-    /// Saves the memory as the save after `previous`, then the record's
-    /// count of it, under one write lock. Refused as `Stale` when the record
-    /// no longer counts `previous`: another program saved since. A record
-    /// that is gone gets no memory, and no item is made for it.
-    pub(super) fn save_held(
-        &self,
-        kept: &Kept,
-        previous: u64,
-        body: String,
-    ) -> Result<u64, RecordError> {
-        let _lock = self.lock(Lock::Write)?;
-        self.tidy();
-        let current = self.open(&kept.id)?;
-        if current.joined.progress.held != previous {
-            return Err(RecordError::Stale);
-        }
-        let counter = previous + 1;
-        let seal = match Seal::read(&self.keystore, &kept.id, HELD_SEAL) {
-            Ok(seal) => seal,
-            Err(Unsealed::Broken) => {
-                Seal::add(&self.keystore, &kept.id, HELD_SEAL).map_err(RecordError::Keystore)?
-            }
-            Err(Unsealed::Keystore(error)) => return Err(RecordError::Keystore(error)),
-        };
-        let covered = Covered {
-            version: HELD_VERSION,
-            record: &kept.id,
-            generation: counter,
-            state: HELD_STATE,
-            body: body.as_bytes(),
-        };
-        let saved = SavedHeld {
-            version: HELD_VERSION,
-            id: kept.id.clone(),
-            counter,
-            seal: seal.tag(covered),
-            held: RawValue::from_string(body).map_err(io)?,
-        };
-        let bytes = serde_json::to_vec(&saved).map_err(io)?;
-        if bytes.len() as u64 > MAX_HELD_BYTES {
-            return Err(RecordError::Invalid("size"));
-        }
-        let mut file = tempfile::Builder::new()
-            .prefix(".held.")
-            .suffix(".tmp")
-            .tempfile_in(&self.directory)
-            .map_err(io)?;
-        file.write_all(&bytes)
-            .and_then(|()| file.as_file().sync_all())
-            .map_err(io)?;
-        file.persist(self.files(&kept.id)?.held)
-            .map_err(|error| io(error.error))?;
-        sync_directory(&self.directory)?;
-        crash_point("held saved");
-        // The record's count, under the same lock: no other program saves
-        // between the two writes.
-        let mut joined = current.joined;
-        joined.progress.held = counter;
-        let next = next(current.id, current.generation + 1, &joined)?;
-        self.write(&next, State::Kept, current.generation)?;
-        self.place(&next);
-        Ok(counter)
-    }
-
     /// Finishes, under the write lock, what a stopped drop or add left: the
     /// keys and files of forgotten records, and marked seals. The app does
     /// it once as it starts, so that no private key of a forgotten record
@@ -685,8 +531,7 @@ impl Organizations {
         }
         crash_point("keys dropped");
         self.mark(&files, forgotten.generation)?;
-        remove(&files.held)?;
-        Seal::remove(&self.keystore, &forgotten.id, HELD_SEAL).map_err(RecordError::Keystore)?;
+        held_files::drop_held(&self.keystore, &files, &forgotten.id)?;
         remove(&files.next)?;
         remove(&files.current)?;
         let _ = sync_directory(&self.directory);
@@ -952,6 +797,7 @@ impl Organizations {
             next: file("next"),
             mark: file("sweep"),
             held: file("held"),
+            journal: file("journal"),
         })
     }
 
@@ -2226,7 +2072,7 @@ pub(super) mod tests {
                         "told": 0,
                         "seen": { "tookEffect": [], "passedOver": [], "gone": [], "named": [] },
                         "head": { "seq": 0, "hash": "0".repeat(64) },
-                        "held": 0,
+                        "held": { "count": 0, "tag": "" },
                     },
                 },
                 "seal": null,

@@ -17,9 +17,10 @@ use dure_team::identity::{
 };
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
+use super::held::{Page, Remembered};
 use super::lock;
 use super::membership::{Followed, Reading, Why};
-use super::reading::{heard, told_too};
+use super::reading::{heard, told_too, RootShown};
 use super::record::{Joined, Kept};
 
 /// The messages of one page that may be shown, and how many were not.
@@ -39,6 +40,31 @@ pub struct Checked {
     /// depends on it shows as signed. A fault of this app's files, not the
     /// host's.
     pub memory_broken: bool,
+}
+
+impl Checked {
+    /// A page's verdicts as the memory let them show.
+    fn of(
+        verdicts: Vec<Option<Shown>>,
+        conflict: bool,
+        key_use: Option<Use>,
+        remembered: &Remembered,
+    ) -> Self {
+        let mut checked = Self {
+            conflict,
+            place_conflict: remembered.place_conflict,
+            memory_broken: remembered.broken,
+            key_use,
+            ..Self::default()
+        };
+        for verdict in verdicts {
+            match verdict {
+                Some(shown) => checked.shown.push(shown),
+                None => checked.dropped += 1,
+            }
+        }
+        checked
+    }
 }
 
 /// A message that may be shown, and whose word it is.
@@ -63,22 +89,58 @@ impl DeviceClient {
     ) -> Result<Checked, Failed> {
         let (verdicts, conflict, key_use) = self.verdicts(kept, conversation, messages, root)?;
         // What the memory lets show, kept before anything of it is shown.
-        let mut remembered = self.remembered(kept, vec![(conversation, verdicts)])?;
+        let mut remembered = self.remembered(
+            kept,
+            vec![Page {
+                conversation,
+                verdicts,
+            }],
+        )?;
         let verdicts = remembered.pages.pop().unwrap_or_default();
-        let mut checked = Checked {
-            conflict,
-            place_conflict: remembered.place_conflict,
-            memory_broken: remembered.broken,
-            key_use,
-            ..Checked::default()
-        };
-        for verdict in verdicts {
-            match verdict {
-                Some(shown) => checked.shown.push(shown),
-                None => checked.dropped += 1,
-            }
-        }
-        Ok(checked)
+        Ok(Checked::of(verdicts, conflict, key_use, &remembered))
+    }
+
+    /// As [`Self::check_messages`] for a thread's replies, with `root` itself
+    /// checked as a timeline message in the same breath: the memory learns
+    /// what both teach in one save. With the root as a window is shown it.
+    pub(super) fn check_with_root(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        messages: Vec<Message>,
+        root: &Message,
+    ) -> Result<(Checked, RootShown), Failed> {
+        let (root_verdicts, root_conflict, root_use) =
+            self.verdicts(kept, conversation, vec![root.clone()], None)?;
+        let (verdicts, conflict, key_use) =
+            self.verdicts(kept, conversation, messages, Some(root))?;
+        let mut remembered = self.remembered(
+            kept,
+            vec![
+                Page {
+                    conversation,
+                    verdicts: root_verdicts,
+                },
+                Page {
+                    conversation,
+                    verdicts,
+                },
+            ],
+        )?;
+        let verdicts = remembered.pages.pop().unwrap_or_default();
+        let root_verdict = remembered
+            .pages
+            .pop()
+            .unwrap_or_default()
+            .into_iter()
+            .next();
+        let checked = Checked::of(
+            verdicts,
+            conflict || root_conflict,
+            heard(key_use, root_use),
+            &remembered,
+        );
+        Ok((checked, RootShown::of(root_verdict.flatten(), root)))
     }
 
     /// As [`Self::check_messages`], with a verdict for each message in its
