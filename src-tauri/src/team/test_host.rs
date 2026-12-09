@@ -282,7 +282,6 @@ pub(super) fn member_under(
             person_key: *keys.person(),
             device_key: *keys.device(),
             keystore_class: Class::File.name(),
-            name: String::new(),
             invites: Invites::default(),
             progress: Progress::default(),
         })

@@ -34,9 +34,9 @@ const VERSION: u32 = 6;
 /// it read as nothing seen. A build that writes 2 does not read 3, so it
 /// never writes a record without what this one saw. Version 4 has the
 /// memory's link and not the unsent changes': a build that writes 4 does
-/// not read 5, so it never drops their link. Version 5 has neither the
-/// workspace's name nor an owner's invites: a build that writes 5 does not
-/// read 6, so it never drops the joins an owner answered (D0 4.7).
+/// not read 5, so it never drops their link. Version 5 has no owner's
+/// invites: a build that writes 5 does not read 6, so it never drops the
+/// joins an owner answered (D0 4.7).
 const READABLE: [u32; 5] = [2, 3, 4, 5, VERSION];
 
 /// The most a record file is read for: the contract's largest frame.
@@ -69,10 +69,6 @@ pub struct Joined {
     pub device_key: PublicKey,
     /// Where the two private keys are kept, as the device certificate says.
     pub keystore_class: KeystoreClass,
-    /// What the organization is called, as this app took it in when it
-    /// created or joined it. Empty in a record from before it was kept.
-    #[serde(default)]
-    pub name: String,
     /// The invites this device's person made, with the join each answered
     /// (D0 4.7). Only `join_record.rs` changes them.
     #[serde(default)]
@@ -1027,7 +1023,6 @@ pub(super) mod tests {
             person_key: key(2),
             device_key: key(3),
             keystore_class: Class::File.name(),
-            name: String::new(),
             invites: Invites::default(),
             progress: Progress::default(),
         }
@@ -2111,7 +2106,6 @@ pub(super) mod tests {
                     "personKey": key(2).to_string(),
                     "deviceKey": key(3).to_string(),
                     "keystoreClass": "file",
-                    "name": "",
                     "invites": [],
                     "progress": {
                         "uses": { "counted": 0, "unanswered": 0 },
@@ -2180,7 +2174,6 @@ pub(super) mod tests {
                 person_key: *keys.person(),
                 device_key: *keys.device(),
                 keystore_class: Class::OsBound.name(),
-                name: String::new(),
                 invites: Invites::default(),
                 ..joined("org-harbor")
             })
