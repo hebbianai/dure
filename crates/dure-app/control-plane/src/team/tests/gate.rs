@@ -988,3 +988,28 @@ async fn the_hub_is_told_whose_places_a_caller_takes() {
     assert_eq!(refusal(&busy), Refusal::Busy { retry_after_ms });
     harbor.host.close().await;
 }
+
+/// Until the watch comes (#1478), a member's watch is refused as something
+/// this build does not do, and an invite's as a kind it may not ask for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_is_refused_until_it_comes() {
+    let mut harbor = harbor().await;
+    let organization = harbor.created.organization.clone();
+    let token = harbor.credential(70);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Watch, &token, 70).await;
+    let (caller, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
+    assert!(uses(&opened).is_some());
+    let watched = on_hub_thread(move || {
+        let mut caller = caller;
+        caller.watch(br#"{"frame":"watch"}"#).map(drop)
+    });
+    let refused = watched.await.expect_err("refused");
+    assert_eq!(refusal(&Frame::Refused(refused)), Refusal::Unsupported);
+
+    let (invite, invite_key) = harbor.invite().await;
+    let token = harbor.token(Opener::Invite(invite), &organization, &invite_key, 71);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Watch, &token, 71).await;
+    let (_, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
+    assert_eq!(refusal(&opened), Refusal::KindNotAllowed);
+    harbor.host.close().await;
+}

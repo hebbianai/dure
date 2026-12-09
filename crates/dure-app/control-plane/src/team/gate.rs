@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dure_phone_hub::team_gate::{
-    Admission, Reply, TeamCaller, TeamGate, TeamHello, TeamKind, TeamPlace,
+    Admission, Reply, TeamCaller, TeamEvents, TeamGate, TeamHello, TeamKind, TeamPlace,
 };
 use dure_team::frame::{FromHost, ToHost};
 use dure_team::host::{JoinerFrame, Query, Refusal, speaks};
@@ -282,6 +282,14 @@ impl TeamCaller for Member {
     fn request(&mut self, _: &[u8]) -> Reply {
         refused(self.refused.as_ref().unwrap_or(&not_read("join")))
     }
+
+    /// The watch comes with E1 PR 4 (#1478): until then a member's watch is
+    /// refused as something this build does not do.
+    fn watch(&mut self, _: &[u8]) -> Result<Box<dyn TeamEvents>, Vec<u8>> {
+        Err(refusal_bytes(
+            self.refused.as_ref().unwrap_or(&Refusal::Unsupported),
+        ))
+    }
 }
 
 /// Whoever holds an invite's key, for one connection: they may join and do
@@ -363,6 +371,12 @@ impl TeamCaller for Joiner {
     fn request(&mut self, request: &[u8]) -> Reply {
         self.join(request)
     }
+
+    fn watch(&mut self, _: &[u8]) -> Result<Box<dyn TeamEvents>, Vec<u8>> {
+        Err(refusal_bytes(
+            self.refused.as_ref().unwrap_or(&Refusal::KindNotAllowed),
+        ))
+    }
 }
 
 /// A frame of the host's.
@@ -392,6 +406,12 @@ fn unavailable(error: &super::host::TeamHostError) -> Reply {
     refused(&Refusal::Busy {
         retry_after_ms: RETRY_AFTER_MS,
     })
+}
+
+/// The bytes of a `refused` frame.
+fn refusal_bytes(refusal: &Refusal) -> Vec<u8> {
+    let (Reply::Frame(bytes) | Reply::Refused(bytes)) = refused(refusal);
+    bytes
 }
 
 fn frame_bytes(frame: &impl Serialize) -> Vec<u8> {
