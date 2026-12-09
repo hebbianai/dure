@@ -260,6 +260,22 @@ export function fixtureActions(
 			}));
 			return { taken: true, conversation: id };
 		},
+		// A change kept unsent goes when tried again, as the device client sends it.
+		tryAgain: async (conversation, message) => {
+			update((snapshot) => ({
+				...snapshot,
+				unsent: withEntry(
+					snapshot.unsent ?? new Map(),
+					conversation,
+					(snapshot.unsent?.get(conversation) ?? []).filter((each) => each.message !== message),
+				),
+			}));
+			return { taken: true };
+		},
+		tryAllAgain: async () => {
+			update((snapshot) => ({ ...snapshot, unsent: new Map() }));
+			return { taken: true };
+		},
 		resetMemory: async (organization) => {
 			const refused = new URLSearchParams(window.location.search).get("qaTeamRefuse");
 			if (refused) return { taken: false, notice: { reason: refused } };

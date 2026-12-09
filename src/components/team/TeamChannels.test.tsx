@@ -109,6 +109,8 @@ function actions(): TeamChannelsActions {
 		createChannel: vi.fn(async () => ({ taken: true as const, conversation: "c-new" })),
 		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: "d" })),
 		resetMemory: vi.fn(async () => TAKEN),
+		tryAgain: vi.fn(async () => TAKEN),
+		tryAllAgain: vi.fn(async () => TAKEN),
 	};
 }
 

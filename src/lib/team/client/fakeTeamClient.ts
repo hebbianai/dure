@@ -14,6 +14,7 @@ import {
 	type TeamAnswer,
 	type TeamCommand,
 	type TeamRefused,
+	type TeamUnsentChange,
 	type TeamQuery,
 	type TeamRange,
 	type TeamWatched,
@@ -48,6 +49,8 @@ export interface FakeOrganization {
 	granted: readonly string[];
 	people: readonly TeamPrincipal[];
 	conversations: FakeConversation[];
+	/** Changes the person made that this host has not answered yet. */
+	unsent?: TeamUnsentChange[];
 }
 
 type Watcher = (watched: TeamWatched) => void;
@@ -66,6 +69,26 @@ const isRefused = (document: unknown): document is { refused: string } =>
 
 /** A host's refusal, as the device client hands it over. */
 const handed = (refusal: unknown): TeamRefused => readTeamError({ code: "team_refused", refusal });
+
+/** A kept change as the command it went as. */
+function sentAgain(kept: TeamUnsentChange): TeamCommand {
+	const author = { author: "", clientId: kept.message };
+	switch (kept.change) {
+		case "post":
+			return {
+				do: "post",
+				conversation: kept.conversation,
+				...(kept.thread === undefined ? {} : { thread: kept.thread }),
+				body: kept.body ?? "",
+				mentions: [],
+				clientId: kept.message,
+			};
+		case "edit":
+			return { do: "edit", conversation: kept.conversation, seq: kept.seq ?? 0, body: kept.body ?? "", target: author };
+		case "delete":
+			return { do: "delete", conversation: kept.conversation, seq: kept.seq ?? 0, target: author };
+	}
+}
 
 const refused = (reason: string, why?: unknown) => ({
 	refused: reason,
@@ -361,6 +384,29 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		// one to reset.
 		// The name this host gives in its hello: the one it was seeded with,
 		// and none for a workspace seeded without.
+		unsent: async (organization) => {
+			const org = held(organization);
+			return org ? structuredClone(org.unsent ?? []) : handed(refused("not_in_organization"));
+		},
+		tryAgain: async (organization, message) => {
+			const org = held(organization);
+			const kept = org?.unsent?.find((each) => each.message === message);
+			if (!org || !kept) return null;
+			org.unsent = org.unsent?.filter((each) => each !== kept);
+			const reply = structuredClone(run(org, org.workspace.principal, sentAgain(kept)));
+			return isRefused(reply) ? handed(reply) : readReplied({ reply, keyUse: "own" });
+		},
+		tryAllAgain: async (organization) => {
+			const org = held(organization);
+			if (!org) return handed(refused("not_in_organization"));
+			const all = org.unsent ?? [];
+			org.unsent = [];
+			let refusedHere = 0;
+			for (const kept of all) {
+				if (isRefused(run(org, org.workspace.principal, sentAgain(kept)))) refusedHere += 1;
+			}
+			return { answered: all.length - refusedHere, refused: refusedHere, unsent: 0 };
+		},
 		hello: async (organization) => {
 			const name = held(organization)?.workspace.name;
 			return name === undefined ? handed(refused("unavailable")) : { name };
