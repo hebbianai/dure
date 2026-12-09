@@ -95,8 +95,19 @@ impl Holder {
         }
     }
 
-    pub(super) fn id(&self) -> &str {
-        &self.id
+    /// Whether it has the places on the side.
+    pub(super) fn stands_aside(&self) -> bool {
+        self.class.stands_aside()
+    }
+
+    /// Whether this is the device `id` of `organization`, let in as a member or while
+    /// its join waited. One that was let in as removed is there to be told so.
+    pub(super) fn is_of(&self, organization: &str, id: &str) -> bool {
+        let let_in = matches!(
+            self.class,
+            Class::Team(TeamPlace::Member | TeamPlace::Waiting)
+        );
+        let_in && self.organization == organization && self.id == id
     }
 
     /// Whether this one has a place beside `others`.
@@ -150,8 +161,11 @@ const FLOOR: usize = 4;
 /// is room for four. With more, each has at most this many, whoever comes first.
 const FLOOR_ASIDE: usize = 2;
 
-/// Connections that were let go and whose threads have not ended yet.
-const LEAVING: usize = 4;
+/// Connections that were let go and whose threads have not ended yet. This many
+/// members' have given their places up already. Any more of them, and everyone else's,
+/// keep theirs until they have ended, so that whoever comes back again and again uses
+/// up no more threads than places.
+pub(super) const LEAVING: usize = 4;
 
 impl Budget {
     /// How many threads may serve connections, which bounds everything else. A
