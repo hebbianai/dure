@@ -1,12 +1,15 @@
 use dure_team::conversation::{Conversation, ConversationKind, Visibility};
-use dure_team::host::{Change, Happened, Reply};
-use dure_team::id::ResourceId;
+use dure_team::host::{Answer, Change, Command, Happened, Query, Reply, Served, answer};
+use dure_team::id::{DeviceId, KeystoreClass, PrincipalId, ResourceId};
+use dure_team::principal::Standing;
 
 use super::support::{
-    HARBOR, NOW, caller, channel, harbor, person_row, reading_roles, resource, set_row, stored,
+    HARBOR, NOW, caller, channel, harbor, person_row, principal, reading_roles, resource, set_row,
+    stored,
 };
 use crate::row;
-use crate::statement::{self as sql, ALL};
+use crate::statement::{self as sql, ALL, meter};
+use crate::store::TeamStore;
 
 /// Every statement finds its rows by an index and gets them in order from
 /// it. One that read a whole table, or sorted what it read, would cost more
@@ -208,4 +211,176 @@ async fn dropping_what_is_too_old_costs_the_same_however_much_stays() {
     let few = work().await;
     stored(&store, entries(2_000)).await.expect("stored");
     assert_eq!(work().await, few);
+}
+
+/// Puts on record people who were removed, numbered from `from` to `to`,
+/// straight into the table: their rows stay where they were.
+async fn removed(store: &TeamStore, from: usize, to: usize) {
+    store
+        .with(move |harbor| {
+            let put = "INSERT INTO principal (id, kind, standing, owner, expires_at_ms)
+                       VALUES (?1, 'person', ?2, NULL, NULL)";
+            let standing = row::name(&Standing::Removed).expect("a name");
+            for number in from..to {
+                let values = rusqlite::params![format!("prn-x{number:04}"), standing];
+                harbor.connection.execute(put, values).expect("someone");
+            }
+        })
+        .await;
+}
+
+/// Puts devices in use for `person`, numbered from `from` to `to`, straight
+/// into the table: what no change writes.
+async fn in_use(store: &TeamStore, person: &'static str, from: usize, to: usize) {
+    store
+        .with(move |harbor| {
+            let put = "INSERT INTO device (id, principal, standing, expires_at_ms, keystore)
+                       VALUES (?1, ?2, ?3, NULL, ?4)";
+            let standing = row::name(&Standing::Active).expect("a name");
+            for number in from..to {
+                let id = format!("dev-{person}-{number:03}");
+                let values = rusqlite::params![id, person, standing, KeystoreClass::OS_BOUND];
+                harbor.connection.execute(put, values).expect("a device");
+            }
+        })
+        .await;
+}
+
+/// A page of who is in a channel costs what that channel holds and what is
+/// asked of the fifty it looks at, and nothing besides. It costs the same with
+/// 2,000 private channels kept from the reader that share its members, with
+/// five times as many rows behind the page, and however many devices someone
+/// it passes over has in use: a question about someone is asked on none of
+/// their devices and then on at most eight ([`Host::may`]).
+#[tokio::test]
+async fn a_page_of_members_costs_the_same_whatever_else_there_is() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let mut private = channel("plans");
+    if let Command::CreateChannel { visibility, .. } = &mut private {
+        *visibility = Visibility::Private;
+    }
+    let made = store.run(caller("prn-mina", NOW), private).await;
+    let Ok(Reply::Conversation { id }) = made.expect("served") else {
+        panic!("a channel");
+    };
+    let on = resource("conversation", id.as_str());
+    // Theo and Zoe are in, and Theo's bot is seated. Rex was, and was
+    // removed. Eve's row holds on a device that is not hers, so she reads
+    // nowhere, and is asked about on each device of hers in use.
+    let mut eve = person_row("r-eve", "prn-eve", "conversation.member", on.clone());
+    eve.condition.devices = Some(vec![DeviceId::new("dev-mina").expect("a device id")]);
+    let mut rows = vec![
+        person_row("r-theo", "prn-theo", "conversation.member", on.clone()),
+        person_row("r-zoe", "prn-zoe", "conversation.member", on.clone()),
+        person_row("r-rex", "prn-rex", "conversation.member", on.clone()),
+        person_row("r-bot", "prn-bot", "agent.seat", on.clone()),
+        eve,
+    ];
+    // Rows of people who were removed, after everyone's but Zoe's.
+    let gone = |from: usize, to: usize| {
+        let on = on.clone();
+        (from..to).map(move |number| {
+            let who = format!("prn-x{number:04}");
+            person_row(&format!("r-{who}"), &who, "conversation.member", on.clone())
+        })
+    };
+    rows.extend(gone(0, 60));
+    removed(&store, 0, 300).await;
+    stored(&store, rows.into_iter().map(Change::AddRelation).collect())
+        .await
+        .expect("stored");
+    in_use(&store, "prn-eve", 0, 10).await;
+
+    let work = || {
+        let query = Query::ChannelMembers {
+            conversation: id.clone(),
+            after: None,
+            limit: 50,
+        };
+        store.serve(move |host, _| Served {
+            answer: Ok(meter::steps(|| {
+                answer(host, &caller("prn-theo", NOW), &query)
+            })),
+            changes: Vec::new(),
+            effects: Vec::new(),
+        })
+    };
+    let measured = |served: Result<Result<_, _>, _>| served.expect("served").expect("measured");
+    let (answered, steps) = measured(work().await);
+    let Ok(Answer::ChannelMembers(page)) = &answered else {
+        panic!("a page of members: {answered:?}");
+    };
+    let listed: Vec<&PrincipalId> = page
+        .members
+        .iter()
+        .map(|member| &member.principal)
+        .collect();
+    let (bot, mina, theo) = (
+        principal("prn-bot"),
+        principal("prn-mina"),
+        principal("prn-theo"),
+    );
+    assert_eq!(listed, [&bot, &mina, &theo]);
+    assert_eq!(page.next, Some(principal("prn-x0044")));
+    let first = (answered.clone(), steps);
+
+    // Private channels Theo is not in, with everyone else on the page in them.
+    let kept = (0..2_000).flat_map(|number| {
+        let id = format!("cnv-kept-{number:05}");
+        let elsewhere = resource("conversation", &id);
+        let channel = Change::PutConversation(Conversation {
+            id: ResourceId::new(id.clone()).expect("an id"),
+            kind: ConversationKind::Channel,
+            visibility: Visibility::Private,
+            name: Some(format!("kept-{number}")),
+            parties: None,
+            last_seq: 0,
+            purged_through: 0,
+        });
+        let who = [
+            "prn-mina",
+            "prn-zoe",
+            "prn-rex",
+            "prn-eve",
+            "prn-bot",
+            "prn-x0001",
+        ];
+        let rows = who.map(|person| {
+            let row = format!("r-{id}-{person}");
+            Change::AddRelation(person_row(
+                &row,
+                person,
+                "conversation.member",
+                elsewhere.clone(),
+            ))
+        });
+        let owners = format!("r-{id}-owners");
+        let owners = set_row(
+            &owners,
+            "organization.owner",
+            "conversation.moderator",
+            elsewhere,
+        );
+        std::iter::once(channel)
+            .chain(rows)
+            .chain([Change::AddRelation(owners)])
+    });
+    stored(&store, kept.collect()).await.expect("stored");
+    assert_eq!(
+        measured(work().await),
+        first,
+        "with channels kept from Theo"
+    );
+
+    let behind = gone(60, 300).map(Change::AddRelation).collect();
+    stored(&store, behind).await.expect("stored");
+    assert_eq!(
+        measured(work().await),
+        first,
+        "with more rows behind the page"
+    );
+
+    in_use(&store, "prn-eve", 10, 40).await;
+    assert_eq!(measured(work().await), first, "with more of Eve's devices");
 }

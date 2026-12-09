@@ -10,7 +10,9 @@
 use std::collections::HashMap;
 
 use dure_team::conversation::{Conversation, Message, Range};
-use dure_team::host::{Answer, Event, Listed, MessagePage, Query, MAX_PAGE_ITEMS};
+use dure_team::host::{
+    Answer, ChannelMembersPage, Event, Listed, MessagePage, Query, MAX_PAGE_ITEMS,
+};
 use dure_team::id::{Action, PrincipalId, ResourceId};
 use dure_team::resource::ResourceRef;
 
@@ -31,6 +33,8 @@ const MAX_CONVERSATIONS: usize = 4096;
 const READ: &str = "conversations.read.v1";
 const THREADS: &str = "threads.v1";
 const SIGNATURES: &str = "signatures.v1";
+/// What the host says who is in a conversation with.
+const MEMBERS: &str = "conversations.members.v1";
 
 /// The conversations the app knows, for each organization by record id.
 pub(super) type Conversations = HashMap<String, Known>;
@@ -216,6 +220,40 @@ impl DeviceClient {
                         dropped,
                         conflict,
                     },
+                    key_use: answered.key_use,
+                })
+            }
+            _ => Err(not_an_answer(answered.key_use)),
+        }
+    }
+
+    /// Who is in `conversation`, after `after`, as the host says: at most
+    /// `limit` and a page's worth, each with the roles of their own rows
+    /// there. That is the host's word, which nothing signs (D0 12). One the
+    /// app was not listed is not asked about.
+    pub fn channel_members(
+        &self,
+        kept: &Kept,
+        conversation: &ResourceId,
+        after: Option<PrincipalId>,
+        limit: usize,
+    ) -> Result<Answered<ChannelMembersPage>, Failed> {
+        self.conversation(kept, conversation)?;
+        let query = Query::ChannelMembers {
+            conversation: conversation.clone(),
+            after,
+            limit: most(limit),
+        };
+        let answered = self.query::<Answer>(kept, &[MEMBERS], &query)?;
+        match answered.document {
+            Answer::ChannelMembers(ChannelMembersPage { mut members, next }) => {
+                // After a cut, the next page starts after the last one kept.
+                let next = match cut(&mut members, limit, Keep::Oldest) {
+                    0 => next,
+                    _ => members.last().map(|member| member.principal.clone()),
+                };
+                Ok(Answered {
+                    document: ChannelMembersPage { members, next },
                     key_use: answered.key_use,
                 })
             }

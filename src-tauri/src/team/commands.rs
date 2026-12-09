@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use dure_team::conversation::{check_called, ConversationKind, Message, Range, Visibility};
-use dure_team::host::{Command, Event, Listed, Query, Refusal, Reply};
+use dure_team::host::{ChannelMembersPage, Command, Event, Listed, Query, Refusal, Reply};
 use dure_team::id::{Action, ClientId, OrgId, ResourceId};
 use dure_team::identity::Use;
 use dure_team::principal::Standing;
@@ -225,6 +225,8 @@ pub enum ShownAnswer {
     },
     Messages(ShownPage),
     Granted(Vec<Action>),
+    /// Who is in a conversation: the host's word.
+    ChannelMembers(ChannelMembersPage),
 }
 
 /// The messages of a page that may be shown, oldest first.
@@ -955,13 +957,14 @@ fn only_here(query: &Query, organization: &OrgId) -> bool {
 }
 
 /// Whether a window may read `query` for its person: the conversations, a
-/// conversation's or a thread's messages, and what the person may do. A
+/// conversation's or a thread's messages, who is in a conversation, and what
+/// the person may do. A
 /// search mixes conversations, and stays unread until its messages can be
 /// checked each in its own.
 fn person_reads(query: &Query) -> bool {
     let known = |range: &Range| !matches!(range, Range::Unknown);
     match query {
-        Query::Conversations { .. } | Query::Granted { .. } => true,
+        Query::Conversations { .. } | Query::Granted { .. } | Query::ChannelMembers { .. } => true,
         Query::Timeline { range, .. } | Query::Thread { range, .. } => known(range),
         Query::Hello
         | Query::Members { .. }
@@ -1307,6 +1310,16 @@ async fn query<R: Runtime>(
             Query::Granted { resource } => {
                 let read = client.granted(&kept, resource).map_err(failed)?;
                 (ShownAnswer::Granted(read.document), read.key_use)
+            }
+            Query::ChannelMembers {
+                conversation,
+                after,
+                limit,
+            } => {
+                let read = client
+                    .channel_members(&kept, &conversation, after, limit)
+                    .map_err(failed)?;
+                (ShownAnswer::ChannelMembers(read.document), read.key_use)
             }
             _ => return Err(TeamError::code(NOT_ALLOWED)),
         };

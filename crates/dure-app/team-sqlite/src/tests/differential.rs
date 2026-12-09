@@ -482,7 +482,7 @@ impl Script {
     fn query(&mut self, memory: &MemoryHost, asks: &Caller) -> Query {
         let (conversation, seq) = self.message();
         let limit = self.size();
-        match self.draw.below(9) {
+        match self.draw.below(10) {
             0..2 => Query::Conversations {
                 after: self.draw.one_in(3).then_some(conversation),
                 limit,
@@ -518,6 +518,11 @@ impl Script {
             },
             6..8 => Query::Watch {
                 cursor: self.cursor(memory, asks),
+                limit,
+            },
+            8 => Query::ChannelMembers {
+                conversation,
+                after: self.draw.one_in(3).then(|| self.person()),
                 limit,
             },
             _ => Query::Audit {
@@ -676,6 +681,7 @@ async fn the_same_requests_get_the_same_answers() {
         "Thread",
         "Granted",
         "Watch",
+        "ChannelMembers",
         "Audit",
     ] {
         let times = answered.get(query).copied().unwrap_or(0);

@@ -106,6 +106,8 @@ fn a_conversation_the_app_was_not_listed_is_not_read_or_looked_for() {
     ] {
         assert_eq!(read.unwrap_err().error, ClientError::UnknownConversation);
     }
+    let members = client.channel_members(&organization.member.kept, &general.id, None, 50);
+    assert_eq!(members.unwrap_err().error, ClientError::UnknownConversation);
     // Nothing was asked of the host: no read, and no search of its list.
     assert_eq!(asked(&host).len(), 1);
 }
@@ -808,4 +810,45 @@ fn a_cut_list_of_conversations_goes_on_after_the_last_one_kept() {
     // The host's next is past the one let go of: the next page starts after
     // the last one kept.
     assert_eq!(read.next, Some(design.id.clone()));
+}
+
+/// Who is in a conversation, as the host says, asked of a host that says
+/// it, with no more than a page and the window's limit: a cut page goes on
+/// after the last one kept.
+#[test]
+fn who_is_in_a_conversation_is_asked_with_its_feature_and_cut_to_the_limit() {
+    use dure_team::host::{ChannelMember, ChannelMembersPage};
+    use dure_team::id::RoleName;
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    host.seen();
+    let member = |id: &str| ChannelMember {
+        principal: PrincipalId::new(id).unwrap(),
+        roles: vec![RoleName::new("conversation.member").unwrap()],
+    };
+    let served = ChannelMembersPage {
+        members: vec![member("prn-mina"), member("prn-theo"), member("prn-zoe")],
+        next: Some(PrincipalId::new("prn-zoe").unwrap()),
+    };
+    host.then(opens(3, answered(Answer::ChannelMembers(served.clone()))));
+    let read = client
+        .channel_members(kept, &general.id, None, 200)
+        .unwrap()
+        .document;
+    assert_eq!(read, served);
+    let seen = host.seen();
+    let frame: Value = serde_json::from_slice(&seen.last().unwrap().frames[0]).unwrap();
+    assert_eq!(frame["document"]["read"], json!("channel_members"));
+    assert_eq!(frame["document"]["limit"], json!(MAX_PAGE_ITEMS));
+    assert_eq!(frame["requires"], json!(["conversations.members.v1"]));
+
+    host.then(opens(3, answered(Answer::ChannelMembers(served))));
+    let read = client
+        .channel_members(kept, &general.id, None, 2)
+        .unwrap()
+        .document;
+    assert_eq!(read.members, [member("prn-mina"), member("prn-theo")]);
+    assert_eq!(read.next, Some(PrincipalId::new("prn-theo").unwrap()));
 }
