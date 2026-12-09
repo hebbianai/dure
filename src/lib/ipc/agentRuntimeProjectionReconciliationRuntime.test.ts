@@ -148,6 +148,23 @@ function stableNative(
 	};
 }
 
+/** The local backend holds no runtime for the Agent. */
+function unmanagedObservation(
+	agent: Agent,
+): Extract<DureAgentRuntimeInspectResultV1, { state: "unmanaged" }> {
+	const routeAuthority = testDureBackendRouteAuthority(
+		"backend-1",
+		"generation-1",
+	);
+	return {
+		state: "unmanaged",
+		agentId: agent.id,
+		backend: routeAuthority.backend,
+		backendProfileId: routeAuthority.profileId,
+		routeAuthority,
+	};
+}
+
 function setAgents(
 	agents: Agent[],
 	projects: Project[] = [project()],
@@ -201,14 +218,7 @@ afterEach(() => {
 it("adopts a completed successor for an unmanaged retired source at startup", async () => {
 	const agent = nativeAgent();
 	setAgents([agent]);
-	const routeAuthority = stableNative(agent).routeAuthority;
-	const unmanaged = {
-		state: "unmanaged" as const,
-		agentId: agent.id,
-		backend: routeAuthority.backend,
-		backendProfileId: routeAuthority.profileId,
-		routeAuthority,
-	};
+	const unmanaged = unmanagedObservation(agent);
 	const { inspect, convergeUnmanaged, publish, runtime } = harness();
 	inspect.mockResolvedValue(unmanaged);
 	const target = { ...nativeAgent(2), id: agent.id };
@@ -228,37 +238,62 @@ it("adopts a completed successor for an unmanaged retired source at startup", as
 	runtime.stop();
 });
 
-it.each(["pending", "unavailable"])(
-	"revisits %s successor evidence without adding a timer or caching it as absent",
-	async (state) => {
-		const agent = nativeAgent();
-		setAgents([agent]);
-		const routeAuthority = stableNative(agent).routeAuthority;
-		const { inspect, convergeUnmanaged, publish, runtime } = harness();
-		inspect.mockResolvedValue({
-			state: "unmanaged",
-			agentId: agent.id,
-			backend: routeAuthority.backend,
-			backendProfileId: routeAuthority.profileId,
-			routeAuthority,
-		});
-		if (state === "pending") convergeUnmanaged.mockResolvedValueOnce(false);
-		else
-			convergeUnmanaged.mockRejectedValueOnce(
-				new Error("hmux_descriptor_unavailable"),
-			);
-		convergeUnmanaged.mockResolvedValue(true);
-		const retired = census([summary(agent, "exited")]);
-		publish(retired);
-		await vi.waitFor(() => expect(convergeUnmanaged).toHaveBeenCalledTimes(1));
-		publish(retired);
-		await vi.waitFor(() => expect(convergeUnmanaged).toHaveBeenCalledTimes(2));
-		publish(retired);
-		await Promise.resolve();
-		expect(convergeUnmanaged).toHaveBeenCalledTimes(2);
-		runtime.stop();
-	},
-);
+it("rereads pending successor evidence on its schedule without caching it as absent", async () => {
+	vi.useFakeTimers();
+	const agent = nativeAgent();
+	setAgents([agent]);
+	const { inspect, convergeUnmanaged, publish, runtime } = harness();
+	inspect.mockResolvedValue(unmanagedObservation(agent));
+	convergeUnmanaged.mockResolvedValue(false);
+	const retired = census([summary(agent, "exited")]);
+
+	publish(retired);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(convergeUnmanaged).toHaveBeenCalledOnce();
+	// Equal evidence during the wait joins the schedule instead of reading.
+	publish(retired);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(convergeUnmanaged).toHaveBeenCalledOnce();
+
+	// The first read and its six rereads all find the successor pending.
+	await vi.runAllTimersAsync();
+	expect(convergeUnmanaged).toHaveBeenCalledTimes(7);
+
+	// Hmux's next equal evidence asks again, and an adopted successor settles it.
+	convergeUnmanaged.mockResolvedValue(true);
+	publish(retired);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(convergeUnmanaged).toHaveBeenCalledTimes(8);
+	publish(retired);
+	await vi.runAllTimersAsync();
+	expect(convergeUnmanaged).toHaveBeenCalledTimes(8);
+	runtime.stop();
+});
+
+it("revisits unavailable successor evidence without adding a timer or caching it as absent", async () => {
+	vi.useFakeTimers();
+	const agent = nativeAgent();
+	setAgents([agent]);
+	const { inspect, convergeUnmanaged, publish, runtime, warn } = harness();
+	inspect.mockResolvedValue(unmanagedObservation(agent));
+	const unavailable = new Error("hmux_descriptor_unavailable");
+	convergeUnmanaged.mockRejectedValueOnce(unavailable);
+	const retired = census([summary(agent, "exited")]);
+
+	publish(retired);
+	await vi.runAllTimersAsync();
+	expect(convergeUnmanaged).toHaveBeenCalledOnce();
+	expect(warn).toHaveBeenCalledWith(unavailable);
+
+	// Hmux's next equal evidence asks again, and an adopted successor settles it.
+	publish(retired);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(convergeUnmanaged).toHaveBeenCalledTimes(2);
+	publish(retired);
+	await vi.runAllTimersAsync();
+	expect(convergeUnmanaged).toHaveBeenCalledTimes(2);
+	runtime.stop();
+});
 
 it("reconciles concurrent agents without another agent overtaking an inspection retry", async () => {
 	const agents = [nativeAgent(1), nativeAgent(2), nativeAgent(3)];
@@ -489,10 +524,6 @@ it("replays newer evidence that arrives behind an older in-flight snapshot", asy
 	const first = new Promise<DureAgentRuntimeInspectResultV1>((done) => {
 		resolve = done;
 	});
-	const routeAuthority = testDureBackendRouteAuthority(
-		"backend-1",
-		"generation-1",
-	);
 	const { inspect, projectRuntime, publish, runtime } = harness();
 	inspect
 		.mockReturnValueOnce(first)
@@ -501,13 +532,7 @@ it("replays newer evidence that arrives behind an older in-flight snapshot", asy
 
 	publish(census([retired]));
 	publish(census([{ ...retired, outputSeq: "1" }]));
-	resolve({
-		state: "unmanaged",
-		agentId: agent.id,
-		backend: routeAuthority.backend,
-		backendProfileId: "local",
-		routeAuthority,
-	});
+	resolve(unmanagedObservation(agent));
 
 	await vi.waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
 	await vi.waitFor(() => expect(projectRuntime).toHaveBeenCalledOnce());
@@ -581,17 +606,7 @@ it("does not collapse distinct census generations into one handled hint", async 
 	const agent = nativeAgent();
 	setAgents([agent]);
 	const { inspect, publish, runtime } = harness();
-	const routeAuthority = testDureBackendRouteAuthority(
-		"backend-1",
-		"generation-1",
-	);
-	inspect.mockResolvedValue({
-		state: "unmanaged",
-		agentId: agent.id,
-		backend: routeAuthority.backend,
-		backendProfileId: "local",
-		routeAuthority,
-	});
+	inspect.mockResolvedValue(unmanagedObservation(agent));
 	const firstFence = stopFenceFixture({ runnerInstance: "replacement-1" });
 	const secondFence = stopFenceFixture({ runnerInstance: "replacement-2" });
 
