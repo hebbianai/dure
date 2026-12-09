@@ -257,6 +257,8 @@ impl JoiningRecord {
             generation: self.generation,
             joined: Joined {
                 organization: joining.organization.clone(),
+                // As the person saw it when they chose to join (K2's field).
+                name: joining.organization_name.clone(),
                 host: joining.host.clone(),
                 root_key: joining.root_key,
                 principal: named.principal.clone(),
