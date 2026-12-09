@@ -445,11 +445,12 @@ impl Organizations {
         }
     }
 
-    /// Clears `chain` for a reset: its link in the record goes to nothing
-    /// first, then its files, and its key is made anew, so nothing tagged
+    /// Clears `chain` for a reset: its key goes first, then its link in the
+    /// record, then its files, and a new key is made, so nothing tagged
     /// under the old one reads as this chain's. A stop on the way leaves a
-    /// chain that is cleared at its next reading, or one the reset is made
-    /// again for. The other chain is never touched.
+    /// chain without its key: while the record counts a save, one that does
+    /// not hold, which the reset is made again for; after, one that is
+    /// cleared at its next reading. The other chain is never touched.
     pub(in crate::team) fn reset_chain(
         &self,
         kept: &Kept,
@@ -457,6 +458,8 @@ impl Organizations {
     ) -> Result<(), RecordError> {
         let _lock = self.lock(Lock::Write)?;
         self.tidy();
+        Seal::remove(&self.keystore, &kept.id, chain.seal()).map_err(RecordError::Keystore)?;
+        crash_point("chain key removed");
         let current = self.open(&kept.id)?;
         self.set_mark(current, chain, HeldMark::default())?;
         crash_point("chain reset");
@@ -465,7 +468,6 @@ impl Organizations {
         remove(base)?;
         remove(journal)?;
         sync_directory(&self.directory)?;
-        Seal::remove(&self.keystore, &kept.id, chain.seal()).map_err(RecordError::Keystore)?;
         Seal::add(&self.keystore, &kept.id, chain.seal()).map_err(RecordError::Keystore)?;
         Ok(())
     }
