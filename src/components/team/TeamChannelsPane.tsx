@@ -23,6 +23,7 @@ import {
 import { organizationControls } from "@/lib/team/grantedControls";
 import { teamPrincipalLine } from "@/lib/team/principalLine";
 import { settle } from "@/lib/team/teamNotices";
+import { workspaceLabel } from "@/lib/team/workspaceLabel";
 import { cn } from "@/lib/utils";
 
 /** The host counts mentions up to 100; more reads as "99+". */
@@ -33,7 +34,7 @@ function WorkspaceSwitcher({ menu }: { menu?: ReactNode }) {
 	const { organization, selectOrganization } = useChannelsSelection();
 	const name = (id: string) => {
 		const each = snapshot.organizations.find((org) => org.id === id);
-		return each?.personal ? t("team.workspace.personal") : (each?.name ?? id);
+		return each ? workspaceLabel(each) : id;
 	};
 	const mentionsIn = (id: string) =>
 		(snapshot.conversations.get(id) ?? []).reduce((sum, each) => sum + each.mentions, 0);
