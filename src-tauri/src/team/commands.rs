@@ -235,6 +235,8 @@ pub struct TeamState {
     in_flight: Mutex<HashMap<String, usize>>,
     /// When each organization's watch was last started anew.
     started: Mutex<HashMap<String, Instant>>,
+    /// The token the next subscription is given.
+    tokens: std::sync::atomic::AtomicU64,
 }
 
 /// One call under way for an organization, until it is dropped.
@@ -264,7 +266,14 @@ struct Device {
 #[derive(Default)]
 struct Shared {
     stop: WatchStop,
-    pages: Mutex<Vec<(String, Channel<TeamWatchNews>)>>,
+    pages: Mutex<Vec<Subscriber>>,
+}
+
+/// A page that asked for a watch's news, by the token it was given.
+struct Subscriber {
+    page: String,
+    token: u64,
+    channel: Channel<TeamWatchNews>,
 }
 
 impl Shared {
@@ -272,14 +281,17 @@ impl Shared {
     /// whether any is left.
     fn tell(&self, news: &TeamWatchNews) -> bool {
         let mut pages = lock(&self.pages);
-        pages.retain(|(_, channel)| channel.send(news.clone()).is_ok());
+        pages.retain(|subscriber| subscriber.channel.send(news.clone()).is_ok());
         !pages.is_empty()
     }
 
-    /// Lets `page` go. Says whether any is left.
-    fn leave(&self, page: &str) -> bool {
+    /// Lets `page` go: its subscription named `token`, or all of them.
+    /// Says whether any is left.
+    fn leave(&self, page: &str, token: Option<u64>) -> bool {
         let mut pages = lock(&self.pages);
-        pages.retain(|(held, _)| held != page);
+        pages.retain(|subscriber| {
+            subscriber.page != page || token.is_some_and(|token| subscriber.token != token)
+        });
         !pages.is_empty()
     }
 }
@@ -325,19 +337,30 @@ impl TeamState {
     /// when there is none yet; otherwise the page joins the one there is. A
     /// watch is not started anew sooner than [`RESTART_FLOOR`] after the
     /// last one.
+    /// The subscription is named by the token it gives back, and replaces the
+    /// page's earlier one for the organization.
     fn subscribe(
         &self,
         organization: &OrgId,
         page: &str,
         channel: Channel<TeamWatchNews>,
         now: Instant,
-    ) -> Result<Option<Arc<Shared>>, TeamError> {
+    ) -> Result<(u64, Option<Arc<Shared>>), TeamError> {
+        let token = self
+            .tokens
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        let subscriber = Subscriber {
+            page: page.to_owned(),
+            token,
+            channel,
+        };
         let mut watches = lock(&self.watches);
         if let Some(shared) = watches.get(organization.as_str()) {
             let mut pages = lock(&shared.pages);
-            pages.retain(|(held, _)| held != page);
-            pages.push((page.to_owned(), channel));
-            return Ok(None);
+            pages.retain(|held| held.page != page);
+            pages.push(subscriber);
+            return Ok((token, None));
         }
         let mut started = lock(&self.started);
         if started
@@ -348,9 +371,34 @@ impl TeamState {
         }
         started.insert(organization.as_str().to_owned(), now);
         let shared = Arc::new(Shared::default());
-        lock(&shared.pages).push((page.to_owned(), channel));
+        lock(&shared.pages).push(subscriber);
         watches.insert(organization.as_str().to_owned(), Arc::clone(&shared));
-        Ok(Some(shared))
+        Ok((token, Some(shared)))
+    }
+
+    /// [`Self::subscribe`] for the page of `generation`, which has to be the
+    /// window's page now (`current`, the transcript follows' count): one
+    /// asked for by a page that has since loaded again is refused, also when
+    /// it loads again while this subscribes.
+    fn subscribe_page(
+        &self,
+        organization: &OrgId,
+        page: &str,
+        generation: u64,
+        channel: Channel<TeamWatchNews>,
+        now: Instant,
+        current: impl Fn(&str) -> Option<u64>,
+    ) -> Result<(u64, Option<Arc<Shared>>), TeamError> {
+        let stale = || TeamError::code(NOT_ALLOWED);
+        if current(page) != Some(generation) {
+            return Err(stale());
+        }
+        let (token, shared) = self.subscribe(organization, page, channel, now)?;
+        if current(page) != Some(generation) {
+            self.unsubscribe(page, organization.as_str(), token);
+            return Err(stale());
+        }
+        Ok((token, shared))
     }
 
     /// A watch ended: it is let go, unless a newer one took its place.
@@ -364,13 +412,13 @@ impl TeamState {
         }
     }
 
-    /// `page` no longer wants the news of `organization`. A watch no page
-    /// wants ends.
-    fn unsubscribe(&self, page: &str, organization: &str) {
+    /// `page`'s subscription `token` to `organization` ends; an older token
+    /// than the page's newest ends nothing. A watch no page wants ends.
+    fn unsubscribe(&self, page: &str, organization: &str, token: u64) {
         let mut watches = lock(&self.watches);
         let unwanted = watches
             .get(organization)
-            .is_some_and(|shared| !shared.leave(page));
+            .is_some_and(|shared| !shared.leave(page, Some(token)));
         if unwanted {
             if let Some(shared) = watches.remove(organization) {
                 shared.stop.stop();
@@ -385,7 +433,7 @@ impl TeamState {
             let mut watches = lock(&self.watches);
             let organizations: Vec<String> = watches
                 .iter()
-                .filter(|(_, shared)| !shared.leave(page))
+                .filter(|(_, shared)| !shared.leave(page, None))
                 .map(|(organization, _)| organization.clone())
                 .collect();
             organizations
@@ -604,18 +652,24 @@ async fn watch<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
     organization: String,
+    generation: u64,
     on_news: Channel<TeamWatchNews>,
-) -> Result<(), TeamError> {
+) -> Result<u64, TeamError> {
     let page = caller(&webview)?;
     let organization_id = organization_id(&organization)?;
     let organization = organization_id.as_str().to_owned();
     // Held before anything waits, so that a page that loads again or closes
-    // meanwhile ends it.
-    let Some(shared) =
-        app.state::<TeamState>()
-            .subscribe(&organization_id, &page, on_news, Instant::now())?
-    else {
-        return Ok(());
+    // meanwhile ends it, and only for the page that is there now.
+    let (token, shared) = app.state::<TeamState>().subscribe_page(
+        &organization_id,
+        &page,
+        generation,
+        on_news,
+        Instant::now(),
+        |page| dure_agent_transcripts::follow::page_generation(page).ok(),
+    )?;
+    let Some(shared) = shared else {
+        return Ok(token);
     };
     let found = blocking(app.clone(), {
         let organization = organization.clone();
@@ -710,7 +764,7 @@ async fn watch<R: Runtime>(
         app.state::<TeamState>().ended(&organization, &shared);
         return Err(TeamError::code(UNAVAILABLE));
     }
-    Ok(())
+    Ok(token)
 }
 
 /// The calling window asks no more for an organization's news. A watch no
@@ -720,13 +774,29 @@ async fn watch_stop<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
     organization: String,
+    token: u64,
 ) -> Result<(), TeamError> {
     let page = caller(&webview)?;
     if let Ok(organization) = OrgId::new(organization) {
         app.state::<TeamState>()
-            .unsubscribe(&page, organization.as_str());
+            .unsubscribe(&page, organization.as_str(), token);
     }
     Ok(())
+}
+
+/// A page ended on its own: its web content process stopped. Its watches
+/// end as when it loads again.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "only macOS tells of a web content process that ended"
+    )
+)]
+pub(crate) fn end_page<R: Runtime>(app: &AppHandle<R>, page: &str) {
+    if let Some(state) = app.try_state::<TeamState>() {
+        state.stop_page(page);
+    }
 }
 
 /// What the host says of an organization: its name, this device's standing
