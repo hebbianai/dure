@@ -427,8 +427,10 @@ fn about(request: Request<'_>) -> Option<PrincipalId> {
         Command::AnswerJoin { principal, .. } | Command::RefuseJoin { principal } => {
             Some(principal.clone())
         }
+        // Whom the entry lets in or takes out, also one given back to a host.
         Command::ConfirmMember { certificate: entry }
-        | Command::RemoveMember { statement: entry } => match &entry.statement.change {
+        | Command::RemoveMember { statement: entry }
+        | Command::ExtendLog { entry, .. } => match &entry.statement.change {
             identity::Change::Member { member, .. } => Some(member.principal.clone()),
             identity::Change::Removal { departed, .. } | identity::Change::Leave { departed } => {
                 Some(departed.principal.clone())
