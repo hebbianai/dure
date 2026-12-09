@@ -450,8 +450,9 @@ get` on the same backend. For default credentials, pass `--account default` and
 omit `--credential-generation`.
 
 Automatic recovery is a separate opt-in backend policy. `dure recovery --help`
-describes `get`, revision-fenced `put`, and read-only `status AGENT_ID`. The policy
-uses only explicitly allowed accounts; configuring it may require Dure Pro.
+describes `get`, revision-fenced `put`, and read-only `status AGENT` (a name or
+ID, selected as `dure runs` selects it). The policy uses only explicitly allowed
+accounts; configuring it may require Dure Pro.
 Never enable it or select additional accounts without the user's authorization.
 When recovery will continue an agent by itself after its usage limit resets,
 `dure ls` shows when in `CONTINUES` (`in 2h 10m`). Input sent before then takes

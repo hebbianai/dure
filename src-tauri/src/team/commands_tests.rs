@@ -271,7 +271,7 @@ fn channel(told: &Arc<Mutex<Vec<String>>>, open: bool) -> Channel<TeamWatchNews>
 
 #[test]
 fn one_watch_per_organization_tells_every_page_that_asked() {
-    let state = TeamState::default();
+    let (_home, state) = state();
     let (main, clone) = (Arc::default(), Arc::default());
     let shared = state
         .subscribe(&org("org-harbor"), "main", channel(&main, true), now())
@@ -296,7 +296,7 @@ fn one_watch_per_organization_tells_every_page_that_asked() {
 
 #[test]
 fn a_page_that_loads_again_or_closes_ends_only_what_it_alone_wanted() {
-    let state = TeamState::default();
+    let (_home, state) = state();
     let told = Arc::default();
     let harbor = state
         .subscribe(&org("org-harbor"), "main", channel(&told, true), now())
@@ -354,7 +354,7 @@ fn only_the_channels_windows_reach_the_team_commands() {
 
 #[test]
 fn an_organization_has_at_most_eight_calls_under_way() {
-    let state = TeamState::default();
+    let (_home, state) = state();
     let harbor = org("org-harbor");
     let flights: Vec<_> = (0..MAX_IN_FLIGHT)
         .map(|_| state.take_off(&harbor).unwrap())
@@ -368,7 +368,7 @@ fn an_organization_has_at_most_eight_calls_under_way() {
 
 #[test]
 fn a_watch_is_not_started_anew_sooner_than_the_floor() {
-    let state = TeamState::default();
+    let (_home, state) = state();
     let told = Arc::default();
     let at = Instant::now();
     let first = state
@@ -428,7 +428,10 @@ fn a_command_says_nothing_the_signed_one_does_not() {
 fn a_window_a_page_names_like_a_full_window_is_not_a_caller() {
     use crate::full_window::test_support::{self, create_window, invoke, window};
 
-    let app = test_support::app(tauri::test::mock_builder().plugin(plugin()));
+    let home = tempfile::tempdir().unwrap();
+    let app = test_support::app(
+        tauri::test::mock_builder().plugin(plugin_in(Root::At(home.path().to_path_buf()))),
+    );
     let main = app.get_webview_window("main").unwrap();
     assert_eq!(caller(main.as_ref()), Ok("main".to_owned()));
 
@@ -636,4 +639,24 @@ fn a_removal_the_hosts_own_log_does_not_show_is_a_conflict_and_the_workspace_sta
         .find(organization.id())
         .unwrap()
         .is_some());
+}
+
+/// A team state whose records are in a directory of its own.
+fn state() -> (tempfile::TempDir, TeamState) {
+    let home = tempfile::tempdir().unwrap();
+    let state = TeamState::new(Root::At(home.path().to_path_buf()));
+    (home, state)
+}
+
+#[test]
+fn the_plugin_keeps_its_records_and_tidies_only_where_it_is_told() {
+    use crate::full_window::test_support;
+    let home = tempfile::tempdir().unwrap();
+    let app = test_support::app(
+        tauri::test::mock_builder().plugin(plugin_in(Root::At(home.path().to_path_buf()))),
+    );
+    let device = app.state::<TeamState>().device().unwrap();
+    assert!(device.organizations.directory().starts_with(home.path()));
+    // Where no record was ever kept, tidying at start made nothing.
+    assert!(!device.organizations.directory().exists());
 }

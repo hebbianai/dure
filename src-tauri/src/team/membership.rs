@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dure_team::host::{Answer, Hello, Query, Refusal};
 use dure_team::identity::{
-    Broken, DeviceCertificate, LogEntry, Membership, MembershipLog, PersonRef, Seen, Trust,
+    Broken, DeviceCertificate, LogEntry, LogHead, Membership, MembershipLog, PersonRef, Seen, Trust,
 };
 use serde_json::Value;
 
@@ -35,9 +35,9 @@ const MAX_PAGES: usize = 400;
 
 /// The log the app follows for one organization, as far as it was read.
 pub(super) struct Followed {
-    log: MembershipLog,
+    pub(super) log: MembershipLog,
     /// The certificates of members' devices that came with the log.
-    devices: Vec<DeviceCertificate>,
+    pub(super) devices: Vec<DeviceCertificate>,
     /// The entries of the log, from its first: read again with what another
     /// program saved.
     entries: Vec<LogEntry>,
@@ -53,6 +53,10 @@ pub enum Why {
     /// What the app has seen would pass what its record can keep: a host
     /// that grows it with entries that change nothing.
     TooMuchSeen,
+    /// The host's log does not reach the newest entry this app followed, or
+    /// has another entry there: it went back, or shows another history. What
+    /// it served is incomplete, not the log's end.
+    Behind,
 }
 
 /// The most of `Seen` a reading lets grow, written: well under what a
@@ -116,6 +120,13 @@ impl SeenBudget {
             }
         }
         Ok(())
+    }
+}
+
+impl Followed {
+    /// The number of the newest entry of the log.
+    pub(super) fn log_head(&self) -> u64 {
+        self.log.head().seq
     }
 }
 
@@ -224,6 +235,7 @@ impl DeviceClient {
         // that nothing one of them saw makes what the other did not count.
         let began_with = followed.began_with.clone();
         let mut again = None;
+        let mut behind = false;
         self.organizations
             .update_progress(kept, |progress| {
                 if progress.seen != began_with {
@@ -234,6 +246,16 @@ impl DeviceClient {
                 } else {
                     progress.seen = followed.log.seen().clone();
                 }
+                // The newest entry this app followed, in the same write: a log
+                // that does not reach it, or has another entry there, shows
+                // less than the app saw, and the newest stays as it was.
+                let log = again.as_ref().unwrap_or(&followed.log);
+                let known = progress.head;
+                let reaches = known == LogHead::START || log.hash_at(known.seq) == Some(known.hash);
+                if reaches {
+                    progress.head = log.head();
+                }
+                behind = !reaches;
             })
             .map_err(ClientError::from)?;
         if let Some(log) = again {
@@ -261,6 +283,11 @@ impl DeviceClient {
         Ok(match read.broken {
             _ if conflict => Reading::Conflict { head },
             Some(why) => Reading::Broken { head, why },
+            // Not the log's end: what the host did not serve.
+            None if behind => Reading::Broken {
+                head,
+                why: Why::Behind,
+            },
             None => Reading::Read { head },
         })
     }
@@ -319,21 +346,36 @@ impl DeviceClient {
                 },
             };
             let read = budget.extend(log, joined, keys, entries.iter().map(|(entry, _)| entry));
-            // Only the entries that held, and their members' certificates.
+            // Only the entries this reading took, once each, and the
+            // certificates that came with them.
             let head = log.head().seq;
             if let Some((devices, held)) = kept_with.as_mut() {
+                let mut through = after;
                 for (entry, device) in entries {
-                    if entry.statement.seq <= head {
+                    let seq = entry.statement.seq;
+                    let taken = seq == through + 1
+                        && seq <= head
+                        && entry
+                            .hash(&joined.organization)
+                            .is_some_and(|hash| log.hash_at(seq) == Some(hash));
+                    if taken {
                         devices.extend(device);
                         held.push(entry);
+                        through = seq;
                     }
                 }
             }
             if let Err(error) = read {
                 pages.broken = Some(error);
-                // Entries that do not continue the log decide nothing, and
-                // the proof that came with them neither (11).
-                if revoked {
+                // Entries that do not hold decide nothing, and the proof that
+                // came with them neither (11). Entries of another history, or
+                // past a gap, are a host that went back: the log from its
+                // first entry decides.
+                let parted = matches!(
+                    error,
+                    Why::Entry(Broken::OutOfOrder { .. } | Broken::OtherHistory { .. })
+                );
+                if revoked && !parted {
                     pages.proof = None;
                     pages.revoked_broke = true;
                 }
@@ -380,7 +422,7 @@ impl DeviceClient {
 
     /// The log this app follows for `kept`, read with what the record has
     /// seen. Every client over one directory of records shares it.
-    fn followed(&self, kept: &Kept) -> Result<Arc<Mutex<Followed>>, Failed> {
+    pub(super) fn followed(&self, kept: &Kept) -> Result<Arc<Mutex<Followed>>, Failed> {
         let mut logs = lock(&self.home.logs);
         if let Some(followed) = logs.get(kept.id()) {
             return Ok(Arc::clone(followed));

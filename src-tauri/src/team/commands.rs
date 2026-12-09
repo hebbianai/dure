@@ -150,6 +150,7 @@ impl From<Failed> for TeamError {
             ClientError::TooLarge => (TOO_LARGE, None),
             ClientError::Frame => (HOST_ERROR, None),
             ClientError::Hub(_) => (UNREACHABLE, None),
+            ClientError::Removed => (REMOVED, None),
             // Read as the core's refusal, which keeps only its reason. One
             // that is not a refusal at all is the host's error.
             ClientError::Refused(document) => match serde_json::from_value::<Refusal>(document) {
@@ -227,10 +228,20 @@ impl From<WatchEnd> for TeamWatchNews {
     }
 }
 
-/// The team space's state in the app: this device's records, made on first
-/// use, and the watches the windows asked for.
-#[derive(Default)]
+/// Where this device's records are.
+pub(crate) enum Root {
+    /// The app's home, found when the records are first used.
+    App,
+    /// A directory of its own: a test's, so that no test reads or changes
+    /// the records, keys or keystore of the person who runs it.
+    #[cfg(test)]
+    At(std::path::PathBuf),
+}
+
+/// The team space's state in the app: this device's records under `root`,
+/// made on first use, and the watches the windows asked for.
 pub struct TeamState {
+    root: Root,
     device: Mutex<Option<Arc<Device>>>,
     /// One per organization, by its id: the host ends the older of two. Its
     /// news goes to every page that asked for it.
@@ -289,6 +300,16 @@ impl Shared {
 }
 
 impl TeamState {
+    fn new(root: Root) -> Self {
+        Self {
+            root,
+            device: Mutex::default(),
+            watches: Mutex::default(),
+            in_flight: Mutex::default(),
+            started: Mutex::default(),
+        }
+    }
+
     /// This device's records. One that could not be made is tried again at
     /// the next call: a keystore can be locked for a while.
     fn device(&self) -> Result<Arc<Device>, TeamError> {
@@ -297,7 +318,15 @@ impl TeamState {
             return Ok(Arc::clone(device));
         }
         let unavailable = |_| TeamError::code(UNAVAILABLE);
-        let (root, _) = crate::app_home::app_root_resolution().map_err(unavailable)?;
+        let root = match &self.root {
+            Root::App => {
+                crate::app_home::app_root_resolution()
+                    .map_err(unavailable)?
+                    .0
+            }
+            #[cfg(test)]
+            Root::At(root) => root.clone(),
+        };
         let keystore = Keystore::for_app_root(&root).map_err(|_| TeamError::code(UNAVAILABLE))?;
         let organizations = Organizations::new(&root, keystore);
         let made = Arc::new(Device {
@@ -900,14 +929,30 @@ fn fresh_client_id() -> Result<ClientId, TeamError> {
     ClientId::new(format!("dc-{hex}")).map_err(|_| TeamError::code(UNAVAILABLE))
 }
 
-/// The plugin, with its state and the end of a window's watches.
+/// The plugin, with its state and the end of a window's watches, over the
+/// records in the app's home.
 pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
+    plugin_in(Root::App)
+}
+
+/// The plugin, with its records under `root`. As it is set up, it finishes
+/// what a drop cut short left there, on a thread of its own.
+fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
     Builder::new(NAME)
         .invoke_handler(tauri::generate_handler![
             workspaces, command, told, watch, watch_stop, hello
         ])
-        .setup(|app, _api| {
-            app.manage(TeamState::default());
+        .setup(move |app, _api| {
+            app.manage(TeamState::new(root));
+            // What a drop cut short left goes now, off the launch's way.
+            let app = app.clone();
+            let _ = std::thread::Builder::new()
+                .name("team-tidy".into())
+                .spawn(move || {
+                    if let Ok(device) = app.state::<TeamState>().device() {
+                        let _ = device.organizations.tidy_at_start();
+                    }
+                });
             Ok(())
         })
         .on_page_load(|webview, payload| {

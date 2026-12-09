@@ -17,7 +17,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use dure_team::id::{DeviceId, KeystoreClass, OrgId, PrincipalId};
-use dure_team::identity::{KeyUses, PublicKey, Seen};
+use dure_team::identity::{KeyUses, LogHead, PublicKey, Seen};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -75,7 +75,7 @@ pub struct Host {
 }
 
 /// What moves while the device takes part.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Progress {
     /// What it knows of how often its device key proved itself.
@@ -89,6 +89,22 @@ pub struct Progress {
     /// log it read (D0 4.1). It only grows, and it is read with every log
     /// the app reads from then on.
     pub seen: Seen,
+    /// The newest entry of the log this app followed. A host whose log does
+    /// not reach it, or has another entry there, shows less than this app
+    /// saw: its reading is not the log's end.
+    pub head: LogHead,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self {
+            uses: KeyUses::default(),
+            noticed: 0,
+            told: 0,
+            seen: Seen::default(),
+            head: LogHead::START,
+        }
+    }
 }
 
 impl Progress {
@@ -417,6 +433,20 @@ impl Organizations {
             return Err(RecordError::Keystore(error));
         }
         crash_point("committed");
+        Ok(())
+    }
+
+    /// Finishes, under the write lock, what a stopped drop or add left: the
+    /// keys and files of forgotten records, and marked seals. The app does
+    /// it once as it starts, so that no private key of a forgotten record
+    /// waits in the keystore for some later write. Makes nothing where no
+    /// record was ever kept.
+    pub fn tidy_at_start(&self) -> Result<(), RecordError> {
+        if absent(&self.directory)? {
+            return Ok(());
+        }
+        let _lock = self.lock(Lock::Write)?;
+        self.tidy();
         Ok(())
     }
 
@@ -1337,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn a_forget_seals_its_change_and_a_drop_cut_short_takes_the_keys_at_the_next_write() {
+    fn a_forget_seals_its_change_and_a_drop_cut_short_takes_the_keys_as_the_app_starts() {
         let (_temporary, organizations) = home();
         let keys = super::super::keys::OrganizationKeys::generate(&organizations.keystore).unwrap();
         let kept = organizations
@@ -1363,8 +1393,9 @@ mod tests {
             .read(Item::Key(keys.person()))
             .is_ok());
 
-        // The next write drops what is left: the keys first.
-        organizations.add(joined("org-cove")).unwrap();
+        // The app starts again: what is left goes, the keys first, with no
+        // other write.
+        organizations.tidy_at_start().unwrap();
         for key in [keys.person(), keys.device()] {
             assert_eq!(
                 organizations.keystore.read(Item::Key(key)).err(),
@@ -1375,6 +1406,13 @@ mod tests {
             .find(&OrgId::new("org-harbor").unwrap())
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn tidying_at_start_makes_nothing_where_no_record_was_kept() {
+        let (_temporary, organizations) = home();
+        organizations.tidy_at_start().unwrap();
+        assert!(!organizations.directory().exists());
     }
 
     #[test]
@@ -1995,6 +2033,7 @@ mod tests {
                         "noticed": 0,
                         "told": 0,
                         "seen": { "tookEffect": [], "passedOver": [], "gone": [], "named": [] },
+                        "head": { "seq": 0, "hash": "0".repeat(64) },
                     },
                 },
                 "seal": null,

@@ -14,6 +14,7 @@ mod keys;
 mod keystore;
 mod management;
 mod membership;
+mod messages;
 mod presence;
 mod record;
 mod seal;
@@ -29,6 +30,7 @@ pub use management::{
     AnsweredJoin, Management, MessageAuthor, ModeratedMessage, NotManaged, SealedState,
 };
 pub use membership::{Reading, Why};
+pub use messages::{Checked, Shown};
 pub use presence::PresenceError;
 pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};
 pub use watch::{WatchEnd, WatchNews, WatchStop};

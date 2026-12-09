@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dure_team::admission::{
     AGENT_RUN, Counter, CounterKey, LIMITS, Limit, LimitPlace, MEMBER_ALERTS, MEMBER_CHANGES,
+    MEMBER_MARKS, MEMBER_WRITES, ORGANIZATION_EVENTS,
 };
 use dure_team::audit::{AUDIT_WINDOW_MS, AuditRecord, GENESIS, seal, window};
 use dure_team::conversation::{
@@ -1023,9 +1024,19 @@ fn host_lookups(
         }
     }
     for person in people() {
-        let key = CounterKey::of(&MEMBER_ALERTS, Some(&person), None);
-        assert_eq!(store.counter(&key), memory.counter(&key));
+        for spec in [&MEMBER_ALERTS, &MEMBER_WRITES, &MEMBER_MARKS] {
+            let key = CounterKey::of(spec, Some(&person), None);
+            assert_eq!(store.counter(&key), memory.counter(&key));
+        }
+        for limit in SIZES {
+            assert_eq!(
+                store.channels_made(&person, limit),
+                memory.channels_made(&person, limit)
+            );
+        }
     }
+    let events = CounterKey::of(&ORGANIZATION_EVENTS, None, None);
+    assert_eq!(store.counter(&events), memory.counter(&events));
 
     let head = store.log_head();
     assert_eq!(head, memory.log_head());
@@ -1128,6 +1139,16 @@ async fn what_happened_is_kept_for_as_long_as_a_watcher_may_need_it() {
         let [oldest, newest, count] = found.await.map(i64::cast_unsigned);
         (oldest, newest, count)
     };
+    // It is more than one person writes in a while.
+    let much = Change::SetLimit {
+        limit: LimitKind::new(MEMBER_WRITES.kind).expect("a limit"),
+        place: LimitPlace::Organization,
+        to: Some(Limit {
+            max: 10_000,
+            ..MEMBER_WRITES.default
+        }),
+    };
+    both.apply(vec![much]).await;
     let first = watch(&both, NOW, None).await;
     assert!(first.gap);
     for number in 0..POSTS {

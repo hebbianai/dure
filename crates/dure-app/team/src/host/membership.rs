@@ -2,6 +2,7 @@
 
 use super::decide::Draft;
 use super::{Change, Refusal, Reply};
+use crate::admission::MEMBER_CHANNELS;
 use crate::conversation::{Conversation, ConversationKind, Visibility, check_name, dm_parties};
 use crate::id::{ClientId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
@@ -90,6 +91,8 @@ impl Draft<'_> {
         if self.host.facts.channel_named(name).is_some() {
             return Err(Refusal::NameTaken);
         }
+        let made = self.channel_gate(&MEMBER_CHANNELS, &actor.principal);
+        self.admitted(&made, 1)?;
         let id = &self.ids.conversation();
         self.changes.push(Change::Requested {
             by: actor.principal.clone(),
