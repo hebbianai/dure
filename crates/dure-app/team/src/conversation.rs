@@ -542,9 +542,10 @@ fn joins_letters(character: char) -> bool {
     matches!(character, '\u{200c}'..='\u{200d}' | '\u{fe00}'..='\u{fe0f}')
 }
 
-/// Why a channel name is not acceptable. A name is one line.
+/// Why a channel name is not acceptable: it is called as a person or an
+/// organization is, so it shows everything it holds.
 pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
-    check_line(name, MAX_NAME_BYTES)
+    check_called(name)
 }
 
 /// What a name looks like: its skeleton by Unicode's UTS 39, the same for two
