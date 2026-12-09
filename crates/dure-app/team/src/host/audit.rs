@@ -462,8 +462,12 @@ mod tests {
                 "create_channel" | "open_dm" | "join" | "leave" | "add_member" => {
                     vec!["conversations.manage.v1"]
                 }
-                "post" if document["thread"].is_null() => vec!["messages.post.v1"],
-                "post" => vec!["messages.post.v1", "threads.v1"],
+                "post" => {
+                    let more = [("thread", "threads.v1"), ("mentions", "mentions.people.v1")];
+                    let more = more.iter().filter(|(field, _)| !document[field].is_null());
+                    let posts = std::iter::once("messages.post.v1");
+                    posts.chain(more.map(|(_, feature)| *feature)).collect()
+                }
                 "edit" | "delete" => vec!["messages.post.v1"],
                 "react" => vec!["reactions.v1"],
                 "mark_read" => vec!["read_state.v1"],
@@ -558,6 +562,10 @@ mod tests {
             (
                 json!({"do": "post", "conversation": there, "thread": 1, "body": "x", "clientId": "c"}),
                 recorded("thread.reply", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "post", "conversation": there, "body": "x", "mentions": ["prn-theo"], "clientId": "c"}),
+                recorded("message.post", "plans", Kept::OthersOnce),
             ),
             (
                 json!({"do": "edit", "conversation": there, "seq": 1, "body": "x"}),
