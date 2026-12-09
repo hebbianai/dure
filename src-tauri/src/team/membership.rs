@@ -484,10 +484,6 @@ impl DeviceClient {
     /// a page that failed could let through what it should not. `then` gets
     /// a copy of the log as it stood, so the system's prompt it may wait on
     /// holds up no reading; the host judges the change again on its own log.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "#1422's owner moderation route calls it")
-    )]
     pub(super) fn with_sealed_state<T>(
         &self,
         kept: &Kept,

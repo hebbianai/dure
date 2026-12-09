@@ -17,8 +17,8 @@ use super::super::join_record::{self, InviteDraft, InviteState, JoinFailed};
 use super::super::membership::Reading;
 use super::super::record::Kept;
 use super::{
-    blocking, caller, now_ms, organization_id, TeamError, HOST_ERROR, NOT_ALLOWED, REMOVED,
-    UNAVAILABLE,
+    blocking, caller, now_ms, organization_id, TeamError, CONFLICT, HOST_ERROR, NOT_ALLOWED,
+    REMOVED, UNAVAILABLE,
 };
 
 /// What a window may invite someone as, by the words its screens use.
@@ -106,6 +106,8 @@ impl From<JoinFailed> for TeamError {
 fn followed(client: &DeviceClient, kept: &Kept) -> Result<(), TeamError> {
     match client.follow(kept)? {
         Reading::Removed => Err(TeamError::code(REMOVED)),
+        // The host shows another membership: nothing is managed on it.
+        Reading::Conflict { .. } => Err(TeamError::code(CONFLICT)),
         Reading::Read { .. } | Reading::Broken { .. } => Ok(()),
     }
 }
