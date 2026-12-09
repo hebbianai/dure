@@ -58,6 +58,10 @@ pub enum Happened {
         conversation: ResourceId,
         principal: PrincipalId,
     },
+    /// The membership log, or what is kept beside it, has more. It names
+    /// nobody: who came, went or holds another role is said by the entries
+    /// themselves, which whoever watches reads and checks.
+    Members,
     /// Something this build does not know. It is passed over.
     #[serde(other)]
     Unknown,
@@ -75,7 +79,7 @@ impl Happened {
             | Self::Purged { conversation, .. }
             | Self::Entered { conversation, .. }
             | Self::Left { conversation, .. } => Some(conversation),
-            Self::Unknown => None,
+            Self::Members | Self::Unknown => None,
         }
     }
 }
@@ -90,10 +94,15 @@ pub struct LogEntry {
     pub happened: Happened,
 }
 
-/// How many entries of the log `changes` make.
+/// How many entries of the log `changes` make that count against what
+/// everyone together may write. Those of the membership log are not among
+/// them: who may write it, and how much may be kept beside it, holds them
+/// already, and nothing others write may keep anyone from what says who is a
+/// member.
 pub(super) fn entries_of(policy: &Policy, changes: &[Change]) -> u32 {
     let logged = changes.iter().filter_map(|change| logged(policy, change));
-    u32::try_from(logged.count()).unwrap_or(u32::MAX)
+    let counted = logged.filter(|happened| *happened != Happened::Members);
+    u32::try_from(counted.count()).unwrap_or(u32::MAX)
 }
 
 /// `changes`, and after them a log entry for each one that people may see.
@@ -160,18 +169,18 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
                 principal,
             })
         }
-        // Nothing a reader of a conversation sees: the organization, its
-        // people, their devices and their invites, an agent's registration
-        // and chain, a file no message carries, deliveries, what one person
-        // chose to be alerted by and their alerts, what is set for retention,
-        // limits and counts, read marks, the log.
+        Change::Record { .. } | Change::Supersede { .. } => Some(Happened::Members),
+        // Nothing a reader of a conversation sees, or that the membership log
+        // does not say: the organization, its people, their devices and their
+        // invites as the host keeps them, an agent's registration and chain, a
+        // file no message carries, deliveries, what one person chose to be
+        // alerted by and their alerts, what is set for retention, limits and
+        // counts, read marks, the log.
         Change::Found(_)
         | Change::AddPerson { .. }
         | Change::AddDevice(_)
         | Change::CertifyDevice(_)
         | Change::UseDevice { .. }
-        | Change::Record { .. }
-        | Change::Supersede { .. }
         | Change::AddInvite { .. }
         | Change::PutInvite(_)
         | Change::SetJoin { .. }

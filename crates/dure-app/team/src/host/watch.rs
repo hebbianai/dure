@@ -120,6 +120,13 @@ pub enum Event {
         conversation: ResourceId,
         principal: PrincipalId,
     },
+    /// The membership log, or what is kept beside it, has more: a watcher
+    /// asks for it ([`Query::Members`]) and checks it, and only what holds
+    /// there says who came, who went and who holds which role. It names
+    /// nobody, and comes once in a page however much there is.
+    ///
+    /// [`Query::Members`]: super::Query::Members
+    Members,
     /// Something a newer host told of that this build does not know. A
     /// watcher passes over it.
     #[serde(other)]
@@ -176,6 +183,7 @@ pub(super) fn watch(
         actor,
         context: &caller.context,
         reads: BTreeMap::new(),
+        told_members: false,
     };
     let mut filling = Filling::up_to(page_limit(limit));
     let mut events = Vec::new();
@@ -227,6 +235,8 @@ struct Watcher<'a> {
     /// Whether the actor may read each conversation met so far: asked once
     /// for one answer, and never kept beyond it.
     reads: BTreeMap<ResourceId, bool>,
+    /// Whether this page told of the membership log already.
+    told_members: bool,
 }
 
 impl Watcher<'_> {
@@ -298,6 +308,11 @@ impl Watcher<'_> {
                 conversation: conversation.clone(),
                 principal: principal.clone(),
             }),
+            // Who watches may read the organization, and so its log.
+            Happened::Members => {
+                let first = !std::mem::replace(&mut self.told_members, true);
+                first.then_some(Event::Members)
+            }
             Happened::Unknown => None,
         }
     }

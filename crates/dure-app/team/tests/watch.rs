@@ -6,15 +6,17 @@ mod support;
 use dure_team::conversation::Visibility;
 use dure_team::frame::{Cursor, FromHost};
 use dure_team::host::{
-    CURSOR_LASTS_MS, Change, Command, CursorAt, CursorFor, Cursors, Event, Happened, HostFacts,
-    MAX_PAGE_BYTES, MAX_PAGE_ITEMS, Query, Refusal, Reply, Watched,
+    Answer, CURSOR_LASTS_MS, Change, Command, CursorAt, CursorFor, Cursors, Event, Happened,
+    HostFacts, MAX_PAGE_BYTES, MAX_PAGE_ITEMS, Query, Refusal, Reply, Watched,
 };
 use dure_team::id::{ClientId, DeviceId, OrgId, PrincipalKind};
+use dure_team::identity::Membership;
 use dure_team::identity::Signature;
 use dure_team::memory::{LinkRefusal, PlainCursors};
 use dure_team::policy::DenyReason;
 use dure_team::principal::{PrincipalFacts, Standing};
 use dure_team::resource::Scope;
+use support::member::Team;
 use support::world::{HARBOR, NOW, World, agent, caller, conversation, member_row, org, principal};
 
 /// One event in a line, for a test to compare.
@@ -62,6 +64,7 @@ fn told(event: &Event) -> String {
             conversation,
             principal,
         } => format!("left {conversation} {principal}"),
+        Event::Members => "members".to_string(),
         Event::Unknown => "unknown".to_string(),
     }
 }
@@ -893,5 +896,44 @@ fn only_who_has_a_place_in_the_organization_watches_it() {
     assert_eq!(
         world.ask("prn-theo", query),
         Err(Refusal::Denied(DenyReason::Standing))
+    );
+}
+
+/// Who came, who went and who holds which role is told by the membership log
+/// alone (D0 9.3). The watch says that the log has more, once in a page however
+/// much, and names nobody; whoever watches asks for the entries and checks
+/// them.
+#[test]
+fn the_watch_tells_that_the_membership_log_has_more_and_nothing_of_it() {
+    let mut team = Team::founded("mina");
+    team.add("theo", "organization.member");
+    let start = team.watch("theo", None);
+    assert!(start.gap);
+    let head = team.host.head();
+    team.add("zoe", "organization.member");
+    team.add("ada", "organization.viewer");
+    let page = team.watch("theo", Some(start.cursor));
+    assert_eq!(page.events, [Event::Members]);
+    let told = serde_json::to_value(&page.events[0]).expect("an event");
+    assert_eq!(told, serde_json::json!({"event": "members"}));
+    // What the log says of them, Theo reads there.
+    let after = Query::Members {
+        after: head.seq,
+        superseded_after: 0,
+        limit: 10,
+    };
+    let Ok(Answer::Members(members)) = team.ask("theo", &after) else {
+        panic!("Theo reads the log");
+    };
+    assert_eq!(members.entries.len(), 2);
+    // Someone who goes is told of the same way, and nothing else is.
+    team.remove("mina", "zoe");
+    let gone = team.watch("theo", Some(page.cursor));
+    assert_eq!(gone.events, [Event::Members]);
+    let leaving = team.leaving("ada");
+    assert_eq!(team.run("ada", &leaving), Ok(Reply::Done));
+    assert_eq!(
+        team.watch("theo", Some(gone.cursor)).events,
+        [Event::Members]
     );
 }
