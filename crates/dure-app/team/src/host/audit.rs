@@ -18,8 +18,10 @@ use serde::{Deserialize, Serialize};
 use super::page::Filling;
 use super::search::searched;
 use super::{Caller, Change, Command, Host, Query, Refusal};
-use crate::admission::LIMITS;
+use crate::admission::{LIMITS, LimitPlace};
 use crate::audit::{AuditEntry, AuditRecord, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, window};
+use crate::id::{InviteId, PrincipalId};
+use crate::identity;
 use crate::names::action;
 use crate::policy::{Actor, Context, DenyReason, MAX_PAGE};
 use crate::resource::ResourceRef;
@@ -368,6 +370,7 @@ pub(super) fn witnessed(
         action: action::of(attempted),
         resource,
         denied,
+        about: about(request),
     };
     let window = window(caller.context.now_ms);
     if once && host.facts.audited_in(&record, &window) {
@@ -401,11 +404,85 @@ pub(super) fn witnessed(
             _ => return Vec::new(),
         }
     }
+    vec![appended(host, record)]
+}
+
+/// `record`, after the newest entry of the audit.
+fn appended(host: &Host<'_>, record: AuditRecord) -> Change {
     let (seq, previous) = host
         .facts
         .audit_tail()
         .map_or((0, GENESIS.to_string()), |tail| (tail.seq, tail.hash));
-    vec![Change::Audit(seal(seq + 1, &previous, record))]
+    Change::Audit(seal(seq + 1, &previous, record))
+}
+
+/// Whom a request is about, when that is someone besides who asked and the
+/// resource it is recorded on does not name them.
+fn about(request: Request<'_>) -> Option<PrincipalId> {
+    let Request::Command(command) = request else {
+        return None;
+    };
+    match command {
+        Command::AddMember { person, .. } => Some(person.clone()),
+        Command::AnswerJoin { principal, .. } | Command::RefuseJoin { principal } => {
+            Some(principal.clone())
+        }
+        Command::ConfirmMember { certificate: entry }
+        | Command::RemoveMember { statement: entry } => match &entry.statement.change {
+            identity::Change::Member { member, .. } => Some(member.principal.clone()),
+            identity::Change::Removal { departed, .. } | identity::Change::Leave { departed } => {
+                Some(departed.principal.clone())
+            }
+            identity::Change::Unknown => None,
+        },
+        Command::Moderate { name, .. } => Some(name.principal.clone()),
+        Command::SetLimit {
+            place: LimitPlace::Principal { id },
+            ..
+        } => Some(id.clone()),
+        Command::SeatAgent { agent, .. } => Some(agent.clone()),
+        _ => None,
+    }
+}
+
+/// What the audit records of a join that failed (D0 5.2): that whoever held
+/// the invite asked to join, and why it was refused, each time. A join under
+/// an invite this host does not have writes nothing: who holds no invite of
+/// the organization writes nothing to its audit.
+pub(super) fn join_failed(
+    host: &Host<'_>,
+    invite: &InviteId,
+    now_ms: i64,
+    refusal: &Refusal,
+) -> Vec<Change> {
+    if host.facts.invite(invite).is_none() {
+        return Vec::new();
+    }
+    let holder = PrincipalId::of_invite(invite);
+    let record = AuditRecord {
+        at_ms: now_ms,
+        principal: holder.clone(),
+        caller: holder,
+        device: None,
+        home: None,
+        for_whom: Vec::new(),
+        action: action::of(action::ORGANIZATION_JOIN),
+        resource: host.organization_ref(),
+        denied: Some(why(refusal)),
+        about: None,
+    };
+    vec![appended(host, record)]
+}
+
+/// A refusal as the audit names it: a denial by its reason, anything else by
+/// its code.
+fn why(refusal: &Refusal) -> Denial {
+    if let Refusal::Denied(reason) = refusal {
+        return Denial::of(*reason);
+    }
+    let written = serde_json::to_value(refusal).unwrap_or_default();
+    let code = written["refused"].as_str().unwrap_or("unknown").to_string();
+    Denial::try_from(code).unwrap_or_else(|_| Denial::of(DenyReason::Unknown))
 }
 
 #[cfg(test)]

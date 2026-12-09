@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use dure_team::frame::Cursor;
 use dure_team::host::{
     Answer, Caller, Change, Command, Effect, FEATURES, Founding, Greeted, Host, HostFacts,
-    HostFrame, IdSource, JoinerFrame, Joining, MAX_EVENTS, Query, Refusal, Reply, Route,
-    SEAL_WITHIN_MS, Served, Watched, found, greeted, join, opened, serve_framed_query, serve_query,
+    HostFrame, IdSource, JoinerFrame, MAX_EVENTS, Query, Refusal, Reply, Route, SEAL_WITHIN_MS,
+    Served, Watched, found, greeted, opened, serve_framed_query, serve_join, serve_query,
 };
 use dure_team::id::{ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId};
 use dure_team::identity::{Credential, Opener, Session};
@@ -543,21 +543,7 @@ impl TeamHost {
     ) -> Result<Result<HostFrame, Refusal>, TeamHostError> {
         let store = self.store(organization).await?;
         let clock = Arc::clone(&self.clock);
-        let joined =
-            store.serve(
-                move |host, ids| match join(host, ids, &invite, clock(), &frame) {
-                    Ok(Joining { changes, frame }) => Served {
-                        answer: Ok(frame),
-                        changes,
-                        effects: Vec::new(),
-                    },
-                    Err(refusal) => Served {
-                        answer: Err(refusal),
-                        changes: Vec::new(),
-                        effects: Vec::new(),
-                    },
-                },
-            );
+        let joined = store.serve(move |host, ids| serve_join(host, ids, &invite, clock(), &frame));
         joined.await.map_err(TeamHostError::Store)
     }
 

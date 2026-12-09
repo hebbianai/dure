@@ -43,6 +43,20 @@ pub const GENESIS: &str = "00000000000000000000000000000000000000000000000000000
 /// The first line of what is hashed. A change to what is hashed changes it.
 pub const FORM: &str = "dure.team.audit/v1";
 
+/// The form of a record about someone ([`AuditRecord::about`]): what the first
+/// form hashes, and one line more for whom. A record about nobody is written in
+/// the first form, which every build checks.
+pub const FORM_ABOUT: &str = "dure.team.audit/v2";
+
+/// The form `record` is written in.
+fn form_of(record: &AuditRecord) -> &'static str {
+    if record.about.is_some() {
+        FORM_ABOUT
+    } else {
+        FORM
+    }
+}
+
 fn first_form() -> String {
     FORM.to_string()
 }
@@ -153,6 +167,13 @@ pub struct AuditRecord {
     /// Why it was denied. Absent for what was allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub denied: Option<Denial>,
+    /// Whom it was about, when that is someone besides who asked and the
+    /// resource does not name them: whom a member put in a conversation, whose
+    /// join was answered, confirmed or refused, who was taken out, whose
+    /// message was taken down, whom a limit holds, which agent was seated.
+    /// Only owners read the audit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<PrincipalId>,
 }
 
 impl AuditRecord {
@@ -200,11 +221,12 @@ pub fn window(now_ms: i64) -> Window {
 /// Puts a record in its place after the entry whose hash is
 /// `previous_hash`.
 pub fn seal(seq: u64, previous_hash: &str, record: AuditRecord) -> AuditEntry {
+    let form = form_of(&record);
     AuditEntry {
-        form: first_form(),
+        form: form.to_string(),
         seq,
         previous_hash: previous_hash.to_string(),
-        hash: hash_of(seq, previous_hash, &record),
+        hash: hash_of(form, seq, previous_hash, &record),
         record,
     }
 }
@@ -212,7 +234,7 @@ pub fn seal(seq: u64, previous_hash: &str, record: AuditRecord) -> AuditEntry {
 /// What is hashed: one line for the form, and one for each field in a
 /// fixed order. No id, name or hash holds a line break, a comma or a
 /// slash, so no two records read the same.
-fn hash_of(seq: u64, previous_hash: &str, record: &AuditRecord) -> String {
+fn hash_of(form: &str, seq: u64, previous_hash: &str, record: &AuditRecord) -> String {
     let absent = "-";
     let scope = match &record.resource.scope {
         Scope::Organization(id) => format!("organization:{id}"),
@@ -220,8 +242,8 @@ fn hash_of(seq: u64, previous_hash: &str, record: &AuditRecord) -> String {
     };
     let for_whom: Vec<&str> = record.for_whom.iter().map(PrincipalId::as_str).collect();
     let denied = record.denied.as_ref().map(Denial::as_str);
-    let lines = [
-        FORM.to_string(),
+    let mut lines = vec![
+        form.to_string(),
         seq.to_string(),
         previous_hash.to_string(),
         record.at_ms.to_string(),
@@ -242,6 +264,15 @@ fn hash_of(seq: u64, previous_hash: &str, record: &AuditRecord) -> String {
         format!("{scope}/{}/{}", record.resource.kind, record.resource.id),
         denied.unwrap_or(absent).to_string(),
     ];
+    if form == FORM_ABOUT {
+        lines.push(
+            record
+                .about
+                .as_ref()
+                .map_or(absent, PrincipalId::as_str)
+                .to_string(),
+        );
+    }
     Sha256::digest(lines.join("\n").as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -277,10 +308,14 @@ pub fn verify(entries: &[AuditEntry], after: Option<&AuditEntry>) -> Result<(), 
         if entry.previous_hash != previous {
             return Err(Broken::Chain { seq: entry.seq });
         }
-        if entry.form != FORM {
+        if ![FORM, FORM_ABOUT].contains(&entry.form.as_str()) {
             return Err(Broken::Form { seq: entry.seq });
         }
-        if entry.hash != hash_of(entry.seq, &entry.previous_hash, &entry.record) {
+        // A record is written in the form of what it says: one that names
+        // whom it is about in the first form, or nobody in the second, was
+        // changed.
+        let hash = hash_of(&entry.form, entry.seq, &entry.previous_hash, &entry.record);
+        if entry.form != form_of(&entry.record) || entry.hash != hash {
             return Err(Broken::Hash { seq: entry.seq });
         }
         seq = entry.seq;
@@ -309,6 +344,7 @@ mod tests {
                 ResourceId::new("general").expect("valid"),
             ),
             denied: None,
+            about: None,
         }
     }
 
@@ -333,7 +369,7 @@ mod tests {
         assert_eq!(verify(&entries, None), Ok(()));
         // A later form names itself. It is not checked here, and it is not
         // called changed either.
-        entries[1].form = "dure.team.audit/v2".to_string();
+        entries[1].form = "dure.team.audit/v3".to_string();
         assert_eq!(verify(&entries, None), Err(Broken::Form { seq: 2 }));
         // The first form is left out of a document, and read back as it.
         let document = serde_json::to_value(&chain(1)[0]).expect("encodes");

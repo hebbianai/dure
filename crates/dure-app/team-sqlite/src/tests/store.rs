@@ -244,7 +244,7 @@ async fn an_audit_entry_keeps_the_form_it_was_made_in() {
     let directory = tempfile::tempdir().expect("a directory");
     let store = harbor(&directory).await;
     general(&store).await;
-    let newer = "dure.team.audit/v2";
+    let newer = "dure.team.audit/v3";
     store
         .with(move |harbor| {
             let connection = &harbor.connection;

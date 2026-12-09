@@ -577,6 +577,7 @@ impl HostFacts for Facts<'_> {
                 record.home.as_ref().map(HomeId::as_str),
                 for_whom,
                 record.denied.as_ref().map(Denial::as_str),
+                record.about.as_ref().map(PrincipalId::as_str),
             ];
             sql::AUDITED_IN.one(self.connection, values, |_| Ok(()))
         });
