@@ -7,9 +7,11 @@ use crate::audit::{AuditEntry, AuditRecord, Window};
 use crate::conversation::{Conversation, Delivery, Message, Range};
 use crate::file::Upload;
 use crate::id::{
-    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId,
-    ResourceId,
+    AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
+    PrincipalId, ResourceId,
 };
+use crate::identity::{self, EntryHash, Membership, PublicKey};
+use crate::member::{Charter, Device, Invite, Person};
 use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
 use crate::retention::Retention;
@@ -30,8 +32,55 @@ pub enum Disk {
 /// One organization, as its host's store holds it. Every method is a keyed
 /// lookup or a bounded page. The policy facts it extends also answer for the
 /// organization's messages: a message's parent is its conversation and its
-/// owner is its author; an agent's owner is the person it belongs to.
-pub trait HostFacts: PolicyFacts {
+/// owner is its author; an agent's owner is the person it belongs to. What
+/// the rules of the membership log ask of it ([`Membership`]) is answered
+/// from the same records.
+pub trait HostFacts: PolicyFacts + Membership {
+    /// What the organization was founded as, once it was.
+    fn charter(&self) -> Option<Charter>;
+
+    /// A person on record: in the membership log, or waiting for it.
+    fn person_record(&self, id: &PrincipalId) -> Option<Person>;
+
+    /// Whose `handle` it is: a member's, for good, or that of someone who
+    /// waits. What a member wrote stays under their handle after they are
+    /// gone, so nobody else gets it. Whoever was turned away has none.
+    fn person_called(&self, handle: &Handle) -> Option<PrincipalId>;
+
+    /// The people the membership log does not have: who waits for it, or was
+    /// turned away. In id order after `after`, at most `limit`.
+    fn uncertified(&self, after: Option<&PrincipalId>, limit: usize) -> Vec<Person>;
+
+    /// The membership log after entry `seq`, in its order, at most `limit`.
+    fn membership_after(&self, seq: u64, limit: usize) -> Vec<identity::LogEntry>;
+
+    /// The entry with this hash, when it is kept beside the membership log.
+    fn superseded(&self, hash: &EntryHash) -> Option<identity::LogEntry>;
+
+    /// The entries kept beside the membership log, in the order they came,
+    /// without the first `count`, at most `limit`.
+    fn superseded_after(&self, count: u64, limit: usize) -> Vec<identity::LogEntry>;
+
+    /// How many of the entries kept beside the membership log `sender` sent.
+    fn superseded_by(&self, sender: &PrincipalId) -> u64;
+
+    /// The whole record of a device people use here.
+    fn device_record(&self, id: &DeviceId) -> Option<Device>;
+
+    /// Whose `key` is: the person's, or the person's whose device it is on
+    /// record for.
+    fn key_holder(&self, key: &PublicKey) -> Option<PrincipalId>;
+
+    fn invite(&self, id: &InviteId) -> Option<Invite>;
+
+    /// The invite whose own key is `key`.
+    fn invite_by_key(&self, key: &PublicKey) -> Option<Invite>;
+
+    /// How many invites are open at `now_ms` ([`Invite::is_open`]) whose
+    /// maker is still in, counted up to `limit`. An invite goes with the
+    /// owner who made it.
+    fn open_invites(&self, now_ms: i64, limit: usize) -> usize;
+
     fn conversation(&self, id: &ResourceId) -> Option<Conversation>;
 
     /// The devices of `principal` that are in use at `now_ms`

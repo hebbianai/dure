@@ -15,6 +15,10 @@ pub(crate) struct Statement {
 }
 
 impl Statement {
+    pub(crate) const fn new(name: &'static str, sql: &'static str) -> Self {
+        Self { name, sql }
+    }
+
     /// Writes, and says how many rows that touched.
     pub(crate) fn write(
         self,
@@ -74,14 +78,14 @@ impl Statement {
 
 macro_rules! statements {
     ($($(#[$doc:meta])* $name:ident = $sql:expr;)+) => {
-        $($(#[$doc])* pub(crate) const $name: Statement = Statement {
-            name: stringify!($name),
-            sql: $sql,
-        };)+
+        $($(#[$doc])* pub(crate) const $name: $crate::statement::Statement =
+            $crate::statement::Statement::new(stringify!($name), $sql);)+
 
-        pub(crate) const ALL: &[Statement] = &[$($name),+];
+        pub(crate) const ALL: &[$crate::statement::Statement] = &[$($name),+];
     };
 }
+
+pub(crate) use statements;
 
 macro_rules! message_where {
     ($condition:literal) => {
@@ -125,7 +129,7 @@ statements! {
     FOUND_ORGANIZATION = "INSERT INTO organization (one, id, kind, person) VALUES (1, ?1, ?2, ?3)";
 
     PRINCIPAL = "SELECT kind, standing, owner, expires_at_ms FROM principal WHERE id = ?1";
-    DEVICE = "SELECT principal, standing, expires_at_ms FROM device WHERE id = ?1";
+    DEVICE = "SELECT principal, standing, expires_at_ms, keystore FROM device WHERE id = ?1";
     DEVICES_IN_USE =
         "SELECT id FROM device WHERE principal = ?1 AND standing = 'active'
            AND (expires_at_ms IS NULL OR expires_at_ms > ?2)
@@ -306,6 +310,12 @@ impl Statement {
         while rows.next()?.is_some() {}
         drop(rows);
         Ok(statement.get_status(rusqlite::StatementStatus::VmStep))
+    }
+
+    /// Its text, for a test that holds it to the tables it reads.
+    #[cfg(test)]
+    pub(crate) fn sql(self) -> &'static str {
+        self.sql
     }
 
     pub(crate) fn name(self) -> &'static str {

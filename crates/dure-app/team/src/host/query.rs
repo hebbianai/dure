@@ -3,7 +3,11 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::audit::AuditPage;
+use super::directory::Place;
+use super::entries::MembersPage;
 use super::files::fetch;
+use super::hello::Hello;
+use super::join::PendingJoinsPage;
 use super::notify::Chosen;
 use super::read::Listed;
 use super::search::{Hits, SearchCursor, Wanted, search};
@@ -11,9 +15,11 @@ use super::watch::{Watched, watch};
 use super::{Caller, Host, Refusal};
 use crate::conversation::{Message, Range};
 use crate::file::Attachment;
-use crate::id::{Action, AttachmentId, ResourceId};
+use crate::id::{Action, AttachmentId, PrincipalId, ResourceId};
 use crate::names::action;
-use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, authorized_objects};
+use crate::policy::{
+    Actor, Attested, Context, DenyReason, MAX_PAGE, PageRequest, authorized_objects,
+};
 use crate::resource::ResourceRef;
 use crate::wire::or_bare;
 
@@ -29,6 +35,25 @@ pub enum Query {
     Conversations {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<ResourceId>,
+        limit: usize,
+    },
+    /// What the host says of the organization, of itself and of the caller.
+    Hello,
+    /// The membership log after entry `after`: who is in the organization
+    /// and who was, for the caller to check. Behind its newest entry come
+    /// those kept beside it, in the order this host got them, without the
+    /// first `superseded_after`. A host that went back has others there, and
+    /// is asked for all of them again.
+    Members {
+        after: u64,
+        #[serde(default)]
+        superseded_after: u64,
+        limit: usize,
+    },
+    /// Who asked to join with an invite of the caller's own, and waits.
+    PendingJoins {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<PrincipalId>,
         limit: usize,
     },
     /// A conversation's top-level messages.
@@ -98,6 +123,9 @@ pub enum Answer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         valid_until_ms: Option<i64>,
     },
+    Hello(Box<Hello>),
+    Members(MembersPage),
+    PendingJoins(PendingJoinsPage),
     Messages(MessagePage),
     Granted(Vec<Action>),
     Watched(Watched),
@@ -140,8 +168,38 @@ pub struct MessagePage {
     pub following: Option<bool>,
 }
 
+/// The caller of a question, as if their device had confirmed it. A question
+/// is never confirmed, and what it asks about would be: so a device is told
+/// and shown what it could confirm, which what guards its keys still bounds.
+/// On no device there is nothing to confirm with, and this gives nothing.
+fn confirmable(caller: &Caller) -> Caller {
+    Caller {
+        context: Context {
+            attested: Attested::Present,
+            ..caller.context.clone()
+        },
+        ..caller.clone()
+    }
+}
+
 /// Answers one query, or says why not.
 pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
+    let place = host
+        .place(caller)
+        .map_err(|refusal| match (refusal, query) {
+            // All that someone who is gone may still read.
+            (Refusal::Revoked { proof, .. }, Query::Members { after, limit, .. })
+                if caller.acting.is_none() =>
+            {
+                let entries = host.log_until(&proof, *after, *limit);
+                Refusal::Revoked { proof, entries }
+            }
+            (refusal, _) => refusal,
+        })?;
+    if place == Place::Waits && query != &Query::Hello {
+        return Err(DenyReason::Standing.into());
+    }
+    let caller = &confirmable(caller);
     // A read is answered as whoever a write would be carried out as: an
     // agent with its requesters, its managers and its own seats.
     let actor = host.asked(caller)?.actor;
@@ -172,6 +230,19 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 valid_until_ms: page.valid_until_ms,
             })
         }
+        Query::Hello => host
+            .hello(place, &actor, caller)
+            .map(|hello| Answer::Hello(Box::new(hello))),
+        Query::Members {
+            after,
+            superseded_after,
+            limit,
+        } => host
+            .members_page(&actor, &caller.context, *after, *superseded_after, *limit)
+            .map(Answer::Members),
+        Query::PendingJoins { after, limit } => host
+            .pending_joins_page(&actor, &caller.context, after.as_ref(), *limit)
+            .map(Answer::PendingJoins),
         Query::Timeline {
             conversation,
             range,
