@@ -19,6 +19,7 @@ mod facts;
 pub mod feature;
 mod files;
 mod found;
+mod frozen;
 mod hello;
 mod ids;
 mod join;
@@ -48,6 +49,7 @@ pub use entries::{Logged, MAX_REVOKED_ENTRIES, MembersPage};
 pub use facts::{Disk, HostFacts};
 pub use feature::FEATURES;
 pub use found::{Founded, Founding, SEAL_WITHIN_MS, found};
+pub use frozen::{freeze, goes_on_frozen};
 pub use hello::{Answered, Greeted, Greeting, Hello, Route, You, greeted};
 pub use ids::IdSource;
 pub use join::{

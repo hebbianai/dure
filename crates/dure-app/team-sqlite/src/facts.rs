@@ -312,6 +312,13 @@ impl HostFacts for Facts<'_> {
         self.found(member::charter(self.connection))
     }
 
+    fn frozen(&self) -> bool {
+        let frozen = sql::FROZEN.one(self.connection, [], |row| {
+            Ok(row.get::<_, i64>("frozen")? != 0)
+        });
+        self.found(frozen.map(|frozen| frozen.unwrap_or(false)))
+    }
+
     fn person_record(&self, id: &PrincipalId) -> Option<Person> {
         self.found(member::person(self.connection, id))
     }

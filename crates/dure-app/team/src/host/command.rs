@@ -107,6 +107,12 @@ pub enum Command {
         certificate: Box<LogEntry>,
         device_certificate: Box<DeviceCertificate>,
     },
+    /// Opens again an organization its host froze, as an owner present at
+    /// the device (D0 6). The host freezes it by itself ([`freeze`]): that
+    /// only takes away, and asks nobody.
+    ///
+    /// [`freeze`]: super::freeze
+    Unfreeze,
     /// Invites one person, as the owner who sends it signed. The host gives
     /// the invite its id. Sent again, it names the invite it made the first
     /// time.
@@ -593,6 +599,13 @@ impl From<DenyReason> for Refusal {
 pub enum Change {
     /// Makes the organization, as the first change of its store.
     Found(Charter),
+    /// The host froze the organization: from now on it is read-only, but
+    /// for what its owners do about an incident, anyone's leave, and the
+    /// membership entries owners signed
+    /// ([`goes_on_frozen`](super::goes_on_frozen)).
+    Freeze,
+    /// An owner opened the organization again.
+    Unfreeze,
     /// Someone new, whom the membership log does not have yet.
     AddPerson {
         facts: PrincipalFacts,
@@ -839,7 +852,10 @@ impl Change {
             | Self::SetLimit { .. }
             | Self::Count { .. }
             | Self::MarkRead { .. }
-            | Self::Log { .. } => false,
+            | Self::Log { .. }
+            // Whether it is frozen is one mark on the organization.
+            | Self::Freeze
+            | Self::Unfreeze => false,
         }
     }
 }

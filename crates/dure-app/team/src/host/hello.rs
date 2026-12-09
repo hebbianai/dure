@@ -44,6 +44,9 @@ pub struct Hello {
 pub struct Greeting {
     pub id: OrgId,
     pub name: String,
+    /// While its host froze it: read-only (D0 6). Not written otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub frozen: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -118,6 +121,7 @@ impl Host<'_> {
             organization: Greeting {
                 id: self.organization.clone(),
                 name: charter.name,
+                frozen: self.facts.frozen(),
             },
             host: self.route.clone(),
             you: You {

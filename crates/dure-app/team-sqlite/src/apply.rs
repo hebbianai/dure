@@ -136,6 +136,8 @@ impl Writer<'_> {
             | Change::SetJoin { .. }
             | Change::TurnAway(_)
             | Change::Forget(_) => member::write(self.connection, self.organization, change),
+            Change::Freeze => sql::SET_FROZEN.write_one(self.connection, [true]),
+            Change::Unfreeze => sql::SET_FROZEN.write_one(self.connection, [false]),
             Change::Log { at_ms, happened } => self.log(*at_ms, happened),
             Change::Audit(entry) => self.audit(entry),
             // An alert is no record. Whoever sends alerts is told of it with

@@ -154,7 +154,7 @@ impl Command {
             | Self::SeatAgent { .. }
             | Self::UnseatAgent { .. }
             | Self::Settle { .. } => vec![AGENTS],
-            Self::Seal { .. } | Self::Unsupported => Vec::new(),
+            Self::Seal { .. } | Self::Unfreeze | Self::Unsupported => Vec::new(),
         }
     }
 }

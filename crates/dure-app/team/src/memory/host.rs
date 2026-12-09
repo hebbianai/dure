@@ -18,8 +18,8 @@ use crate::file::Upload;
 use crate::host::{
     Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded, Founding, Greeted,
     Host, HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal,
-    Reply, Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found, greeted,
-    join, log_keeps, opened, serve_command, serve_query, swept,
+    Reply, Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found, freeze,
+    greeted, join, log_keeps, opened, serve_command, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -45,6 +45,8 @@ pub struct MemoryHost {
     people: BTreeMap<PrincipalId, Person>,
     devices: BTreeMap<DeviceId, Device>,
     charter: Option<Charter>,
+    /// Whether its host froze the organization.
+    frozen: bool,
     /// The membership log, each entry with its hash. An entry's number is
     /// its place.
     membership: Vec<(identity::LogEntry, EntryHash)>,
@@ -141,6 +143,7 @@ impl MemoryHost {
             people: BTreeMap::new(),
             devices: BTreeMap::new(),
             charter: None,
+            frozen: false,
             membership: Vec::new(),
             superseded: Vec::new(),
             invites: BTreeMap::new(),
@@ -282,6 +285,15 @@ impl MemoryHost {
         self.ids = ids;
         self.apply(joining.changes);
         Ok(joining.frame)
+    }
+
+    /// Freezes the organization, as its host does by itself: it says
+    /// whether that changed anything.
+    pub fn freeze(&mut self, policy: &Policy) -> bool {
+        let changes = freeze(&self.hosting(policy));
+        let froze = !changes.is_empty();
+        self.apply(changes);
+        froze
     }
 
     /// Forgets who waited until their time ran out, and says how many.
@@ -432,6 +444,8 @@ impl MemoryHost {
                         .add_organization(self.organization.clone(), charter.facts());
                     self.charter = Some(charter);
                 }
+                Change::Freeze => self.frozen = true,
+                Change::Unfreeze => self.frozen = false,
                 Change::AddPerson { facts, person } => {
                     self.policy.add_principal(person.id.clone(), facts);
                     self.people.insert(person.id.clone(), *person);
@@ -924,6 +938,10 @@ impl Membership for MemoryHost {
 impl HostFacts for MemoryHost {
     fn charter(&self) -> Option<Charter> {
         self.charter.clone()
+    }
+
+    fn frozen(&self) -> bool {
+        self.frozen
     }
 
     fn person_record(&self, id: &PrincipalId) -> Option<Person> {
