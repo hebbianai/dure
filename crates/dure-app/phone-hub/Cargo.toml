@@ -27,6 +27,8 @@ getrandom = "0.4"
 hmux-client = { path = "../../../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
 hmux-session-protocol = { path = "../../../hmux/crates/hmux-session-protocol" }
+# The open-file limit its hosts raise when they start (`open_files.rs`).
+libc = "0.2"
 # The hub's identity. The `ring` backend, as the Hmux workspace picks for
 # russh: `aws-lc-rs` asks for cmake and bindgen.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
@@ -58,3 +60,5 @@ tokio = { version = "1", features = ["macros", "test-util"] }
 # stand-in, the tests pass our own assumptions, and a wrong registration proof
 # or pairing order would not show. A dev-dependency, so no host ships it.
 dure-relay = { path = "../../dure-relay" }
+# The team gate's tests reach it with the client a member's app uses.
+dure-hub-client = { path = "../../dure-hub-client" }

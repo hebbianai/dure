@@ -1,0 +1,28 @@
+[package]
+name = "dure-team-sqlite"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "SQLite store for one team-space organization on its host"
+
+[dependencies]
+dure-team = { path = "../team" }
+fs2 = "0.4"
+getrandom = "0.4"
+# The core's lookups are synchronous, so this store's driver is too. Its
+# libsqlite3-sys is the one sqlx links: a process that held two copies of
+# SQLite could drop each other's file locks. Both name `links = "sqlite3"`,
+# so versions that do not agree fail to resolve.
+rusqlite = { version = "0.39", default-features = false, features = ["bundled", "cache"] }
+serde = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+dure-team = { path = "../team", features = ["memory"] }
+# The test keys that the core's tests and these share sign with it.
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

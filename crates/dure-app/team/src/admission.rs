@@ -48,6 +48,8 @@ pub struct LimitSpec {
     pub kind: &'static str,
     /// What holds where no stored limit says otherwise.
     pub default: Limit,
+    /// The least it may be set to.
+    pub least: u32,
     pub over: Over,
     /// Whether it is counted for one principal, and so may be set for one.
     pub per_principal: bool,
@@ -62,6 +64,7 @@ const fn spec(kind: &'static str, max: u32, window_ms: Option<i64>, over: Over) 
     LimitSpec {
         kind,
         default: Limit { max, window_ms },
+        least: 0,
         over,
         per_principal: true,
         per_conversation: false,
@@ -74,15 +77,60 @@ pub const AGENT_POSTS: LimitSpec = LimitSpec {
     per_conversation: true,
     ..spec(limit::AGENT_POSTS, 30, Some(TEN_MINUTES_MS), Over::Digest)
 };
-/// The deliveries to other people's agents that one person's requests
-/// make: by their own messages, and by what agents write for them
-/// ([`reach_used`]).
+/// The reactions one agent gives or takes back in one conversation. Each
+/// one is a change everyone watching is told of.
+pub const AGENT_REACTIONS: LimitSpec = LimitSpec {
+    per_conversation: true,
+    ..spec(
+        limit::AGENT_REACTIONS,
+        30,
+        Some(TEN_MINUTES_MS),
+        Over::Refuse,
+    )
+};
+/// The deliveries to other people's agents that one person's own requests
+/// make: by their own messages, and by what their agents write for them
+/// alone ([`reach_used`]).
 pub const MEMBER_MENTIONS: LimitSpec = spec(
     limit::MEMBER_MENTIONS,
     30,
     Some(TEN_MINUTES_MS),
     Over::Refuse,
 );
+/// The deliveries to other people's agents that one person's agents make
+/// on someone else's request. A budget of its own: a teammate who asks
+/// someone's agent for a lot uses up none of what that person may ask for
+/// themselves, and none of their own.
+pub const MEMBER_RELAYS: LimitSpec =
+    spec(limit::MEMBER_RELAYS, 30, Some(TEN_MINUTES_MS), Over::Refuse);
+/// The alerts to other people that one person's own requests raise: by
+/// their own messages, and by what their agents write for them alone.
+pub const MEMBER_ALERTS: LimitSpec =
+    spec(limit::MEMBER_ALERTS, 60, Some(TEN_MINUTES_MS), Over::Refuse);
+/// The alerts that what one person's agents write on someone else's
+/// request raises. A budget of its own, as [`MEMBER_RELAYS`] is.
+pub const MEMBER_RELAY_ALERTS: LimitSpec = spec(
+    limit::MEMBER_RELAY_ALERTS,
+    60,
+    Some(TEN_MINUTES_MS),
+    Over::Refuse,
+);
+/// What one person changes about who is where and what is set: the
+/// conversations they make, join and leave, whom they add and invite, the
+/// agents they register, seat and unseat and who manages those, limits and
+/// retention. Each is recorded in the audit when it happens, and each can be
+/// done and undone for ever, so this bounds what one person writes there.
+/// Setting a limit is one of them, so there is always one: at none, nobody
+/// could ever set this one back.
+pub const MEMBER_CHANGES: LimitSpec = LimitSpec {
+    least: 1,
+    ..spec(
+        limit::MEMBER_CHANGES,
+        60,
+        Some(TEN_MINUTES_MS),
+        Over::Refuse,
+    )
+};
 /// What reaches one agent that is not its owner's own request.
 pub const AGENT_INCOMING: LimitSpec = spec(
     limit::AGENT_INCOMING,
@@ -92,6 +140,10 @@ pub const AGENT_INCOMING: LimitSpec = spec(
 );
 /// What waits to be delivered to one agent.
 pub const AGENT_QUEUED: LimitSpec = spec(limit::AGENT_QUEUED, 32, None, Over::Refuse);
+/// The files kept for one member, in kibibytes ([`kibibytes`]): their own
+/// and their agents'. Counted in kibibytes so that a limit of several
+/// gibibytes is still a number a limit holds.
+pub const MEMBER_STORAGE: LimitSpec = spec(limit::MEMBER_STORAGE, 1024 * 1024, None, Over::Refuse);
 /// What agents have delivered to agents in one conversation since a person
 /// last wrote there: the loop guard.
 pub const AGENT_RUN: LimitSpec = LimitSpec {
@@ -100,13 +152,32 @@ pub const AGENT_RUN: LimitSpec = LimitSpec {
     ..spec(limit::AGENT_RUN, 8, None, Over::Refuse)
 };
 
+/// The invites that are open at once: neither used nor past their time.
+pub const ORGANIZATION_INVITES: LimitSpec = LimitSpec {
+    per_principal: false,
+    ..spec(limit::ORGANIZATION_INVITES, 20, None, Over::Refuse)
+};
+
+/// The entries kept beside the membership log for one member. Whoever sends
+/// them to a restored host sends as many as it lost, and any member can sign
+/// more of them without end.
+pub const MEMBER_SUPERSEDED: LimitSpec = spec(limit::MEMBER_SUPERSEDED, 500, None, Over::Refuse);
+
 /// Every limit this build asks.
 pub const LIMITS: &[LimitSpec] = &[
     AGENT_POSTS,
+    AGENT_REACTIONS,
     MEMBER_MENTIONS,
+    MEMBER_RELAYS,
+    MEMBER_ALERTS,
+    MEMBER_RELAY_ALERTS,
+    MEMBER_CHANGES,
     AGENT_INCOMING,
     AGENT_QUEUED,
+    MEMBER_STORAGE,
     AGENT_RUN,
+    ORGANIZATION_INVITES,
+    MEMBER_SUPERSEDED,
 ];
 
 /// The built-in row of a limit, if this build asks it.
@@ -121,8 +192,16 @@ pub fn spec_of(kind: &LimitKind) -> Option<&'static LimitSpec> {
 #[serde(tag = "for", rename_all = "snake_case")]
 pub enum LimitPlace {
     Organization,
-    Conversation { id: ResourceId },
-    Principal { id: PrincipalId },
+    Conversation {
+        id: ResourceId,
+    },
+    Principal {
+        id: PrincipalId,
+    },
+    /// A place a newer peer names that this build does not know. No limit is
+    /// stored for it.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What one counter counts: a limit, for one principal, in one
@@ -208,7 +287,7 @@ impl Admission {
 
 /// When the window that holds `now_ms` began: windows are counted from
 /// zero, one after another.
-fn window_start(window_ms: i64, now_ms: i64) -> i64 {
+pub(crate) fn window_start(window_ms: i64, now_ms: i64) -> i64 {
     now_ms - now_ms.rem_euclid(window_ms)
 }
 
@@ -260,17 +339,52 @@ pub fn count_after(limit: &Limit, counter: Option<Counter>, adding: u32, now_ms:
     }
 }
 
-/// The person whose reach one delivery to an agent uses
-/// ([`MEMBER_MENTIONS`]): the person whose request it is, whoever wrote the
-/// message. So a member's agents reach no further than the member does.
-/// Nobody's when the request is wholly the agent's own owner's: that costs
-/// nobody else.
+/// What `bytes` weigh against a limit counted in kibibytes: rounded up, so
+/// no file weighs nothing.
+pub fn kibibytes(bytes: u64) -> u32 {
+    u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX)
+}
+
+/// Who pays for one delivery to an agent, or one alert to a person.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Paid<'a> {
+    /// Nobody: it is wholly the request of the agent's own owner, or of
+    /// the person alerted.
+    Nobody,
+    /// The sending person, as their own request: [`MEMBER_MENTIONS`].
+    Own(&'a PrincipalId),
+    /// The sending person, for what their agent sends on someone else's
+    /// request: [`MEMBER_RELAYS`].
+    Relayed(&'a PrincipalId),
+}
+
+/// Who pays for one delivery to an agent or one alert to a person that a
+/// message makes.
+///
+/// Cost follows the backend the transport proved. `sending` is the person
+/// whose backend sent the message: its author, or the owner of the agent
+/// that wrote it. It is never the person whose request the message says it
+/// is. That is the sending backend's own word, the delivery it names, and
+/// a word must not move cost onto someone else: a backend that names one
+/// person's delivery for ever spends nothing of theirs.
+///
+/// - Nobody pays when the request is wholly that of `whose`, the agent's
+///   own owner or the person alerted: that costs nobody else.
+/// - The sending person pays as for their own request when it is wholly
+///   theirs,
+/// - and as for a relay when their agent sends on someone else's.
 pub fn reach_used<'a>(
-    sender: &'a Sender,
-    agent_owner: Option<&PrincipalId>,
-) -> Option<&'a PrincipalId> {
-    let own = agent_owner.is_some_and(|owner| sender.wholly(owner));
-    (!own).then_some(&sender.requester)
+    sender: &Sender,
+    sending: &'a PrincipalId,
+    whose: Option<&PrincipalId>,
+) -> Paid<'a> {
+    if whose.is_some_and(|owner| sender.wholly(owner)) {
+        Paid::Nobody
+    } else if sender.wholly(sending) {
+        Paid::Own(sending)
+    } else {
+        Paid::Relayed(sending)
+    }
 }
 
 /// Why a limit is not one that may be stored at `place`.
@@ -283,9 +397,13 @@ pub fn check_limit(
         LimitPlace::Organization => true,
         LimitPlace::Conversation { .. } => spec.per_conversation,
         LimitPlace::Principal { .. } => spec.per_principal,
+        LimitPlace::Unknown => false,
     };
     if !counted_there {
         return Err("not_counted_there");
+    }
+    if limit.max < spec.least {
+        return Err("too_low");
     }
     match (spec.default.window_ms, limit.window_ms) {
         (Some(_), Some(window)) if (MIN_WINDOW_MS..=MAX_WINDOW_MS).contains(&window) => Ok(()),
@@ -390,6 +508,15 @@ mod tests {
             Err("not_counted_there")
         );
         assert_eq!(check_limit(&AGENT_RUN, &general, &plain), Ok(()));
+        // At none, nobody could ever set it back: that is a change too.
+        let changes = |max| {
+            let limit = Limit {
+                max,
+                ..windowed(60_000)
+            };
+            check_limit(&MEMBER_CHANGES, &LimitPlace::Organization, &limit)
+        };
+        assert_eq!((changes(0), changes(1)), (Err("too_low"), Ok(())));
 
         assert_eq!(
             check_limit(&AGENT_POSTS, &bot, &plain),

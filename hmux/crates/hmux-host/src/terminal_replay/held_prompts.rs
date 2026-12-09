@@ -15,7 +15,8 @@
 //! once by its text.
 //!
 //! The count lives exactly as long as that text: an erase back to an empty
-//! line or a submit releases the prompts to their senders' retries. Once
+//! line, a submit, or the screen showing the line empty (`line_reading`)
+//! releases the prompts to their senders' retries. Once
 //! the text has held messages for [`HELD_PROMPTS_GRACE`], or held
 //! [`HELD_PROMPTS_DUE_COUNT`] distinct ones, the agent's messages wait on the
 //! person: the Host raises that as a person-wait (see `person_wait`), so a

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{PrincipalId, PrincipalKind};
+use crate::id::{DeviceKind, KeystoreClass, PrincipalId, PrincipalKind};
 use crate::resource::Scope;
 
 impl PrincipalKind {
@@ -51,6 +51,27 @@ pub struct PrincipalFacts {
     pub expires_at_ms: Option<i64>,
 }
 
+impl PrincipalFacts {
+    /// The same person once the owner made them a member: here until they
+    /// are gone, and no longer until a time.
+    pub fn certified(self) -> Self {
+        Self {
+            standing: Standing::Active,
+            expires_at_ms: None,
+            ..self
+        }
+    }
+
+    /// The same one once their standing has ended. When it would have ended
+    /// by itself stays as it was.
+    pub fn removed(self) -> Self {
+        Self {
+            standing: Standing::Removed,
+            ..self
+        }
+    }
+}
+
 /// A device, as its principal's host records it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceFacts {
@@ -58,6 +79,29 @@ pub struct DeviceFacts {
     pub standing: Standing,
     /// When the device's key reaches its maximum age.
     pub expires_at_ms: Option<i64>,
+    pub keystore: KeystoreClass,
+}
+
+impl KeystoreClass {
+    /// The operating system lets only the app itself use the keys.
+    pub const OS_BOUND: &'static str = "os_bound";
+    /// Other programs of the same user can read the keys.
+    pub const OS_UNBOUND: &'static str = "os_unbound";
+    /// The keys are in a plain file, as in a disposable test root.
+    pub const FILE: &'static str = "file";
+}
+
+impl DeviceKind {
+    pub const DESKTOP: &'static str = "desktop";
+}
+
+impl DeviceFacts {
+    /// Whether it may be used at `now_ms`: it was not revoked, and its key
+    /// has not run out.
+    pub fn in_use(&self, now_ms: i64) -> bool {
+        self.standing == Standing::Active
+            && self.expires_at_ms.is_none_or(|expires| expires > now_ms)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

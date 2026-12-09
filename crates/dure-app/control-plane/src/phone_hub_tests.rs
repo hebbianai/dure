@@ -205,6 +205,80 @@ async fn a_restarted_backend_still_sends_the_kept_sidebar() {
     next.shutdown().await;
 }
 
+/// The team organizations are held by whichever backend holds the host
+/// lock: the first closes them before it lets the lock go, and the
+/// replacement opens them as it takes it.
+#[tokio::test]
+async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
+    use dure_team::host::Route;
+    use dure_team::memory::{NoKeys, PlainCursors};
+    use dure_team_sqlite::{Ports, StoreError, TeamStore};
+
+    let dure_home = tempfile::tempdir().unwrap();
+    let relay = relay();
+    let first = hosting(dure_home.path()).await;
+    turn_on(&first, &relay).await;
+    let created = operation(&first, team_ops::CREATE, create_request("c-harbor")).await;
+    let organization = created["organizationId"].as_str().unwrap();
+    let organization = dure_team::id::OrgId::new(organization).unwrap();
+    let directory = dure_home
+        .path()
+        .join("team/hosted")
+        .join(organization.as_str());
+    let try_open = || {
+        let ports = Ports {
+            stored: Box::new(|_| {}),
+            keys: Box::new(NoKeys),
+            cursors: Box::new(PlainCursors),
+            route: Route {
+                server_id: "test".to_string(),
+                relay: relay.clone(),
+            },
+        };
+        TeamStore::open(&directory, organization.clone(), ports)
+    };
+    assert!(matches!(try_open().await, Err(StoreError::InUse)));
+
+    let next = tokio::spawn({
+        let dure_home = dure_home.path().to_path_buf();
+        async move { hosting(&dure_home).await }
+    });
+    first.shutdown().await;
+    let next = tokio::time::timeout(Duration::from_secs(10), next)
+        .await
+        .expect("the replacement never got the host lock")
+        .unwrap();
+    assert!(
+        matches!(try_open().await, Err(StoreError::InUse)),
+        "the replacement does not hold the organization"
+    );
+
+    next.shutdown().await;
+    try_open().await.unwrap().close().await.unwrap();
+}
+
+/// What Mina's app sends to found a team organization.
+fn create_request(client_id: &str) -> Value {
+    let key = |of: u8| {
+        let mut bytes = [of; 32];
+        bytes[31] = 0x21;
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    json!({
+        "schemaVersion": 1,
+        "clientId": client_id,
+        "name": "Harbor",
+        "displayName": "Mina",
+        "personKey": key(1),
+        "deviceKey": key(2),
+        "deviceKind": "desktop",
+        "keystoreClass": "os_bound",
+    })
+}
+
 /// A push service that records each request, and answers a send the way the
 /// test says.
 struct RecordedPush {
@@ -915,5 +989,72 @@ async fn a_backend_that_cannot_host_yet_tries_again() {
         .expect("it gave up")
         .unwrap();
     operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    service.shutdown().await;
+}
+
+/// The home owner's app founds, lists and deletes a team organization over
+/// the backend transport. Its members reach it under the team's own name at
+/// the relay, never the phones', and only once the hub's relay is on.
+#[tokio::test]
+async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    let refused = service
+        .dispatch(team_ops::CREATE, &create_request("c-early"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "phone_hub_identity_absent");
+
+    let relay = relay();
+    let status = turn_on(&service, &relay).await;
+    let created = operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+    assert_eq!(created["host"]["fingerprint"], status["fingerprint"]);
+    assert_eq!(created["host"]["relay"], relay);
+    let team_name = created["host"]["serverId"].as_str().unwrap();
+    assert_ne!(team_name, status["serverId"].as_str().unwrap());
+    assert_eq!(created["handle"], "mina");
+    let route = || async {
+        let hosting = service.hosting.lock().await;
+        hosting.as_ref().unwrap().team.route()
+    };
+    let expected = dure_team::host::Route {
+        server_id: team_name.to_string(),
+        relay: relay.clone(),
+    };
+    assert_eq!(
+        route().await,
+        Some(expected),
+        "members are told another route"
+    );
+    let again = operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+    assert_eq!(again, created, "the same request founded another");
+
+    let listed = operation(&service, team_ops::LIST, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(
+        listed["organizations"],
+        json!([{
+            "organizationId": created["organizationId"],
+            "name": "Harbor",
+            "state": "unsealed",
+            "detail": null,
+        }])
+    );
+    let deleted = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });
+    operation(&service, team_ops::DELETE, deleted.clone()).await;
+    let gone = service
+        .dispatch(team_ops::DELETE, &deleted)
+        .await
+        .unwrap_err();
+    assert_eq!(gone.code, "team_organization_unknown");
+    let listed = operation(&service, team_ops::LIST, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(listed["organizations"], json!([]));
+
+    operation(&service, DISABLE, json!({ "schemaVersion": 1 })).await;
+    let off = service
+        .dispatch(team_ops::CREATE, &create_request("c-off"))
+        .await
+        .unwrap_err();
+    assert_eq!(off.code, "team_route_unavailable");
+    assert_eq!(route().await, None, "a hub that is off still gives a route");
     service.shutdown().await;
 }

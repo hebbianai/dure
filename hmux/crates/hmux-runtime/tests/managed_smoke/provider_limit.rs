@@ -85,15 +85,7 @@ fn a_provider_limit_holds_an_agent_message_only_until_its_known_reset() {
     consumed("reset unknown");
     stop_at_limit();
 
-    let connection = fixture
-        .created
-        .session()
-        .connect_with_options(TerminalSurfaceAttachment::connection_options(
-            TerminalSurfaceAccess::Writer,
-            None,
-        ))
-        .unwrap();
-    let mut agent = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+    let mut agent = fixture.writer();
     agent
         .send_draft_guarded_command_input_confirmed(
             "lane report".into(),

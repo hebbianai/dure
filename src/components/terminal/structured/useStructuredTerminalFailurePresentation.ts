@@ -155,6 +155,12 @@ export function useStructuredTerminalFailurePresentation({
 		() => setPresentation(undefined),
 		[setPresentation],
 	);
+	/** A refused operation stands until the person saw it or a later one of its
+	 * kind succeeded. A new attachment's first frame would erase it. */
+	const hasRefusal = useCallback(
+		() => presentationRef.current?.kind === "receipt",
+		[],
+	);
 	const dismissNotice = useCallback(() => {
 		// A click acknowledges this notice, not a newer failure that arrived
 		// before React committed its replacement (including a connection loss).
@@ -164,6 +170,7 @@ export function useStructuredTerminalFailurePresentation({
 	const controller = useMemo(
 		() => ({
 			clear: clearFailure,
+			hasRefusal,
 			report: reportFailure,
 			reportForAttachment: reportFailureForAttachment,
 			reportTerminalForAttachment: reportTerminalFailureForAttachment,
@@ -174,6 +181,7 @@ export function useStructuredTerminalFailurePresentation({
 		}),
 		[
 			clearFailure,
+			hasRefusal,
 			reportFailure,
 			reportFailureForAttachment,
 			reportTerminalFailureForAttachment,

@@ -101,10 +101,12 @@ beforeEach(() => {
 });
 it("offers server credentials without leaking same-named personal accounts on SSH", async () => {
 	expect(
-		await sharedConversationAccounts(target, "codex", [
-			personal,
-			{ ...personal, id: "private" },
-		]),
+		(
+			await sharedConversationAccounts(target, "codex", [
+				personal,
+				{ ...personal, id: "private" },
+			])
+		).choices,
 	).toEqual([{ id: "work", name: "Team Work" }]);
 	expect(mocks.get).toHaveBeenCalledWith("codex", target.authority);
 	expect(mocks.register).not.toHaveBeenCalled();
@@ -115,10 +117,12 @@ it("includes personal accounts only on the selected local server", async () => {
 		authority: testDureBackendRouteAuthority("local", "generation"),
 	};
 	expect(
-		await sharedConversationAccounts(local, "codex", [
-			personal,
-			{ ...personal, id: "other-provider", provider: "claude" },
-		]),
+		(
+			await sharedConversationAccounts(local, "codex", [
+				personal,
+				{ ...personal, id: "other-provider", provider: "claude" },
+			])
+		).choices,
 	).toEqual([{ id: "work", name: "Personal Work" }]);
 });
 it("switches the exact shared conversation using the server's current credential generation", async () => {

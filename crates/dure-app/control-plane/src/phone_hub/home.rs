@@ -360,11 +360,11 @@ fn open(directory: &Path) -> Result<HostedIdentity, String> {
     crate::assert_owner_directory(directory).map_err(|error| error.to_string())?;
     let certificate = identity::load_certificate(directory).map_err(|error| error.to_string())?;
     let server_id = identity::load_server_id(directory).map_err(|error| error.to_string())?;
-    if !directory.join(DEVICES).is_file() {
-        return Err(IdentityError::Missing(DEVICES).to_string());
-    }
     let registry = Arc::new(DeviceRegistry::new(directory));
-    registry.load().map_err(|error| error.to_string())?;
+    registry
+        .recorded()
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| IdentityError::Missing(DEVICES).to_string())?;
     let record = match private_record::read(&directory.join(RECORD)) {
         Ok(Some(bytes)) => Some(
             serde_json::from_slice::<HostRecord>(&bytes)

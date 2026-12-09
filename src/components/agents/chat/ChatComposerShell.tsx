@@ -1,5 +1,6 @@
 import { ArrowUp } from "lucide-react";
 import type { ComponentProps, KeyboardEvent, ReactNode } from "react";
+import type { ChatColumnLayout } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
@@ -14,8 +15,6 @@ type ChatComposerInputProps = Omit<
 	| "onKeyDown"
 	| "rows"
 	| "className"
-	| "placeholder"
-	| "aria-label"
 > & {
 	value: string;
 	onValueChange(value: string): void;
@@ -37,8 +36,11 @@ export function ChatComposerShell({
 	input,
 	controls,
 	action,
+	layout = "centered",
 }: {
 	onSubmit(): void;
+	/** The same column as the timeline above it. */
+	layout?: ChatColumnLayout;
 	notices?: ReactNode;
 	/** Floats above the input box (a command palette); it sits outside the
 	 * box's backdrop filter so its own glass blurs the transcript. */
@@ -57,7 +59,7 @@ export function ChatComposerShell({
 				onSubmit();
 			}}
 		>
-			<div className="mx-auto max-w-3xl">
+			<div className={layout === "centered" ? "mx-auto max-w-3xl" : undefined}>
 				{notices}
 				<div className="relative">
 					{popover && (
