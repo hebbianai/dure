@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::admission;
-use crate::id::{Action, DeviceId, HomeId, PrincipalId};
+use crate::id::{Action, DeviceId, HomeId, LimitKind, PrincipalId};
 use crate::policy::DenyReason;
 use crate::resource::{ResourceRef, Scope};
 
@@ -33,6 +33,9 @@ const MAX_DENIAL_BYTES: usize = 64;
 /// What the last denial recorded for a caller in a window says in place of
 /// its reason: more were denied them after it, and are not recorded.
 const MORE_NOT_RECORDED: &str = "more_not_recorded";
+
+/// What the reason begins with when a caller reached a limit.
+const LIMITED: &str = "limited_";
 
 /// What the first entry of a log names as the hash before it.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -75,6 +78,15 @@ impl Denial {
     /// that went to none of their agents.
     pub(crate) fn unknown_delivery() -> Self {
         Self("unknown_delivery".to_string())
+    }
+
+    /// The caller reached this limit, and was told to come back.
+    pub(crate) fn limited(limit: &LimitKind) -> Self {
+        Self(format!("{LIMITED}{}", limit.as_str().replace('.', "_")))
+    }
+
+    pub(crate) fn is_limited(&self) -> bool {
+        self.0.starts_with(LIMITED)
     }
 
     /// What the entry that reaches the bound says: this was denied, and
