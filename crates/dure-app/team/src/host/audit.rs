@@ -508,6 +508,9 @@ mod tests {
         };
         let org = "org-harbor";
         let there = json!("plans");
+        // What an app signs brings this besides what it says.
+        let log = json!({"seq": 1, "hash": "00".repeat(32)});
+        let signature = json!("00".repeat(64));
         let recorded = |action, on, kept| Some((action, on, kept));
         let commands = [
             (
@@ -571,11 +574,26 @@ mod tests {
                 recorded("message.post", "plans", Kept::OthersOnce),
             ),
             (
+                json!({"do": "post", "conversation": there, "body": "x", "clientId": "c",
+                       "sentAtMs": 1, "log": log, "signature": signature}),
+                recorded("message.post", "plans", Kept::OthersOnce),
+            ),
+            (
                 json!({"do": "edit", "conversation": there, "seq": 1, "body": "x"}),
                 recorded("message.edit_own", "plans", Kept::OthersOnce),
             ),
             (
+                json!({"do": "edit", "conversation": there, "seq": 1, "body": "x", "revision": 2,
+                       "editedAtMs": 1, "log": log, "signature": signature}),
+                recorded("message.edit_own", "plans", Kept::OthersOnce),
+            ),
+            (
                 json!({"do": "delete", "conversation": there, "seq": 1}),
+                recorded("message.delete_own", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "delete", "conversation": there, "seq": 1, "revision": 2,
+                       "deletedAtMs": 1, "log": log, "signature": signature}),
                 recorded("message.delete_own", "plans", Kept::OthersOnce),
             ),
             (
