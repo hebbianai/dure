@@ -3,12 +3,16 @@
 //!
 //! An app never signs a second, different thing at a revision the host may
 //! hold. So a change to a message (a post, an edit or a deletion) is kept
-//! before it goes out, sealed whole under this chain's own key:
+//! before it goes out, sealed whole under this chain's own key. A message is
+//! the person's and its client id, which the host keeps for one message of
+//! theirs: from whichever of their devices it was posted.
 //!
-//! - An answer clears it, and leaves a floor: the revision answered. No
-//!   change to that message is signed over a host that shows it at less,
-//!   and an answered post's client id stays used. A floor goes once the
-//!   memory holds that revision or more.
+//! - An answer clears it, and leaves a floor: the revision answered, with
+//!   the device that posted the message. No change to that message is
+//!   signed over a host that shows it at less, and an answered post's client
+//!   id stays used. A floor goes as soon as the memory learns the message at
+//!   that revision or more; past [`MAX_ANSWERED`], the oldest goes, so that
+//!   nothing is ever locked out.
 //! - A refusal that judged the change clears it: its revision is free
 //!   again. A refusal that says nothing of it (busy, limited, frozen, low on
 //!   disk) and a call with no answer keep it: the person is told it is not
@@ -21,8 +25,8 @@
 //!   and is not signed.
 //!
 //! All of it is a chain of its own (`held_files.rs`): clearing the memory
-//! never clears it. Past [`MAX_PENDING`] changes kept, or [`MAX_ANSWERED`]
-//! floors, a new change is refused, never one kept let go of.
+//! never clears it. Past [`MAX_PENDING`] changes kept, a new change is
+//! refused: one kept is never let go of.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -47,16 +51,18 @@ use super::record::{Chain, HeldKey, Kept};
 /// The most changes kept unsent for one organization.
 pub const MAX_PENDING: usize = if cfg!(test) { 3 } else { 256 };
 
-/// The most floors of answered changes kept for one organization.
+/// The most floors of answered changes kept for one organization: past it,
+/// the oldest goes, and with it what it kept against a host going back.
 pub const MAX_ANSWERED: usize = if cfg!(test) { 3 } else { 4_096 };
 
 /// The changes kept, and the floors, as the chain holds them.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Unsents {
-    /// By the tag of the name of the message each changes.
+    /// By the tag of the message each changes: the person's, and its
+    /// client id.
     changes: BTreeMap<String, Sealed>,
-    /// By the tag of a message's name: the revision the host answered last.
+    /// By the same tag: the revision the host answered last.
     answered: BTreeMap<String, Floor>,
     next: u64,
     #[serde(skip)]
@@ -74,21 +80,32 @@ struct Sealed {
     change: String,
 }
 
-/// The revision the host answered for a message, with the message's client
-/// id, sealed: so the floor can go once the memory holds it.
+/// The revision the host answered for a message, with what names it in the
+/// memory (its client id and the device that posted it), sealed: so the
+/// floor can go once the memory holds it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Floor {
     revision: u64,
+    at: u64,
     message: String,
 }
 
+/// What names a floor's message in the memory, before it is sealed.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Posted {
+    client_id: ClientId,
+    device: DeviceId,
+}
+
 /// A change as it went out, before it is sealed: with the client id of the
-/// message it changes.
+/// message it changes, and the device that posted that message.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Sent {
     message: ClientId,
+    posted_by: DeviceId,
     client_id: ClientId,
     frame: String,
     attestation: Attestation,
@@ -97,9 +114,10 @@ struct Sent {
 /// A change kept unsent, opened.
 #[derive(Clone, Debug)]
 pub(super) struct Unsent {
-    /// The client id of the message it changes: the person's own, from this
-    /// device.
+    /// The client id of the message it changes: the person's own.
     pub(super) message: ClientId,
+    /// The device that posted that message.
+    posted_by: DeviceId,
     pub(super) attested: Attested,
     pub(super) revision: u64,
     /// Which keeping it is: only that one is cleared.
@@ -185,8 +203,8 @@ pub(super) type Pendings = HashMap<String, Arc<Mutex<Pending>>>;
 /// The messages a change is being made to, by record id and client id.
 pub(super) type Changing = HashMap<(String, ClientId), Arc<Mutex<()>>>;
 
-/// The message a change is to: this person's, posted from this device, by
-/// its client id. Only a person's own messages are changed.
+/// A message of the person's as the memory names it: with the device that
+/// posted it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Own<'a> {
     pub(super) principal: &'a PrincipalId,
@@ -194,12 +212,28 @@ pub(super) struct Own<'a> {
     pub(super) client_id: &'a ClientId,
 }
 
-impl Own<'_> {
-    /// The tag of its name under `key`.
-    fn tag(&self, key: &HeldKey) -> String {
-        key.name("name", &self.input())
-    }
+/// The message a change is to: the person's, by its client id, which the
+/// host keeps for one message of theirs from any of their devices.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Mine<'a> {
+    pub(super) principal: &'a PrincipalId,
+    pub(super) client_id: &'a ClientId,
+}
 
+impl Mine<'_> {
+    /// Its tag under the chain's key.
+    fn tag(&self, key: &HeldKey) -> String {
+        key.name(
+            "change",
+            &framed([
+                self.principal.as_str().as_bytes(),
+                self.client_id.as_str().as_bytes(),
+            ]),
+        )
+    }
+}
+
+impl Own<'_> {
     /// Its name, each part after its length, as the memory names messages.
     pub(super) fn input(&self) -> Vec<u8> {
         framed([
@@ -293,9 +327,8 @@ impl DeviceClient {
             .as_ref()
             .map(|client_id| self.changing(kept, client_id));
         let _turn = turn.as_ref().map(|turn| lock(turn));
-        let message = changed.as_ref().map(|client_id| Own {
+        let message = changed.as_ref().map(|client_id| Mine {
             principal: &joined.principal,
-            device: &joined.device,
             client_id,
         });
         if let Some(message) = &message {
@@ -307,7 +340,7 @@ impl DeviceClient {
                 if posts && !same {
                     return Err(ClientError::ClientIdUsed.into());
                 }
-                match self.send_again(kept, message, &earlier, posts) {
+                match self.send_again(kept, message, &earlier) {
                     Ok(answered) if same => return Ok((answered, None)),
                     Err(failed) if same => return Err(failed),
                     // Answered, or judged and refused: the new change has
@@ -330,7 +363,12 @@ impl DeviceClient {
                 }
             }
             if posts {
-                match self.memory_of(kept, message)? {
+                let own = Own {
+                    principal: &joined.principal,
+                    device: &joined.device,
+                    client_id: message.client_id,
+                };
+                match self.memory_of(kept, &own)? {
                     Remembering::Broken => return Err(ClientError::Unsignable.into()),
                     Remembering::At(_) => return Err(ClientError::ClientIdUsed.into()),
                     Remembering::Unknown => {}
@@ -341,7 +379,8 @@ impl DeviceClient {
             }
             self.room(kept)?;
         }
-        let (command, said) = self.sign_as_found(kept, command, thread, target, now_ms)?;
+        let found = self.sign_found(kept, command, thread, target, now_ms)?;
+        let (command, said) = (found.command, found.said);
         let told = |failed: Failed| match said {
             Some(said) => told_too(failed, said),
             None => failed,
@@ -366,13 +405,20 @@ impl DeviceClient {
             let answered = self.send_attested(kept, &attested).map_err(told)?;
             return Ok((answered, said));
         };
+        // A post is this device's; an edit or a deletion is of a message
+        // whichever device of the person's posted.
+        let posted_by = match found.posted_by {
+            Some(device) => device,
+            None if posts => joined.device.clone(),
+            None => return Err(told(ClientError::Unsignable.into())),
+        };
         let revision = revision_of(&command);
         let at = self
-            .keep_unsent(kept, message, revision, &attested)
+            .keep_unsent(kept, message, &posted_by, revision, &attested, posts)
             .map_err(told)?;
         let sent = self.send_attested(kept, &attested);
         let answered = self
-            .settle(kept, message, at, revision, false, sent)
+            .settle(kept, message, &posted_by, at, revision, false, sent)
             .map_err(told)?;
         Ok((answered, said))
     }
@@ -380,7 +426,7 @@ impl DeviceClient {
     /// The change to `message` kept unsent, as it went out; nothing when
     /// none is. When the kept changes do not hold, no change to any message
     /// is signed: one of them may be kept there.
-    pub(super) fn unsent(&self, kept: &Kept, message: &Own<'_>) -> Result<Option<Unsent>, Failed> {
+    pub(super) fn unsent(&self, kept: &Kept, message: &Mine<'_>) -> Result<Option<Unsent>, Failed> {
         self.with_pending(kept, |unsents, key| {
             let name = message.tag(key);
             match unsents.changes.get(&name) {
@@ -392,15 +438,18 @@ impl DeviceClient {
         })
     }
 
-    /// Keeps `attested`, a change to `message` at `revision`, before it goes
-    /// out; says which keeping it is. One kept for the message already is
-    /// never replaced.
+    /// Keeps `attested`, a change at `revision` to `message` (posted by
+    /// `posted_by`), before it goes out; says which keeping it is. One kept
+    /// for the message already is never replaced, and none is kept over a
+    /// floor another program saved meanwhile.
     fn keep_unsent(
         &self,
         kept: &Kept,
-        message: &Own<'_>,
+        message: &Mine<'_>,
+        posted_by: &DeviceId,
         revision: u64,
         attested: &Attested,
+        posts: bool,
     ) -> Result<u64, Failed> {
         self.with_pending(kept, |unsents, key| {
             let name = message.tag(key);
@@ -409,11 +458,24 @@ impl DeviceClient {
                     ClientError::EarlierNotSent(Box::new(ClientError::UnsentBroken)).into(),
                 );
             }
+            if unsents
+                .answered
+                .get(&name)
+                .is_some_and(|floor| revision <= floor.revision)
+            {
+                let error = if posts {
+                    ClientError::ClientIdUsed
+                } else {
+                    ClientError::Unsignable
+                };
+                return Err(error.into());
+            }
             if unsents.changes.len() >= MAX_PENDING {
                 return Err(ClientError::TooManyUnsent(unsents.changes.len()).into());
             }
             let sent = Sent {
                 message: message.client_id.clone(),
+                posted_by: posted_by.clone(),
                 client_id: attested.client_id.clone(),
                 frame: base64::engine::general_purpose::STANDARD.encode(&attested.frame),
                 attestation: attested.attestation.clone(),
@@ -442,10 +504,12 @@ impl DeviceClient {
     /// says nothing of it, it stays kept, and the person is told it is not
     /// sent yet. A post `sent_again` and then refused keeps its client id
     /// used.
+    #[allow(clippy::too_many_arguments)]
     fn settle(
         &self,
         kept: &Kept,
-        message: &Own<'_>,
+        message: &Mine<'_>,
+        posted_by: &DeviceId,
         at: u64,
         revision: u64,
         sent_again: bool,
@@ -453,7 +517,7 @@ impl DeviceClient {
     ) -> Result<Answered<Reply>, Failed> {
         match sent {
             Ok(answered) => {
-                self.cleared(kept, message, at, Some(revision))?;
+                self.cleared(kept, message, posted_by, at, Some(revision))?;
                 Ok(answered)
             }
             Err(Failed {
@@ -469,7 +533,7 @@ impl DeviceClient {
                     key_use,
                 }),
                 Refused::Judged => {
-                    self.cleared(kept, message, at, sent_again.then_some(0))?;
+                    self.cleared(kept, message, posted_by, at, sent_again.then_some(0))?;
                     Err(Failed {
                         error: ClientError::Refused(document),
                         key_use,
@@ -485,11 +549,13 @@ impl DeviceClient {
 
     /// The `at`th change to `message` is settled: no longer kept, when it
     /// still is that one. With `floor`, the revision the host now holds is
-    /// kept as the message's floor.
+    /// kept as the message's floor, with the device that posted it; past
+    /// [`MAX_ANSWERED`], the oldest floor goes.
     fn cleared(
         &self,
         kept: &Kept,
-        message: &Own<'_>,
+        message: &Mine<'_>,
+        posted_by: &DeviceId,
         at: u64,
         floor: Option<u64>,
     ) -> Result<(), Failed> {
@@ -503,24 +569,45 @@ impl DeviceClient {
                 unsents.changes.remove(&name);
                 unsents.changed.insert(name.clone());
             }
-            if let Some(revision) = floor {
-                let higher = unsents
+            let Some(revision) = floor else {
+                return Ok(());
+            };
+            if unsents
+                .answered
+                .get(&name)
+                .is_some_and(|floor| floor.revision >= revision)
+            {
+                return Ok(());
+            }
+            let posted = Posted {
+                client_id: message.client_id.clone(),
+                device: posted_by.clone(),
+            };
+            let plain = serde_json::to_vec(&posted).map_err(|_| ClientError::TooLarge)?;
+            let sealed = key
+                .seal(name.as_bytes(), &plain)
+                .map_err(ClientError::from)?;
+            unsents.next += 1;
+            unsents.answered.insert(
+                name.clone(),
+                Floor {
+                    revision,
+                    at: unsents.next,
+                    message: sealed,
+                },
+            );
+            unsents.changed_floors.insert(name);
+            while unsents.answered.len() > MAX_ANSWERED {
+                let oldest = unsents
                     .answered
-                    .get(&name)
-                    .is_none_or(|floor| floor.revision < revision);
-                if higher {
-                    let sealed = key
-                        .seal(name.as_bytes(), message.client_id.as_str().as_bytes())
-                        .map_err(ClientError::from)?;
-                    unsents.answered.insert(
-                        name.clone(),
-                        Floor {
-                            revision,
-                            message: sealed,
-                        },
-                    );
-                    unsents.changed_floors.insert(name);
-                }
+                    .iter()
+                    .min_by_key(|(_, floor)| floor.at)
+                    .map(|(name, _)| name.clone());
+                let Some(oldest) = oldest else {
+                    break;
+                };
+                unsents.answered.remove(&oldest);
+                unsents.changed_floors.insert(oldest);
             }
             Ok(())
         })
@@ -528,77 +615,72 @@ impl DeviceClient {
 
     /// The revision the host answered last for `message`, while the memory
     /// does not hold that much of it yet; once it does, the floor goes.
-    fn floor(&self, kept: &Kept, message: &Own<'_>) -> Result<Option<u64>, Failed> {
+    fn floor(&self, kept: &Kept, message: &Mine<'_>) -> Result<Option<u64>, Failed> {
         let floor = self.with_pending(kept, |unsents, key| {
-            Ok(unsents
-                .answered
-                .get(&message.tag(key))
-                .map(|floor| floor.revision))
+            let name = message.tag(key);
+            Ok(unsents.answered.get(&name).map(|floor| {
+                let posted = key
+                    .open(name.as_bytes(), &floor.message)
+                    .and_then(|plain| serde_json::from_slice::<Posted>(&plain).ok());
+                (floor.revision, posted)
+            }))
         })?;
-        let Some(floor) = floor else {
+        let Some((floor, posted)) = floor else {
             return Ok(None);
         };
-        match self.memory_of(kept, message)? {
+        let Some(posted) = posted else {
+            return Ok(Some(floor));
+        };
+        let own = Own {
+            principal: message.principal,
+            device: &posted.device,
+            client_id: &posted.client_id,
+        };
+        match self.memory_of(kept, &own)? {
             Remembering::At(revision) if revision >= floor => {
-                self.with_pending(kept, |unsents, key| {
-                    let name = message.tag(key);
-                    unsents.answered.remove(&name);
-                    unsents.changed_floors.insert(name);
-                    Ok(())
-                })?;
+                self.floors_learned(kept, message.principal, &[(posted.client_id, revision)])?;
                 Ok(None)
             }
             _ => Ok(Some(floor)),
         }
     }
 
-    /// Room for one more change: under [`MAX_PENDING`] kept, and under
-    /// [`MAX_ANSWERED`] floors once those the memory now holds are gone.
-    fn room(&self, kept: &Kept) -> Result<(), Failed> {
-        let (kept_now, floors) = self.with_pending(kept, |unsents, key| {
-            let floors: Vec<(String, u64, Option<ClientId>)> = unsents
-                .answered
-                .iter()
-                .map(|(name, floor)| {
-                    let message = key
-                        .open(name.as_bytes(), &floor.message)
-                        .and_then(|plain| String::from_utf8(plain).ok())
-                        .and_then(|text| ClientId::new(text).ok());
-                    (name.clone(), floor.revision, message)
-                })
-                .collect();
-            Ok((unsents.changes.len(), floors))
-        })?;
-        if kept_now >= MAX_PENDING {
-            return Err(ClientError::TooManyUnsent(kept_now).into());
-        }
-        if floors.len() < MAX_ANSWERED {
+    /// The memory learned the person's messages `learned`, each by its
+    /// client id at a revision: their floors at that revision or below go.
+    pub(super) fn floors_learned(
+        &self,
+        kept: &Kept,
+        principal: &PrincipalId,
+        learned: &[(ClientId, u64)],
+    ) -> Result<(), Failed> {
+        if learned.is_empty() {
             return Ok(());
         }
-        let joined = kept.joined();
-        let mut held = Vec::new();
-        for (name, revision, message) in &floors {
-            let Some(client_id) = message else {
-                continue;
-            };
-            let own = Own {
-                principal: &joined.principal,
-                device: &joined.device,
-                client_id,
-            };
-            if matches!(self.memory_of(kept, &own)?, Remembering::At(at) if at >= *revision) {
-                held.push(name.clone());
+        self.with_pending(kept, |unsents, key| {
+            for (client_id, revision) in learned {
+                let name = Mine {
+                    principal,
+                    client_id,
+                }
+                .tag(key);
+                if unsents
+                    .answered
+                    .get(&name)
+                    .is_some_and(|floor| floor.revision <= *revision)
+                {
+                    unsents.answered.remove(&name);
+                    unsents.changed_floors.insert(name);
+                }
             }
-        }
-        let left = self.with_pending(kept, |unsents, _| {
-            for name in held {
-                unsents.answered.remove(&name);
-                unsents.changed_floors.insert(name);
-            }
-            Ok(unsents.answered.len())
-        })?;
-        if left >= MAX_ANSWERED {
-            return Err(ClientError::TooManyAnswered(left).into());
+            Ok(())
+        })
+    }
+
+    /// Room for one more change: under [`MAX_PENDING`] kept.
+    fn room(&self, kept: &Kept) -> Result<(), Failed> {
+        let kept_now = self.with_pending(kept, |unsents, _| Ok(unsents.changes.len()))?;
+        if kept_now >= MAX_PENDING {
+            return Err(ClientError::TooManyUnsent(kept_now).into());
         }
         Ok(())
     }
@@ -625,9 +707,8 @@ impl DeviceClient {
         let all = self.all_unsent(kept)?;
         let mut again = Again::default();
         for (place, unsent) in all.iter().enumerate() {
-            let message = Own {
+            let message = Mine {
                 principal: &joined.principal,
-                device: &joined.device,
                 client_id: &unsent.message,
             };
             let turn = self.changing(kept, &unsent.message);
@@ -639,8 +720,7 @@ impl DeviceClient {
             if now.at != unsent.at {
                 continue;
             }
-            let posts = matches!(command_of(&now.attested), Some(Command::Post { .. }));
-            match self.send_again(kept, &message, &now, posts) {
+            match self.send_again(kept, &message, &now) {
                 Ok(_) => again.answered += 1,
                 Err(Failed {
                     error: ClientError::Refused(ref document),
@@ -659,16 +739,26 @@ impl DeviceClient {
         Ok(again)
     }
 
-    /// Sends a kept change again, as it went, and settles it.
+    /// Sends a kept change again, as it went, and settles it. A post kept
+    /// and then refused keeps its client id used: by the kept change's own
+    /// kind.
     fn send_again(
         &self,
         kept: &Kept,
-        message: &Own<'_>,
+        message: &Mine<'_>,
         unsent: &Unsent,
-        posts: bool,
     ) -> Result<Answered<Reply>, Failed> {
+        let kept_post = matches!(command_of(&unsent.attested), Some(Command::Post { .. }));
         let sent = self.send_attested(kept, &unsent.attested);
-        self.settle(kept, message, unsent.at, unsent.revision, posts, sent)
+        self.settle(
+            kept,
+            message,
+            &unsent.posted_by,
+            unsent.at,
+            unsent.revision,
+            kept_post,
+            sent,
+        )
     }
 
     /// The turn to change `message`: held for the whole of one change.
@@ -719,6 +809,7 @@ fn opened(key: &HeldKey, name: &str, sealed: &Sealed) -> Option<Unsent> {
         .ok()?;
     Some(Unsent {
         message: sent.message,
+        posted_by: sent.posted_by,
         attested: Attested {
             client_id: sent.client_id,
             frame,

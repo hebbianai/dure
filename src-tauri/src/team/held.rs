@@ -957,6 +957,12 @@ impl Held {
         )
     }
 
+    /// [`Self::admit`], for tests in other modules.
+    #[cfg(test)]
+    pub(super) fn admit_for_tests(&mut self, key: &HeldKey, shown: Shown) -> bool {
+        self.admit(key, shown).is_some()
+    }
+
     /// Holds a verified deletion, in the deletions' own room.
     fn hold_deleted(&mut self, name: String, spot: Spot, revision: u64, form: String) {
         let at = self.learned();
@@ -1157,6 +1163,28 @@ impl DeviceClient {
         memory
             .save(&self.organizations, kept)
             .map_err(ClientError::from)?;
+        drop(memory);
+        // The person's own messages it now holds: the floors of what the host
+        // answered for them go once the memory has as much. Not done now, it
+        // is done when the floor is next looked at.
+        let principal = &kept.joined().principal;
+        let own: Vec<_> = remembered
+            .pages
+            .iter()
+            .flatten()
+            .flatten()
+            .filter_map(|shown| match shown {
+                Shown::Signed { message, .. } if &message.author == principal => {
+                    let revision = message
+                        .signed
+                        .as_ref()
+                        .map_or(0, |signed| signed.signature.version.revision);
+                    Some((message.client_id.clone(), revision))
+                }
+                _ => None,
+            })
+            .collect();
+        let _ = self.floors_learned(kept, principal, &own);
         Ok(remembered)
     }
 
@@ -1231,7 +1259,7 @@ impl DeviceClient {
     }
 
     /// This organization's memory in this process, read on first use.
-    fn memory(&self, kept: &Kept) -> Result<Arc<Mutex<Memory>>, Failed> {
+    pub(super) fn memory(&self, kept: &Kept) -> Result<Arc<Mutex<Memory>>, Failed> {
         let mut all = lock(&self.home.held);
         Ok(Arc::clone(all.entry(kept.id().to_owned()).or_default()))
     }

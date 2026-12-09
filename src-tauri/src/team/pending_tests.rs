@@ -3,7 +3,7 @@ use dure_team::host::Command;
 use dure_team::id::{ClientId, PrincipalId};
 use serde_json::{json, Value};
 
-use super::super::messages::Target;
+use super::super::messages::{Shown, Target};
 use super::super::record::tests::stopping_at;
 use super::super::test_host::*;
 use super::*;
@@ -578,11 +578,9 @@ fn served(
     message
 }
 
-fn own<'a>(organization: &'a Organization, client_id: &'a ClientId) -> Own<'a> {
-    let joined = organization.member.kept.joined();
-    Own {
-        principal: &joined.principal,
-        device: &joined.device,
+fn mine<'a>(organization: &'a Organization, client_id: &'a ClientId) -> Mine<'a> {
+    Mine {
+        principal: &organization.member.kept.joined().principal,
         client_id,
     }
 }
@@ -621,7 +619,12 @@ fn an_answered_edit_then_a_host_serving_the_old_revision_is_refused() {
         .check_messages(kept, &general, vec![now.clone()], None)
         .unwrap();
     let client_id = ClientId::new("c-6").unwrap();
-    assert_eq!(client.floor(kept, &own(&organization, &client_id)).unwrap(), None);
+    assert_eq!(
+        client
+            .floor(kept, &mine(&organization, &client_id))
+            .unwrap(),
+        None
+    );
     host.then(opens(6, messages_page(vec![now])));
     host.then(edited(7));
     client
@@ -704,14 +707,17 @@ fn only_the_change_that_was_sent_is_cleared() {
         5
     )));
     let client_id = ClientId::new("c-new").unwrap();
-    let message = own(&organization, &client_id);
+    let message = mine(&organization, &client_id);
+    let device = organization.member.kept.joined().device.clone();
     let kept_now = client.unsent(kept, &message).unwrap().unwrap();
     // An answer to an older sending of it settles nothing kept now.
     client
-        .cleared(kept, &message, kept_now.at + 1, None)
+        .cleared(kept, &message, &device, kept_now.at + 1, None)
         .unwrap();
     assert!(client.unsent(kept, &message).unwrap().is_some());
-    client.cleared(kept, &message, kept_now.at, None).unwrap();
+    client
+        .cleared(kept, &message, &device, kept_now.at, None)
+        .unwrap();
     assert!(client.unsent(kept, &message).unwrap().is_none());
 }
 
@@ -762,33 +768,133 @@ fn a_post_is_not_signed_while_the_memory_does_not_hold() {
 }
 
 #[test]
-fn past_the_floors_bound_a_change_waits_for_the_memory() {
+fn past_the_floors_bound_the_oldest_goes_and_nothing_is_locked_out() {
     let organization = Organization::new();
     let general = conversation(ConversationKind::Channel);
     let (host, client) = listed(&organization, &general);
     let kept = &organization.member.kept;
-    let mut frames = Vec::new();
-    for n in 0..MAX_ANSWERED as u64 {
+    // More answered posts than floors kept, none of which the memory holds.
+    for n in 0..=MAX_ANSWERED as u64 {
         host.then(posted(3 + n, n + 1));
         client
             .send_change(kept, post(&format!("c-{n}"), "hello"), None, None, 5)
             .unwrap();
-        frames.push(last_frame(&host));
     }
+    // Posting goes on.
+    host.then(posted(4 + MAX_ANSWERED as u64, 99));
+    client
+        .send_change(kept, post("c-more", "hello"), None, None, 5)
+        .unwrap();
+    // The oldest floor went: its client id is no longer kept used.
+    let first = ClientId::new("c-0").unwrap();
+    assert_eq!(
+        client.floor(kept, &mine(&organization, &first)).unwrap(),
+        None
+    );
+    let newest = ClientId::new("c-more").unwrap();
+    assert_eq!(
+        client.floor(kept, &mine(&organization, &newest)).unwrap(),
+        Some(0)
+    );
+}
+
+#[test]
+fn a_floor_goes_as_soon_as_the_memory_learns_its_message() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    host.then(posted(3, 1));
+    client
+        .send_change(kept, post("c-new", "hello"), None, None, 5)
+        .unwrap();
+    let frame = last_frame(&host);
+    let client_id = ClientId::new("c-new").unwrap();
+    let message = mine(&organization, &client_id);
+    // The floor is there in the chain until the memory learns the post.
+    let floored = |client: &DeviceClient| {
+        client
+            .with_pending(kept, |unsents, key| {
+                Ok(unsents.answered.contains_key(&message.tag(key)))
+            })
+            .unwrap()
+    };
+    assert!(floored(&client));
+    client
+        .check_messages(
+            kept,
+            &general,
+            vec![served(&organization, &frame, 1, None)],
+            None,
+        )
+        .unwrap();
+    assert!(!floored(&client));
+}
+
+#[test]
+fn an_edit_of_a_post_from_another_device_clears_its_floor_when_the_memory_learns_it() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (_host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let joined = kept.joined();
+    // The person's post from their other device, answered at revision 1 from
+    // this one.
+    let other_device = dure_team::id::DeviceId::new("mdev-other").unwrap();
+    let client_id = ClientId::new("c-from-there").unwrap();
+    let message = mine(&organization, &client_id);
+    client
+        .cleared(kept, &message, &other_device, 0, Some(1))
+        .unwrap();
+    assert_eq!(client.floor(kept, &message).unwrap(), Some(1));
+    // The memory learns it, as posted from that device, at revision 1.
+    let mut learned = signed(&organization, &general, organization.head(), 4, "x", None);
+    learned.client_id = client_id.clone();
+    learned.device = Some(other_device.clone());
+    if let Some(signed) = learned.signed.as_mut() {
+        signed.signature.version.revision = 1;
+    }
+    let shown = Shown::Signed {
+        message: learned,
+        author: dure_team::identity::PersonRef {
+            principal: joined.principal.clone(),
+            person_key: *organization.member.keys.person(),
+        },
+    };
+    {
+        let memory = client.memory(kept).unwrap();
+        let mut memory = lock(&memory);
+        memory.load(&client.organizations, kept).unwrap();
+        let (held, key) = memory.holding().unwrap();
+        assert!(held.admit_for_tests(key, shown));
+        memory.save(&client.organizations, kept).unwrap();
+    }
+    // Looked at, the floor finds the memory holds that much, and goes.
+    assert_eq!(client.floor(kept, &message).unwrap(), None);
+}
+
+#[test]
+fn nothing_is_kept_over_a_floor_another_program_saved_meanwhile() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (_host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let joined = kept.joined();
+    let client_id = ClientId::new("c-6").unwrap();
+    let message = mine(&organization, &client_id);
+    client
+        .cleared(kept, &message, &joined.device, 0, Some(2))
+        .unwrap();
+    let attested = client
+        .attest(kept, &[], &edit(6, "x"), &ClientId::new("dc-1").unwrap())
+        .unwrap();
     let failed = client
-        .send_change(kept, post("c-more", "hello"), None, None, 5)
+        .keep_unsent(kept, &message, &joined.device, 2, &attested, false)
         .unwrap_err();
-    assert_eq!(failed.error, ClientError::TooManyAnswered(MAX_ANSWERED));
-    assert!(host.seen().is_empty());
-    // Once the memory holds one of them, there is room again.
-    let held = served(&organization, &frames[0], 1, None);
-    client
-        .check_messages(kept, &general, vec![held], None)
-        .unwrap();
-    host.then(posted(3 + MAX_ANSWERED as u64, 9));
-    client
-        .send_change(kept, post("c-more", "hello"), None, None, 5)
-        .unwrap();
+    assert_eq!(failed.error, ClientError::Unsignable);
+    assert!(client
+        .keep_unsent(kept, &message, &joined.device, 3, &attested, false)
+        .is_ok());
 }
 
 #[test]
@@ -840,7 +946,13 @@ fn another_post_under_a_kept_posts_client_id_is_not_signed() {
     let (host, client) = listed(&organization, &general);
     let kept = &organization.member.kept;
     host.then(no_answer(3));
-    assert!(not_sent(client.send_change(kept, post("c-new", "hello"), None, None, 5)));
+    assert!(not_sent(client.send_change(
+        kept,
+        post("c-new", "hello"),
+        None,
+        None,
+        5
+    )));
     host.seen();
     let failed = client
         .send_change(kept, post("c-new", "something else"), None, None, 9)

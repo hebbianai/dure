@@ -211,9 +211,6 @@ pub enum ClientError {
     /// An earlier change to the message is not sent yet, for the reason
     /// given: this one was not made.
     EarlierNotSent(Box<ClientError>),
-    /// As many answered changes are kept as floors, until the memory holds
-    /// them: no other is made until it does.
-    TooManyAnswered(usize),
     /// The changes kept unsent do not hold: no change to a message is
     /// signed, since one of them may be kept there.
     UnsentBroken,
@@ -241,9 +238,6 @@ impl fmt::Display for ClientError {
             Self::ClientIdUsed => formatter.write_str("that client id names another message"),
             Self::EarlierNotSent(error) => {
                 write!(formatter, "an earlier change is not sent yet: {error}")
-            }
-            Self::TooManyAnswered(count) => {
-                write!(formatter, "{count} answered changes wait for the memory")
             }
             Self::UnsentBroken => formatter.write_str("the changes not yet sent do not hold"),
         }

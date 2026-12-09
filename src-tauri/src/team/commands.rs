@@ -89,9 +89,6 @@ const CLIENT_ID_USED: &str = "team_client_id_used";
 /// `because`: this one was not made, and the window keeps what the person
 /// wrote.
 const EARLIER_NOT_SENT: &str = "team_earlier_not_sent";
-/// As many changes as `answered` were answered and wait for the memory to
-/// hold them: no other is made until it does.
-const TOO_MANY_ANSWERED: &str = "team_too_many_answered";
 /// The changes kept unsent do not hold: no change to a message is made.
 const UNSENT_BROKEN: &str = "team_unsent_broken";
 
@@ -451,9 +448,6 @@ pub struct TeamError {
     /// For `team_too_many_unsent`: how many changes are not sent yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unsent: Option<usize>,
-    /// For `team_too_many_answered`: how many answered changes wait.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub answered: Option<usize>,
 }
 
 impl TeamError {
@@ -464,7 +458,6 @@ impl TeamError {
             key_use: None,
             because: None,
             unsent: None,
-            answered: None,
         }
     }
 }
@@ -473,7 +466,6 @@ impl From<Failed> for TeamError {
     fn from(Failed { error, key_use }: Failed) -> Self {
         let mut because = None;
         let mut unsent = None;
-        let mut answered = None;
         let (code, refusal) = match error {
             ClientError::NotSent(cause) => {
                 because = Some(TeamError::from(Failed::from(*cause)).code);
@@ -482,10 +474,6 @@ impl From<Failed> for TeamError {
             ClientError::EarlierNotSent(cause) => {
                 because = Some(TeamError::from(Failed::from(*cause)).code);
                 (EARLIER_NOT_SENT, None)
-            }
-            ClientError::TooManyAnswered(count) => {
-                answered = Some(count);
-                (TOO_MANY_ANSWERED, None)
             }
             ClientError::TooManyUnsent(count) => {
                 unsent = Some(count);
@@ -522,7 +510,6 @@ impl From<Failed> for TeamError {
             key_use: key_use.map(KeyUse::from),
             because,
             unsent,
-            answered,
         }
     }
 }
