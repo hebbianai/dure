@@ -367,8 +367,9 @@ impl Script {
                 seq,
                 signed: None,
             },
-            51..59 => Command::Moderate { conversation, seq },
-            59..66 => Command::React {
+            // Only with the person there, as an owner's app sends it.
+            51..61 => Command::Moderate { conversation, seq },
+            61..66 => Command::React {
                 conversation,
                 seq,
                 emoji: self.draw.of(EMOJI).to_string(),
