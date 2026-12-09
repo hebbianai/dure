@@ -169,6 +169,7 @@ fn page<'a>(conversation: &'a Conversation, verdicts: Vec<Option<Shown>>) -> Pag
         conversation,
         verdicts,
         span: None,
+        delivered: Vec::new(),
     }
 }
 
@@ -1012,6 +1013,18 @@ fn what_a_full_page_teaches_is_one_bounded_line() {
     assert!(bytes <= 3 * 2 * verdicts as usize * 360, "{bytes} bytes");
 }
 
+/// The app read `conversation`'s top level on to `number`, and verified a
+/// message there.
+fn read_on_to(held: &mut Held, conversation: &str, number: u64) {
+    if !held.highest.contains_key(conversation) {
+        held.touched(conversation);
+    }
+    if let Some(highest) = held.highest.get_mut(conversation) {
+        highest.reach = highest.reach.max(number);
+    }
+    held.note_verified(conversation, number);
+}
+
 /// Theo's tag, as the memory notes him when he goes.
 fn theo(organization: &Organization, key: &HeldKey) -> String {
     person_of(key, organization.member.keys.person())
@@ -1054,6 +1067,7 @@ fn read_over<'a>(
             .map(|&seq| Some(theos(organization, conversation, seq, root, 0)))
             .collect(),
         span: Some(Span { root, low, high }),
+        delivered: Vec::new(),
     }
 }
 
@@ -1078,7 +1092,7 @@ fn a_leavers_message_is_judged_by_what_this_app_itself_verified() {
     // Above the mark, though far below the host's number: after he left.
     assert!(!admits(&mut held, &key, at(6, 0)));
     // Nor does the mark move with what the app verifies after he went.
-    held.note_verified("general", 10);
+    read_on_to(&mut held, "general", 10);
     assert!(!admits(&mut held, &key, at(8, 0)));
     // At the number missing where the app read past: after he left.
     assert!(!admits(&mut held, &key, at(4, 0)));
@@ -1187,7 +1201,7 @@ fn past_their_bounds_read_places_flag_more_and_the_first_leavers_fall_to_the_hos
     // between counts as read.
     let mut held = Held::default();
     held.note_gone(&[]);
-    held.note_verified("general", 1_000);
+    read_on_to(&mut held, "general", 1_000);
     let mut numbers: Vec<u64> = (0..33).map(|n| n * 10 + 1).collect();
     numbers[1] = 3;
     for &number in &numbers {
@@ -1212,7 +1226,7 @@ fn past_their_bounds_read_places_flag_more_and_the_first_leavers_fall_to_the_hos
     // order; the others keep theirs.
     let mut held = Held::default();
     held.note_gone(&[]);
-    held.note_verified("general", 5);
+    read_on_to(&mut held, "general", 5);
     let mut gone = vec![theo.clone()];
     held.note_gone(&gone);
     assert!(!admits(&mut held, &key, at(6)));
@@ -1237,7 +1251,7 @@ fn past_their_bound_a_conversations_steps_give_lower_marks() {
     held.note_gone(&[]);
     let goings = 40_u64;
     for going in 0..goings {
-        held.note_verified("general", 10 * (going + 1));
+        read_on_to(&mut held, "general", 10 * (going + 1));
         held.note_gone(&(0..=going).map(|n| format!("p-{n}")).collect::<Vec<_>>());
     }
     let highest = &held.highest["general"];
@@ -1307,6 +1321,7 @@ fn a_leaver_the_followed_log_shows_is_noted_before_a_page_is_judged() {
         conversation: &general,
         verdicts: vec![Some(shown)],
         span,
+        delivered: Vec::new(),
     };
     let span = Some(Span {
         root: None,
@@ -1361,7 +1376,9 @@ fn a_timeline_page_and_a_thread_page_are_noted_as_read_at_their_places() {
     let (held, _) = read(&organization).unwrap();
     assert_eq!(held.read[&place_key("general", None)].read.0, [[1, 3]]);
     assert_eq!(held.read[&place_key("general", Some(4))].read.0, [[6, 6]]);
-    assert_eq!(held.highest["general"].now(), 6);
+    // The thread read nothing on at the top level: the reply's number does
+    // not move the mark past it.
+    assert_eq!(held.highest["general"].now(), 3);
 }
 
 #[test]
@@ -1624,7 +1641,11 @@ fn a_full_memory_with_the_longest_ids_fits_its_base() {
     held.learn_place(&key, &long);
     for step in 0..MAX_STEPS as u64 {
         held.goings = u64::MAX - MAX_STEPS as u64 + step;
-        held.note_verified(long.id.as_str(), u64::MAX - MAX_STEPS as u64 + step);
+        read_on_to(
+            &mut held,
+            long.id.as_str(),
+            u64::MAX - MAX_STEPS as u64 + step,
+        );
     }
     for range in 0..MAX_READ_RANGES as u64 {
         let at = u64::MAX - 4 * MAX_READ_RANGES as u64 + 4 * range;
@@ -1723,9 +1744,10 @@ fn a_leavers_message_at_a_number_another_message_holds_came_after_they_left() {
             conversation: &general,
             verdicts: vec![Some(theos(&organization, &general, 8, Some(3), 0))],
             span: None,
+            delivered: Vec::new(),
         },
     );
-    held.note_verified("general", 10);
+    read_on_to(&mut held, "general", 10);
     held.note_gone(&[theo(&organization, &key)]);
     // Another message of his at 8, at the top level: after he left.
     let other = map(theos(&organization, &general, 8, None, 0), |message| {
@@ -1747,7 +1769,7 @@ fn a_leavers_edit_of_what_the_memory_learned_after_they_went_is_taken() {
     let general = conversation(ConversationKind::Channel);
     let mut held = Held::default();
     held.note_gone(&[]);
-    held.note_verified("general", 10);
+    read_on_to(&mut held, "general", 10);
     held.note_gone(&[theo(&organization, &key)]);
     // Learned after he went, at or below the mark where nothing was read.
     assert!(admits(
@@ -1773,22 +1795,29 @@ fn past_their_bounds_a_conversation_counts_as_unknown_and_a_place_as_unread() {
         conversation.id = dure_team::id::ResourceId::new(format!("c-{n}")).unwrap();
         conversation
     };
-    // c-0's highest goes past the bound; c-1's read place does.
+    // c-0's reading goes past the bound.
     for n in 0..=MAX_HELD_PLACES {
-        held.note_verified(&format!("c-{n}"), 10);
-    }
-    for n in 1..=MAX_HELD_READ + 1 {
-        held.note_read(
-            &format!("c-{n}"),
-            &Span {
-                root: None,
-                low: 1,
-                high: 5,
-            },
-        );
+        read_on_to(&mut held, &format!("c-{n}"), 10);
     }
     assert!(!held.highest.contains_key("c-0"));
-    assert!(!held.read.contains_key(&place_key("c-1", None)));
+    // Thread 1 read in c-1 to c-4, then thread 2 in c-2: c-1's thread goes.
+    let thread = |n: usize, root| {
+        (
+            format!("c-{n}"),
+            Span {
+                root: Some(root),
+                low: 2,
+                high: 5,
+            },
+        )
+    };
+    for (conversation, span) in (1..=MAX_HELD_READ)
+        .map(|n| thread(n, 1))
+        .chain([thread(2, 2)])
+    {
+        held.note_read(&conversation, &span);
+    }
+    assert!(!held.read.contains_key(&place_key("c-1", Some(1))));
     held.note_gone(&[theo(&organization, &key)]);
     // Unknown: zero, so after he left.
     assert!(!admits(
@@ -1800,13 +1829,13 @@ fn past_their_bounds_a_conversation_counts_as_unknown_and_a_place_as_unread() {
     assert!(admits(
         &mut held,
         &key,
-        theos(&organization, &named(1), 3, None, 0)
+        theos(&organization, &named(1), 3, Some(1), 0)
     ));
     // Still read: the gap rule.
     assert!(!admits(
         &mut held,
         &key,
-        theos(&organization, &named(2), 3, None, 0)
+        theos(&organization, &named(2), 3, Some(1), 0)
     ));
 }
 
@@ -1878,13 +1907,16 @@ fn a_timeline_page_after_a_number_with_no_more_covers_up_to_what_was_verified() 
     let (host, client) = listed(&organization, &general);
     let kept = &organization.member.kept;
     let head = organization.head();
-    // Verified at 10 through another way in, such as a watch.
+    // The newest read first, on to 10.
+    let eight = signed(&organization, &general, head, 8, "x", None);
+    let ten = signed(&organization, &general, head, 10, "y", None);
+    host.then(opens(3, messages_page(vec![eight, ten])));
     client
-        .check_messages(
+        .timeline(
             kept,
-            &general,
-            vec![signed(&organization, &general, head, 10, "x", None)],
-            None,
+            &general.id,
+            dure_team::conversation::Range::Latest,
+            50,
         )
         .unwrap();
     // The host ends a page after 2 at 5, and says there is no more.
@@ -1897,7 +1929,7 @@ fn a_timeline_page_after_a_number_with_no_more_covers_up_to_what_was_verified() 
             following: None,
         },
     ));
-    host.then(opens(3, last_page));
+    host.then(opens(4, last_page));
     client
         .timeline(
             kept,
@@ -1908,4 +1940,119 @@ fn a_timeline_page_after_a_number_with_no_more_covers_up_to_what_was_verified() 
         .unwrap();
     let (held, _) = read(&organization).unwrap();
     assert_eq!(held.read[&place_key("general", None)].read.0, [[3, 10]]);
+}
+
+#[test]
+fn nobody_is_noted_as_gone_before_this_process_read_the_log() {
+    let mut organization = Organization::new();
+    let mina_key = super::super::keys::test_key(7);
+    organization.certify("prn-mina", mina_key, "organization.member", "mina");
+    let removal = organization.next(organization.removal_of("prn-mina", mina_key));
+    organization.log.push(removal);
+    let general = conversation(ConversationKind::Channel);
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page_with_device(&organization, &organization.log))],
+    );
+    let client = super::super::test_host::client(&organization.member, &host);
+    let kept = &organization.member.kept;
+    // A first page before the log was read: nobody is noted, and nothing of
+    // a first reading is kept.
+    client
+        .remembered(kept, vec![page(&general, vec![])])
+        .unwrap();
+    assert!(!read(&organization).unwrap().0.gone_known);
+    // Once the log is read, Mina, who had already gone, is noted with no
+    // marks: her older messages are the host's order to place.
+    client.follow(kept).unwrap();
+    client
+        .remembered(kept, vec![page(&general, vec![])])
+        .unwrap();
+    let (held, _) = read(&organization).unwrap();
+    assert!(held.gone_known);
+    assert_eq!(held.gone.values().collect::<Vec<_>>(), [&Noted::default()]);
+}
+
+#[test]
+fn a_root_fetched_alone_does_not_raise_the_mark_past_the_reading() {
+    let organization = Organization::new();
+    let key = key_of(&organization);
+    let general = conversation(ConversationKind::Channel);
+    let mut held = Held::default();
+    held.note_gone(&[]);
+    let at = |seq| theos(&organization, &general, seq, None, 0);
+    // A root at 1000, fetched alone, verifies, with no reading of the
+    // conversation: the mark stays where the reading is.
+    held.remember(&key, page(&general, vec![Some(at(1000))]));
+    assert_eq!(held.highest["general"].now(), 0);
+    // A reading on to 100, then the root again: the mark is 100.
+    held.remember(
+        &key,
+        read_over(&organization, &general, None, (90, 100), &[90, 100]),
+    );
+    held.remember(&key, page(&general, vec![Some(at(1000))]));
+    assert_eq!(held.highest["general"].now(), 100);
+    held.note_gone(&[theo(&organization, &key)]);
+    // A back-dated message of his between the reading and the root: after
+    // he left.
+    assert!(!admits(&mut held, &key, at(500)));
+}
+
+#[test]
+fn a_gapless_watch_reads_on_and_a_back_dated_leavers_message_there_is_flagged() {
+    let organization = Organization::new();
+    let key = key_of(&organization);
+    let general = conversation(ConversationKind::Channel);
+    let mut held = Held::default();
+    held.note_gone(&[]);
+    let at = |seq| theos(&organization, &general, seq, None, 0);
+    let delivered = |numbers: &[u64]| Page {
+        conversation: &general,
+        verdicts: numbers.iter().map(|&seq| Some(at(seq))).collect(),
+        span: None,
+        delivered: numbers.to_vec(),
+    };
+    held.remember(
+        &key,
+        read_over(&organization, &general, None, (90, 100), &[90, 100]),
+    );
+    // The watch, with no gap, delivers 101 and 110: it delivered every
+    // number between, which reads on to 110.
+    held.remember_all(&key, vec![delivered(&[101, 110])], Some(false));
+    assert_eq!(held.highest["general"].now(), 110);
+    // After a gap, the watch delivers 200: it does not connect, and the
+    // mark stays.
+    held.remember_all(&key, vec![delivered(&[200])], Some(true));
+    assert_eq!(held.highest["general"].now(), 110);
+    held.note_gone(&[theo(&organization, &key)]);
+    // Back-dated into what the watch delivered with no gap: after he left.
+    assert!(!admits(&mut held, &key, at(105)));
+    // Above the mark: after he left.
+    assert!(!admits(&mut held, &key, at(150)));
+}
+
+#[test]
+fn a_conversation_with_nothing_verified_takes_no_read_place() {
+    let organization = Organization::new();
+    let key = key_of(&organization);
+    let mut held = Held::default();
+    held.note_gone(&[]);
+    for n in 0..MAX_HELD_READ * 2 {
+        let mut made_up = conversation(ConversationKind::Channel);
+        made_up.id = dure_team::id::ResourceId::new(format!("x-{n}")).unwrap();
+        held.remember(
+            &key,
+            Page {
+                conversation: &made_up,
+                verdicts: vec![None],
+                span: Some(Span {
+                    root: None,
+                    low: 1,
+                    high: 9,
+                }),
+                delivered: Vec::new(),
+            },
+        );
+    }
+    assert!(held.read.is_empty());
 }

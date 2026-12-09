@@ -349,6 +349,19 @@ impl DeviceClient {
         events: Vec<Event>,
         stop: &WatchStop,
     ) -> Result<EventsShown, Failed> {
+        self.check_watched(kept, events, stop, true)
+    }
+
+    /// As [`Self::check_events`], with whether events may have been missed
+    /// before this page (`gap`). With none missed, the watch delivered every
+    /// number since the last it delivered: the memory counts them as read.
+    pub fn check_watched(
+        &self,
+        kept: &Kept,
+        events: Vec<Event>,
+        stop: &WatchStop,
+        gap: bool,
+    ) -> Result<EventsShown, Failed> {
         let conflicting = self.keep_conversations(
             kept,
             events.iter().filter_map(|event| match event {
@@ -432,6 +445,7 @@ impl DeviceClient {
         } in groups
         {
             let (places, messages): (Vec<usize>, Vec<Message>) = messages.into_iter().unzip();
+            let delivered: Vec<u64> = messages.iter().map(|message| message.seq).collect();
             // Not one the app was listed: it gives up on it, and the window
             // reads again.
             let conversation = self.kept_conversation(kept, &id);
@@ -479,6 +493,7 @@ impl DeviceClient {
                 places,
                 verdicts,
                 root: root.zip(root_verdicts),
+                delivered,
             });
         }
         // What the memory lets show, kept before anything of it is shown:
@@ -493,31 +508,42 @@ impl DeviceClient {
             places,
             verdicts,
             root,
+            delivered,
         } in known
         {
             if let Some(conversation) = conversation {
                 let (root, root_verdicts) = root.unzip();
                 held_in.push((conversation, places, root, root_verdicts.is_some()));
-                pages.push((root_verdicts, verdicts));
+                pages.push((root_verdicts, verdicts, delivered));
             }
         }
+        // A root is fetched, not delivered: it reads nothing on. Messages
+        // left unchecked are a gap in what the watch delivered.
+        let gap = gap || shown.incomplete;
         let remembered = self
-            .remembered(
+            .remembered_watched(
                 kept,
                 held_in
                     .iter()
                     .zip(pages)
-                    .flat_map(|((conversation, ..), (root_verdicts, verdicts))| {
-                        root_verdicts
-                            .into_iter()
-                            .chain([verdicts])
-                            .map(move |verdicts| Page {
+                    .flat_map(
+                        |((conversation, ..), (root_verdicts, verdicts, delivered))| {
+                            let root = root_verdicts.map(|verdicts| Page {
                                 conversation,
                                 verdicts,
                                 span: None,
-                            })
-                    })
+                                delivered: Vec::new(),
+                            });
+                            root.into_iter().chain([Page {
+                                conversation,
+                                verdicts,
+                                span: None,
+                                delivered,
+                            }])
+                        },
+                    )
                     .collect(),
+                Some(gap),
             )
             .map_err(|failed| told(failed, shown.key_use))?;
         shown.place_conflict |= remembered.place_conflict;
@@ -750,6 +776,8 @@ struct Judged {
     verdicts: Vec<Option<Shown>>,
     /// The thread's root, and its verdict as a timeline message.
     root: Option<(Message, Vec<Option<Shown>>)>,
+    /// The numbers the watch delivered in the group.
+    delivered: Vec<u64>,
 }
 
 /// The messages of a watch page at one place: a conversation's top, or one

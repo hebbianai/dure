@@ -446,15 +446,18 @@ impl DeviceClient {
     }
 
     /// The person keys of everyone the log this device follows has as gone.
-    pub(super) fn gone_keys(&self, kept: &Kept) -> Result<Vec<PublicKey>, Failed> {
+    ///
+    /// They are everyone the app saw go in any log it read, as the record
+    /// keeps it, with what this process read since. Nothing until this
+    /// process read the log: a first reading before would take everyone who
+    /// left long ago for someone who just went.
+    pub(super) fn gone_keys(&self, kept: &Kept) -> Result<Option<Vec<PublicKey>>, Failed> {
         let followed = self.followed(kept)?;
         let followed = lock(&followed);
-        Ok(followed
-            .log
-            .people()
-            .filter(|person| person.gone.is_some())
-            .map(|person| person.member.person_key)
-            .collect())
+        if followed.log_head() == 0 {
+            return Ok(None);
+        }
+        Ok(Some(followed.log.seen().gone().copied().collect()))
     }
 
     /// The log this app follows for `kept`, read with what the record has

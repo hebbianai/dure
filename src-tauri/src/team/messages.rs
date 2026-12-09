@@ -118,6 +118,7 @@ impl DeviceClient {
                 conversation,
                 verdicts,
                 span,
+                delivered: Vec::new(),
             }],
         )?;
         let verdicts = remembered.pages.pop().unwrap_or_default();
@@ -147,11 +148,13 @@ impl DeviceClient {
                     conversation,
                     verdicts: root_verdicts,
                     span: None,
+                    delivered: Vec::new(),
                 },
                 Page {
                     conversation,
                     verdicts,
                     span,
+                    delivered: Vec::new(),
                 },
             ],
         )?;

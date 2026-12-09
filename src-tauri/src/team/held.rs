@@ -92,6 +92,8 @@ pub(super) struct Held {
     gone_known: bool,
     /// How many goings it took note of since.
     goings: u64,
+    /// The watch's runs: one ends with each gap.
+    watch_run: u64,
     /// The next thing learned is the `next`th: the oldest goes first.
     next: u64,
     /// The order things were learned in, rebuilt when read.
@@ -144,6 +146,7 @@ struct Lesson {
     gone: BTreeMap<String, Option<Noted>>,
     gone_known: bool,
     goings: u64,
+    watch_run: u64,
     next: u64,
 }
 
@@ -182,6 +185,12 @@ struct HeldPlace {
 #[serde(default, rename_all = "camelCase")]
 struct Highest {
     steps: Vec<[u64; 2]>,
+    /// How far this app's contiguous reading of the conversation reached: a
+    /// number above it is never the mark.
+    reach: u64,
+    /// The watch run, and the newest number the watch delivered in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    watched: Option<[u64; 2]>,
     at: u64,
 }
 
@@ -280,6 +289,12 @@ impl Ranges {
 /// The key of a place: the top level of a conversation, or one thread.
 fn place_key(conversation: &str, root: Option<u64>) -> String {
     format!("{}:{conversation}", root.unwrap_or(0))
+}
+
+/// The key of the numbers a gapless watch delivered in a conversation,
+/// which count as read at every place there.
+fn watched_key(conversation: &str) -> String {
+    format!("w:{conversation}")
 }
 
 /// Each field after its length, so that no two inputs read alike.
@@ -386,6 +401,7 @@ impl Held {
         set(&mut self.gone, lesson.gone);
         self.gone_known = lesson.gone_known;
         self.goings = lesson.goings;
+        self.watch_run = lesson.watch_run;
         self.next = lesson.next;
     }
 
@@ -430,6 +446,7 @@ impl Held {
             gone: now_of(&self.gone, gone),
             gone_known: self.gone_known,
             goings: self.goings,
+            watch_run: self.watch_run,
             next: self.next,
         })
     }
@@ -639,10 +656,16 @@ impl Held {
             .highest
             .get(conversation)
             .map_or(0, |highest| highest.at_going(going.going));
-        let read = self
-            .read
-            .get(&place_key(conversation, message.thread_root))
-            .is_some_and(|place| place.read.contains(message.seq));
+        let read = [
+            place_key(conversation, message.thread_root),
+            watched_key(conversation),
+        ]
+        .iter()
+        .any(|key| {
+            self.read
+                .get(key)
+                .is_some_and(|place| place.read.contains(message.seq))
+        });
         message.seq > mark || read
     }
 
@@ -694,19 +717,28 @@ impl Held {
     /// `conversation`.
     fn note_verified(&mut self, conversation: &str, number: u64) {
         let goings = self.goings;
-        if number <= self.highest.get(conversation).map_or(0, Highest::now) {
+        let Some(highest) = self.highest.get_mut(conversation) else {
             return;
+        };
+        // Never past the conversation's contiguous reading: a number learned
+        // from a root fetched alone, or a page that does not connect, does
+        // not move the mark.
+        let number = number.min(highest.reach);
+        if highest.raise(goings, number) {
+            self.touched(conversation);
         }
-        let highest = self.highest.entry(conversation.to_owned()).or_default();
-        if !highest.raise(goings, number) {
-            return;
-        }
-        let before = highest.at;
+    }
+
+    /// Holds `conversation` among those whose reading and highest verified
+    /// number it keeps, as changed now. Past the bound, the one changed
+    /// longest ago goes, and counts as a conversation it did not know.
+    fn touched(&mut self, conversation: &str) {
+        let before = self.highest.get(conversation).map(|highest| highest.at);
         let at = self.learned();
-        if let Some(highest) = self.highest.get_mut(conversation) {
-            highest.at = at;
+        self.highest.entry(conversation.to_owned()).or_default().at = at;
+        if let Some(before) = before {
+            self.order.highest.remove(&before);
         }
-        self.order.highest.remove(&before);
         self.order.highest.insert(at, conversation.to_owned());
         self.changed.highest.insert(conversation.to_owned());
         while self.highest.len() > MAX_HELD_PLACES {
@@ -718,12 +750,70 @@ impl Held {
         }
     }
 
-    /// Takes note of a page read over `span` at its place.
+    /// The conversation's contiguous reading reaches `high` when what was
+    /// read over `low` to `high` connects to it; `first` reading of it,
+    /// with none yet, starts it.
+    fn reach(&mut self, conversation: &str, low: u64, high: u64, first: bool) {
+        let Some(highest) = self.highest.get_mut(conversation) else {
+            return;
+        };
+        let connects = if highest.reach == 0 {
+            first
+        } else {
+            low <= highest.reach.saturating_add(1)
+        };
+        if connects && high > highest.reach {
+            highest.reach = high;
+            self.touched(conversation);
+        }
+    }
+
+    /// Takes note of the numbers a watch page delivered in `conversation`:
+    /// with no gap before it, everything from the newest the watch delivered
+    /// before in this run to the newest now, which counts as read at every
+    /// place there, and extends the contiguous reading where it connects.
+    fn note_watched(&mut self, conversation: &str, delivered: &[u64]) {
+        let (Some(&lowest), Some(&newest)) = (delivered.iter().min(), delivered.iter().max())
+        else {
+            return;
+        };
+        let run = self.watch_run;
+        let Some(highest) = self.highest.get_mut(conversation) else {
+            return;
+        };
+        let low = match highest.watched {
+            Some([watched_run, last]) if watched_run == run => last.saturating_add(1).min(lowest),
+            _ => lowest,
+        };
+        if highest
+            .watched
+            .is_none_or(|[watched_run, last]| watched_run != run || newest > last)
+        {
+            highest.watched = Some([run, newest]);
+            self.touched(conversation);
+        }
+        self.add_read(watched_key(conversation), low, newest);
+        self.reach(conversation, low, newest, false);
+    }
+
+    /// Takes note of a page read over `span` at its place, in a conversation
+    /// where something was verified: a host cannot take the places up with
+    /// conversations of its own. A page of the top level reads the
+    /// conversation on where it connects.
     fn note_read(&mut self, conversation: &str, span: &Span) {
-        let key = place_key(conversation, span.root);
+        if !self.highest.contains_key(conversation) {
+            return;
+        }
+        self.add_read(place_key(conversation, span.root), span.low, span.high);
+        if span.root.is_none() {
+            self.reach(conversation, span.low, span.high, true);
+        }
+    }
+
+    fn add_read(&mut self, key: String, low: u64, high: u64) {
         let place = self.read.entry(key.clone()).or_default();
         let before = place.read.clone();
-        place.read.add(span.low, span.high);
+        place.read.add(low, high);
         if place.read == before {
             return;
         }
@@ -746,38 +836,97 @@ impl Held {
 
     /// What may be shown of one judged page, learning what it teaches; and
     /// whether its conversation is another place than the one held.
+    #[cfg(test)]
     fn remember(&mut self, key: &HeldKey, page: Page<'_>) -> (Vec<Option<Shown>>, bool) {
-        let Page {
-            conversation,
-            verdicts,
-            span,
-        } = page;
-        if !self.place_holds(key, conversation) {
-            return (agents_only(verdicts), true);
+        let (mut pages, conflict) = self.remember_all(key, vec![page], None);
+        (pages.pop().unwrap_or_default(), conflict)
+    }
+
+    /// What may be shown of judged pages, learning what they teach, all
+    /// judged before any of it counts; and whether a conversation is another
+    /// place than the one held. `watch` is a watch page's, with whether a
+    /// gap came before it.
+    fn remember_all(
+        &mut self,
+        key: &HeldKey,
+        pages: Vec<Page<'_>>,
+        watch: Option<bool>,
+    ) -> (Vec<Vec<Option<Shown>>>, bool) {
+        let mut conflict = false;
+        let mut judged = Vec::with_capacity(pages.len());
+        for page in pages {
+            let Page {
+                conversation,
+                verdicts,
+                span,
+                delivered,
+            } = page;
+            if !self.place_holds(key, conversation) {
+                conflict = true;
+                judged.push((conversation, agents_only(verdicts), None, Vec::new(), false));
+                continue;
+            }
+            let shown: Vec<Option<Shown>> = verdicts
+                .into_iter()
+                .map(|verdict| verdict.and_then(|shown| self.admit(key, shown)))
+                .collect();
+            judged.push((conversation, shown, span, delivered, true));
         }
-        let shown: Vec<Option<Shown>> = verdicts
-            .into_iter()
-            .map(|verdict| verdict.and_then(|shown| self.admit(key, shown)))
-            .collect();
-        let id = conversation.id.as_str();
-        // What the page holds counts only once it is judged: a number it
+        // What the pages hold counts only once they are judged: a number one
         // fills in a place read past was judged as missing there.
-        let highest = shown
-            .iter()
-            .flatten()
-            .filter_map(|shown| match shown {
-                Shown::Signed { message, .. } => Some(message.seq),
-                Shown::Agent { .. } => None,
-            })
-            .max();
-        if let Some(highest) = highest {
-            self.note_verified(id, highest);
-            self.learn_place(key, conversation);
+        let verified = |shown: &[Option<Shown>]| {
+            shown
+                .iter()
+                .flatten()
+                .filter_map(|shown| match shown {
+                    Shown::Signed { message, .. } => Some(message.seq),
+                    Shown::Agent { .. } => None,
+                })
+                .max()
+        };
+        for (conversation, shown, _, _, held) in &judged {
+            if *held && verified(shown).is_some() {
+                let id = conversation.id.as_str();
+                if !self.highest.contains_key(id) {
+                    self.touched(id);
+                }
+                self.learn_place(key, conversation);
+            }
         }
-        if let Some(span) = span {
-            self.note_read(id, &span);
+        if let Some(gap) = watch {
+            if gap {
+                self.watch_run += 1;
+                self.changed.goings = true;
+            }
+            let mut delivered: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+            for (conversation, _, _, numbers, held) in &judged {
+                if *held {
+                    delivered
+                        .entry(conversation.id.as_str())
+                        .or_default()
+                        .extend(numbers);
+                }
+            }
+            for (conversation, numbers) in delivered {
+                self.note_watched(conversation, &numbers);
+            }
         }
-        (shown, false)
+        for (conversation, shown, span, _, held) in &judged {
+            if !held {
+                continue;
+            }
+            let id = conversation.id.as_str();
+            if let Some(span) = span {
+                self.note_read(id, span);
+            }
+            if let Some(highest) = verified(shown) {
+                self.note_verified(id, highest);
+            }
+        }
+        (
+            judged.into_iter().map(|(_, shown, ..)| shown).collect(),
+            conflict,
+        )
     }
 
     /// Holds a verified deletion, in the deletions' own room.
@@ -836,6 +985,8 @@ pub(super) struct Page<'a> {
     pub(super) conversation: &'a Conversation,
     pub(super) verdicts: Vec<Option<Shown>>,
     pub(super) span: Option<Span>,
+    /// The numbers a watch delivered in it, whatever they showed.
+    pub(super) delivered: Vec<u64>,
 }
 
 /// The numbers a page of one place was read over: from its lowest message to
@@ -927,12 +1078,23 @@ impl DeviceClient {
         kept: &Kept,
         pages: Vec<Page<'_>>,
     ) -> Result<Remembered, Failed> {
-        // Who has gone, as the log this device follows says: read before the
-        // memory is held.
-        let gone = self.gone_keys(kept)?;
+        self.remembered_watched(kept, pages, None)
+    }
+
+    /// As [`Self::remembered`], for a page the watch delivered when `watch`
+    /// is given: with whether events may have been missed before it.
+    pub(super) fn remembered_watched(
+        &self,
+        kept: &Kept,
+        pages: Vec<Page<'_>>,
+        watch: Option<bool>,
+    ) -> Result<Remembered, Failed> {
         let memory = self.memory(kept)?;
         let mut memory = lock(&memory);
         self.load(kept, &mut memory)?;
+        // Who has gone, read under the memory's lock, so that a going noted
+        // while this call waited is not missed.
+        let gone = self.gone_keys(kept)?;
         let Memory {
             held,
             key: Some(key),
@@ -951,19 +1113,21 @@ impl DeviceClient {
                 broken: true,
             });
         };
-        let mut remembered = Remembered::default();
         // Who has gone is noted before anything of these pages counts: once
-        // for each list the log gives.
-        if held.order.noted_from.as_ref() != Some(&gone) {
-            let tags: Vec<String> = gone.iter().map(|person| person_of(key, person)).collect();
-            held.note_gone(&tags);
-            held.order.noted_from = Some(gone);
+        // for each list, and only once this process read the log.
+        if let Some(gone) = gone {
+            if held.order.noted_from.as_ref() != Some(&gone) {
+                let tags: Vec<String> = gone.iter().map(|person| person_of(key, person)).collect();
+                held.note_gone(&tags);
+                held.order.noted_from = Some(gone);
+            }
         }
-        for page in pages {
-            let (shown, place_conflict) = held.remember(key, page);
-            remembered.place_conflict |= place_conflict;
-            remembered.pages.push(shown);
-        }
+        let (pages, place_conflict) = held.remember_all(key, pages, watch);
+        let remembered = Remembered {
+            pages,
+            place_conflict,
+            broken: false,
+        };
         if let Err(failed) = self.save(kept, &mut memory) {
             // What was learned is not kept: read again next time, and
             // nothing of these pages shows.
