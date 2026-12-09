@@ -10,6 +10,7 @@
 mod client;
 mod command;
 pub(crate) mod commands;
+mod held;
 mod keys;
 mod keystore;
 mod management;

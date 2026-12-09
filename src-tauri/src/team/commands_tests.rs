@@ -867,6 +867,8 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
             dropped: 2,
             conflict: true,
             key_use: None,
+            place_conflict: true,
+            memory_broken: true,
         },
         more: false,
         following: Some(true),
@@ -905,6 +907,8 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
     }
     assert_eq!(with["dropped"], 2);
     assert_eq!(with["conflict"], true);
+    assert_eq!(with["placeConflict"], true);
+    assert_eq!(with["memoryBroken"], true);
     // The place it was checked in, and the root its replies were checked
     // under.
     assert_eq!(
@@ -1101,6 +1105,7 @@ fn a_watch_page_that_could_not_be_checked_is_an_empty_gap_and_the_watch_goes_on(
             dropped: 2,
             membership_conflict: false,
             place_conflict: false,
+            memory_broken: false,
         }]
     );
 }

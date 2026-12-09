@@ -186,6 +186,14 @@ pub struct ShownPage {
     /// The host shows another membership than the log this app follows.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub conflict: bool,
+    /// The conversation is another place than this app holds it as: nothing
+    /// there shows as signed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub place_conflict: bool,
+    /// This app's own memory of what it verified does not hold: a fault of
+    /// this app's files, not the host's. Nothing signed shows.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub memory_broken: bool,
 }
 
 /// What makes a conversation's place.
@@ -209,6 +217,8 @@ impl From<MessagesRead> for ShownPage {
             following: read.following,
             dropped: read.checked.dropped,
             conflict: read.checked.conflict,
+            place_conflict: read.checked.place_conflict,
+            memory_broken: read.checked.memory_broken,
         }
     }
 }
@@ -248,6 +258,7 @@ fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage, stop: &Watch
                 dropped: shown.dropped + unread,
                 membership_conflict: shown.membership_conflict,
                 place_conflict: shown.place_conflict,
+                memory_broken: shown.memory_broken,
             }
         }
         Err(Failed {
@@ -263,6 +274,7 @@ fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage, stop: &Watch
                 dropped: unread,
                 membership_conflict: false,
                 place_conflict: false,
+                memory_broken: false,
             }
         }
     };
@@ -446,6 +458,9 @@ pub enum TeamWatchNews {
         /// holds: that event was dropped.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         place_conflict: bool,
+        /// This app's own memory of what it verified does not hold.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        memory_broken: bool,
     },
     /// The host closed a stream without a word. Heard again and again, the
     /// host may no longer serve this device; a stream that opens counts anew.

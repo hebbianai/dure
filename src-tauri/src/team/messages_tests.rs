@@ -428,7 +428,9 @@ fn a_signed_reply_a_dm_and_an_edit_with_mentions_are_shown_as_signed() {
     let (_host, client) = following(&organization);
     let kept = &organization.member.kept;
     let channel = conversation(ConversationKind::Channel);
-    let dm = conversation(ConversationKind::Dm);
+    let mut dm = conversation(ConversationKind::Dm);
+    // Its own id: one id that is a channel and a DM is a fault.
+    dm.id = ResourceId::new("dm-ada").unwrap();
 
     // A reply under a top-level message.
     let root = signed(
@@ -457,7 +459,14 @@ fn a_signed_reply_a_dm_and_an_edit_with_mentions_are_shown_as_signed() {
 
     // A direct message.
     let in_dm = client
-        .sign(kept, &dm, None, None, post_command("between us", None), 11)
+        .sign(
+            kept,
+            &dm,
+            None,
+            None,
+            in_conversation(with_client(post_command("between us", None), "c-dm"), &dm),
+            11,
+        )
         .unwrap();
     let in_dm = kept_post(&organization, &in_dm, 3);
     let checked = client
@@ -466,7 +475,7 @@ fn a_signed_reply_a_dm_and_an_edit_with_mentions_are_shown_as_signed() {
     assert_eq!(signed_messages(&checked), [in_dm]);
 
     // An edit of a post that names someone: it says them still.
-    let mut naming = post_command("see this, Ada", None);
+    let mut naming = with_client(post_command("see this, Ada", None), "c-naming");
     if let Command::Post { mentions, .. } = &mut naming {
         mentions.push(PrincipalId::new(OWNER).unwrap());
     }
@@ -1174,6 +1183,14 @@ fn the_bridge_signs_no_reply_to_a_persons_message_posing_as_an_agents() {
     )));
 }
 
+/// `post` with another client id: a message of its own name.
+fn with_client(mut post: Command, client: &str) -> Command {
+    if let Command::Post { client_id, .. } = &mut post {
+        *client_id = ClientId::new(client).unwrap();
+    }
+    post
+}
+
 /// Theo's message at `seq`, as the window names it.
 fn theos(seq: u64) -> Target {
     Target {
@@ -1231,4 +1248,15 @@ fn an_edit_or_deletion_is_signed_only_for_the_message_the_window_names() {
         5
     )));
     assert_eq!(host.seen().len(), 0, "after {calls} before");
+}
+
+/// `post` in `conversation`.
+fn in_conversation(mut post: Command, conversation: &Conversation) -> Command {
+    if let Command::Post {
+        conversation: id, ..
+    } = &mut post
+    {
+        *id = conversation.id.clone();
+    }
+    post
 }

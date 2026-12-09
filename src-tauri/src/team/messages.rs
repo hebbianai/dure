@@ -32,6 +32,13 @@ pub struct Checked {
     pub conflict: bool,
     /// What the host's counts said when the log was read for this page.
     pub key_use: Option<Use>,
+    /// The conversation is another place than this app holds it as: its
+    /// kind, visibility or parties changed. Nothing there shows as signed.
+    pub place_conflict: bool,
+    /// This app's own memory of what it verified does not hold: nothing that
+    /// depends on it shows as signed. A fault of this app's files, not the
+    /// host's.
+    pub memory_broken: bool,
 }
 
 /// A message that may be shown, and whose word it is.
@@ -55,8 +62,13 @@ impl DeviceClient {
         root: Option<&Message>,
     ) -> Result<Checked, Failed> {
         let (verdicts, conflict, key_use) = self.verdicts(kept, conversation, messages, root)?;
+        // What the memory lets show, kept before anything of it is shown.
+        let mut remembered = self.remembered(kept, vec![(conversation, verdicts)])?;
+        let verdicts = remembered.pages.pop().unwrap_or_default();
         let mut checked = Checked {
             conflict,
+            place_conflict: remembered.place_conflict,
+            memory_broken: remembered.broken,
             key_use,
             ..Checked::default()
         };
@@ -432,6 +444,12 @@ impl DeviceClient {
             return Err(unsignable());
         }
         let conversation = self.conversation(kept, &id)?;
+        // Not in a place this app holds as another, nor with a memory that
+        // does not hold: the person would sign under a place the app knows
+        // is not so.
+        if self.place_is_held_otherwise(kept, &conversation)? {
+            return Err(unsignable());
+        }
         let root = match root {
             Some(seq) => {
                 let (root, fetched) = self
