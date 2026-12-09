@@ -541,15 +541,16 @@ async fn messages_from_before_they_were_signed_stay_as_they_were() {
 }
 
 /// A file of the version before, with channels in it, two of which look the
-/// same. It opens, each has what its name looks like from then on, and a third
-/// that looks the same is refused.
+/// same, and one whose name another program wrote as no UTF-8. It opens, each
+/// has what its name looks like from then on, and a third that looks the same
+/// is refused.
 #[tokio::test]
 async fn channels_from_before_know_what_their_names_look_like() {
     let directory = tempfile::tempdir().expect("a directory");
     let mina = || caller("prn-mina", NOW);
     let runner = Runner::default();
     let store = harbor_run_by(&directory, &runner).await;
-    for name in ["general", "plans"] {
+    for name in ["general", "plans", "ops"] {
         let made = store.run(mina(), channel(name)).await.expect("served");
         assert!(matches!(made, Ok(Reply::Conversation { .. })), "{made:?}");
     }
@@ -560,6 +561,7 @@ async fn channels_from_before_know_what_their_names_look_like() {
         "DROP INDEX conversation_by_looks;
          ALTER TABLE conversation DROP COLUMN name_looks;
          UPDATE conversation SET name = 'pl\u{430}ns' WHERE name = 'general';
+         UPDATE conversation SET name = CAST(X'6f70ff' AS TEXT) WHERE name = 'ops';
          PRAGMA user_version = 3;",
     );
 

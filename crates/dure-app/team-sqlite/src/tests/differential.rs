@@ -73,6 +73,10 @@ const NAMES: &[&str] = &[
     "General",
     "random",
     "plans",
+    // The same, with a Cyrillic а, and a name in its two spellings.
+    "pl\u{430}ns",
+    "caf\u{e9}",
+    "cafe\u{301}",
     "ops",
     "a b",
     "日本語",
