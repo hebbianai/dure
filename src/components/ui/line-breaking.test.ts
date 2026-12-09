@@ -2,12 +2,12 @@
 // desktop and the phone both import. A keep-all set anywhere else would apply
 // to Chinese and Japanese too, or drift from the other app.
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const OWNER = "src/components/ui/line-breaking.css";
-const KEEP_ALL =
-	/word-break:\s*keep-all|\bbreak-keep\b|\[word-break:keep-all\]/;
+// CSS, a Tailwind class or arbitrary value, or a style object's value.
+const KEEP_ALL = /keep-all|\bbreak-keep\b/;
 
 function sources(dir: string): string[] {
 	return readdirSync(dir, { withFileTypes: true, recursive: true })
@@ -17,7 +17,7 @@ function sources(dir: string): string[] {
 				/\.(css|ts|tsx)$/.test(entry.name) &&
 				!/\.test\.tsx?$/.test(entry.name),
 		)
-		.map((entry) => join(entry.parentPath, entry.name));
+		.map((entry) => join(entry.parentPath, entry.name).split(sep).join("/"));
 }
 
 describe("Korean line breaking", () => {
