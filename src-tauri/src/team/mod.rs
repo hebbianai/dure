@@ -12,6 +12,7 @@ pub(crate) mod commands;
 mod keys;
 mod keystore;
 mod membership;
+mod messages;
 mod record;
 mod seal;
 #[cfg(test)]
@@ -22,5 +23,6 @@ pub use client::{Answered, ClientError, DeviceClient};
 pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
 pub use membership::Reading;
+pub use messages::Checked;
 pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};
 pub use watch::{WatchEnd, WatchNews, WatchStop};

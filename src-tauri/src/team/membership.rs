@@ -35,14 +35,21 @@ const MAX_PAGES: usize = 400;
 
 /// The log the app follows for one organization, as far as it was read.
 pub(super) struct Followed {
-    log: MembershipLog,
+    pub(super) log: MembershipLog,
     /// The certificates of members' devices that came with the log.
-    devices: Vec<DeviceCertificate>,
+    pub(super) devices: Vec<DeviceCertificate>,
     /// The entries of the log, from its first: read again with what another
     /// program saved.
     entries: Vec<LogEntry>,
     /// What the record had seen when this log last read or saved it.
     began_with: Seen,
+}
+
+impl Followed {
+    /// The number of the newest entry of the log.
+    pub(super) fn log_head(&self) -> u64 {
+        self.log.head().seq
+    }
 }
 
 /// What one reading of pages found besides the log.
@@ -297,7 +304,7 @@ impl DeviceClient {
 
     /// The log this app follows for `kept`, read with what the record has
     /// seen. Every client over one directory of records shares it.
-    fn followed(&self, kept: &Kept) -> Result<Arc<Mutex<Followed>>, Failed> {
+    pub(super) fn followed(&self, kept: &Kept) -> Result<Arc<Mutex<Followed>>, Failed> {
         let mut logs = lock(&self.home.logs);
         if let Some(followed) = logs.get(kept.id()) {
             return Ok(Arc::clone(followed));
