@@ -2056,3 +2056,40 @@ fn a_conversation_with_nothing_verified_takes_no_read_place() {
     }
     assert!(held.read.is_empty());
 }
+
+#[test]
+fn a_first_reading_waits_for_a_log_read_that_reached_the_hosts_end() {
+    let mut organization = Organization::new();
+    let mina_key = super::super::keys::test_key(7);
+    organization.certify("prn-mina", mina_key, "organization.member", "mina");
+    let removal = organization.next(organization.removal_of("prn-mina", mina_key));
+    organization.log.push(removal);
+    let general = conversation(ConversationKind::Channel);
+    // The host serves the whole log as a first page, says there is more,
+    // and the next page fails.
+    let mut first_page = page_with_device(&organization, &organization.log);
+    first_page["document"]["with"]["more"] = serde_json::Value::Bool(true);
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, first_page), lost()],
+    );
+    let client = super::super::test_host::client(&organization.member, &host);
+    let kept = &organization.member.kept;
+    assert!(client.follow(kept).is_err());
+    // The page that came holds Mina's going; no first reading is taken from
+    // it, and none is kept.
+    client
+        .remembered(kept, vec![page(&general, vec![])])
+        .unwrap();
+    assert!(!read(&organization).unwrap().0.gone_known);
+    // A reading that reaches the host's end: Mina, who had gone, is noted
+    // with no marks.
+    host.then(opens(2, super::super::test_host::page(&[])));
+    client.follow(kept).unwrap();
+    client
+        .remembered(kept, vec![page(&general, vec![])])
+        .unwrap();
+    let (held, _) = read(&organization).unwrap();
+    assert!(held.gone_known);
+    assert_eq!(held.gone.values().collect::<Vec<_>>(), [&Noted::default()]);
+}

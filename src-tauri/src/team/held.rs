@@ -1092,9 +1092,10 @@ impl DeviceClient {
         let memory = self.memory(kept)?;
         let mut memory = lock(&memory);
         self.load(kept, &mut memory)?;
+        let first = !memory.held.gone_known;
         // Who has gone, read under the memory's lock, so that a going noted
         // while this call waited is not missed.
-        let gone = self.gone_keys(kept)?;
+        let gone = self.gone_keys(kept, first)?;
         let Memory {
             held,
             key: Some(key),
