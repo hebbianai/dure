@@ -11,15 +11,15 @@ use dure_team::conversation::{Conversation, ConversationKind};
 use dure_team::host::Command;
 use dure_team::id::{ClientId, DeviceKind, Handle, PrincipalId, ResourceId, RoleName};
 use dure_team::identity::{
-    Change, Commitment, CommittedJoin, Departed, Entry, HostFingerprint, InvalidEntry, Invitation,
-    JoinCode, Joiner, KeyUnavailable, LogEntry, Member, MemberDevice, Membership, MembershipLog,
-    NoAuthority, NotSigned, PersonRef, PublicKey, Random, RootName, Signed, Statement, Trust,
+    Change, Departed, Entry, HostFingerprint, InvalidEntry, Invitation, JoinCode, Joiner,
+    KeyUnavailable, LogEntry, Member, MemberDevice, Membership, MembershipLog, NoAuthority,
+    NotSigned, PersonRef, PublicKey, Random, RootName, Signed, Statement, Trust,
 };
 use dure_team::names::role;
 
 use super::client::ClientError;
-use super::join_record::AnsweredJoin;
 use super::command::{Attested, Sender};
+use super::join_record::AnsweredJoin;
 use super::keystore::Class;
 use super::messages::Shown;
 use super::presence::{self, Action, Author, Presence, PresenceError, Request};
@@ -326,7 +326,12 @@ impl Workspace<'_> {
                 handle,
             } => {
                 let code = join
-                    .code(revealed, &self.host, self.sender.organization, self.root_key)
+                    .code(
+                        revealed,
+                        &self.host,
+                        self.sender.organization,
+                        self.root_key,
+                    )
                     .ok_or(NotManaged::OtherJoin)?;
                 let (joiner, role) = join.into_joiner();
                 // A handle has one case only, and the log has those of people
@@ -908,13 +913,9 @@ mod tests {
 
         // The code of exactly this join, from what this app pinned.
         let (join, random) = answered(theo, role::ORGANIZATION_MEMBER);
-        let keys = JoinerKeys {
-            invite_key: join.invite_key,
-            person_key: join.joiner.person_key,
-            device_key: join.joiner.device_key,
-            random,
-        };
-        let code = JoinCode::of(&HOST, &app.organization, &app.root_key, &keys, &join.random);
+        let code = join
+            .code(random, &HOST, &app.organization, &app.root_key)
+            .expect("her random opens what she committed to");
         let digits = code.to_string();
         let compared = format!("{}\u{00A0}{}", &digits[..3], &digits[3..]);
         assert_eq!(

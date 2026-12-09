@@ -12,7 +12,8 @@ use dure_team::host::{Command, PendingJoin, Reply, MAX_INVITE_CONVERSATIONS};
 use dure_team::id::{DeviceKind, InviteId, OrgId, PrincipalId, ResourceId, RoleName};
 use dure_team::identity::{
     Commitment, CommittedJoin, DeviceCertificate, HostFingerprint, IdentityKeys, JoinAnswer,
-    JoinCode, Joiner, MemberDevice, Membership, MembershipLog, PersonRef, PublicKey, Random, Signed,
+    JoinCode, Joiner, MemberDevice, Membership, MembershipLog, PersonRef, PublicKey, Random,
+    Signed,
 };
 use dure_team::invite_link::{InviteLink, InviteSeed};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -21,10 +22,10 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::client::{ClientError, DeviceClient, Failed};
+use super::lock;
 use super::management::{Management, SealedState};
 use super::pending::fresh_client_id;
 use super::presence::holds_a_number;
-use super::lock;
 use super::record::Kept;
 
 /// The most invites one record keeps. The host keeps fewer open at once (D0
@@ -357,7 +358,13 @@ impl AnsweredJoin {
             joiner: &self.joiner,
         };
         let keys = committed.open(revealed)?;
-        Some(JoinCode::of(host, organization, root_key, &keys, &self.random))
+        Some(JoinCode::of(
+            host,
+            organization,
+            root_key,
+            &keys,
+            &self.random,
+        ))
     }
 
     /// Who is let in, and as what the invite gives.
@@ -491,7 +498,7 @@ pub(super) fn invite(
         state.name
     };
     let probe = InviteId::new("inv-probe").map_err(|_| ClientError::NotSigned)?;
-    let probe = link_of(kept, probe, [0; 32], &draft, name, inviter);
+    let probe = link_of(kept, probe, [0; 32], draft.expires_at_ms, name, inviter);
     InviteLink::read(&probe.written()).map_err(|_| JoinFailed::Draft("invite.link"))?;
 
     let (seed, key) = invite_key()?;
@@ -520,7 +527,7 @@ pub(super) fn invite(
         .map_err(ClientError::from)?;
     kept_it.map_err(JoinFailed::NotKept)?;
     let expires_at_ms = draft.expires_at_ms;
-    let link = link_of(kept, invite, *seed, &draft, name, inviter);
+    let link = link_of(kept, invite, *seed, expires_at_ms, name, inviter);
     Ok(InviteMade {
         link: invite_link::wrap(&link.written()),
         expires_at_ms,
@@ -533,7 +540,7 @@ fn link_of(
     kept: &Kept,
     invite: InviteId,
     seed: [u8; 32],
-    draft: &InviteDraft,
+    expires_at_ms: u64,
     name: &str,
     inviter: &str,
 ) -> InviteLink {
@@ -546,7 +553,7 @@ fn link_of(
         invite_id: invite,
         invite_key: InviteSeed::new(seed),
         root_key: joined.root_key,
-        expires_at_ms: draft.expires_at_ms,
+        expires_at_ms,
         organization_name: name.to_owned(),
         inviter_name: inviter.to_owned(),
     }
@@ -611,8 +618,14 @@ pub(super) fn answer(
         .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
     let device = own_device(&kept, &keys)?;
     let organization = &joined.organization;
-    let answer = JoinAnswer::sign(&answered.committed(), answered.random, device, organization, &keys)
-        .map_err(|_| ClientError::NotSigned)?;
+    let answer = JoinAnswer::sign(
+        &answered.committed(),
+        answered.random,
+        device,
+        organization,
+        &keys,
+    )
+    .map_err(|_| ClientError::NotSigned)?;
     let command = Command::AnswerJoin {
         principal: principal.clone(),
         answer: Box::new(answer),

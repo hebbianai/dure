@@ -2137,6 +2137,40 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_record_version_6_wrote_reads_without_invites() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let version_now = format!("\"version\": {VERSION}");
+        // As version 6 wrote and sealed it: without an owner's invites.
+        let as_6 = written
+            .replacen(&version_now, "\"version\": 6", 1)
+            .replacen("\"invites\":[],", "", 1)
+            .replacen("\n    \"invites\": [],", "", 1);
+        assert!(!as_6.contains("\"invites\""));
+        let body = {
+            let start = as_6.find("\"joined\": ").unwrap() + "\"joined\": ".len();
+            let end = as_6.rfind(",\n  \"seal\"").unwrap();
+            as_6[start..end].to_string()
+        };
+        let seal = Seal::read(&organizations.keystore, kept.id(), kept.generation).unwrap();
+        let tag = seal.tag(Covered {
+            version: 6,
+            record: kept.id(),
+            generation: kept.generation,
+            state: "kept",
+            body: body.as_bytes(),
+        });
+        let saved: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let old_tag = saved["seal"].as_str().unwrap();
+        std::fs::write(&path, as_6.replacen(old_tag, &tag, 1)).unwrap();
+        let read = only(&organizations).unwrap();
+        assert_eq!(read.joined().invites, Invites::default());
+        assert_eq!(read.joined().name, kept.joined().name);
+    }
+
+    #[test]
     fn the_file_is_the_contract_s_spelling() {
         let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
