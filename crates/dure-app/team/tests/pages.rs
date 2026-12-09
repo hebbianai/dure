@@ -6,15 +6,17 @@ mod support;
 use dure_team::conversation::{MAX_BODY_BYTES, Range, Visibility};
 use dure_team::host::{Answer, MAX_PAGE_BYTES, MAX_PAGE_ITEMS, Query};
 use dure_team::policy::MAX_PAGE;
+use support::member::Team;
 use support::world::{World, conversation};
 
 /// A channel with `count` messages as long as a message may be, and a reply to
-/// the first as long, as often.
+/// the first as long, as often. Each is written in twice its length, so that
+/// fewer than a page's fifty fill its bytes.
 fn long_messages(count: u64) -> World {
     let mut world = World::harbor();
     world.without_hurry();
     world.channel("prn-mina", "general", Visibility::Open);
-    let body = "word ".repeat(MAX_BODY_BYTES / 5);
+    let body = format!("word {}", "\"".repeat(MAX_BODY_BYTES - 5));
     for _ in 0..count {
         world.post("prn-mina", "general", None, &body, &[]);
     }
@@ -137,6 +139,9 @@ fn no_page_holds_more_than_fifty() {
         world.post("prn-mina", "general", None, &format!("{nth}"), &[]);
         world.channel("prn-mina", &format!("c-{nth}"), Visibility::Open);
     }
+    for nth in 0..=MAX_PAGE_ITEMS {
+        world.post("prn-mina", "general", Some(1), &format!("{nth}"), &[]);
+    }
     let most = usize::MAX;
     let timeline = Query::Timeline {
         conversation: conversation("general"),
@@ -145,6 +150,16 @@ fn no_page_holds_more_than_fifty() {
     };
     let Ok(Answer::Messages(page)) = world.ask("prn-mina", timeline) else {
         panic!("a page");
+    };
+    assert_eq!((page.messages.len(), page.more), (MAX_PAGE_ITEMS, true));
+    let thread = Query::Thread {
+        conversation: conversation("general"),
+        root: 1,
+        range: Range::Latest,
+        limit: most,
+    };
+    let Ok(Answer::Messages(page)) = world.ask("prn-mina", thread) else {
+        panic!("a page of replies");
     };
     assert_eq!((page.messages.len(), page.more), (MAX_PAGE_ITEMS, true));
     let listed = Query::Conversations {
@@ -163,4 +178,26 @@ fn no_page_holds_more_than_fifty() {
         panic!("the audit");
     };
     assert_eq!((page.entries.len(), page.more), (MAX_PAGE_ITEMS, true));
+}
+
+/// Who waits to be let in is listed fifty at a time too.
+#[test]
+fn no_more_than_fifty_wait_on_a_page() {
+    let mut team = Team::founded("mina");
+    team.without_hurry();
+    for nth in 0..=MAX_PAGE_ITEMS {
+        let waits = team.invite(&format!("p{nth}"), "organization.member", &[]);
+        team.ask_to_join(&waits);
+    }
+    let waiting = Query::PendingJoins {
+        after: None,
+        limit: usize::MAX,
+    };
+    let Ok(Answer::PendingJoins(page)) = team.ask("mina", &waiting) else {
+        panic!("who waits");
+    };
+    assert_eq!(
+        (page.joins.len(), page.next.is_some()),
+        (MAX_PAGE_ITEMS, true)
+    );
 }
