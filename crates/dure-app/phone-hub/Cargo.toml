@@ -27,6 +27,8 @@ getrandom = "0.4"
 hmux-client = { path = "../../../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
 hmux-session-protocol = { path = "../../../hmux/crates/hmux-session-protocol" }
+# The open-file limit its hosts raise when they start (`open_files.rs`).
+libc = "0.2"
 # The hub's identity. The `ring` backend, as the Hmux workspace picks for
 # russh: `aws-lc-rs` asks for cmake and bindgen.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
