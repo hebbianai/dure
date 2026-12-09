@@ -603,6 +603,12 @@ pub(super) fn answered(document: Answer) -> Value {
 }
 
 pub(super) fn listing(conversations: &[&Conversation]) -> Value {
+    listing_on(conversations, None)
+}
+
+/// A page of the conversations listed, with `next` where the host says more
+/// follow.
+pub(super) fn listing_on(conversations: &[&Conversation], next: Option<ResourceId>) -> Value {
     answered(Answer::Conversations {
         items: conversations
             .iter()
@@ -615,7 +621,7 @@ pub(super) fn listing(conversations: &[&Conversation]) -> Value {
                 retention: None,
             })
             .collect(),
-        next: None,
+        next,
         valid_until_ms: None,
     })
 }

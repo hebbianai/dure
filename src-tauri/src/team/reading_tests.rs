@@ -709,9 +709,103 @@ fn the_conversation_used_longest_ago_goes_first() {
 #[test]
 fn an_answer_is_cut_to_fifty_whatever_a_window_asks() {
     let mut items: Vec<u32> = (0..60).collect();
-    assert_eq!(cut(&mut items, 200), 10);
+    assert_eq!(cut(&mut items, 200, Keep::Oldest), 10);
     assert_eq!(items.len(), dure_team::host::MAX_PAGE_ITEMS);
+    assert_eq!(items.first(), Some(&0));
     let mut items: Vec<u32> = (0..60).collect();
-    assert_eq!(cut(&mut items, 20), 40);
-    assert_eq!(cut(&mut items, 0), 19, "at least one is kept");
+    assert_eq!(cut(&mut items, 200, Keep::Newest), 10);
+    assert_eq!((items.first(), items.last()), (Some(&10), Some(&59)));
+    let mut items: Vec<u32> = (0..60).collect();
+    assert_eq!(cut(&mut items, 20, Keep::Oldest), 40);
+    assert_eq!(cut(&mut items, 0, Keep::Oldest), 19, "at least one is kept");
+}
+
+/// The numbers of what a page shows.
+fn numbers(read: &MessagesRead) -> Vec<u64> {
+    read.checked
+        .shown
+        .iter()
+        .map(|shown| match shown {
+            Shown::Signed { message, .. } | Shown::Agent { message } => message.seq,
+        })
+        .collect()
+}
+
+#[test]
+fn a_page_with_more_than_was_asked_keeps_the_end_its_range_reads_from() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let served: Vec<Message> = (1..=3)
+        .map(|seq| signed(&organization, &general, organization.head(), seq, "x", None))
+        .collect();
+    for (range, kept_numbers) in [
+        (Range::Latest, [2, 3]),
+        (Range::Before(4), [2, 3]),
+        (Range::After(0), [1, 2]),
+    ] {
+        // The host says there is no more, and sends one past what was asked.
+        host.then(opens(
+            3,
+            answered(Answer::Messages(MessagePage {
+                messages: served.clone(),
+                more: false,
+                following: None,
+            })),
+        ));
+        let read = client
+            .timeline(kept, &general.id, range, 2)
+            .unwrap()
+            .document;
+        assert_eq!(numbers(&read), kept_numbers, "{range:?}");
+        assert_eq!(read.checked.dropped, 1);
+        // What was let go of is still there to read.
+        assert!(read.more, "{range:?}");
+    }
+}
+
+#[test]
+fn a_window_asks_the_host_for_no_more_than_an_answer_holds() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    host.seen();
+    let limit = |host: &TestHost| {
+        let seen = host.seen();
+        let frame: Value = serde_json::from_slice(&seen.last().unwrap().frames[0]).unwrap();
+        frame["document"]["limit"].clone()
+    };
+    host.then(opens(3, messages_page(Vec::new())));
+    client
+        .timeline(kept, &general.id, Range::Latest, 200)
+        .unwrap();
+    assert_eq!(limit(&host), json!(dure_team::host::MAX_PAGE_ITEMS));
+    host.then(opens(3, listing(&[&general])));
+    client.conversations(kept, None, 200).unwrap();
+    assert_eq!(limit(&host), json!(dure_team::host::MAX_PAGE_ITEMS));
+}
+
+#[test]
+fn a_cut_list_of_conversations_goes_on_after_the_last_one_kept() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let named = |id: &str| {
+        let mut conversation = conversation(ConversationKind::Channel);
+        conversation.id = ResourceId::new(id).unwrap();
+        conversation
+    };
+    let (design, release) = (named("design"), named("release"));
+    host.then(opens(
+        3,
+        listing_on(&[&general, &design, &release], Some(release.id.clone())),
+    ));
+    let read = client.conversations(kept, None, 2).unwrap().document;
+    assert_eq!(read.dropped, 1);
+    // The host's next is past the one let go of: the next page starts after
+    // the last one kept.
+    assert_eq!(read.next, Some(design.id.clone()));
 }
