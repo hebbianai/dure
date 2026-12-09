@@ -64,8 +64,11 @@ pub struct SessionPlacement {
 pub struct RemoteHost {
     pub id: String,
     pub name: String,
-    /// None for a box a hub kept without its screen ([`SidebarLayout::kept`]):
-    /// the hub can still name it as out of reach, and cannot reach it.
+    /// None wherever the screen is not: a hub the backend hosts is told each
+    /// box by its id and name only, and asks the screen to reach it
+    /// ([`Attachment::publish_layout`](crate::screen_link::screen::Attachment::publish_layout)).
+    /// Without a screen it can still name the box as out of reach
+    /// ([`SidebarLayout::kept`]).
     #[serde(flatten)]
     pub ssh: Option<SshAccess>,
 }

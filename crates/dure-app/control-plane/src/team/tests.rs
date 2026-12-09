@@ -20,6 +20,8 @@ use super::ports::Clock;
 use crate::phone_hub::HostLock;
 use crate::phone_hub::test_support::host_lock;
 
+mod gate;
+
 const NOW: i64 = 1_700_000_000_000;
 
 fn fixed(now_ms: i64) -> Clock {
@@ -615,6 +617,26 @@ fn sealing(
     seeds: &Seeds,
     presence: bool,
 ) -> super::attested::SignedCommand {
+    let (certificate, device_certificate) = founder_certificates(created, founding, seeds);
+    let command = Command::Seal {
+        certificate: Box::new(certificate),
+        device_certificate: Box::new(device_certificate),
+    };
+    let device_key = &founding.root.device_key;
+    signed_command(created, command, seeds, device_key, presence)
+}
+
+/// The first entry of the membership log that Mina's keys sign, and her
+/// word on her device. Ed25519 signs alike every time, so these are what
+/// sealed the organization.
+fn founder_certificates(
+    created: &super::host::Created,
+    founding: &Founding,
+    seeds: &Seeds,
+) -> (
+    dure_team::identity::LogEntry,
+    dure_team::identity::DeviceCertificate,
+) {
     use dure_team::identity::{Entry, LogHead, Member, MemberDevice, Signed};
     let organization = &created.organization;
     let root = &founding.root;
@@ -651,11 +673,7 @@ fn sealing(
         &root.person_key,
     )
     .expect("signed");
-    let command = Command::Seal {
-        certificate: Box::new(certificate),
-        device_certificate: Box::new(device_certificate),
-    };
-    signed_command(created, command, seeds, &root.device_key, presence)
+    (certificate, device_certificate)
 }
 
 /// A command frame carrying `command`, attested by the founder's device.

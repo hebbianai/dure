@@ -10,7 +10,9 @@ use dure_team::policy::{
 };
 use dure_team::principal::Standing;
 use dure_team::resource::{ResourceRef, Scope};
-use support::world::{HARBOR, NOW, World, conversation, member_row, org, principal, put_on_device};
+use support::world::{
+    HARBOR, NOW, World, conversation, member_row, org, principal, put_on_device, take_down,
+};
 
 fn messages(world: &World, person: &str, query: Query) -> (Vec<u64>, bool) {
     match world.ask(person, query) {
@@ -653,10 +655,7 @@ fn only_its_author_edits_a_message_and_only_its_author_or_a_moderator_removes_it
         seq,
         signed: None,
     };
-    let moderate = Command::Moderate {
-        conversation: general.clone(),
-        seq,
-    };
+    let moderate = take_down(&world.host, &general, seq);
 
     assert_eq!(
         world.run("prn-zoe", edit("mine now")),
@@ -717,10 +716,7 @@ fn the_organization_s_owner_moderates_only_where_she_is_a_member() {
     let mut world = World::harbor();
     world.channel("prn-theo", "theos", Visibility::Open);
     let seq = world.post("prn-theo", "theos", None, "mine", &[]);
-    let moderate = Command::Moderate {
-        conversation: conversation("theos"),
-        seq,
-    };
+    let moderate = take_down(&world.host, &conversation("theos"), seq);
 
     assert_eq!(
         world.run("prn-mina", moderate.clone()),
@@ -734,10 +730,7 @@ fn the_organization_s_owner_moderates_only_where_she_is_a_member() {
     assert_eq!(
         world.run(
             "prn-theo",
-            Command::Moderate {
-                conversation: conversation("theos"),
-                seq: other
-            }
+            take_down(&world.host, &conversation("theos"), other)
         ),
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
@@ -752,10 +745,7 @@ fn who_moderates_is_read_from_the_organization_when_it_is_asked() {
     for body in ["one", "two", "three"] {
         world.post("prn-zoe", "theos", None, body, &[]);
     }
-    let moderate = |seq: u64| Command::Moderate {
-        conversation: conversation("theos"),
-        seq,
-    };
+    let moderate = |world: &World, seq: u64| take_down(&world.host, &conversation("theos"), seq);
     let denied = Err(Refusal::Denied(DenyReason::NoGrant));
     let on_harbor = |role: &str, person: &str| RelationRow {
         id: RelationId::new(format!("r-{person}-{role}")).expect("valid"),
@@ -772,7 +762,7 @@ fn who_moderates_is_read_from_the_organization_when_it_is_asked() {
     };
 
     // Theo is a member of his own channel and owns nothing: no moderator.
-    assert_eq!(world.run("prn-theo", moderate(1)), denied);
+    assert_eq!(world.run("prn-theo", moderate(&world, 1)), denied);
     // He is made an owner of Harbor. Nothing is written on the channel,
     // and he moderates where he is a member.
     let rows = world.host.rows().len();
@@ -780,16 +770,16 @@ fn who_moderates_is_read_from_the_organization_when_it_is_asked() {
         .host
         .policy_facts()
         .add_row(on_harbor("organization.owner", "prn-theo"));
-    assert_eq!(world.run("prn-theo", moderate(1)), Ok(Reply::Done));
+    assert_eq!(world.run("prn-theo", moderate(&world, 1)), Ok(Reply::Done));
     assert_eq!(world.host.rows().len(), rows + 1);
     // Mina joined after the channel was made, and moderates there too. She
     // stops when she stops owning Harbor, and nothing of the channel's
     // changes for that either.
-    assert_eq!(world.run("prn-mina", moderate(2)), Ok(Reply::Done));
+    assert_eq!(world.run("prn-mina", moderate(&world, 2)), Ok(Reply::Done));
     let hers = RelationId::new("r-prn-mina-organization.owner").expect("valid");
     world.host.policy_facts().remove_row(&hers);
-    assert_eq!(world.run("prn-mina", moderate(3)), denied);
-    assert_eq!(world.run("prn-theo", moderate(3)), Ok(Reply::Done));
+    assert_eq!(world.run("prn-mina", moderate(&world, 3)), denied);
+    assert_eq!(world.run("prn-theo", moderate(&world, 3)), Ok(Reply::Done));
 }
 
 /// Someone's place in a direct conversation is theirs by what they are in the
@@ -1162,10 +1152,7 @@ fn whoever_may_not_read_a_conversation_learns_nothing_of_its_messages() {
                 seq,
                 signed: None,
             },
-            Command::Moderate {
-                conversation: conversation.clone(),
-                seq,
-            },
+            take_down(&world.host, &conversation, seq),
             world.message(id, Some(seq), "a reply", &[]),
             world.message(id, None, "a message", &[]),
         ];
