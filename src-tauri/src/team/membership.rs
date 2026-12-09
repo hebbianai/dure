@@ -26,6 +26,7 @@ use serde_json::Value;
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::keys::OrganizationKeys;
 use super::lock;
+use super::management::SealedState;
 use super::reading::heard;
 use super::record::{Joined, Kept};
 
@@ -476,6 +477,37 @@ impl DeviceClient {
 
     /// The log this app follows for `kept`, read with what the record has
     /// seen. Every client over one directory of records shares it.
+    /// What the app's sealed record of `kept` says, as a change it manages
+    /// is judged by: the organization's name, and the membership log as this
+    /// app followed it, with what it has seen. Only once a reading in this
+    /// process reached the host's end: a rule judged on a log that stopped at
+    /// a page that failed could let through what it should not. `then` gets
+    /// a copy of the log as it stood, so the system's prompt it may wait on
+    /// holds up no reading; the host judges the change again on its own log.
+    pub(super) fn with_sealed_state<T>(
+        &self,
+        kept: &Kept,
+        then: impl FnOnce(SealedState<'_>) -> T,
+    ) -> Result<T, Failed> {
+        let current = self
+            .organizations
+            .find(&kept.joined().organization)
+            .map_err(ClientError::from)?
+            .ok_or(ClientError::Record(super::record::RecordError::Missing))?;
+        let log = {
+            let followed = self.followed(kept)?;
+            let followed = lock(&followed);
+            if !followed.read_through {
+                return Err(ClientError::Unsignable.into());
+            }
+            followed.log.clone()
+        };
+        Ok(then(SealedState {
+            name: &current.joined().name,
+            log: &log,
+        }))
+    }
+
     pub(super) fn followed(&self, kept: &Kept) -> Result<Arc<Mutex<Followed>>, Failed> {
         let mut logs = lock(&self.home.logs);
         if let Some(followed) = logs.get(kept.id()) {

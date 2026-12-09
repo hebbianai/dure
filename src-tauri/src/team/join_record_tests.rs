@@ -269,7 +269,8 @@ fn a_record_keeps_so_many_invites_and_drops_what_ran_out_long_ago() {
 #[test]
 fn an_invite_s_link_holds_the_key_the_record_keeps() {
     let member = member();
-    let invited = json!({ "frame": "reply", "document": { "reply": "invited", "invite": "inv-1" } });
+    let invited =
+        json!({ "frame": "reply", "document": { "reply": "invited", "invite": "inv-1" } });
     let host = TestHost::new(&member.organizations, [opens(1, invited)]);
     let client = client(&member, &host);
     let log = led_by(&member);
@@ -284,7 +285,13 @@ fn an_invite_s_link_holds_the_key_the_record_keeps() {
     let link = InviteLink::read(&document).unwrap();
     let pair = Ed25519KeyPair::from_seed_unchecked(link.invite_key.as_bytes()).unwrap();
     let kept = kept_again(&member);
-    let [own] = kept.joined().invites.iter().collect::<Vec<_>>().try_into().unwrap();
+    let [own] = kept
+        .joined()
+        .invites
+        .iter()
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
     assert_eq!(own.key.as_bytes().as_slice(), pair.public_key().as_ref());
     assert_eq!((own.id.as_str(), &own.state), ("inv-1", &InviteState::Open));
     assert_eq!(link.organization_name, "Harbor");
@@ -296,7 +303,12 @@ fn an_invite_s_link_holds_the_key_the_record_keeps() {
 fn an_answer_carries_the_random_kept_before_it_went_out() {
     let member = member();
     let kept = with_invite(&member);
-    let done = || opens(1, json!({ "frame": "reply", "document": { "reply": "done" } }));
+    let done = || {
+        opens(
+            1,
+            json!({ "frame": "reply", "document": { "reply": "done" } }),
+        )
+    };
     let host = TestHost::new(&member.organizations, [done()]);
     let client = client(&member, &host);
     let log = led_by(&member);
@@ -310,12 +322,19 @@ fn an_answer_carries_the_random_kept_before_it_went_out() {
         .answered(&invite_id(), zoe_id)
         .expect("kept")
         .random;
-    let Command::AnswerJoin { answer: sent_answer, .. } = sent(&host) else {
+    let Command::AnswerJoin {
+        answer: sent_answer,
+        ..
+    } = sent(&host)
+    else {
         panic!("an answer");
     };
     assert_eq!(sent_answer.random, random);
     // Sent again, it is the same random.
-    host.then(opens(2, json!({ "frame": "reply", "document": { "reply": "done" } })));
+    host.then(opens(
+        2,
+        json!({ "frame": "reply", "document": { "reply": "done" } }),
+    ));
     answer(&client, &kept, &log, &join, NOW).unwrap();
     let Command::AnswerJoin { answer: again, .. } = sent(&host) else {
         panic!("an answer");
@@ -338,7 +357,11 @@ fn nothing_is_answered_before_the_random_is_kept() {
     assert!(host.seen().is_empty());
     let zoe_id = join.request.statement.principal.clone();
     let open = kept_again(&member);
-    assert!(open.joined().invites.answered(&invite_id(), &zoe_id).is_none());
+    assert!(open
+        .joined()
+        .invites
+        .answered(&invite_id(), &zoe_id)
+        .is_none());
     // Stopped once the write happened: nothing sent, and the random kept is
     // the one that goes out next.
     assert!(stopping_at("committed", || {
@@ -352,9 +375,16 @@ fn nothing_is_answered_before_the_random_is_kept() {
         .answered(&invite_id(), &zoe_id)
         .expect("kept")
         .random;
-    host.then(opens(1, json!({ "frame": "reply", "document": { "reply": "done" } })));
+    host.then(opens(
+        1,
+        json!({ "frame": "reply", "document": { "reply": "done" } }),
+    ));
     answer(&client, &kept, &log, &join, NOW).unwrap();
-    let Command::AnswerJoin { answer: sent_answer, .. } = sent(&host) else {
+    let Command::AnswerJoin {
+        answer: sent_answer,
+        ..
+    } = sent(&host)
+    else {
         panic!("an answer");
     };
     assert_eq!(sent_answer.random, random);
@@ -379,14 +409,26 @@ fn an_owner_admits_only_whom_the_record_answered_and_decides_the_invite() {
     let refused = admit(&client, &kept, sealed(&log), &wrong);
     assert!(matches!(refused, Err(JoinFailed::NotAllowed(_))));
     assert!(host.seen().is_empty());
-    let confirmed = json!({ "frame": "reply", "document": { "reply": "confirmed", "leftOut": [] } });
+    let confirmed =
+        json!({ "frame": "reply", "document": { "reply": "confirmed", "leftOut": [] } });
     host.then(opens(1, confirmed));
     let shown = waiting(zoe("Zoe"), INVITE, Some(zoes_random()));
     let reply = admit(&client, &kept, sealed(&log), &shown).unwrap();
-    assert_eq!(reply, Reply::Confirmed { left_out: Vec::new() });
+    assert_eq!(
+        reply,
+        Reply::Confirmed {
+            left_out: Vec::new()
+        }
+    );
     assert!(matches!(sent(&host), Command::ConfirmMember { .. }));
     let decided = kept_again(&member);
-    let [own] = decided.joined().invites.iter().collect::<Vec<_>>().try_into().unwrap();
+    let [own] = decided
+        .joined()
+        .invites
+        .iter()
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
     assert_eq!(own.state, InviteState::Decided);
 }
 
@@ -399,9 +441,18 @@ fn a_refusal_decides_the_invite() {
     let client = client(&member, &host);
     let log = led_by(&member);
     let join = waiting(zoe("Zoe"), INVITE, None);
-    assert_eq!(refuse(&client, &kept, sealed(&log), &join).unwrap(), Reply::Done);
+    assert_eq!(
+        refuse(&client, &kept, sealed(&log), &join).unwrap(),
+        Reply::Done
+    );
     assert!(matches!(sent(&host), Command::RefuseJoin { .. }));
     let decided = kept_again(&member);
-    let [own] = decided.joined().invites.iter().collect::<Vec<_>>().try_into().unwrap();
+    let [own] = decided
+        .joined()
+        .invites
+        .iter()
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
     assert_eq!(own.state, InviteState::Decided);
 }

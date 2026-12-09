@@ -23,6 +23,11 @@ interface TeamOrganization {
 	/** The actions the host grants the reader on the organization itself,
 	 * such as `conversation.create` and `dm.open`. */
 	granted: readonly string[];
+	/** This app's own record of what it checked there was changed outside
+	 * it: nothing shows as signed until the person resets it. `prompt` says
+	 * whether the system then asks them to confirm it's them, as it does on
+	 * a device whose keys only this app reaches. */
+	memoryBroken?: { prompt: boolean };
 }
 
 /** What an agent's home publishes about it, never stored by the host
@@ -254,6 +259,10 @@ export interface TeamChannelsActions {
 		organization: OrganizationId,
 		principal: PrincipalId,
 	): Promise<TeamOutcome<{ conversation: ConversationId }>>;
+	/** Resets this app's record of what it checked in `organization`, which
+	 * no longer holds: what it remembered goes, and it checks everything
+	 * again. Changes not sent yet stay. */
+	resetMemory(organization: OrganizationId): Promise<TeamOutcome>;
 }
 
 export interface TeamChannelsSource {

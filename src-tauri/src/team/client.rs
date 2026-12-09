@@ -214,6 +214,8 @@ pub enum ClientError {
     /// The changes kept unsent do not hold: no change to a message is
     /// signed, since one of them may be kept there.
     UnsentBroken,
+    /// This app's memory holds: there is nothing to reset.
+    MemoryHolds,
 }
 
 impl fmt::Display for ClientError {
@@ -240,6 +242,7 @@ impl fmt::Display for ClientError {
                 write!(formatter, "an earlier change is not sent yet: {error}")
             }
             Self::UnsentBroken => formatter.write_str("the changes not yet sent do not hold"),
+            Self::MemoryHolds => formatter.write_str("this app's memory holds"),
         }
     }
 }
@@ -410,10 +413,6 @@ impl DeviceClient {
     /// windows never supply either, since another program can drive them.
     ///
     /// Blocks while they are asked, so never call it on the main thread.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "its caller comes with the record of 4.7 (#1422)")
-    )]
     pub(crate) fn approve(
         &self,
         kept: &Kept,

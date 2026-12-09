@@ -34,11 +34,12 @@ use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, Webview, WindowEvent};
 use crate::full_window::FullWindows;
 
 use super::client::{ClientError, DeviceClient, Failed};
-use super::keystore::Keystore;
+use super::keystore::{Class, Keystore};
 use super::lock;
 use super::membership::{revocation, Reading};
 use super::messages::{Shown, Target};
 use super::pending::{command_of, Unsent};
+use super::presence::{self, PresenceError, Request};
 use super::reading::{
     most_telling, Change, ConversationsRead, MessagesRead, RootShown, ShownEvent,
 };
@@ -94,6 +95,11 @@ const CLIENT_ID_USED: &str = "team_client_id_used";
 const EARLIER_NOT_SENT: &str = "team_earlier_not_sent";
 /// The changes kept unsent do not hold: no change to a message is made.
 const UNSENT_BROKEN: &str = "team_unsent_broken";
+/// This app's memory holds: there is nothing to reset.
+const MEMORY_HOLDS: &str = "team_memory_holds";
+/// The person did not confirm at the system's prompt, for the reason in
+/// `because`: `cancelled`, `failed`, `unavailable`, `busy` or `unnamed`.
+const NOT_CONFIRMED: &str = "team_not_confirmed";
 
 /// The most calls one organization has under way at once, a watch's
 /// included: well under the relay's 64 places for a host, so that one page
@@ -117,6 +123,23 @@ pub struct TeamWorkspace {
     pub noticed: u64,
     /// Of those, how many the person was not told of yet.
     pub untold_uses: u64,
+    /// Whether the system asks the person to confirm it's them before what
+    /// needs their presence, such as a reset of the memory. Elsewhere the
+    /// window's own confirm is all there is.
+    pub prompts: bool,
+}
+
+impl TeamWorkspace {
+    fn of(kept: &Kept) -> Self {
+        let joined = kept.joined();
+        Self {
+            id: joined.organization.as_str().to_owned(),
+            principal: joined.principal.as_str().to_owned(),
+            noticed: joined.progress.noticed,
+            untold_uses: joined.progress.untold(),
+            prompts: Class::named(&joined.keystore_class).is_some_and(Class::asks),
+        }
+    }
 }
 
 /// What the host's count said about this device's key.
@@ -445,7 +468,9 @@ pub struct TeamError {
     /// What the host's count said, when it was read before the call failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_use: Option<KeyUse>,
-    /// For `team_not_sent`: why no answer came, as its own code.
+    /// For `team_not_sent`: why no answer came, as its own code. For
+    /// `team_not_allowed` from a join's command: what the owner's record of
+    /// invites does not allow (D0 4.7).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub because: Option<&'static str>,
     /// For `team_too_many_unsent`: how many changes are not sent yet.
@@ -484,6 +509,7 @@ impl From<Failed> for TeamError {
             }
             ClientError::ClientIdUsed => (CLIENT_ID_USED, None),
             ClientError::UnsentBroken => (UNSENT_BROKEN, None),
+            ClientError::MemoryHolds => (MEMORY_HOLDS, None),
             // No window manages anything yet. The screens that will can tell
             // its reasons apart.
             ClientError::Management(_)
@@ -1007,15 +1033,7 @@ async fn workspaces<R: Runtime>(
         Ok(listed
             .into_iter()
             .filter_map(Result::ok)
-            .map(|kept| {
-                let joined = kept.joined();
-                TeamWorkspace {
-                    id: joined.organization.as_str().to_owned(),
-                    principal: joined.principal.as_str().to_owned(),
-                    noticed: joined.progress.noticed,
-                    untold_uses: joined.progress.untold(),
-                }
-            })
+            .map(|kept| TeamWorkspace::of(&kept))
             .collect())
     })
     .await
@@ -1063,6 +1081,79 @@ async fn unsent<R: Runtime>(
         Ok(all.into_iter().filter_map(shown_unsent).collect())
     })
     .await
+}
+
+/// Resets this app's memory of `organization`, while it does not hold, once
+/// the person confirmed it: at the system's prompt where the device can ask,
+/// and in the window alone where it cannot.
+#[tauri::command]
+async fn reset_memory<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    organization: String,
+) -> Result<(), TeamError> {
+    caller(&webview)?;
+    let organization = organization_id(&organization)?;
+    blocking(app, move |state| {
+        let _flight = state.take_off(&organization)?;
+        let device = state.device()?;
+        let kept = device.kept(organization.as_str())?;
+        reset(&device, &kept, |class, request| {
+            presence::approve(class, request).map(drop)
+        })
+    })
+    .await
+}
+
+/// The reset of a memory that does not hold, asked about with `approve`.
+///
+/// A reset gives up what the memory kept against a host going back, and a
+/// program that changed its files could drive a window to finish the job: so
+/// where the device can ask (os_bound), the system asks the person. On a
+/// device that cannot (os_unbound), the window's confirm is all there is.
+/// Nobody is asked while the memory holds. Afterwards the log is read again.
+fn reset(
+    device: &Device,
+    kept: &Kept,
+    approve: impl FnOnce(Class, &Request<'_>) -> Result<(), PresenceError>,
+) -> Result<(), TeamError> {
+    if device.client.memory_holds(kept).map_err(TeamError::from)? {
+        return Err(TeamError::code(MEMORY_HOLDS));
+    }
+    let joined = kept.joined();
+    match Class::named(&joined.keystore_class) {
+        Some(Class::OsUnbound) => {}
+        Some(class) => {
+            // A record kept before its name was gives none: the prompt names
+            // the organization's id instead.
+            let request = Request {
+                organization: &joined.organization,
+                workspace: &joined.name,
+                action: presence::Action::ResetMemory,
+            };
+            approve(class, &request).map_err(|error| TeamError {
+                because: Some(match error {
+                    PresenceError::Cancelled => "cancelled",
+                    PresenceError::Failed => "failed",
+                    PresenceError::Busy => "busy",
+                    PresenceError::Unnamed => "unnamed",
+                    PresenceError::Unavailable | PresenceError::Unbound => "unavailable",
+                }),
+                ..TeamError::code(NOT_CONFIRMED)
+            })?;
+        }
+        None => return Err(TeamError::code(UNAVAILABLE)),
+    }
+    device
+        .client
+        .reset_memory(kept)
+        .map_err(|failed| standing(device, kept, failed))?;
+    // Learned again from the log on: one that cannot be read now is read
+    // with the next page.
+    match device.client.follow(kept) {
+        Ok(Reading::Removed) => Err(TeamError::code(REMOVED)),
+        _ => Ok(()),
+    }
 }
 
 /// Sends every change not sent yet again, as it went: "Try all again".
@@ -1628,6 +1719,7 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             command,
             unsent,
             try_all_again,
+            reset_memory,
             told,
             watch,
             watch_stop,

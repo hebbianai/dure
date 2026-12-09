@@ -51,19 +51,28 @@ pub struct OwnInvite {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "state",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum InviteState {
     /// Nobody was answered for it yet.
     Open,
     /// The join it answered, and the random this app drew for it: kept here
     /// before the answer went out, and never drawn again.
-    Answered {
-        commitment: Commitment,
-        joiner: Joiner,
-        random: Random,
-    },
+    Answered(Box<AnsweredInvite>),
     /// Confirmed, refused or cancelled: nothing more is answered for it.
     Decided,
+}
+
+/// The join an invite answered.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnsweredInvite {
+    pub commitment: Commitment,
+    pub joiner: Joiner,
+    pub random: Random,
 }
 
 /// Why an invite is not kept.
@@ -73,6 +82,16 @@ pub enum NotKept {
     Full,
     /// The host named an invite this record has already.
     Exists,
+}
+
+impl NotKept {
+    /// As a window is told it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "invites_full",
+            Self::Exists => "invite_exists",
+        }
+    }
 }
 
 /// Why a waiting join is not one this app answers (4.7 rule 1).
@@ -90,6 +109,19 @@ pub enum NotAnswered {
     Number,
 }
 
+impl NotAnswered {
+    /// As a window is told it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotOpen => "not_open",
+            Self::Request => "request",
+            Self::Device => "device",
+            Self::Known => "known",
+            Self::Number => "number",
+        }
+    }
+}
+
 impl Invites {
     pub fn iter(&self) -> impl Iterator<Item = &OwnInvite> {
         self.0.iter()
@@ -99,7 +131,11 @@ impl Invites {
     /// ago are dropped first; past [`MAX_INVITES`] none is kept.
     pub fn add(&mut self, invite: OwnInvite, now_ms: u64) -> Result<(), NotKept> {
         self.drop_old(now_ms);
-        if self.0.iter().any(|kept| kept.id == invite.id || kept.key == invite.key) {
+        if self
+            .0
+            .iter()
+            .any(|kept| kept.id == invite.id || kept.key == invite.key)
+        {
             return Err(NotKept::Exists);
         }
         if self.0.len() >= MAX_INVITES {
@@ -172,11 +208,11 @@ impl Invites {
         if invite.state != InviteState::Open {
             return Err(NotAnswered::NotOpen);
         }
-        invite.state = InviteState::Answered {
+        invite.state = InviteState::Answered(Box::new(AnsweredInvite {
             commitment: join.commitment,
             joiner: join.request.statement.clone(),
             random,
-        };
+        }));
         Ok(())
     }
 
@@ -185,16 +221,14 @@ impl Invites {
     pub fn answered(&self, invite: &InviteId, principal: &PrincipalId) -> Option<Answered<'_>> {
         let kept = self.find(invite)?;
         match &kept.state {
-            InviteState::Answered {
-                commitment,
-                joiner,
-                random,
-            } if &joiner.principal == principal => Some(Answered {
-                invite: kept,
-                commitment,
-                joiner,
-                random: *random,
-            }),
+            InviteState::Answered(answered) if answered.joiner.principal == *principal => {
+                Some(Answered {
+                    invite: kept,
+                    commitment: &answered.commitment,
+                    joiner: &answered.joiner,
+                    random: answered.random,
+                })
+            }
             _ => None,
         }
     }
@@ -402,7 +436,10 @@ pub(super) fn answer(
         principal: principal.clone(),
         answer: Box::new(answer),
     };
-    match client.command(kept, &[JOIN], &command, &fresh_client_id()?)?.document {
+    match client
+        .command(kept, &[JOIN], &command, &fresh_client_id()?)?
+        .document
+    {
         Reply::Done => Ok(()),
         _ => Err(JoinFailed::Unexpected),
     }
@@ -410,7 +447,9 @@ pub(super) fn answer(
 
 /// The key of an invite this app made, as it kept it: never what a host says.
 fn invite_key_of(invites: &Invites, invite: &InviteId) -> Result<PublicKey, JoinFailed> {
-    let kept = invites.find(invite).ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
+    let kept = invites
+        .find(invite)
+        .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
     Ok(kept.key)
 }
 
@@ -451,7 +490,9 @@ pub(super) fn admit(
     let answered = invites
         .answered(&join.invite, principal)
         .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
-    let revealed = join.random.ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
+    let revealed = join
+        .random
+        .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
     let admitted = answered
         .admitted(revealed)
         .ok_or(JoinFailed::NotAllowed(NotAnswered::Request))?;
@@ -472,7 +513,13 @@ pub(super) fn refuse(
     join: &PendingJoin,
 ) -> Result<Reply, JoinFailed> {
     let joiner = join.request.statement.clone();
-    decided(client, kept, state, Management::Refuse { joiner }, &join.invite)
+    decided(
+        client,
+        kept,
+        state,
+        Management::Refuse { joiner },
+        &join.invite,
+    )
 }
 
 /// Takes an invite of this app's back, at the person's prompt.
@@ -488,7 +535,13 @@ pub(super) fn cancel(
         .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?
         .id
         .clone();
-    decided(client, kept, state, Management::CancelInvite { key: *key }, &invite)
+    decided(
+        client,
+        kept,
+        state,
+        Management::CancelInvite { key: *key },
+        &invite,
+    )
 }
 
 /// Asks the person, sends, and decides the invite once the host took it.

@@ -14,7 +14,7 @@ import type {
 	TeamPrincipal,
 } from "@/lib/team/teamModel";
 
-export type TeamChannelsScenario = "empty" | "few" | "many";
+export type TeamChannelsScenario = "empty" | "few" | "many" | "memory" | "memory-unbound";
 
 export interface TeamChannelsFixture {
 	snapshot: TeamChannelsSnapshot;
@@ -507,7 +507,29 @@ export function newFixtureDm(id: string, viewer: PrincipalId, other: PrincipalId
 
 /** The scenario a `?qaTeamChannels=` value names; "few" when it names none. */
 export function teamChannelsScenario(value: string | null): TeamChannelsScenario {
-	return value === "empty" || value === "many" ? value : "few";
+	return value === "empty" ||
+		value === "many" ||
+		value === "memory" ||
+		value === "memory-unbound"
+		? value
+		: "few";
+}
+
+/** "few", with this app's record of what it checked in the organization it
+ * opens on no longer holding: on a device that asks the system to confirm
+ * a reset (`prompt`), or one that cannot. */
+function memoryFixture(prompt: boolean): TeamChannelsFixture {
+	const fixture = fewFixture();
+	const open = fixture.start?.organization;
+	return {
+		...fixture,
+		snapshot: {
+			...fixture.snapshot,
+			organizations: fixture.snapshot.organizations.map((organization) =>
+				organization.id === open ? { ...organization, memoryBroken: { prompt } } : organization,
+			),
+		},
+	};
 }
 
 export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannelsFixture {
@@ -518,5 +540,9 @@ export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannel
 			return fewFixture();
 		case "many":
 			return manyFixture();
+		case "memory":
+			return memoryFixture(true);
+		case "memory-unbound":
+			return memoryFixture(false);
 	}
 }

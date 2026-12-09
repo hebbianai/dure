@@ -29,17 +29,19 @@ use super::keystore::{Class, Item, Keystore, KeystoreError};
 use super::seal::{Covered, Seal, Unsealed};
 
 /// The file format's own version. Another one is left as it is.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 
 /// The versions this build reads. A record of version 2 has no `seen`: what
 /// it read as nothing seen. A build that writes 2 does not read 3, so it
 /// never writes a record without what this one saw. Version 4 has the
 /// memory's link and not the unsent changes': a build that writes 4 does
-/// not read 5, so it never drops their link. Version 5 has no owner's
-/// invites: a build that writes 5 does not read 6, so it never drops the
-/// joins an owner answered (D0 4.7). Version 6 has no join this device runs:
-/// a build that writes 6 does not read 7, so it never forgets one unseen.
-const READABLE: [u32; 6] = [2, 3, 4, 5, 6, VERSION];
+/// not read 5, so it never drops their link. Version 5 has no name: a build
+/// that writes 5 does not read 6, so it never drops it. Version 6 has no
+/// owner's invites: a build that writes 6 does not read 7, so it never drops
+/// the joins an owner answered (D0 4.7). Version 7 has no join this device
+/// runs: a build that writes 7 does not read 8, so it never forgets one
+/// unseen.
+const READABLE: [u32; 7] = [2, 3, 4, 5, 6, 7, VERSION];
 
 /// The most a record file is read for: the contract's largest frame.
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
@@ -58,6 +60,11 @@ const MAX_MARK_BYTES: u64 = 32;
 #[serde(rename_all = "camelCase")]
 pub struct Joined {
     pub organization: OrgId,
+    /// What the organization is called, as this app took it in when it
+    /// created or joined it: the name the system's prompts give it. Empty in
+    /// a record kept before the name was, where they give its id instead.
+    #[serde(default)]
+    pub name: String,
     pub host: Host,
     /// The person key of whoever created the organization: the root of
     /// everything this device verifies there. A member pins it from the
@@ -1300,6 +1307,7 @@ pub(super) mod tests {
     fn joined(organization: &str) -> Joined {
         Joined {
             organization: OrgId::new(organization).unwrap(),
+            name: "Harbor".into(),
             host: Host {
                 relay_endpoint: "relay.example:443".into(),
                 server_id: "server-1".into(),
@@ -2363,6 +2371,40 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_record_version_5_wrote_reads_without_a_name() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let version_now = format!("\"version\": {VERSION}");
+        // As version 5 wrote and sealed it: without a name.
+        let as_5 = written
+            .replacen(&version_now, "\"version\": 5", 1)
+            .replacen("\"name\":\"Harbor\",", "", 1)
+            .replacen("\n    \"name\": \"Harbor\",", "", 1);
+        assert!(!as_5.contains("\"name\""));
+        let body = {
+            let start = as_5.find("\"joined\": ").unwrap() + "\"joined\": ".len();
+            let end = as_5.rfind(",\n  \"seal\"").unwrap();
+            as_5[start..end].to_string()
+        };
+        let seal = Seal::read(&organizations.keystore, kept.id(), kept.generation).unwrap();
+        let tag = seal.tag(Covered {
+            version: 5,
+            record: kept.id(),
+            generation: kept.generation,
+            state: "kept",
+            body: body.as_bytes(),
+        });
+        let saved: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let old_tag = saved["seal"].as_str().unwrap();
+        std::fs::write(&path, as_5.replacen(old_tag, &tag, 1)).unwrap();
+        let read = only(&organizations).unwrap();
+        assert_eq!(read.joined().name, "");
+        assert_eq!(read.joined().organization, kept.joined().organization);
+    }
+
+    #[test]
     fn the_file_is_the_contract_s_spelling() {
         let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
@@ -2383,6 +2425,7 @@ pub(super) mod tests {
                 "state": "kept",
                 "joined": {
                     "organization": "org-harbor",
+                    "name": "Harbor",
                     "host": {
                         "relayEndpoint": "relay.example:443",
                         "serverId": "server-1",

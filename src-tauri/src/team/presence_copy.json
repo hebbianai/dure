@@ -12,7 +12,8 @@
     "remove": "remove @{handle} from “{workspace}” (“{person}”)",
     "take_down_person": "take down a message by “{person}” (@{handle}) in “{channel}” of “{workspace}”",
     "take_down_agent": "take down a message by an agent in “{channel}” of “{workspace}”",
-    "leave": "leave “{workspace}” for good"
+    "leave": "leave “{workspace}” for good",
+    "reset_memory": "reset what it remembers of the messages in “{workspace}”"
   },
   "ko": {
     "create": "“{workspace}” 만들기",
@@ -27,7 +28,8 @@
     "remove": "@{handle} 님을 “{workspace}”에서 내보내기(“{person}”)",
     "take_down_person": "“{person}”(@{handle}) 님이 “{workspace}”의 “{channel}”에 쓴 메시지 내리기",
     "take_down_agent": "에이전트가 “{workspace}”의 “{channel}”에 쓴 메시지 내리기",
-    "leave": "“{workspace}”에서 완전히 나가기"
+    "leave": "“{workspace}”에서 완전히 나가기",
+    "reset_memory": "“{workspace}”의 메시지에 대해 기억한 내용 초기화하기"
   },
   "ja": {
     "create": "「{workspace}」を作成",
@@ -42,7 +44,8 @@
     "remove": "@{handle} さんを「{workspace}」から削除（「{person}」）",
     "take_down_person": "「{person}」さん（@{handle}）が「{workspace}」の「{channel}」に書いたメッセージを削除",
     "take_down_agent": "エージェントが「{workspace}」の「{channel}」に書いたメッセージを削除",
-    "leave": "「{workspace}」から完全に退出"
+    "leave": "「{workspace}」から完全に退出",
+    "reset_memory": "「{workspace}」のメッセージについて記憶した内容をリセット"
   },
   "zh": {
     "create": "创建“{workspace}”",
@@ -57,7 +60,8 @@
     "remove": "将 @{handle} 移出“{workspace}”（“{person}”）",
     "take_down_person": "删除“{person}”（@{handle}）在“{workspace}”的“{channel}”中发的一条消息",
     "take_down_agent": "删除某个代理在“{workspace}”的“{channel}”中发的一条消息",
-    "leave": "永久退出“{workspace}”"
+    "leave": "永久退出“{workspace}”",
+    "reset_memory": "重置对“{workspace}”中消息的记忆"
   },
   "es": {
     "create": "crear “{workspace}”",
@@ -72,7 +76,8 @@
     "remove": "quitar a @{handle} de “{workspace}” (“{person}”)",
     "take_down_person": "retirar un mensaje de “{person}” (@{handle}) en “{channel}” de “{workspace}”",
     "take_down_agent": "retirar un mensaje de un agente en “{channel}” de “{workspace}”",
-    "leave": "salir de “{workspace}” definitivamente"
+    "leave": "salir de “{workspace}” definitivamente",
+    "reset_memory": "restablecer lo que recuerda de los mensajes de “{workspace}”"
   },
   "fr": {
     "create": "créer « {workspace} »",
@@ -87,7 +92,8 @@
     "remove": "retirer @{handle} de « {workspace} » (« {person} »)",
     "take_down_person": "retirer un message de « {person} » (@{handle}) dans « {channel} » de « {workspace} »",
     "take_down_agent": "retirer un message d’un agent dans « {channel} » de « {workspace} »",
-    "leave": "quitter « {workspace} » définitivement"
+    "leave": "quitter « {workspace} » définitivement",
+    "reset_memory": "réinitialiser sa mémoire des messages de « {workspace} »"
   },
   "pt": {
     "create": "criar “{workspace}”",
@@ -102,6 +108,7 @@
     "remove": "remover @{handle} de “{workspace}” (“{person}”)",
     "take_down_person": "remover uma mensagem de “{person}” (@{handle}) em “{channel}” de “{workspace}”",
     "take_down_agent": "remover uma mensagem de um agente em “{channel}” de “{workspace}”",
-    "leave": "sair de “{workspace}” definitivamente"
+    "leave": "sair de “{workspace}” definitivamente",
+    "reset_memory": "redefinir o que lembra das mensagens de “{workspace}”"
   }
 }
