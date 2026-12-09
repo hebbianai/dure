@@ -808,6 +808,129 @@
       }
     },
     {
+      "case": "a reply to an agent's message, which nobody signed",
+      "label": "dure-team-message:1",
+      "by": "theoDevice",
+      "fields": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1",
+        "clientId": "c-0001",
+        "place": {
+          "conversation": "cnv-general",
+          "kind": "channel",
+          "visibility": "open",
+          "parties": []
+        },
+        "head": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "threadRoot": {
+          "principal": "prn-bot",
+          "clientId": "c-0007"
+        },
+        "sentAtMs": 1796700000000,
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [],
+        "by": "mdev-theo1",
+        "revision": 0
+      },
+      "changed": {
+        "principal": [
+          "prn-zoe"
+        ],
+        "device": [
+          "mdev-theo2"
+        ],
+        "clientId": [
+          "c-0002"
+        ],
+        "place": [
+          {
+            "conversation": "cnv-random",
+            "kind": "channel",
+            "visibility": "open",
+            "parties": []
+          },
+          {
+            "conversation": "cnv-general",
+            "kind": "channel",
+            "visibility": "private",
+            "parties": []
+          },
+          {
+            "conversation": "cnv-general",
+            "kind": "dm",
+            "visibility": "private",
+            "parties": [
+              "prn-theo",
+              "prn-mina"
+            ]
+          }
+        ],
+        "head": [
+          {
+            "seq": 3,
+            "hash": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988"
+          },
+          {
+            "seq": 3,
+            "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+          },
+          {
+            "seq": 4,
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        ],
+        "threadRoot": [
+          null,
+          {
+            "principal": "prn-bot2",
+            "clientId": "c-0007"
+          },
+          {
+            "principal": "prn-bot",
+            "clientId": "c-0008"
+          },
+          {
+            "principal": "prn-bot",
+            "clientId": "c-0007",
+            "device": "mdev-theo1"
+          },
+          {
+            "principal": "dure-team-unsigned-root:1",
+            "device": "prn-bot",
+            "clientId": "c-0007"
+          }
+        ],
+        "by": [
+          "mdev-theo2"
+        ],
+        "sentAtMs": [
+          1796700000001
+        ],
+        "body": [
+          "Shipping at 3.\r\nOK?",
+          "Shipping at 4.\nOK?"
+        ],
+        "mentions": [
+          [
+            "prn-mina"
+          ]
+        ],
+        "revision": [
+          1
+        ]
+      },
+      "input": "00000013647572652d7465616d2d6d6573736167653a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000b636e762d67656e6572616c000000076368616e6e656c000000046f70656e0000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000003600000019647572652d7465616d2d756e7369676e65642d726f6f743a31000000150000000770726e2d626f7400000006632d3030303700000006632d3030303100000008000001a253aa4f00000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff07900000000",
+      "signature": "df0c239bf60ceb5f63164d4948cb7ec2eef82867f17856d1fc1b66c8ab6be582f966db06e4d9457526aca0aa89b16d2b3cb4bf9f3524aba6ffde684390ebd20b",
+      "relabelled": {
+        "label": "dure-team-edit:1",
+        "input": "00000010647572652d7465616d2d656469743a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000b636e762d67656e6572616c000000076368616e6e656c000000046f70656e0000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000003600000019647572652d7465616d2d756e7369676e65642d726f6f743a31000000150000000770726e2d626f7400000006632d3030303700000006632d3030303100000008000001a253aa4f00000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff07900000000",
+        "signature": "5b5915a34ec0b363ed1abb3d806ef986000c5f57548316c64e31c463c23ea7063dd0a3487fd6346d8d9c8b442af61688346b284d6995a9d86cbddd5c2d6d5903"
+      }
+    },
+    {
       "case": "mentions are a set, sorted by their own bytes and not by what is written",
       "label": "dure-team-message:1",
       "by": "theoDevice",
@@ -2114,6 +2237,50 @@
       "signature": "175915e4414df719f6c914767fe41b2afcfcbf250b3e04a898995f9432c0476aa8559b0b6b3795d66d444c2d8639c9aa515a37afe40ac4b4374212c35029b209"
     },
     {
+      "entry": "member",
+      "seq": 3,
+      "prev": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389",
+      "by": "prn-mina",
+      "principal": "prn-theo",
+      "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "role": "organization.member",
+      "handle": "theo",
+      "displayName": "Theo 테오",
+      "signature": "19351e5c88babd5194cfc453c066c628d34fd134945bb85c4afd6a4f9c36347f650dffae3320dd84dd362423abb18b0e09c9214e8ddf341ff8669529aa969700"
+    },
+    {
+      "entry": "removal",
+      "seq": 4,
+      "prev": "2b968085472aa8dbf48e97ebf1ad93830d9bfae5b16db4f1b033306f8f4ecacd",
+      "by": "prn-mina",
+      "principal": "prn-theo",
+      "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "atMs": 1796700000000,
+      "signature": "b7bfe017b3fa2c3ff5ba3c6ce3ef336cb6516a16ebf65ec20343d3df4420906f7384c98401e4f3d9fdf94922bb443ba9aab8e1f3674f9bce7eafc40a3f735206"
+    },
+    {
+      "entry": "member",
+      "seq": 4,
+      "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+      "by": "prn-mina",
+      "principal": "prn-eve",
+      "personKey": "e1bc55d7fa1b16f7a28e7c01627ec6becb17fd823c249eb1909fee698574ac6b",
+      "role": "organization.member",
+      "handle": "eve",
+      "displayName": "Eve",
+      "signature": "038fa18089621beefa559c28b6f84472078d7523c55efcb6e4f7a0925e60d1065953cc37cf4d6c4a5801e4b248b6759fdd54040517f5b46ce34feee2122a8001"
+    },
+    {
+      "entry": "removal",
+      "seq": 5,
+      "prev": "2ee1bfa808741357b177487ba64b53277a993d6ffbea07d9688743c999dc1a27",
+      "by": "prn-ada",
+      "principal": "prn-theo",
+      "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "atMs": 1796700000000,
+      "signature": "888f21a7308a14d31a23d70601ae6061267edeb70f9477e505a5cfff21f7385576f7a2d4ce8f66404b3afc53738681088ba1e5128e1a56a93d52905e3bca2b09"
+    },
+    {
       "entry": "removal",
       "seq": 4,
       "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
@@ -2144,18 +2311,6 @@
       "handle": "zoe",
       "displayName": "Zoe",
       "signature": "ecf6964f92765c280126575f39bb4a9db02555277721bdb4c163a7cbebe0ebda86cadd598a872d83fb540bb5337ca41edd2495ecc455a753e3d49a068ebbd700"
-    },
-    {
-      "entry": "member",
-      "seq": 4,
-      "prev": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
-      "by": "prn-mina",
-      "principal": "prn-eve",
-      "personKey": "e1bc55d7fa1b16f7a28e7c01627ec6becb17fd823c249eb1909fee698574ac6b",
-      "role": "organization.member",
-      "handle": "eve",
-      "displayName": "Eve",
-      "signature": "038fa18089621beefa559c28b6f84472078d7523c55efcb6e4f7a0925e60d1065953cc37cf4d6c4a5801e4b248b6759fdd54040517f5b46ce34feee2122a8001"
     },
     {
       "entry": "removal",
@@ -3883,6 +4038,176 @@
       }
     },
     {
+      "case": "a reply to an agent's message",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "devices": [
+        {
+          "principal": "prn-theo",
+          "device": "mdev-theo1",
+          "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+          "deviceKind": "desktop",
+          "keystoreClass": "os_bound",
+          "signature": "a83618f6d929f5930fd29675f61aa37d74b55aa3993dbce6712fe66d7ba8e13e8f74889890d0bc92005194aa9c5e325f8c40e882cd700e6b2080841d2904fe09"
+        }
+      ],
+      "message": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1",
+        "clientId": "c-0001",
+        "place": {
+          "conversation": "cnv-general",
+          "kind": "channel",
+          "visibility": "open",
+          "parties": []
+        },
+        "head": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "threadRoot": {
+          "principal": "prn-bot",
+          "clientId": "c-0007"
+        },
+        "sentAtMs": 1796700000000,
+        "body": "Shipping at 3.\nOK?",
+        "mentions": []
+      },
+      "signature": {
+        "by": "mdev-theo1",
+        "revision": 0,
+        "value": "df0c239bf60ceb5f63164d4948cb7ec2eef82867f17856d1fc1b66c8ab6be582f966db06e4d9457526aca0aa89b16d2b3cb4bf9f3524aba6ffde684390ebd20b"
+      },
+      "result": "verified",
+      "author": {
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+      }
+    },
+    {
+      "case": "the same, shown on its own",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "devices": [
+        {
+          "principal": "prn-theo",
+          "device": "mdev-theo1",
+          "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+          "deviceKind": "desktop",
+          "keystoreClass": "os_bound",
+          "signature": "a83618f6d929f5930fd29675f61aa37d74b55aa3993dbce6712fe66d7ba8e13e8f74889890d0bc92005194aa9c5e325f8c40e882cd700e6b2080841d2904fe09"
+        }
+      ],
+      "message": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1",
+        "clientId": "c-0001",
+        "place": {
+          "conversation": "cnv-general",
+          "kind": "channel",
+          "visibility": "open",
+          "parties": []
+        },
+        "head": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "threadRoot": null,
+        "sentAtMs": 1796700000000,
+        "body": "Shipping at 3.\nOK?",
+        "mentions": []
+      },
+      "signature": {
+        "by": "mdev-theo1",
+        "revision": 0,
+        "value": "df0c239bf60ceb5f63164d4948cb7ec2eef82867f17856d1fc1b66c8ab6be582f966db06e4d9457526aca0aa89b16d2b3cb4bf9f3524aba6ffde684390ebd20b"
+      },
+      "result": "signature"
+    },
+    {
+      "case": "the same, shown in a person's thread",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "devices": [
+        {
+          "principal": "prn-theo",
+          "device": "mdev-theo1",
+          "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+          "deviceKind": "desktop",
+          "keystoreClass": "os_bound",
+          "signature": "a83618f6d929f5930fd29675f61aa37d74b55aa3993dbce6712fe66d7ba8e13e8f74889890d0bc92005194aa9c5e325f8c40e882cd700e6b2080841d2904fe09"
+        }
+      ],
+      "message": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1",
+        "clientId": "c-0001",
+        "place": {
+          "conversation": "cnv-general",
+          "kind": "channel",
+          "visibility": "open",
+          "parties": []
+        },
+        "head": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "threadRoot": {
+          "principal": "prn-mina",
+          "device": "mdev-mina1",
+          "clientId": "c-0042"
+        },
+        "sentAtMs": 1796700000000,
+        "body": "Shipping at 3.\nOK?",
+        "mentions": []
+      },
+      "signature": {
+        "by": "mdev-theo1",
+        "revision": 0,
+        "value": "df0c239bf60ceb5f63164d4948cb7ec2eef82867f17856d1fc1b66c8ab6be582f966db06e4d9457526aca0aa89b16d2b3cb4bf9f3524aba6ffde684390ebd20b"
+      },
+      "result": "signature"
+    },
+    {
+      "case": "the same, shown in the thread of another message of the agent's",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "devices": [
+        {
+          "principal": "prn-theo",
+          "device": "mdev-theo1",
+          "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+          "deviceKind": "desktop",
+          "keystoreClass": "os_bound",
+          "signature": "a83618f6d929f5930fd29675f61aa37d74b55aa3993dbce6712fe66d7ba8e13e8f74889890d0bc92005194aa9c5e325f8c40e882cd700e6b2080841d2904fe09"
+        }
+      ],
+      "message": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1",
+        "clientId": "c-0001",
+        "place": {
+          "conversation": "cnv-general",
+          "kind": "channel",
+          "visibility": "open",
+          "parties": []
+        },
+        "head": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "threadRoot": {
+          "principal": "prn-bot",
+          "clientId": "c-0008"
+        },
+        "sentAtMs": 1796700000000,
+        "body": "Shipping at 3.\nOK?",
+        "mentions": []
+      },
+      "signature": {
+        "by": "mdev-theo1",
+        "revision": 0,
+        "value": "df0c239bf60ceb5f63164d4948cb7ec2eef82867f17856d1fc1b66c8ab6be582f966db06e4d9457526aca0aa89b16d2b3cb4bf9f3524aba6ffde684390ebd20b"
+      },
+      "result": "signature"
+    },
+    {
       "case": "an owner's own message",
       "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
       "devices": [
@@ -5233,6 +5558,1080 @@
       "result": "no_form"
     }
   ],
+  "devices": [
+    {
+      "principal": "prn-mina",
+      "device": "mdev-mina1",
+      "deviceKey": "278117fc144c72340f67d0f2316e8386ceffbf2b2428c9c51fef7c597f1d426e",
+      "deviceKind": "desktop",
+      "keystoreClass": "os_bound",
+      "signature": "12d54bedac4413b8bbfd5fc029a847958b9944b95029520c99177d795373924eb06a0929f85bb32c4d8bac928307e9d6efb8d4228f5b304e21b11c39154c6502"
+    },
+    {
+      "principal": "prn-theo",
+      "device": "mdev-theo1",
+      "deviceKey": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+      "deviceKind": "desktop",
+      "keystoreClass": "os_bound",
+      "signature": "a83618f6d929f5930fd29675f61aa37d74b55aa3993dbce6712fe66d7ba8e13e8f74889890d0bc92005194aa9c5e325f8c40e882cd700e6b2080841d2904fe09"
+    }
+  ],
+  "hosted": [
+    {
+      "case": "a post",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "86ceebc03ebe006230a5e24af0fde55654cbd1c7fe4cf0068935954cfc84b4c962ed88b9dc918258e9944bd983085518f7996258c7a484ee2da797f81be90b0f"
+      },
+      "refused": null,
+      "kept": {
+        "device": "mdev-theo1",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": {
+          "by": "mdev-theo1",
+          "revision": 0,
+          "value": "86ceebc03ebe006230a5e24af0fde55654cbd1c7fe4cf0068935954cfc84b4c962ed88b9dc918258e9944bd983085518f7996258c7a484ee2da797f81be90b0f"
+        }
+      }
+    },
+    {
+      "case": "a post in a direct conversation",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-dm-7",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "cd367d75a4c09c8abc0eaa2e52fffba5b3aee7efd3cae5537fb8aa4b670be4f590e7b69fb106ef7fca5d93f448212bddfe68a43dac12674ab110943cd815c301"
+      },
+      "refused": null,
+      "kept": {
+        "device": "mdev-theo1",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": {
+          "by": "mdev-theo1",
+          "revision": 0,
+          "value": "cd367d75a4c09c8abc0eaa2e52fffba5b3aee7efd3cae5537fb8aa4b670be4f590e7b69fb106ef7fca5d93f448212bddfe68a43dac12674ab110943cd815c301"
+        }
+      }
+    },
+    {
+      "case": "a reply",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [
+        {
+          "from": {
+            "principal": "prn-mina",
+            "device": "mdev-mina1"
+          },
+          "command": {
+            "do": "post",
+            "conversation": "cnv-general",
+            "body": "Ready?",
+            "mentions": [],
+            "clientId": "c-0042",
+            "sentAtMs": 1796700000000,
+            "log": {
+              "seq": 4,
+              "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+            },
+            "signature": "2f30732a3bf84e586d7c02a384e75c4322259c43a033ba22766d22a331948f60d6afa8a625714a37076dbf854cac583a453e5267ccf6fa40f0f1f658bfe9f90d"
+          }
+        }
+      ],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [],
+        "clientId": "c-0002",
+        "sentAtMs": 1796700000000,
+        "thread": 1,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "295426f6bcf00c154e29cd3a42fe0da039358c3726a725d619269f3abca6702b7b4bdb5fc492d7b210fa43fad93ae5d5b14575a016488591c047c6ffd5709507"
+      },
+      "refused": null,
+      "kept": {
+        "device": "mdev-theo1",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": {
+          "by": "mdev-theo1",
+          "revision": 0,
+          "value": "295426f6bcf00c154e29cd3a42fe0da039358c3726a725d619269f3abca6702b7b4bdb5fc492d7b210fa43fad93ae5d5b14575a016488591c047c6ffd5709507"
+        }
+      }
+    },
+    {
+      "case": "a reply to an agent's message",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "agentStarts": {
+        "principal": "prn-bot",
+        "clientId": "c-0007"
+      },
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [],
+        "clientId": "c-0002",
+        "sentAtMs": 1796700000000,
+        "thread": 1,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "77bdfa511d957e9555da6247ad522454dcf7dcdad1d3e2492616410f1dfde6bbdea5c97b278d67a2599c6b8ac2dc8d3dca0eedc5d4e152043ff3423302ac5607"
+      },
+      "refused": null,
+      "kept": {
+        "device": "mdev-theo1",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": {
+          "by": "mdev-theo1",
+          "revision": 0,
+          "value": "77bdfa511d957e9555da6247ad522454dcf7dcdad1d3e2492616410f1dfde6bbdea5c97b278d67a2599c6b8ac2dc8d3dca0eedc5d4e152043ff3423302ac5607"
+        }
+      }
+    },
+    {
+      "case": "a reply to an agent's message, sent on its own",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "agentStarts": {
+        "principal": "prn-bot",
+        "clientId": "c-0007"
+      },
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [],
+        "clientId": "c-0002",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "77bdfa511d957e9555da6247ad522454dcf7dcdad1d3e2492616410f1dfde6bbdea5c97b278d67a2599c6b8ac2dc8d3dca0eedc5d4e152043ff3423302ac5607"
+      },
+      "refused": {
+        "refused": "invalid_signature",
+        "why": "message"
+      }
+    },
+    {
+      "case": "a post signed on its own, sent as a reply to an agent's message",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "agentStarts": {
+        "principal": "prn-bot",
+        "clientId": "c-0007"
+      },
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "9afb191903957f8d69918b9e22a6fb081cf6d12c1ae6532b561b861cc295344a7db4151546ee5247116c256588486c7f03f0fa310e082432993ab6ae7f310002",
+        "thread": 1
+      },
+      "refused": {
+        "refused": "invalid_signature",
+        "why": "message"
+      }
+    },
+    {
+      "case": "an edit",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [
+        {
+          "from": {
+            "principal": "prn-theo",
+            "device": "mdev-theo1"
+          },
+          "command": {
+            "do": "post",
+            "conversation": "cnv-general",
+            "body": "Shipping at 3.\nOK?",
+            "mentions": [
+              "prn-mina",
+              "prn-ada"
+            ],
+            "clientId": "c-0001",
+            "sentAtMs": 1796700000000,
+            "log": {
+              "seq": 4,
+              "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+            },
+            "signature": "86ceebc03ebe006230a5e24af0fde55654cbd1c7fe4cf0068935954cfc84b4c962ed88b9dc918258e9944bd983085518f7996258c7a484ee2da797f81be90b0f"
+          }
+        }
+      ],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "edit",
+        "conversation": "cnv-general",
+        "seq": 1,
+        "body": "Shipping at 3.\nOK?",
+        "revision": 1,
+        "editedAtMs": 1796700060000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "2e8e4edd0d3fca43588ead1145d6543541d4e2f907b23753e34d57c5270814e12b8495bd1a9c0053d0c6fad0f12524a4a9ae8f1b58c45f9c9103167c9b871204"
+      },
+      "refused": null,
+      "kept": {
+        "device": "mdev-theo1",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": {
+          "by": "mdev-theo1",
+          "revision": 1,
+          "editedAtMs": 1796700060000,
+          "value": "2e8e4edd0d3fca43588ead1145d6543541d4e2f907b23753e34d57c5270814e12b8495bd1a9c0053d0c6fad0f12524a4a9ae8f1b58c45f9c9103167c9b871204"
+        }
+      }
+    },
+    {
+      "case": "a deletion of what was edited",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [
+        {
+          "from": {
+            "principal": "prn-theo",
+            "device": "mdev-theo1"
+          },
+          "command": {
+            "do": "post",
+            "conversation": "cnv-general",
+            "body": "Shipping at 3.\nOK?",
+            "mentions": [
+              "prn-mina",
+              "prn-ada"
+            ],
+            "clientId": "c-0001",
+            "sentAtMs": 1796700000000,
+            "log": {
+              "seq": 4,
+              "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+            },
+            "signature": "86ceebc03ebe006230a5e24af0fde55654cbd1c7fe4cf0068935954cfc84b4c962ed88b9dc918258e9944bd983085518f7996258c7a484ee2da797f81be90b0f"
+          }
+        },
+        {
+          "from": {
+            "principal": "prn-theo",
+            "device": "mdev-theo1"
+          },
+          "command": {
+            "do": "edit",
+            "conversation": "cnv-general",
+            "seq": 1,
+            "body": "Shipping at 3.\nOK?",
+            "revision": 1,
+            "editedAtMs": 1796700060000,
+            "log": {
+              "seq": 4,
+              "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+            },
+            "signature": "2e8e4edd0d3fca43588ead1145d6543541d4e2f907b23753e34d57c5270814e12b8495bd1a9c0053d0c6fad0f12524a4a9ae8f1b58c45f9c9103167c9b871204"
+          }
+        }
+      ],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "delete",
+        "conversation": "cnv-general",
+        "seq": 1,
+        "revision": 2,
+        "deletedAtMs": 1796700120000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "8c8e371b1c3b12f9aebdf098dfe9e1619472ea44390abfcc04c4cb2a858d35fed88e3bf5a9560fbace4e18da412f03987081131ba68173ebbecd522b3567cc06"
+      },
+      "refused": null,
+      "kept": {
+        "device": "mdev-theo1",
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": {
+          "by": "mdev-theo1",
+          "revision": 2,
+          "deletedAtMs": 1796700120000,
+          "value": "8c8e371b1c3b12f9aebdf098dfe9e1619472ea44390abfcc04c4cb2a858d35fed88e3bf5a9560fbace4e18da412f03987081131ba68173ebbecd522b3567cc06"
+        }
+      }
+    },
+    {
+      "case": "a head from before the newest entry, when the author was in",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 3,
+          "hash": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988"
+        },
+        "signature": "40f770cd788ff74a75a55080c7ea715e03c4c95c2777f086447848c69622ba85aef9febf83d964a86ad5600e52790f4deed4916e8bc2cffc75412947bde36509"
+      },
+      "refused": null,
+      "kept": {
+        "device": "mdev-theo1",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 3,
+          "hash": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988"
+        },
+        "signature": {
+          "by": "mdev-theo1",
+          "revision": 0,
+          "value": "40f770cd788ff74a75a55080c7ea715e03c4c95c2777f086447848c69622ba85aef9febf83d964a86ad5600e52790f4deed4916e8bc2cffc75412947bde36509"
+        }
+      }
+    },
+    {
+      "case": "a post without a signature",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        }
+      },
+      "refused": {
+        "refused": "invalid_signature",
+        "why": "message"
+      }
+    },
+    {
+      "case": "a forged post",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "d4986c31934d9a5c62bec721e70a1f4a51dba053b00485ba916d6c932d55c793846e80ccf6f6a74a21e5433e652db4c929ebc5201b5cf97b358d9660bf765703"
+      },
+      "refused": {
+        "refused": "invalid_signature",
+        "why": "message"
+      }
+    },
+    {
+      "case": "a post signed with the person key",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "66b2228672780946c7aae50df71da87bd720f324fda9bb11d9e9331ae197c30fd2b3a0b9791c25aa2fb35d0eac8f1b4294a471e09fb6352cf0c5e9688b6a3a07"
+      },
+      "refused": {
+        "refused": "invalid_signature",
+        "why": "message"
+      }
+    },
+    {
+      "case": "another text than was signed",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 4.",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "86ceebc03ebe006230a5e24af0fde55654cbd1c7fe4cf0068935954cfc84b4c962ed88b9dc918258e9944bd983085518f7996258c7a484ee2da797f81be90b0f"
+      },
+      "refused": {
+        "refused": "invalid_signature",
+        "why": "message"
+      }
+    },
+    {
+      "case": "a post signed for another channel",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "68c13e46f92be11cecac61cd44211894471503535709895acdf283a51b902c1aa213269484d901a76134868b525634d4c5e88b24821befc5ce32ec2ab0eddc03"
+      },
+      "refused": {
+        "refused": "invalid_signature",
+        "why": "message"
+      }
+    },
+    {
+      "case": "a post signed for a private channel, in an open one",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "d8e618870e8230855f0c2c2f39edbedbc6774a323e027aefc5c5b0e934cc8f0c2e842ec3dfe4afe51ac116537fb83867610649d41cc908d46880740ff617f401"
+      },
+      "refused": {
+        "refused": "invalid_signature",
+        "why": "message"
+      }
+    },
+    {
+      "case": "a direct message, in a channel",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "cd367d75a4c09c8abc0eaa2e52fffba5b3aee7efd3cae5537fb8aa4b670be4f590e7b69fb106ef7fca5d93f448212bddfe68a43dac12674ab110943cd815c301"
+      },
+      "refused": {
+        "refused": "invalid_signature",
+        "why": "message"
+      }
+    },
+    {
+      "case": "a reply signed for another thread",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [
+        {
+          "from": {
+            "principal": "prn-mina",
+            "device": "mdev-mina1"
+          },
+          "command": {
+            "do": "post",
+            "conversation": "cnv-general",
+            "body": "Ready?",
+            "mentions": [],
+            "clientId": "c-0042",
+            "sentAtMs": 1796700000000,
+            "log": {
+              "seq": 4,
+              "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+            },
+            "signature": "2f30732a3bf84e586d7c02a384e75c4322259c43a033ba22766d22a331948f60d6afa8a625714a37076dbf854cac583a453e5267ccf6fa40f0f1f658bfe9f90d"
+          }
+        }
+      ],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [],
+        "clientId": "c-0002",
+        "sentAtMs": 1796700000000,
+        "thread": 1,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "adf757489598a659cf0c9268fd9e7f17fae25dc0b16d0601239e56b43a161cdc8cfd027a1bb98d1611794c99abc020cdbec29c7b38dde4413bce0a1ff4196305"
+      },
+      "refused": {
+        "refused": "invalid_signature",
+        "why": "message"
+      }
+    },
+    {
+      "case": "a stale head, from before the author came",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 2,
+          "hash": "d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc389"
+        },
+        "signature": "440d0359032cbc39047cc0f3b8f4193e09bfb2ce1d9295215fe85a8afbb07f4bc8df54f206eeec5a6285067b5a6feda3f022415ef3c654cc7854650f3a69fe05"
+      },
+      "refused": {
+        "refused": "invalid_signature",
+        "why": "message"
+      }
+    },
+    {
+      "case": "a head the host does not have yet",
+      "log": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988",
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "86ceebc03ebe006230a5e24af0fde55654cbd1c7fe4cf0068935954cfc84b4c962ed88b9dc918258e9944bd983085518f7996258c7a484ee2da797f81be90b0f"
+      },
+      "refused": {
+        "refused": "log_out_of_order",
+        "why": {
+          "seq": 3
+        }
+      }
+    },
+    {
+      "case": "a head of another history",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "e621240578da84bd1829ec464f8828798934e8d4a78d5b85c406bd6c5e831988"
+        },
+        "signature": "1fa982e44d25154f68d2e88f9b37787f35a6bdfaf1dd09c795bebdea7f30c24d7a1f020ffe5aca7134347ff1f6d9f735271eda7042e13a3ef25ef811af5b3408"
+      },
+      "refused": {
+        "refused": "log_conflict",
+        "why": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        }
+      }
+    },
+    {
+      "case": "a removed author",
+      "log": "21d8cde530f4da19743b86d1f873ed112324defcd348d77b36eb31cb3ada08b7",
+      "before": [],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "post",
+        "conversation": "cnv-general",
+        "body": "Shipping at 3.\nOK?",
+        "mentions": [
+          "prn-mina",
+          "prn-ada"
+        ],
+        "clientId": "c-0001",
+        "sentAtMs": 1796700000000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "86ceebc03ebe006230a5e24af0fde55654cbd1c7fe4cf0068935954cfc84b4c962ed88b9dc918258e9944bd983085518f7996258c7a484ee2da797f81be90b0f"
+      },
+      "refused": {
+        "refused": "revoked",
+        "why": {
+          "proof": {
+            "entry": "removal",
+            "seq": 5,
+            "prev": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+            "by": "prn-ada",
+            "principal": "prn-theo",
+            "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "atMs": 1796700000000,
+            "signature": "e8f131e8c81c0e04dcfbd775bd5b74a45522ef9790ffb99a966320fc123525fb6c3eb84ee3d84578712322b00575d6fddd18cebfff189b5e6e46a3d87dbc8a07"
+          }
+        }
+      }
+    },
+    {
+      "case": "a forged edit",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [
+        {
+          "from": {
+            "principal": "prn-theo",
+            "device": "mdev-theo1"
+          },
+          "command": {
+            "do": "post",
+            "conversation": "cnv-general",
+            "body": "Shipping at 3.\nOK?",
+            "mentions": [
+              "prn-mina",
+              "prn-ada"
+            ],
+            "clientId": "c-0001",
+            "sentAtMs": 1796700000000,
+            "log": {
+              "seq": 4,
+              "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+            },
+            "signature": "86ceebc03ebe006230a5e24af0fde55654cbd1c7fe4cf0068935954cfc84b4c962ed88b9dc918258e9944bd983085518f7996258c7a484ee2da797f81be90b0f"
+          }
+        }
+      ],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "edit",
+        "conversation": "cnv-general",
+        "seq": 1,
+        "body": "Shipping at 3.\nOK?",
+        "revision": 1,
+        "editedAtMs": 1796700060000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "df0f2aff6f1bca983716cbd42d24439731a0a9ee69a6bedf7d3cd2a07ff1dbcd9c29267a02c797d667a06cfe16eeaa105f1a3c2ba4bebded39bfdb77568ee90a"
+      },
+      "refused": {
+        "refused": "invalid_signature",
+        "why": "edit"
+      }
+    },
+    {
+      "case": "another text than was signed for the edit",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [
+        {
+          "from": {
+            "principal": "prn-theo",
+            "device": "mdev-theo1"
+          },
+          "command": {
+            "do": "post",
+            "conversation": "cnv-general",
+            "body": "Shipping at 3.\nOK?",
+            "mentions": [
+              "prn-mina",
+              "prn-ada"
+            ],
+            "clientId": "c-0001",
+            "sentAtMs": 1796700000000,
+            "log": {
+              "seq": 4,
+              "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+            },
+            "signature": "86ceebc03ebe006230a5e24af0fde55654cbd1c7fe4cf0068935954cfc84b4c962ed88b9dc918258e9944bd983085518f7996258c7a484ee2da797f81be90b0f"
+          }
+        }
+      ],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "edit",
+        "conversation": "cnv-general",
+        "seq": 1,
+        "body": "Never mind.",
+        "revision": 1,
+        "editedAtMs": 1796700060000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "2e8e4edd0d3fca43588ead1145d6543541d4e2f907b23753e34d57c5270814e12b8495bd1a9c0053d0c6fad0f12524a4a9ae8f1b58c45f9c9103167c9b871204"
+      },
+      "refused": {
+        "refused": "invalid_signature",
+        "why": "edit"
+      }
+    },
+    {
+      "case": "an edit that skips a version",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [
+        {
+          "from": {
+            "principal": "prn-theo",
+            "device": "mdev-theo1"
+          },
+          "command": {
+            "do": "post",
+            "conversation": "cnv-general",
+            "body": "Shipping at 3.\nOK?",
+            "mentions": [
+              "prn-mina",
+              "prn-ada"
+            ],
+            "clientId": "c-0001",
+            "sentAtMs": 1796700000000,
+            "log": {
+              "seq": 4,
+              "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+            },
+            "signature": "86ceebc03ebe006230a5e24af0fde55654cbd1c7fe4cf0068935954cfc84b4c962ed88b9dc918258e9944bd983085518f7996258c7a484ee2da797f81be90b0f"
+          }
+        }
+      ],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "edit",
+        "conversation": "cnv-general",
+        "seq": 1,
+        "body": "Shipping at 3.\nOK?",
+        "revision": 2,
+        "editedAtMs": 1796700060000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "9c984c2043824267e213195d2402e8e47cd083f1f9f817fa2d3242fa99c31e2d95866dc05c3cc99de6dceffb98f4ee2038011aee97ab99cec88e788404576f00"
+      },
+      "refused": {
+        "refused": "edit_out_of_order",
+        "why": {
+          "revision": 0
+        }
+      }
+    },
+    {
+      "case": "a forged deletion",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [
+        {
+          "from": {
+            "principal": "prn-theo",
+            "device": "mdev-theo1"
+          },
+          "command": {
+            "do": "post",
+            "conversation": "cnv-general",
+            "body": "Shipping at 3.\nOK?",
+            "mentions": [
+              "prn-mina",
+              "prn-ada"
+            ],
+            "clientId": "c-0001",
+            "sentAtMs": 1796700000000,
+            "log": {
+              "seq": 4,
+              "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+            },
+            "signature": "86ceebc03ebe006230a5e24af0fde55654cbd1c7fe4cf0068935954cfc84b4c962ed88b9dc918258e9944bd983085518f7996258c7a484ee2da797f81be90b0f"
+          }
+        }
+      ],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "delete",
+        "conversation": "cnv-general",
+        "seq": 1,
+        "revision": 1,
+        "deletedAtMs": 1796700120000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "1da6f7c3c25257238ca020951191f759a4aebda9b8c6b5dd730a6218496497dab6b2229b6834975c621e02c1a502a09437a6bbff0db8940172611b812c84f10d"
+      },
+      "refused": {
+        "refused": "invalid_signature",
+        "why": "delete"
+      }
+    },
+    {
+      "case": "a deletion of a version that is no longer the newest",
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "before": [
+        {
+          "from": {
+            "principal": "prn-theo",
+            "device": "mdev-theo1"
+          },
+          "command": {
+            "do": "post",
+            "conversation": "cnv-general",
+            "body": "Shipping at 3.\nOK?",
+            "mentions": [
+              "prn-mina",
+              "prn-ada"
+            ],
+            "clientId": "c-0001",
+            "sentAtMs": 1796700000000,
+            "log": {
+              "seq": 4,
+              "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+            },
+            "signature": "86ceebc03ebe006230a5e24af0fde55654cbd1c7fe4cf0068935954cfc84b4c962ed88b9dc918258e9944bd983085518f7996258c7a484ee2da797f81be90b0f"
+          }
+        },
+        {
+          "from": {
+            "principal": "prn-theo",
+            "device": "mdev-theo1"
+          },
+          "command": {
+            "do": "edit",
+            "conversation": "cnv-general",
+            "seq": 1,
+            "body": "Shipping at 3.\nOK?",
+            "revision": 1,
+            "editedAtMs": 1796700060000,
+            "log": {
+              "seq": 4,
+              "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+            },
+            "signature": "2e8e4edd0d3fca43588ead1145d6543541d4e2f907b23753e34d57c5270814e12b8495bd1a9c0053d0c6fad0f12524a4a9ae8f1b58c45f9c9103167c9b871204"
+          }
+        }
+      ],
+      "from": {
+        "principal": "prn-theo",
+        "device": "mdev-theo1"
+      },
+      "command": {
+        "do": "delete",
+        "conversation": "cnv-general",
+        "seq": 1,
+        "revision": 1,
+        "deletedAtMs": 1796700120000,
+        "log": {
+          "seq": 4,
+          "hash": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+        },
+        "signature": "2f8004283cb1e16b51cc9a77b2f1ea229d988bcf7623bb97b3335d9759df6ae95db1d0a9d84a9d6338147139b19fb99c992b65796ef2532cde8c9a5e51e00407"
+      },
+      "refused": {
+        "refused": "edit_out_of_order",
+        "why": {
+          "revision": 1
+        }
+      }
+    }
+  ],
   "removals": [
     {
       "case": "an owner's removal, next in the log",
@@ -5272,7 +6671,7 @@
         "atMs": 1796700000000,
         "signature": "b012fcef8e041e2ba0db9f4e0c4d40ec7ca789ea43d279b7b3516d6e72b8767860bbc9c43fc57aaa1fd327819ee5a4541d3b6af3a25e5dc6c9ea54052864c905"
       },
-      "result": true
+      "result": false
     },
     {
       "case": "a removal the log already has",
@@ -5457,6 +6856,70 @@
         "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
         "atMs": 1796700000000,
         "signature": "b7bfe017b3fa2c3ff5ba3c6ce3ef336cb6516a16ebf65ec20343d3df4420906f7384c98401e4f3d9fdf94922bb443ba9aab8e1f3674f9bce7eafc40a3f735206"
+      },
+      "result": false
+    },
+    {
+      "case": "the same, once the app has read that log",
+      "before": [
+        "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+      ],
+      "log": "5758e4126197bc45efa25bcea64d1fef7418a3ed07eac6f52bba7e296672e0fe",
+      "person": {
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+      },
+      "proof": {
+        "entry": "removal",
+        "seq": 4,
+        "prev": "2b968085472aa8dbf48e97ebf1ad93830d9bfae5b16db4f1b033306f8f4ecacd",
+        "by": "prn-mina",
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+        "atMs": 1796700000000,
+        "signature": "b7bfe017b3fa2c3ff5ba3c6ce3ef336cb6516a16ebf65ec20343d3df4420906f7384c98401e4f3d9fdf94922bb443ba9aab8e1f3674f9bce7eafc40a3f735206"
+      },
+      "result": true
+    },
+    {
+      "case": "a removal with the next number that follows another entry than the newest",
+      "before": [],
+      "log": "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07",
+      "person": {
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+      },
+      "proof": {
+        "entry": "removal",
+        "seq": 5,
+        "prev": "2ee1bfa808741357b177487ba64b53277a993d6ffbea07d9688743c999dc1a27",
+        "by": "prn-ada",
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+        "atMs": 1796700000000,
+        "signature": "888f21a7308a14d31a23d70601ae6061267edeb70f9477e505a5cfff21f7385576f7a2d4ce8f66404b3afc53738681088ba1e5128e1a56a93d52905e3bca2b09"
+      },
+      "result": false
+    },
+    {
+      "case": "the same, once the app follows the log the host went back to",
+      "before": [
+        "8f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07"
+      ],
+      "log": "8c374e55167b903fcc88c22beb583e8a28e02a9a4332e528c7d636c46419604d",
+      "person": {
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+      },
+      "proof": {
+        "entry": "removal",
+        "seq": 5,
+        "prev": "2ee1bfa808741357b177487ba64b53277a993d6ffbea07d9688743c999dc1a27",
+        "by": "prn-ada",
+        "principal": "prn-theo",
+        "personKey": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+        "atMs": 1796700000000,
+        "signature": "888f21a7308a14d31a23d70601ae6061267edeb70f9477e505a5cfff21f7385576f7a2d4ce8f66404b3afc53738681088ba1e5128e1a56a93d52905e3bca2b09"
       },
       "result": true
     },
@@ -7415,6 +8878,11 @@
     },
     {
       "by": "theoDevice",
+      "input": "00000013647572652d7465616d2d6d6573736167653a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000b636e762d67656e6572616c000000076368616e6e656c000000046f70656e0000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000003600000019647572652d7465616d2d756e7369676e65642d726f6f743a31000000150000000770726e2d626f7400000006632d3030303700000006632d3030303100000008000001a253aa4f00000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff07900000000",
+      "signature": "df0c239bf60ceb5f63164d4948cb7ec2eef82867f17856d1fc1b66c8ab6be582f966db06e4d9457526aca0aa89b16d2b3cb4bf9f3524aba6ffde684390ebd20b"
+    },
+    {
+      "by": "theoDevice",
       "input": "00000010647572652d7465616d2d656469743a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000b636e762d67656e6572616c000000076368616e6e656c000000046f70656e0000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07000000000000000a6d6465762d7468656f3100000006632d3030303100000008000000000000000100000008000001a253aa4f0000000008000001a253ab3960000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff079000000170000000770726e2d6164610000000870726e2d6d696e61",
       "signature": "2e8e4edd0d3fca43588ead1145d6543541d4e2f907b23753e34d57c5270814e12b8495bd1a9c0053d0c6fad0f12524a4a9ae8f1b58c45f9c9103167c9b871204"
     },
@@ -7549,6 +9017,61 @@
       "signature": "72c2dce98982c18ea75bd03cbb9d7c5be8392d21cbb48923d692ed3495f77e080af8d82d4d79f213a91dba1686b435f1275e4aa50732a10f8828ab7124634e01"
     },
     {
+      "by": "minaDevice",
+      "input": "00000013647572652d7465616d2d6d6573736167653a310000000a6d6465762d6d696e61310000000a6f72672d686172626f720000000870726e2d6d696e610000000b636e762d67656e6572616c000000076368616e6e656c000000046f70656e0000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000000000000006632d3030343200000008000001a253aa4f0000000020c75befc64765c13ec62f9db96a3bbe70e39f62d23915b6896d4363a90b2a543f00000000",
+      "signature": "2f30732a3bf84e586d7c02a384e75c4322259c43a033ba22766d22a331948f60d6afa8a625714a37076dbf854cac583a453e5267ccf6fa40f0f1f658bfe9f90d"
+    },
+    {
+      "by": "theoDevice",
+      "input": "00000013647572652d7465616d2d6d6573736167653a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000b636e762d67656e6572616c000000076368616e6e656c000000046f70656e0000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000003600000019647572652d7465616d2d756e7369676e65642d726f6f743a31000000150000000770726e2d626f7400000006632d3030303700000006632d3030303200000008000001a253aa4f00000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff07900000000",
+      "signature": "77bdfa511d957e9555da6247ad522454dcf7dcdad1d3e2492616410f1dfde6bbdea5c97b278d67a2599c6b8ac2dc8d3dca0eedc5d4e152043ff3423302ac5607"
+    },
+    {
+      "by": "theoDevice",
+      "input": "00000013647572652d7465616d2d6d6573736167653a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000b636e762d67656e6572616c000000076368616e6e656c000000046f70656e0000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07000000240000000870726e2d6d696e610000000a6d6465762d6d696e613100000006632d3030343200000006632d3030303200000008000001a253aa4f00000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff07900000000",
+      "signature": "295426f6bcf00c154e29cd3a42fe0da039358c3726a725d619269f3abca6702b7b4bdb5fc492d7b210fa43fad93ae5d5b14575a016488591c047c6ffd5709507"
+    },
+    {
+      "by": "theoDevice",
+      "input": "00000013647572652d7465616d2d6d6573736167653a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000b636e762d67656e6572616c000000076368616e6e656c000000046f70656e0000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000000000000006632d3030303100000008000001a253aa4f00000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff07900000000",
+      "signature": "9afb191903957f8d69918b9e22a6fb081cf6d12c1ae6532b561b861cc295344a7db4151546ee5247116c256588486c7f03f0fa310e082432993ab6ae7f310002"
+    },
+    {
+      "by": "theoDevice",
+      "input": "00000013647572652d7465616d2d6d6573736167653a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000a636e762d64657369676e000000076368616e6e656c000000046f70656e0000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000000000000006632d3030303100000008000001a253aa4f00000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff079000000170000000770726e2d6164610000000870726e2d6d696e61",
+      "signature": "68c13e46f92be11cecac61cd44211894471503535709895acdf283a51b902c1aa213269484d901a76134868b525634d4c5e88b24821befc5ce32ec2ab0eddc03"
+    },
+    {
+      "by": "theoDevice",
+      "input": "00000013647572652d7465616d2d6d6573736167653a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000b636e762d67656e6572616c000000076368616e6e656c00000007707269766174650000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf070000000000000006632d3030303100000008000001a253aa4f00000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff079000000170000000770726e2d6164610000000870726e2d6d696e61",
+      "signature": "d8e618870e8230855f0c2c2f39edbedbc6774a323e027aefc5c5b0e934cc8f0c2e842ec3dfe4afe51ac116537fb83867610649d41cc908d46880740ff617f401"
+    },
+    {
+      "by": "theoDevice",
+      "input": "00000013647572652d7465616d2d6d6573736167653a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000b636e762d67656e6572616c000000076368616e6e656c000000046f70656e0000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07000000240000000870726e2d6d696e610000000a6d6465762d6d696e613100000006632d3030343300000006632d3030303200000008000001a253aa4f00000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff07900000000",
+      "signature": "adf757489598a659cf0c9268fd9e7f17fae25dc0b16d0601239e56b43a161cdc8cfd027a1bb98d1611794c99abc020cdbec29c7b38dde4413bce0a1ff4196305"
+    },
+    {
+      "by": "zoeDevice",
+      "input": "00000010647572652d7465616d2d656469743a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000b636e762d67656e6572616c000000076368616e6e656c000000046f70656e0000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07000000000000000a6d6465762d7468656f3100000006632d3030303100000008000000000000000100000008000001a253aa4f0000000008000001a253ab3960000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff079000000170000000770726e2d6164610000000870726e2d6d696e61",
+      "signature": "df0f2aff6f1bca983716cbd42d24439731a0a9ee69a6bedf7d3cd2a07ff1dbcd9c29267a02c797d667a06cfe16eeaa105f1a3c2ba4bebded39bfdb77568ee90a"
+    },
+    {
+      "by": "theoDevice",
+      "input": "00000010647572652d7465616d2d656469743a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000b636e762d67656e6572616c000000076368616e6e656c000000046f70656e0000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07000000000000000a6d6465762d7468656f3100000006632d3030303100000008000000000000000200000008000001a253aa4f0000000008000001a253ab3960000000203628cff8cde0a52d5b533c9baaf818a5c1b93145bfe08f89c3248c0daeaff079000000170000000770726e2d6164610000000870726e2d6d696e61",
+      "signature": "9c984c2043824267e213195d2402e8e47cd083f1f9f817fa2d3242fa99c31e2d95866dc05c3cc99de6dceffb98f4ee2038011aee97ab99cec88e788404576f00"
+    },
+    {
+      "by": "zoeDevice",
+      "input": "00000012647572652d7465616d2d64656c6574653a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000b636e762d67656e6572616c000000076368616e6e656c000000046f70656e0000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07000000000000000a6d6465762d7468656f3100000006632d3030303100000008000000000000000100000008000001a253ac23c0",
+      "signature": "1da6f7c3c25257238ca020951191f759a4aebda9b8c6b5dd730a6218496497dab6b2229b6834975c621e02c1a502a09437a6bbff0db8940172611b812c84f10d"
+    },
+    {
+      "by": "theoDevice",
+      "input": "00000012647572652d7465616d2d64656c6574653a310000000a6d6465762d7468656f310000000a6f72672d686172626f720000000870726e2d7468656f0000000b636e762d67656e6572616c000000076368616e6e656c000000046f70656e0000000000000030000000080000000000000004000000208f6e4688104f2375dc25793a0b3f8dfb40a402be33282b9accfafd10b8d2cf07000000000000000a6d6465762d7468656f3100000006632d3030303100000008000000000000000100000008000001a253ac23c0",
+      "signature": "2f8004283cb1e16b51cc9a77b2f1ea229d988bcf7623bb97b3335d9759df6ae95db1d0a9d84a9d6338147139b19fb99c992b65796ef2532cde8c9a5e51e00407"
+    },
+    {
       "by": "ada",
       "input": "00000012647572652d7465616d2d6d656d6265723a310000000a6f72672d686172626f7200000008000000000000000300000020d77494269367e54cc9ab22c337bccee9a3cc3515423a9157cf2806645d8bc3890000000770726e2d6164610000000870726e2d7468656f00000020fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025000000136f7267616e697a6174696f6e2e6d656d626572000000047468656f0000000b5468656f20ed858cec98a4",
       "signature": "c271bfe6d1a22e3e37ef406dd4ccdc5acf7e1a506d783d9601703b3af087bd33109aa1eecf4669d38a9efbcc957765eee5f69b75af42040bbbf2b169cee1b60a"
@@ -7567,6 +9090,11 @@
       "by": "mina",
       "input": "00000013647572652d7465616d2d72656d6f76616c3a310000000a6f72672d686172626f72000000080000000000000004000000202b968085472aa8dbf48e97ebf1ad93830d9bfae5b16db4f1b033306f8f4ecacd0000000870726e2d6d696e610000000870726e2d7468656f000000203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c00000008000001a253aa4f00",
       "signature": "b7bfe017b3fa2c3ff5ba3c6ce3ef336cb6516a16ebf65ec20343d3df4420906f7384c98401e4f3d9fdf94922bb443ba9aab8e1f3674f9bce7eafc40a3f735206"
+    },
+    {
+      "by": "ada",
+      "input": "00000013647572652d7465616d2d72656d6f76616c3a310000000a6f72672d686172626f72000000080000000000000005000000202ee1bfa808741357b177487ba64b53277a993d6ffbea07d9688743c999dc1a270000000770726e2d6164610000000870726e2d7468656f000000203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c00000008000001a253aa4f00",
+      "signature": "888f21a7308a14d31a23d70601ae6061267edeb70f9477e505a5cfff21f7385576f7a2d4ce8f66404b3afc53738681088ba1e5128e1a56a93d52905e3bca2b09"
     },
     {
       "by": "mina",

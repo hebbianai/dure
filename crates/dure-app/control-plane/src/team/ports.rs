@@ -26,13 +26,6 @@ pub(crate) fn system_clock() -> Clock {
 /// implementation the contract names (D0 1.1). A host holds no member's
 /// private key, so it signs nothing.
 #[derive(Clone, Copy, Debug, Default)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the rules ask it once the membership core's host takes keys (#1402)"
-    )
-)]
 pub(crate) struct HostKeys;
 
 impl IdentityKeys for HostKeys {
@@ -49,13 +42,6 @@ impl IdentityKeys for HostKeys {
 /// A [`PublicKey`] is never of small order nor spelled other than the one
 /// canonical way, under which plain Ed25519 takes signatures anybody can
 /// make: that is refused before a key gets here.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "asked through `HostKeys`, which nothing builds yet"
-    )
-)]
 fn holds(key: &PublicKey, message: &[u8], signature: &Signature) -> bool {
     UnparsedPublicKey::new(&ED25519, key.as_bytes())
         .verify(message, signature.as_bytes())

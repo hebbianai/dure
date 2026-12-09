@@ -219,10 +219,13 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// organization. Exactly that: one is not answered for the other.
     fn retention(&self, conversation: Option<&ResourceId>) -> Option<Retention>;
 
-    /// Up to which sequence number every message of `conversation` that is
-    /// still there was written before `at_ms`: the one just before the
+    /// Up to which sequence number every message of `conversation` that
+    /// retention left was written before `at_ms`: the one just before the
     /// oldest message that was not, or the newest when all were. Zero when
-    /// none was.
+    /// none was. A mark that retention made of a message
+    /// ([`Message::mark`]) is not asked: it lies at or below the
+    /// conversation's `purged_through`, and what comes after it goes by its
+    /// own time.
     ///
     /// One lookup by time: a conversation's messages are written in the
     /// order of their sequence numbers, so a store finds this in an index

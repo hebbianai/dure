@@ -65,11 +65,18 @@ fn a_person_s_command_through_their_backend_runs_as_that_person() {
         )))
     );
     assert_eq!(world.confirmed("prn-theo", &join), Ok(Reply::Done));
-    // Writing needs no such confirmation, and what is written is Theo's
-    // own, as written.
+    // Writing needs no such confirmation, but it is signed, and a backend
+    // holds no key of its person's devices. What is written is Theo's own, as
+    // written.
     let secret = "my key is sk-aaaaaaaaaaaaaaaaaaaaaaaa";
     let post = world.message("general", None, secret, &[]);
-    let posted = world.link("prn-theo").as_person(&post, NOW);
+    assert_eq!(
+        world.link("prn-theo").as_person(&post, NOW),
+        Err(LinkRefusal::Host(Refusal::InvalidSignature(
+            "message".into()
+        )))
+    );
+    let posted = world.confirmed("prn-theo", &post);
     assert!(
         matches!(posted, Ok(Reply::Posted { seq: 1, .. })),
         "{posted:?}"

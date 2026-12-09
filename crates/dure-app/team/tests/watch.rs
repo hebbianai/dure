@@ -150,6 +150,7 @@ fn an_event_is_the_record_as_it_is_when_it_is_sent() {
         conversation: conversation("general"),
         seq,
         body: "the code is 5678".to_string(),
+        signed: None,
     };
     assert_eq!(world.run("prn-mina", edit), Ok(Reply::Done));
     assert_eq!(
@@ -163,6 +164,7 @@ fn an_event_is_the_record_as_it_is_when_it_is_sent() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq,
+        signed: None,
     };
     assert_eq!(world.run("prn-mina", delete), Ok(Reply::Done));
     // Whoever watches after the delete is told three things happened to a
@@ -330,6 +332,7 @@ fn a_reaction_is_told_as_the_message_s_reactions_are_when_it_is_sent() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq: 1,
+        signed: None,
     };
     world.run("prn-mina", delete).expect("deleted");
     assert_eq!(

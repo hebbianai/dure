@@ -44,6 +44,7 @@ mod chats;
 mod home;
 mod local_box;
 mod screen;
+mod team_ops;
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -87,8 +88,19 @@ const ALERT: &str = "phone_hub.alert";
 const START_OVER: &str = "phone_hub.start_over";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 8] = [
-    STATUS, ENABLE, DISABLE, PAIR, DEVICES, REVOKE, ALERT, START_OVER,
+pub(crate) const OPERATIONS: [&str; 12] = [
+    STATUS,
+    ENABLE,
+    DISABLE,
+    PAIR,
+    DEVICES,
+    REVOKE,
+    ALERT,
+    START_OVER,
+    team_ops::CREATE,
+    team_ops::SEAL,
+    team_ops::LIST,
+    team_ops::DELETE,
 ];
 
 /// The waits between tries to host: the first, and the longest they grow to.
@@ -191,6 +203,25 @@ impl PhoneHubService {
         }
         let mut hosting = self.hosting.lock().await;
         let hosting = hosting.as_mut().ok_or_else(not_hosted)?;
+        let answer = if team_ops::OPERATIONS.contains(&operation) {
+            team_ops::dispatch(hosting, operation, body).await
+        } else {
+            self.hub_operation(hosting, operation, body).await
+        };
+        // What changed the hub changes how members reach this host.
+        hosting
+            .team
+            .set_route(team_ops::route(&hosting.state))
+            .await;
+        answer
+    }
+
+    async fn hub_operation(
+        &self,
+        hosting: &mut Hosting,
+        operation: &str,
+        body: &Value,
+    ) -> Result<Value, BackendDispatchError> {
         match operation {
             STATUS => {
                 expect_schema(body)?;
@@ -313,7 +344,7 @@ impl PhoneHubService {
     }
 
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
-        let team = TeamHost::open(self.team.clone(), &lock, team::system_clock()).await;
+        let team = TeamHost::open(self.team.clone(), &lock, team::system_clock());
         let mut hosting = Hosting {
             team,
             lock,
@@ -324,6 +355,10 @@ impl PhoneHubService {
         };
         self.open_home(&mut hosting);
         hosting.screen.listen();
+        hosting
+            .team
+            .set_route(team_ops::route(&hosting.state))
+            .await;
         *self.hosting.lock().await = Some(hosting);
     }
 

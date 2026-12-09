@@ -27,6 +27,7 @@ fn post(thread: Option<u64>, mentions: Vec<PrincipalId>) -> Command {
         mentions,
         attachments: Vec::new(),
         client_id: client_id(),
+        signed: None,
     }
 }
 
@@ -424,25 +425,25 @@ fn a_command_says_nothing_the_signed_one_does_not() {
 }
 
 #[test]
-fn only_the_apps_full_windows_on_its_own_page_are_callers() {
-    for label in ["main", "win-1765-2", "win-0-0"] {
-        assert!(workspace_window(label), "{label}");
-    }
-    for label in [
-        "win-1",
-        "win-1-",
-        "win--2",
-        "win-1-2-3",
-        "win-presentation",
-        "win-source-control",
-        "win-popout-x",
-        "win-session-1",
-        "desktop-hmux-qa-1-1",
-        "Main",
-    ] {
-        assert!(!workspace_window(label), "{label}");
-    }
+fn a_window_a_page_names_like_a_full_window_is_not_a_caller() {
+    use crate::full_window::test_support::{self, create_window, invoke, window};
 
+    let app = test_support::app(tauri::test::mock_builder().plugin(plugin()));
+    let main = app.get_webview_window("main").unwrap();
+    assert_eq!(caller(main.as_ref()), Ok("main".to_owned()));
+
+    // Both may create windows, under labels the team capability names.
+    let popout = window(&app, "win-popout-desk-a");
+    for (page, label) in [(&main, "win-9-9"), (&popout, "win-8-8")] {
+        create_window(page, label).unwrap();
+        let named = app.get_webview_window(label).unwrap();
+        let refused = invoke(&named, "plugin:team|workspaces", json!({})).unwrap_err();
+        assert!(refused.contains(NOT_ALLOWED), "{label}: {refused}");
+    }
+}
+
+#[test]
+fn only_the_apps_own_page_is_a_caller() {
     for url in [
         "tauri://localhost/",
         "http://tauri.localhost/",
