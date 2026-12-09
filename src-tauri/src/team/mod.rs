@@ -4,15 +4,18 @@
 //!
 //! What is signed, and when a signature is believed, is
 //! `dure_team::identity`'s. This module keeps the keys and signs the inputs
-//! that module builds. The device client, the commands, the join and the OS
-//! presence check build on it.
+//! that module builds, and asks the person at the system's prompt before a
+//! management command is signed. The join and the commands build on it.
 
 mod client;
+mod command;
 pub(crate) mod commands;
 mod keys;
 mod keystore;
+mod management;
 mod membership;
 mod messages;
+mod presence;
 mod reading;
 mod record;
 mod seal;
@@ -21,10 +24,13 @@ mod test_host;
 mod watch;
 
 pub use client::{Answered, ClientError, DeviceClient};
+pub use command::Attested;
 pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
+pub use management::{AnsweredJoin, Management, NotManaged, SealedState};
 pub use membership::{Reading, Why};
 pub use messages::{Checked, Shown};
+pub use presence::PresenceError;
 pub use reading::{Change, ConversationsRead, EventsShown, MessagesRead, ShownEvent};
 pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};
 pub use watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
