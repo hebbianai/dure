@@ -7,15 +7,16 @@ mod support;
 
 use dure_team::admission::{Limit, LimitPlace, MEMBER_CHANGES};
 use dure_team::audit::{
-    AUDIT_WINDOW_MS, AuditEntry, Broken, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, verify,
+    AUDIT_WINDOW_MS, AuditEntry, Broken, Denial, FORM, FORM_ABOUT, GENESIS, MAX_DENIALS_RECORDED,
+    seal, verify,
 };
 use dure_team::conversation::{Message, Range, Visibility};
 use dure_team::host::{
-    Answer, AuditPage, Caller, Change, Command, HostFacts, Query, Refusal, Reply,
+    Answer, AuditPage, Caller, Change, Command, HostFacts, JoinerFrame, Query, Refusal, Reply,
 };
 use dure_team::id::{
-    DeviceId, KeystoreClass, LimitKind, PrincipalId, PrincipalKind, RelationId, ResourceId,
-    ResourceKind, RoleName,
+    DeviceId, InviteId, KeystoreClass, LimitKind, PrincipalId, PrincipalKind, RelationId,
+    ResourceId, ResourceKind, RoleName,
 };
 use dure_team::memory::LinkRefusal;
 use dure_team::policy::{Attested, Condition, Context, DenyReason, RelationRow, Subject};
@@ -23,6 +24,7 @@ use dure_team::principal::{DeviceFacts, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 use serde::Deserialize;
+use support::member::Team;
 use support::world::{
     HARBOR, NOW, World, agent, caller, caller_at, caller_when, conversation, member_row, org,
     principal, put_on_device, take_down,
@@ -1258,4 +1260,160 @@ fn only_who_may_read_the_audit_reads_it_and_the_chain_holds() {
         Ok(Reply::Done)
     );
     assert_eq!(verify(&world.host.audit(), None), Ok(()));
+}
+
+/// An entry that names whom it is about is in the audit's second form
+/// (`testdata/audit-v2.json`): one line more is hashed, and whom it is about,
+/// taken away, added or changed, breaks the hash.
+#[test]
+fn an_entry_about_someone_hashes_as_the_vectors_say() {
+    let vectors: Vectors =
+        serde_json::from_str(include_str!("../testdata/audit-v2.json")).expect("the vectors parse");
+    let mut previous = GENESIS.to_string();
+    for entry in &vectors.entries {
+        let sealed = seal(entry.seq, &previous, entry.record.clone());
+        assert_eq!(&sealed, entry, "entry {}", entry.seq);
+        previous = entry.hash.clone();
+    }
+    assert_eq!(verify(&vectors.entries, None), Ok(()));
+    let forms: Vec<&str> = vectors
+        .entries
+        .iter()
+        .map(|entry| entry.form.as_str())
+        .collect();
+    assert_eq!(forms, [FORM, FORM_ABOUT, FORM_ABOUT, FORM]);
+    let zoe = principal("prn-zoe");
+    for (at, about) in [(1, None), (0, Some(zoe.clone())), (1, Some(zoe))] {
+        let mut changed = vectors.entries.clone();
+        changed[at].record.about = about;
+        let seq = changed[at].seq;
+        assert_eq!(verify(&changed, None), Err(Broken::Hash { seq }), "{at}");
+    }
+}
+
+/// Whom a request was about is recorded beside who asked, for an owner to read:
+/// whose message was taken down, whom a member put in a conversation, who was
+/// taken out.
+#[test]
+fn whom_a_request_was_about_is_recorded() {
+    let mut team = Team::founded("mina");
+    team.without_hurry();
+    for name in ["theo", "zoe"] {
+        team.add(name, "organization.member");
+    }
+    team.channel("mina", "general", Visibility::Open);
+    team.channel("mina", "plans", Visibility::Private);
+    let join = Command::Join {
+        conversation: conversation("general"),
+    };
+    assert_eq!(team.run("theo", &join), Ok(Reply::Done));
+    assert!(team.post("theo", "general", "mine").is_ok());
+    let take_down = take_down(&team.host, &conversation("general"), 1);
+    assert_eq!(team.run("mina", &take_down), Ok(Reply::Done));
+    let add = Command::AddMember {
+        conversation: conversation("plans"),
+        person: team.id("zoe"),
+    };
+    assert_eq!(team.run("mina", &add), Ok(Reply::Done));
+    let held = Command::SetLimit {
+        limit: LimitKind::new("member.writes").expect("a limit"),
+        place: LimitPlace::Principal {
+            id: team.id("theo"),
+        },
+        to: Some(Limit {
+            max: 5,
+            window_ms: Some(AUDIT_WINDOW_MS),
+        }),
+    };
+    assert_eq!(team.run("mina", &held), Ok(Reply::Done));
+    let theo_held = {
+        let entries = team.host.audit();
+        let set = entries
+            .iter()
+            .rev()
+            .find(|entry| entry.record.action.as_str() == "organization.manage");
+        set.expect("the limit is recorded").record.about.clone()
+    };
+    team.remove("mina", "theo");
+    let about = |action: &str| {
+        let entries = team.host.audit();
+        let entry = entries
+            .iter()
+            .rev()
+            .find(|entry| entry.record.action.as_str() == action);
+        let entry = entry.unwrap_or_else(|| panic!("{action} is recorded"));
+        (entry.form.clone(), entry.record.about.clone())
+    };
+    let theo = Some(team.id("theo"));
+    let zoe = Some(team.id("zoe"));
+    assert_eq!(
+        about("message.moderate"),
+        (FORM_ABOUT.to_string(), theo.clone())
+    );
+    assert_eq!(
+        about("conversation.member.add"),
+        (FORM_ABOUT.to_string(), zoe)
+    );
+    assert_eq!(
+        about("member.revoke"),
+        (FORM_ABOUT.to_string(), theo.clone())
+    );
+    assert_eq!(theo_held, theo);
+    // Zoe was let in last: her entry names her. Whom an owner answered while
+    // they waited is nobody to the other owners (D0 11), so it names nobody.
+    assert_eq!(
+        about("member.confirm"),
+        (FORM_ABOUT.to_string(), Some(team.id("zoe")))
+    );
+    assert_eq!(about("member.answer"), (FORM.to_string(), None));
+    // What is about nobody else stays in the first form.
+    assert_eq!(about("conversation.join"), (FORM.to_string(), None));
+    assert_eq!(verify(&team.host.audit(), None), Ok(()));
+}
+
+/// A join that failed is recorded with why, as asked by whoever held the
+/// invite. One under an invite the host does not have writes nothing: who holds
+/// no invite of the organization writes nothing to its audit (D0 5.2).
+#[test]
+fn a_join_that_failed_is_recorded_with_why() {
+    let mut team = Team::founded("mina");
+    let eve = team.invite("eve", "organization.member", &[]);
+    let before = team.host.audit().len();
+    let refused = team.send(&eve, &JoinerFrame::Unsupported);
+    assert_eq!(refused, Err(Refusal::Unsupported));
+    let entries = team.host.audit();
+    let [failed] = &entries[before..] else {
+        panic!("one entry: {:?}", &entries[before..]);
+    };
+    let record = &failed.record;
+    let holder = PrincipalId::of_invite(&eve.invite);
+    assert_eq!((&record.principal, &record.caller), (&holder, &holder));
+    assert_eq!(record.action.as_str(), "organization.join");
+    let denied = record.denied.as_ref().map(Denial::as_str);
+    assert_eq!((denied, &record.about), (Some("unsupported"), &None));
+    assert_eq!(verify(&entries, None), Ok(()));
+
+    let nobody = support::member::Joining {
+        invite: InviteId::new("inv-nobody").expect("an id"),
+        ..eve
+    };
+    let audited = team.host.audit().len();
+    assert!(team.send(&nobody, &JoinerFrame::Unsupported).is_err());
+    assert_eq!(team.host.audit().len(), audited);
+}
+
+/// Seating an agent names it: the conversation is what it is recorded on.
+#[test]
+fn seating_an_agent_names_it() {
+    let mut world = general();
+    let scout = world.register("prn-theo", "scout", None);
+    assert_eq!(world.seat("prn-theo", "general", &scout), Ok(Reply::Done));
+    let entries = world.host.audit();
+    let seated = entries
+        .iter()
+        .rev()
+        .find(|entry| entry.record.action.as_str() == "agent.seat.add");
+    let seated = seated.expect("the seat is recorded");
+    assert_eq!(seated.record.about, Some(scout));
+    assert_eq!(seated.form, FORM_ABOUT);
 }

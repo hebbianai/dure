@@ -157,7 +157,7 @@ async fn a_file_this_build_does_not_know_is_left_as_it_is() {
             newer,
             Err(StoreError::TooNew {
                 found: 99,
-                known: 7
+                known: 8
             })
         ),
         "{newer:?}"
@@ -515,7 +515,8 @@ async fn messages_from_before_they_were_signed_stay_as_they_were() {
     store.close().await.expect("closed");
     alter(
         &directory,
-        "ALTER TABLE organization DROP COLUMN frozen;
+        "ALTER TABLE audit DROP COLUMN about;
+         ALTER TABLE organization DROP COLUMN frozen;
          DROP INDEX IF EXISTS conversation_by_looks;
          ALTER TABLE conversation DROP COLUMN name_looks;
          ALTER TABLE message DROP COLUMN device;
@@ -561,7 +562,8 @@ async fn channels_from_before_know_what_their_names_look_like() {
     // The same as "plans", with a Cyrillic а, before anything said so.
     alter(
         &directory,
-        "ALTER TABLE organization DROP COLUMN frozen;
+        "ALTER TABLE audit DROP COLUMN about;
+         ALTER TABLE organization DROP COLUMN frozen;
          DROP INDEX IF EXISTS conversation_by_looks;
          ALTER TABLE conversation DROP COLUMN name_looks;
          UPDATE conversation SET name = 'pl\u{430}ns' WHERE name = 'general';
@@ -585,6 +587,7 @@ async fn channels_from_before_know_what_their_names_look_like() {
 /// channel's in the whole organization.
 const VERSION_4: &str = "
     PRAGMA foreign_keys = OFF;
+    ALTER TABLE audit DROP COLUMN about;
     ALTER TABLE organization DROP COLUMN frozen;
     CREATE TABLE conversation_before (
         id TEXT NOT NULL PRIMARY KEY,
@@ -729,7 +732,8 @@ async fn an_organization_from_before_was_never_frozen() {
         .expect("closed");
     alter(
         &directory,
-        "ALTER TABLE organization DROP COLUMN frozen;
+        "ALTER TABLE audit DROP COLUMN about;
+         ALTER TABLE organization DROP COLUMN frozen;
          PRAGMA user_version = 6;",
     );
 

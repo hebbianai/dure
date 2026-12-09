@@ -114,7 +114,7 @@ macro_rules! audit_where {
     ($condition:literal) => {
         concat!(
             "SELECT seq, form, previous_hash, hash, at_ms, principal, caller, device, home, for_whom,
-                    action, resource_kind, resource_id, denied
+                    action, resource_kind, resource_id, denied, about
              FROM audit WHERE ",
             $condition
         )
@@ -309,7 +309,7 @@ statements! {
         "SELECT 1 FROM audit
          WHERE principal = ?1 AND action = ?2 AND resource_id = ?3 AND at_ms >= ?4 AND at_ms < ?5
            AND resource_kind = ?6 AND caller = ?7 AND device IS ?8 AND home IS ?9
-           AND for_whom = ?10 AND denied IS ?11
+           AND for_whom = ?10 AND denied IS ?11 AND about IS ?12
          LIMIT 1";
     DENIALS_IN =
         "SELECT denied FROM audit
@@ -317,8 +317,8 @@ statements! {
          ORDER BY at_ms, seq LIMIT ?4";
     ADD_AUDIT =
         "INSERT INTO audit (seq, form, previous_hash, hash, at_ms, principal, caller, device,
-                            home, for_whom, action, resource_kind, resource_id, denied)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)";
+                            home, for_whom, action, resource_kind, resource_id, denied, about)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)";
 }
 
 #[cfg(test)]

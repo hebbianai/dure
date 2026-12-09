@@ -308,6 +308,7 @@ impl Writer<'_> {
             record.resource.kind.as_str(),
             record.resource.id.as_str(),
             record.denied.as_ref().map(Denial::as_str),
+            record.about.as_ref().map(PrincipalId::as_str),
         ];
         sql::ADD_AUDIT.write_one(self.connection, values)
     }
