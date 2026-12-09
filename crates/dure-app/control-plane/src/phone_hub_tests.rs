@@ -212,7 +212,7 @@ async fn a_restarted_backend_still_sends_the_kept_sidebar() {
 /// replacement opens them as it takes it.
 #[tokio::test]
 async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
-    use dure_team::host::Route;
+    use dure_team::host::{FEATURES, Route};
     use dure_team::memory::{NoKeys, PlainCursors};
     use dure_team_sqlite::{Ports, StoreError, TeamStore};
 
@@ -236,6 +236,7 @@ async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
                 server_id: "test".to_string(),
                 relay: relay.clone(),
             },
+            features: FEATURES,
         };
         TeamStore::open(&directory, organization.clone(), ports)
     };
