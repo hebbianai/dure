@@ -159,6 +159,54 @@ async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
     next.shutdown().await;
 }
 
+/// The team organizations are held by whichever backend holds the host
+/// lock: the first closes them before it lets the lock go, and the
+/// replacement opens them as it takes it.
+#[tokio::test]
+async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
+    use dure_team::principal::{OrganizationFacts, OrganizationKind};
+    use dure_team_sqlite::{Ports, StoreError, TeamStore};
+
+    let dure_home = tempfile::tempdir().unwrap();
+    let first = hosting(dure_home.path()).await;
+    let facts = OrganizationFacts {
+        kind: OrganizationKind::Team,
+        person: None,
+    };
+    let organization = {
+        let hosting = first.hosting.lock().await;
+        hosting.as_ref().unwrap().team.create(facts).await.unwrap()
+    };
+    let directory = dure_home
+        .path()
+        .join("team/hosted")
+        .join(organization.as_str());
+    let try_open = || {
+        let ports = Ports {
+            stored: Box::new(|_| {}),
+        };
+        TeamStore::open(&directory, organization.clone(), ports)
+    };
+    assert!(matches!(try_open().await, Err(StoreError::InUse)));
+
+    let next = tokio::spawn({
+        let dure_home = dure_home.path().to_path_buf();
+        async move { hosting(&dure_home).await }
+    });
+    first.shutdown().await;
+    let next = tokio::time::timeout(Duration::from_secs(10), next)
+        .await
+        .expect("the replacement never got the host lock")
+        .unwrap();
+    assert!(
+        matches!(try_open().await, Err(StoreError::InUse)),
+        "the replacement does not hold the organization"
+    );
+
+    next.shutdown().await;
+    try_open().await.unwrap().close().await.unwrap();
+}
+
 /// A push service that records each request, and answers a send the way the
 /// test says.
 struct RecordedPush {
