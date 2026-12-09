@@ -7,18 +7,20 @@
 
 use std::fmt;
 
+use dure_team::conversation::{Conversation, ConversationKind};
 use dure_team::host::Command;
 use dure_team::id::{ClientId, DeviceKind, Handle, PrincipalId, ResourceId, RoleName};
 use dure_team::identity::{
     Change, Commitment, CommittedJoin, Departed, Entry, HostFingerprint, InvalidEntry, Invitation,
     JoinCode, Joiner, KeyUnavailable, LogEntry, Member, MemberDevice, Membership, MembershipLog,
-    NoAuthority, NotSigned, PublicKey, Random, Signed, Statement, Trust,
+    NoAuthority, NotSigned, PersonRef, PublicKey, Random, RootName, Signed, Statement, Trust,
 };
 use dure_team::names::role;
 
 use super::client::ClientError;
 use super::command::{Attested, Sender};
 use super::keystore::Class;
+use super::messages::Shown;
 use super::presence::{self, Action, Author, Presence, PresenceError, Request};
 
 /// What the app's sealed record of an organization says beside its pins: what
@@ -92,28 +94,55 @@ pub enum Management {
 
 /// A message to take down, as this app checked it before showing it.
 ///
-/// The prompt names its author and its channel, so only the code that
-/// verified the message makes this. Its fields are closed to the rest of the
-/// app for that reason.
+/// The prompt names its author, so only [`ModeratedMessage::of`] makes one,
+/// from what the check showed: its fields are closed to the rest of the app.
+/// Who wrote it is then read from the sealed membership log.
 #[derive(Clone, Debug)]
 pub struct ModeratedMessage {
-    pub(super) conversation: ResourceId,
+    conversation: ResourceId,
     /// What the host calls the channel. It is not signed by anyone.
-    pub(super) channel: String,
+    channel: String,
     /// Its place in the conversation, as the check saw it.
-    pub(super) seq: u64,
-    pub(super) author: MessageAuthor,
+    seq: u64,
+    /// The message, by what its author signed or, for an agent's, by its
+    /// author and client id.
+    name: RootName,
+    /// The person whose key the check found on it. `None` for an agent's.
+    signed_by: Option<PersonRef>,
 }
 
-/// Who wrote a message, as far as the app could verify it.
-#[derive(Clone, Debug)]
-pub enum MessageAuthor {
-    /// A person, by their certificate in the membership log.
-    Person {
-        display_name: String,
-        handle: Handle,
-    },
-    /// An agent, which has no certificate yet.
+impl ModeratedMessage {
+    /// A message that the check showed, in the channel the host listed it in.
+    /// Nothing for a direct conversation, a message of another conversation,
+    /// or one that is already gone.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "#1422's owner moderation route calls it")
+    )]
+    pub(super) fn of(conversation: &Conversation, shown: &Shown) -> Option<Self> {
+        let (message, signed_by) = match shown {
+            Shown::Signed { message, author } => (message, Some(author.clone())),
+            Shown::Agent { message } => (message, None),
+        };
+        let channel = match conversation.kind {
+            ConversationKind::Channel => conversation.name.clone()?,
+            ConversationKind::Dm | ConversationKind::Unknown => return None,
+        };
+        let live = message.deleted_at_ms.is_none();
+        (message.conversation == conversation.id && live).then(|| Self {
+            conversation: conversation.id.clone(),
+            channel,
+            seq: message.seq,
+            name: RootName::of(message),
+            signed_by,
+        })
+    }
+}
+
+/// Who wrote a message, as the sealed log has them.
+enum Writer {
+    Person(Member),
+    /// An agent: nobody signed it, and the log names no person by its id.
     Agent,
 }
 
@@ -139,6 +168,8 @@ pub struct AnsweredJoin {
 pub enum NotManaged {
     /// The person did not approve it, or could not be asked.
     Presence(PresenceError),
+    /// The message's author is not who the sealed log and the check agree on.
+    UnknownAuthor,
     /// The handle the host gave is, or was, somebody else's.
     HandleTaken,
     /// What the joiner showed is not what they committed to.
@@ -155,6 +186,7 @@ impl fmt::Display for NotManaged {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Presence(error) => error.fmt(formatter),
+            Self::UnknownAuthor => formatter.write_str("who wrote this message is not known"),
             Self::HandleTaken => formatter.write_str("the handle belongs to someone else"),
             Self::OtherJoin => formatter.write_str("this is not the join that was answered"),
             Self::OwnerUnbound => {
@@ -219,7 +251,7 @@ enum Unsigned {
     /// With whom the log has under that id.
     Remove(Change, Member),
     Leave(Change),
-    TakeDown(ModeratedMessage),
+    TakeDown(ModeratedMessage, Writer),
 }
 
 impl Workspace<'_> {
@@ -341,7 +373,10 @@ impl Workspace<'_> {
                 let departed = departed(&member, at_ms);
                 Unsigned::Remove(self.allowed(Change::Removal { by, departed })?, member)
             }
-            Management::TakeDown { message } => Unsigned::TakeDown(message),
+            Management::TakeDown { message } => {
+                let writer = self.writer(&message)?;
+                Unsigned::TakeDown(message, writer)
+            }
             Management::Leave { at_ms } => {
                 let departed = departed(&self.own()?, at_ms);
                 Unsigned::Leave(self.allowed(Change::Leave { departed })?)
@@ -375,16 +410,13 @@ impl Workspace<'_> {
                     handle: &member.handle,
                 },
                 Unsigned::Leave(_) => Action::Leave,
-                Unsigned::TakeDown(message) => Action::TakeDown {
-                    author: match &message.author {
-                        MessageAuthor::Person {
-                            display_name,
-                            handle,
-                        } => Author::Person {
-                            name: display_name,
-                            handle,
+                Unsigned::TakeDown(message, writer) => Action::TakeDown {
+                    author: match writer {
+                        Writer::Person(member) => Author::Person {
+                            name: &member.display_name,
+                            handle: &member.handle,
                         },
-                        MessageAuthor::Agent => Author::Agent,
+                        Writer::Agent => Author::Agent,
                     },
                     channel: &message.channel,
                     conversation: &message.conversation,
@@ -416,9 +448,12 @@ impl Workspace<'_> {
             Unsigned::Remove(change, _) => Command::RemoveMember {
                 statement: self.entry(change)?,
             },
-            Unsigned::TakeDown(ModeratedMessage {
-                conversation, seq, ..
-            }) => Command::Moderate { conversation, seq },
+            Unsigned::TakeDown(
+                ModeratedMessage {
+                    conversation, seq, ..
+                },
+                _,
+            ) => Command::Moderate { conversation, seq },
             Unsigned::Leave(change) => Command::LeaveOrganization {
                 statement: self.entry(change)?,
             },
@@ -458,6 +493,24 @@ impl Workspace<'_> {
             Ok(member)
         } else {
             Err(NoAuthority::NotIn)
+        }
+    }
+
+    /// Who wrote `message`, by the sealed log: a person when the check found
+    /// the key the log gives that id, an agent when nobody signed it and the
+    /// log names no person by that id. Anything else is refused.
+    fn writer(&self, message: &ModeratedMessage) -> Result<Writer, NotManaged> {
+        let name = &message.name;
+        let logged = self.state.log.person(&name.principal);
+        match (&message.signed_by, logged, &name.device) {
+            (Some(signer), Some(logged), Some(_))
+                if signer.principal == name.principal
+                    && signer.person_key == logged.member.person_key =>
+            {
+                Ok(Writer::Person(logged.member))
+            }
+            (None, None, None) => Ok(Writer::Agent),
+            _ => Err(NotManaged::UnknownAuthor),
         }
     }
 
@@ -633,17 +686,43 @@ mod tests {
         }
     }
 
-    /// A message of Theo's in the channel "plans", as the app checked it.
+    /// The channel "plans", as the host lists it.
+    fn plans() -> Conversation {
+        serde_json::from_value(serde_json::json!({
+            "id": "plans", "kind": "channel", "visibility": "open", "name": "plans", "lastSeq": 9,
+        }))
+        .unwrap()
+    }
+
+    /// A message the host served, by `author` from `device` (none for an
+    /// agent's), at `seq` in "plans".
+    fn served(author: &str, device: Option<&str>, seq: u64) -> dure_team::conversation::Message {
+        serde_json::from_value(serde_json::json!({
+            "id": format!("m{seq}"), "conversation": "plans", "seq": seq, "author": author,
+            "onBehalfOf": [], "body": "hello", "mentions": [], "clientId": format!("c{seq}"),
+            "createdAtMs": 1, "device": device,
+        }))
+        .unwrap()
+    }
+
+    /// A message of Theo's that the check showed, at `seq` in "plans".
     fn by_theo(seq: u64) -> ModeratedMessage {
-        ModeratedMessage {
-            conversation: ResourceId::new("plans").unwrap(),
-            channel: "plans".into(),
-            seq,
-            author: MessageAuthor::Person {
-                display_name: "Theo".into(),
-                handle: Handle::new("theo").unwrap(),
-            },
-        }
+        let author = PersonRef {
+            principal: theo_id(),
+            person_key: test_key(9),
+        };
+        let message = served("person-theo", Some("mdev-theo"), seq);
+        ModeratedMessage::of(&plans(), &Shown::Signed { message, author }).unwrap()
+    }
+
+    /// An agent's message that the check showed in "plans".
+    fn by_an_agent() -> ModeratedMessage {
+        let message = served("agent-scout", None, 5);
+        ModeratedMessage::of(&plans(), &Shown::Agent { message }).unwrap()
+    }
+
+    fn theo_id() -> PrincipalId {
+        PrincipalId::new("person-theo").unwrap()
     }
 
     fn create() -> Management {
@@ -873,7 +952,7 @@ mod tests {
                 ),
                 "remove @theo from “Harbor” (“theo”)",
                 "turn away the person asking to join “Harbor” as “eve”",
-                "take down a message by “Theo” (@theo) in “plans” of “Harbor”",
+                "take down a message by “theo” (@theo) in “plans” of “Harbor”",
             ]
         );
     }
@@ -909,7 +988,7 @@ mod tests {
                 (
                     &mina,
                     Management::TakeDown {
-                        message: by_theo(4),
+                        message: by_an_agent(),
                     },
                 ),
                 (&theo, Management::Leave { at_ms: 20 }),
@@ -954,7 +1033,7 @@ mod tests {
             },
             remove("mina"),
             Management::TakeDown {
-                message: by_theo(4),
+                message: by_an_agent(),
             },
         ] {
             let answer = theo.sign_as(Class::OsUnbound, management);
@@ -1140,5 +1219,78 @@ mod tests {
         assert!(answer.is_err());
         let expected = "remove @theo from “Lighthouse” (“theo”)";
         assert_eq!(asked.as_deref(), Some(expected));
+    }
+
+    /// Only a message the check showed, in a channel, can be taken down.
+    #[test]
+    fn only_a_shown_channel_message_is_one_to_take_down() {
+        let agent = || Shown::Agent {
+            message: served("agent-scout", None, 5),
+        };
+        assert!(ModeratedMessage::of(&plans(), &agent()).is_some());
+        let mut direct = plans();
+        direct.kind = ConversationKind::Dm;
+        direct.name = None;
+        assert!(ModeratedMessage::of(&direct, &agent()).is_none());
+        let mut other = plans();
+        other.id = ResourceId::new("other").unwrap();
+        assert!(ModeratedMessage::of(&other, &agent()).is_none());
+        let mut gone = served("agent-scout", None, 5);
+        gone.deleted_at_ms = Some(2);
+        let gone = Shown::Agent { message: gone };
+        assert!(ModeratedMessage::of(&plans(), &gone).is_none());
+    }
+
+    /// The prompt names the author the sealed log has, and an agent only for
+    /// what nobody signed and no person wrote.
+    #[test]
+    fn the_author_is_the_one_the_sealed_log_has() {
+        let app = App::with_theo();
+        let take_down = |shown: Shown| Management::TakeDown {
+            message: ModeratedMessage::of(&plans(), &shown).unwrap(),
+        };
+        let theo = PersonRef {
+            principal: theo_id(),
+            person_key: test_key(9),
+        };
+        let signed = |author: PersonRef, by: &str| Shown::Signed {
+            message: served(by, Some("mdev-x"), 4),
+            author,
+        };
+        let agent = |by: &str| Shown::Agent {
+            message: served(by, None, 4),
+        };
+        let theos = take_down(signed(theo.clone(), "person-theo"));
+        assert!(app.sign_as(Class::File, theos).is_ok());
+        assert!(app
+            .sign_as(Class::File, take_down(agent("agent-scout")))
+            .is_ok());
+        let asked = app.asked.take();
+        assert_eq!(
+            asked,
+            [
+                "take down a message by “theo” (@theo) in “plans” of “Harbor”",
+                "take down a message by an agent in “plans” of “Harbor”",
+            ]
+        );
+        // Another key under Theo's id; a person's message posing as an
+        // agent's; a key the check found for another id; nobody the log has.
+        let stranger = PersonRef {
+            principal: PrincipalId::new("person-eve").unwrap(),
+            person_key: test_key(10),
+        };
+        let another_key = PersonRef {
+            person_key: test_key(10),
+            ..theo.clone()
+        };
+        for shown in [
+            signed(another_key, "person-theo"),
+            agent("person-theo"),
+            signed(theo, "person-mina"),
+            signed(stranger, "person-eve"),
+        ] {
+            assert_eq!(app.refused(take_down(shown)), NotManaged::UnknownAuthor);
+        }
+        assert_eq!(app.asked.take(), [""; 0]);
     }
 }
