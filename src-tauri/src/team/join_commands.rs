@@ -12,13 +12,13 @@ use dure_team::names::role;
 use serde::Serialize;
 use tauri::{AppHandle, Runtime, Webview};
 
-use super::super::client::DeviceClient;
-use super::super::join_record::{self, InviteDraft, InviteState, JoinFailed};
+use super::super::client::{ClientError, DeviceClient};
+use super::super::join_record::{self, InviteDraft, InviteState, JoinFailed, MAX_INVITES};
 use super::super::membership::Reading;
 use super::super::record::Kept;
 use super::{
     blocking, caller, now_ms, organization_id, TeamError, CONFLICT, HOST_ERROR, NOT_ALLOWED,
-    REMOVED,
+    NOT_SIGNED, REMOVED,
 };
 
 /// What a window may invite someone as, by the words its screens use.
@@ -41,11 +41,21 @@ fn role_word(role: &RoleName) -> &'static str {
 }
 
 /// An invite the host made: its link is the invite, and the app keeps no copy.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamInviteMade {
     link: String,
     expires_at_ms: u64,
+}
+
+/// The link holds the invite's seed: never printed.
+impl std::fmt::Debug for TeamInviteMade {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TeamInviteMade")
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish_non_exhaustive()
+    }
 }
 
 /// An invite of this app's that is not decided yet.
@@ -103,18 +113,24 @@ impl From<JoinFailed> for TeamError {
                 ..TeamError::code(NOT_ALLOWED)
             },
             JoinFailed::Unexpected => TeamError::code(HOST_ERROR),
+            JoinFailed::Draft(why) => TeamError {
+                because: Some(why),
+                ..TeamError::code(NOT_ALLOWED)
+            },
         }
     }
 }
 
 /// The log this app follows, read to the host's end: what the record's sealed
-/// state is made from. A person the log shows removed manages nothing.
+/// state is made from. A person the log shows removed manages nothing, and
+/// nothing is managed on a log that stopped before the host's end or that
+/// the host shows otherwise.
 fn followed(client: &DeviceClient, kept: &Kept) -> Result<(), TeamError> {
     match client.follow(kept)? {
+        Reading::Read { .. } => Ok(()),
         Reading::Removed => Err(TeamError::code(REMOVED)),
-        // The host shows another membership: nothing is managed on it.
         Reading::Conflict { .. } => Err(TeamError::code(CONFLICT)),
-        Reading::Read { .. } | Reading::Broken { .. } => Ok(()),
+        Reading::Broken { .. } => Err(TeamError::code(NOT_SIGNED)),
     }
 }
 
@@ -244,52 +260,102 @@ pub(super) async fn waiting<R: Runtime>(
         let client = &device.client;
         followed(client, &kept)?;
         let joins = pending(client, &kept)?;
+        let devices = client.devices(&kept)?;
         let now = now_ms();
-        client.with_sealed_state(&kept, |state| {
+        let sent = &state.answers;
+        client.with_sealed_state(&kept, |sealed| {
             for join in &joins {
-                // Not one of this app's, or not one it may answer: nothing to do.
-                let _ = join_record::answer(client, &kept, state.log, join, now);
+                if sent.has(&kept, join) {
+                    continue;
+                }
+                match join_record::answer(client, &kept, sealed.log, &devices, join, now) {
+                    Ok(()) => sent.add(&kept, join),
+                    // What this app keeps can't be read or written: nothing
+                    // is answered until it can, and the window is told.
+                    Err(JoinFailed::Client(failed))
+                        if matches!(
+                            failed.error,
+                            ClientError::Record(_) | ClientError::Keys(_)
+                        ) =>
+                    {
+                        return Err(failed);
+                    }
+                    // Not one of this app's or not one it may answer, or the
+                    // host did not take it: the next read tries again.
+                    Err(_) => {}
+                }
             }
-        })?;
+            Ok(())
+        })??;
         let kept = device.kept(organization.as_str())?;
         client
-            .with_sealed_state(&kept, |state| shown(&kept, state.log, &joins))
+            .with_sealed_state(&kept, |sealed| shown(&kept, sealed.log, &joins, now))
             .map_err(TeamError::from)
     })
     .await
 }
 
-/// What the host lists as waiting under the caller's invites: one page.
+/// The most pages of waiting joins read at once. An owner's app answers at
+/// most one join per invite it keeps, so a host that lists more than this
+/// lists joins it answers nothing for.
+const MAX_PENDING_PAGES: usize = MAX_INVITES.div_ceil(MAX_PAGE_ITEMS) + 1;
+
+/// What the host lists as waiting under the caller's invites, page by page,
+/// each join once.
 fn pending(client: &DeviceClient, kept: &Kept) -> Result<Vec<PendingJoin>, TeamError> {
-    let query = Query::PendingJoins {
-        after: None,
-        limit: MAX_PAGE_ITEMS,
-    };
-    match client.query::<Answer>(kept, &[JOIN], &query)?.document {
-        Answer::PendingJoins(page) => Ok(page.joins),
-        _ => Err(TeamError::code(HOST_ERROR)),
+    let mut joins: Vec<PendingJoin> = Vec::new();
+    let mut after = None;
+    for _ in 0..MAX_PENDING_PAGES {
+        let query = Query::PendingJoins {
+            after: after.clone(),
+            limit: MAX_PAGE_ITEMS,
+        };
+        let Answer::PendingJoins(page) = client.query::<Answer>(kept, &[JOIN], &query)?.document
+        else {
+            return Err(TeamError::code(HOST_ERROR));
+        };
+        for join in page.joins {
+            let principal = &join.request.statement.principal;
+            if !joins
+                .iter()
+                .any(|seen| &seen.request.statement.principal == principal)
+            {
+                joins.push(join);
+            }
+        }
+        // Asked again only from further on: a host cannot keep it here.
+        match page.next {
+            Some(next) if after.as_ref().is_none_or(|after| &next > after) => after = Some(next),
+            _ => break,
+        }
     }
+    Ok(joins)
 }
 
 /// The joins this app answered, as its record keeps them.
-fn shown(kept: &Kept, log: &MembershipLog, joins: &[PendingJoin]) -> Vec<TeamWaitingJoin> {
+fn shown(
+    kept: &Kept,
+    log: &MembershipLog,
+    joins: &[PendingJoin],
+    now: u64,
+) -> Vec<TeamWaitingJoin> {
     let invites = &kept.joined().invites;
     joins
         .iter()
         .filter_map(|join| {
             let principal = &join.request.statement.principal;
-            let answered = invites.answered(&join.invite, principal)?;
+            let answered = invites.answered(&join.invite, principal, now)?;
             let ready = join
                 .random
                 .is_some_and(|random| answered.admitted(random).is_some());
-            let name = &answered.joiner.display_name;
+            let name = &answered.joiner().display_name;
             let alike = log.people().filter(|person| person.is_in());
             let alike = alike.filter(|person| reads_alike(&person.member.display_name, name));
             Some(TeamWaitingJoin {
                 principal: principal.clone(),
                 display_name: name.clone(),
                 handle: join.handle.as_str().to_owned(),
-                role: role_word(&answered.invite.role),
+                role: role_word(&answered.invite().role),
                 stage: if ready { "ready" } else { "answered" },
                 looks_like: alike
                     .map(|person| TeamLookAlike {
@@ -297,7 +363,7 @@ fn shown(kept: &Kept, log: &MembershipLog, joins: &[PendingJoin]) -> Vec<TeamWai
                         handle: person.member.handle.as_str().to_owned(),
                     })
                     .collect(),
-                expires_at_ms: answered.invite.expires_at_ms,
+                expires_at_ms: answered.invite().expires_at_ms,
             })
         })
         .collect()
@@ -334,8 +400,9 @@ pub(super) async fn admit<R: Runtime>(
         let client = &device.client;
         followed(client, &kept)?;
         let join = waiting_join(client, &kept, &principal)?;
+        let now = now_ms();
         let reply = client.with_sealed_state(&kept, |state| {
-            join_record::admit(client, &kept, state, &join)
+            join_record::admit(client, &kept, state, &join, now)
         })??;
         match reply {
             Reply::Confirmed { left_out } => Ok(TeamAdmitted { left_out }),
@@ -362,9 +429,9 @@ pub(super) async fn refuse<R: Runtime>(
         let kept = device.kept(organization.as_str())?;
         let client = &device.client;
         followed(client, &kept)?;
-        let join = waiting_join(client, &kept, &principal)?;
+        let now = now_ms();
         client.with_sealed_state(&kept, |state| {
-            join_record::refuse(client, &kept, state, &join)
+            join_record::refuse(client, &kept, state, &principal, now)
         })??;
         Ok(())
     })

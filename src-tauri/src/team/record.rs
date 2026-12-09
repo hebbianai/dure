@@ -16,6 +16,7 @@ use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use dure_team::conversation::check_called;
 use dure_team::id::{DeviceId, KeystoreClass, OrgId, PrincipalId};
 use dure_team::identity::{KeyUses, LogHead, PublicKey, Seen};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -161,7 +162,13 @@ impl Joined {
     /// names a host and two different keys.
     fn check(&self, keystore: &Keystore) -> Result<(), RecordError> {
         let keys = [&self.person_key, &self.device_key];
-        checked(&self.host, keys, &self.keystore_class, keystore)
+        checked(&self.host, keys, &self.keystore_class, keystore)?;
+        // The system's prompts show the name: one they could not show is
+        // never kept. Empty stands for none.
+        if !self.name.is_empty() && check_called(&self.name).is_err() {
+            return Err(RecordError::Invalid("name"));
+        }
+        Ok(())
     }
 }
 
@@ -388,12 +395,16 @@ impl Body {
     fn check(&self, keystore: &Keystore) -> Result<(), RecordError> {
         match self {
             Self::Joined(joined) => joined.check(keystore),
-            Self::Joining(joining) => checked(
-                &joining.host,
-                [&joining.person_key, &joining.device_key],
-                &joining.keystore_class,
-                keystore,
-            ),
+            Self::Joining(joining) => {
+                let keys = [&joining.person_key, &joining.device_key];
+                checked(&joining.host, keys, &joining.keystore_class, keystore)?;
+                // Shown in the system's prompt that confirms the join, and
+                // kept as the workspace's once it is joined.
+                if check_called(&joining.organization_name).is_err() {
+                    return Err(RecordError::Invalid("name"));
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -2373,6 +2384,21 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_name_the_prompts_could_not_show_is_not_kept() {
+        let (_temporary, organizations) = home();
+        let unseen = Joined {
+            name: "Harbor\u{200b}".into(),
+            ..joined("org-harbor")
+        };
+        assert_eq!(organizations.add(unseen), Err(RecordError::Invalid("name")));
+        let unnamed = Joined {
+            name: String::new(),
+            ..joined("org-harbor")
+        };
+        assert!(organizations.add(unnamed).is_ok());
+    }
+
+    #[test]
     fn a_record_version_5_wrote_reads_without_a_name() {
         let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
@@ -2404,6 +2430,40 @@ pub(super) mod tests {
         let read = only(&organizations).unwrap();
         assert_eq!(read.joined().name, "");
         assert_eq!(read.joined().organization, kept.joined().organization);
+    }
+
+    #[test]
+    fn a_record_version_6_wrote_reads_without_invites() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let version_now = format!("\"version\": {VERSION}");
+        // As version 6 wrote and sealed it: without an owner's invites.
+        let as_6 = written
+            .replacen(&version_now, "\"version\": 6", 1)
+            .replacen("\"invites\":[],", "", 1)
+            .replacen("\n    \"invites\": [],", "", 1);
+        assert!(!as_6.contains("\"invites\""));
+        let body = {
+            let start = as_6.find("\"joined\": ").unwrap() + "\"joined\": ".len();
+            let end = as_6.rfind(",\n  \"seal\"").unwrap();
+            as_6[start..end].to_string()
+        };
+        let seal = Seal::read(&organizations.keystore, kept.id(), kept.generation).unwrap();
+        let tag = seal.tag(Covered {
+            version: 6,
+            record: kept.id(),
+            generation: kept.generation,
+            state: "kept",
+            body: body.as_bytes(),
+        });
+        let saved: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let old_tag = saved["seal"].as_str().unwrap();
+        std::fs::write(&path, as_6.replacen(old_tag, &tag, 1)).unwrap();
+        let read = only(&organizations).unwrap();
+        assert_eq!(read.joined().invites, Invites::default());
+        assert_eq!(read.joined().name, kept.joined().name);
     }
 
     #[test]

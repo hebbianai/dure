@@ -1073,4 +1073,18 @@ fn a_managed_change_is_judged_by_the_record_s_name_and_a_log_read_to_the_end() {
     client
         .with_sealed_state(kept, |_| assert!(followed.try_lock().is_ok()))
         .unwrap();
+    // Another program saved what it saw: nothing is judged until the log is
+    // read again with it.
+    organization
+        .member
+        .organizations
+        .update_progress(kept, |progress| {
+            progress.seen = dure_team::identity::Seen::default()
+        })
+        .unwrap();
+    let failed = client.with_sealed_state(kept, |_| ()).unwrap_err();
+    assert_eq!(failed.error, ClientError::Unsignable);
+    host.then(opens(2, page(&[])));
+    client.follow(kept).unwrap();
+    client.with_sealed_state(kept, |_| ()).unwrap();
 }

@@ -36,6 +36,7 @@ use crate::full_window::FullWindows;
 use super::client::{ClientError, DeviceClient, Failed};
 use super::keystore::{Class, Keystore};
 use super::lock;
+use super::management::NotManaged;
 use super::membership::{revocation, Reading};
 use super::messages::{Shown, Target};
 use super::pending::{command_of, Unsent};
@@ -510,10 +511,13 @@ impl From<Failed> for TeamError {
             ClientError::ClientIdUsed => (CLIENT_ID_USED, None),
             ClientError::UnsentBroken => (UNSENT_BROKEN, None),
             ClientError::MemoryHolds => (MEMORY_HOLDS, None),
-            // No window manages anything yet. The screens that will can tell
-            // its reasons apart.
-            ClientError::Management(_)
-            | ClientError::Record(_)
+            // Why a change was not managed, by its own name: the person's
+            // prompt, or what this app's sealed log and record allow.
+            ClientError::Management(why) => {
+                because = Some(not_managed(&why));
+                (NOT_ALLOWED, None)
+            }
+            ClientError::Record(_)
             | ClientError::Keys(_)
             | ClientError::NotSigned
             | ClientError::Host => (UNAVAILABLE, None),
@@ -598,6 +602,34 @@ fn shown(refusal: &Refusal) -> Value {
     written
 }
 
+/// Why a change was not managed, as a window branches on it.
+fn not_managed(why: &NotManaged) -> &'static str {
+    use dure_team::identity::{InvalidEntry, NoAuthority};
+    match why {
+        NotManaged::Presence(error) => match error {
+            PresenceError::Cancelled => "presence.cancelled",
+            PresenceError::Failed => "presence.failed",
+            PresenceError::Unavailable => "presence.unavailable",
+            PresenceError::Busy => "presence.busy",
+            PresenceError::Unbound => "presence.unbound",
+            PresenceError::Unnamed => "presence.unnamed",
+        },
+        NotManaged::UnknownAuthor => "unknown_author",
+        NotManaged::HandleTaken => "handle_taken",
+        NotManaged::OtherJoin => "another_join",
+        NotManaged::OwnerUnbound => "invalid_invite.role",
+        NotManaged::Log(InvalidEntry::NoAuthority(missing)) => match missing {
+            NoAuthority::NotAnOwner | NoAuthority::SeenGone => "invalid_entry.not_an_owner",
+            NoAuthority::AlreadyIn => "invalid_entry.already_in",
+            NoAuthority::NotIn => "invalid_entry.not_in",
+            NoAuthority::LastOwner => "invalid_entry.last_owner",
+            NoAuthority::Themselves => "invalid_entry.self",
+        },
+        NotManaged::Log(InvalidEntry::Broken(_)) => "invalid_entry.broken",
+        NotManaged::Signing(_) => "not_signed",
+    }
+}
+
 fn names_only(value: &Value) -> bool {
     match value {
         Value::String(text) => {
@@ -647,6 +679,8 @@ pub struct TeamState {
     started: Mutex<HashMap<String, Instant>>,
     /// The token the next subscription is given.
     tokens: std::sync::atomic::AtomicU64,
+    /// The answers to waiting joins the host took in this process (D0 4.7).
+    answers: super::join_record::Sent,
 }
 
 /// One call under way for an organization, until it is dropped.
@@ -715,6 +749,7 @@ impl TeamState {
             in_flight: Mutex::default(),
             started: Mutex::default(),
             tokens: std::sync::atomic::AtomicU64::default(),
+            answers: super::join_record::Sent::default(),
         }
     }
 

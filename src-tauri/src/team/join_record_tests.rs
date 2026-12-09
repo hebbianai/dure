@@ -1,9 +1,12 @@
 use dure_team::frame::ToHost;
+use dure_team::host::MAX_INVITE_CONVERSATIONS;
 use dure_team::host::{Command, PendingJoin, Reply};
+use dure_team::id::ResourceId;
 use dure_team::id::{DeviceId, DeviceKind, Handle, InviteId, KeystoreClass, OrgId, PrincipalId};
 use dure_team::identity::{
-    Change, Entry, IdentityKeys, JoinerKeys, KeyUnavailable, LogHead, Member as LogMember,
-    MembershipLog, Random, Signature, Signed, SigningInput,
+    Change, Commitment, DeviceCertificate, Entry, IdentityKeys, JoinerKeys, KeyUnavailable,
+    LogHead, Member as LogMember, MemberDevice, MembershipLog, Random, Signature, Signed,
+    SigningInput,
 };
 use dure_team::invite_link::InviteLink;
 use dure_team::names::role;
@@ -109,6 +112,18 @@ fn invites() -> Invites {
     invites
 }
 
+/// The certificate of a device of Theo's that came with the log.
+fn device_of(id: &str, key: u8) -> DeviceCertificate {
+    let device = MemberDevice {
+        principal: PrincipalId::new("prn-theo").unwrap(),
+        device: DeviceId::new(id).unwrap(),
+        device_key: test_key(key),
+        device_kind: DeviceKind::new("desktop").unwrap(),
+        keystore_class: KeystoreClass::new("os_bound").unwrap(),
+    };
+    Signed::sign(device, &organization(), &Seeds, &test_key(key)).unwrap()
+}
+
 /// A log whose one entry says that `member` founded the organization.
 fn led_by(member: &Member) -> MembershipLog {
     let joined = member.kept.joined();
@@ -176,8 +191,9 @@ fn an_owner_answers_only_the_join_its_record_allows() {
     let member = member();
     let log = led_by(&member);
     let invites = invites();
+    let devices = [device_of("mdev-theo-laptop", 41)];
     let answers = |join: &PendingJoin, now_ms| {
-        invites.may_answer(join, &organization(), &log, &member.keys, now_ms)
+        invites.may_answer(join, &organization(), &log, &devices, &member.keys, now_ms)
     };
     assert_eq!(answers(&waiting(zoe("Zoe"), INVITE, None), NOW), Ok(()));
     // Signed with another key than the invite's.
@@ -199,11 +215,29 @@ fn an_owner_answers_only_the_join_its_record_allows() {
     theirs.device_certificate =
         Signed::sign(other_device, &organization(), &Seeds, &test_key(ZOE)).unwrap();
     assert_eq!(answers(&theirs, NOW), Err(NotAnswered::Device));
-    // Someone the log has, by id or by key.
-    let mut theo = zoe("Zoe");
-    theo.principal = member.kept.joined().principal.clone();
-    let theo = waiting(theo, INVITE, None);
-    assert_eq!(answers(&theo, NOW), Err(NotAnswered::Known));
+    // Someone the log has, by id or by key: as a person's key or as a
+    // device's.
+    let theos = member.kept.joined();
+    let mut by_id = zoe("Zoe");
+    by_id.principal = theos.principal.clone();
+    let mut by_key = zoe("Zoe");
+    by_key.person_key = theos.person_key;
+    let mut as_device = zoe("Zoe");
+    as_device.device_key = theos.person_key;
+    // A device whose certificate came with the log, by id or by key.
+    let mut theirs_by_key = zoe("Zoe");
+    theirs_by_key.device_key = test_key(41);
+    let mut theirs_by_id = zoe("Zoe");
+    theirs_by_id.device = DeviceId::new("mdev-theo-laptop").unwrap();
+    for known in [by_id, theirs_by_key, theirs_by_id] {
+        let join = waiting(known.clone(), INVITE, None);
+        assert_eq!(answers(&join, NOW), Err(NotAnswered::Known), "{known:?}");
+    }
+    // Theo's own key signs nothing here, so those are asked directly.
+    for joiner in [by_key, as_device] {
+        assert!(super::known(&joiner, &log, &devices), "{joiner:?}");
+    }
+    assert!(!super::known(&zoe("Zoe"), &log, &devices));
     // A name that could be read as a code, also by letters drawn as digits.
     for name in ["Zoe 1234", "Zoe 12З4"] {
         let numbered = waiting(zoe(name), INVITE, None);
@@ -222,18 +256,31 @@ fn an_invite_is_answered_once_with_one_random() {
         Err(NotAnswered::NotOpen)
     );
     let zoe_id = &join.request.statement.principal;
-    let answered = invites.answered(&invite_id(), zoe_id).expect("answered");
+    let answered = invites
+        .answered(&invite_id(), zoe_id, NOW)
+        .expect("answered");
     assert_eq!(answered.random, random);
     // Only what opens her commitment admits her, with the invite's role.
     assert!(answered.admitted(Random::new([8; 32])).is_none());
     let admitted = answered.admitted(zoes_random()).expect("admitted");
     assert_eq!(admitted.random, random);
     assert_eq!(admitted.role.as_str(), role::ORGANIZATION_MEMBER);
-    // Nobody else's.
+    // Nobody else's, and not once the invite ran out (4.7 rule 4).
     let someone = PrincipalId::new("prn-someone").unwrap();
-    assert!(invites.answered(&invite_id(), &someone).is_none());
+    assert!(invites.answered(&invite_id(), &someone, NOW).is_none());
+    assert!(invites
+        .answered(&invite_id(), zoe_id, NOW + 10_000)
+        .is_none());
+    assert!(invites.answered_by(zoe_id, NOW + 10_000).is_none());
+    // An answered invite is made by answering alone.
+    let mut fresh = Invites::default();
+    let answered = OwnInvite {
+        state: invites.iter().next().unwrap().state.clone(),
+        ..open_invite()
+    };
+    assert_eq!(fresh.add(answered, NOW), Err(NotKept::NotOpen));
     invites.decide(&invite_id());
-    assert!(invites.answered(&invite_id(), zoe_id).is_none());
+    assert!(invites.answered(&invite_id(), zoe_id, NOW).is_none());
 }
 
 #[test]
@@ -252,6 +299,7 @@ fn a_record_keeps_so_many_invites_and_drops_what_ran_out_long_ago() {
         key: test_key(200),
         ..open_invite()
     };
+    assert!(!invites.has_room(NOW));
     assert_eq!(invites.add(one_more.clone(), NOW), Err(NotKept::Full));
     let same_key = OwnInvite {
         id: InviteId::new("inv-again").unwrap(),
@@ -262,6 +310,7 @@ fn a_record_keeps_so_many_invites_and_drops_what_ran_out_long_ago() {
     assert_eq!(fresh.add(same_key, NOW), Err(NotKept::Exists));
     // A day after they ran out, they are gone and make room.
     let later = NOW + 10_000 + KEPT_AFTER_MS;
+    assert!(invites.has_room(later));
     assert_eq!(invites.add(one_more, later), Ok(()));
     assert_eq!(invites.iter().count(), 1);
 }
@@ -313,13 +362,13 @@ fn an_answer_carries_the_random_kept_before_it_went_out() {
     let client = client(&member, &host);
     let log = led_by(&member);
     let join = waiting(zoe("Zoe"), INVITE, None);
-    answer(&client, &kept, &log, &join, NOW).unwrap();
+    answer(&client, &kept, &log, &[], &join, NOW).unwrap();
     let kept = kept_again(&member);
     let zoe_id = &join.request.statement.principal;
     let random = kept
         .joined()
         .invites
-        .answered(&invite_id(), zoe_id)
+        .answered(&invite_id(), zoe_id, NOW)
         .expect("kept")
         .random;
     let Command::AnswerJoin {
@@ -335,7 +384,7 @@ fn an_answer_carries_the_random_kept_before_it_went_out() {
         2,
         json!({ "frame": "reply", "document": { "reply": "done" } }),
     ));
-    answer(&client, &kept, &log, &join, NOW).unwrap();
+    answer(&client, &kept, &log, &[], &join, NOW).unwrap();
     let Command::AnswerJoin { answer: again, .. } = sent(&host) else {
         panic!("an answer");
     };
@@ -352,7 +401,7 @@ fn nothing_is_answered_before_the_random_is_kept() {
     let join = waiting(zoe("Zoe"), INVITE, None);
     // Stopped before the write: nothing sent, nothing kept.
     assert!(stopping_at("sealed", || {
-        let _ = answer(&client, &kept, &log, &join, NOW);
+        let _ = answer(&client, &kept, &log, &[], &join, NOW);
     }));
     assert!(host.seen().is_empty());
     let zoe_id = join.request.statement.principal.clone();
@@ -360,26 +409,26 @@ fn nothing_is_answered_before_the_random_is_kept() {
     assert!(open
         .joined()
         .invites
-        .answered(&invite_id(), &zoe_id)
+        .answered(&invite_id(), &zoe_id, NOW)
         .is_none());
     // Stopped once the write happened: nothing sent, and the random kept is
     // the one that goes out next.
     assert!(stopping_at("committed", || {
-        let _ = answer(&client, &open, &log, &join, NOW);
+        let _ = answer(&client, &open, &log, &[], &join, NOW);
     }));
     assert!(host.seen().is_empty());
     let kept = kept_again(&member);
     let random = kept
         .joined()
         .invites
-        .answered(&invite_id(), &zoe_id)
+        .answered(&invite_id(), &zoe_id, NOW)
         .expect("kept")
         .random;
     host.then(opens(
         1,
         json!({ "frame": "reply", "document": { "reply": "done" } }),
     ));
-    answer(&client, &kept, &log, &join, NOW).unwrap();
+    answer(&client, &kept, &log, &[], &join, NOW).unwrap();
     let Command::AnswerJoin {
         answer: sent_answer,
         ..
@@ -406,14 +455,47 @@ fn an_owner_admits_only_whom_the_record_answered_and_decides_the_invite() {
     let log = led_by(&member);
     // What does not open her commitment admits nobody, and asks nothing.
     let wrong = waiting(zoe("Zoe"), INVITE, Some(Random::new([8; 32])));
-    let refused = admit(&client, &kept, sealed(&log), &wrong);
-    assert!(matches!(refused, Err(JoinFailed::NotAllowed(_))));
+    let refused = admit(&client, &kept, sealed(&log), &wrong, NOW);
+    assert!(matches!(
+        refused,
+        Err(JoinFailed::NotAllowed(NotAnswered::Another))
+    ));
+    // Nor does a join the host lists under her id that is not the one the
+    // record answered: under another invite, or with another commitment.
+    let mut elsewhere = waiting(zoe("Zoe"), INVITE, Some(zoes_random()));
+    elsewhere.invite = InviteId::new("inv-2").unwrap();
+    let mut recommitted = waiting(zoe("Zoe"), INVITE, Some(zoes_random()));
+    recommitted.commitment = Commitment::new([1; 32]);
+    for other in [elsewhere, recommitted] {
+        let refused = admit(&client, &kept, sealed(&log), &other, NOW);
+        assert!(matches!(
+            refused,
+            Err(JoinFailed::NotAllowed(NotAnswered::Another))
+        ));
+    }
+    // Nor once the invite ran out.
+    let shown = waiting(zoe("Zoe"), INVITE, Some(zoes_random()));
+    let late = admit(&client, &kept, sealed(&log), &shown, NOW + 10_000);
+    assert!(matches!(
+        late,
+        Err(JoinFailed::NotAllowed(NotAnswered::NotOpen))
+    ));
     assert!(host.seen().is_empty());
+    // A host that answers anything but a confirmation decides nothing.
+    let done = json!({ "frame": "reply", "document": { "reply": "done" } });
+    host.then(opens(1, done));
+    let odd = admit(&client, &kept, sealed(&log), &shown, NOW);
+    assert!(matches!(odd, Err(JoinFailed::Unexpected)));
+    let kept = kept_again(&member);
+    assert!(kept
+        .joined()
+        .invites
+        .answered_by(&zoe("Zoe").principal, NOW)
+        .is_some());
     let confirmed =
         json!({ "frame": "reply", "document": { "reply": "confirmed", "leftOut": [] } });
-    host.then(opens(1, confirmed));
-    let shown = waiting(zoe("Zoe"), INVITE, Some(zoes_random()));
-    let reply = admit(&client, &kept, sealed(&log), &shown).unwrap();
+    host.then(opens(2, confirmed));
+    let reply = admit(&client, &kept, sealed(&log), &shown, NOW).unwrap();
     assert_eq!(
         reply,
         Reply::Confirmed {
@@ -433,19 +515,37 @@ fn an_owner_admits_only_whom_the_record_answered_and_decides_the_invite() {
 }
 
 #[test]
-fn a_refusal_decides_the_invite() {
+fn a_refusal_turns_away_whom_the_record_answered_and_decides_its_invite() {
     let member = member();
     let kept = with_invite(&member);
-    let done = json!({ "frame": "reply", "document": { "reply": "done" } });
-    let host = TestHost::new(&member.organizations, [opens(1, done)]);
+    let host = TestHost::new(&member.organizations, []);
     let client = client(&member, &host);
     let log = led_by(&member);
-    let join = waiting(zoe("Zoe"), INVITE, None);
+    let zoe_id = zoe("Zoe").principal;
+    // Someone the record did not answer is not turned away from here.
+    let refused = refuse(&client, &kept, sealed(&log), &zoe_id, NOW);
+    assert!(matches!(
+        refused,
+        Err(JoinFailed::NotAllowed(NotAnswered::NotOpen))
+    ));
+    assert!(host.seen().is_empty());
+    let (kept, answered) = member
+        .organizations
+        .update_invites(&kept, |invites| {
+            invites.answer(&waiting(zoe("Zoe"), INVITE, None), Random::new([5; 32]))
+        })
+        .unwrap();
+    answered.unwrap();
+    let done = json!({ "frame": "reply", "document": { "reply": "done" } });
+    host.then(opens(1, done));
     assert_eq!(
-        refuse(&client, &kept, sealed(&log), &join).unwrap(),
+        refuse(&client, &kept, sealed(&log), &zoe_id, NOW).unwrap(),
         Reply::Done
     );
-    assert!(matches!(sent(&host), Command::RefuseJoin { .. }));
+    let Command::RefuseJoin { principal } = sent(&host) else {
+        panic!("a refusal");
+    };
+    assert_eq!(principal, zoe_id);
     let decided = kept_again(&member);
     let [own] = decided
         .joined()
@@ -455,4 +555,127 @@ fn a_refusal_decides_the_invite() {
         .try_into()
         .unwrap();
     assert_eq!(own.state, InviteState::Decided);
+}
+
+/// A host that holds the invite's seed lists a join of its own under the id
+/// it then gives Zoe: her app must never get an answer over her commitment
+/// that her code can't match (4.7 rule 1, 5.6).
+#[test]
+fn an_answer_is_given_again_only_for_the_join_the_record_kept() {
+    let member = member();
+    let kept = with_invite(&member);
+    let done = || {
+        opens(
+            1,
+            json!({ "frame": "reply", "document": { "reply": "done" } }),
+        )
+    };
+    let host = TestHost::new(&member.organizations, [done()]);
+    let client = client(&member, &host);
+    let log = led_by(&member);
+    let first = waiting(zoe("Zoe"), INVITE, None);
+    answer(&client, &kept, &log, &[], &first, NOW).unwrap();
+    let Command::AnswerJoin { answer: given, .. } = sent(&host) else {
+        panic!("an answer");
+    };
+    let kept = kept_again(&member);
+    // Another join under the same id: other keys, or the same request with
+    // another commitment.
+    let mut other_keys = zoe("Zoe");
+    other_keys.person_key = test_key(40);
+    other_keys.device_key = test_key(42);
+    let mut recommitted = waiting(zoe("Zoe"), INVITE, None);
+    recommitted.commitment = Commitment::new([1; 32]);
+    for other in [waiting(other_keys, INVITE, None), recommitted] {
+        assert!(matches!(
+            answer(&client, &kept, &log, &[], &other, NOW),
+            Err(JoinFailed::NotAllowed(NotAnswered::Another))
+        ));
+    }
+    assert!(host.seen().is_empty());
+    // The join it kept is answered again exactly as before.
+    host.then(done());
+    answer(&client, &kept, &log, &[], &first, NOW).unwrap();
+    let Command::AnswerJoin { answer: again, .. } = sent(&host) else {
+        panic!("an answer");
+    };
+    assert_eq!(again, given);
+}
+
+/// Whatever could keep the invite from being kept or its link from being
+/// used is refused before the person is asked, and nothing goes out.
+#[test]
+fn an_invite_that_could_not_be_kept_or_used_is_refused_before_the_prompt() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    let client = client(&member, &host);
+    let log = led_by(&member);
+    let draft = || InviteDraft {
+        role: RoleName::new(role::ORGANIZATION_MEMBER).unwrap(),
+        conversations: Vec::new(),
+        expires_at_ms: NOW + 10_000,
+    };
+    let (full, ()) = member
+        .organizations
+        .update_invites(&member.kept, |invites| {
+            for at in 0..MAX_INVITES {
+                let invite = OwnInvite {
+                    id: InviteId::new(format!("inv-{at}")).unwrap(),
+                    key: test_key(u8::try_from(at).unwrap()),
+                    ..open_invite()
+                };
+                invites.add(invite, NOW).unwrap();
+            }
+        })
+        .unwrap();
+    let made = invite(&client, &full, sealed(&log), "Theo", draft(), NOW);
+    assert!(matches!(made, Err(JoinFailed::NotKept(NotKept::Full))));
+    let many = InviteDraft {
+        conversations: (0..=MAX_INVITE_CONVERSATIONS)
+            .map(|at| ResourceId::new(format!("c-{at}")).unwrap())
+            .collect(),
+        ..draft()
+    };
+    let made = invite(&client, &member.kept, sealed(&log), "Theo", many, NOW);
+    assert!(matches!(
+        made,
+        Err(JoinFailed::Draft("invite.conversations"))
+    ));
+    // An inviter whose name no link could carry.
+    let made = invite(&client, &member.kept, sealed(&log), "", draft(), NOW);
+    assert!(matches!(made, Err(JoinFailed::Draft("invite.link"))));
+    assert!(host.seen().is_empty());
+}
+
+/// A record kept before the workspace's name was names it by its id in the
+/// link, and the invite's seed is in the link only, never in the record.
+#[test]
+fn an_invite_s_seed_is_in_its_link_and_nowhere_in_the_record() {
+    let member = member();
+    let invited =
+        json!({ "frame": "reply", "document": { "reply": "invited", "invite": "inv-1" } });
+    let host = TestHost::new(&member.organizations, [opens(1, invited)]);
+    let client = client(&member, &host);
+    let log = led_by(&member);
+    let draft = InviteDraft {
+        role: RoleName::new(role::ORGANIZATION_MEMBER).unwrap(),
+        conversations: Vec::new(),
+        expires_at_ms: NOW + 10_000,
+    };
+    let unnamed = SealedState {
+        name: "",
+        log: &log,
+    };
+    let made = invite(&client, &member.kept, unnamed, "Theo", draft, NOW).unwrap();
+    let link = InviteLink::read(&invite_link::unwrap(&made.link).unwrap()).unwrap();
+    assert_eq!(link.organization_name, organization().as_str());
+    let seed: String = link
+        .invite_key
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let record = serde_json::to_string(kept_again(&member).joined()).unwrap();
+    assert!(record.contains("inv-1"));
+    assert!(!record.contains(&seed));
 }
