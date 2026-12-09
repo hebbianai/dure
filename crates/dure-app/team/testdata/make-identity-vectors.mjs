@@ -1759,9 +1759,14 @@ const signedAgain = branch(held(2), [
   [admits("mina", "theo", "member"), "mina"],
   [removes("mina", "theo"), "mina"],
 ]);
+// The host went back to entry 3. Someone else was let in, and Theo was removed.
+const removedElsewhere = branch(held(3), [
+  [admitsEve("mina"), "mina"],
+  [removes("ada", "theo"), "ada"],
+]);
 const REMOVALS = [
   proof("an owner's removal, next in the log", 5, "ada", LOG[5], true),
-  proof("the same, with entries between that the app was not shown", 3, "ada", LOG[5], true),
+  proof("the same, with entries between that the app was not shown", 3, "ada", LOG[5], false),
   proof("a removal the log already has", 6, "ada", LOG[5], true),
   proof("a removal by an owner", 4, "zoe", adaRemovesZoe, true),
   proof("the same, by an owner the app has seen go", 4, "zoe", adaRemovesZoe, false, [held(6)]),
@@ -1788,6 +1793,24 @@ const REMOVALS = [
     held(2),
     "theo",
     signedAgain[3],
+    false,
+    [held(4)],
+  ),
+  proof("the same, once the app has read that log", signedAgain, "theo", signedAgain[3], true, [
+    held(4),
+  ]),
+  proof(
+    "a removal with the next number that follows another entry than the newest",
+    4,
+    "theo",
+    removedElsewhere[4],
+    false,
+  ),
+  proof(
+    "the same, once the app follows the log the host went back to",
+    removedElsewhere,
+    "theo",
+    removedElsewhere[4],
     true,
     [held(4)],
   ),

@@ -12,6 +12,12 @@ use dure_hub_protocol::team::SessionValue;
 use dure_team::id::{DeviceId, OrgId, PrincipalId};
 use serde_json::{json, Value};
 
+use dure_team::host::{Answer, Logged, MembersPage, Refusal};
+use dure_team::id::{Handle, RoleName};
+use dure_team::identity::{
+    Change, Departed, Entry, LogEntry, LogHead, Member as Certified, PublicKey, Signed,
+};
+
 use super::client::{Called, Calls, DeviceClient, Signer, Watching};
 use super::keys::OrganizationKeys;
 use super::keystore::{test_file_store, Class};
@@ -247,6 +253,14 @@ pub(super) struct Member {
 }
 
 pub(super) fn member() -> Member {
+    member_under(|keys| *keys.person())
+}
+
+/// A member of an organization whose root key `root` gives from the keys
+/// made for this device: its own person key when it founded it.
+pub(super) fn member_under(
+    root: impl FnOnce(&OrganizationKeys) -> dure_team::identity::PublicKey,
+) -> Member {
     let (home, keystore) = test_file_store();
     let organizations = Organizations::new(home.path(), keystore.clone());
     let keys = OrganizationKeys::generate(&keystore).unwrap();
@@ -259,7 +273,7 @@ pub(super) fn member() -> Member {
                 server_id: "server-1".into(),
                 fingerprint: format!("SHA256:{pin}"),
             },
-            root_key: *keys.person(),
+            root_key: root(&keys),
             principal: PrincipalId::new("prn-theo").unwrap(),
             device: DeviceId::new("mdev-theo1").unwrap(),
             person_key: *keys.person(),
@@ -302,4 +316,134 @@ pub(super) fn saves_fail(member: &Member) -> Option<impl Drop + '_> {
         return None;
     }
     Some(writable)
+}
+
+/// An organization an owner founded and let this device's person into, and
+/// the log that says so.
+pub(super) struct Organization {
+    pub(super) member: Member,
+    /// The owner's keys, which sign the log. Kept with their keystore.
+    pub(super) owner: (tempfile::TempDir, OrganizationKeys),
+    pub(super) log: Vec<LogEntry>,
+}
+
+pub(super) const OWNER: &str = "prn-ada";
+pub(super) const THEO: &str = "prn-theo";
+
+pub(super) fn principal(id: &str) -> PrincipalId {
+    PrincipalId::new(id).unwrap()
+}
+
+impl Organization {
+    pub(super) fn new() -> Self {
+        let (home, keystore) = test_file_store();
+        let owner = OrganizationKeys::generate(&keystore).unwrap();
+        let root = *owner.person();
+        let member = member_under(|_| root);
+        let mut organization = Self {
+            member,
+            owner: (home, owner),
+            log: Vec::new(),
+        };
+        organization.certify(OWNER, root, "organization.owner", "ada");
+        let theo = *organization.member.keys.person();
+        organization.certify(THEO, theo, "organization.member", "theo");
+        organization
+    }
+
+    pub(super) fn id(&self) -> &OrgId {
+        &self.member.kept.joined().organization
+    }
+
+    pub(super) fn head(&self) -> LogHead {
+        self.log.last().map_or(LogHead::START, |entry| LogHead {
+            seq: entry.statement.seq,
+            hash: entry.hash(self.id()).unwrap(),
+        })
+    }
+
+    /// The next entry after the log, as the owner signs it.
+    pub(super) fn next(&self, change: Change) -> LogEntry {
+        self.signed_by(&self.owner.1, *self.owner.1.person(), self.head(), change)
+    }
+
+    pub(super) fn signed_by(
+        &self,
+        keys: &OrganizationKeys,
+        key: PublicKey,
+        head: LogHead,
+        change: Change,
+    ) -> LogEntry {
+        let entry = Entry {
+            seq: head.seq + 1,
+            prev: head.hash,
+            change,
+        };
+        Signed::sign(entry, self.id(), keys, &key).unwrap()
+    }
+
+    pub(super) fn certify(&mut self, id: &str, key: PublicKey, role: &str, handle: &str) {
+        let entry = self.next(Change::Member {
+            by: principal(OWNER),
+            member: Certified {
+                principal: principal(id),
+                person_key: key,
+                role: RoleName::new(role).unwrap(),
+                handle: Handle::new(handle).unwrap(),
+                display_name: handle.to_owned(),
+            },
+        });
+        self.log.push(entry);
+    }
+
+    pub(super) fn removal_of(&self, id: &str, key: PublicKey) -> Change {
+        Change::Removal {
+            by: principal(OWNER),
+            departed: Departed {
+                principal: principal(id),
+                person_key: key,
+                at_ms: 1,
+            },
+        }
+    }
+
+    pub(super) fn theo(&self) -> PublicKey {
+        *self.member.keys.person()
+    }
+}
+
+pub(super) fn page(entries: &[LogEntry]) -> Value {
+    page_of(entries, false)
+}
+
+/// A page of the log, with more after it when `more`.
+pub(super) fn page_of(entries: &[LogEntry], more: bool) -> Value {
+    let page = MembersPage {
+        entries: entries
+            .iter()
+            .map(|entry| Logged {
+                entry: entry.clone(),
+                device: None,
+            })
+            .collect(),
+        superseded: Vec::new(),
+        more,
+    };
+    json!({ "frame": "answer", "document": serde_json::to_value(Answer::Members(page)).unwrap() })
+}
+
+pub(super) fn revoked(proof: LogEntry, entries: Vec<LogEntry>) -> Value {
+    let refusal = Refusal::Revoked {
+        proof: Box::new(proof),
+        entries,
+    };
+    json!({ "frame": "refused", "document": serde_json::to_value(refusal).unwrap() })
+}
+
+pub(super) fn refused(uses: u64, refusal: Value) -> Step {
+    Step {
+        signs: true,
+        opened: open(uses),
+        ended: Err(dure_hub_client::HubClientError::Refused(frame(refusal))),
+    }
 }

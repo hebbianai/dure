@@ -22,6 +22,7 @@ use serde_json::Value;
 use dure_team::host::{Command, Refusal, Reply};
 use dure_team::id::{ClientId, OrgId};
 use dure_team::identity::Use;
+use dure_team::principal::Standing;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -29,8 +30,11 @@ use tauri::plugin::{Builder, TauriPlugin};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, Webview, WindowEvent};
 
+use crate::full_window::FullWindows;
+
 use super::client::{ClientError, DeviceClient, Failed};
 use super::keystore::Keystore;
+use super::membership::{revocation, Reading};
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop};
 
@@ -50,6 +54,13 @@ const UNREACHABLE: &str = "team_unreachable";
 const HOST_ERROR: &str = "team_host_error";
 const TOO_LARGE: &str = "team_too_large";
 const STOPPED: &str = "team_stopped";
+/// The membership log this device follows shows its person removed: the
+/// organization's keys and record are gone (D0 11).
+const REMOVED: &str = "team_removed";
+/// The host sent a removal that its own membership log does not show, or a
+/// log that does not hold: it shows this device another membership. The
+/// workspace stays (D0 11).
+const CONFLICT: &str = "team_membership_conflict";
 /// Too much is already under way for this organization.
 const BUSY: &str = "team_busy";
 
@@ -139,8 +150,11 @@ impl From<Failed> for TeamError {
             // Read as the core's refusal, which keeps only its reason. One
             // that is not a refusal at all is the host's error.
             ClientError::Refused(document) => match serde_json::from_value::<Refusal>(document) {
+                // That a person is gone is never the host's word: a removal
+                // the log proved is told as `team_removed`, and any other is
+                // the host's error.
+                Ok(Refusal::Revoked { .. }) | Err(_) => (HOST_ERROR, None),
                 Ok(refusal) => (REFUSED, Some(shown(&refusal))),
-                Err(_) => (HOST_ERROR, None),
             },
         };
         Self {
@@ -409,26 +423,19 @@ impl Device {
 
 /// The window page that calls, when it is one of the app's full workspace
 /// windows showing the app's own page. The capability grants the commands
-/// to those windows; this holds whatever else could make a window of such a
-/// name.
+/// by label pattern; a page that may create windows can choose such a label,
+/// so the window must also be one Rust opened as a full window.
 fn caller<R: Runtime>(webview: &Webview<R>) -> Result<String, TeamError> {
     let label = webview.label();
     let url = webview.url().map_err(|_| TeamError::code(NOT_ALLOWED))?;
-    if workspace_window(label) && local_page(&url) {
+    let full_window = webview
+        .try_state::<FullWindows>()
+        .is_some_and(|windows| windows.admits(label));
+    if full_window && local_page(&url) {
         Ok(label.to_owned())
     } else {
         Err(TeamError::code(NOT_ALLOWED))
     }
-}
-
-/// `main`, or a window a desktop tab was torn out into: `win-<time>-<n>`.
-fn workspace_window(label: &str) -> bool {
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    label == "main"
-        || label
-            .strip_prefix("win-")
-            .and_then(|rest| rest.split_once('-'))
-            .is_some_and(|(time, count)| digits(time) && digits(count))
 }
 
 /// The app's own page: never a site a window was led to.
@@ -552,7 +559,7 @@ async fn command<R: Runtime>(
         let replied = device
             .client
             .command(&kept, &requires, &command, &client_id)
-            .map_err(TeamError::from)?;
+            .map_err(|failed| standing(&device, &kept, failed))?;
         Ok(TeamReplied {
             reply: replied.document,
             key_use: replied.key_use.into(),
@@ -641,6 +648,16 @@ async fn watch<R: Runtime>(
                     state.ended(&organization, &shared);
                     return;
                 };
+                // The log first: what this app has seen grows with an honest
+                // host too, and a device whose person is gone does not watch.
+                if removed(&device, &kept) {
+                    shared.tell(&TeamWatchNews::Ended {
+                        code: REMOVED,
+                        refusal: None,
+                    });
+                    state.ended(&organization, &shared);
+                    return;
+                }
                 let end = device.client.watch(&kept, &shared.stop, &mut |news| {
                     // What the watcher may see reaches a window once its
                     // messages are checked against the membership log the
@@ -656,7 +673,30 @@ async fn watch<R: Runtime>(
                         shared.stop.stop();
                     }
                 });
-                shared.tell(&end.into());
+                let mut revoked_proof = match &end {
+                    WatchEnd::Refused(document) => {
+                        revocation(&Failed::from(ClientError::Refused(document.clone())))
+                            .map(|(proof, _)| proof)
+                    }
+                    _ => None,
+                };
+                let mut ended = TeamWatchNews::from(end);
+                if let Some(proof) = revoked_proof.take() {
+                    {
+                        let code = match device.client.follow_after(&kept, Some(proof)) {
+                            Ok(Reading::Removed) => Some(REMOVED),
+                            Ok(Reading::Conflict { .. }) => Some(CONFLICT),
+                            _ => None,
+                        };
+                        if let Some(code) = code {
+                            ended = TeamWatchNews::Ended {
+                                code,
+                                refusal: None,
+                            };
+                        }
+                    }
+                }
+                shared.tell(&ended);
                 state.ended(&organization, &shared);
             }
         });
@@ -681,6 +721,94 @@ async fn watch_stop<R: Runtime>(
             .unsubscribe(&page, organization.as_str());
     }
     Ok(())
+}
+
+/// What the host says of an organization: its name, this device's standing
+/// there, its log's newest entry and the features it speaks. All of it is
+/// the host's word.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamHello {
+    pub name: String,
+    /// `active` or `pending`, as the host says. That the device's person is
+    /// gone is never the host's word: only the log says so, and then the
+    /// window is told `team_removed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
+    pub log: u64,
+    /// The features of the contract the host says it speaks. Any other name
+    /// is left out.
+    pub features: Vec<String>,
+}
+
+impl TeamHello {
+    /// What a window is shown of `hello`, when it is about this device in
+    /// this organization.
+    fn shown(hello: dure_team::host::Hello, kept: &Kept) -> Result<Self, TeamError> {
+        let joined = kept.joined();
+        let ours = hello.organization.id == joined.organization
+            && hello.you.principal == joined.principal
+            && hello.you.device == joined.device;
+        let name = hello.organization.name;
+        let readable = !name.is_empty()
+            && name.len() <= dure_team::conversation::MAX_NAME_BYTES
+            && !name.chars().any(char::is_control);
+        if !ours || !readable {
+            return Err(TeamError::code(HOST_ERROR));
+        }
+        Ok(Self {
+            name,
+            standing: matches!(hello.you.standing, Standing::Active | Standing::Pending)
+                .then_some(hello.you.standing),
+            log: hello.log,
+            features: hello
+                .features
+                .into_iter()
+                .filter(|feature| dure_team::host::FEATURES.contains(&feature.as_ref()))
+                .map(String::from)
+                .collect(),
+        })
+    }
+}
+
+#[tauri::command]
+async fn hello<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    organization: String,
+) -> Result<TeamHello, TeamError> {
+    caller(&webview)?;
+    let organization = organization_id(&organization)?;
+    blocking(app, move |state| {
+        let _flight = state.take_off(&organization)?;
+        let device = state.device()?;
+        let kept = device.kept(organization.as_str())?;
+        let hello = device
+            .client
+            .hello(&kept)
+            .map_err(|failed| standing(&device, &kept, failed))?
+            .document;
+        TeamHello::shown(hello, &kept)
+    })
+    .await
+}
+
+/// After a refusal that says this device's person is gone, the log it
+/// follows decides (D0 11): only when it says so are the keys and the
+/// record dropped, and the window told. Otherwise it is told the refusal.
+fn standing(device: &Device, kept: &Kept, failed: Failed) -> TeamError {
+    let Some((proof, _)) = revocation(&failed) else {
+        return failed.into();
+    };
+    match device.client.follow_after(kept, Some(proof)) {
+        Ok(Reading::Removed) => TeamError::code(REMOVED),
+        Ok(Reading::Conflict { .. }) => TeamError::code(CONFLICT),
+        _ => failed.into(),
+    }
+}
+
+fn removed(device: &Device, kept: &Kept) -> bool {
+    matches!(device.client.follow(kept), Ok(Reading::Removed))
 }
 
 /// The features a command relies on (D0 10), for the commands a person
@@ -716,13 +844,10 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         Command::Edit { .. } | Command::Delete { .. } => Some(vec![POST]),
         Command::React { .. } => Some(vec!["reactions.v1"]),
         Command::MarkRead { .. } => Some(vec!["read_state.v1"]),
-        // A person's own settings, once a host serves notifications (D0 10).
-        Command::SetNotifications { .. }
-        | Command::MutePerson { .. }
-        | Command::FollowThread { .. }
-        // Who is in an organization. The app carries these out itself, with
-        // the person there and over what it checked: no window words one.
-        | Command::Seal { .. }
+        // The membership and the organization's own: signed at the
+        // system's presence prompt from the sealed record (K3's approve),
+        // never as a document a window sends.
+        Command::Seal { .. }
         | Command::Invite { .. }
         | Command::CancelInvite { .. }
         | Command::AnswerJoin { .. }
@@ -733,6 +858,10 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         | Command::LeaveOrganization { .. }
         | Command::ExtendLog { .. }
         | Command::KeepSuperseded { .. }
+        // A person's own settings, once a host serves notifications (D0 10).
+        | Command::SetNotifications { .. }
+        | Command::MutePerson { .. }
+        | Command::FollowThread { .. }
         // An agent's backend's, the host's adapter's, a moderator's and an
         // owner's: never what a window sends for its person.
         | Command::RegisterAgent { .. }
@@ -772,7 +901,7 @@ fn fresh_client_id() -> Result<ClientId, TeamError> {
 pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
     Builder::new(NAME)
         .invoke_handler(tauri::generate_handler![
-            workspaces, command, told, watch, watch_stop
+            workspaces, command, told, watch, watch_stop, hello
         ])
         .setup(|app, _api| {
             app.manage(TeamState::default());

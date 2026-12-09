@@ -41,6 +41,7 @@ describe("native QA window appearance", () => {
     });
     expect(config.app.security.capabilities).toEqual([
       "default",
+      "window-creation",
       {
         identifier: "native-input-pane-drag-window-title-proof",
         windows: ["main"],
