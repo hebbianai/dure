@@ -55,14 +55,9 @@ fn a_timeline_shows_what_its_authors_signed_and_agents_and_counts_the_rest() {
     ));
     assert!(read.more);
     assert_eq!(asked(&host)[1..], ["conversations", "timeline", "members"]);
-    // The place it was checked in, as the app keeps it: without a name.
-    assert_eq!(
-        read.place,
-        Conversation {
-            name: None,
-            ..general.clone()
-        }
-    );
+    // The place it was checked in, as the app keeps it, with the name the
+    // host lists it by.
+    assert_eq!(read.place, general);
 }
 
 /// An unsigned message in `conversation` by `author`.
@@ -808,4 +803,34 @@ fn a_cut_list_of_conversations_goes_on_after_the_last_one_kept() {
     // The host's next is past the one let go of: the next page starts after
     // the last one kept.
     assert_eq!(read.next, Some(design.id.clone()));
+}
+
+#[test]
+fn a_conversation_keeps_the_name_the_host_lists_it_by_now_when_a_person_can_read_it() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let named = |name: &str| Conversation {
+        name: Some(name.into()),
+        ..general.clone()
+    };
+    // Renamed: the newest listing's name.
+    host.then(opens(3, listing(&[&named("launch")])));
+    client.conversations(kept, None, 50).unwrap();
+    assert_eq!(
+        client
+            .kept_conversation(kept, &general.id)
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("launch")
+    );
+    // A name as long as a page is not kept.
+    host.then(opens(4, listing(&[&named(&"x".repeat(81))])));
+    client.conversations(kept, None, 50).unwrap();
+    assert_eq!(
+        client.kept_conversation(kept, &general.id).unwrap().name,
+        None
+    );
 }

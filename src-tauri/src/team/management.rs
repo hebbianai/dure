@@ -115,10 +115,6 @@ impl ModeratedMessage {
     /// A message that the check showed, in the channel the host listed it in.
     /// Nothing for a direct conversation, a message of another conversation,
     /// or one that is already gone.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "#1422's owner moderation route calls it")
-    )]
     pub(super) fn of(conversation: &Conversation, shown: &Shown) -> Option<Self> {
         let (message, signed_by) = match shown {
             Shown::Signed { message, author } => (message, Some(author.clone())),

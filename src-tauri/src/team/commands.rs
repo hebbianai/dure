@@ -22,7 +22,7 @@ use serde_json::Value;
 use dure_team::conversation::{check_called, ConversationKind, Message, Range, Visibility};
 use dure_team::host::{Command, Event, Listed, Query, Refusal, Reply};
 use dure_team::id::{Action, ClientId, OrgId, ResourceId};
-use dure_team::identity::Use;
+use dure_team::identity::{InvalidEntry, NoAuthority, Use};
 use dure_team::principal::Standing;
 use dure_team::resource::Scope;
 use serde::Serialize;
@@ -36,9 +36,10 @@ use crate::full_window::FullWindows;
 use super::client::{ClientError, DeviceClient, Failed};
 use super::keystore::{Class, Keystore};
 use super::lock;
+use super::management::NotManaged;
 use super::membership::{revocation, Reading};
 use super::messages::{Shown, Target};
-use super::pending::{command_of, Unsent};
+use super::pending::{command_of, fresh_client_id, Unsent};
 use super::presence::{self, PresenceError, Request};
 use super::reading::{
     most_telling, Change, ConversationsRead, MessagesRead, RootShown, ShownEvent,
@@ -97,6 +98,8 @@ const MEMORY_HOLDS: &str = "team_memory_holds";
 /// The person did not confirm at the system's prompt, for the reason in
 /// `because`: `cancelled`, `failed`, `unavailable`, `busy` or `unnamed`.
 const NOT_CONFIRMED: &str = "team_not_confirmed";
+/// Only an owner may do this, by the log this app read just before.
+const NOT_AN_OWNER: &str = "team_not_an_owner";
 
 /// The most calls one organization has under way at once, a watch's
 /// included: well under the relay's 64 places for a host, so that one page
@@ -505,8 +508,16 @@ impl From<Failed> for TeamError {
             ClientError::ClientIdUsed => (CLIENT_ID_USED, None),
             ClientError::UnsentBroken => (UNSENT_BROKEN, None),
             ClientError::MemoryHolds => (MEMORY_HOLDS, None),
-            // No window manages anything yet. The screens that will can tell
-            // its reasons apart.
+            ClientError::Management(NotManaged::Presence(error)) => {
+                because = Some(unconfirmed(error));
+                (NOT_CONFIRMED, None)
+            }
+            ClientError::Management(NotManaged::Log(InvalidEntry::NoAuthority(
+                NoAuthority::NotAnOwner,
+            ))) => (NOT_AN_OWNER, None),
+            // Who wrote it is not who the sealed log and the check agree on:
+            // the message is not the one the person was shown.
+            ClientError::Management(NotManaged::UnknownAuthor) => (NOT_SIGNED, None),
             ClientError::Management(_)
             | ClientError::Record(_)
             | ClientError::Keys(_)
@@ -1078,6 +1089,43 @@ async fn unsent<R: Runtime>(
     .await
 }
 
+/// Takes message `seq` of channel `conversation` down, a reply under
+/// `thread`'s root, as an owner of `organization`, once the person confirmed
+/// it at the system's prompt. The window names the message it shows by
+/// `target`; what the prompt says of it is read from what this app checks,
+/// never from the window. An owner who gets no answer asks again: the host
+/// takes a message down once.
+#[tauri::command]
+async fn take_down<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    organization: String,
+    conversation: String,
+    seq: u64,
+    thread: Option<u64>,
+    target: Target,
+) -> Result<TeamReplied, TeamError> {
+    caller(&webview)?;
+    let organization = organization_id(&organization)?;
+    let conversation =
+        ResourceId::new(conversation).map_err(|_| TeamError::code(UNKNOWN_CONVERSATION))?;
+    blocking(app, move |state| {
+        let _flight = state.take_off(&organization)?;
+        let device = state.device()?;
+        let kept = device.kept(organization.as_str())?;
+        let client_id = fresh_client_id().map_err(|error| TeamError::from(Failed::from(error)))?;
+        let replied = device
+            .client
+            .take_down(&kept, &conversation, seq, thread, &target, &client_id)
+            .map_err(|failed| standing(&device, &kept, failed))?;
+        Ok(TeamReplied {
+            reply: replied.document,
+            key_use: replied.key_use.into(),
+        })
+    })
+    .await
+}
+
 /// Resets this app's memory of `organization`, while it does not hold, once
 /// the person confirmed it: at the system's prompt where the device can ask,
 /// and in the window alone where it cannot.
@@ -1098,6 +1146,18 @@ async fn reset_memory<R: Runtime>(
         })
     })
     .await
+}
+
+/// Why the person did not confirm at the system's prompt, as `because` says
+/// it.
+fn unconfirmed(error: PresenceError) -> &'static str {
+    match error {
+        PresenceError::Cancelled => "cancelled",
+        PresenceError::Failed => "failed",
+        PresenceError::Busy => "busy",
+        PresenceError::Unnamed => "unnamed",
+        PresenceError::Unavailable | PresenceError::Unbound => "unavailable",
+    }
 }
 
 /// The reset of a memory that does not hold, asked about with `approve`.
@@ -1127,13 +1187,7 @@ fn reset(
                 action: presence::Action::ResetMemory,
             };
             approve(class, &request).map_err(|error| TeamError {
-                because: Some(match error {
-                    PresenceError::Cancelled => "cancelled",
-                    PresenceError::Failed => "failed",
-                    PresenceError::Busy => "busy",
-                    PresenceError::Unnamed => "unnamed",
-                    PresenceError::Unavailable | PresenceError::Unbound => "unavailable",
-                }),
+                because: Some(unconfirmed(error)),
                 ..TeamError::code(NOT_CONFIRMED)
             })?;
         }
@@ -1715,6 +1769,7 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             unsent,
             try_all_again,
             reset_memory,
+            take_down,
             told,
             watch,
             watch_stop,

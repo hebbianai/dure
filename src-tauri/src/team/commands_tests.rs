@@ -396,7 +396,7 @@ fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
     let listed: String = build.split_whitespace().collect();
     assert!(listed.contains(
-        r#".commands(&["workspaces","query","command","unsent","try_all_again","reset_memory","told","watch","watch_stop","hello",])"#
+        r#".commands(&["workspaces","query","command","unsent","try_all_again","reset_memory","take_down","told","watch","watch_stop","hello",])"#
     ));
 
     let team: serde_json::Value =
@@ -1413,6 +1413,22 @@ fn a_watch_page_that_could_not_be_checked_makes_the_next_one_start_a_new_run() {
     show_page(&client, kept, page(3), &WatchStop::default(), &mut owed);
     assert!(!owed);
     assert_eq!(run(), before + 1);
+}
+
+#[test]
+fn a_window_is_told_why_a_change_it_manages_was_not_made() {
+    use dure_team::identity::{InvalidEntry, NoAuthority};
+    let told = |error| TeamError::from(Failed::from(ClientError::Management(error)));
+    let cancelled = told(NotManaged::Presence(PresenceError::Cancelled));
+    assert_eq!(
+        (cancelled.code, cancelled.because),
+        (NOT_CONFIRMED, Some("cancelled"))
+    );
+    let not_an_owner = told(NotManaged::Log(InvalidEntry::NoAuthority(
+        NoAuthority::NotAnOwner,
+    )));
+    assert_eq!(not_an_owner.code, NOT_AN_OWNER);
+    assert_eq!(told(NotManaged::UnknownAuthor).code, NOT_SIGNED);
 }
 
 #[test]

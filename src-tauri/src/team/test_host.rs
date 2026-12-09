@@ -339,6 +339,11 @@ pub(super) fn principal(id: &str) -> PrincipalId {
 
 impl Organization {
     pub(super) fn new() -> Self {
+        Self::with_theo_as("organization.member")
+    }
+
+    /// One where Theo, this device's person, holds `role`.
+    pub(super) fn with_theo_as(role: &str) -> Self {
         let (home, keystore) = test_file_store();
         let owner = OrganizationKeys::generate(&keystore).unwrap();
         let root = *owner.person();
@@ -350,7 +355,7 @@ impl Organization {
         };
         organization.certify(OWNER, root, "organization.owner", "ada");
         let theo = *organization.member.keys.person();
-        organization.certify(THEO, theo, "organization.member", "theo");
+        organization.certify(THEO, theo, role, "theo");
         organization
     }
 
