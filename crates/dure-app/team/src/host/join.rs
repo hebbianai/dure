@@ -119,6 +119,8 @@ pub fn opened(host: &Host<'_>, invite: &InviteId, now_ms: i64) -> Result<Vec<Cha
     if invite.attempt.is_some() || invite.hellos >= MAX_INVITE_HELLOS {
         return Err(Refusal::InviteUsed);
     }
+    // Nobody joins a frozen organization, and an invite is not spent there.
+    host.unfrozen()?;
     host.taken(vec![Change::PutInvite(Invite {
         hellos: invite.hellos + 1,
         ..invite
@@ -145,6 +147,7 @@ pub fn join(
         },
     };
     let invite = host.good_invite(invite, now_ms)?;
+    host.unfrozen()?;
     let mut draft = Draft::new(host, ids, &caller);
     let organization = host.organization_ref();
     draft.allow(&caller.person(), action::ORGANIZATION_JOIN, &organization)?;

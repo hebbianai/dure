@@ -39,6 +39,10 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// What the organization was founded as, once it was.
     fn charter(&self) -> Option<Charter>;
 
+    /// Whether its host froze the organization, and no owner opened it again
+    /// since.
+    fn frozen(&self) -> bool;
+
     /// A person on record: in the membership log, or waiting for it.
     fn person_record(&self, id: &PrincipalId) -> Option<Person>;
 

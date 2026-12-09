@@ -175,10 +175,11 @@ pub trait TeamCaller: Send {
 /// What one watch is told.
 pub trait TeamEvents: Send {
     /// The next `watched` frame, of at most [`MAX_WATCHED_BYTES`], or a `quiet` frame
-    /// once `wait` has passed without one. A refusal ends the watch: the organization
-    /// is frozen, or the member was removed. A wait that is under way then should end
-    /// at once, and every later call gives the refusal again: the hub asks once more,
-    /// without waiting, when it ends a watch itself.
+    /// once `wait` has passed without one. A refusal ends the watch: the member was
+    /// removed, with the proof. A freeze does not: a frozen organization is read-only,
+    /// and its watch goes on (D0 9.3). A wait that is under way when the member is
+    /// removed should end at once, and every later call gives the refusal again: the
+    /// hub asks once more, without waiting, when it ends a watch itself.
     ///
     /// Never an event that was logged after the watcher's removal. So the member's
     /// standing is read in the same snapshot as the events.

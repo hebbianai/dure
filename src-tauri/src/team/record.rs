@@ -27,15 +27,21 @@ use super::keystore::{Class, Item, Keystore, KeystoreError};
 use super::seal::{Covered, Seal, Unsealed};
 
 /// The file format's own version. Another one is left as it is.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 /// The versions this build reads. A record of version 2 has no `seen`: what
 /// it read as nothing seen. A build that writes 2 does not read 3, so it
 /// never writes a record without what this one saw.
-const READABLE: [u32; 2] = [2, VERSION];
+const READABLE: [u32; 3] = [2, 3, VERSION];
 
 /// The most a record file is read for: the contract's largest frame.
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
+
+#[path = "held_files.rs"]
+mod held_files;
+#[cfg(test)]
+pub(super) use held_files::MAX_LESSON_BYTES;
+pub(super) use held_files::{HeldAt, HeldKey, HeldRead};
 
 /// The most a sweep mark is read for: a generation's digits.
 const MAX_MARK_BYTES: u64 = 32;
@@ -93,6 +99,19 @@ pub struct Progress {
     /// not reach it, or has another entry there, shows less than this app
     /// saw: its reading is not the log's end.
     pub head: LogHead,
+    /// The newest link of the memory kept beside the record: how many saves
+    /// it had, and the tag of the last. A memory whose chain does not reach
+    /// it, or reaches one past it when a save stopped between the memory and
+    /// the record, is not this app's memory now.
+    pub held: HeldMark,
+}
+
+/// A link of the memory's chain (`held_files.rs`): its count and its tag.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HeldMark {
+    pub count: u64,
+    pub tag: String,
 }
 
 impl Default for Progress {
@@ -103,6 +122,7 @@ impl Default for Progress {
             told: 0,
             seen: Seen::default(),
             head: LogHead::START,
+            held: HeldMark::default(),
         }
     }
 }
@@ -177,12 +197,16 @@ pub enum RecordError {
     Unreadable(String),
     Keystore(KeystoreError),
     Io(String),
+    /// Another program saved the memory beside the record since this one
+    /// read it: it reads it again.
+    Stale,
 }
 
 impl fmt::Display for RecordError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Exists => formatter.write_str("this device already holds the organization"),
+            Self::Stale => formatter.write_str("the memory was saved by another program since"),
             Self::Missing => formatter.write_str("this device has no record of the organization"),
             Self::Version(version) => {
                 write!(
@@ -260,6 +284,10 @@ struct Files {
     current: PathBuf,
     next: PathBuf,
     mark: PathBuf,
+    /// What the app remembers of the messages it verified (D0 8.3): the
+    /// base, and the journal of the saves since.
+    held: PathBuf,
+    journal: PathBuf,
 }
 
 #[derive(Clone, Copy)]
@@ -297,6 +325,12 @@ impl Organizations {
     /// Where the records are.
     pub(super) fn directory(&self) -> &Path {
         &self.directory
+    }
+
+    /// The keystore the records are sealed in.
+    #[cfg(test)]
+    pub(super) fn keystore(&self) -> &Keystore {
+        &self.keystore
     }
 
     /// Keeps the record of an organization this device just joined or
@@ -497,6 +531,7 @@ impl Organizations {
         }
         crash_point("keys dropped");
         self.mark(&files, forgotten.generation)?;
+        held_files::drop_held(&self.keystore, &files, &forgotten.id)?;
         remove(&files.next)?;
         remove(&files.current)?;
         let _ = sync_directory(&self.directory);
@@ -761,6 +796,8 @@ impl Organizations {
             current: file("json"),
             next: file("next"),
             mark: file("sweep"),
+            held: file("held"),
+            journal: file("journal"),
         })
     }
 
@@ -924,7 +961,7 @@ fn sync_directory(directory: &Path) -> Result<(), RecordError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::ffi::OsStr;
 
     use dure_team::identity::Use;
@@ -1018,7 +1055,7 @@ mod tests {
 
     /// Runs `run` as if the app stopped at `point`; says whether it got
     /// there.
-    fn stopping_at(point: &'static str, run: impl FnOnce()) -> bool {
+    pub(in crate::team) fn stopping_at(point: &'static str, run: impl FnOnce()) -> bool {
         HOOK.set(Some((point, Box::new(|| panic!("the app stopped here")))));
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err();
         HOOK.set(None);
@@ -1992,8 +2029,9 @@ mod tests {
         assert_eq!(only(&organizations), Ok(kept.clone()));
 
         // A later version is not read at all.
-        std::fs::write(&path, written.replacen(&version_now, "\"version\": 4", 1)).unwrap();
-        assert_eq!(only(&organizations), Err(RecordError::Version(4)));
+        let later = format!("\"version\": {}", VERSION + 1);
+        std::fs::write(&path, written.replacen(&version_now, &later, 1)).unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Version(VERSION + 1)));
     }
 
     #[test]
@@ -2011,7 +2049,7 @@ mod tests {
         assert_eq!(
             saved,
             serde_json::json!({
-                "version": 3,
+                "version": VERSION,
                 "id": kept.id(),
                 "generation": 1,
                 "state": "kept",
@@ -2034,6 +2072,7 @@ mod tests {
                         "told": 0,
                         "seen": { "tookEffect": [], "passedOver": [], "gone": [], "named": [] },
                         "head": { "seq": 0, "hash": "0".repeat(64) },
+                        "held": { "count": 0, "tag": "" },
                     },
                 },
                 "seal": null,

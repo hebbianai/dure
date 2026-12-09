@@ -623,6 +623,24 @@ async fn the_same_requests_get_the_same_answers() {
                     *answered.entry(name_of(&query)).or_default() += 1;
                 }
             }
+            // Now and then the host freezes the organization, and a few steps
+            // later its owner opens it again; one freeze lasts over the
+            // restart below.
+            match step % 100 {
+                48 => both.freeze().await,
+                53 => {
+                    let mina = Caller {
+                        context: Context {
+                            now_ms: script.now_ms,
+                            attested: Attested::Present,
+                        },
+                        ..caller("prn-mina", script.now_ms)
+                    };
+                    let opened = both.run(&mina, &Command::Unfreeze).await;
+                    assert_eq!(opened, Ok(Reply::Done));
+                }
+                _ => {}
+            }
             // Halfway, the host is stopped and started again.
             if step == STEPS / 2 {
                 both.reopen().await;
@@ -664,6 +682,7 @@ async fn the_same_requests_get_the_same_answers() {
         assert!(times >= 10, "{query}: {times} in {answered:?}");
     }
     for refusal in [
+        "Frozen",
         "Denied",
         "NameTaken",
         "ClientIdReused",
@@ -1026,6 +1045,7 @@ fn host_lookups(
     conversations: &[ResourceId],
     now_ms: i64,
 ) {
+    assert_eq!(memory.frozen(), store.frozen(), "frozen");
     let organization = [LimitPlace::Organization, LimitPlace::Unknown].into_iter();
     let places = organization
         .chain(

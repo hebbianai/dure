@@ -280,6 +280,8 @@ pub(super) struct Home {
     pub(super) logs: Mutex<HashMap<String, Arc<Mutex<Followed>>>>,
     /// The conversations the hosts listed, for each record.
     pub(super) conversations: Mutex<super::reading::Conversations>,
+    /// What the app remembers of the messages it verified, for each record.
+    pub(super) held: Mutex<super::held::Memories>,
 }
 
 static HOMES: OnceLock<Mutex<HashMap<PathBuf, Arc<Home>>>> = OnceLock::new();

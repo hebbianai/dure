@@ -89,7 +89,9 @@ impl Host<'_> {
                     within(conversation),
                     Kept::Change,
                 ),
-                Command::Seal { .. } => (action::ORGANIZATION_MANAGE, organization(), Kept::Each),
+                Command::Seal { .. } | Command::Unfreeze => {
+                    (action::ORGANIZATION_MANAGE, organization(), Kept::Each)
+                }
                 Command::Invite { .. } => (action::MEMBER_INVITE, organization(), Kept::Change),
                 // An invite is taken back once, and nothing may keep an owner
                 // from it.

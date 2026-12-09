@@ -177,6 +177,8 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
         // alerted by and their alerts, what is set for retention, limits and
         // counts, read marks, the log.
         Change::Found(_)
+        | Change::Freeze
+        | Change::Unfreeze
         | Change::AddPerson { .. }
         | Change::AddDevice(_)
         | Change::CertifyDevice(_)
