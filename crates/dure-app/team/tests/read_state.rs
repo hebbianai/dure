@@ -106,6 +106,7 @@ fn mentions_are_counted_past_the_mark_and_not_for_what_was_deleted() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq: third,
+        signed: None,
     };
     assert_eq!(world.run("prn-mina", delete), Ok(Reply::Done));
     assert_eq!(unread(&world, "prn-theo", "general"), (1, 2, 0));

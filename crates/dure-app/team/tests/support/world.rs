@@ -4,24 +4,29 @@
 //! Harbor has Mina (owner), Theo and Zoe (members) and Vera (viewer). Mina's
 //! backend runs `lead`, which manages `reviewer`; Theo's runs `bot`.
 
+use std::sync::Arc;
+
 use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::Visibility;
 use dure_team::frame::Cursor;
 use dure_team::home::{HomeAgent, Moved, Observed, TurnCause, chain, for_person, observe};
 use dure_team::host::{
-    Answer, Caller, Command, CursorAt, CursorFor, Cursors, Event, Listed, MAX_EVENTS, Query,
-    Refusal, Reply, Watched,
+    Answer, Caller, Change, Command, CursorAt, CursorFor, Cursors, Event, Listed, MAX_EVENTS,
+    Query, Refusal, Reply, Watched,
 };
 use dure_team::id::{
     AgentRef, ClientId, DeviceId, HomeId, KeystoreClass, LimitKind, OrgId, PrincipalId,
     PrincipalKind, RelationId, ResourceId, RoleName, TurnId,
 };
+use dure_team::identity::Membership;
+use dure_team::member::Charter;
 use dure_team::memory::{Link, LinkRefusal, MemoryHome, MemoryHost, PlainCursors};
 use dure_team::policy::{Attested, Condition, Context, Policy, RelationRow, Subject};
-use dure_team::principal::{
-    DeviceFacts, OrganizationFacts, OrganizationKind, PrincipalFacts, Standing,
-};
+use dure_team::principal::{OrganizationKind, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
+
+use super::app;
+use super::keys::TestKeys;
 
 pub const NOW: i64 = 1_000;
 pub const HARBOR: &str = "org-harbor";
@@ -64,13 +69,14 @@ pub fn device_of(person: &str) -> DeviceId {
 
 /// Puts that device on record, with a keystore of this class.
 pub fn put_on_device(host: &mut MemoryHost, person: &str, class: &str) {
-    let device = DeviceFacts {
-        principal: principal(person),
-        standing: Standing::Active,
-        expires_at_ms: None,
-        keystore: KeystoreClass::new(class).expect("valid"),
-    };
-    host.policy_facts().add_device(device_of(person), device);
+    certify(host, person, &device_of(person), class);
+}
+
+/// Puts another device of someone's on record. All of them hold the same key.
+pub fn certify(host: &mut MemoryHost, person: &str, device: &DeviceId, class: &str) {
+    let organization = host.organization().clone();
+    let certified = app::certify(&organization, &principal(person), device, class);
+    host.apply(vec![certified]);
 }
 
 /// A person's caller on their device, which says that they are there.
@@ -107,12 +113,17 @@ pub fn caller_at(person: &str, backend: &str) -> Caller {
     }
 }
 
-/// An organization with its people and their roles in it. What no command
-/// creates yet is written straight into the facts.
+/// An organization with its people and their roles in it, whom the first of
+/// them let into a team. Their rows are written straight into the facts.
 pub fn organization(id: &str, kind: OrganizationKind, people: &[(&str, &[&str])]) -> MemoryHost {
     let organization = org(id);
-    let person = (kind == OrganizationKind::Personal).then(|| principal(people[0].0));
-    let mut host = MemoryHost::new(organization.clone(), OrganizationFacts { kind, person });
+    let mut host = MemoryHost::empty(organization.clone()).with_keys(Arc::new(TestKeys::default()));
+    let root = people[0].0;
+    host.apply(vec![Change::Found(Charter {
+        name: id.to_string(),
+        kind,
+        root: principal(root),
+    })]);
     let scope = Scope::Organization(organization.clone());
     let on = ResourceRef::new(
         scope.clone(),
@@ -120,17 +131,23 @@ pub fn organization(id: &str, kind: OrganizationKind, people: &[(&str, &[&str])]
         ResourceId::of_organization(&organization),
     );
     for (name, roles) in people {
-        host.policy_facts().add_principal(
-            principal(name),
-            PrincipalFacts {
+        if kind == OrganizationKind::Personal {
+            let facts = PrincipalFacts {
                 scope: scope.clone(),
                 kind: PrincipalKind::new("person").expect("valid"),
                 standing: Standing::Active,
                 owner: None,
                 expires_at_ms: None,
-            },
-        );
-        put_on_device(&mut host, name, KeystoreClass::OS_BOUND);
+            };
+            host.policy_facts().add_principal(principal(name), facts);
+            put_on_device(&mut host, name, KeystoreClass::OS_BOUND);
+        } else {
+            let role = roles.first().unwrap_or(&"organization.member");
+            let (by, person) = (principal(root), principal(name));
+            let (changes, _) = app::let_in(&organization, host.head(), &by, &person, role);
+            host.apply(changes);
+            put_on_device(&mut host, name, KeystoreClass::OS_BOUND);
+        }
         for role in *roles {
             host.policy_facts().add_row(RelationRow {
                 id: RelationId::new(format!("r-{name}-{role}")).expect("valid"),
@@ -213,7 +230,19 @@ impl World {
     }
 
     pub fn run(&mut self, person: &str, command: Command) -> Result<Reply, Refusal> {
-        self.host.run(&self.policy, &caller(person), &command)
+        self.run_as(&caller(person), command)
+    }
+
+    /// Runs a command as the app of its caller sends it, with what they write
+    /// signed.
+    pub fn run_as(&mut self, caller: &Caller, command: Command) -> Result<Reply, Refusal> {
+        let command = self.sign(caller, command);
+        self.host.run(&self.policy, caller, &command)
+    }
+
+    pub fn sign(&self, caller: &Caller, command: Command) -> Command {
+        let key = app::device_key(&caller.principal);
+        app::sign(&self.host, self.host.organization(), caller, &key, command)
     }
 
     pub fn ask(&self, person: &str, query: Query) -> Result<Answer, Refusal> {
@@ -279,8 +308,7 @@ impl World {
         now_ms: i64,
         command: Command,
     ) -> Result<Reply, Refusal> {
-        self.host
-            .run(&self.policy, &caller_when(person, now_ms), &command)
+        self.run_as(&caller_when(person, now_ms), command)
     }
 
     /// Sets, or with `None` removes, a limit as Mina, who manages Harbor.
@@ -301,7 +329,7 @@ impl World {
         let commands = for_person(&*backend, &org(HARBOR), command).map_err(LinkRefusal::Home)?;
         let mut reply = Reply::Done;
         for command in &commands {
-            let ran = self.host.run(&self.policy, &at, command);
+            let ran = self.run_as(&at, command.clone());
             reply = ran.map_err(LinkRefusal::Host)?;
         }
         Ok(reply)
@@ -478,6 +506,7 @@ impl World {
             mentions: mentions.iter().map(|mention| (*mention).clone()).collect(),
             attachments: Vec::new(),
             client_id: ClientId::new(format!("c-{}", self.clients)).expect("valid"),
+            signed: None,
         }
     }
 

@@ -799,12 +799,14 @@ fn a_message_deleted_before_it_was_delivered_is_not_delivered() {
     let delete = Command::Delete {
         conversation: conversation("design"),
         seq: gone,
+        signed: None,
     };
     world.run("prn-theo", delete).expect("deleted");
     let edit = Command::Edit {
         conversation: conversation("design"),
         seq: changed,
         body: "lead, look at this".to_string(),
+        signed: None,
     };
     world.run("prn-theo", edit).expect("changed");
     // What was deleted is no longer anyone's to read, the agent included:
@@ -877,6 +879,7 @@ fn a_delivery_that_was_taken_is_taken_though_its_message_is_gone_since() {
     let delete = Command::Delete {
         conversation: conversation("design"),
         seq: asked,
+        signed: None,
     };
     world.run("prn-mina", delete).expect("deleted");
     assert!(world.link("prn-theo").deliver(NOW).is_empty());
@@ -927,10 +930,12 @@ fn an_agent_changes_a_message_only_for_whom_it_wrote_it() {
         conversation: conversation("design"),
         seq,
         body: "changed".to_string(),
+        signed: None,
     };
     let delete = |seq| Command::Delete {
         conversation: conversation("design"),
         seq,
+        signed: None,
     };
     let made_for_another = Err(LinkRefusal::Host(Refusal::Denied(
         DenyReason::MadeForAnother,

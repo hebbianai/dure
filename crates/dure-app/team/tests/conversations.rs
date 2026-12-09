@@ -576,6 +576,7 @@ fn sending_a_message_twice_posts_it_once() {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: ClientId::new(client).expect("valid"),
+        signed: None,
     };
 
     assert_eq!(
@@ -645,10 +646,12 @@ fn only_its_author_edits_a_message_and_only_its_author_or_a_moderator_removes_it
         conversation: general.clone(),
         seq,
         body: body.to_string(),
+        signed: None,
     };
     let delete = Command::Delete {
         conversation: general.clone(),
         seq,
+        signed: None,
     };
     let moderate = Command::Moderate {
         conversation: general.clone(),
@@ -1130,6 +1133,7 @@ fn whoever_may_not_read_a_conversation_learns_nothing_of_its_messages() {
             Command::Delete {
                 conversation: conversation("plans"),
                 seq: gone,
+                signed: None,
             },
         )
         .expect("deleted");
@@ -1151,10 +1155,12 @@ fn whoever_may_not_read_a_conversation_learns_nothing_of_its_messages() {
                 conversation: conversation.clone(),
                 seq,
                 body: "mine now".to_string(),
+                signed: None,
             },
             Command::Delete {
                 conversation: conversation.clone(),
                 seq,
+                signed: None,
             },
             Command::Moderate {
                 conversation: conversation.clone(),
@@ -1178,6 +1184,7 @@ fn whoever_may_not_read_a_conversation_learns_nothing_of_its_messages() {
             conversation: conversation("plans"),
             seq,
             body: "again".to_string(),
+            signed: None,
         };
         assert_eq!(world.run("prn-mina", edit), Err(Refusal::UnknownMessage));
     }

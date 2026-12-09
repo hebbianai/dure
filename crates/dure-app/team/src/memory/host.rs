@@ -511,31 +511,33 @@ impl MemoryHost {
                     }
                     let place = (message.conversation.clone(), message.seq);
                     self.places.insert(message.id.clone(), place.clone());
-                    self.messages.insert(place, message);
+                    self.messages.insert(place, *message);
                 }
                 Change::EditMessage {
                     conversation,
                     seq,
                     body,
                     edited_at_ms,
+                    signed,
                 } => {
                     if let Some(message) = self.messages.get_mut(&(conversation, seq)) {
                         message.body = body;
                         message.edited_at_ms = Some(edited_at_ms);
+                        message.signed = signed;
                     }
                 }
                 Change::DeleteMessage {
                     conversation,
                     seq,
                     deleted_at_ms,
+                    signed,
                 } => {
                     if let Some(message) = self.messages.get_mut(&(conversation.clone(), seq)) {
-                        message.body.clear();
-                        message.reactions.clear();
-                        for file in message.attachments.drain(..) {
-                            self.uploads.remove(&(conversation.clone(), file.id));
+                        for file in &message.attachments {
+                            let file = (conversation.clone(), file.id.clone());
+                            self.uploads.remove(&file);
                         }
-                        message.deleted_at_ms = Some(deleted_at_ms);
+                        message.empty(deleted_at_ms, signed);
                     }
                 }
                 Change::PutUpload(upload) => {
@@ -607,15 +609,33 @@ impl MemoryHost {
                 Change::Purge {
                     conversation,
                     through,
+                    at_ms,
                 } => {
-                    let gone = |at: &ResourceId, seq: u64| at == &conversation && seq <= through;
+                    // How many replies each thread keeps that began before.
+                    let mut go_on: BTreeMap<u64, u32> = BTreeMap::new();
+                    for ((at, seq), message) in &self.messages {
+                        if at == &conversation
+                            && *seq > through
+                            && let Some(root) = message.thread_root.filter(|root| *root <= through)
+                        {
+                            *go_on.entry(root).or_default() += 1;
+                        }
+                    }
+                    let swept = |at: &ResourceId, seq: u64| at == &conversation && seq <= through;
+                    let gone = |at: &ResourceId, seq| swept(at, seq) && !go_on.contains_key(&seq);
                     self.messages.retain(|(at, seq), _| !gone(at, *seq));
                     self.places.retain(|_, (at, seq)| !gone(at, *seq));
+                    for (root, replies) in &go_on {
+                        if let Some(root) = self.messages.get_mut(&(conversation.clone(), *root)) {
+                            root.mark(at_ms);
+                            root.replies = *replies;
+                        }
+                    }
                     self.uploads.retain(|(at, _), upload| {
-                        !upload.attached_to.is_some_and(|seq| gone(at, seq))
+                        !upload.attached_to.is_some_and(|seq| swept(at, seq))
                     });
                     for delivery in &mut self.deliveries {
-                        if gone(&delivery.conversation, delivery.seq) {
+                        if swept(&delivery.conversation, delivery.seq) {
                             delivery.body.clear();
                         }
                     }
@@ -1202,10 +1222,12 @@ impl HostFacts for MemoryHost {
     }
 
     fn seq_before(&self, conversation: &ResourceId, at_ms: i64) -> u64 {
+        let found = self.conversations.get(conversation);
+        let left = found.map_or(0, |found| found.purged_through) + 1;
         let mut through = 0;
         for ((_, seq), message) in self
             .messages
-            .range((conversation.clone(), 0)..=(conversation.clone(), u64::MAX))
+            .range((conversation.clone(), left)..=(conversation.clone(), u64::MAX))
         {
             if message.created_at_ms >= at_ms {
                 break;

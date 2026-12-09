@@ -10,7 +10,7 @@ use dure_team::admission::{
 };
 use dure_team::audit::{AUDIT_WINDOW_MS, AuditRecord, GENESIS, seal, window};
 use dure_team::conversation::{
-    Conversation, ConversationKind, Message, NotDelivered, Range, Visibility, dm_parties,
+    Conversation, ConversationKind, Message, NotDelivered, Range, SignedAs, Visibility, dm_parties,
 };
 use dure_team::frame::Cursor;
 use dure_team::host::{
@@ -21,13 +21,14 @@ use dure_team::id::{
     Action, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
     ResourceId, RoleName,
 };
+use dure_team::identity::{EntryHash, LogHead, MessageSignature, Signature, Version};
 use dure_team::memory::{MemoryHost, PlainCursors};
 use dure_team::policy::{Attested, Context, MAX_SET_ROWS, Policy};
 use dure_team::resource::{ResourceRef, Scope};
 
 use super::support::{
     Both, DEVICE_UNTIL, HARBOR, NOW, caller, device_of, devices, look, org, people, person_row,
-    principal, resource, set_row,
+    principal, resource, set_row, sign,
 };
 
 /// Numbers that look drawn at random and are the same for the same seed.
@@ -250,7 +251,7 @@ impl Script {
     /// Who sends what. Now and then it was sent before, as a client does
     /// that got no answer, and a few of those say something else under the
     /// same client id.
-    fn request(&mut self) -> (Caller, Command) {
+    fn request(&mut self, memory: &MemoryHost) -> (Caller, Command) {
         if !self.sent.is_empty() && self.draw.one_in(10) {
             let (mut asks, mut command) = self.draw.of(&self.sent).clone();
             asks.context.now_ms = self.now_ms;
@@ -273,7 +274,9 @@ impl Script {
             Command::Edit {
                 conversation, seq, ..
             }
-            | Command::Delete { conversation, seq } => self.author(conversation, *seq),
+            | Command::Delete {
+                conversation, seq, ..
+            } => self.author(conversation, *seq),
             Command::Moderate { .. } | Command::SetLimit { .. } => Some(principal("prn-mina")),
             Command::Join { conversation } => self.outsider(conversation),
             Command::Post { conversation, .. }
@@ -291,7 +294,9 @@ impl Script {
             Some(entitled) => entitled,
             None => self.person(),
         };
-        let sent = (self.caller(asks), command);
+        let asks = self.caller(asks);
+        let command = sign(memory, &asks, command);
+        let sent = (asks, command);
         self.sent.push(sent.clone());
         sent
     }
@@ -347,14 +352,20 @@ impl Script {
                     mentions,
                     attachments: Vec::new(),
                     client_id: self.client(),
+                    signed: None,
                 }
             }
             41..45 => Command::Edit {
                 conversation,
                 seq,
                 body: "said better".to_string(),
+                signed: None,
             },
-            45..51 => Command::Delete { conversation, seq },
+            45..51 => Command::Delete {
+                conversation,
+                seq,
+                signed: None,
+            },
             51..59 => Command::Moderate { conversation, seq },
             59..66 => Command::React {
                 conversation,
@@ -390,6 +401,7 @@ impl Script {
                     mentions: Vec::new(),
                     attachments: vec![AttachmentId::new("att-none").expect("an id")],
                     client_id: self.client(),
+                    signed: None,
                 },
                 _ => Command::Unsupported,
             },
@@ -569,7 +581,7 @@ async fn the_same_requests_get_the_same_answers() {
         let mut script = Script::new(seed);
         for step in 0..STEPS {
             script.tick();
-            let (asks, command) = script.request();
+            let (asks, command) = script.request(&both.memory);
             let written = both.memory.written();
             match both.run(&asks, &command).await {
                 Ok(reply) => {
@@ -705,6 +717,25 @@ fn odd_records() -> Vec<Change> {
         }],
         reactions: Vec::new(),
         attachments: Vec::new(),
+        // As large as its author's clock can be, with a signature nobody asks
+        // about: both are kept as they came.
+        device: Some(DeviceId::new("dev-theo").expect("an id")),
+        sent_at_ms: Some(u64::MAX),
+        signed: Some(SignedAs {
+            log: LogHead {
+                seq: i64::MAX as u64,
+                hash: EntryHash::new([3; 32]),
+            },
+            signature: MessageSignature {
+                version: Version {
+                    by: DeviceId::new("dev-theo-2").expect("an id"),
+                    revision: 4,
+                    edited_at_ms: Some(u64::MAX),
+                    deleted_at_ms: None,
+                },
+                value: Signature::new([5; 64]),
+            },
+        }),
     };
     let record = AuditRecord {
         at_ms: NOW,
@@ -726,7 +757,7 @@ fn odd_records() -> Vec<Change> {
     };
     let written = [
         Change::PutConversation(channel),
-        Change::AppendMessage(message),
+        Change::AppendMessage(Box::new(message)),
         counted,
         Change::Audit(seal(1, GENESIS, record)),
     ];

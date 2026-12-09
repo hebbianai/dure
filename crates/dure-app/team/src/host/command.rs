@@ -5,10 +5,11 @@ use std::borrow::Cow;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::log::Happened;
+use super::signed::{SignedDelete, SignedEdit, SignedPost};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::audit::AuditEntry;
 use crate::conversation::{
-    Conversation, Delivery, DeliveryState, Message, NotDelivered, Visibility,
+    Conversation, Delivery, DeliveryState, Message, NotDelivered, SignedAs, Visibility,
 };
 use crate::file::{Received, Upload};
 use crate::id::{
@@ -199,6 +200,10 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<AttachmentId>,
         client_id: ClientId,
+        /// The author's signature. In a team organization every person's
+        /// message has one, and an agent's has none.
+        #[serde(flatten)]
+        signed: Option<SignedPost>,
     },
     /// Records a file whose bytes the host's adapter received for a
     /// conversation. No document is this command: only the adapter that
@@ -215,10 +220,16 @@ pub enum Command {
         conversation: ResourceId,
         seq: u64,
         body: String,
+        /// As for a post.
+        #[serde(flatten)]
+        signed: Option<SignedEdit>,
     },
     Delete {
         conversation: ResourceId,
         seq: u64,
+        /// As for a post.
+        #[serde(flatten)]
+        signed: Option<SignedDelete>,
     },
     /// Removes someone else's message, as a moderator.
     Moderate {
@@ -531,6 +542,11 @@ pub enum Refusal {
     /// invite where a member asks or changes something. The use is counted
     /// all the same.
     KindNotAllowed,
+    /// An edit or a deletion is not the next version of its message, which is
+    /// at this one: someone was faster, or the app missed some.
+    EditOutOfOrder {
+        revision: u64,
+    },
     /// What the caller's device confirmed names another client id than the
     /// command does ([`Command::client_id`]).
     ClientIdMismatch,
@@ -650,19 +666,25 @@ pub enum Change {
     /// Appends the message, makes its sequence number the conversation's
     /// newest, counts it on the message it replies to, and records that it
     /// carries its files.
-    AppendMessage(Message),
+    AppendMessage(Box<Message>),
     EditMessage {
         conversation: ResourceId,
         seq: u64,
         body: String,
         edited_at_ms: i64,
+        /// The signature in the place of the one it had.
+        signed: Option<SignedAs>,
     },
-    /// Empties the body, drops the message's reactions and its files with
-    /// their bytes, and marks it deleted. Its place stays.
+    /// Takes away what the message said and whom it named, its reactions, its
+    /// files with their bytes and the time it was sent, and marks it deleted
+    /// ([`Message::empty`]). Its place stays, and so does what names it.
     DeleteMessage {
         conversation: ResourceId,
         seq: u64,
         deleted_at_ms: i64,
+        /// The author's signature on the deletion, in the place of the one
+        /// the message had. `None` when a moderator removed it.
+        signed: Option<SignedAs>,
     },
     /// Keeps a file that was received, with its bytes.
     PutUpload(Upload),
@@ -715,9 +737,15 @@ pub enum Change {
     /// delivery made of one of them loses its copy of the text and stays
     /// as a record: an agent's turn may still name it as what it started
     /// with.
+    ///
+    /// The first message of a thread that has a reply beyond `through` is not
+    /// removed. A mark of it stays ([`Message::mark`]), with who follows the
+    /// thread, until a purge takes the last reply: what people sign of a
+    /// reply names that message, and whoever wrote one can always delete it.
     Purge {
         conversation: ResourceId,
         through: u64,
+        at_ms: i64,
     },
     /// Removes a file no message carries, with its bytes.
     DropUpload {

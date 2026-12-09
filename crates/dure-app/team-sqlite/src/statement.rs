@@ -92,7 +92,7 @@ macro_rules! message_where {
         concat!(
             "SELECT id, conversation, seq, thread_root, author, on_behalf_of, body, mentions,
                     client_id, created_at_ms, edited_at_ms, deleted_at_ms, replies,
-                    not_delivered, reactions
+                    not_delivered, reactions, device, sent_at_ms, signed
              FROM message WHERE ",
             $condition
         )
@@ -204,15 +204,19 @@ statements! {
     ADD_MESSAGE =
         "INSERT INTO message (id, conversation, seq, thread_root, author, on_behalf_of, body,
                               mentions, client_id, created_at_ms, edited_at_ms, deleted_at_ms,
-                              replies, not_delivered, reactions)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)";
+                              replies, not_delivered, reactions, device, sent_at_ms, signed)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 ?18)";
     /// Only the message after the newest one becomes the newest.
     MOVE_LAST_SEQ = "UPDATE conversation SET last_seq = ?2 WHERE id = ?1 AND last_seq = ?2 - 1";
     COUNT_REPLY = "UPDATE message SET replies = replies + 1 WHERE conversation = ?1 AND seq = ?2";
     EDIT_MESSAGE =
-        "UPDATE message SET body = ?3, edited_at_ms = ?4 WHERE conversation = ?1 AND seq = ?2";
+        "UPDATE message SET body = ?3, edited_at_ms = ?4, signed = ?5
+         WHERE conversation = ?1 AND seq = ?2";
     DELETE_MESSAGE =
-        "UPDATE message SET body = '', reactions = '[]', deleted_at_ms = ?3
+        "UPDATE message SET body = '', mentions = '[]', reactions = '[]', deleted_at_ms = ?3,
+                            sent_at_ms = NULL,
+                            signed = ?4
          WHERE conversation = ?1 AND seq = ?2";
     SET_REACTIONS = "UPDATE message SET reactions = ?3 WHERE conversation = ?1 AND seq = ?2";
 

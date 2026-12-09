@@ -173,6 +173,7 @@ impl<'a> Draft<'a> {
                 mentions,
                 attachments,
                 client_id,
+                signed,
             } => {
                 let posting = Posting {
                     conversation,
@@ -181,6 +182,7 @@ impl<'a> Draft<'a> {
                     mentions,
                     attachments,
                     client_id,
+                    signed: signed.as_ref(),
                 };
                 self.post(&self.host.asked(self.caller)?, &posting)
             }
@@ -188,15 +190,18 @@ impl<'a> Draft<'a> {
                 conversation,
                 seq,
                 body,
-            } => self.edit(&self.host.asked(self.caller)?, conversation, *seq, body),
-            Command::Delete { conversation, seq } => self.remove(
-                &self.actor()?,
+                signed,
+            } => {
+                let asked = self.host.asked(self.caller)?;
+                self.edit(&asked, conversation, *seq, body, signed.as_ref())
+            }
+            Command::Delete {
                 conversation,
-                *seq,
-                action::MESSAGE_DELETE_OWN,
-            ),
+                seq,
+                signed,
+            } => self.delete(&self.actor()?, conversation, *seq, signed.as_ref()),
             Command::Moderate { conversation, seq } => {
-                self.remove(&self.actor()?, conversation, *seq, action::MESSAGE_MODERATE)
+                self.moderate(&self.actor()?, conversation, *seq)
             }
             Command::Upload {
                 conversation,

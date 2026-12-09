@@ -10,6 +10,7 @@ use dure_team::host::{
     MAX_EVENTS, MAX_EVENTS_BYTES, Query, Refusal, Reply, Watched,
 };
 use dure_team::id::{ClientId, DeviceId, OrgId, PrincipalKind};
+use dure_team::identity::Signature;
 use dure_team::memory::{LinkRefusal, PlainCursors};
 use dure_team::policy::DenyReason;
 use dure_team::principal::{PrincipalFacts, Standing};
@@ -135,6 +136,7 @@ fn an_event_is_the_record_as_it_is_when_it_is_sent() {
         conversation: conversation("general"),
         seq,
         body: "the code is 5678".to_string(),
+        signed: None,
     };
     assert_eq!(world.run("prn-mina", edit), Ok(Reply::Done));
     assert_eq!(
@@ -148,6 +150,7 @@ fn an_event_is_the_record_as_it_is_when_it_is_sent() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq,
+        signed: None,
     };
     assert_eq!(world.run("prn-mina", delete), Ok(Reply::Done));
     // Whoever watches after the delete is told three things happened to a
@@ -315,6 +318,7 @@ fn a_reaction_is_told_as_the_message_s_reactions_are_when_it_is_sent() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq: 1,
+        signed: None,
     };
     world.run("prn-mina", delete).expect("deleted");
     assert_eq!(
@@ -709,6 +713,9 @@ fn a_watch_shows_nothing_of_what_the_watcher_may_not_see() {
                 if let Event::Posted(message) = event {
                     message.id = conversation("msg");
                     message.client_id = ClientId::new("c").expect("an id");
+                    // It covers the client id.
+                    let signed = message.signed.as_mut().expect("a person's");
+                    signed.signature.value = Signature::new([0; 64]);
                 }
             }
             cursor = Some(page.cursor.clone());
@@ -796,6 +803,7 @@ fn a_page_holds_as_many_events_as_can_be_sent() {
         seq: huge,
         body: "x".repeat(1024 * 1024),
         edited_at_ms: NOW,
+        signed: None,
     }]);
     let page = world.watch("prn-theo", from, MAX_EVENTS);
     assert_eq!((page.events.len(), page.more), (1, true));
