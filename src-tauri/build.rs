@@ -151,6 +151,12 @@ fn main() {
             "watch",
             "watch_stop",
             "hello",
+            "invite",
+            "invites",
+            "cancel_invite",
+            "waiting",
+            "admit",
+            "refuse",
         ])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
     tauri_build::try_build(

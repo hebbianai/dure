@@ -45,6 +45,9 @@ use super::reading::{
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
 
+#[path = "join_commands.rs"]
+mod join_commands;
+
 /// The plugin's name.
 pub(crate) const NAME: &str = "team";
 
@@ -1628,7 +1631,13 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             told,
             watch,
             watch_stop,
-            hello
+            hello,
+            join_commands::invite,
+            join_commands::invites,
+            join_commands::cancel_invite,
+            join_commands::waiting,
+            join_commands::admit,
+            join_commands::refuse
         ])
         .setup(move |app, _api| {
             app.manage(TeamState::new(root));
