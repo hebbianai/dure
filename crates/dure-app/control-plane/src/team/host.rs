@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use dure_team::frame::Cursor;
 use dure_team::host::{
     Answer, Caller, Change, Command, Effect, Founding, Greeted, Host, HostFacts, HostFrame,
-    IdSource, JoinerFrame, Joining, Query, Refusal, Reply, Route, SEAL_WITHIN_MS, Served, Watched,
-    found, greeted, join, opened, serve_query,
+    IdSource, JoinerFrame, Joining, MAX_EVENTS, Query, Refusal, Reply, Route, SEAL_WITHIN_MS,
+    Served, Watched, found, greeted, join, opened, serve_query,
 };
 use dure_team::id::{ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId};
 use dure_team::identity::{Credential, Opener, Session};
@@ -19,7 +20,7 @@ use dure_team_sqlite::{Ports, StoreError, Stored, TeamStore};
 use super::attested::SignedCommand;
 use super::home::{self, NotKept, TeamHome};
 use super::ports::{Clock, HostKeys, stand_in};
-use super::watch::{Closer, CursorKey, Wake};
+use super::watch::{Closer, CursorKey, SealedCursors, Wake};
 use crate::ControlPlaneError;
 use crate::phone_hub::HostLock;
 
@@ -49,7 +50,7 @@ pub(crate) struct TeamHost {
     /// runs. Each store's hook asks it after its commit.
     closer: Arc<Mutex<Option<Closer>>>,
     /// What seals the cursors of this hosting's watches.
-    cursors: CursorKey,
+    cursors: Arc<CursorKey>,
 }
 
 /// How many organizations one host keeps at most, unsealed ones included.
@@ -185,7 +186,7 @@ impl TeamHost {
             changing: tokio::sync::Mutex::new(()),
             wakes: Mutex::new(BTreeMap::new()),
             closer: Arc::new(Mutex::new(None)),
-            cursors: CursorKey::new(),
+            cursors: Arc::new(CursorKey::new()),
         }
     }
 
@@ -202,13 +203,9 @@ impl TeamHost {
     }
 
     /// What seals this hosting's watch cursors.
+    #[cfg(test)]
     pub(crate) fn cursors(&self) -> &CursorKey {
         &self.cursors
-    }
-
-    /// The time, as this host reads it.
-    pub(crate) fn now_ms(&self) -> i64 {
-        (self.clock)()
     }
 
     /// What each store of `organization` is given: the keys members sign
@@ -246,6 +243,7 @@ impl TeamHost {
         Ports {
             stored: Box::new(stored),
             keys: Box::new(HostKeys),
+            cursors: Box::new(SealedCursors(Arc::clone(&self.cursors))),
             route,
         }
     }
@@ -683,30 +681,23 @@ impl TeamHost {
         Ok(greeted.map(drop))
     }
 
-    /// One page of what `who` may see of `organization` after `after`, read
-    /// in one snapshot with where it stands: a member removed by then is
-    /// refused, and never shown what was logged after.
+    /// One page of what `who` may see of `organization` since `cursor`,
+    /// read in one snapshot with where it stands: a member removed by then
+    /// is refused, and never shown what was logged after.
     pub(crate) async fn watch_page(
         &self,
         organization: &OrgId,
         who: Proven,
-        after: u64,
-        limit: usize,
+        cursor: Option<Cursor>,
     ) -> Result<Result<Watched, Refusal>, TeamHostError> {
+        let limit = MAX_EVENTS;
         let answer = self
-            .ask(organization, who, Query::Watch { after, limit })
+            .ask(organization, who, Query::Watch { cursor, limit })
             .await?;
         Ok(answer.map(|answer| match answer {
             Answer::Watched(watched) => watched,
             other => unreachable!("a watch is answered with what was watched: {other:?}"),
         }))
-    }
-
-    /// The number of the newest entry of `organization`'s log: where a first
-    /// watch begins.
-    pub(crate) async fn log_head(&self, organization: &OrgId) -> Result<u64, TeamHostError> {
-        let store = self.store(organization).await?;
-        look(&store, |facts| facts.log_head()).await
     }
 
     /// Answers one query in `organization`, or says why not.

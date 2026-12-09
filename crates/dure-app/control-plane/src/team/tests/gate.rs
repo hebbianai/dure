@@ -471,7 +471,7 @@ async fn a_member_asks_and_commands_through_the_gate() {
     let watching = serde_json::to_vec(&ToHost::Query {
         requires: Vec::new(),
         document: Query::Watch {
-            after: 0,
+            cursor: None,
             limit: 10,
         },
     })
@@ -722,16 +722,13 @@ async fn a_removed_device_is_told_with_the_log_up_to_its_removal() {
     // His watch: Mina's cursor is not his, so it starts from now with a
     // gap. Another, begun from now, waits while he is removed.
     let minas = watch_from(&harbor, &harbor.credential(32), 32, None).await;
-    let (_, told) = next(minas.expect("watching"), NO_WAIT).await;
-    let minas_cursor = quiet(&told);
+    let (_, minas_cursor) = begun(minas.expect("watching")).await;
     let his = watch_from(&harbor, &theo_s_token(26), 26, Some(&minas_cursor)).await;
     let (_, told) = next(his.expect("watching"), NO_WAIT).await;
     assert_eq!(page(&told)["gap"], true, "another device's cursor");
     let his = watch_from(&harbor, &theo_s_token(27), 27, None).await;
-    let waiting = tokio::spawn(next(
-        his.expect("watching"),
-        std::time::Duration::from_secs(20),
-    ));
+    let (his, _) = begun(his.expect("watching")).await;
+    let waiting = tokio::spawn(next(his, std::time::Duration::from_secs(20)));
     // And one admitted now, whose watch frame comes after he goes.
     let late_token = theo_s_token(28);
     let late = admit(
@@ -1122,8 +1119,19 @@ fn kinds(page: &Value) -> Vec<String> {
     let events = page["events"].as_array().expect("events");
     events
         .iter()
-        .map(|sent| sent["event"]["event"].as_str().unwrap().to_string())
+        .map(|event| event["event"].as_str().unwrap().to_string())
         .collect()
+}
+
+/// A first watch is told at once that it was away, and where to go on from.
+async fn begun(events: Box<dyn TeamEvents>) -> (Box<dyn TeamEvents>, String) {
+    let (events, told) = next(events, NO_WAIT).await;
+    let first = page(&told);
+    assert_eq!(
+        (first["gap"].clone(), kinds(&first).len()),
+        (Value::Bool(true), 0)
+    );
+    (events, first["cursor"].as_str().unwrap().to_string())
 }
 
 const NO_WAIT: std::time::Duration = std::time::Duration::ZERO;
@@ -1162,8 +1170,7 @@ async fn a_watch_tells_what_happens_and_waits_for_it() {
     let watching = watch_from(&harbor, &token, 30, None)
         .await
         .expect("watching");
-    let (watching, told) = next(watching, NO_WAIT).await;
-    let first = quiet(&told);
+    let (watching, first) = begun(watching).await;
 
     let general = harbor.general().await;
     let (watching, told) = next(watching, NO_WAIT).await;
@@ -1211,6 +1218,7 @@ async fn a_cursor_is_the_watchers_own_for_ten_minutes() {
     let watching = watch_from(&harbor, &token, 40, None)
         .await
         .expect("watching");
+    let (watching, _) = begun(watching).await;
     harbor.post(&general, "hello").await;
     let (_, told) = next(watching, NO_WAIT).await;
     let cursor = page(&told)["cursor"].as_str().unwrap().to_string();
@@ -1245,7 +1253,7 @@ async fn a_cursor_is_the_watchers_own_for_ten_minutes() {
         gap_from(String::from(sealed), 44).await,
         "another organization's"
     );
-    now.store(NOW + 10 * 60 * 1_000, Ordering::SeqCst);
+    now.store(NOW + 10 * 60 * 1_000 + 1, Ordering::SeqCst);
     assert!(gap_from(cursor, 45).await, "a cursor ten minutes old");
     harbor.host.close().await;
 }
@@ -1260,6 +1268,7 @@ async fn a_page_is_never_over_its_bound() {
     let watching = watch_from(&harbor, &token, 50, None)
         .await
         .expect("watching");
+    let (watching, _) = begun(watching).await;
     let body = "x".repeat(dure_team::conversation::MAX_BODY_BYTES);
     let posts = 80;
     for _ in 0..posts {

@@ -133,6 +133,7 @@ fn quiet_ports() -> Ports {
     Ports {
         stored: Box::new(|_| {}),
         keys: Box::new(NoKeys),
+        cursors: Box::new(dure_team::memory::PlainCursors),
         route: route(),
     }
 }

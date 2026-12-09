@@ -15,19 +15,15 @@ use dure_phone_hub::team_gate::{
     TeamPlace,
 };
 use dure_team::frame::{Cursor, FromHost, ToHost};
-use dure_team::host::{JoinerFrame, Query, Refusal, Sent, speaks};
+use dure_team::host::{JoinerFrame, Query, Refusal, Watched, speaks};
 use dure_team::id::{ClientId, DeviceId, InviteId, OrgId, PrincipalId};
 use dure_team::identity::{Credential, HostFingerprint, Session};
-use dure_team::policy::MAX_PAGE;
 use serde::Serialize;
 use tokio::runtime::Handle;
 
 use super::attested::SignedCommand;
 use super::host::{Admitted, DeviceClass, Proven, TeamHost};
-use super::watch::{Wake, watcher};
-
-/// How long a cursor is taken after the host gave it (D0 9.2).
-const CURSOR_LASTS_MS: i64 = 10 * 60 * 1_000;
+use super::watch::Wake;
 
 /// The gate of the organizations this backend hosts.
 pub(crate) struct Gate {
@@ -321,30 +317,13 @@ impl TeamCaller for Member {
             }
             Err(error) => return Err(bytes_of(unavailable(&error))),
         }
-        // A cursor this host gave this very device, less than ten minutes
-        // ago, goes on where it was. Any other is no cursor of the
-        // watcher's: it starts from now, and is told it missed some.
-        let now_ms = host.now_ms();
-        let watcher = watcher(organization, &self.principal, Some(&self.device));
-        let kept = cursor.as_ref().and_then(|cursor| {
-            let (seq, given_ms) = host.cursors().open_for(&watcher, cursor)?;
-            let age = now_ms.checked_sub(given_ms)?;
-            (0..CURSOR_LASTS_MS).contains(&age).then_some(seq)
-        });
-        let (after, gap) = match kept {
-            Some(after) => (after, false),
-            None => match connection.runtime.block_on(host.log_head(organization)) {
-                Ok(head) => (head, cursor.is_some()),
-                Err(error) => return Err(bytes_of(unavailable(&error))),
-            },
-        };
+        // The cursor is the core's to open, for this very watcher: one
+        // that does not open, or is too old, starts from now with a gap.
         Ok(Box::new(Watching {
             connection: connection.clone(),
             who: self.proven(),
-            device: self.device.clone(),
             wake: host.wake(organization),
-            after,
-            gap,
+            cursor,
             refused: None,
         }))
     }
@@ -354,43 +333,15 @@ impl TeamCaller for Member {
 struct Watching {
     connection: Connection,
     who: Proven,
-    device: DeviceId,
     wake: Arc<Wake>,
-    /// Where the next page begins in the organization's log.
-    after: u64,
-    /// Whether the next page must say that entries were passed over.
-    gap: bool,
+    /// Where the watch goes on from: the cursor of the last answer, or the
+    /// one the watcher began with.
+    cursor: Option<Cursor>,
     /// Why the watch ended, given again every time it is asked.
     refused: Option<Refusal>,
 }
 
-/// A page of a watch, as the member's app reads it: the core's page, with
-/// the host's sealed cursor in place of the log's number.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Page<'a> {
-    gap: bool,
-    events: &'a [Sent],
-    cursor: &'a Cursor,
-    more: bool,
-}
-
-/// How many log entries a page asks for first. One that does not fit in
-/// [`MAX_WATCHED_BYTES`] asks for half as many.
-const PAGE_ENTRIES: usize = MAX_PAGE;
-
 impl Watching {
-    fn cursor(&self, seq: u64) -> Cursor {
-        let connection = &self.connection;
-        let now_ms = connection.host.now_ms();
-        let organization = &connection.organization;
-        connection.host.cursors().seal_for(
-            &watcher(organization, &self.who.principal, Some(&self.device)),
-            seq,
-            now_ms,
-        )
-    }
-
     /// Ends the watch with `refusal`, here and every time after.
     fn end(&mut self, refusal: Refusal) -> Reply {
         let answer = refused(&refusal);
@@ -398,52 +349,23 @@ impl Watching {
         answer
     }
 
-    /// The next page with something to tell, if there is one now. Its
-    /// events and where the watcher stands are read in one snapshot.
-    fn page(&mut self) -> Result<Option<Reply>, Reply> {
-        let mut entries = PAGE_ENTRIES;
-        loop {
-            let connection = &self.connection;
-            let read = connection.runtime.block_on(connection.host.watch_page(
-                &connection.organization,
-                self.who.clone(),
-                self.after,
-                entries,
-            ));
-            let watched = match read {
-                Ok(Ok(watched)) => watched,
-                Ok(Err(refusal)) => return Err(self.end(refusal)),
-                Err(error) => return Err(unavailable(&error)),
-            };
-            let gap = watched.gap || self.gap;
-            if watched.events.is_empty() && !gap {
-                // Nothing this watcher may see: it goes on past it.
-                let passed = watched.next != self.after;
-                self.after = watched.next;
-                if passed && watched.more {
-                    continue;
-                }
-                return Ok(None);
+    /// What the watcher may see now since its cursor, and the cursor to go
+    /// on from: the core reads both in one snapshot with where the watcher
+    /// stands, and fills the page within its bound.
+    fn ask(&mut self) -> Result<Watched, Reply> {
+        let connection = &self.connection;
+        let read = connection.runtime.block_on(connection.host.watch_page(
+            &connection.organization,
+            self.who.clone(),
+            self.cursor.clone(),
+        ));
+        match read {
+            Ok(Ok(watched)) => {
+                self.cursor = Some(watched.cursor.clone());
+                Ok(watched)
             }
-            let cursor = self.cursor(watched.next);
-            let page = Page {
-                gap,
-                events: &watched.events,
-                cursor: &cursor,
-                more: watched.more,
-            };
-            let bytes = frame_bytes(&FromHost::<_, ()>::Watched { document: page });
-            if bytes.len() > MAX_WATCHED_BYTES {
-                if entries == 1 {
-                    // One entry alone is over the bound (D0 9.5).
-                    return Err(self.end(Refusal::TooLarge));
-                }
-                entries = (entries / 2).max(1);
-                continue;
-            }
-            self.after = watched.next;
-            self.gap = false;
-            return Ok(Some(Reply::Frame(bytes)));
+            Ok(Err(refusal)) => Err(self.end(refusal)),
+            Err(error) => Err(unavailable(&error)),
         }
     }
 }
@@ -455,17 +377,26 @@ impl TeamEvents for Watching {
         }
         let until = Instant::now() + wait;
         loop {
-            // Read before the page, so that what is stored while it is read
-            // wakes the wait below.
+            // Read before asking, so that what is stored while the page is
+            // read wakes the wait below.
             let seen = self.wake.count();
-            match self.page() {
-                Ok(Some(page)) => return page,
-                Ok(None) => {}
+            let watched = match self.ask() {
+                Ok(watched) => watched,
                 Err(ended) => return ended,
+            };
+            if watched.gap || !watched.events.is_empty() {
+                let page = frame_bytes(&FromHost::<_, ()>::Watched { document: &watched });
+                // The core keeps a page within its bound; one over it is no
+                // page this host writes.
+                if page.len() > MAX_WATCHED_BYTES {
+                    return self.end(Refusal::TooLarge);
+                }
+                return Reply::Frame(page);
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                let cursor = self.cursor(self.after);
+                // Asked again just now, so the cursor is fresh.
+                let cursor = watched.cursor;
                 return frame(&FromHost::<(), ()>::Quiet { cursor });
             }
             self.wake.wait_past(seen, left);

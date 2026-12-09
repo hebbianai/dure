@@ -183,6 +183,7 @@ async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
         let ports = Ports {
             stored: Box::new(|_| {}),
             keys: Box::new(NoKeys),
+            cursors: Box::new(dure_team::memory::PlainCursors),
             route: Route {
                 server_id: "test".to_string(),
                 relay: relay.clone(),

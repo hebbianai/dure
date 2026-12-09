@@ -8,6 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use dure_team::frame::Cursor;
+use dure_team::host::{CursorAt, CursorFor, Cursors};
 use dure_team::id::{DeviceId, OrgId};
 use ring::aead;
 use ring::rand::{SecureRandom as _, SystemRandom};
@@ -139,6 +140,23 @@ fn associated(watcher: &[u8]) -> Vec<u8> {
     data.push(CURSOR_VERSION);
     data.extend_from_slice(watcher);
     data
+}
+
+/// The core's port for a store's cursors: this host's key, shared by every
+/// organization it hosts, each cursor bound to its own watcher.
+pub(crate) struct SealedCursors(pub(crate) Arc<CursorKey>);
+
+impl Cursors for SealedCursors {
+    fn seal(&self, watcher: &CursorFor<'_>, at: CursorAt) -> Cursor {
+        let bytes = self::watcher(watcher.organization, watcher.principal, watcher.device);
+        self.0.seal_for(&bytes, at.seq, at.at_ms)
+    }
+
+    fn open(&self, watcher: &CursorFor<'_>, cursor: &Cursor) -> Option<CursorAt> {
+        let bytes = self::watcher(watcher.organization, watcher.principal, watcher.device);
+        let (seq, at_ms) = self.0.open_for(&bytes, cursor)?;
+        Some(CursorAt { seq, at_ms })
+    }
 }
 
 /// Whose watch a cursor is, as bytes: the organization, the principal and
