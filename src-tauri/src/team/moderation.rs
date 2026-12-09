@@ -38,14 +38,9 @@ impl DeviceClient {
             // A log that stops short, or another one, judges nothing.
             Reading::Broken { .. } | Reading::Conflict { .. } => return Err(unsignable()),
         }
-        let mut place = self.conversation(kept, conversation)?;
+        let place = self.conversation(kept, conversation)?;
         if self.place_is_held_otherwise(kept, &place)? {
             return Err(unsignable());
-        }
-        // A channel the host lists by no name it can keep is named by its
-        // id: no name keeps an owner from taking its messages down.
-        if place.name.is_none() {
-            place.name = Some(place.id.as_str().to_owned());
         }
         let mut said = None;
         let told = |failed: Failed, said: Option<_>| match said {

@@ -191,7 +191,14 @@ fn an_agent_s_message_and_a_reply_are_taken_down_too() {
     assert_eq!(sent(&host)[3]["do"], "moderate");
 
     let root = signed(&organization, &general, organization.head(), 7, "ok", None);
-    let reply = signed(&organization, &general, organization.head(), 8, "spam", Some(&root));
+    let reply = signed(
+        &organization,
+        &general,
+        organization.head(),
+        8,
+        "spam",
+        Some(&root),
+    );
     host.then(opens(7, page(&[])));
     host.then(opens(8, messages_page(vec![root])));
     host.then(opens(9, messages_page(vec![reply.clone()])));
@@ -201,7 +208,10 @@ fn an_agent_s_message_and_a_reply_are_taken_down_too() {
         .unwrap();
     let sent = sent(&host);
     assert_eq!(sent[2]["read"], "thread");
-    assert_eq!((&sent[3]["do"], &sent[3]["seq"]), (&json!("moderate"), &json!(8)));
+    assert_eq!(
+        (&sent[3]["do"], &sent[3]["seq"]),
+        (&json!("moderate"), &json!(8))
+    );
 }
 
 #[test]
