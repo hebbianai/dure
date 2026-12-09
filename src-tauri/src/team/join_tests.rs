@@ -852,6 +852,41 @@ fn a_join_is_not_admitted_before_it_is_active_and_revealed() {
     step(&zoe.client, &state, record.id(), NOW).unwrap();
     assert!(!again(&zoe, &record).joining().admitted);
     assert_eq!(zoe.host.seen().len(), 1);
+
+    // Answered, and its random never taken: a host that says active with a
+    // certificate all the same admits nobody.
+    let zoe = self::zoe();
+    let record = waiting_join(&organization, &zoe, &state);
+    let answer = answer_of(&organization, record.joining(), Random::new([4; 32]));
+    zoe.host.then(opens(
+        1,
+        hello(&organization, Standing::Pending, Some(answer), None),
+    ));
+    zoe.host.then(lost());
+    step(&zoe.client, &state, record.id(), NOW).unwrap();
+    let unrevealed = organization.next(Change::Member {
+        by: principal(OWNER),
+        member: Certified {
+            principal: principal("prn-zoe"),
+            person_key: record.joining().person_key,
+            role: RoleName::new(role::ORGANIZATION_MEMBER).unwrap(),
+            handle: Handle::new("zoe").unwrap(),
+            display_name: "Zoe".into(),
+        },
+    });
+    let mut with_it = organization.log.clone();
+    with_it.push(unrevealed.clone());
+    let _ = zoe.host.seen();
+    zoe.host.then(opens(
+        3,
+        hello(&organization, Standing::Active, None, Some(unrevealed)),
+    ));
+    zoe.host.then(lost());
+    zoe.host.then(opens(5, page(&with_it)));
+    step(&zoe.client, &state, record.id(), NOW).unwrap();
+    assert!(!again(&zoe, &record).joining().admitted);
+    // The hello and the reveal sent again; no log was read for it.
+    assert_eq!(zoe.host.seen().len(), 2);
 }
 
 /// A log that shows Zoe removed ends her join, and keeps it: the link it
