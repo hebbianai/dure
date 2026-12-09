@@ -1,7 +1,7 @@
 //! What a document must say, whatever its sender left out.
 
 use serde::de::Error;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 /// Reads a field that a document must state, though what it states may be
@@ -25,6 +25,12 @@ where
     T: Deserialize<'de>,
 {
     T::deserialize(deserializer)
+}
+
+/// How many bytes `value` is written in. What cannot be written is larger than
+/// any bound.
+pub(crate) fn written_bytes<T: Serialize>(value: &T) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX / 2, |written| written.len())
 }
 
 /// Decodes a document that says what it is under `tag` and carries the
