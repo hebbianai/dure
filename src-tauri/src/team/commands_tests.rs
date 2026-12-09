@@ -1456,6 +1456,8 @@ fn a_reset_asks_the_person_only_for_a_memory_that_does_not_hold() {
     std::fs::remove_file(journal).unwrap();
     let told = reset(&device, kept, |_, request| {
         assert!(matches!(request.action, Action::ResetMemory));
+        // The workspace by the name the record keeps.
+        assert_eq!(request.workspace, "Harbor");
         Err(PresenceError::Cancelled)
     })
     .unwrap_err();

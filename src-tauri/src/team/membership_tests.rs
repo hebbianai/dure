@@ -1049,3 +1049,42 @@ fn a_revoked_on_another_history_is_decided_by_the_log_from_its_first_entry() {
     );
     assert_eq!(kept(&organization), None);
 }
+
+#[test]
+fn a_managed_change_is_judged_by_the_record_s_name_and_a_log_read_to_the_end() {
+    let organization = Organization::new();
+    let kept = &organization.member.kept;
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    let client = client(&organization.member, &host);
+    // Before a reading reaches the host's end, nothing is judged.
+    let failed = client.with_sealed_state(kept, |_| ()).unwrap_err();
+    assert_eq!(failed.error, ClientError::Unsignable);
+    assert_eq!(client.follow(kept), Ok(Reading::Read { head: 2 }));
+    let (name, head) = client
+        .with_sealed_state(kept, |state| (state.name.to_owned(), state.log.head()))
+        .unwrap();
+    assert_eq!(name, "Harbor");
+    let followed = client.followed(kept).unwrap();
+    assert_eq!(head, lock(&followed).log.head());
+    // While a change is judged, readings go on: the log is not held.
+    client
+        .with_sealed_state(kept, |_| assert!(followed.try_lock().is_ok()))
+        .unwrap();
+    // Another program saved what it saw: nothing is judged until the log is
+    // read again with it.
+    organization
+        .member
+        .organizations
+        .update_progress(kept, |progress| {
+            progress.seen = dure_team::identity::Seen::default()
+        })
+        .unwrap();
+    let failed = client.with_sealed_state(kept, |_| ()).unwrap_err();
+    assert_eq!(failed.error, ClientError::Unsignable);
+    host.then(opens(2, page(&[])));
+    client.follow(kept).unwrap();
+    client.with_sealed_state(kept, |_| ()).unwrap();
+}

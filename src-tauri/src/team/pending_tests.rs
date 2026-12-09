@@ -1001,7 +1001,9 @@ fn a_reset_of_a_tampered_memory_leaves_unsent_changes_and_floors_and_still_refus
     assert_eq!(client.all_unsent(kept).unwrap().len(), 1);
     let client_id = ClientId::new("c-6").unwrap();
     assert_eq!(
-        client.floor(kept, &mine(&organization, &client_id)).unwrap(),
+        client
+            .floor(kept, &mine(&organization, &client_id))
+            .unwrap(),
         Some(1)
     );
     // A host serving the message as before the edit is still refused.

@@ -26,6 +26,7 @@ use serde_json::Value;
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::keys::OrganizationKeys;
 use super::lock;
+use super::management::SealedState;
 use super::reading::heard;
 use super::record::{Joined, Kept};
 
@@ -472,6 +473,43 @@ impl DeviceClient {
             return Ok(None);
         }
         Ok(Some(followed.log.seen().gone().copied().collect()))
+    }
+
+    /// What the app's sealed record of `kept` says, as a change it manages
+    /// is judged by: the organization's name, and the membership log as this
+    /// app followed it, with what it has seen. Only once a reading in this
+    /// process reached the host's end, and with what the record has seen
+    /// now: a rule judged on a log that stopped at a page that failed, or
+    /// that does not know whom another program saw go, could let through
+    /// what it should not. Reading the log again settles both. `then` gets
+    /// a copy of the log as it stood, so the system's prompt it may wait on
+    /// holds up no reading; the host judges the change again on its own log.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "#1422's owner moderation route calls it")
+    )]
+    pub(super) fn with_sealed_state<T>(
+        &self,
+        kept: &Kept,
+        then: impl FnOnce(SealedState<'_>) -> T,
+    ) -> Result<T, Failed> {
+        let current = self
+            .organizations
+            .find(&kept.joined().organization)
+            .map_err(ClientError::from)?
+            .ok_or(ClientError::Record(super::record::RecordError::Missing))?;
+        let log = {
+            let followed = self.followed(kept)?;
+            let followed = lock(&followed);
+            if !followed.read_through || current.joined().progress.seen != followed.began_with {
+                return Err(ClientError::Unsignable.into());
+            }
+            followed.log.clone()
+        };
+        Ok(then(SealedState {
+            name: &current.joined().name,
+            log: &log,
+        }))
     }
 
     /// The log this app follows for `kept`, read with what the record has
