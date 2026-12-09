@@ -103,6 +103,7 @@ function channels(withWorkspace = true): TeamChannelsSnapshot {
 
 function channelActions(): TeamChannelsActions {
 	return {
+		show: vi.fn(),
 		post: vi.fn(async () => TAKEN),
 		edit: vi.fn(async () => TAKEN),
 		remove: vi.fn(async () => TAKEN),

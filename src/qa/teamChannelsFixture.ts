@@ -3,6 +3,7 @@
 // shapes are the view's own (`src/lib/team/teamModel.ts`), so the backend's
 // team contract can stand in for this file without touching the view.
 import type { ChannelsPanel } from "@/lib/team/channelsViewStore";
+import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import type {
 	PrincipalId,
 	TeamAgent,
@@ -14,7 +15,8 @@ import type {
 	TeamPrincipal,
 } from "@/lib/team/teamModel";
 
-export type TeamChannelsScenario = "empty" | "few" | "many" | "memory" | "memory-unbound";
+/** `client` is `few` read through the client state over the fake host. */
+export type TeamChannelsScenario = "empty" | "few" | "many" | "client" | "memory" | "memory-unbound";
 
 export interface TeamChannelsFixture {
 	snapshot: TeamChannelsSnapshot;
@@ -509,6 +511,7 @@ export function newFixtureDm(id: string, viewer: PrincipalId, other: PrincipalId
 export function teamChannelsScenario(value: string | null): TeamChannelsScenario {
 	return value === "empty" ||
 		value === "many" ||
+		value === "client" ||
 		value === "memory" ||
 		value === "memory-unbound"
 		? value
@@ -532,10 +535,40 @@ function memoryFixture(prompt: boolean): TeamChannelsFixture {
 	};
 }
 
+/** A fixture as the fake host's seed: each organization with its people,
+ * and the conversations the viewer is in with their messages. What the
+ * contract does not carry at the people-only milestone (milestones,
+ * questions, files) is left out. */
+export function teamHostSeed(fixture: TeamChannelsFixture): FakeOrganization[] {
+	const { snapshot } = fixture;
+	return snapshot.organizations.map((organization) => ({
+		workspace: {
+			id: organization.id,
+			name: organization.name,
+			personal: organization.personal,
+			principal: snapshot.viewer,
+		},
+		granted: organization.granted,
+		people: (snapshot.organizationMembers.get(organization.id) ?? []).flatMap(
+			(id) => snapshot.directory.get(id) ?? [],
+		),
+		conversations: (snapshot.conversations.get(organization.id) ?? []).map((listed) => ({
+			conversation: listed.conversation,
+			members: [...(snapshot.members.get(listed.conversation.id) ?? [snapshot.viewer])],
+			messages: (snapshot.messages.get(listed.conversation.id) ?? []).map(
+				({ question: _question, attachments: _files, ...message }) => message,
+			),
+			lastReadSeq: listed.lastReadSeq,
+			granted: listed.granted,
+		})),
+	}));
+}
+
 export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannelsFixture {
 	switch (scenario) {
 		case "empty":
 			return emptyFixture();
+		case "client":
 		case "few":
 			return fewFixture();
 		case "many":
