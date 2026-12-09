@@ -18,6 +18,7 @@ use dure_team::resource::ResourceRef;
 use dure_team::identity::Use;
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
+use super::held::Page;
 use super::lock;
 use super::messages::{Checked, Shown};
 use super::record::Kept;
@@ -85,6 +86,8 @@ pub struct EventsShown {
     /// kind, visibility or parties changed. The event was dropped, and the
     /// app keeps what it held.
     pub place_conflict: bool,
+    /// This app's own memory of what it verified does not hold.
+    pub memory_broken: bool,
     /// Not every message could be checked: the window reads again.
     pub incomplete: bool,
     /// The most telling of what the host's counts said, when the app asked
@@ -164,6 +167,20 @@ pub enum RootShown {
     Unverified { seq: u64, author: PrincipalId },
 }
 
+impl RootShown {
+    /// `root` as its verdict as a timeline message lets it show: checked,
+    /// or only as whose message it was, and where.
+    pub(super) fn of(verdict: Option<Shown>, root: &Message) -> Self {
+        match verdict {
+            Some(shown) => Self::Checked(Box::new(shown)),
+            None => Self::Unverified {
+                seq: root.seq,
+                author: root.author.clone(),
+            },
+        }
+    }
+}
+
 impl DeviceClient {
     /// The conversations the person may read, after `after`, as the host
     /// lists them, at most `limit` and a page's worth. Each is kept, for the
@@ -182,7 +199,7 @@ impl DeviceClient {
             } => {
                 let dropped = cut(&mut items, limit);
                 let conflict = !self
-                    .keep_conversations(kept, items.iter().map(|listed| &listed.conversation))
+                    .keep_conversations(kept, items.iter().map(|listed| &listed.conversation))?
                     .is_empty();
                 Ok(Answered {
                     document: ConversationsRead {
@@ -244,17 +261,9 @@ impl DeviceClient {
             .root(kept, &place, root)
             .map_err(|failed| told_too(failed, said))?;
         let said = most_telling(said, fetched);
-        let root_shown = match &root {
-            Some(root) => Some(
-                self.root_shown(kept, &place, root)
-                    .map_err(|failed| told_too(failed, said))?,
-            ),
-            None => None,
-        };
         let mut read = self
             .checked(kept, place, page, limit, Under::Thread(root.as_ref()))
             .map_err(|failed| told_too(failed, said))?;
-        read.document.root = root_shown;
         read.key_use = most_telling(read.key_use, Some(said));
         Ok(read)
     }
@@ -302,24 +311,6 @@ impl DeviceClient {
         Ok((candidate, Some(key_use)))
     }
 
-    /// `root` as a window is shown it: checked as a timeline message, or
-    /// only as whose message it was, and where.
-    fn root_shown(
-        &self,
-        kept: &Kept,
-        conversation: &Conversation,
-        root: &Message,
-    ) -> Result<RootShown, Failed> {
-        let checked = self.check_messages(kept, conversation, vec![root.clone()], None)?;
-        Ok(match checked.shown.into_iter().next() {
-            Some(shown) => RootShown::Checked(Box::new(shown)),
-            None => RootShown::Unverified {
-                seq: root.seq,
-                author: root.author.clone(),
-            },
-        })
-    }
-
     /// A watch page's events, each message checked as a page of its
     /// conversation or thread is (D0 8.3, 9.3), and the rest as the core
     /// reads them, in their order.
@@ -348,7 +339,19 @@ impl DeviceClient {
                 Event::Conversation(conversation) => Some(conversation),
                 _ => None,
             }),
-        );
+        )?;
+        // Which conversation events tell of another place than the app holds,
+        // in this process or in its memory: those reach no window.
+        let mut otherwise = Vec::new();
+        for event in &events {
+            if let Event::Conversation(conversation) = event {
+                let here = self
+                    .kept_conversation(kept, &conversation.id)
+                    .is_some_and(|held| !same_place(&held, conversation));
+                otherwise.push(here || self.place_differs(kept, conversation)?);
+            }
+        }
+        let mut otherwise = otherwise.into_iter();
         let mut slots: Vec<Option<ShownEvent>> = Vec::with_capacity(events.len());
         // The messages, by conversation and thread, each with its place.
         let mut groups: Vec<Group> = Vec::new();
@@ -359,12 +362,12 @@ impl DeviceClient {
                 }
                 // A conversation told as another place than the app holds
                 // reaches no window.
-                Event::Conversation(conversation)
-                    if self
-                        .kept_conversation(kept, &conversation.id)
-                        .is_some_and(|held| !same_place(&held, &conversation)) =>
-                {
-                    slots.push(None);
+                Event::Conversation(conversation) => {
+                    if otherwise.next().unwrap_or(true) {
+                        slots.push(None);
+                    } else {
+                        slots.push(Some(ShownEvent::Other(Event::Conversation(conversation))));
+                    }
                     continue;
                 }
                 other => {
@@ -387,6 +390,7 @@ impl DeviceClient {
             dropped: 0,
             membership_conflict: false,
             place_conflict: !conflicting.is_empty(),
+            memory_broken: false,
             incomplete: false,
             key_use: None,
         };
@@ -403,6 +407,9 @@ impl DeviceClient {
             shown.membership_conflict |= conflict;
             shown.key_use = heard(shown.key_use, key_use);
         }
+        // What each conversation and thread's messages may show, before the
+        // memory has its say.
+        let mut judged: Vec<Judged> = Vec::new();
         for Group {
             place: (id, thread),
             messages,
@@ -429,12 +436,18 @@ impl DeviceClient {
                 }
                 _ => None,
             };
-            // The root as the window is shown it: replies are drawn under it.
-            let root_shown = match (&conversation, &root) {
-                (Some(conversation), Some(root)) => Some(Box::new(
-                    self.root_shown(kept, conversation, root)
-                        .map_err(|failed| told(failed, shown.key_use))?,
-                )),
+            // The root checked as a timeline message: the window is shown it
+            // as that, and draws the replies under it. The memory has its say
+            // on it with the rest of the page.
+            let root_verdicts = match (&conversation, &root) {
+                (Some(conversation), Some(root)) => {
+                    let (verdicts, conflict, key_use) = self
+                        .verdicts(kept, conversation, vec![root.clone()], None)
+                        .map_err(|failed| told(failed, shown.key_use))?;
+                    shown.membership_conflict |= conflict;
+                    shown.key_use = heard(shown.key_use, key_use);
+                    Some(verdicts)
+                }
                 _ => None,
             };
             // A reply with nothing at its root's number is out of place there,
@@ -445,19 +458,83 @@ impl DeviceClient {
                     .map_err(|failed| told(failed, shown.key_use))?,
                 None => messages.iter().map(|_| None).collect(),
             };
+            judged.push(Judged {
+                conversation,
+                places,
+                verdicts,
+                root: root.zip(root_verdicts),
+            });
+        }
+        // What the memory lets show, kept before anything of it is shown:
+        // one save for the page, roots and all.
+        let (known, unknown): (Vec<Judged>, Vec<Judged>) = judged
+            .into_iter()
+            .partition(|group| group.conversation.is_some());
+        let mut held_in = Vec::with_capacity(known.len());
+        let mut pages = Vec::with_capacity(known.len() * 2);
+        for Judged {
+            conversation,
+            places,
+            verdicts,
+            root,
+        } in known
+        {
+            if let Some(conversation) = conversation {
+                let (root, root_verdicts) = root.unzip();
+                held_in.push((conversation, places, root, root_verdicts.is_some()));
+                pages.push((root_verdicts, verdicts));
+            }
+        }
+        let remembered = self
+            .remembered(
+                kept,
+                held_in
+                    .iter()
+                    .zip(pages)
+                    .flat_map(|((conversation, ..), (root_verdicts, verdicts))| {
+                        root_verdicts
+                            .into_iter()
+                            .chain([verdicts])
+                            .map(move |verdicts| Page {
+                                conversation,
+                                verdicts,
+                            })
+                    })
+                    .collect(),
+            )
+            .map_err(|failed| told(failed, shown.key_use))?;
+        shown.place_conflict |= remembered.place_conflict;
+        shown.memory_broken |= remembered.broken;
+        let mut remembered = remembered.pages.into_iter();
+        for (conversation, places, root, checked_root) in held_in {
+            let root_verdict = if checked_root {
+                remembered
+                    .next()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .next()
+                    .flatten()
+            } else {
+                None
+            };
+            let root = root.map(|root| Box::new(RootShown::of(root_verdict, &root)));
+            let verdicts = remembered.next().unwrap_or_default();
             for (at, verdict) in places.into_iter().zip(verdicts) {
-                match (verdict, &conversation) {
-                    (Some(message), Some(place)) => {
+                match verdict {
+                    Some(message) => {
                         slots[at] = Some(ShownEvent::Message {
                             change: Change::of(shown_message(&message)),
                             shown: message,
-                            place: place.clone(),
-                            root: root_shown.clone(),
+                            place: conversation.clone(),
+                            root: root.clone(),
                         })
                     }
-                    _ => shown.dropped += 1,
+                    None => shown.dropped += 1,
                 }
             }
+        }
+        for group in unknown {
+            shown.dropped += group.places.len();
         }
         shown.events = slots.into_iter().flatten().collect();
         Ok(shown)
@@ -529,23 +606,30 @@ impl DeviceClient {
             following,
         } = page.document;
         let past = cut(&mut messages, limit);
-        let mut checked = match under {
-            Under::Top => self.check_messages(kept, &conversation, messages, None)?,
+        let (mut checked, root) = match under {
+            Under::Top => (
+                self.check_messages(kept, &conversation, messages, None)?,
+                None,
+            ),
             Under::Thread(Some(root)) => {
-                self.check_messages(kept, &conversation, messages, Some(root))?
+                let (checked, root) = self.check_with_root(kept, &conversation, messages, root)?;
+                (checked, Some(root))
             }
             // Nothing to check the replies under: none is shown.
-            Under::Thread(None) => Checked {
-                dropped: messages.len(),
-                ..Checked::default()
-            },
+            Under::Thread(None) => (
+                Checked {
+                    dropped: messages.len(),
+                    ..Checked::default()
+                },
+                None,
+            ),
         };
         checked.dropped += past;
         let key_use = most_telling(page.key_use, checked.key_use);
         Ok(Answered {
             document: MessagesRead {
                 place: conversation,
-                root: None,
+                root,
                 checked,
                 more,
                 following,
@@ -554,7 +638,7 @@ impl DeviceClient {
         })
     }
 
-    fn kept_conversation(&self, kept: &Kept, id: &ResourceId) -> Option<Conversation> {
+    pub(super) fn kept_conversation(&self, kept: &Kept, id: &ResourceId) -> Option<Conversation> {
         lock(&self.home.conversations).get_mut(kept.id())?.get(id)
     }
 
@@ -565,11 +649,20 @@ impl DeviceClient {
         &self,
         kept: &Kept,
         listed: impl IntoIterator<Item = &'c Conversation>,
-    ) -> Vec<ResourceId> {
-        let mut all = lock(&self.home.conversations);
-        let known = all.entry(kept.id().to_string()).or_default();
+    ) -> Result<Vec<ResourceId>, Failed> {
+        // What the memory beside the record holds stays, after a restart too.
+        let mut fresh = Vec::new();
         let mut conflicting = Vec::new();
         for conversation in listed {
+            if self.place_differs(kept, conversation)? {
+                conflicting.push(conversation.id.clone());
+            } else {
+                fresh.push(conversation);
+            }
+        }
+        let mut all = lock(&self.home.conversations);
+        let known = all.entry(kept.id().to_string()).or_default();
+        for conversation in fresh {
             let now = known.tick();
             if let Some((held, used)) = known.places.get_mut(&conversation.id) {
                 *used = now;
@@ -597,7 +690,7 @@ impl DeviceClient {
                 .places
                 .insert(conversation.id.clone(), (conversation, now));
         }
-        conflicting
+        Ok(conflicting)
     }
 }
 
@@ -623,6 +716,16 @@ fn cut<T>(items: &mut Vec<T>, limit: usize) -> usize {
     let past = items.len().saturating_sub(most);
     items.truncate(most);
     past
+}
+
+/// A conversation and thread's messages of a watch page, as judged before
+/// the memory has its say.
+struct Judged {
+    conversation: Option<Conversation>,
+    places: Vec<usize>,
+    verdicts: Vec<Option<Shown>>,
+    /// The thread's root, and its verdict as a timeline message.
+    root: Option<(Message, Vec<Option<Shown>>)>,
 }
 
 /// The messages of a watch page at one place: a conversation's top, or one

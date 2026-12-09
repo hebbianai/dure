@@ -305,7 +305,7 @@ fn the_conversations_kept_for_an_organization_are_bounded_and_without_names() {
             conversation
         })
         .collect();
-    client.keep_conversations(kept, &many);
+    client.keep_conversations(kept, &many).unwrap();
     let known = lock(&client.home.conversations)[kept.id()].len();
     assert_eq!(known, MAX_CONVERSATIONS);
     // Only what makes its place: a name can be as long as a page.
@@ -607,7 +607,7 @@ fn a_watch_page_looks_for_no_conversation_and_asks_nothing_once_stopped() {
 
     // Stopped: a reply's root is not asked for.
     let general = conversation(ConversationKind::Channel);
-    client.keep_conversations(kept, [&general]);
+    client.keep_conversations(kept, [&general]).unwrap();
     let root = signed(&organization, &general, organization.head(), 4, "q", None);
     let reply = signed(
         &organization,
@@ -696,10 +696,12 @@ fn the_conversation_used_longest_ago_goes_first() {
         conversation
     };
     let many: Vec<Conversation> = (0..MAX_CONVERSATIONS).map(numbered).collect();
-    client.keep_conversations(kept, &many);
+    client.keep_conversations(kept, &many).unwrap();
     // The first one is shown again; the second is not.
     assert!(client.kept_conversation(kept, &many[0].id).is_some());
-    client.keep_conversations(kept, [&numbered(MAX_CONVERSATIONS)]);
+    client
+        .keep_conversations(kept, [&numbered(MAX_CONVERSATIONS)])
+        .unwrap();
     assert!(client.kept_conversation(kept, &many[0].id).is_some());
     assert!(client.kept_conversation(kept, &many[1].id).is_none());
 }

@@ -486,6 +486,7 @@ impl DeviceClient {
         .map_err(ClientError::from)?;
         lock(&self.home.logs).remove(kept.id());
         lock(&self.home.conversations).remove(kept.id());
+        lock(&self.home.held).remove(kept.id());
         Ok(())
     }
 }
