@@ -143,8 +143,13 @@ pub enum ShownAnswer {
 #[serde(rename_all = "camelCase")]
 pub struct ShownPage {
     /// Each message as the contract writes it, without its signature and
-    /// device, and with `shownAs`: `signed` when its author signed it,
-    /// `agent` for an agent's, which nobody signs.
+    /// device, and with `shownAs`:
+    /// - `signed`: its author signed its place, thread, text, mentions,
+    ///   sending time and when it was edited or deleted, which are as they
+    ///   signed them. Its id, number, reactions, replies and the time the
+    ///   host took it are the host's word.
+    /// - `agent`: an agent's, which nobody signs; all of it is the host's
+    ///   word, except that it is in this conversation and thread.
     pub messages: Vec<Value>,
     pub more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

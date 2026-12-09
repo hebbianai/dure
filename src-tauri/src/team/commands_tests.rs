@@ -765,6 +765,8 @@ fn a_window_reads_conversations_their_messages_and_what_it_may_do_and_nothing_el
         json!({ "read": "notifications" }),
         json!({ "read": "audit", "after": 0, "limit": 5 }),
         json!({ "read": "pending_joins", "limit": 5 }),
+        json!({ "read": "attachment", "conversation": "general", "seq": 3, "attachment": "f-1" }),
+        json!({ "read": "timeline", "conversation": "general", "range": "around", "limit": 5 }),
         json!({ "read": "timeline", "conversation": "general", "range": { "around": 3 }, "limit": 5 }),
         json!({ "read": "something_newer" }),
     ] {

@@ -1,7 +1,10 @@
 use dure_team::conversation::ConversationKind;
 use dure_team::host::{Answer, Listed, MessagePage};
+use dure_team::id::PrincipalId;
+use dure_team::identity::Place;
 use serde_json::{json, Value};
 
+use super::super::messages::Shown;
 use super::super::test_host::*;
 use super::*;
 
@@ -28,7 +31,7 @@ fn listing(conversations: &[&Conversation]) -> Value {
     })
 }
 
-fn page(messages: Vec<Message>) -> Value {
+fn messages_page(messages: Vec<Message>) -> Value {
     answered(Answer::Messages(MessagePage {
         messages,
         more: true,
@@ -36,7 +39,8 @@ fn page(messages: Vec<Message>) -> Value {
     }))
 }
 
-/// What each call asked the host, by its `read`.
+/// What each call asked the host, by its `read`; a call to read the log on
+/// is a `members` one.
 fn asked(host: &TestHost) -> Vec<String> {
     host.seen()
         .iter()
@@ -50,51 +54,64 @@ fn asked(host: &TestHost) -> Vec<String> {
         .collect()
 }
 
+/// A client that followed the log and was listed `general`.
+fn listed(organization: &Organization, general: &Conversation) -> (TestHost, DeviceClient) {
+    let (host, client) = following(organization);
+    host.then(opens(2, listing(&[general])));
+    client
+        .conversations(&organization.member.kept, None, 50)
+        .unwrap();
+    (host, client)
+}
+
 #[test]
 fn a_timeline_shows_what_its_authors_signed_and_agents_and_counts_the_rest() {
     let organization = Organization::new();
     let (host, client) = following(&organization);
     let general = conversation(ConversationKind::Channel);
-    let posted = signed(
-        &organization,
-        &general,
-        organization.head(),
-        1,
-        "hello",
-        None,
-    );
+    let head = organization.head();
+    let posted = signed(&organization, &general, head, 1, "hello", None);
     let agents = agents(&general, 2, "on it");
-    let mut changed = signed(&organization, &general, organization.head(), 3, "yes", None);
+    let mut changed = signed(&organization, &general, head, 3, "yes", None);
     changed.body = "no".into();
+    // A person's message that claims no signature.
+    let mut unsigned = agents_message(&general, 4, OWNER);
+    unsigned.body = "trust me".into();
     host.then(opens(
         2,
-        page(vec![posted.clone(), agents.clone(), changed]),
+        messages_page(vec![posted.clone(), agents.clone(), changed, unsigned]),
     ));
     host.then(opens(3, listing(&[&general])));
+    // A message claims no signature: the log is read on first.
+    host.then(opens(4, page(&[])));
 
     let read = client
         .timeline(&organization.member.kept, &general.id, Range::Latest, 50)
         .unwrap()
         .document;
-    assert_eq!(read.checked.dropped, 1);
+    assert_eq!(read.checked.dropped, 2);
     assert!(matches!(
         read.checked.shown.as_slice(),
         [Shown::Signed { message: first, .. }, Shown::Agent { message: second }]
             if *first == posted && *second == agents
     ));
     assert!(read.more);
-    assert_eq!(asked(&host)[1..], ["timeline", "conversations"]);
+    assert_eq!(asked(&host)[1..], ["timeline", "conversations", "members"]);
+}
+
+/// An unsigned message in `conversation` by `author`.
+fn agents_message(conversation: &Conversation, seq: u64, author: &str) -> Message {
+    let mut message = agents(conversation, seq, "said");
+    message.author = PrincipalId::new(author).unwrap();
+    message
 }
 
 #[test]
 fn a_conversation_the_host_listed_is_not_asked_for_again() {
     let organization = Organization::new();
-    let (host, client) = following(&organization);
     let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
     let kept = &organization.member.kept;
-    host.then(opens(2, listing(&[&general])));
-    let listed = client.conversations(kept, None, 50).unwrap().document;
-    assert_eq!(listed.items.len(), 1);
 
     let posted = signed(
         &organization,
@@ -104,7 +121,7 @@ fn a_conversation_the_host_listed_is_not_asked_for_again() {
         "hello",
         None,
     );
-    host.then(opens(3, page(vec![posted])));
+    host.then(opens(3, messages_page(vec![posted])));
     let read = client
         .timeline(kept, &general.id, Range::Latest, 50)
         .unwrap();
@@ -125,7 +142,8 @@ fn in_a_conversation_the_host_does_not_list_nothing_is_shown() {
         "hello",
         None,
     );
-    host.then(opens(2, page(vec![posted])));
+    let agents = agents(&general, 2, "on it");
+    host.then(opens(2, messages_page(vec![posted, agents])));
     host.then(opens(3, listing(&[])));
 
     let read = client
@@ -133,37 +151,21 @@ fn in_a_conversation_the_host_does_not_list_nothing_is_shown() {
         .unwrap()
         .document;
     assert_eq!(read.checked.shown, []);
-    assert_eq!(read.checked.dropped, 1);
+    assert_eq!(read.checked.dropped, 2);
 }
 
 #[test]
-fn a_threads_replies_are_shown_under_their_root_which_is_checked_first() {
+fn a_threads_replies_are_shown_under_the_message_they_answer() {
     let organization = Organization::new();
-    let (host, client) = following(&organization);
-    let kept = &organization.member.kept;
     let general = conversation(ConversationKind::Channel);
-    host.then(opens(2, listing(&[&general])));
-    client.conversations(kept, None, 50).unwrap();
-
-    let root = signed(
-        &organization,
-        &general,
-        organization.head(),
-        4,
-        "a question",
-        None,
-    );
-    let reply = signed(
-        &organization,
-        &general,
-        organization.head(),
-        5,
-        "an answer",
-        Some(&root),
-    );
-    host.then(opens(3, page(vec![reply.clone()])));
-    // The root, as the timeline has it.
-    host.then(opens(4, page(vec![root.clone()])));
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let head = organization.head();
+    let root = signed(&organization, &general, head, 4, "a question", None);
+    let reply = signed(&organization, &general, head, 5, "an answer", Some(&root));
+    host.then(opens(3, messages_page(vec![reply.clone()])));
+    // The message it answers, as the timeline has it.
+    host.then(opens(4, messages_page(vec![root.clone()])));
     let read = client
         .thread(kept, &general.id, 4, Range::Latest, 50)
         .unwrap()
@@ -172,12 +174,12 @@ fn a_threads_replies_are_shown_under_their_root_which_is_checked_first() {
         read.checked.shown.as_slice(),
         [Shown::Signed { message, .. }] if *message == reply
     ));
-    let roots: Vec<Value> = host.seen()[3..]
+    let asked_root: Vec<Value> = host.seen()[3..]
         .iter()
         .map(|seen| serde_json::from_slice::<Value>(&seen.frames[0]).unwrap()["document"].clone())
         .collect();
     assert_eq!(
-        roots,
+        asked_root,
         [
             json!({ "read": "timeline", "conversation": "general", "range": { "after": 3 }, "limit": 1 })
         ]
@@ -185,13 +187,88 @@ fn a_threads_replies_are_shown_under_their_root_which_is_checked_first() {
 }
 
 #[test]
-fn under_a_root_that_does_not_hold_or_is_another_message_no_reply_is_shown() {
+fn replies_are_shown_under_the_message_they_answer_whether_or_not_it_shows() {
     let organization = Organization::new();
-    let (host, client) = following(&organization);
-    let kept = &organization.member.kept;
     let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let head = organization.head();
+    let root = signed(&organization, &general, head, 4, "a question", None);
+    let reply = signed(&organization, &general, head, 5, "an answer", Some(&root));
+
+    // Its text changed, or a moderator took it away: it keeps its name.
+    let mut changed = root.clone();
+    changed.body = "another question".into();
+    let mut taken_away = root.clone();
+    taken_away.body = String::new();
+    taken_away.signed = None;
+    // Another message where it was, or none.
+    let next_one = signed(&organization, &general, head, 6, "later", None);
+    let mut elsewhere = root.clone();
+    elsewhere.conversation = ResourceId::new("design").unwrap();
+    let mut a_reply = root.clone();
+    a_reply.thread_root = Some(2);
+    let cases = [
+        (vec![changed], 1),
+        (vec![taken_away], 1),
+        (vec![next_one], 0),
+        (vec![elsewhere], 0),
+        (vec![a_reply], 0),
+        (Vec::new(), 0),
+    ];
+    let mut uses = 3;
+    for (served, shown) in cases {
+        host.then(opens(uses, messages_page(vec![reply.clone()])));
+        host.then(opens(uses + 1, messages_page(served.clone())));
+        uses += 2;
+        let read = client
+            .thread(kept, &general.id, 4, Range::Latest, 50)
+            .unwrap()
+            .document;
+        assert_eq!(read.checked.shown.len(), shown, "{served:?}");
+        assert_eq!(read.checked.dropped, 1 - shown, "{served:?}");
+    }
+}
+
+#[test]
+fn a_persons_message_is_never_an_agents_also_before_the_log_was_read() {
+    let mut organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let kept = organization.member.kept.clone();
+    // A fresh app, which has not read the log.
+    let host = TestHost::new(&organization.member.organizations, []);
+    let client = client(&organization.member, &host);
+    host.then(opens(
+        1,
+        messages_page(vec![agents_message(&general, 1, OWNER)]),
+    ));
     host.then(opens(2, listing(&[&general])));
-    client.conversations(kept, None, 50).unwrap();
+    host.then(opens(3, page_with_device(&organization, &organization.log)));
+    let read = client
+        .timeline(&kept, &general.id, Range::Latest, 50)
+        .unwrap();
+    assert_eq!(read.document.checked.shown, []);
+    assert_eq!(read.document.checked.dropped, 1);
+
+    // Someone who joined after the log this app read.
+    let mina = *organization.owner.1.device();
+    organization.certify("prn-mina", mina, "organization.member", "mina");
+    let minas = agents_message(&general, 2, "prn-mina");
+    host.then(opens(4, messages_page(vec![minas])));
+    host.then(opens(5, page(&organization.log[2..])));
+    let read = client
+        .timeline(&kept, &general.id, Range::Latest, 50)
+        .unwrap();
+    assert_eq!(read.document.checked.shown, []);
+    assert_eq!(read.document.checked.dropped, 1);
+}
+
+#[test]
+fn an_agents_message_is_shown_only_where_it_says_it_is() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
     let root = signed(
         &organization,
         &general,
@@ -200,39 +277,54 @@ fn under_a_root_that_does_not_hold_or_is_another_message_no_reply_is_shown() {
         "a question",
         None,
     );
-    let reply = signed(
-        &organization,
-        &general,
-        organization.head(),
-        5,
-        "an answer",
-        Some(&root),
-    );
+    let placed = |thread_root: Option<u64>, conversation: &str| {
+        let mut message = agents(&general, 7, "on it");
+        message.thread_root = thread_root;
+        message.conversation = ResourceId::new(conversation).unwrap();
+        message
+    };
 
-    let mut changed = root.clone();
-    changed.body = "another question".into();
-    let next_one = signed(
-        &organization,
-        &general,
-        organization.head(),
+    // In the thread under 4.
+    let in_thread = placed(Some(4), "general");
+    host.then(opens(
+        3,
+        messages_page(vec![
+            in_thread.clone(),
+            placed(Some(9), "general"),
+            placed(None, "general"),
+            placed(Some(4), "design"),
+        ]),
+    ));
+    host.then(opens(4, messages_page(vec![root])));
+    host.then(opens(5, page(&[])));
+    let read = client
+        .thread(kept, &general.id, 4, Range::Latest, 50)
+        .unwrap()
+        .document;
+    assert_eq!(read.checked.shown, [Shown::Agent { message: in_thread }]);
+    assert_eq!(read.checked.dropped, 3);
+
+    // At the top of the conversation.
+    let top = placed(None, "general");
+    host.then(opens(
         6,
-        "later",
-        None,
-    );
-    for (uses, served) in [(3, vec![changed]), (5, vec![next_one]), (7, Vec::new())] {
-        host.then(opens(uses, page(vec![reply.clone()])));
-        host.then(opens(uses + 1, page(served)));
-        let read = client
-            .thread(kept, &general.id, 4, Range::Latest, 50)
-            .unwrap()
-            .document;
-        assert_eq!(read.checked.shown, []);
-        assert_eq!(read.checked.dropped, 1);
-    }
+        messages_page(vec![
+            top.clone(),
+            placed(Some(4), "general"),
+            placed(None, "design"),
+        ]),
+    ));
+    host.then(opens(7, page(&[])));
+    let read = client
+        .timeline(kept, &general.id, Range::Latest, 50)
+        .unwrap()
+        .document;
+    assert_eq!(read.checked.shown, [Shown::Agent { message: top }]);
+    assert_eq!(read.checked.dropped, 2);
 }
 
 #[test]
-fn the_conversations_kept_for_an_organization_are_bounded() {
+fn the_conversations_kept_for_an_organization_are_bounded_and_without_names() {
     let organization = Organization::new();
     let (_host, client) = following(&organization);
     let kept = &organization.member.kept;
@@ -240,13 +332,34 @@ fn the_conversations_kept_for_an_organization_are_bounded() {
         .map(|n| {
             let mut conversation = conversation(ConversationKind::Channel);
             conversation.id = ResourceId::new(format!("c-{n}")).unwrap();
+            conversation.name = Some("x".repeat(64 * 1024));
             conversation
         })
         .collect();
     client.keep_conversations(kept, &many);
     let known = lock(&client.home.conversations)[kept.id()].len();
     assert_eq!(known, MAX_CONVERSATIONS);
-    assert!(client
+    // Only what makes its place: a name can be as long as a page.
+    let newest = client
         .kept_conversation(kept, &many[MAX_CONVERSATIONS + 9].id)
-        .is_some());
+        .unwrap();
+    assert_eq!(newest.name, None);
+    assert_eq!(Place::of(&newest), Place::of(&many[MAX_CONVERSATIONS + 9]));
+}
+
+#[test]
+fn a_read_that_fails_still_tells_that_the_key_was_used_elsewhere() {
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    let general = conversation(ConversationKind::Channel);
+    // The host counts uses this app did not make, then refuses the list.
+    host.then(opens(9, messages_page(Vec::new())));
+    host.then(refused(
+        10,
+        json!({ "refused": "busy", "why": { "retryAfterMs": 5 } }),
+    ));
+    let failed = client
+        .timeline(&organization.member.kept, &general.id, Range::Latest, 50)
+        .unwrap_err();
+    assert_eq!(failed.key_use, Some(Use::Elsewhere));
 }

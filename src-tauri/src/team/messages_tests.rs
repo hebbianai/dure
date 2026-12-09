@@ -21,7 +21,9 @@ fn signed_messages(checked: &Checked) -> Vec<Message> {
 #[test]
 fn only_what_its_author_signed_is_shown() {
     let organization = Organization::new();
-    let (_host, client) = following(&organization);
+    let (host, client) = following(&organization);
+    // A message claims no signature: the log is read on first.
+    host.then(opens(2, page(&[])));
     let channel = conversation(ConversationKind::Channel);
     let head = organization.head();
     let good = signed(&organization, &channel, head, 1, "hello", None);
@@ -283,6 +285,8 @@ fn what_this_device_signs_it_shows_after_the_host_keeps_it() {
     let mut gone = after_edit.clone();
     gone.body = String::new();
     gone.sent_at_ms = None;
+    // The host's times as the signature has them: deleted, and no edit.
+    gone.edited_at_ms = None;
     gone.deleted_at_ms = Some(7_000);
     gone.signed = Some(SignedAs {
         log: deleted.log,
@@ -347,7 +351,9 @@ fn only_what_fits_and_is_unsigned_and_its_own_is_signed() {
 #[test]
 fn an_agents_message_is_shown_as_an_agents_and_a_persons_posing_as_one_is_not() {
     let organization = Organization::new();
-    let (_host, client) = following(&organization);
+    let (host, client) = following(&organization);
+    // A message claims no signature: the log is read on first.
+    host.then(opens(2, page(&[])));
     let channel = conversation(ConversationKind::Channel);
     let from_the_agent = agents(&channel, 1, "I found three results");
 
@@ -482,6 +488,7 @@ fn a_signed_reply_a_dm_and_an_edit_with_mentions_are_shown_as_signed() {
     };
     let mut after = original.clone();
     after.body = "see this now, Ada".into();
+    after.edited_at_ms = Some(13);
     after.signed = Some(SignedAs {
         log: edited.log,
         signature: dure_team::identity::MessageSignature {
@@ -496,6 +503,14 @@ fn a_signed_reply_a_dm_and_an_edit_with_mentions_are_shown_as_signed() {
     });
     let checked = client
         .check_messages(kept, &channel, vec![after.clone()], None)
+        .unwrap();
+    assert_eq!(signed_messages(&checked), [after.clone()]);
+
+    // A host that says it was never edited: shown as its author signed it.
+    let mut unedited = after.clone();
+    unedited.edited_at_ms = None;
+    let checked = client
+        .check_messages(kept, &channel, vec![unedited], None)
         .unwrap();
     assert_eq!(signed_messages(&checked), [after]);
 }

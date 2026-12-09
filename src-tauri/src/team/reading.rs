@@ -18,7 +18,7 @@ use dure_team::identity::Use;
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::lock;
-use super::messages::{Checked, Shown};
+use super::messages::Checked;
 use super::record::Kept;
 
 /// The most conversations the app keeps the host's word on, for each
@@ -93,15 +93,20 @@ impl DeviceClient {
             limit,
         };
         let page = self.messages(kept, &[READ, SIGNATURES], &query)?;
-        let (place, listed) = self.conversation(kept, conversation)?;
-        let mut read = self.checked(kept, place, page, None)?;
-        read.key_use = most_telling(read.key_use, listed);
+        let said = page.key_use;
+        let (place, listed) = self
+            .conversation(kept, conversation)
+            .map_err(|failed| told_too(failed, said))?;
+        let said = most_telling(said, listed);
+        let mut read = self
+            .checked(kept, place, page, None)
+            .map_err(|failed| told_too(failed, said))?;
+        read.key_use = most_telling(read.key_use, Some(said));
         Ok(read)
     }
 
-    /// The replies to message `root` of `conversation`, checked under that
-    /// message, which is checked first. Under a root that does not hold, no
-    /// reply is shown.
+    /// The replies to message `root` of `conversation`, each checked under
+    /// that message's name. Without the message there, no reply is shown.
     pub fn thread(
         &self,
         kept: &Kept,
@@ -117,15 +122,24 @@ impl DeviceClient {
             limit,
         };
         let page = self.messages(kept, &[READ, THREADS, SIGNATURES], &query)?;
-        let (place, listed) = self.conversation(kept, conversation)?;
+        let said = page.key_use;
+        let (place, listed) = self
+            .conversation(kept, conversation)
+            .map_err(|failed| told_too(failed, said))?;
+        let said = most_telling(said, listed);
         let (root, fetched) = match &place {
-            Some(place) => self.root(kept, place, root)?,
+            Some(place) => self
+                .root(kept, place, root)
+                .map_err(|failed| told_too(failed, said))?,
             None => (None, None),
         };
+        let said = most_telling(said, fetched);
         // Nothing to check the replies under: none is shown.
         let place = place.filter(|_| root.is_some());
-        let mut read = self.checked(kept, place, page, root.as_ref())?;
-        read.key_use = most_telling(most_telling(read.key_use, listed), fetched);
+        let mut read = self
+            .checked(kept, place, page, root.as_ref())
+            .map_err(|failed| told_too(failed, said))?;
+        read.key_use = most_telling(read.key_use, Some(said));
         Ok(read)
     }
 
@@ -144,7 +158,12 @@ impl DeviceClient {
         let mut after = None;
         let mut key_use = None;
         for _ in 0..MAX_CONVERSATION_PAGES {
-            let page = self.conversations(kept, after, CONVERSATION_PAGE)?;
+            let page = self
+                .conversations(kept, after, CONVERSATION_PAGE)
+                .map_err(|failed| match key_use {
+                    Some(said) => told_too(failed, said),
+                    None => failed,
+                })?;
             key_use = Some(most_telling(page.key_use, key_use));
             let found = page
                 .document
@@ -163,9 +182,14 @@ impl DeviceClient {
         Ok((None, key_use))
     }
 
-    /// Message `seq` of `conversation`, when it begins a thread there and
-    /// is shown: a person signed it, or it is an agent's. With what the
-    /// host's count said, when it was asked.
+    /// Message `seq` of `conversation`, when it begins a thread there. With
+    /// what the host's count said, when it was asked.
+    ///
+    /// It need not be shown itself: a reply's signature names the message it
+    /// answers, by its author, device and client id, so a host that serves
+    /// another message here makes no reply show. A message whose signature a
+    /// moderator or retention took away keeps that name, and its replies
+    /// stay readable. Whether it shows is decided where it is listed.
     pub(super) fn root(
         &self,
         kept: &Kept,
@@ -187,18 +211,7 @@ impl DeviceClient {
                 && message.thread_root.is_none()
                 && message.conversation == conversation.id
         });
-        let root = match candidate {
-            Some(message) => self
-                .check_messages(kept, conversation, vec![message], None)?
-                .shown
-                .into_iter()
-                .next()
-                .map(|shown| match shown {
-                    Shown::Signed { message, .. } | Shown::Agent { message } => message,
-                }),
-            None => None,
-        };
-        Ok((root, Some(key_use)))
+        Ok((candidate, Some(key_use)))
     }
 
     /// What the person may do on `resource`, as the host says.
@@ -280,13 +293,18 @@ impl DeviceClient {
         let mut all = lock(&self.home.conversations);
         let known = all.entry(kept.id().to_string()).or_default();
         for conversation in listed {
+            // Only what makes its place: a name can be as long as a page.
+            let conversation = Conversation {
+                name: None,
+                ..conversation.clone()
+            };
             if known.len() >= MAX_CONVERSATIONS && !known.contains_key(&conversation.id) {
                 let any = known.keys().next().cloned();
                 if let Some(any) = any {
                     known.remove(&any);
                 }
             }
-            known.insert(conversation.id.clone(), conversation.clone());
+            known.insert(conversation.id.clone(), conversation);
         }
     }
 }
@@ -298,6 +316,14 @@ fn most_telling(said: Use, also: Option<Use>) -> Use {
         (Use::Elsewhere, _) | (_, Some(Use::Elsewhere)) => Use::Elsewhere,
         (Use::HostWentBack, _) | (_, Some(Use::HostWentBack)) => Use::HostWentBack,
         _ => Use::Own,
+    }
+}
+
+/// A call that failed after an earlier one of the same read said `said`.
+fn told_too(failed: Failed, said: Use) -> Failed {
+    Failed {
+        key_use: Some(most_telling(said, failed.key_use)),
+        ..failed
     }
 }
 
