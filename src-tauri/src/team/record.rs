@@ -16,6 +16,7 @@ use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use dure_team::conversation::check_called;
 use dure_team::id::{DeviceId, KeystoreClass, OrgId, PrincipalId};
 use dure_team::identity::{KeyUses, LogHead, PublicKey, Seen};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -162,6 +163,11 @@ impl Joined {
         }
         if Class::named(&self.keystore_class) != Some(keystore.class()) {
             return Err(RecordError::Invalid("keystoreClass"));
+        }
+        // The system's prompts show the name: one they could not show is
+        // never kept. Empty stands for none.
+        if !self.name.is_empty() && check_called(&self.name).is_err() {
+            return Err(RecordError::Invalid("name"));
         }
         Ok(())
     }
@@ -2051,6 +2057,21 @@ pub(super) mod tests {
         let later = format!("\"version\": {}", VERSION + 1);
         std::fs::write(&path, written.replacen(&version_now, &later, 1)).unwrap();
         assert_eq!(only(&organizations), Err(RecordError::Version(VERSION + 1)));
+    }
+
+    #[test]
+    fn a_name_the_prompts_could_not_show_is_not_kept() {
+        let (_temporary, organizations) = home();
+        let unseen = Joined {
+            name: "Harbor\u{200b}".into(),
+            ..joined("org-harbor")
+        };
+        assert_eq!(organizations.add(unseen), Err(RecordError::Invalid("name")));
+        let unnamed = Joined {
+            name: String::new(),
+            ..joined("org-harbor")
+        };
+        assert!(organizations.add(unnamed).is_ok());
     }
 
     #[test]
