@@ -74,6 +74,17 @@ impl Draft<'_> {
         }
     }
 
+    /// The limit on the channels `member` made.
+    pub(super) fn channel_gate(&self, spec: &'static LimitSpec, member: &PrincipalId) -> Gate {
+        let gate = self.gate(spec, Some(member), None);
+        let most = gate.limit.max as usize;
+        let made = self.host.facts.channels_made(member, most);
+        Gate {
+            existing: Some(u32::try_from(made).unwrap_or(u32::MAX)),
+            ..gate
+        }
+    }
+
     /// The limit on the entries kept beside the membership log for `member`.
     pub(super) fn superseded_gate(&self, spec: &'static LimitSpec, member: &PrincipalId) -> Gate {
         let kept = self.host.facts.superseded_by(member);
@@ -126,10 +137,16 @@ impl Draft<'_> {
 
     /// Counts one more that was admitted.
     pub(super) fn count(&mut self, gate: &Gate) {
+        self.count_more(gate, 1);
+    }
+
+    /// Counts `adding` more that were admitted.
+    pub(super) fn count_more(&mut self, gate: &Gate, adding: u32) {
         if gate.existing.is_some() {
             return;
         }
-        let counter = count_after(&gate.limit, self.counter(&gate.key), 1, self.context.now_ms);
+        let counter = self.counter(&gate.key);
+        let counter = count_after(&gate.limit, counter, adding, self.context.now_ms);
         self.counts.insert(gate.key.clone(), counter);
     }
 

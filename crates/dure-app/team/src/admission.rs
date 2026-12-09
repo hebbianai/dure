@@ -131,6 +131,48 @@ pub const MEMBER_CHANGES: LimitSpec = LimitSpec {
         Over::Refuse,
     )
 };
+/// What one person writes, with their agents: every command that others may see
+/// something of, or that is kept for them. It is more than anyone does by hand,
+/// and it bounds what one person adds to the organization's log, which everyone
+/// who watches reads through. Setting a limit is one of them, so there is always
+/// one.
+pub const MEMBER_WRITES: LimitSpec = LimitSpec {
+    least: 1,
+    ..spec(
+        limit::MEMBER_WRITES,
+        600,
+        Some(TEN_MINUTES_MS),
+        Over::Refuse,
+    )
+};
+/// What one person says of themselves: up to where they have read, and what
+/// alerts them. Nobody else sees it. It is counted apart, because an app marks
+/// what its person reads, and reading a busy channel must not use up what they
+/// may write there.
+pub const MEMBER_MARKS: LimitSpec = spec(
+    limit::MEMBER_MARKS,
+    1_200,
+    Some(TEN_MINUTES_MS),
+    Over::Refuse,
+);
+/// The channels one person made. A channel is there for good.
+pub const MEMBER_CHANNELS: LimitSpec = spec(limit::MEMBER_CHANNELS, 200, None, Over::Refuse);
+/// What happens in the organization, counted in entries of its log: whatever all
+/// its members write together. It is far more than one of them may write
+/// ([`MEMBER_WRITES`]), so nobody uses it up alone.
+pub const ORGANIZATION_EVENTS: LimitSpec = LimitSpec {
+    per_principal: false,
+    least: 100,
+    ..spec(
+        limit::ORGANIZATION_EVENTS,
+        10_000,
+        Some(TEN_MINUTES_MS),
+        Over::Refuse,
+    )
+};
+// It takes many members, each at their own ceiling, to keep others from writing.
+const _: () = assert!(ORGANIZATION_EVENTS.default.max > 16 * MEMBER_WRITES.default.max);
+
 /// What reaches one agent that is not its owner's own request.
 pub const AGENT_INCOMING: LimitSpec = spec(
     limit::AGENT_INCOMING,
@@ -172,11 +214,15 @@ pub const LIMITS: &[LimitSpec] = &[
     MEMBER_ALERTS,
     MEMBER_RELAY_ALERTS,
     MEMBER_CHANGES,
+    MEMBER_WRITES,
+    MEMBER_MARKS,
+    MEMBER_CHANNELS,
     AGENT_INCOMING,
     AGENT_QUEUED,
     MEMBER_STORAGE,
     AGENT_RUN,
     ORGANIZATION_INVITES,
+    ORGANIZATION_EVENTS,
     MEMBER_SUPERSEDED,
 ];
 

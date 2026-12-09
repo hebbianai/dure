@@ -347,6 +347,12 @@ impl HostFacts for Facts<'_> {
         self.found(sql::CHANNEL_NAMED.one(self.connection, [name], row::id))
     }
 
+    fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize {
+        let values = params![creator.as_str(), bound(limit)];
+        let made = sql::CHANNELS_MADE.number(self.connection, values);
+        usize::try_from(self.found(made)).unwrap_or(limit)
+    }
+
     fn conversation_by_client(
         &self,
         creator: &PrincipalId,

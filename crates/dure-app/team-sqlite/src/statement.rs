@@ -187,6 +187,9 @@ statements! {
              last_seq = excluded.last_seq, purged_through = excluded.purged_through";
     REQUESTED =
         "SELECT conversation FROM conversation_request WHERE principal = ?1 AND client_id = ?2";
+    CHANNELS_MADE =
+        "SELECT COUNT(*) FROM
+         (SELECT 1 FROM conversation_request WHERE principal = ?1 LIMIT ?2)";
     ADD_REQUEST =
         "INSERT INTO conversation_request (principal, client_id, conversation)
          VALUES (?1, ?2, ?3)";

@@ -321,6 +321,13 @@ pub(super) fn witnessed(
                 Some(Refusal::Revoked { .. } | Refusal::JoinRefused) => {
                     Some(Denial::of(DenyReason::Standing))
                 }
+                // Who reached a limit, and which. An agent that is told to
+                // gather what it has is only paced.
+                Some(Refusal::Limited {
+                    limit,
+                    digest: false,
+                    ..
+                }) => Some(Denial::limited(limit)),
                 // Refused for what it said, not for who asked: nothing to
                 // audit.
                 Some(_) => return Vec::new(),

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::admission;
-use crate::id::{Action, DeviceId, HomeId, PrincipalId};
+use crate::id::{Action, DeviceId, HomeId, LimitKind, PrincipalId};
 use crate::policy::DenyReason;
 use crate::resource::{ResourceRef, Scope};
 
@@ -75,6 +75,11 @@ impl Denial {
     /// that went to none of their agents.
     pub(crate) fn unknown_delivery() -> Self {
         Self("unknown_delivery".to_string())
+    }
+
+    /// The caller reached this limit, and was told to come back.
+    pub(crate) fn limited(limit: &LimitKind) -> Self {
+        Self(format!("limited_{}", limit.as_str().replace('.', "_")))
     }
 
     /// What the entry that reaches the bound says: this was denied, and

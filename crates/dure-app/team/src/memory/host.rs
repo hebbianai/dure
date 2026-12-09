@@ -1019,6 +1019,11 @@ impl HostFacts for MemoryHost {
             .map(|conversation| conversation.id.clone())
     }
 
+    fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize {
+        let made = self.requests.keys().filter(|(by, _)| by == creator);
+        made.take(limit).count()
+    }
+
     fn conversation_by_client(
         &self,
         creator: &PrincipalId,

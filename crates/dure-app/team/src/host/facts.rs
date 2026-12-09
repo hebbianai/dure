@@ -91,6 +91,9 @@ pub trait HostFacts: PolicyFacts + Membership {
 
     fn channel_named(&self, name: &str) -> Option<ResourceId>;
 
+    /// How many channels `creator` made, counted up to `limit`.
+    fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize;
+
     /// The conversation its creator's request under `client_id` made, if
     /// that request arrived before.
     fn conversation_by_client(

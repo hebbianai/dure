@@ -4,11 +4,13 @@ use std::collections::BTreeMap;
 
 use super::audit::{Request, witnessed};
 use super::directory::Place;
-use super::log::with_log;
+use super::log::{entries_of, with_log};
 use super::post::Posting;
 use super::staged::Staged;
 use super::{Caller, Change, Command, Effect, Host, IdSource, Outcome, Refusal, Reply, Settlement};
-use crate::admission::{Counter, CounterKey, MEMBER_CHANGES};
+use crate::admission::{
+    Counter, CounterKey, MEMBER_CHANGES, MEMBER_MARKS, MEMBER_WRITES, ORGANIZATION_EVENTS,
+};
 use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
@@ -31,6 +33,7 @@ pub fn decide(
     let mut draft = Draft::new(host, ids, caller);
     let reply = draft.carry_out(command)?;
     draft.admit_change(command)?;
+    draft.admit_write(command)?;
     let effects = std::mem::take(&mut draft.effects);
     let mut changes = draft.finish()?;
     // What a command changed is recorded with the change, or not at all.
@@ -42,6 +45,65 @@ pub fn decide(
         reply,
         effects,
     })
+}
+
+/// What may keep someone from a command for a while.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Ceiling {
+    /// Nothing. It is done once for each thing it is about, and whoever may do
+    /// it must be able to: to take someone out, or an invite back, or to say
+    /// what became of a delivery.
+    None,
+    /// What they said of themselves ([`MEMBER_MARKS`]).
+    Marks,
+    /// What they wrote themselves ([`MEMBER_WRITES`]), and not what others did.
+    /// It takes something away, or sets how much others may write: whoever
+    /// floods an organization keeps nobody from that.
+    Own,
+    /// What they wrote themselves, and what everyone wrote together
+    /// ([`ORGANIZATION_EVENTS`]).
+    Everyones,
+}
+
+impl Ceiling {
+    fn of(command: &Command) -> Self {
+        match command {
+            Command::Seal { .. }
+            | Command::CancelInvite { .. }
+            | Command::AnswerJoin { .. }
+            | Command::RevealJoin { .. }
+            | Command::ConfirmMember { .. }
+            | Command::RefuseJoin { .. }
+            | Command::RemoveMember { .. }
+            | Command::LeaveOrganization { .. }
+            | Command::ExtendLog { .. }
+            | Command::Settle { .. }
+            | Command::Unsupported => Self::None,
+            Command::MarkRead { .. }
+            | Command::SetNotifications { .. }
+            | Command::MutePerson { .. }
+            | Command::FollowThread { .. } => Self::Marks,
+            Command::Leave { .. }
+            | Command::UnseatAgent { .. }
+            | Command::Delete { .. }
+            | Command::Moderate { .. }
+            | Command::SetLimit { .. }
+            | Command::SetRetention { .. } => Self::Own,
+            Command::CreateChannel { .. }
+            | Command::OpenDm { .. }
+            | Command::Join { .. }
+            | Command::AddMember { .. }
+            | Command::Invite { .. }
+            | Command::KeepSuperseded { .. }
+            | Command::RegisterAgent { .. }
+            | Command::SetManagers { .. }
+            | Command::SeatAgent { .. }
+            | Command::Post { .. }
+            | Command::Upload { .. }
+            | Command::Edit { .. }
+            | Command::React { .. } => Self::Everyones,
+        }
+    }
 }
 
 /// One transition in the making: what it has decided to write so far.
@@ -83,6 +145,36 @@ impl<'a> Draft<'a> {
         let gate = self.gate(&MEMBER_CHANGES, Some(&self.caller.principal), None);
         self.admitted(&gate, 1)?;
         self.count(&gate);
+        Ok(())
+    }
+
+    /// Holds whoever writes to what one person may write in a while, and
+    /// everyone together to what the organization's log may take (contract 11).
+    /// As with [`Draft::admit_change`], what changed nothing is not counted, and
+    /// what is over a limit changes nothing.
+    fn admit_write(&mut self, command: &Command) -> Result<(), Refusal> {
+        if self.changes.is_empty() {
+            return Ok(());
+        }
+        let ceiling = Ceiling::of(command);
+        let own = match ceiling {
+            Ceiling::None => None,
+            Ceiling::Marks => Some(&MEMBER_MARKS),
+            Ceiling::Own | Ceiling::Everyones => Some(&MEMBER_WRITES),
+        };
+        if let Some(own) = own {
+            let gate = self.gate(own, Some(&self.caller.principal), None);
+            self.admitted(&gate, 1)?;
+            self.count(&gate);
+        }
+        let entries = entries_of(self.host.policy, &self.changes);
+        if entries > 0 {
+            let gate = self.gate(&ORGANIZATION_EVENTS, None, None);
+            if ceiling == Ceiling::Everyones {
+                self.admitted(&gate, entries)?;
+            }
+            self.count_more(&gate, entries);
+        }
         Ok(())
     }
 
