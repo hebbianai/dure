@@ -133,6 +133,7 @@ fn progress(member: &Member) -> Progress {
         .unwrap()
         .joined()
         .progress
+        .clone()
 }
 
 #[test]
