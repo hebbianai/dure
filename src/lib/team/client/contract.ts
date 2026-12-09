@@ -426,8 +426,9 @@ export function readPeople(value: unknown): readonly TeamPrincipal[] {
 }
 
 /** A device client's error, as the view's notice: the host's refusal by
- * its own reason, a refusal at the system's prompt by why, and anything
- * else by its code. */
+ * its own reason, a refusal at the system's prompt by why, what this app's
+ * own record or rules do not allow by why (`link.spent`, `display_name.digits`,
+ * `another_join`, ...), and anything else by its code. */
 export function readTeamError(value: unknown): TeamRefused {
 	const doc = record(value);
 	if (!doc || !text(doc.code)) return UNREADABLE;
@@ -435,6 +436,7 @@ export function readTeamError(value: unknown): TeamRefused {
 	if (doc.code === "team_unreachable") return { refused: { reason: "unavailable" } };
 	if (doc.code === "team_not_confirmed" && text(doc.because))
 		return { refused: { reason: `presence.${doc.because}` } };
+	if (doc.code === "team_not_allowed" && text(doc.because)) return { refused: { reason: doc.because } };
 	return { refused: { reason: doc.code.replace(/^team_/, "") } };
 }
 
