@@ -23,7 +23,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use super::join::Joining;
+use super::join::{Joining, Stage};
 use super::join_record::Invites;
 use super::keys::{KeysError, OrganizationKeys};
 use super::keystore::{Class, Item, Keystore, KeystoreError};
@@ -631,6 +631,11 @@ impl Organizations {
         let _lock = self.lock(Lock::Write)?;
         self.tidy();
         let current = joining(self.read(&record.id)?).ok_or(RecordError::Changed)?;
+        // Only the join as the caller saw it: one whose three frames went on
+        // meanwhile is not forgotten from under them.
+        if current.joining.stage != record.joining.stage {
+            return Err(RecordError::Changed);
+        }
         let forgotten = JoiningRecord {
             generation: current.generation + 1,
             ..current
@@ -639,6 +644,59 @@ impl Organizations {
         self.write(&forgotten, State::Forgotten, forgotten.generation - 1)?;
         self.place(&forgotten);
         let _ = self.drop_forgotten(&forgotten);
+        Ok(())
+    }
+
+    /// Ends a join this device runs, while `still` holds for it as it is now:
+    /// kept as ended for `reason`, with `change` made to its progress, and
+    /// then its keys are dropped (D0 5.5). A stop in between leaves an ended
+    /// join, whose keys the next look at it drops; never keys a join that
+    /// goes on needs gone.
+    pub fn end_joining(
+        &self,
+        id: &str,
+        reason: &str,
+        still: impl FnOnce(&Joining) -> bool,
+        change: impl FnOnce(&mut Progress),
+    ) -> Result<JoiningRecord, RecordError> {
+        let ended = {
+            let _lock = self.lock(Lock::Write)?;
+            self.tidy();
+            let current = joining(self.read(id)?).ok_or(RecordError::Changed)?;
+            if !still(&current.joining) {
+                return Err(RecordError::Changed);
+            }
+            let mut ended = JoiningRecord {
+                generation: current.generation + 1,
+                ..current
+            };
+            ended.joining.stage = Stage::Ended {
+                reason: reason.to_owned(),
+            };
+            change(&mut ended.joining.progress);
+            self.write(
+                &Record::joining(&ended),
+                State::Joining,
+                ended.generation - 1,
+            )?;
+            self.place(&Record::joining(&ended));
+            ended
+        };
+        crash_point("ended");
+        self.drop_joining_keys(&ended)?;
+        Ok(ended)
+    }
+
+    /// Drops the keys made for a join that ended. Keys already gone are.
+    pub fn drop_joining_keys(&self, record: &JoiningRecord) -> Result<(), RecordError> {
+        if !matches!(record.joining.stage, Stage::Ended { .. }) {
+            return Err(RecordError::Changed);
+        }
+        for key in [&record.joining.person_key, &record.joining.device_key] {
+            self.keystore
+                .remove(Item::Key(key))
+                .map_err(RecordError::Keystore)?;
+        }
         Ok(())
     }
 

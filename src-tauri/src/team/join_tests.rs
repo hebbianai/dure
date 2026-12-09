@@ -10,9 +10,10 @@ use serde_json::json;
 use super::super::join_record::AnsweredJoin;
 use super::super::keys::test_key;
 use super::super::keystore::test_file_store;
+use super::super::record::tests::stopping_at;
 use super::super::test_host::{
-    answered, frame, opens, page, principal, refused, unreachable, Organization, TestHost, OWNER,
-    PIN_DIGEST,
+    answered, frame, lost, opens, page, principal, refused, unreachable, Organization, Step,
+    TestHost, OWNER, PIN_DIGEST,
 };
 use super::*;
 
@@ -91,6 +92,8 @@ struct Script {
     joined: Option<Result<Vec<u8>, HubClientError>>,
     token: Option<String>,
     written: Vec<(Vec<u8>, Vec<Stage>)>,
+    /// The join as it was kept when the host was dialed.
+    made: Option<JoiningRecord>,
 }
 
 #[derive(Clone)]
@@ -127,6 +130,7 @@ impl JoinCalls for Frames {
             return Err(HubClientError::Unreachable("no route".into()));
         }
         script.token = sign(&[3; 32]).ok();
+        script.made = self.organizations.joinings().unwrap().into_iter().next();
         drop(script);
         Ok(Box::new(self.clone()))
     }
@@ -466,11 +470,23 @@ fn a_refusal_or_three_silences_end_a_waiting_join_and_drop_its_keys() {
     );
     assert!(!keys_sign(&zoe, ended.joining()));
 
+    // A connection lost on the way, or a relay that can't be reached, is
+    // no silence of the host's (9.4): it ends nothing.
     let other = Organization::new();
     let zoe = self::zoe();
     let record = waiting_join(&other, &zoe, &state);
-    for silence in 1..=3 {
+    for _ in 0..4 {
         zoe.host.then(unreachable());
+        zoe.host.then(lost());
+    }
+    for _ in 0..8 {
+        let stepped = step(&zoe.client, &state, record.id(), NOW).unwrap();
+        assert!(matches!(stepped, Stepped::Waiting(_)));
+    }
+    assert!(keys_sign(&zoe, again(&zoe, &record).joining()));
+    // The host closing in order three times in a row is.
+    for silence in 1..=3 {
+        zoe.host.then(silent());
         let stepped = step(&zoe.client, &state, record.id(), NOW).unwrap();
         assert_eq!(matches!(stepped, Stepped::Done), silence == 3, "{silence}");
     }
@@ -705,4 +721,222 @@ fn a_join_given_up_drops_its_keys_stays_until_its_link_ran_out_then_goes() {
     assert!(zoe.organizations.find_joining(record.id()).is_ok());
     step(&zoe.client, &state, record.id(), expired + 1).unwrap();
     assert!(zoe.organizations.joinings().unwrap().is_empty());
+}
+
+/// The host closing in order before it says anything: its silence (9.4).
+fn silent() -> Step {
+    Step {
+        signs: true,
+        opened: None,
+        ended: Err(HubClientError::Silent),
+    }
+}
+
+/// Zoe's join, answered by Ada and revealed, and Ada's certificate of Zoe
+/// as the next entry of the log.
+fn revealed_join(
+    organization: &mut Organization,
+    zoe: &Zoe,
+    state: &JoinState,
+) -> (JoiningRecord, LogEntry) {
+    let record = waiting_join(organization, zoe, state);
+    let answer = answer_of(organization, record.joining(), Random::new([4; 32]));
+    zoe.host.then(opens(
+        1,
+        hello(organization, Standing::Pending, Some(answer), None),
+    ));
+    zoe.host.then(opens(2, done()));
+    step(&zoe.client, state, record.id(), NOW).unwrap();
+    let record = again(zoe, &record);
+    let certificate = organization.next(Change::Member {
+        by: principal(OWNER),
+        member: Certified {
+            principal: principal("prn-zoe"),
+            person_key: record.joining().person_key,
+            role: RoleName::new(role::ORGANIZATION_MEMBER).unwrap(),
+            handle: Handle::new("zoe").unwrap(),
+            display_name: "Zoe".into(),
+        },
+    });
+    organization.log.push(certificate.clone());
+    let _ = zoe.host.seen();
+    (record, certificate)
+}
+
+/// A reveal whose answer was lost is sent again, under the same client id.
+/// A host that let Zoe in since says she is a member: that is a reveal it
+/// took, and the join goes on to its certificate.
+#[test]
+fn a_reveal_whose_answer_was_lost_is_sent_again_and_held_once_she_is_in() {
+    let organization = Organization::new();
+    let zoe = zoe();
+    let state = JoinState::default();
+    let record = waiting_join(&organization, &zoe, &state);
+    let answer = answer_of(&organization, record.joining(), Random::new([4; 32]));
+    let pending = hello(&organization, Standing::Pending, Some(answer), None);
+    zoe.host.then(opens(1, pending.clone()));
+    zoe.host.then(lost());
+    assert!(matches!(
+        step(&zoe.client, &state, record.id(), NOW),
+        Ok(Stepped::Waiting(_))
+    ));
+    let lost_reveal = zoe.host.seen().pop().unwrap().client_id;
+    let Stage::Answered { revealed, .. } = again(&zoe, &record).joining().stage.clone() else {
+        panic!("answered");
+    };
+    assert!(!revealed);
+
+    let mut organization = organization;
+    let certificate = organization.next(Change::Member {
+        by: principal(OWNER),
+        member: Certified {
+            principal: principal("prn-zoe"),
+            person_key: record.joining().person_key,
+            role: RoleName::new(role::ORGANIZATION_MEMBER).unwrap(),
+            handle: Handle::new("zoe").unwrap(),
+            display_name: "Zoe".into(),
+        },
+    });
+    organization.log.push(certificate.clone());
+    let in_already = json!({ "frame": "refused", "document": { "refused": "already_member" } });
+    // The lost reveal was a hello all the same: the host's count goes on.
+    zoe.host.then(opens(
+        3,
+        hello(&organization, Standing::Active, None, Some(certificate)),
+    ));
+    zoe.host.then(refused(4, in_already));
+    zoe.host.then(opens(5, page(&organization.log)));
+    step(&zoe.client, &state, record.id(), NOW).unwrap();
+    let seen = zoe.host.seen();
+    assert_eq!(seen[1].client_id, lost_reveal);
+    let record = again(&zoe, &record);
+    assert!(record.joining().admitted);
+    assert!(matches!(
+        record.joining().stage,
+        Stage::Answered { revealed: true, .. }
+    ));
+}
+
+/// A host that says a join is let in before its device is active, or before
+/// this app answered and revealed it, admits nobody: no log is read for it.
+#[test]
+fn a_join_is_not_admitted_before_it_is_active_and_revealed() {
+    let mut organization = Organization::new();
+    let zoe = zoe();
+    let state = JoinState::default();
+    let record = waiting_join(&organization, &zoe, &state);
+    let named_only = organization.next(Change::Member {
+        by: principal(OWNER),
+        member: Certified {
+            principal: principal("prn-zoe"),
+            person_key: record.joining().person_key,
+            role: RoleName::new(role::ORGANIZATION_MEMBER).unwrap(),
+            handle: Handle::new("zoe").unwrap(),
+            display_name: "Zoe".into(),
+        },
+    });
+    // Named, not answered: active and certified, all the same.
+    let early = hello(&organization, Standing::Active, None, Some(named_only));
+    zoe.host.then(opens(1, early));
+    step(&zoe.client, &state, record.id(), NOW).unwrap();
+    assert!(!again(&zoe, &record).joining().admitted);
+    assert_eq!(zoe.host.seen().len(), 1);
+
+    let zoe = self::zoe();
+    let (record, certificate) = revealed_join(&mut organization, &zoe, &state);
+    // Revealed, and still pending though it carries a certificate.
+    zoe.host.then(opens(
+        3,
+        hello(&organization, Standing::Pending, None, Some(certificate)),
+    ));
+    step(&zoe.client, &state, record.id(), NOW).unwrap();
+    assert!(!again(&zoe, &record).joining().admitted);
+    assert_eq!(zoe.host.seen().len(), 1);
+}
+
+/// A log that shows Zoe removed ends her join, and keeps it: the link it
+/// spent is not run again (5.2).
+#[test]
+fn a_join_whose_log_shows_it_removed_ends_and_stays_the_link_s() {
+    let mut organization = Organization::new();
+    let zoe = zoe();
+    let state = JoinState::default();
+    let (record, certificate) = revealed_join(&mut organization, &zoe, &state);
+    let removal = organization.removal_of("prn-zoe", record.joining().person_key);
+    let removal = organization.next(removal);
+    organization.log.push(removal);
+    zoe.host.then(opens(
+        3,
+        hello(&organization, Standing::Active, None, Some(certificate)),
+    ));
+    zoe.host.then(opens(4, page(&organization.log)));
+    step(&zoe.client, &state, record.id(), NOW).unwrap();
+    let ended = again(&zoe, &record);
+    assert_eq!(
+        ended.joining().stage,
+        Stage::Ended {
+            reason: "removed".into()
+        }
+    );
+    assert!(!keys_sign(&zoe, ended.joining()));
+    assert_eq!(
+        read_link(&zoe.organizations, &link(&organization), NOW).unwrap_err(),
+        LinkRefused::Spent
+    );
+}
+
+/// An end is kept before the keys go: a stop in between leaves an ended
+/// join, never one that goes on without keys, and the next look drops them.
+#[test]
+fn an_end_cut_short_leaves_an_ended_join_whose_keys_the_next_look_drops() {
+    let organization = Organization::new();
+    let zoe = zoe();
+    let state = JoinState::default();
+    let record = waiting_join(&organization, &zoe, &state);
+    assert!(stopping_at("ended", || {
+        let _ = cancel(&zoe.client, &state, record.id());
+    }));
+    let ended = again(&zoe, &record);
+    assert!(matches!(ended.joining().stage, Stage::Ended { .. }));
+    assert!(keys_sign(&zoe, ended.joining()));
+    assert!(matches!(
+        step(&zoe.client, &state, record.id(), NOW),
+        Ok(Stepped::Done)
+    ));
+    assert!(!keys_sign(&zoe, ended.joining()));
+}
+
+/// The background look forgets a join left before frame 1 only as it saw
+/// it: one whose three frames went on since is not forgotten from under
+/// them.
+#[test]
+fn a_join_is_forgotten_only_as_it_was_seen() {
+    let organization = Organization::new();
+    let zoe = zoe();
+    let state = JoinState::default();
+    let frames = Frames::new(
+        &zoe,
+        Script {
+            opens: true,
+            challenge: Some(Ok(challenge(&organization))),
+            joined: Some(Ok(joined_as("zoe"))),
+            ..Script::default()
+        },
+    );
+    start(
+        &zoe.client,
+        &frames,
+        &state,
+        &link(&organization),
+        "Zoe",
+        NOW,
+    )
+    .unwrap();
+    let made = frames.script.lock().unwrap().made.take().unwrap();
+    assert_eq!(made.joining().stage, Stage::Made);
+    assert!(matches!(
+        zoe.organizations.forget_joining(&made),
+        Err(RecordError::Changed)
+    ));
+    assert!(again(&zoe, &made).joining().named().is_some());
 }

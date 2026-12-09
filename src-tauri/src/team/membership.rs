@@ -531,6 +531,20 @@ impl DeviceClient {
     /// reading that made it saw are sealed in one write, before anything is
     /// dropped; then the record drops its keys and itself.
     fn drop_organization(&self, kept: &Kept, seen: Seen) -> Result<(), Failed> {
+        // A join that sees itself removed ends, and stays the link's: its
+        // record is kept until the link could open nothing (D0 5.2).
+        if kept.is_joining() {
+            self.organizations
+                .end_joining(
+                    kept.id(),
+                    "removed",
+                    |joining| !matches!(joining.stage, super::join::Stage::Ended { .. }),
+                    |progress| progress.seen = seen,
+                )
+                .map_err(ClientError::from)?;
+            lock(&self.home.logs).remove(kept.id());
+            return Ok(());
+        }
         // What the reading saw is kept beside the decision, unless the
         // record cannot hold it: then the record forgets with what it held.
         // A forgotten record's progress is never read again.

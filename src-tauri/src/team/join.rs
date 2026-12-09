@@ -19,7 +19,9 @@ use dure_team::conversation::check_called;
 use dure_team::frame::FromHost;
 use dure_team::host::feature::JOIN;
 use dure_team::host::{Command, Hello, HostFrame, JoinerFrame, Newcomer, Reply, RequestFrame};
-use dure_team::id::{DeviceId, DeviceKind, Handle, InviteId, KeystoreClass, OrgId, PrincipalId};
+use dure_team::id::{
+    ClientId, DeviceId, DeviceKind, Handle, InviteId, KeystoreClass, OrgId, PrincipalId,
+};
 use dure_team::identity::{
     Change, CommittedJoin, Credential, HostFingerprint, IdentityKeys, JoinAnswer, JoinCode, Joiner,
     JoinerKeys, KeyUnavailable, LogEntry, Member, Membership, Opener, PublicKey, Random, Session,
@@ -143,6 +145,8 @@ pub enum Stage {
         answer: Box<JoinAnswer>,
         /// The host took this app's random.
         revealed: bool,
+        /// What the reveal is sent under, each time the same (9.4).
+        reveal_id: ClientId,
     },
     /// It ended without joining, and its keys are dropped.
     Ended { reason: String },
@@ -653,15 +657,17 @@ pub(super) fn start(
         Err(error) => return Err(end_for(organizations, &record, &error)),
     };
 
-    let Some(named) = checked(&challenge, record.joining(), &invite) else {
+    let Some((named, invite_ends_at_ms)) = checked(&challenge, record.joining(), &invite) else {
         return Err(end(organizations, &record, "join.mismatch"));
     };
     // The ids are kept before frame 3: a host that took it holds a device
-    // this app can then ask as.
+    // this app can then ask as. The invite's own end, as its maker signed
+    // it, keeps the record no shorter than the link could be used.
     let (record, ()) = organizations.update_joining(&record, |joining| {
         joining.stage = Stage::Named {
             named: named.clone(),
-        }
+        };
+        joining.expires_at_ms = joining.expires_at_ms.max(invite_ends_at_ms);
     })?;
     let request = request(record.joining(), &named, &keys, &invite)?;
     match requesting.request(&request) {
@@ -705,7 +711,7 @@ fn invite_hello<'a>(
 /// What frame 2 names, when its checks hold (5.2): the owners lead from the
 /// link's root key to the inviter, who made the invite whose key the link
 /// has, and the device it names is a member's device.
-fn checked(challenge: &[u8], joining: &Joining, invite: &InviteKeys) -> Option<Named> {
+fn checked(challenge: &[u8], joining: &Joining, invite: &InviteKeys) -> Option<(Named, u64)> {
     let HostFrame::Challenge(challenge) = serde_json::from_slice(challenge).ok()? else {
         return None;
     };
@@ -718,12 +724,13 @@ fn checked(challenge: &[u8], joining: &Joining, invite: &InviteKeys) -> Option<N
     if !challenge.device.as_str().starts_with(MEMBER_DEVICE) {
         return None;
     }
-    Some(Named {
+    let named = Named {
         principal: challenge.principal.clone(),
         device: challenge.device.clone(),
         inviter: inviter.clone(),
         handle: None,
-    })
+    };
+    Some((named, challenge.invite.statement.expires_at_ms))
 }
 
 /// Frame 3: the keys, the device certificate and the join request, signed
@@ -789,22 +796,19 @@ fn end(organizations: &Organizations, record: &JoiningRecord, reason: &'static s
     }
 }
 
-/// Drops the keys made for a join, then keeps it as ended: a stop in
-/// between leaves a join whose hellos can't be signed, which ends again.
+/// Keeps a join as ended, then drops its keys (`Organizations::end_joining`).
+/// One that ended already is not ended again.
 fn ended(
     organizations: &Organizations,
     record: &JoiningRecord,
     reason: &str,
 ) -> Result<JoiningRecord, RecordError> {
-    if let Ok(keys) = record.joining().keys(organizations) {
-        keys.forget().map_err(RecordError::Keystore)?;
-    }
-    let reason = reason.to_owned();
-    organizations
-        .update_joining(record, |joining| {
-            joining.stage = Stage::Ended { reason };
-        })
-        .map(|(record, ())| record)
+    organizations.end_joining(
+        record.id(),
+        reason,
+        |joining| !matches!(joining.stage, Stage::Ended { .. }),
+        |_| {},
+    )
 }
 
 /// A refusal's reason, as a record keeps it: a name and nothing else.
@@ -855,12 +859,22 @@ pub(super) fn step(
             state.done(id);
             return Ok(Stepped::Done);
         }
+        // Only as it is still: a join whose three frames go on meanwhile is
+        // not ended from under them.
         Stage::Spent => {
-            ended(organizations, &record, "join.silent").map_err(ClientError::from)?;
+            let still = |joining: &Joining| joining.stage == Stage::Spent;
+            match organizations.end_joining(id, "join.silent", still, |_| {}) {
+                Ok(_) | Err(RecordError::Changed) => {}
+                Err(error) => return Err(ClientError::from(error).into()),
+            }
             state.done(id);
             return Ok(Stepped::Done);
         }
+        // Keys an end that stopped did not drop go now.
         Stage::Ended { .. } => {
+            organizations
+                .drop_joining_keys(&record)
+                .map_err(ClientError::from)?;
             sweep(organizations, &record, now_ms)?;
             state.done(id);
             return Ok(Stepped::Done);
@@ -876,7 +890,12 @@ pub(super) fn step(
     };
     state.answered(id);
     let record = take_answer(client, &record, &hello)?;
-    let record = reveal(client, &record)?;
+    // A reveal the host did not take now is sent again at the next look; it
+    // keeps nothing else from going on.
+    let record = match reveal(client, &record) {
+        Ok(revealed) => revealed,
+        Err(_) => record,
+    };
     let record = admit(client, &record, &hello)?;
     if promote(client, state, &record)?.is_some() {
         return Ok(Stepped::Joined);
@@ -904,9 +923,10 @@ fn failed_hello(
             .filter(|code| is_code(code))
             .unwrap_or("refused")
             .to_owned(),
-        // Keys that can't sign end it too: a stopped end dropped them.
-        ClientError::NotSigned | ClientError::Keys(_) => "join.silent".to_owned(),
-        _ if state.silent(id) => "join.silent".to_owned(),
+        // Only the host's own closing counts as its silence (9.4). A
+        // connection that was lost, a relay, or this computer's keystore
+        // says nothing of the join.
+        ClientError::Hub(HubClientError::Silent) if state.silent(id) => "join.silent".to_owned(),
         _ => return Ok(Stepped::Waiting(state.next_poll(id))),
     };
     ended(organizations, record, &reason).map_err(ClientError::from)?;
@@ -941,6 +961,7 @@ fn take_answer(
         return Ok(record.clone());
     }
     let answer = Box::new(answered.answer.clone());
+    let reveal_id = fresh_client_id()?;
     let (record, ()) = client
         .organizations
         .update_joining(record, |joining| {
@@ -949,6 +970,7 @@ fn take_answer(
                     named: named.clone(),
                     answer,
                     revealed: false,
+                    reveal_id,
                 };
             }
         })
@@ -961,24 +983,30 @@ fn take_answer(
 /// is sent again.
 fn reveal(client: &DeviceClient, record: &JoiningRecord) -> Result<JoiningRecord, Failed> {
     let joining = record.joining();
-    if !matches!(
-        joining.stage,
-        Stage::Answered {
-            revealed: false,
-            ..
-        }
-    ) {
+    let Stage::Answered {
+        revealed: false,
+        reveal_id,
+        ..
+    } = &joining.stage
+    else {
         return Ok(record.clone());
-    }
+    };
     let Some(kept) = record.kept() else {
         return Ok(record.clone());
     };
     let command = Command::RevealJoin {
         random: joining.random,
     };
-    let answered = client.command(&kept, &[JOIN], &command, &fresh_client_id()?)?;
-    if !matches!(answered.document, Reply::Done) {
-        return Err(ClientError::Frame.into());
+    match client.command(&kept, &[JOIN], &command, reveal_id) {
+        Ok(answered) if matches!(answered.document, Reply::Done) => {}
+        Ok(_) => return Err(ClientError::Frame.into()),
+        // The host took it before and its answer was lost: it let them in
+        // since, which only a revealed join is.
+        Err(Failed {
+            error: ClientError::Refused(document),
+            ..
+        }) if document.get("refused").and_then(Value::as_str) == Some("already_member") => {}
+        Err(failed) => return Err(failed),
     }
     let (record, ()) = client
         .organizations
@@ -1002,11 +1030,18 @@ fn admit(
     hello: &Hello,
 ) -> Result<JoiningRecord, Failed> {
     let joining = record.joining();
-    let (false, Some(named), Some(entry)) = (
-        joining.admitted,
-        joining.named(),
-        hello.certificate.as_ref(),
-    ) else {
+    // Only a join this app answered and revealed: one the host let in
+    // before then was not answered by the inviter here.
+    let (
+        false,
+        Stage::Answered {
+            named,
+            revealed: true,
+            ..
+        },
+        Some(entry),
+    ) = (joining.admitted, &joining.stage, hello.certificate.as_ref())
+    else {
         return Ok(record.clone());
     };
     if hello.you.standing != Standing::Active
