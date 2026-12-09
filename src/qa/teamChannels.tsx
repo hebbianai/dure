@@ -101,8 +101,31 @@ const tooLong = (body: string) => new TextEncoder().encode(body).length > MAX_BO
 const refused = (reason: string) => ({ taken: false, notice: { reason } }) as const;
 /** What the core's `is_unseen` keeps out of every name: characters that are
  * never drawn, that turn the reading direction, or that draw a blank. */
-const UNSEEN =
-	/[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B\u200E\u200F\u2028-\u202E\u2060-\u206F\u2800\u3164\uFEFF\uFFA0\uFFF0-\uFFFC\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/u;
+const UNSEEN: readonly (readonly [number, number])[] = [
+	[0xad, 0xad],
+	[0x34f, 0x34f],
+	[0x61c, 0x61c],
+	[0x115f, 0x1160],
+	[0x17b4, 0x17b5],
+	[0x180b, 0x180f],
+	[0x200b, 0x200b],
+	[0x200e, 0x200f],
+	[0x2028, 0x202e],
+	[0x2060, 0x206f],
+	[0x2800, 0x2800],
+	[0x3164, 0x3164],
+	[0xfeff, 0xfeff],
+	[0xffa0, 0xffa0],
+	[0xfff0, 0xfffc],
+	[0x1bca0, 0x1bca3],
+	[0x1d173, 0x1d17a],
+	[0xe0000, 0xe0fff],
+];
+const unseen = (name: string) =>
+	[...name].some((character) => {
+		const point = character.codePointAt(0) ?? 0;
+		return UNSEEN.some(([low, high]) => point >= low && point <= high);
+	});
 
 /** The fixture as the host would answer: it takes what the core would take,
  * and refuses with the core's reasons what it would refuse (a body over
@@ -234,7 +257,7 @@ export function fixtureActions(
 			if (list.some((each) => each.conversation.name === channel.name)) return refused("name_taken");
 			// As the host refuses a name with what is never drawn, turns the
 			// reading direction or draws a blank (the core's check_called).
-			if (UNSEEN.test(channel.name)) return refused("invalid_name.invisible_character");
+			if (unseen(channel.name)) return refused("invalid_name.invisible_character");
 			update((snapshot) => ({
 				...snapshot,
 				conversations: withEntry(snapshot.conversations, organization, [
