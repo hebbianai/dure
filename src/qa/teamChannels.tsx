@@ -99,6 +99,10 @@ const MAX_BODY_BYTES = 16 * 1024;
 const TAKEN = { taken: true } as const;
 const tooLong = (body: string) => new TextEncoder().encode(body).length > MAX_BODY_BYTES;
 const refused = (reason: string) => ({ taken: false, notice: { reason } }) as const;
+/** What the core's `is_unseen` keeps out of every name: characters that are
+ * never drawn, that turn the reading direction, or that draw a blank. */
+const UNSEEN =
+	/[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B\u200E\u200F\u2028-\u202E\u2060-\u206F\u2800\u3164\uFEFF\uFFA0\uFFF0-\uFFFC\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/u;
 
 /** The fixture as the host would answer: it takes what the core would take,
  * and refuses with the core's reasons what it would refuse (a body over
@@ -228,6 +232,9 @@ export function fixtureActions(
 			const id = `c-${channel.clientId}`;
 			if (list.some((each) => each.conversation.id === id)) return { taken: true, conversation: id };
 			if (list.some((each) => each.conversation.name === channel.name)) return refused("name_taken");
+			// As the host refuses a name with what is never drawn, turns the
+			// reading direction or draws a blank (the core's check_called).
+			if (UNSEEN.test(channel.name)) return refused("invalid_name.invisible_character");
 			update((snapshot) => ({
 				...snapshot,
 				conversations: withEntry(snapshot.conversations, organization, [

@@ -93,6 +93,7 @@ export const team: Record<string, string> = {
 	"team.notice.unknownMessage": "이 메시지는 더 이상 없습니다.",
 	"team.notice.tooManyReactions": "이 메시지에는 더 이상 반응을 달 수 없습니다.",
 	"team.notice.nameTaken": "같은 이름의 채널이 이미 있습니다.",
+	"team.notice.nameInvisible": "이름에 보이지 않는 문자가 들어 있습니다. 글자, 숫자, 이모지를 사용하세요.",
 	"team.notice.unavailable": "이 조직의 호스트에 연결하지 못했습니다. 다시 시도하세요.",
 	"team.notice.notDone": "처리되지 않았습니다.",
 	"team.memory.notice": "Dure가 여기서 확인한 기록이 앱 밖에서 바뀌어, 서명된 것으로 보이는 메시지가 없어요.",

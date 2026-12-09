@@ -93,6 +93,7 @@ export const team: Record<string, string> = {
 	"team.notice.unknownMessage": "このメッセージはもうありません。",
 	"team.notice.tooManyReactions": "このメッセージにはこれ以上リアクションを付けられません。",
 	"team.notice.nameTaken": "同じ名前のチャンネルがすでにあります。",
+	"team.notice.nameInvisible": "名前に表示されない文字が含まれています。文字、数字、絵文字を使ってください。",
 	"team.notice.unavailable": "この組織のホストに接続できませんでした。もう一度試してください。",
 	"team.notice.notDone": "処理されませんでした。",
 	"team.memory.notice": "Dure がここで確認した記録がアプリの外で変更されたため、署名済みとして表示されるメッセージはありません。",
