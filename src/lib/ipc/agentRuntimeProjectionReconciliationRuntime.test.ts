@@ -391,6 +391,7 @@ it("single-flights duplicate retired-source evidence and projects one stable rec
 });
 
 it("keeps a legitimately exited exact native source exited", async () => {
+	vi.useFakeTimers();
 	const agent = nativeAgent();
 	setAgents([agent]);
 	useStore.setState({ agentActivity: { [agent.id]: "exited" } });
@@ -403,7 +404,10 @@ it("keeps a legitimately exited exact native source exited", async () => {
 	});
 
 	publish(census([summary(agent, "exited")]));
-	await vi.waitFor(() => expect(inspect).toHaveBeenCalledOnce());
+	await vi.advanceTimersByTimeAsync(0);
+	expect(inspect).toHaveBeenCalledOnce();
+	// Its bounded rereads find the same exact source.
+	await vi.runAllTimersAsync();
 
 	expect(projectRuntime).not.toHaveBeenCalled();
 	expect(useStore.getState().agentActivity[agent.id]).toBe("exited");
