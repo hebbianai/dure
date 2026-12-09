@@ -9,6 +9,8 @@ import { Sidebar } from "@/components/sidebar/Sidebar";
 import { BriefToasts, Toaster } from "@/components/Toaster";
 import { WorkspaceTitleBar } from "@/components/workspace/WindowTitleBar";
 import { WorkspaceDeck } from "@/components/workspace/WorkspaceDeck";
+import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
+import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
 import { WorkMain } from "@/components/work/WorkMain";
 import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
@@ -146,7 +148,11 @@ export default function App() {
   const activeSpaceId = useStore((s) => s.activeSpaceId);
   const activeVisible = visibleActiveDesktopId(spaces, activeSpaceId);
   const sidebarOpen = useWindowSidebarStore((state) => state.open);
-  const mainView = useWindowMainView();
+  const storedMainView = useWindowMainView();
+  // Channels is the main view only while the team space shows.
+  const channelsShown = useChannelsTabShown();
+  const mainView =
+    storedMainView === "channels" && !channelsShown ? "spaces" : storedMainView;
   // 언어: 모듈 전역에 반영하고 루트 key 리마운트로 전체 UI에 전파.
   // bare-root 창들도 같은 훅을 써야 한다 — 창마다 i18n 전역이 별개다.
   const lang = useAppLanguage();
@@ -456,9 +462,10 @@ export default function App() {
               <WorkspaceDeck
                 spaces={spaces}
                 activeSpaceId={activeVisible}
-                occluded={mainView === "work"}
+                occluded={mainView === "work" || mainView === "channels"}
               />
               {mainView === "work" && <WorkMain />}
+              {mainView === "channels" && <TeamChannelsMain />}
               {/* Brief toasts centre on the workspace, not the window. */}
               <BriefToasts className="absolute inset-x-0 bottom-4" />
             </main>
