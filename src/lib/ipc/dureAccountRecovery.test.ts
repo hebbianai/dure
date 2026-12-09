@@ -213,6 +213,35 @@ it("lists the pinned Agents, and says nothing of pins where a backend predates t
 	});
 });
 
+/** #1490: every Agent recovery keeps on its account, pinned or on an account
+ * not allowed for recovery; a backend that predates the list omits it. */
+it("lists the Agents recovery keeps on their account", async () => {
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(
+			envelope({
+				waits: [],
+				signedOutSwitches: [],
+				pinned: ["agent-1"],
+				kept: ["agent-1", "agent-2"],
+			}),
+		)
+		.mockResolvedValueOnce(
+			envelope({ waits: [], signedOutSwitches: [], pinned: [], kept: "agent-2" }),
+		);
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.waits()).resolves.toEqual({
+		waits: [],
+		signedOutSwitches: [],
+		held: [],
+		pinned: ["agent-1"],
+		kept: ["agent-1", "agent-2"],
+	});
+	await expect(client.waits()).rejects.toMatchObject({
+		code: "provider_recovery_response_invalid",
+	});
+});
+
 it("reads why recovery holds an agent and every move it made", async () => {
 	const side = (name: string, organization: unknown) => ({ name, organization });
 	const invoke = vi
@@ -264,7 +293,21 @@ it("reads why recovery holds an agent and every move it made", async () => {
 		body: { schemaVersion: 1, agentId: "agent-1" },
 	});
 	await expect(client.read("agent-1")).resolves.toEqual({ held: null, moves: [] });
-	await expect(client.read("agent-1")).rejects.toMatchObject({
+	// A reason a newer backend adds reads as a plain wait and keeps the moves.
+	await expect(client.read("agent-1")).resolves.toEqual({ held: null, moves: [] });
+});
+
+it("reads an agent on an account not allowed for recovery as kept there", async () => {
+	const unpinned = { agentId: "agent-1", pinned: false, pinnedAtMs: null };
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(envelope({ ...unpinned, kept: "unlisted" }))
+		.mockResolvedValueOnce(envelope({ ...unpinned, kept: "" }));
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.pin("agent-1")).resolves.toMatchObject({
+		pin: { ...unpinned, kept: true },
+	});
+	await expect(client.pin("agent-1")).rejects.toMatchObject({
 		code: "provider_recovery_response_invalid",
 	});
 });
@@ -284,14 +327,18 @@ it("keeps an agent on its account only against the backend that served its pin",
 		.mockResolvedValueOnce(envelope(pin(false)));
 	const client = createAccountRecoveryClient("team", invoke);
 	const read = await client.pin("agent-1");
-	expect(read).toEqual({ pin: pin(false), routeAuthority: authority });
+	// A backend that predates `kept` keeps only a pinned agent.
+	expect(read).toEqual({
+		pin: { ...pin(false), kept: false },
+		routeAuthority: authority,
+	});
 	expect(invoke.mock.calls[0]?.[1]).toMatchObject({
 		operation: "agent_recovery.pin.get",
 		body: { schemaVersion: 1, agentId: "agent-1" },
 	});
 	await expect(
 		client.setPin("agent-1", true, read.routeAuthority),
-	).resolves.toEqual(pin(true));
+	).resolves.toEqual({ ...pin(true), kept: true });
 	expect(invoke.mock.calls[1]?.[1]).toMatchObject({
 		operation: "agent_recovery.pin.put",
 		route: { kind: "exact", authority },

@@ -13,6 +13,7 @@ export const settings: Record<string, string> = {
 	"agents.recovery.exhausted": "No hay cuentas permitidas disponibles. Elige una cuenta para continuar.",
 	"agents.recovery.heldOtherOrganization": "Las otras cuentas permitidas pertenecen a otra organización, así que esta conversación sigue en {account}. Elige una cuenta para continuar.",
 	"agents.recovery.heldPinned": "Esta conversación se mantiene en {account}. Elige una cuenta para continuar.",
+	"agents.recovery.heldUnlisted": "{account} no está permitida para la recuperación automática, así que esta conversación sigue en ella. Elige una cuenta para continuar.",
 	"agents.recovery.failed": "La recuperación automática se detuvo. Revisa la cuenta o continúa manualmente.",
 
 	"settings.general.defaultAgentPane.title": "Panel de agente predeterminado",

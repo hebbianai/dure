@@ -648,6 +648,7 @@ export const en: Record<string, string> = {
   "home.row.continuesAt": "Continues at {time}",
   "home.row.heldOtherOrganization": "Waiting until {time} on {account} (no other account in its organization)",
   "home.row.heldPinned": "Waiting until {time} on {account}",
+  "home.row.heldUnlisted": "Waiting until {time} on {account} (not allowed for automatic recovery)",
   "home.row.switchingAccount": "Switching account",
   "chat.composer.label": "Prompt for the agent",
   "chat.composer.placeholder": "Message the agent",

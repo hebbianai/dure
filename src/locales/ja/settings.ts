@@ -13,6 +13,7 @@ export const settings: Record<string, string> = {
 	"agents.recovery.exhausted": "利用できる許可済みアカウントがありません。アカウントを選択して続行してください。",
 	"agents.recovery.heldOtherOrganization": "他の許可済みアカウントは別の組織に属しているため、この会話は {account} に残ります。アカウントを選択して続行してください。",
 	"agents.recovery.heldPinned": "この会話は {account} に固定されています。アカウントを選択して続行してください。",
+	"agents.recovery.heldUnlisted": "{account} は自動復旧の対象外のため、この会話はそのアカウントに残ります。アカウントを選択して続行してください。",
 	"agents.recovery.failed": "自動復旧が停止しました。アカウントを確認するか、手動で続行してください。",
 
 	"settings.general.defaultAgentPane.title": "エージェントペインの既定形式",

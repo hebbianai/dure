@@ -13,6 +13,7 @@ export const settings: Record<string, string> = {
 	"agents.recovery.exhausted": "Aucun compte autorisé n’est disponible. Choisissez un compte pour continuer.",
 	"agents.recovery.heldOtherOrganization": "Les autres comptes autorisés appartiennent à une autre organisation : cette conversation reste sur {account}. Choisissez un compte pour continuer.",
 	"agents.recovery.heldPinned": "Cette conversation est gardée sur {account}. Choisissez un compte pour continuer.",
+	"agents.recovery.heldUnlisted": "{account} n’est pas autorisé pour la récupération automatique : cette conversation y reste. Choisissez un compte pour continuer.",
 	"agents.recovery.failed": "La récupération automatique s’est arrêtée. Vérifiez le compte ou poursuivez manuellement.",
 
 	"settings.general.defaultAgentPane.title": "Volet d’agent par défaut",

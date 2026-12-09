@@ -14,7 +14,9 @@ import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 
 /** The account menu's switch that keeps one Agent on its account: at a
  * usage limit, automatic recovery then waits for the reset instead of moving
- * it. Shown only when the Agent's backend keeps pins. */
+ * it. It reads on for an account not allowed for recovery too, where turning
+ * it off lets recovery move the Agent. Shown only when the Agent's backend
+ * keeps pins. */
 export function RecoveryPinMenuItem({
 	agentId,
 	open,
@@ -33,7 +35,7 @@ export function RecoveryPinMenuItem({
 		client,
 	);
 	if (!backendProfileId || state.kind === "unsupported") return null;
-	const pinned = state.kind === "ready" && state.pinned;
+	const kept = state.kind === "ready" && state.kept;
 	return (
 		<>
 			<DropdownMenuSeparator />
@@ -43,17 +45,17 @@ export function RecoveryPinMenuItem({
 			<DropdownMenuItem
 				data-recovery-pin
 				role="menuitemcheckbox"
-				aria-checked={pinned}
+				aria-checked={kept}
 				className="items-start"
 				disabled={state.kind !== "ready" || state.saving}
 				onSelect={(event) => {
 					// The menu stays open, so the person sees the switch flip.
 					event.preventDefault();
-					void set(!pinned);
+					void set(!kept);
 				}}
 			>
 				<span className="flex h-[1lh] w-3 shrink-0 items-center text-xs">
-					{pinned && <Check />}
+					{kept && <Check />}
 				</span>
 				<span className="flex min-w-0 flex-col">
 					<span className="text-xs">{t("agents.account.keepOnAccount")}</span>

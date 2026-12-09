@@ -195,7 +195,8 @@ describe("recovery waits", () => {
 				new Map([
 					[
 						"local",
-						// Another backend's pin never speaks for its Agent.
+						// Another backend's pin never speaks for its Agent. A
+						// backend that predates `kept` keeps only its pins.
 						report({ ...lists([]), pinned: ["a", "c"] }, ["a", "b"]),
 					],
 					// A backend that predates the list says nothing either way.
@@ -206,8 +207,26 @@ describe("recovery waits", () => {
 			waits: {},
 			signedOutSwitches: {},
 			unknown: {},
-			pinned: { a: true, b: false },
+			kept: { a: true, b: false },
 		});
+	});
+
+	it("keeps an Agent on an account not allowed for recovery as its backend lists it", () => {
+		const state = {
+			agents: [terminal("a"), terminal("b")],
+			projects: [project],
+		};
+		expect(
+			mergeRecoveryWaits(
+				state,
+				new Map([
+					[
+						"local",
+						report({ ...lists([]), pinned: ["a"], kept: ["a", "b"] }, ["a", "b"]),
+					],
+				]),
+			),
+		).toMatchObject({ kept: { a: true, b: true } });
 	});
 
 	it("knows nothing yet for an Agent its backend has not answered for", () => {
@@ -428,14 +447,14 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		run.readWaits.mockResolvedValue({ ...lists([]), pinned: [] });
 		const stop = installAgentRecoveryWaitRuntime(run.deps);
 		await settle();
-		expect(last(run.published)?.pinned).toEqual({ a: false, c: false });
+		expect(last(run.published)?.kept).toEqual({ a: false, c: false });
 		run.readWaits.mockClear();
 
 		run.readWaits.mockResolvedValue({ ...lists([]), pinned: ["a"] });
 		run.refresh("local");
 		await settle();
 		expect(run.readWaits.mock.calls).toEqual([["local"]]);
-		expect(last(run.published)?.pinned).toEqual({ a: true, c: false });
+		expect(last(run.published)?.kept).toEqual({ a: true, c: false });
 
 		// A read that began before the change may carry the old pin, so one
 		// more follows it; a backend that owns no Agent here is not read.
@@ -454,7 +473,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		await settle();
 		expect(run.readWaits.mock.calls).toEqual([["local"], ["local"]]);
 		await settle();
-		expect(last(run.published)?.pinned).toEqual({ a: false, c: false });
+		expect(last(run.published)?.kept).toEqual({ a: false, c: false });
 
 		stop();
 		run.readWaits.mockClear();

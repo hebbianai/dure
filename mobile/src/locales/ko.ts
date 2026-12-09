@@ -251,6 +251,7 @@ export const ko: Record<string, string> = {
   "home.row.continuesAt": "{time}에 이어서 진행",
   "home.row.heldOtherOrganization": "{time}까지 {account}에서 대기 (같은 조직 계정 없음)",
   "home.row.heldPinned": "{time}까지 {account}에서 대기",
+  "home.row.heldUnlisted": "{time}까지 {account}에서 대기 (자동 복구 대상 아님)",
   "home.row.switchingAccount": "계정 전환 중",
   "chat.composer.label": "에이전트에게 보낼 프롬프트",
   "chat.composer.placeholder": "에이전트에게 메시지 보내기",

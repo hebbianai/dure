@@ -17,14 +17,17 @@ export type PinState =
 	| { readonly kind: "unsupported" }
 	| {
 			readonly kind: "ready";
-			readonly pinned: boolean;
+			/** Whether recovery keeps the Agent on its account at its next
+			 * limit (`RecoveryPin.kept`), which the switch shows. */
+			readonly kept: boolean;
 			readonly routeAuthority: DureBackendRouteAuthorityV1;
 			readonly saving: boolean;
 	  }
 	| { readonly kind: "failed" };
 
 /** Whether the Agent's backend keeps it on its account, read each time the
- * menu opens: the backend owns the pin, and the CLI can change it too. */
+ * menu opens: the backend owns the pin, and the CLI can change it too. Setting
+ * it pins the Agent, or turns recovery on for it. */
 export function useRecoveryPin(
 	agentId: string,
 	backendProfileId: string | undefined,
@@ -49,7 +52,7 @@ export function useRecoveryPin(
 					if (current) {
 						setState({
 							kind: "ready",
-							pinned: pin.pinned,
+							kept: pin.kept,
 							routeAuthority,
 							saving: false,
 						});
@@ -79,7 +82,7 @@ export function useRecoveryPin(
 				pinned,
 				{ client: clientRef.current, routeAuthority: state.routeAuthority },
 			);
-			setState({ ...state, pinned: pin.pinned, saving: false });
+			setState({ ...state, kept: pin.kept, saving: false });
 		} catch {
 			setState({ kind: "failed" });
 		}

@@ -6,6 +6,7 @@ import {
 	useState,
 } from "react";
 import { Button } from "@/components/ui/button";
+import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import {
 	continuationTimeLabel,
 	type TurnFailurePresentation,
@@ -137,6 +138,14 @@ export function useChatModelPicker(): ChatModelPicker {
  * the words it sits under. */
 const QUIET_ACTION = "h-auto px-[0.75em] py-[0.3em] text-[1em] leading-[1.3]";
 
+/** Why recovery keeps a waiting conversation on its account, as Chat notes
+ * it. */
+const HELD_CHAT_TEXT: Readonly<Record<RecoveryHold, string>> = {
+	pinned: "agents.chat.recovery.heldPinned",
+	unlisted: "agents.chat.recovery.heldUnlisted",
+	other_organization: "agents.chat.recovery.heldOtherOrganization",
+};
+
 interface RecoveryAction {
 	readonly label: string;
 	readonly run: () => void;
@@ -224,12 +233,7 @@ export function ChatTurnFailureActions({
 				: t("agents.chat.recovery.handedOffTo", { to: handedOff.toName })),
 		held &&
 			recovery?.continuesAtMs !== undefined &&
-			t(
-				held.reason === "pinned"
-					? "agents.chat.recovery.heldPinned"
-					: "agents.chat.recovery.heldOtherOrganization",
-				{ account: held.account },
-			),
+			t(HELD_CHAT_TEXT[held.reason], { account: held.account }),
 		recovery?.continuesAtMs !== undefined &&
 			t("agents.chat.recovery.continuesAt", {
 				time: continuationTimeLabel(recovery.continuesAtMs, currentLang()),

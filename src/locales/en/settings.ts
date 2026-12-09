@@ -16,6 +16,7 @@ export const settingsEnglishTranslations = {
 	"agents.recovery.exhausted": "No allowed account is available. Choose an account to continue.",
 	"agents.recovery.heldOtherOrganization": "Other allowed accounts belong to a different organization, so this conversation stays on {account}. Choose an account to continue.",
 	"agents.recovery.heldPinned": "This conversation is kept on {account}. Choose an account to continue.",
+	"agents.recovery.heldUnlisted": "{account} is not allowed for automatic recovery, so this conversation stays on it. Choose an account to continue.",
 	"agents.recovery.failed": "Automatic recovery stopped. Check the account or continue manually.",
 
 	"settings.general.defaultAgentPane.title": "Default agent pane",

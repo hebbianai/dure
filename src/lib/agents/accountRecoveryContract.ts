@@ -232,8 +232,11 @@ export interface SignedOutSwitch {
 }
 
 /** Why recovery keeps an Agent on its own account: a person pinned it
- * there, or every other allowed account belongs to another organization. */
-export type RecoveryHold = "pinned" | "other_organization";
+ * there, its account is not allowed for recovery (a registered account the
+ * recovery list leaves out), or every other allowed account belongs to
+ * another organization. */
+const RECOVERY_HOLDS = ["pinned", "unlisted", "other_organization"] as const;
+export type RecoveryHold = (typeof RECOVERY_HOLDS)[number];
 
 /** A waiting Agent that recovery keeps on its own account, and why. */
 export interface RecoveryHeld {
@@ -250,6 +253,10 @@ export interface RecoveryWaits {
 	/** Every Agent a person kept on its account, waiting or not. Absent from
 	 * a backend that predates the list, which says nothing either way. */
 	pinned?: string[];
+	/** Every Agent recovery keeps on its account at its next limit: the
+	 * pinned ones, and those on an account not allowed for recovery. Absent
+	 * from a backend that predates it, where only a pin keeps an Agent. */
+	kept?: string[];
 }
 
 /** The organization a provider reports for a login (Claude's organization,
@@ -288,10 +295,14 @@ export interface RecoveryPin {
 	agentId: string;
 	pinned: boolean;
 	pinnedAtMs: number | null;
+	/** Whether recovery keeps the Agent on its account at its next limit: its
+	 * pin, or an account not allowed for recovery that nobody turned recovery
+	 * on for. Turning recovery on for it then lets it move. */
+	kept: boolean;
 }
 
 export function isRecoveryHold(value: unknown): value is RecoveryHold {
-	return value === "pinned" || value === "other_organization";
+	return RECOVERY_HOLDS.some((hold) => hold === value);
 }
 
 /** A backend's `held` list beside its waits: empty when a backend that
@@ -308,10 +319,12 @@ export function parseRecoveryHeld(value: unknown): RecoveryHeld[] | undefined {
 	});
 }
 
-/** A backend's `pinned` list of Agent IDs: `null` when a backend that
- * predates it omits it, `undefined` when it is not a list. An entry that is
- * no Agent ID is left out on its own. */
-export function parseRecoveryPinned(value: unknown): string[] | null | undefined {
+/** A backend's list of Agent IDs (`pinned`, `kept`): `null` when a backend
+ * that predates it omits it, `undefined` when it is not a list. An entry that
+ * is no Agent ID is left out on its own. */
+export function parseRecoveryAgentList(
+	value: unknown,
+): string[] | null | undefined {
 	if (value === undefined) return null;
 	if (!Array.isArray(value)) return;
 	return value.filter(isDureDomainIdV1);
@@ -385,13 +398,17 @@ export function parseRecoveryPin(
 		typeof pin.pinned !== "boolean" ||
 		!(pin.pinned
 			? nonNegativeInteger(pin.pinnedAtMs)
-			: pin.pinnedAtMs === null)
+			: pin.pinnedAtMs === null) ||
+		!(pin.kept === undefined || nonEmptyString(pin.kept))
 	)
 		return;
 	return {
 		agentId,
 		pinned: pin.pinned,
 		pinnedAtMs: pin.pinnedAtMs as number | null,
+		// Why it is kept, absent when it may move; a backend that predates the
+		// reason keeps only a pinned Agent.
+		kept: pin.kept !== undefined || pin.pinned,
 	};
 }
 

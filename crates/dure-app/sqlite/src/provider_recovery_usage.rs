@@ -244,18 +244,7 @@ pub(crate) async fn usable_on<'a>(
 ) -> Result<UsableAccounts<'a>, DomainStoreErrorV1> {
     let mut usable = Vec::new();
     for account in accounts {
-        let source_login = match source {
-            AgentExecutionProfileV1::CredentialReference {
-                reference_id,
-                credential_generation,
-            } => {
-                reference_id == &account.profile.reference_id
-                    || credential_generation.as_ref()
-                        == Some(&account.profile.credential_generation)
-            }
-            AgentExecutionProfileV1::ProviderDefault => false,
-        };
-        if source_login
+        if account.is_login(source)
             || unusable
                 .iter()
                 .any(|profile| same_login(profile, &account.profile))

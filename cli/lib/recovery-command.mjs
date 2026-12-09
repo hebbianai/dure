@@ -57,6 +57,10 @@ window with the capturedAtMs of the reading it came from.
 Other results are JSON. accounts is an ordered array of {profile, name}; copy
 exact profiles from get --json.
 Use revision 0 for a new policy. Only explicitly allowed accounts are used.
+The list names the accounts that share agents both ways: recovery moves agents
+on listed accounts, and on the provider's own login, among them. An agent on a
+registered account the list leaves out stays on it (status shows held
+"unlisted") unless dure runs recovery NAME on turned recovery on for it.
 Recovery keeps an agent's work inside its organization. It moves an agent only
 to an account whose provider reports the same organization as the agent's own
 account (Claude's organization, Codex's ChatGPT workspace), or between two
@@ -70,8 +74,8 @@ accounts in a group: --groups '[{"name": "Both jobs", "accounts": ["ID", "defaul
 login). A move recovery refuses leaves the agent on its account; status then
 shows held "other_organization". dure run --no-recovery, or dure runs recovery
 NAME off later, keeps one agent on its account: status shows held "pinned".
-Either way the agent waits for its limit to reset when --continue-after-reset is
-on, and otherwise stops at the limit.
+Whatever holds it, the agent waits for its limit to reset when
+--continue-after-reset is on, and otherwise stops at the limit.
 --continue-after-reset true (off unless given, so each put states it): when no
 allowed account is available and the provider reported when its limit resets,
 the backend continues the same request once, a few minutes after the reset.
@@ -90,10 +94,11 @@ A terminal or Chat agent whose sign-in expired moves to the next allowed
 account the same way, with no reset to wait for: with no account to move to,
 recovery stops and the agent waits for someone to sign it in.
 A terminal agent moved to another account gets one prompt to continue, which
-names the account and organization it left and the ones it runs on now, and
+names the account and organization it left and the ones it runs on now. It
 also says that the move ended what its previous session still ran in the
-background or had scheduled, and the settings switched on for that session
-alone; its transcripts stay at the same paths.
+background (background commands, subagents, workflows), a wakeup it had set
+and the settings switched on for that session alone, that prompts it had
+scheduled may have come back, and that its transcripts stay at the same paths.
 Before switching, the backend also reads the usage the app last observed on
 its host. An attempt skips a login the app or the provider reports signed out
 (or past its time limit), a login an agent found signed out since its last

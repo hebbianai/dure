@@ -1,11 +1,11 @@
 use dure_app::{
     AccountRecoveryCauseV1, AgentClientMessageIdV1, AgentContinueTurnRequestV1, AgentIdV1,
     AgentInteractionProfileV1, AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1,
-    AgentNativeTurnFailureV1, AgentRecoveryAttemptV1, AgentRecoveryRecordV1,
-    AgentRecoverySetAsideV1, AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeSelectionV1,
-    AgentSignedOutSwitchV1, AgentStartTurnIntentV1, AgentTurnEffectReceiptV1, AgentTurnIdV1,
-    DomainStoreErrorV1, DomainStoreFuture, ProviderRecoveryPolicyV1,
-    WorkflowPromptDeliveryEvidenceV1,
+    AgentNativeTurnFailureV1, AgentRecoveryAttemptV1, AgentRecoveryHoldV1, AgentRecoveryPinV1,
+    AgentRecoveryRecordV1, AgentRecoverySetAsideV1, AgentRecoveryStopV1, AgentRecoveryStore,
+    AgentRuntimeSelectionV1, AgentSignedOutSwitchV1, AgentStartTurnIntentV1,
+    AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1, DomainStoreFuture,
+    ProviderRecoveryPolicyV1, WorkflowPromptDeliveryEvidenceV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, SqliteConnection};
@@ -311,20 +311,30 @@ async fn prepare_on(
     }
 }
 
+/// Why recovery keeps the Agent on `source` whatever accounts are free; see
+/// `AgentRecoveryHoldV1::kept`.
+async fn kept_on(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+    policy: Option<&ProviderRecoveryPolicyV1>,
+    source: &dure_app::AgentExecutionProfileV1,
+) -> Result<Option<AgentRecoveryHoldV1>, DomainStoreErrorV1> {
+    let pin = crate::agent_recovery_pin::read_on(connection, agent_id).await?;
+    Ok(AgentRecoveryHoldV1::kept(pin.as_ref(), policy, source))
+}
+
 /// The accounts an attempt may first move the Agent to, by usage alone, and
-/// whether a person pinned the Agent to its account. A pinned Agent, or a
-/// policy that does not switch accounts, gets none.
+/// why the Agent stays on its account whatever is free, when it does. A kept
+/// Agent, or a policy that does not switch accounts, gets none.
 async fn first_targets_on<'a>(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
     policy: &'a ProviderRecoveryPolicyV1,
     source: &dure_app::AgentExecutionProfileV1,
     observed_at_ms: i64,
-) -> Result<(UsableAccounts<'a>, bool), DomainStoreErrorV1> {
-    let pinned = crate::agent_recovery_pin::read_on(connection, agent_id)
-        .await?
-        .is_some();
-    let targets = if policy.enabled && !pinned {
+) -> Result<(UsableAccounts<'a>, Option<AgentRecoveryHoldV1>), DomainStoreErrorV1> {
+    let kept = kept_on(connection, agent_id, Some(policy), source).await?;
+    let targets = if policy.enabled && kept.is_none() {
         crate::provider_recovery_usage::usable_on(
             connection,
             &policy.accounts,
@@ -336,7 +346,7 @@ async fn first_targets_on<'a>(
     } else {
         UsableAccounts::default()
     };
-    Ok((targets, pinned))
+    Ok((targets, kept))
 }
 
 /// What native recovery acts on for an Agent at `at_ms`: its native terminal
@@ -426,7 +436,7 @@ async fn prepare_native_on(
         native.observed_at_ms,
     )
     .await?;
-    let (targets, pinned) = first_targets_on(
+    let (targets, kept) = first_targets_on(
         connection,
         agent_id,
         &policy,
@@ -448,7 +458,8 @@ async fn prepare_native_on(
         target,
         unusable_targets: Vec::new(),
         other_organization_targets: Vec::new(),
-        pinned,
+        pinned: kept == Some(AgentRecoveryHoldV1::Pinned),
+        unlisted: kept == Some(AgentRecoveryHoldV1::Unlisted),
         resume_at_ms: None,
         continuation: AgentNativeRecoveryContinuationV1::NotStarted,
         created_at_ms: observed_at_ms,
@@ -544,7 +555,7 @@ async fn prepare_conversation_on(
         failure.created_at_ms,
     )
     .await?;
-    let (targets, pinned) = first_targets_on(
+    let (targets, kept) = first_targets_on(
         connection,
         agent_id,
         &policy,
@@ -576,7 +587,8 @@ async fn prepare_conversation_on(
         target,
         unusable_targets: Vec::new(),
         other_organization_targets: Vec::new(),
-        pinned,
+        pinned: kept == Some(AgentRecoveryHoldV1::Pinned),
+        unlisted: kept == Some(AgentRecoveryHoldV1::Unlisted),
         resume_at_ms: None,
         continuation: None,
         created_at_ms: observed_at_ms,
@@ -714,16 +726,15 @@ async fn reselect_on(
     let source = attempt.source_execution_profile().clone();
     let provider_id = attempt.provider_id().clone();
     let policy = crate::provider_recovery::read_on(connection, &provider_id).await?;
-    let pinned_now = crate::agent_recovery_pin::read_on(connection, attempt.agent_id())
-        .await?
-        .is_some();
-    let (target, unusable_targets, other_organization_targets, pinned, stopped, started) =
+    let kept_now = kept_on(connection, attempt.agent_id(), policy.as_ref(), &source).await?;
+    let (target, unusable_targets, other_organization_targets, pinned, unlisted, stopped, started) =
         match &mut attempt {
             AgentRecoveryAttemptV1::Conversation(record) => (
                 &mut record.target,
                 &mut record.unusable_targets,
                 &mut record.other_organization_targets,
                 &mut record.pinned,
+                &mut record.unlisted,
                 &mut record.stopped,
                 record.continuation.is_some(),
             ),
@@ -732,6 +743,7 @@ async fn reselect_on(
                 &mut record.unusable_targets,
                 &mut record.other_organization_targets,
                 &mut record.pinned,
+                &mut record.unlisted,
                 &mut record.stopped,
                 record.continuation != AgentNativeRecoveryContinuationV1::NotStarted,
             ),
@@ -739,9 +751,11 @@ async fn reselect_on(
     if stopped.is_some() || started {
         return Ok(attempt);
     }
-    // A pin set since the attempt began keeps the Agent on its account too.
-    *pinned |= pinned_now;
-    let pinned = *pinned;
+    // A pin set, or the Agent's account taken off the list, since the
+    // attempt began keeps the Agent on its account too.
+    *pinned |= kept_now == Some(AgentRecoveryHoldV1::Pinned);
+    *unlisted |= kept_now == Some(AgentRecoveryHoldV1::Unlisted);
+    let stays = *pinned || *unlisted;
     for (incoming, kept) in [
         (&set_aside.unusable, &mut *unusable_targets),
         (
@@ -757,7 +771,7 @@ async fn reselect_on(
         }
     }
     *target = match &policy {
-        Some(policy) if !pinned => {
+        Some(policy) if !stays => {
             let skipped = [
                 unusable_targets.as_slice(),
                 other_organization_targets.as_slice(),
@@ -957,7 +971,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
     fn agent_recovery_pin<'a>(
         &'a self,
         agent_id: &'a AgentIdV1,
-    ) -> DomainStoreFuture<'a, Option<i64>> {
+    ) -> DomainStoreFuture<'a, Option<AgentRecoveryPinV1>> {
         Box::pin(async move {
             let mut connection = self
                 .pool
@@ -973,7 +987,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
         agent_id: &'a AgentIdV1,
         pinned: bool,
         observed_at_ms: i64,
-    ) -> DomainStoreFuture<'a, Option<i64>> {
+    ) -> DomainStoreFuture<'a, AgentRecoveryPinV1> {
         Box::pin(async move {
             let mut transaction = self
                 .pool
@@ -992,6 +1006,45 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx("put_agent_recovery_pin", error))?;
             Ok(pin)
+        })
+    }
+
+    fn agent_recovery_kept<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+    ) -> DomainStoreFuture<'a, Option<AgentRecoveryHoldV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("read_agent_recovery_kept", error))?;
+            // A planned Agent has no account yet, so only a pin keeps it.
+            let selection =
+                crate::agent_runtime_transition::selection_on(&mut connection, agent_id).await?;
+            let policy = match &selection {
+                Some(selection) => {
+                    crate::provider_recovery::read_on(&mut connection, &selection.provider_id)
+                        .await?
+                }
+                None => None,
+            };
+            let source = selection.map_or(
+                dure_app::AgentExecutionProfileV1::ProviderDefault,
+                |selection| selection.execution_profile,
+            );
+            kept_on(&mut connection, agent_id, policy.as_ref(), &source).await
+        })
+    }
+
+    fn agent_recovery_kept_agents(&self) -> DomainStoreFuture<'_, Vec<AgentIdV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("list_agent_recovery_kept", error))?;
+            kept_agents_on(&mut connection).await
         })
     }
 
@@ -1324,6 +1377,51 @@ pub struct NativeRecoveryCandidateV1 {
     pub agent_id: AgentIdV1,
     /// The Agent has a native attempt that still owns work.
     pub unfinished_attempt: bool,
+}
+
+/// Every Agent a person pinned, and every open Agent on a registered account
+/// its provider's switching policy leaves off the list with no choice made for
+/// it, in Agent order: the Agents `AgentRecoveryHoldV1::kept` keeps.
+async fn kept_agents_on(
+    connection: &mut SqliteConnection,
+) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
+    let mut kept = crate::agent_recovery_pin::list_on(connection).await?;
+    let candidates = sqlx::query_as::<_, (String,)>(AssertSqlSafe(format!(
+        "SELECT selections.agent_id FROM agent_runtime_selections AS selections \
+         JOIN provider_recovery_policies AS policies \
+         ON selections.provider_id = policies.provider_id \
+         WHERE json_extract(policies.record_json, '$.enabled') = 1 \
+         AND json_extract(selections.selection_json, '$.executionProfile.kind') \
+         = 'credential_reference' \
+         AND NOT EXISTS (SELECT 1 FROM agent_recovery_pins AS pins \
+         WHERE pins.agent_id = selections.agent_id) \
+         AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}) \
+         ORDER BY selections.agent_id"
+    )))
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("list_agent_recovery_kept", error))?;
+    let mut policies = std::collections::BTreeMap::new();
+    for (agent_id,) in candidates {
+        let agent_id =
+            AgentIdV1::new(agent_id).map_err(|error| corrupt_identifier("kept agent", error))?;
+        let Some(selection) =
+            crate::agent_runtime_transition::selection_on(connection, &agent_id).await?
+        else {
+            continue;
+        };
+        if !policies.contains_key(&selection.provider_id) {
+            let policy =
+                crate::provider_recovery::read_on(connection, &selection.provider_id).await?;
+            policies.insert(selection.provider_id.clone(), policy);
+        }
+        let policy = policies[&selection.provider_id].as_ref();
+        if AgentRecoveryHoldV1::kept(None, policy, &selection.execution_profile).is_some() {
+            kept.push(agent_id);
+        }
+    }
+    kept.sort();
+    Ok(kept)
 }
 
 /// Open native terminal Agents whose provider switches accounts or continues

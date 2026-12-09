@@ -207,28 +207,44 @@ pub(crate) async fn invoke(
             {
                 return Err("provider_recovery_request_invalid".into());
             }
-            let pinned_at_ms = match request.pinned {
-                Some(pinned) => state
-                    .store
-                    .put_agent_recovery_pin(
-                        &request.agent_id,
-                        pinned,
-                        now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
-                    )
-                    .await
-                    .map_err(store_error)?,
+            let pin = match request.pinned {
+                Some(pinned) => Some(
+                    state
+                        .store
+                        .put_agent_recovery_pin(
+                            &request.agent_id,
+                            pinned,
+                            now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
+                        )
+                        .await
+                        .map_err(store_error)?,
+                ),
                 None => state
                     .store
                     .agent_recovery_pin(&request.agent_id)
                     .await
                     .map_err(store_error)?,
             };
-            Ok(json!({
+            let pinned_at_ms = pin.filter(|pin| pin.pinned).map(|pin| pin.chosen_at_ms);
+            let mut result = json!({
                 "schemaVersion": 1,
                 "agentId": request.agent_id,
                 "pinned": pinned_at_ms.is_some(),
                 "pinnedAtMs": pinned_at_ms,
-            }))
+            });
+            // Why recovery would keep the Agent on its account at its next
+            // limit: its pin, or an account the recovery list leaves out.
+            // Omitted when recovery may move it, which an older backend,
+            // without the field, says the same way for an unpinned Agent.
+            if let Some(kept) = state
+                .store
+                .agent_recovery_kept(&request.agent_id)
+                .await
+                .map_err(store_error)?
+            {
+                result["kept"] = json!(kept);
+            }
+            Ok(result)
         }
         "agent_recovery.waits" => {
             let request: Waits = serde_json::from_value(body.clone())
@@ -277,12 +293,21 @@ pub(crate) async fn invoke(
                 .agent_recovery_pinned()
                 .await
                 .map_err(store_error)?;
+            // Every Agent recovery would keep on its account at its next
+            // limit: the pinned ones, and those on an account the recovery
+            // list leaves out. The switch every screen offers shows this.
+            let kept = state
+                .store
+                .agent_recovery_kept_agents()
+                .await
+                .map_err(store_error)?;
             Ok(json!({
                 "schemaVersion": 1,
                 "waits": waits,
                 "signedOutSwitches": signed_out_switches,
                 "held": held,
                 "pinned": pinned,
+                "kept": kept,
             }))
         }
         _ => Err("provider_recovery_operation_unsupported".into()),
