@@ -157,7 +157,7 @@ async fn a_file_this_build_does_not_know_is_left_as_it_is() {
             newer,
             Err(StoreError::TooNew {
                 found: 99,
-                known: 5
+                known: 6
             })
         ),
         "{newer:?}"
@@ -515,7 +515,7 @@ async fn messages_from_before_they_were_signed_stay_as_they_were() {
     store.close().await.expect("closed");
     alter(
         &directory,
-        "DROP INDEX conversation_by_looks;
+        "DROP INDEX IF EXISTS conversation_by_looks;
          ALTER TABLE conversation DROP COLUMN name_looks;
          ALTER TABLE message DROP COLUMN device;
          ALTER TABLE message DROP COLUMN sent_at_ms;
@@ -560,7 +560,7 @@ async fn channels_from_before_know_what_their_names_look_like() {
     // The same as "plans", with a Cyrillic а, before anything said so.
     alter(
         &directory,
-        "DROP INDEX conversation_by_looks;
+        "DROP INDEX IF EXISTS conversation_by_looks;
          ALTER TABLE conversation DROP COLUMN name_looks;
          UPDATE conversation SET name = 'pl\u{430}ns' WHERE name = 'general';
          UPDATE conversation SET name = CAST(X'6f70ff' AS TEXT) WHERE name = 'ops';

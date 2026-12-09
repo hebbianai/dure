@@ -33,6 +33,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("message.sql"),
     include_str!("names.sql"),
     include_str!("visible_names.sql"),
+    include_str!("looks_by_key.sql"),
 ];
 
 /// Makes the file for a new organization, with `first` writing what it
