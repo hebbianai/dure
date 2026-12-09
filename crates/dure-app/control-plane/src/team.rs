@@ -18,12 +18,14 @@
 //! store still holds its file; the next host then opens that organization
 //! when it is next asked for.
 
+mod attested;
 mod home;
 mod host;
 mod ports;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use attested::SignedCommand;
 pub(crate) use home::TeamHome;
-pub(crate) use host::TeamHost;
+pub(crate) use host::{Listed, State, TeamHost, TeamHostError};
 pub(crate) use ports::system_clock;
