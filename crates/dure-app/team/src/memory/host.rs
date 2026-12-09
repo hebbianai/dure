@@ -10,14 +10,14 @@ use sha2::{Digest, Sha256};
 use super::cursors::PlainCursors;
 use super::keys::{Handed, NoKeys};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
-use crate::audit::{AuditEntry, AuditRecord, Window};
+use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
 use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, set_reaction};
 use crate::file::Upload;
 use crate::host::{
-    Answer, Caller, Change, Command, Deliver, Disk, Dispatch, Founded, Founding, Greeted, Host,
-    HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal, Reply,
-    Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found, greeted, join,
-    log_keeps, opened, serve_command, serve_query, swept,
+    Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded, Founding, Greeted,
+    Host, HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal,
+    Reply, Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found, greeted,
+    join, log_keeps, opened, serve_command, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -51,6 +51,7 @@ pub struct MemoryHost {
     invites: BTreeMap<InviteId, Invite>,
     keys: Handed,
     route: Route,
+    features: &'static [&'static str],
     conversations: BTreeMap<ResourceId, Conversation>,
     /// The conversation each creator's request made, by its client id.
     requests: BTreeMap<(PrincipalId, ClientId), ResourceId>,
@@ -146,6 +147,7 @@ impl MemoryHost {
                 server_id: "team-hub".to_string(),
                 relay: "relay.example:443".to_string(),
             },
+            features: FEATURES,
             conversations: BTreeMap::new(),
             requests: BTreeMap::new(),
             messages: BTreeMap::new(),
@@ -168,6 +170,11 @@ impl MemoryHost {
             ids: Ids::default(),
             written: 0,
         }
+    }
+
+    /// Offers `features`, in place of what a host offers a team.
+    pub fn with_features(self, features: &'static [&'static str]) -> Self {
+        Self { features, ..self }
     }
 
     /// Checks signatures with `keys`, in place of believing none.
@@ -195,6 +202,7 @@ impl MemoryHost {
             keys: &*self.keys.0,
             cursors: &PlainCursors,
             route: &self.route,
+            features: self.features,
         }
     }
 
@@ -1019,6 +1027,11 @@ impl HostFacts for MemoryHost {
             .map(|conversation| conversation.id.clone())
     }
 
+    fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize {
+        let made = self.requests.keys().filter(|(by, _)| by == creator);
+        made.take(limit).count()
+    }
+
     fn conversation_by_client(
         &self,
         creator: &PrincipalId,
@@ -1274,14 +1287,18 @@ impl HostFacts for MemoryHost {
             .collect()
     }
 
-    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> usize {
-        self.audit
-            .borrow()
+    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> Vec<Denial> {
+        let audit = self.audit.borrow();
+        let theirs = audit
             .iter()
-            .filter(|entry| window.contains(&entry.record.at_ms))
-            .filter(|entry| &entry.record.caller == caller && entry.record.denied.is_some())
-            .take(limit)
-            .count()
+            .map(|entry| &entry.record)
+            .filter(|record| window.contains(&record.at_ms) && &record.caller == caller);
+        let mut denied: Vec<(i64, &Denial)> = theirs
+            .filter_map(|record| Some((record.at_ms, record.denied.as_ref()?)))
+            .collect();
+        denied.sort_by_key(|(at_ms, _)| *at_ms);
+        let denied = denied.into_iter().take(limit);
+        denied.map(|(_, denial)| denial.clone()).collect()
     }
 
     fn audited_in(&self, record: &AuditRecord, window: &Window) -> bool {

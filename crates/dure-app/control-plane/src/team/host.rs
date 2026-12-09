@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dure_team::frame::Cursor;
 use dure_team::host::{
-    Answer, Caller, Change, Command, Effect, Founding, Greeted, Host, HostFacts, HostFrame,
+    Answer, Caller, Change, Command, Effect, FEATURES, Founding, Greeted, Host, HostFacts, HostFrame,
     IdSource, JoinerFrame, Joining, MAX_EVENTS, Query, Refusal, Reply, Route, SEAL_WITHIN_MS,
     Served, Watched, found, greeted, join, opened, serve_query,
 };
@@ -257,6 +257,7 @@ impl TeamHost {
             keys: Box::new(HostKeys),
             cursors: Box::new(SealedCursors(Arc::clone(&self.cursors))),
             route,
+            features: FEATURES,
         }
     }
 

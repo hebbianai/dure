@@ -992,10 +992,19 @@ fn one_person_changes_who_is_where_only_so_often() {
             until_ms: Some(60_000),
         })
     );
-    // Over the limit it changes nothing: he is still in, and nothing more
+    // Over the limit it changes nothing: he is still in. That he came to it
     // is recorded.
     assert_eq!(world.host.written(), written);
-    assert_eq!(world.host.audit().len(), before + 4);
+    let last = &world.host.audit()[before + 4..];
+    let denied = |entry: &AuditEntry| {
+        entry
+            .record
+            .denied
+            .as_ref()
+            .map(|it| it.as_str().to_string())
+    };
+    let denied: Vec<_> = last.iter().map(denied).collect();
+    assert_eq!(denied, [Some("limited_member_changes".to_string())]);
     world.post("prn-theo", "general", None, "still here", &[]);
     // What changes nothing is not counted, nor refused: joining where he
     // is already in.

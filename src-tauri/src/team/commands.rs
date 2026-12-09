@@ -140,7 +140,10 @@ impl TeamError {
 impl From<Failed> for TeamError {
     fn from(Failed { error, key_use }: Failed) -> Self {
         let (code, refusal) = match error {
-            ClientError::Record(_)
+            // No window manages anything yet. The screens that will can tell
+            // its reasons apart.
+            ClientError::Management(_)
+            | ClientError::Record(_)
             | ClientError::Keys(_)
             | ClientError::NotSigned
             | ClientError::Host => (UNAVAILABLE, None),
@@ -224,10 +227,20 @@ impl From<WatchEnd> for TeamWatchNews {
     }
 }
 
-/// The team space's state in the app: this device's records, made on first
-/// use, and the watches the windows asked for.
-#[derive(Default)]
+/// Where this device's records are.
+pub(crate) enum Root {
+    /// The app's home, found when the records are first used.
+    App,
+    /// A directory of its own: a test's, so that no test reads or changes
+    /// the records, keys or keystore of the person who runs it.
+    #[cfg(test)]
+    At(std::path::PathBuf),
+}
+
+/// The team space's state in the app: this device's records under `root`,
+/// made on first use, and the watches the windows asked for.
 pub struct TeamState {
+    root: Root,
     device: Mutex<Option<Arc<Device>>>,
     /// One per organization, by its id: the host ends the older of two. Its
     /// news goes to every page that asked for it.
@@ -286,6 +299,16 @@ impl Shared {
 }
 
 impl TeamState {
+    fn new(root: Root) -> Self {
+        Self {
+            root,
+            device: Mutex::default(),
+            watches: Mutex::default(),
+            in_flight: Mutex::default(),
+            started: Mutex::default(),
+        }
+    }
+
     /// This device's records. One that could not be made is tried again at
     /// the next call: a keystore can be locked for a while.
     fn device(&self) -> Result<Arc<Device>, TeamError> {
@@ -294,7 +317,15 @@ impl TeamState {
             return Ok(Arc::clone(device));
         }
         let unavailable = |_| TeamError::code(UNAVAILABLE);
-        let (root, _) = crate::app_home::app_root_resolution().map_err(unavailable)?;
+        let root = match &self.root {
+            Root::App => {
+                crate::app_home::app_root_resolution()
+                    .map_err(unavailable)?
+                    .0
+            }
+            #[cfg(test)]
+            Root::At(root) => root.clone(),
+        };
         let keystore = Keystore::for_app_root(&root).map_err(|_| TeamError::code(UNAVAILABLE))?;
         let organizations = Organizations::new(&root, keystore);
         let made = Arc::new(Device {
@@ -814,36 +845,18 @@ fn removed(device: &Device, kept: &Kept) -> bool {
 /// The features a command relies on (D0 10), for the commands a person
 /// gives in the Channels view, and `None` for every other.
 fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
-    const MANAGE: &str = "conversations.manage.v1";
-    const POST: &str = "messages.post.v1";
-    match command {
+    let persons = match command {
         Command::CreateChannel { .. }
         | Command::OpenDm { .. }
         | Command::Join { .. }
         | Command::Leave { .. }
-        | Command::AddMember { .. } => Some(vec![MANAGE]),
-        Command::Post {
-            thread,
-            mentions,
-            attachments,
-            ..
-        } => {
-            // A file's bytes reach the host through an adapter of their own.
-            if !attachments.is_empty() {
-                return None;
-            }
-            let mut requires = vec![POST];
-            if thread.is_some() {
-                requires.push("threads.v1");
-            }
-            if !mentions.is_empty() {
-                requires.push("mentions.people.v1");
-            }
-            Some(requires)
-        }
-        Command::Edit { .. } | Command::Delete { .. } => Some(vec![POST]),
-        Command::React { .. } => Some(vec!["reactions.v1"]),
-        Command::MarkRead { .. } => Some(vec!["read_state.v1"]),
+        | Command::AddMember { .. }
+        | Command::Edit { .. }
+        | Command::Delete { .. }
+        | Command::React { .. }
+        | Command::MarkRead { .. } => true,
+        // A file's bytes reach the host through an adapter of their own.
+        Command::Post { attachments, .. } => attachments.is_empty(),
         // The membership and the organization's own: signed at the
         // system's presence prompt from the sealed record (K3's approve),
         // never as a document a window sends.
@@ -873,8 +886,9 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         | Command::Moderate { .. }
         | Command::SetLimit { .. }
         | Command::SetRetention { .. }
-        | Command::Unsupported => None,
-    }
+        | Command::Unsupported => false,
+    };
+    persons.then(|| command.requires())
 }
 
 /// The client id a command carries of its own, which its call must name too.
@@ -897,14 +911,30 @@ fn fresh_client_id() -> Result<ClientId, TeamError> {
     ClientId::new(format!("dc-{hex}")).map_err(|_| TeamError::code(UNAVAILABLE))
 }
 
-/// The plugin, with its state and the end of a window's watches.
+/// The plugin, with its state and the end of a window's watches, over the
+/// records in the app's home.
 pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
+    plugin_in(Root::App)
+}
+
+/// The plugin, with its records under `root`. As it is set up, it finishes
+/// what a drop cut short left there, on a thread of its own.
+fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
     Builder::new(NAME)
         .invoke_handler(tauri::generate_handler![
             workspaces, command, told, watch, watch_stop, hello
         ])
-        .setup(|app, _api| {
-            app.manage(TeamState::default());
+        .setup(move |app, _api| {
+            app.manage(TeamState::new(root));
+            // What a drop cut short left goes now, off the launch's way.
+            let app = app.clone();
+            let _ = std::thread::Builder::new()
+                .name("team-tidy".into())
+                .spawn(move || {
+                    if let Ok(device) = app.state::<TeamState>().device() {
+                        let _ = device.organizations.tidy_at_start();
+                    }
+                });
             Ok(())
         })
         .on_page_load(|webview, payload| {

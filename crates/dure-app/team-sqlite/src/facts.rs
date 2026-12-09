@@ -347,6 +347,12 @@ impl HostFacts for Facts<'_> {
         self.found(sql::CHANNEL_NAMED.one(self.connection, [name], row::id))
     }
 
+    fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize {
+        let values = params![creator.as_str(), bound(limit)];
+        let made = sql::CHANNELS_MADE.number(self.connection, values);
+        usize::try_from(self.found(made)).unwrap_or(limit)
+    }
+
     fn conversation_by_client(
         &self,
         creator: &PrincipalId,
@@ -538,11 +544,9 @@ impl HostFacts for Facts<'_> {
         self.found(recorded).is_some()
     }
 
-    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> usize {
+    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> Vec<Denial> {
         let values = params![caller.as_str(), window.start, window.end, bound(limit)];
-        let denials = sql::DENIALS_IN.number(self.connection, values);
-        // As many as asked for, at most.
-        usize::try_from(self.found(denials)).unwrap_or(limit)
+        self.found(sql::DENIALS_IN.many(self.connection, values, row::denial))
     }
 
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit> {
