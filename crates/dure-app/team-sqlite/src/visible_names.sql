@@ -27,6 +27,5 @@ FROM conversation;
 DROP TABLE conversation;
 ALTER TABLE conversation_again RENAME TO conversation;
 
--- The open channels that look like a name, and then the private ones, each in
--- the order of their ids.
-CREATE INDEX conversation_by_looks ON conversation (name_looks, visibility);
+-- The channels that look like a name, in the order of their ids.
+CREATE INDEX conversation_by_looks ON conversation (name_looks);

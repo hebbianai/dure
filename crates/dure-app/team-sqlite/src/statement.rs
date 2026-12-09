@@ -175,9 +175,24 @@ statements! {
     CONVERSATION =
         "SELECT id, kind, visibility, name, party, other_party, last_seq, purged_through
          FROM conversation WHERE id = ?1";
-    CHANNELS_LIKE =
-        "SELECT id FROM conversation WHERE name_looks = looks_like(?1) AND visibility = ?2
-         ORDER BY id LIMIT ?3";
+    /// The channels whose names look like one, on which someone holds a row
+    /// of their own.
+    OWN_CHANNELS_LIKE =
+        "SELECT id FROM conversation AS channel
+         WHERE name_looks = looks_like(?3) AND EXISTS (
+             SELECT 1 FROM relation
+             WHERE principal = ?1 AND object_kind = ?2 AND object_id = channel.id
+         )
+         ORDER BY id LIMIT ?4";
+    /// The channels whose names look like one, on which one set has one role.
+    SET_CHANNELS_LIKE =
+        "SELECT id FROM conversation AS channel
+         WHERE name_looks = looks_like(?6) AND EXISTS (
+             SELECT 1 FROM relation
+             WHERE set_kind = ?1 AND set_id = ?2 AND set_role = ?3
+               AND object_kind = ?4 AND role = ?5 AND object_id = channel.id
+         )
+         ORDER BY id LIMIT ?7";
     DM_BETWEEN = "SELECT id FROM conversation WHERE party = ?1 AND other_party = ?2";
     PUT_CONVERSATION =
         "INSERT INTO conversation (id, organization_id, kind, visibility, name, name_looks,

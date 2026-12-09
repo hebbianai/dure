@@ -6,7 +6,7 @@ use std::path::Path;
 
 use dure_team::admission::{Counter, CounterKey, Limit, LimitPlace};
 use dure_team::audit::{AuditEntry, AuditRecord, Denial, Window};
-use dure_team::conversation::{Conversation, Delivery, Message, Range, Visibility};
+use dure_team::conversation::{Conversation, Delivery, Message, Range};
 use dure_team::file::Upload;
 use dure_team::host::{Disk, HostFacts, LogEntry, SearchCursor};
 use dure_team::id::{
@@ -123,6 +123,31 @@ impl<'a> Facts<'a> {
             for role in set_roles {
                 let values = params![of, id, held, kind, role.as_str(), after, limited];
                 found.extend(sql::SET_OBJECTS.many(self.connection, values, row::id)?);
+            }
+        }
+        Ok(found.into_iter().take(limit).collect())
+    }
+
+    /// [`HostFacts::channels_like`]: the candidates, as [`Self::candidates`]
+    /// finds them, whose names look like `name`. It starts from those
+    /// channels, so it costs what they are, and tells nothing of them.
+    fn channels_of(
+        &self,
+        name: &str,
+        principal: &PrincipalId,
+        set_roles: &[RoleName],
+        limit: usize,
+    ) -> Result<Vec<ResourceId>, StoreError> {
+        let (principal, kind) = (principal.as_str(), kind::CONVERSATION);
+        let limited = bound(limit);
+        let own = params![principal, kind, name, limited];
+        let own = sql::OWN_CHANNELS_LIKE.many(self.connection, own, row::id)?;
+        let mut found: BTreeSet<ResourceId> = own.into_iter().collect();
+        let sets = sql::SETS_OF.many(self.connection, [principal, kind], row::set_of)?;
+        for [of, id, held] in &sets {
+            for role in set_roles {
+                let values = params![of, id, held, kind, role.as_str(), name, limited];
+                found.extend(sql::SET_CHANNELS_LIKE.many(self.connection, values, row::id)?);
             }
         }
         Ok(found.into_iter().take(limit).collect())
@@ -343,12 +368,14 @@ impl HostFacts for Facts<'_> {
         self.found(sql::CONVERSATION.one(self.connection, [id.as_str()], row::conversation))
     }
 
-    fn channels_like(&self, name: &str, visibility: Visibility, limit: usize) -> Vec<ResourceId> {
-        let like = || {
-            let values = params![name, row::name(&visibility)?, bound(limit)];
-            sql::CHANNELS_LIKE.many(self.connection, values, row::id)
-        };
-        self.found(like())
+    fn channels_like(
+        &self,
+        name: &str,
+        principal: &PrincipalId,
+        set_roles: &[RoleName],
+        limit: usize,
+    ) -> Vec<ResourceId> {
+        self.found(self.channels_of(name, principal, set_roles, limit))
     }
 
     fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize {

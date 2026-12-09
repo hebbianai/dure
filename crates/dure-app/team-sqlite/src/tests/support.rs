@@ -16,7 +16,10 @@ use dure_team::id::{
 use dure_team::identity::LogHead;
 use dure_team::member::Charter;
 use dure_team::memory::{Ids, MemoryHost, NoKeys, PlainCursors};
-use dure_team::policy::{Attested, Condition, Context, Policy, RelationRow, SetRef, Subject};
+use dure_team::names::action;
+use dure_team::policy::{
+    Attested, Condition, Context, Policy, RelationRow, SetRef, Subject, set_roles,
+};
 use dure_team::principal::{DeviceFacts, OrganizationKind, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
 use rusqlite::params;
@@ -542,9 +545,14 @@ impl Both {
     }
 }
 
-/// The channel whose name looks like `name`, open or private, if there is one.
-pub fn named(facts: &dyn HostFacts, name: &str) -> Option<ResourceId> {
-    let visibilities = [Visibility::Open, Visibility::Private];
-    let mut like = visibilities.map(|visibility| facts.channels_like(name, visibility, 1));
-    like.iter_mut().find_map(Vec::pop)
+/// The roles by which a set's row lets someone read a conversation.
+pub(super) fn reading_roles() -> Vec<RoleName> {
+    set_roles(&Policy::v1(), &action::of(action::CONVERSATION_READ))
+}
+
+/// The channel whose name looks like `name` among what Mina may read, who
+/// makes the channels of these tests, if there is one.
+pub(super) fn named(facts: &dyn HostFacts, name: &str) -> Option<ResourceId> {
+    let mina = principal("prn-mina");
+    facts.channels_like(name, &mina, &reading_roles(), 1).pop()
 }

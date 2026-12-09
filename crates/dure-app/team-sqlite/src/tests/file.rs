@@ -11,7 +11,8 @@ use rusqlite::Connection;
 use tempfile::TempDir;
 
 use super::support::{
-    HARBOR, NOW, Runner, caller, channel, harbor, harbor_run_by, look, named, org, post, run,
+    HARBOR, NOW, Runner, caller, channel, harbor, harbor_run_by, look, named, org, post, principal,
+    reading_roles, run,
 };
 use crate::apply::apply;
 use crate::error::StoreError;
@@ -624,25 +625,25 @@ async fn a_name_from_before_becomes_one_among_what_someone_sees() {
         .expect("opened");
     let kept = look(&store, move |facts| facts.message(&id, 1).map(|it| it.body)).await;
     assert_eq!(kept.expect("looked up").as_deref(), Some("before"));
+    let mut made = Vec::new();
     for person in ["prn-theo", "prn-zoe"] {
         let private = Command::CreateChannel {
             name: "plans".to_string(),
             visibility: Visibility::Private,
             client_id: ClientId::new("c-plans").expect("an id"),
         };
-        let made = store
-            .run(caller(person, NOW), private)
-            .await
-            .expect("served");
-        assert!(
-            matches!(made, Ok(Reply::Conversation { .. })),
-            "{person}: {made:?}"
-        );
+        let served = store.run(caller(person, NOW), private).await;
+        let Ok(Reply::Conversation { id }) = served.expect("served") else {
+            panic!("{person}'s plans is made");
+        };
+        // Each sees their own.
+        let seen = look(&store, move |facts| {
+            facts.channels_like("plans", &principal(person), &reading_roles(), 3)
+        });
+        assert_eq!(seen.await.expect("looked up"), std::slice::from_ref(&id));
+        made.push(id);
     }
-    let both = look(&store, |facts| {
-        facts.channels_like("plans", Visibility::Private, 3)
-    });
-    assert_eq!(both.await.expect("looked up").len(), 2);
+    assert_ne!(made[0], made[1]);
 }
 
 /// What a migration leaves that refers to nothing is not kept: the file stays

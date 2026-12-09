@@ -4,11 +4,11 @@ use super::log::LogEntry;
 use super::search::SearchCursor;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
-use crate::conversation::{Conversation, Delivery, Message, Range, Visibility};
+use crate::conversation::{Conversation, Delivery, Message, Range};
 use crate::file::Upload;
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
-    PrincipalId, ResourceId,
+    PrincipalId, ResourceId, RoleName,
 };
 use crate::identity::{self, EntryHash, Membership, PublicKey};
 use crate::member::{Charter, Device, Invite, Person};
@@ -89,11 +89,21 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// out is not among them: it takes no place of one that is in use.
     fn devices_of(&self, principal: &PrincipalId, now_ms: i64, limit: usize) -> Vec<DeviceId>;
 
-    /// The channels of `visibility` whose names look like `name`
-    /// ([`looks_like`]), in the order of their ids, at most `limit`.
+    /// The channels whose names look like `name` ([`looks_like`]) among the
+    /// candidates of `principal`, as [`candidate_objects`] finds them: with a
+    /// row of their own, or a row of one of `set_roles` for a set they are in.
+    /// In the order of their ids, at most `limit`. A channel that has no such
+    /// row is never among them, so what is found tells nothing of it.
     ///
     /// [`looks_like`]: crate::conversation::looks_like
-    fn channels_like(&self, name: &str, visibility: Visibility, limit: usize) -> Vec<ResourceId>;
+    /// [`candidate_objects`]: crate::policy::PolicyFacts::candidate_objects
+    fn channels_like(
+        &self,
+        name: &str,
+        principal: &PrincipalId,
+        set_roles: &[RoleName],
+        limit: usize,
+    ) -> Vec<ResourceId>;
 
     /// How many channels `creator` made, counted up to `limit`.
     fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize;

@@ -4,8 +4,9 @@ mod support;
 
 use dure_team::conversation::{Conversation, ConversationKind, Visibility, looks_like};
 use dure_team::host::{Change, Command, Refusal, Reply};
-use dure_team::id::ResourceId;
-use dure_team::policy::MAX_LIST_PASSED;
+use dure_team::id::{RelationId, ResourceId, ResourceKind, RoleName};
+use dure_team::policy::{Condition, MAX_LIST_PASSED, RelationRow, SetRef, Subject};
+use dure_team::resource::{ResourceRef, Scope};
 use serde_json::Value;
 use support::member::Team;
 use support::world::{World, conversation};
@@ -110,24 +111,47 @@ fn a_name_is_taken_only_among_what_someone_sees() {
     assert_eq!(team.run("theo", &add), Ok(Reply::Done));
 }
 
-/// Open channels are looked at first: private ones that look the same, however
-/// many, hide none. Among private ones, what is past the most a list passes over
-/// leaves a name free.
+/// Channels someone may not read change nothing they are told, however many
+/// look like a name and wherever they come in the order of ids. Each carries
+/// the row by which the organization's owners moderate it, as every channel
+/// does, which lets none of them read it.
 #[test]
-fn private_channels_that_look_alike_hide_no_open_one() {
+fn channels_kept_from_someone_change_nothing_they_are_told() {
     let mut team = Team::founded("mina");
     team.add("theo", "organization.member");
+    let organization = team.host.organization().clone();
+    let in_harbor = |kind: &str, id: &str| {
+        let kind = ResourceKind::new(kind).expect("a kind");
+        let id = ResourceId::new(id).expect("an id");
+        ResourceRef::new(Scope::Organization(organization.clone()), kind, id)
+    };
+    let owners = SetRef {
+        object: in_harbor("organization", organization.as_str()),
+        role: RoleName::new("organization.owner").expect("a role"),
+    };
     let hidden = |prefix: &str, name: &str| {
-        let hidden = (0..MAX_LIST_PASSED).map(|at| {
-            Change::PutConversation(Conversation {
-                id: conversation(&format!("{prefix}-{at:04}")),
+        let hidden = (0..=MAX_LIST_PASSED).flat_map(|at| {
+            let id = format!("{prefix}-{at:04}");
+            let moderated = RelationRow {
+                id: RelationId::new(format!("r-{id}")).expect("an id"),
+                subject: Subject::Set(owners.clone()),
+                role: RoleName::new("conversation.moderator").expect("a role"),
+                object: in_harbor("conversation", &id),
+                condition: Condition::default(),
+            };
+            let channel = Conversation {
+                id: conversation(&id),
                 kind: ConversationKind::Channel,
                 visibility: Visibility::Private,
                 name: Some(name.to_string()),
                 parties: None,
                 last_seq: 0,
                 purged_through: 0,
-            })
+            };
+            [
+                Change::PutConversation(channel),
+                Change::AddRelation(moderated),
+            ]
         });
         hidden.collect::<Vec<_>>()
     };
@@ -138,13 +162,13 @@ fn private_channels_that_look_alike_hide_no_open_one() {
     assert_eq!(like, Err(Refusal::NameTaken));
 
     let theos = made(create(&mut team, "theo", "plans", Visibility::Private));
+    // Nor is Theo's told of to the owner.
+    let minas = made(create(&mut team, "mina", "plans", Visibility::Private));
     // Ids that come before any the host gives.
     team.host.apply(hidden("0000", "plans"));
-    assert!(conversation("0000-0999") < theos);
-    made(create(
-        &mut team,
-        "theo",
-        "pl\u{430}ns",
-        Visibility::Private,
-    ));
+    assert!(conversation("0000-1000") < theos.min(minas));
+    for name in ["theo", "mina"] {
+        let again = create(&mut team, name, "pl\u{430}ns", Visibility::Private);
+        assert_eq!(again, Err(Refusal::NameTaken), "{name}");
+    }
 }
