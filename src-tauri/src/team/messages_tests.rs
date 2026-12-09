@@ -1048,7 +1048,7 @@ fn no_reply_is_signed_to_a_persons_message_posing_as_an_agents() {
             post_command("a", Some(4)),
             5
         ),
-        Err(ClientError::NotSigned)
+        Err(ClientError::Unsignable)
     );
     // An agent's, by someone no log named, is answered.
     let agents_root = agents(&channel, 5, "q");
@@ -1086,4 +1086,22 @@ fn the_apps_own_person_is_never_an_agent() {
         .unwrap();
     assert_eq!(checked.shown, []);
     assert_eq!(checked.dropped, 1);
+}
+
+#[test]
+fn the_bridge_signs_no_reply_to_a_persons_message_posing_as_an_agents() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let mut posing = agents(&general, 4, "q");
+    posing.author = PrincipalId::new(OWNER).unwrap();
+    host.then(opens(3, messages_page(vec![posing])));
+    // Checking the root reads the log on: it claims no signature.
+    host.then(opens(4, page(&[])));
+    assert!(refused_to_sign(client.sign_as_found(
+        &organization.member.kept,
+        post_command("a", Some(4)),
+        None,
+        5
+    )));
 }
