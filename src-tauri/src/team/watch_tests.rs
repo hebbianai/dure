@@ -518,7 +518,7 @@ fn an_event_this_build_cannot_read_makes_a_gap_and_the_watch_goes_on() {
     let mut long = document(4);
     long["events"] = json!(vec![
         json!({ "event": "purged", "conversation": "general", "through": 4 });
-        MAX_EVENTS + 10
+        MAX_PAGE_ITEMS + 10
     ]);
     long["cursor"] = json!("c-4");
     let frame_of = |document: Value| {
@@ -554,7 +554,7 @@ fn an_event_this_build_cannot_read_makes_a_gap_and_the_watch_goes_on() {
     assert!(!pages[2].gap);
     // No more than a page holds.
     assert!(pages[3].gap);
-    assert_eq!(pages[3].events.len(), MAX_EVENTS);
+    assert_eq!(pages[3].events.len(), MAX_PAGE_ITEMS);
     assert_eq!(pages[3].unread, 10);
     // All on one stream.
     assert_eq!(cursors(&host), [None]);

@@ -16,7 +16,7 @@ use dure_team::conversation::{
 use dure_team::frame::Cursor;
 use dure_team::host::{
     Answer, CURSOR_LASTS_MS, Caller, Change, Command, CursorAt, CursorFor, Cursors, HostFacts,
-    MAX_EVENTS, Query, Refusal, Reply, Settlement, log_keeps,
+    MAX_PAGE_ITEMS, Query, Refusal, Reply, Settlement, log_keeps,
 };
 use dure_team::id::{
     Action, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
@@ -1168,7 +1168,7 @@ async fn what_happened_is_kept_for_as_long_as_a_watcher_may_need_it() {
     let mut both = Both::harbor().await;
     let id = both.general().await;
     let watch = async |both: &Both, at_ms: i64, cursor: Option<Cursor>| {
-        let limit = MAX_EVENTS;
+        let limit = MAX_PAGE_ITEMS;
         let watched = both
             .ask(&caller("prn-mina", at_ms), &Query::Watch { cursor, limit })
             .await;

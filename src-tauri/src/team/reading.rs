@@ -18,7 +18,7 @@ use dure_team::resource::ResourceRef;
 use dure_team::identity::Use;
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
-use super::held::Page;
+use super::held::{Asked, Page, Span};
 use super::lock;
 use super::messages::{Checked, Shown};
 use super::record::Kept;
@@ -225,6 +225,11 @@ impl DeviceClient {
         limit: usize,
     ) -> Result<Answered<MessagesRead>, Failed> {
         let place = self.conversation(kept, conversation)?;
+        // How far it had verified, before the host is asked.
+        let asked = Asked {
+            range,
+            recorded: self.verified_highest(kept, conversation.as_str())?,
+        };
         let query = Query::Timeline {
             conversation: conversation.clone(),
             range,
@@ -232,7 +237,7 @@ impl DeviceClient {
         };
         let page = self.messages(kept, &[READ, SIGNATURES], &query)?;
         let said = page.key_use;
-        self.checked(kept, place, page, limit, Under::Top)
+        self.checked(kept, place, page, limit, Under::Top, asked)
             .map_err(|failed| told_too(failed, said))
     }
 
@@ -249,6 +254,10 @@ impl DeviceClient {
         limit: usize,
     ) -> Result<Answered<MessagesRead>, Failed> {
         let place = self.conversation(kept, conversation)?;
+        let asked = Asked {
+            range,
+            recorded: self.verified_highest(kept, conversation.as_str())?,
+        };
         let query = Query::Thread {
             conversation: conversation.clone(),
             root,
@@ -262,7 +271,14 @@ impl DeviceClient {
             .map_err(|failed| told_too(failed, said))?;
         let said = most_telling(said, fetched);
         let mut read = self
-            .checked(kept, place, page, limit, Under::Thread(root.as_ref()))
+            .checked(
+                kept,
+                place,
+                page,
+                limit,
+                Under::Thread(root.as_ref()),
+                asked,
+            )
             .map_err(|failed| told_too(failed, said))?;
         read.key_use = most_telling(read.key_use, Some(said));
         Ok(read)
@@ -332,6 +348,19 @@ impl DeviceClient {
         kept: &Kept,
         events: Vec<Event>,
         stop: &WatchStop,
+    ) -> Result<EventsShown, Failed> {
+        self.check_watched(kept, events, stop, true)
+    }
+
+    /// As [`Self::check_events`], with whether events may have been missed
+    /// before this page (`gap`). With none missed, the watch delivered every
+    /// number since the last it delivered: the memory counts them as read.
+    pub fn check_watched(
+        &self,
+        kept: &Kept,
+        events: Vec<Event>,
+        stop: &WatchStop,
+        gap: bool,
     ) -> Result<EventsShown, Failed> {
         let conflicting = self.keep_conversations(
             kept,
@@ -416,6 +445,7 @@ impl DeviceClient {
         } in groups
         {
             let (places, messages): (Vec<usize>, Vec<Message>) = messages.into_iter().unzip();
+            let delivered: Vec<u64> = messages.iter().map(|message| message.seq).collect();
             // Not one the app was listed: it gives up on it, and the window
             // reads again.
             let conversation = self.kept_conversation(kept, &id);
@@ -463,6 +493,7 @@ impl DeviceClient {
                 places,
                 verdicts,
                 root: root.zip(root_verdicts),
+                delivered,
             });
         }
         // What the memory lets show, kept before anything of it is shown:
@@ -477,30 +508,42 @@ impl DeviceClient {
             places,
             verdicts,
             root,
+            delivered,
         } in known
         {
             if let Some(conversation) = conversation {
                 let (root, root_verdicts) = root.unzip();
                 held_in.push((conversation, places, root, root_verdicts.is_some()));
-                pages.push((root_verdicts, verdicts));
+                pages.push((root_verdicts, verdicts, delivered));
             }
         }
+        // A root is fetched, not delivered: it reads nothing on. Messages
+        // left unchecked are a gap in what the watch delivered.
+        let gap = gap || shown.incomplete;
         let remembered = self
-            .remembered(
+            .remembered_watched(
                 kept,
                 held_in
                     .iter()
                     .zip(pages)
-                    .flat_map(|((conversation, ..), (root_verdicts, verdicts))| {
-                        root_verdicts
-                            .into_iter()
-                            .chain([verdicts])
-                            .map(move |verdicts| Page {
+                    .flat_map(
+                        |((conversation, ..), (root_verdicts, verdicts, delivered))| {
+                            let root = root_verdicts.map(|verdicts| Page {
                                 conversation,
                                 verdicts,
-                            })
-                    })
+                                span: None,
+                                delivered: Vec::new(),
+                            });
+                            root.into_iter().chain([Page {
+                                conversation,
+                                verdicts,
+                                span: None,
+                                delivered,
+                            }])
+                        },
+                    )
                     .collect(),
+                Some(gap),
             )
             .map_err(|failed| told(failed, shown.key_use))?;
         shown.place_conflict |= remembered.place_conflict;
@@ -599,6 +642,7 @@ impl DeviceClient {
         page: Answered<MessagePage>,
         limit: usize,
         under: Under<'_>,
+        asked: Asked,
     ) -> Result<Answered<MessagesRead>, Failed> {
         let MessagePage {
             mut messages,
@@ -606,13 +650,19 @@ impl DeviceClient {
             following,
         } = page.document;
         let past = cut(&mut messages, limit);
+        let span = |root| Span::read(&messages, root, asked, more, past > 0);
         let (mut checked, root) = match under {
-            Under::Top => (
-                self.check_messages(kept, &conversation, messages, None)?,
-                None,
-            ),
+            Under::Top => {
+                let span = span(None);
+                (
+                    self.check_timeline(kept, &conversation, messages, span)?,
+                    None,
+                )
+            }
             Under::Thread(Some(root)) => {
-                let (checked, root) = self.check_with_root(kept, &conversation, messages, root)?;
+                let span = span(Some(root.seq));
+                let (checked, root) =
+                    self.check_with_root(kept, &conversation, messages, root, span)?;
                 (checked, Some(root))
             }
             // Nothing to check the replies under: none is shown.
@@ -726,6 +776,8 @@ struct Judged {
     verdicts: Vec<Option<Shown>>,
     /// The thread's root, and its verdict as a timeline message.
     root: Option<(Message, Vec<Option<Shown>>)>,
+    /// The numbers the watch delivered in the group.
+    delivered: Vec<u64>,
 }
 
 /// The messages of a watch page at one place: a conversation's top, or one

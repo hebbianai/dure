@@ -15,7 +15,7 @@ use dure_hub_client::team::WatchFrame;
 use dure_hub_client::{Backoff, HubClientError};
 use dure_hub_protocol::team::MAX_TEAM_SMALL_BYTES;
 use dure_team::frame::{Cursor, FromHost, ToHost};
-use dure_team::host::{Event, MAX_EVENTS};
+use dure_team::host::{Event, MAX_PAGE_ITEMS};
 use dure_team::identity::Use;
 use serde::Deserialize;
 use serde_json::Value;
@@ -303,7 +303,7 @@ fn watched(frame: &[u8]) -> Option<(Cursor, Option<WatchedPage>)> {
     let total = written.len();
     let events: Vec<Event> = written
         .into_iter()
-        .take(MAX_EVENTS)
+        .take(MAX_PAGE_ITEMS)
         .filter_map(|event| serde_json::from_value(event).ok())
         .collect();
     let unread = total - events.len();

@@ -248,7 +248,7 @@ fn show_page(client: &DeviceClient, kept: &Kept, page: WatchedPage, stop: &Watch
             });
         }
     };
-    let watched = match client.check_events(kept, events, stop) {
+    let watched = match client.check_watched(kept, events, stop, gap || unread > 0) {
         Ok(shown) => {
             key_use_told(shown.key_use);
             TeamWatchNews::Watched {

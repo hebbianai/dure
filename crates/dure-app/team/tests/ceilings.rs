@@ -9,7 +9,7 @@ use dure_team::admission::{
 use dure_team::audit::MAX_DENIALS_RECORDED;
 use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{
-    CURSOR_LASTS_MS, Change, Command, HostFacts, MAX_EVENTS, Query, Refusal, Reply,
+    CURSOR_LASTS_MS, Change, Command, HostFacts, MAX_PAGE_ITEMS, Query, Refusal, Reply,
 };
 use dure_team::id::LimitKind;
 use dure_team::memory::LinkRefusal;
@@ -98,7 +98,7 @@ fn flood(world: &mut World, now_ms: i64) -> u32 {
 fn one_member_fills_no_log() {
     let mut world = harbor();
     let before = world.host.log_head();
-    let cursor = world.watch_at("prn-zoe", NOW, None, MAX_EVENTS).cursor;
+    let cursor = world.watch_at("prn-zoe", NOW, None, MAX_PAGE_ITEMS).cursor;
     let most = MEMBER_WRITES.default.max;
     // Some of it he wrote before, in this window.
     let wrote = 4;
@@ -108,7 +108,12 @@ fn one_member_fills_no_log() {
     let logged = world.host.log_head() - before;
     assert_eq!(logged, u64::from(2 * most - wrote));
     // In as long as a cursor lasts, nobody else is told of any of it.
-    let page = world.watch_at("prn-zoe", NOW + CURSOR_LASTS_MS, Some(cursor), MAX_EVENTS);
+    let page = world.watch_at(
+        "prn-zoe",
+        NOW + CURSOR_LASTS_MS,
+        Some(cursor),
+        MAX_PAGE_ITEMS,
+    );
     assert_eq!((page.gap, page.events.len(), page.more), (false, 0, false));
     // Others write as before.
     let post = world.message("general", None, "still here", &[]);

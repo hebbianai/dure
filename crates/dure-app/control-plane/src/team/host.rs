@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use dure_team::frame::Cursor;
 use dure_team::host::{
     Answer, Caller, Change, Command, Effect, FEATURES, Founding, Greeted, Host, HostFacts,
-    HostFrame, IdSource, JoinerFrame, Joining, MAX_EVENTS, Query, Refusal, Reply, Route,
+    HostFrame, IdSource, JoinerFrame, Joining, MAX_PAGE_ITEMS, Query, Refusal, Reply, Route,
     SEAL_WITHIN_MS, Served, Watched, found, freeze, greeted, join, opened, serve_framed_query,
     serve_query,
 };
@@ -825,7 +825,7 @@ impl TeamHost {
         cursor: Option<Cursor>,
         requires: &[String],
     ) -> Result<Result<Watched, Refusal>, TeamHostError> {
-        let limit = MAX_EVENTS;
+        let limit = MAX_PAGE_ITEMS;
         let watch = Query::Watch { cursor, limit };
         let answer = self.ask(organization, who, requires, watch).await?;
         Ok(answer.map(|answer| match answer {

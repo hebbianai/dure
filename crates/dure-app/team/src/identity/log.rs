@@ -285,6 +285,11 @@ impl Seen {
     pub fn names(&self, principal: &PrincipalId) -> bool {
         self.named.iter().any(|named| &named.principal == principal)
     }
+
+    /// The key of everyone else the app saw go, in any log it read.
+    pub fn gone(&self) -> impl Iterator<Item = &PublicKey> {
+        self.gone.iter()
+    }
 }
 
 /// What the rules ask of a log. Each question is about one entry, person or

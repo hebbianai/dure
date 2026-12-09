@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::decide::Draft;
 use super::directory::Newcomer;
+use super::page::page_limit;
 use super::{Caller, Change, Host, IdSource, Refusal, Reply};
 use crate::admission::ORGANIZATION_INVITES;
 use crate::conversation::ConversationKind;
@@ -23,7 +24,7 @@ use crate::identity::{
 };
 use crate::member::{Attempt, Invite, Join, MAX_INVITE_HELLOS, Person};
 use crate::names::{action, role};
-use crate::policy::{Actor, Attested, Context, DenyReason, MAX_PAGE};
+use crate::policy::{Actor, Attested, Context, DenyReason};
 
 /// The longest an invite lasts: a day.
 pub const INVITE_LASTS_MS: i64 = 24 * 60 * 60 * 1_000;
@@ -620,7 +621,7 @@ impl Host<'_> {
             &self.organization_ref(),
             context,
         )?;
-        let limit = limit.clamp(1, MAX_PAGE);
+        let limit = page_limit(limit);
         // Of anyone else's joins not even the page says anything.
         let theirs = self
             .uncertified(after)
