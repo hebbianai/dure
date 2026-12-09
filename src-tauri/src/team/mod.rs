@@ -33,7 +33,7 @@ pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
 pub use join_record::AnsweredJoin;
 pub use management::{Management, ModeratedMessage, NotManaged, SealedState};
-pub use membership::{Reading, Why};
+pub use membership::{Person, Reading, Why};
 pub use messages::{Checked, Shown, Target};
 pub use presence::PresenceError;
 pub use reading::{Change, ConversationsRead, EventsShown, MessagesRead, ShownEvent};

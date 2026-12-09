@@ -36,10 +36,11 @@ export function useAppLanguage(): string {
     };
   }, [lang]);
   setLang(lang);
-  // This window's document is in the language its copy is drawn in:
-  // `:lang()` rules in index.css (Korean line breaking, #1521), the font
-  // fallback for Han characters and screen readers all read `<html lang>`.
-  // index.html's `lang="en"` is only the default until this first runs.
+  // This window's document is in the language its copy is drawn in: `:lang()`
+  // rules (Korean line breaking in components/ui/line-breaking.css, #1521),
+  // the font fallback for Han characters and screen readers all read
+  // `<html lang>`. index.html's `lang="en"` is only the default until this
+  // first runs.
   useLayoutEffect(() => {
     document.documentElement.lang = lang;
   }, [lang]);
