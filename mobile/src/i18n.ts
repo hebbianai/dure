@@ -11,7 +11,7 @@ import {
 export function currentLanguage(): ResolvedLanguage {
   return typeof navigator !== "undefined"
     ? resolveSettingsLanguage(loadSettingsPreferences().language, navigator.language)
-    : "ko";
+    : "en";
 }
 
 /**
