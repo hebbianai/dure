@@ -9,23 +9,26 @@
 //! session, the order of the frames, their bounds and the clocks. It moves the
 //! documents as bytes and holds no rule of a team organization. Who a hello
 //! proves and what each frame is answered is the [`TeamGate`]'s, which the host
-//! of the organizations implements.
+//! of the organizations implements. Whose places are whose is `places`'s.
 
 use crate::identity::HubCertificate;
 use crate::listener::{self, TlsConnection};
+use crate::places::{self, Holder};
 use crate::relay_dial::{self, LinkLimits, REGISTER_TIMEOUT, RelayLink, RelayRegistration};
 use crate::server::{CONNECTION_TIMEOUT, ConnectionRegistration, PRE_AUTH_BUDGET};
 use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::{self, HubRequest};
 use dure_hub_protocol::team::{
     HELLO_EXPORTER_LABEL, MAX_TEAM_PAGE_BYTES, MAX_TEAM_REQUEST_BYTES, MAX_TEAM_SMALL_BYTES,
-    SessionValue, TEAM_CALL_DEADLINE,
+    SessionValue, TEAM_CALL_DEADLINE, TEAM_PING_TIMEOUT,
 };
 use std::collections::BTreeSet;
-use std::io::Write as _;
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+
+pub use crate::places::TeamPlace;
 
 /// Who decides for the organizations this computer hosts.
 ///
@@ -36,6 +39,14 @@ use std::time::Duration;
 pub trait TeamGate: Send + Sync {
     /// Who this hello proves.
     fn admit(&self, hello: &TeamHello<'_>) -> Admission;
+
+    /// How many organizations this host serves now. Each has a few places for its
+    /// members that the others can't take, for up to eight of them.
+    fn hosted(&self) -> usize;
+
+    /// The `refused` frame that says this host is busy, and when to ask again.
+    /// The hub sends it to an admitted caller whose places are all taken.
+    fn busy(&self, retry_after: Duration) -> Vec<u8>;
 }
 
 /// What the gate makes of a hello.
@@ -78,18 +89,25 @@ impl TeamFaults {
 
     /// Keep what `admission` says about the store of `organization_id`.
     ///
-    /// Only an admitted caller shows that it works again. A hello that proves
-    /// nobody can be answered without it, and anyone can send one. Only a change
-    /// is logged, so that whoever keeps calling does not fill the log.
+    /// Only a member's device shows that it works again. Whoever holds a link is
+    /// admitted too, with an invite that is used up or while the owner has yet to
+    /// let them in, and so is a device that was removed. None of them may take the
+    /// owner's alert away, nor may a hello that proves nobody. Only a change is
+    /// logged, so that whoever keeps calling does not fill the log.
     fn note(&self, organization_id: &str, admission: &Admission) {
+        // Asked without the lock: the gate may read these very faults to answer.
+        let by_member = matches!(
+            admission,
+            Admission::Admitted(caller) if caller.place() == TeamPlace::Member
+        );
         let mut faulty = self.held();
         match admission {
-            Admission::Admitted(_) => {
+            Admission::Admitted(_) if by_member => {
                 if faulty.remove(organization_id) {
                     eprintln!("[hub] The team store of {organization_id} works again");
                 }
             }
-            Admission::Unknown => {}
+            Admission::Admitted(_) | Admission::Unknown => {}
             Admission::NotJudged => {
                 if faulty.len() < MAX_FAULTS && faulty.insert(organization_id.to_string()) {
                     eprintln!("[hub] The team store of {organization_id} failed");
@@ -123,14 +141,23 @@ pub enum TeamKind {
     Query,
     Command,
     Join,
+    /// The events of an organization as they happen, for as long as both ends stay.
+    Watch,
 }
 
 /// A caller the gate admitted, for one connection. Each method gets the
 /// client's frames as they were written and gives the frame to write back.
+///
+/// Every method judges the caller's standing as it is when it is called, and not as it
+/// was when the hello was let in: a member may be removed in between.
 pub trait TeamCaller: Send {
     /// The member's device, or the invite.
     fn id(&self) -> &str;
-    /// The host's first frame.
+    /// Whose places this connection takes.
+    fn place(&self) -> TeamPlace;
+    /// The host's first frame. Asked for only once the caller has a place, so this
+    /// is where the host counts an invite's hello: one that was told to come back
+    /// uses none of the invite's ten.
     fn open(&mut self) -> Reply;
     /// [`TeamKind::Query`].
     fn query(&mut self, query: &[u8]) -> Reply;
@@ -140,7 +167,29 @@ pub trait TeamCaller: Send {
     fn commit(&mut self, commit: &[u8]) -> Reply;
     /// [`TeamKind::Join`], the second.
     fn request(&mut self, request: &[u8]) -> Reply;
+    /// [`TeamKind::Watch`]: the events from the cursor in this frame on, or the
+    /// `refused` frame.
+    fn watch(&mut self, watch: &[u8]) -> Result<Box<dyn TeamEvents>, Vec<u8>>;
 }
+
+/// What one watch is told.
+pub trait TeamEvents: Send {
+    /// The next `watched` frame, of at most [`MAX_WATCHED_BYTES`], or a `quiet` frame
+    /// once `wait` has passed without one. A refusal ends the watch: the organization
+    /// is frozen, or the member was removed. A wait that is under way then should end
+    /// at once, and every later call gives the refusal again: the hub asks once more,
+    /// without waiting, when it ends a watch itself.
+    ///
+    /// Never an event that was logged after the watcher's removal. So the member's
+    /// standing is read in the same snapshot as the events.
+    fn next(&mut self, wait: Duration) -> Reply;
+}
+
+/// The largest `watched` frame a host writes. A client reads larger ones, and has a
+/// minute for each.
+pub const MAX_WATCHED_BYTES: usize = 1024 * 1024;
+
+const _: () = assert!(MAX_WATCHED_BYTES <= MAX_TEAM_PAGE_BYTES);
 
 /// One frame of the host's, ready to write.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,12 +200,6 @@ pub enum Reply {
     Refused(Vec<u8>),
 }
 
-/// How many team connections are served at a time.
-///
-/// A fixed number until members, joins and callers who proved nothing yet have
-/// places of their own. Below what the relay passes on for one server.
-const PLACES: usize = 32;
-
 /// How long a connection may take. The contract's values outside tests.
 #[derive(Clone, Copy)]
 struct Clocks {
@@ -166,8 +209,13 @@ struct Clocks {
     hello: Duration,
     /// For the next bytes, at any point.
     wait: Duration,
-    /// From the acknowledgement to the end of the call.
+    /// From the acknowledgement to the end of the call. A watch has this long to
+    /// begin.
     call: Duration,
+    /// How long a watch says nothing.
+    quiet: Duration,
+    /// How long a watch is kept whose client says nothing.
+    ping: Duration,
 }
 
 const CLOCKS: Clocks = Clocks {
@@ -175,7 +223,16 @@ const CLOCKS: Clocks = Clocks {
     hello: PRE_AUTH_BUDGET,
     wait: CONNECTION_TIMEOUT,
     call: TEAM_CALL_DEADLINE,
+    quiet: Duration::from_secs(8),
+    ping: TEAM_PING_TIMEOUT,
 };
+
+const _: () = assert!(CLOCKS.quiet.as_secs() < relay_dial::LAST_WORDS.as_secs());
+
+const _: () = assert!(
+    CLOCKS.quiet.as_secs() * 2 <= hello::CLIENT_READ_TIMEOUT.as_secs(),
+    "a watch must survive a quiet frame that came late"
+);
 
 /// Register `server_id`, this hub's name for team traffic, with the relay, and
 /// serve the members who come until `link` is stopped.
@@ -185,9 +242,6 @@ const CLOCKS: Clocks = Clocks {
 /// gives a gate that admits nobody and takes as long over it. Were the link
 /// stopped instead, the relay would say "offline", and anyone with the name could
 /// tell a computer that hosts nothing from one that does not know them.
-///
-/// Nothing may call it yet: callers who proved nothing, members and joins share
-/// the same [`PLACES`], so a stranger with the name could keep members out.
 pub fn start(
     link: &Arc<RelayLink>,
     endpoint: String,
@@ -213,7 +267,7 @@ fn start_with(
     faults: Arc<TeamFaults>,
     clocks: Clocks,
 ) {
-    let limits = LinkLimits::new(PLACES, clocks.hello, clocks.pairing);
+    let limits = LinkLimits::new(places::TEAM, clocks.hello, clocks.pairing);
     let serve = move |paired, connection: ConnectionRegistration| {
         serve(
             paired,
@@ -260,18 +314,38 @@ fn serve(
         Admission::Unknown => return end_in_order(&mut tls),
         Admission::NotJudged => return,
     };
-    connection.belongs_to(caller.id());
     // The deadline for proving oneself becomes the one for the whole call.
-    connection.allow(clocks.call);
+    let holder = Holder::team(caller.place(), &call.organization_id, caller.id());
+    let placed = match call.kind {
+        TeamKind::Watch => connection.prove_watch(holder, gate.hosted(), clocks.call),
+        _ => connection.prove_team(holder, gate.hosted(), clocks.call),
+    };
     let Ok(ack) = hello::encode_ack(caller.id(), "") else {
         return;
     };
     if tls.write_all(&ack).and_then(|()| tls.flush()).is_err() {
         return;
     }
-    if exchange(&mut tls, caller.as_mut(), &call).is_some() {
+    let done = if placed {
+        exchange(&mut tls, caller.as_mut(), &call, connection, clocks)
+    } else {
+        let busy = Reply::Refused(gate.busy(retry_after()));
+        write(&mut tls, busy, MAX_TEAM_REQUEST_BYTES).map(|_| ())
+    };
+    if done.is_some() {
         end_in_order(&mut tls);
     }
+}
+
+/// Two to six seconds. A place is free again after a call or two, and callers who
+/// were turned away together should not come back together.
+fn retry_after() -> Duration {
+    let mut random = [0; 2];
+    let spread = match getrandom::fill(&mut random) {
+        Ok(()) => u64::from(u16::from_be_bytes(random)) % 4001,
+        Err(_) => 2000,
+    };
+    Duration::from_millis(2000 + spread)
 }
 
 /// What a hello on this link may ask for.
@@ -295,7 +369,10 @@ impl Call {
             HubRequest::TeamJoinV1 { organization_id } => {
                 (TeamKind::Join, organization_id, String::new())
             }
-            // A phone's kinds, whoever asks, and the watch, which is to come.
+            HubRequest::TeamWatchV1 { organization_id } => {
+                (TeamKind::Watch, organization_id, String::new())
+            }
+            // A phone's kinds, whoever asks.
             _ => return None,
         };
         Some(Self {
@@ -327,34 +404,117 @@ fn admit(gate: &dyn TeamGate, tls: &TlsConnection, call: &Call, token: &str) -> 
 
 /// The frames of one call, in their order. `None` when the connection broke off
 /// or a side broke a bound.
-fn exchange(tls: &mut TlsConnection, caller: &mut dyn TeamCaller, call: &Call) -> Option<()> {
+fn exchange(
+    tls: &mut TlsConnection,
+    caller: &mut dyn TeamCaller,
+    call: &Call,
+    connection: &ConnectionRegistration,
+    clocks: Clocks,
+) -> Option<()> {
     if !write(tls, caller.open(), MAX_TEAM_SMALL_BYTES)? {
         return Some(());
     }
+    // A removed device reads the log up to its removal, by a query, and is refused
+    // anything else. One whose gate opened it all the same gets no further.
+    if caller.place() == TeamPlace::Removed && call.kind != TeamKind::Query {
+        return None;
+    }
     match call.kind {
         TeamKind::Query => {
-            let query = read(tls, MAX_TEAM_REQUEST_BYTES)?;
+            let query = read(tls, MAX_TEAM_REQUEST_BYTES, connection)?;
             write(tls, caller.query(&query), MAX_TEAM_PAGE_BYTES)?;
         }
         TeamKind::Command => {
-            let command = read(tls, MAX_TEAM_REQUEST_BYTES)?;
-            let attestation = read(tls, MAX_TEAM_SMALL_BYTES)?;
+            let command = read(tls, MAX_TEAM_REQUEST_BYTES, connection)?;
+            let attestation = read(tls, MAX_TEAM_SMALL_BYTES, connection)?;
             let reply = caller.command(&call.client_id, &command, &attestation);
             write(tls, reply, MAX_TEAM_REQUEST_BYTES)?;
         }
         TeamKind::Join => {
-            let commit = read(tls, MAX_TEAM_SMALL_BYTES)?;
+            let commit = read(tls, MAX_TEAM_SMALL_BYTES, connection)?;
             if write(tls, caller.commit(&commit), MAX_TEAM_REQUEST_BYTES)? {
-                let request = read(tls, MAX_TEAM_REQUEST_BYTES)?;
+                let request = read(tls, MAX_TEAM_REQUEST_BYTES, connection)?;
                 write(tls, caller.request(&request), MAX_TEAM_SMALL_BYTES)?;
+            }
+        }
+        TeamKind::Watch => {
+            let watch = read(tls, MAX_TEAM_SMALL_BYTES, connection)?;
+            match caller.watch(&watch) {
+                Ok(mut events) => stream(tls, events.as_mut(), connection, clocks)?,
+                Err(refused) => {
+                    write(tls, Reply::Refused(refused), MAX_TEAM_REQUEST_BYTES)?;
+                }
             }
         }
     }
     Some(())
 }
 
-fn read(tls: &mut TlsConnection, limit: usize) -> Option<Vec<u8>> {
-    frame::read_bytes(tls, limit).ok()
+/// Write what the gate has for a watch until it refuses. The connection's deadline
+/// ends one whose client says nothing any more, whatever this waits for.
+fn stream(
+    tls: &mut TlsConnection,
+    events: &mut dyn TeamEvents,
+    connection: &ConnectionRegistration,
+    clocks: Clocks,
+) -> Option<()> {
+    connection.allow(clocks.ping);
+    loop {
+        let wait = if connection.is_ending() {
+            Duration::ZERO
+        } else {
+            clocks.quiet
+        };
+        let mut told = events.next(wait);
+        // Again after the wait and before anything is written: what came of the wait may
+        // be from after the member's removal. All that is still to be said is why.
+        if connection.is_ending() && matches!(told, Reply::Frame(_)) {
+            told = events.next(Duration::ZERO);
+            if matches!(told, Reply::Frame(_)) {
+                return None;
+            }
+        }
+        if !write(tls, told, MAX_WATCHED_BYTES)? {
+            return Some(());
+        }
+        if heard(tls)? {
+            connection.allow(clocks.ping);
+        }
+    }
+}
+
+/// Whether the client said something since the last time, without waiting for it.
+/// All it has to say is `ping`, so what it says is not read. `None` once it has left.
+fn heard(tls: &mut TlsConnection) -> Option<bool> {
+    tls.sock.set_nonblocking(true).ok()?;
+    let mut heard = Some(false);
+    let mut said = [0; 1024];
+    // Bounded, so that a client that never stops does not hold up its own events.
+    for _ in 0..16 {
+        match tls.read(&mut said) {
+            Ok(0) => heard = None,
+            Ok(_) => {
+                heard = Some(true);
+                continue;
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            Err(_) => heard = None,
+        }
+        break;
+    }
+    tls.sock.set_nonblocking(false).ok()?;
+    heard
+}
+
+/// The client's next frame, unless its device was removed meanwhile. Nothing more of
+/// such a device reaches the gate.
+fn read(
+    tls: &mut TlsConnection,
+    limit: usize,
+    connection: &ConnectionRegistration,
+) -> Option<Vec<u8>> {
+    let frame = frame::read_bytes(tls, limit).ok()?;
+    (!connection.is_ending()).then_some(frame)
 }
 
 /// Write the host's frame, and say whether the call goes on after it.

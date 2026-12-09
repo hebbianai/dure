@@ -31,7 +31,9 @@ pub mod host;
 pub mod identity;
 pub mod layout;
 pub mod listener;
+pub mod open_files;
 pub mod pairing;
+mod places;
 pub mod push;
 mod record_images;
 pub mod relay_dial;
@@ -47,4 +49,6 @@ pub mod terminal_width;
 mod test_hub;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_phone;
+#[cfg(test)]
+mod test_relay;
 pub mod watch;
