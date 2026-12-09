@@ -9,7 +9,7 @@ use super::files::fetch;
 use super::hello::Hello;
 use super::join::PendingJoinsPage;
 use super::notify::Chosen;
-use super::page::Filling;
+use super::page::{Filling, page_limit};
 use super::read::Listed;
 use super::search::{Hits, SearchCursor, Wanted, search};
 use super::watch::{Watched, watch};
@@ -19,9 +19,7 @@ use crate::file::Attachment;
 use crate::frame::Cursor;
 use crate::id::{Action, AttachmentId, PrincipalId, ResourceId};
 use crate::names::action;
-use crate::policy::{
-    Actor, Attested, Context, DenyReason, MAX_PAGE, PageRequest, authorized_objects,
-};
+use crate::policy::{Actor, Attested, Context, DenyReason, PageRequest, authorized_objects};
 use crate::resource::ResourceRef;
 use crate::wire::or_bare;
 
@@ -234,7 +232,7 @@ pub(super) fn answer_framed(
                 &caller.context,
                 PageRequest {
                     after: after.clone(),
-                    limit: *limit,
+                    limit: page_limit(*limit),
                 },
             )
             .map_err(|_| Refusal::Denied(DenyReason::UnknownAction))?;
@@ -272,7 +270,7 @@ pub(super) fn answer_framed(
             if *range == Range::Unknown {
                 return Err(Refusal::Unsupported);
             }
-            let limit = (*limit).clamp(1, MAX_PAGE);
+            let limit = page_limit(*limit);
             let found = host.facts.timeline(conversation, *range, limit + 1);
             page(found, *range, limit).map(Answer::Messages)
         }
@@ -286,7 +284,7 @@ pub(super) fn answer_framed(
             if *range == Range::Unknown {
                 return Err(Refusal::Unsupported);
             }
-            let limit = (*limit).clamp(1, MAX_PAGE);
+            let limit = page_limit(*limit);
             let follows = || {
                 let thread = host.thread_of(conversation, *root);
                 thread.is_ok_and(|root| host.following(&actor.principal, &root))

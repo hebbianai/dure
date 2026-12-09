@@ -6,7 +6,8 @@ use dure_team::admission::{MEMBER_WRITES, ORGANIZATION_EVENTS};
 use dure_team::conversation::Visibility;
 use dure_team::frame::Cursor;
 use dure_team::host::{
-    Answer, CURSOR_LASTS_MS, Change, Command, Happened, MAX_EVENTS, Query, Refusal, Reply, Watched,
+    Answer, CURSOR_LASTS_MS, Change, Command, Happened, MAX_PAGE_ITEMS, Query, Refusal, Reply,
+    Watched,
 };
 use dure_team::id::ResourceId;
 
@@ -18,7 +19,7 @@ use crate::store::TeamStore;
 const SOON: Duration = Duration::from_secs(5);
 
 async fn watch(store: &TeamStore, at_ms: i64, cursor: Option<Cursor>) -> Watched {
-    let limit = MAX_EVENTS;
+    let limit = MAX_PAGE_ITEMS;
     let query = Query::Watch { cursor, limit };
     let asked = store.ask(caller("prn-mina", at_ms), query).await;
     match asked.expect("served") {
