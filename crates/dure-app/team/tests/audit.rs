@@ -341,7 +341,7 @@ fn what_others_read_and_write_is_recorded_once_per_window_for_each_of_them() {
     };
     world.ask("prn-theo", thread).expect("read");
     let watch = Query::Watch {
-        after: 0,
+        cursor: None,
         limit: 10,
     };
     world.ask("prn-theo", watch.clone()).expect("watched");
@@ -409,7 +409,7 @@ fn whoever_may_read_the_audit_is_not_recorded_reading_and_writing() {
         .ask(
             "prn-mina",
             Query::Watch {
-                after: 0,
+                cursor: None,
                 limit: 10,
             },
         )

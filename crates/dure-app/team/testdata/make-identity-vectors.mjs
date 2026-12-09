@@ -932,6 +932,20 @@ const OFFERED = [
   offered("a leave of someone who left", 5, leaves("theo"), "theo", "not_in"),
   offered("the last owner leaves", 6, leaves("mina"), "mina", "last_owner"),
   offered("an owner leaves and another stays", 3, leaves("mina"), "mina", "verified"),
+  offered(
+    "the longest name",
+    3,
+    admits("mina", "zoe", "member", { displayName: "é".repeat(40) }),
+    "mina",
+    "verified",
+  ),
+  offered(
+    "a name a byte longer",
+    3,
+    admits("mina", "zoe", "member", { displayName: `${"é".repeat(40)}x` }),
+    "mina",
+    "too_long",
+  ),
   {
     case: "a change no build knows yet",
     held: 3,

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use dure_team::host::{
-    Answer, Caller, Change, Command, Effect, Host, IdSource, Query, Refusal, Reply, Route, Served,
-    serve_command, serve_query,
+    Answer, Caller, Change, Command, Cursors, Effect, Host, IdSource, Query, Refusal, Reply, Route,
+    Served, serve_command, serve_query,
 };
 use dure_team::id::OrgId;
 use dure_team::identity::IdentityKeys;
@@ -37,6 +37,8 @@ pub struct Ports {
     pub stored: Box<dyn FnMut(Stored) + Send>,
     /// What checks the signatures people send. A host signs nothing.
     pub keys: Box<dyn IdentityKeys + Send>,
+    /// What makes and reads the cursors of whoever watches.
+    pub cursors: Box<dyn Cursors + Send>,
     /// How the host is reached, as its members are told.
     pub route: Route,
 }
@@ -114,6 +116,7 @@ impl TeamStore {
                     facts: &facts,
                     organization: &organization,
                     keys: ports.keys.as_ref(),
+                    cursors: ports.cursors.as_ref(),
                     route: &ports.route,
                 };
                 let Served {
@@ -318,6 +321,7 @@ impl Organization {
             facts: &facts,
             organization: &self.id,
             keys: self.ports.keys.as_ref(),
+            cursors: self.ports.cursors.as_ref(),
             route: &self.ports.route,
         };
         let Served {
