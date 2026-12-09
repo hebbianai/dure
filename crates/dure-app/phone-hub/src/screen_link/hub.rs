@@ -16,13 +16,16 @@
 //! writer with a queue of its own. A screen that stops reading is let go after
 //! [`CONTROL_WRITE_LIMIT`].
 
-use super::wire::{self, Detached, FromScreen, Greeting, HelloError, Refusal, Stream, ToScreen};
+use super::wire::{
+    self, Detached, FromScreen, Greeting, HelloError, Refusal, RemoteRows, Stream, ToScreen,
+};
 use super::{ScreenKind, UntilStream};
 use crate::roundtrip::Deliver;
 use crate::terminal_width::TerminalWidths;
-use dure_hub_protocol::frame;
+use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::marker::PhantomData;
@@ -287,7 +290,8 @@ impl HubLink {
             match message {
                 FromScreen::Layout { layout } => self.published.layout(layout),
                 FromScreen::LaunchOffer { offer } => self.published.launch_offer(offer),
-                FromScreen::RemoteRows { .. } | FromScreen::Unknown => {}
+                FromScreen::RemoteRows { id, rows } => screen.listed(&id, rows),
+                FromScreen::Unknown => {}
             }
         }
         let left = {
@@ -312,17 +316,27 @@ impl HubLink {
             .is_some_and(|current| Arc::ptr_eq(current, screen))
     }
 
+    /// The screen to ask now, and a name for the question.
+    fn to_ask(&self, prefix: &str) -> Option<(Arc<Screen>, String)> {
+        let mut state = self.state();
+        if state.held > 0 {
+            return None;
+        }
+        let screen = state.current.clone()?;
+        Some((screen, state.name(prefix)))
+    }
+
+    /// Whether a question that is expected by now can still be asked. `hold`
+    /// and a detach end everything that is expected; one that came before this
+    /// question was did not end it.
+    fn still_asks(&self, screen: &Arc<Screen>) -> bool {
+        self.state().held == 0 && self.is_current(screen)
+    }
+
     /// Ask the screen for a stream that answers `serves`, to be used until
     /// `until`. None when no screen will: the question was not handed over.
     pub fn open(&self, serves: &str, until: Instant) -> Option<RequestStream> {
-        let (screen, stream_id) = {
-            let mut state = self.state();
-            if state.held > 0 {
-                return None;
-            }
-            let screen = state.current.clone()?;
-            (screen, state.name("stream"))
-        };
+        let (screen, stream_id) = self.to_ask("stream")?;
         if !screen.serves.contains(serves) {
             return None;
         }
@@ -336,9 +350,7 @@ impl HubLink {
             stream_id: stream_id.clone(),
             screen: Arc::downgrade(&screen),
         };
-        // `hold` and a detach end every stream that is expected. One that came
-        // in between ended this one's before it was expected.
-        if self.state().held > 0 || !self.is_current(&screen) {
+        if !self.still_asks(&screen) {
             return None;
         }
         screen.outbox.tell(ToScreen::Open {
@@ -352,6 +364,66 @@ impl HubLink {
         asked.stream = Some(UntilStream::new(stream, until));
         Some(asked)
     }
+
+    /// Ask the screen one question of the kind `serves`, and read its JSON
+    /// answer by `until`. `question` is given the time the screen has. The
+    /// stream comes back with the answer, for a kind that goes on after it.
+    pub(super) fn ask<A: DeserializeOwned>(
+        &self,
+        serves: &str,
+        until: Instant,
+        question: impl FnOnce(u64) -> Result<Vec<u8>, FrameError>,
+        max_answer_bytes: usize,
+    ) -> Result<(A, RequestStream), Unanswered> {
+        let mut stream = self.open(serves, until).ok_or(Unanswered::NotAsked)?;
+        let framed = question(stream.answer_within_ms()).map_err(|_| Unanswered::NotAsked)?;
+        stream
+            .write_all(&framed)
+            .map_err(|_| Unanswered::NotAsked)?;
+        let answer = frame::read(&mut stream, max_answer_bytes).map_err(|_| Unanswered::Lost)?;
+        Ok((answer, stream))
+    }
+
+    /// Ask the screen for the rows of the remote box `host_id`, by `until`.
+    pub(super) fn remote_rows(
+        &self,
+        host_id: &str,
+        until: Instant,
+    ) -> Result<RemoteRows, Unanswered> {
+        let (screen, id) = self.to_ask("rows").ok_or(Unanswered::NotAsked)?;
+        let (listed, rows) = sync_channel(1);
+        if !screen.expect_rows(&id, listed) {
+            return Err(Unanswered::NotAsked);
+        }
+        let answered = if self.still_asks(&screen) {
+            let left = until.saturating_duration_since(Instant::now());
+            screen.outbox.tell(ToScreen::RemoteRowsAsk {
+                id: id.clone(),
+                host_id: host_id.to_string(),
+                within_ms: screens_share_ms(left),
+            });
+            rows.recv_timeout(left).map_err(|_| Unanswered::Lost)
+        } else {
+            Err(Unanswered::NotAsked)
+        };
+        screen.requests().rows.remove(&id);
+        answered
+    }
+}
+
+/// Why a question has no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Unanswered {
+    /// No screen took it, so nothing was done.
+    NotAsked,
+    /// The screen had it and left, or ran out of time. It may have acted.
+    Lost,
+}
+
+/// What the screen gets of the time a question has left: less what the hub
+/// needs to pass the answer on.
+fn screens_share_ms(left: Duration) -> u64 {
+    u64::try_from(left.saturating_sub(ANSWER_MARGIN).as_millis()).unwrap_or(u64::MAX)
 }
 
 fn refuse(mut stream: UntilStream, code: Refusal) {
@@ -388,6 +460,8 @@ struct Requests {
     expected: HashMap<String, SyncSender<UnixStream>>,
     /// Dialed, and in use until the hub is done with it.
     open: HashMap<String, UnixStream>,
+    /// Remote boxes asked for on the control stream, not listed yet.
+    rows: HashMap<String, SyncSender<RemoteRows>>,
 }
 
 impl Screen {
@@ -418,6 +492,21 @@ impl Screen {
         }
     }
 
+    fn expect_rows(&self, id: &str, listed: SyncSender<RemoteRows>) -> bool {
+        let mut requests = self.requests();
+        if !requests.ended {
+            requests.rows.insert(id.to_string(), listed);
+        }
+        !requests.ended
+    }
+
+    /// Rows nobody waits for any more are dropped.
+    fn listed(&self, id: &str, rows: RemoteRows) {
+        if let Some(listed) = self.requests().rows.remove(id) {
+            let _ = listed.try_send(rows);
+        }
+    }
+
     fn give_back(&self, stream_id: &str) {
         let mut requests = self.requests();
         requests.expected.remove(stream_id);
@@ -426,10 +515,12 @@ impl Screen {
         }
     }
 
-    /// End every request: the ones waiting for a dial and the ones in use.
+    /// End every request: the ones waiting for a dial or for rows, and the
+    /// ones in use.
     fn end_requests(&self) {
         let mut requests = self.requests();
         requests.expected.clear();
+        requests.rows.clear();
         for stream in requests.open.values() {
             let _ = stream.shutdown(Shutdown::Both);
         }
@@ -580,7 +671,19 @@ impl RequestStream {
             .as_ref()
             .and_then(|stream| stream.left().ok())
             .unwrap_or_default();
-        u64::try_from(left.saturating_sub(ANSWER_MARGIN).as_millis()).unwrap_or(u64::MAX)
+        screens_share_ms(left)
+    }
+
+    /// The stream without the question's deadline, for what goes on after the
+    /// answer. It ends when [`StaysOpen`] is dropped, and, as any request,
+    /// when the screen leaves, the hub closes or the link is held.
+    pub(super) fn stay_open(mut self) -> io::Result<(UnixStream, StaysOpen)> {
+        let stream = self
+            .stream
+            .take()
+            .ok_or(io::ErrorKind::NotConnected)?
+            .into_unbounded()?;
+        Ok((stream, StaysOpen { _request: self }))
     }
 
     fn stream(&mut self) -> io::Result<&mut UntilStream> {
@@ -588,6 +691,11 @@ impl RequestStream {
             .as_mut()
             .ok_or_else(|| io::ErrorKind::NotConnected.into())
     }
+}
+
+/// Keeps a request's stream open ([`RequestStream::stay_open`]).
+pub(super) struct StaysOpen {
+    _request: RequestStream,
 }
 
 impl Read for RequestStream {
