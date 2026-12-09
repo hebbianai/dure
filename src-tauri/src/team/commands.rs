@@ -910,6 +910,15 @@ pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
         ])
         .setup(|app, _api| {
             app.manage(TeamState::default());
+            // What a drop cut short left goes now, off the launch's way.
+            let app = app.clone();
+            let _ = std::thread::Builder::new()
+                .name("team-tidy".into())
+                .spawn(move || {
+                    if let Ok(device) = app.state::<TeamState>().device() {
+                        let _ = device.organizations.tidy_at_start();
+                    }
+                });
             Ok(())
         })
         .on_page_load(|webview, payload| {
