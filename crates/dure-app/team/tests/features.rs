@@ -204,14 +204,25 @@ fn a_host_says_what_it_offers_and_first_where_someone_stands() {
     let mut team = harbor();
     let hello = team.hello("theo").expect("greeted");
     assert_eq!(hello.features, FEATURES);
+    let mut more = harbor();
+    more.host = more.host.clone().with_features(EVERY);
+    assert_eq!(more.hello("theo").expect("greeted").features, EVERY);
     assert!(FEATURES.iter().all(|feature| EVERY.contains(feature)));
 
     let waits = team.invite("eve", "organization.member", &[]);
     team.ask_to_join(&waits);
     let audit = Query::Audit { after: 0, limit: 1 };
+    let retention = Command::SetRetention {
+        conversation: None,
+        to: None,
+    };
     let standing = Refusal::Denied(DenyReason::Standing);
-    assert_eq!(team.ask("eve", &audit), Err(standing));
+    assert_eq!(team.ask("eve", &audit), Err(standing.clone()));
+    assert_eq!(team.run("eve", &retention), Err(standing));
     team.remove("mina", "theo");
-    let gone = team.ask("theo", &audit);
-    assert!(matches!(gone, Err(Refusal::Revoked { .. })), "{gone:?}");
+    let asked = team.ask("theo", &audit).map(|_| ());
+    let sent = team.run("theo", &retention).map(|_| ());
+    for gone in [asked, sent] {
+        assert!(matches!(gone, Err(Refusal::Revoked { .. })), "{gone:?}");
+    }
 }

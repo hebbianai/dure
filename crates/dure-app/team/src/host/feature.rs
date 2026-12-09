@@ -1,8 +1,12 @@
 //! What a host does for its members, by the contract's names (D0 10).
 //!
 //! Every command and every question belongs to a feature, and a host carries
-//! out only those of the features it offers. So what a host does not offer
-//! cannot be used, also by someone who does not ask first.
+//! out only those of the features it offers. So nobody brings in what a host
+//! does not offer, also when they do not ask first.
+//!
+//! A host goes on offering what it once did. What was made with a feature would
+//! otherwise stay: an agent that is seated could be spoken to, and nobody could
+//! take it out.
 
 use super::{Caller, Command, Host, Query, Refusal};
 
