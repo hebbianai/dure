@@ -1344,6 +1344,7 @@ async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
             "name": "Harbor",
             "state": "unsealed",
             "detail": null,
+            "storeFailed": false,
         }])
     );
     let deleted = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });

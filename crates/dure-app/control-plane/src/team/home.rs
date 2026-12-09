@@ -135,10 +135,25 @@ impl TeamHome {
         if !minted(organization) {
             return Err(NotKept::Missing);
         }
-        let parent = self
-            .parent()
-            .map_err(|error| NotKept::Refused(error.to_string()))?
-            .ok_or(NotKept::Missing)?;
+        let parent = match self.parent() {
+            Ok(Some(parent)) => parent,
+            Ok(None) => return Err(NotKept::Missing),
+            // Nothing in a home others can reach is served. Still, an id
+            // nobody hosts here is told from one that is, so that what a
+            // caller made up is never taken for the host's own failure.
+            Err(error) => {
+                let unchecked = DIRECTORIES
+                    .iter()
+                    .fold(self.dure_home.clone(), |path, name| path.join(name));
+                let there = fs::symlink_metadata(unchecked.join(organization.as_str()));
+                return Err(match there {
+                    Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
+                        NotKept::Missing
+                    }
+                    _ => NotKept::Refused(error.to_string()),
+                });
+            }
+        };
         let directory = parent.join(organization.as_str());
         owner_only(&directory)?;
         Ok(directory)

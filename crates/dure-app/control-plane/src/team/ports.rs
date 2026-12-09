@@ -1,11 +1,11 @@
 //! What a host gives the rules that only a running host has: the time, and
 //! a check of the signatures members send. The store gives new ids itself.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dure_team::identity::{IdentityKeys, KeyUnavailable, PublicKey, Signature, SigningInput};
-use ring::signature::{ED25519, UnparsedPublicKey};
+use ring::signature::{ED25519, Ed25519KeyPair, KeyPair as _, UnparsedPublicKey};
 
 /// The time, in Unix milliseconds, as this host reads it.
 pub(crate) type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -38,6 +38,24 @@ impl IdentityKeys for HostKeys {
     }
 }
 
+/// A key that belongs to nobody the host knows, checked where none is on
+/// record so that a hello takes the same work whether or not it names one:
+/// a real Ed25519 key, so its check goes as far as any other's. Its private
+/// half is no secret, and no device or invite is ever given it.
+pub(crate) fn stand_in() -> PublicKey {
+    static KEY: LazyLock<PublicKey> = LazyLock::new(|| {
+        let pair =
+            Ed25519KeyPair::from_seed_unchecked(&[0x5a; 32]).expect("any 32 bytes are a seed");
+        let public: [u8; 32] = pair
+            .public_key()
+            .as_ref()
+            .try_into()
+            .expect("an Ed25519 public key is 32 bytes");
+        PublicKey::from_bytes(public).expect("a key made from a seed is a key")
+    });
+    *KEY
+}
+
 /// Whether `signature` is Ed25519's over `message` by the holder of `key`.
 /// A [`PublicKey`] is never of small order nor spelled other than the one
 /// canonical way, under which plain Ed25519 takes signatures anybody can
@@ -53,6 +71,37 @@ mod tests {
     use super::*;
     use dure_team::identity::{Credential, HostFingerprint, LogEntry, MembershipLog, Session};
     use serde_json::Value;
+
+    /// The stand-in is a key like any other, and opens nothing a device
+    /// signed with its own.
+    #[test]
+    fn the_stand_in_is_a_key_that_opens_nothing() {
+        use dure_team::id::{DeviceId, OrgId};
+        use dure_team::identity::Opener;
+        let stand_in = stand_in();
+        assert_eq!(stand_in, super::stand_in());
+        let session = Session {
+            organization: OrgId::new("org-harbor").unwrap(),
+            host: HostFingerprint::new([3; 32]),
+            exported: [7; 32],
+        };
+        let opener = Opener::Device(DeviceId::new("mdev-1").unwrap());
+        let signature = Signature::new([9; 64]);
+        let credential = Credential { opener, signature };
+        assert!(!credential.opens(&session, &stand_in, &HostKeys));
+
+        // A device's own signature, which its own key opens.
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[1; 32]).unwrap();
+        let device = PublicKey::from_bytes(pair.public_key().as_ref().try_into().unwrap()).unwrap();
+        let input = credential.opener.signing_input(&session);
+        let signed: [u8; 64] = pair.sign(input.as_bytes()).as_ref().try_into().unwrap();
+        let credential = Credential {
+            signature: Signature::new(signed),
+            ..credential
+        };
+        assert!(credential.opens(&session, &device, &HostKeys));
+        assert!(!credential.opens(&session, &stand_in, &HostKeys));
+    }
 
     /// The contract's vectors (#1403), signed with real Ed25519 by their
     /// generator. The core reads them without cryptography; this host

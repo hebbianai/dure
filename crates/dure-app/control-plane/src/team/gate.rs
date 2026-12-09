@@ -1,0 +1,419 @@
+//! The gate the hub's team link asks (#1405): who a hello proves, and what
+//! each frame of a session is answered (team contract D0, sections 3, 5,
+//! 7 and 9). The hub carries the bytes, the order of the frames and the
+//! clocks; every rule is the core's, and every request reaches an
+//! organization through the [`TeamHost`].
+//!
+//! The hub calls the gate on its own connection threads, never on an async
+//! runtime's worker, so the gate waits for the host there.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use dure_phone_hub::team_gate::{
+    Admission, Reply, TeamCaller, TeamEvents, TeamGate, TeamHello, TeamKind, TeamPlace,
+};
+use dure_team::frame::{FromHost, ToHost};
+use dure_team::host::{JoinerFrame, Query, Refusal, speaks};
+use dure_team::id::{ClientId, DeviceId, InviteId, OrgId, PrincipalId};
+use dure_team::identity::{Credential, HostFingerprint, Session};
+use serde::Serialize;
+use tokio::runtime::Handle;
+
+use super::attested::SignedCommand;
+use super::host::{Admitted, DeviceClass, Proven, TeamHost};
+
+/// The gate of the organizations this backend hosts.
+pub(crate) struct Gate {
+    host: Arc<TeamHost>,
+    /// The hub's certificate as members pinned it: what their credentials
+    /// sign over.
+    fingerprint: HostFingerprint,
+    runtime: Handle,
+}
+
+impl Gate {
+    pub(crate) fn new(host: Arc<TeamHost>, fingerprint: HostFingerprint, runtime: Handle) -> Self {
+        Self {
+            host,
+            fingerprint,
+            runtime,
+        }
+    }
+}
+
+/// The least time a hello that proves nobody is answered in, counted from
+/// when it was read. Whether an organization is hosted here, and whether a
+/// device is on record, take different work; the host's silence must not
+/// tell them apart (lead review of #1465).
+pub(crate) const SILENCE_AFTER: Duration = Duration::from_millis(25);
+
+impl TeamGate for Gate {
+    fn admit(&self, hello: &TeamHello<'_>) -> Admission {
+        let read = Instant::now();
+        let admission = self.judge(hello);
+        if matches!(admission, Admission::Unknown) {
+            std::thread::sleep(SILENCE_AFTER.saturating_sub(read.elapsed()));
+        }
+        admission
+    }
+
+    fn hosted(&self) -> usize {
+        self.host.hosted()
+    }
+
+    fn busy(&self, retry_after: Duration) -> Vec<u8> {
+        let retry_after_ms = u64::try_from(retry_after.as_millis()).unwrap_or(u64::MAX);
+        frame_bytes(&FromHost::<(), _>::Refused {
+            document: Refusal::Busy { retry_after_ms },
+        })
+    }
+}
+
+impl Gate {
+    /// Who a hello proves, as quickly as that can be told.
+    fn judge(&self, hello: &TeamHello<'_>) -> Admission {
+        let Ok(organization) = OrgId::new(hello.organization_id) else {
+            return Admission::Unknown;
+        };
+        let Ok(credential) = Credential::parse(hello.token) else {
+            return Admission::Unknown;
+        };
+        let session = Session {
+            organization: organization.clone(),
+            host: self.fingerprint,
+            exported: *hello.session,
+        };
+        let joining = hello.kind == TeamKind::Join;
+        let admitted =
+            self.runtime
+                .block_on(self.host.admit(&organization, credential, session, joining));
+        let admitted = match admitted {
+            Ok(Some(admitted)) => admitted,
+            Ok(None) => return Admission::Unknown,
+            // Only an organization hosted here gets this far: the store it
+            // has could not be opened, read or written.
+            Err(error) => {
+                eprintln!("[team-gate] Could not judge a hello: {error}");
+                return Admission::NotJudged;
+            }
+        };
+        let connection = Connection {
+            host: Arc::clone(&self.host),
+            runtime: self.runtime.clone(),
+            organization,
+        };
+        Admission::Admitted(match admitted {
+            Admitted::Device {
+                principal,
+                device,
+                uses,
+                class,
+            } => Box::new(Member {
+                connection,
+                principal,
+                device,
+                uses,
+                place: match class {
+                    DeviceClass::Member => TeamPlace::Member,
+                    DeviceClass::Waiting => TeamPlace::Waiting,
+                    DeviceClass::Removed => TeamPlace::Removed,
+                },
+                kind: hello.kind,
+                refused: None,
+            }),
+            Admitted::Invite { invite, joining } => Box::new(Joiner {
+                connection,
+                invite,
+                joining,
+                refused: None,
+            }),
+        })
+    }
+}
+
+/// What every caller of one connection shares.
+struct Connection {
+    host: Arc<TeamHost>,
+    runtime: Handle,
+    organization: OrgId,
+}
+
+/// A member's device, for one connection.
+struct Member {
+    connection: Connection,
+    principal: PrincipalId,
+    device: DeviceId,
+    uses: u64,
+    /// Whose places the connection takes.
+    place: TeamPlace,
+    /// What the session asked for.
+    kind: TeamKind,
+    /// Why the session went no further, once a call was refused: answered
+    /// to every frame after, as the session is over.
+    refused: Option<Refusal>,
+}
+
+impl Member {
+    fn proven(&self) -> Proven {
+        Proven {
+            principal: self.principal.clone(),
+            device: Some(self.device.clone()),
+        }
+    }
+
+    /// Answers `refusal`, and every frame after with it.
+    fn refuse(&mut self, refusal: Refusal) -> Reply {
+        let answer = refused(&refusal);
+        self.refused = Some(refusal);
+        answer
+    }
+}
+
+impl TeamCaller for Member {
+    fn id(&self) -> &str {
+        self.device.as_str()
+    }
+
+    fn place(&self) -> TeamPlace {
+        self.place
+    }
+
+    /// The first frame, judged when it is asked for: the hub asks it only
+    /// once the caller has a place, which may be a while after the hello.
+    fn open(&mut self) -> Reply {
+        if let Some(refusal) = &self.refused {
+            return refused(refusal);
+        }
+        // A device's key opens no join. Its use was counted, and it is told
+        // so: silence would count toward the app's offer to remove the
+        // workspace (lead ruling, D0 3.4).
+        if self.kind == TeamKind::Join {
+            return self.refuse(Refusal::KindNotAllowed);
+        }
+        let connection = &self.connection;
+        let greeted = connection.runtime.block_on(
+            connection
+                .host
+                .greet(&connection.organization, self.proven()),
+        );
+        let opened = FromHost::<(), ()>::Open {
+            uses: Some(self.uses),
+        };
+        match greeted {
+            Ok(Ok(())) => frame(&opened),
+            // On a query connection a device whose person is gone is let in
+            // like any other, and its question is answered `revoked`: so
+            // `members { after }` can bring it the log up to its removal (D0
+            // addendum, 9.2). Anywhere else the first frame says so.
+            Ok(Err(Refusal::Revoked { .. })) if self.kind == TeamKind::Query => frame(&opened),
+            Ok(Err(refusal)) => self.refuse(refusal),
+            Err(error) => unavailable(&error),
+        }
+    }
+
+    fn query(&mut self, query: &[u8]) -> Reply {
+        if let Some(refusal) = &self.refused {
+            return refused(refusal);
+        }
+        let Ok(ToHost::Query { requires, document }) =
+            serde_json::from_slice::<ToHost<Query>>(query)
+        else {
+            return refused(&not_read("query"));
+        };
+        if let Err(missing) = speaks(&requires) {
+            return refused(&missing);
+        }
+        // The log is watched through a watch, behind a cursor only the host
+        // can read. Asked as a question it would take and give raw log
+        // numbers, which tell how much happened where the caller cannot see
+        // (lead review of #1478, D0 9.3).
+        if matches!(document, Query::Watch { .. }) {
+            return refused(&Refusal::Unsupported);
+        }
+        let who = self.proven();
+        let connection = &self.connection;
+        let asked = connection.runtime.block_on(connection.host.ask(
+            &connection.organization,
+            who,
+            document,
+        ));
+        match asked {
+            Ok(Ok(answer)) => frame(&FromHost::<_, ()>::Answer { document: answer }),
+            Ok(Err(refusal)) => refused(&refusal),
+            Err(error) => unavailable(&error),
+        }
+    }
+
+    fn command(&mut self, client_id: &str, command: &[u8], attestation: &[u8]) -> Reply {
+        if let Some(refusal) = &self.refused {
+            return refused(refusal);
+        }
+        let Ok(client_id) = ClientId::new(client_id) else {
+            return refused(&not_read("client_id"));
+        };
+        let Ok(ToHost::Attestation(attestation)) =
+            serde_json::from_slice::<ToHost<serde_json::Value>>(attestation)
+        else {
+            return refused(&not_read("attestation"));
+        };
+        // The device that signed in is the one that signs its commands.
+        if attestation.device != self.device {
+            return refused(&Refusal::InvalidSignature("attestation".into()));
+        }
+        let Ok(signed) = SignedCommand::read(client_id, command.to_vec(), attestation) else {
+            return refused(&not_read("command"));
+        };
+        let connection = &self.connection;
+        let ran = connection
+            .runtime
+            .block_on(connection.host.run_signed(&connection.organization, signed));
+        match ran {
+            Ok(Ok(reply)) => frame(&FromHost::<_, ()>::Reply { document: reply }),
+            Ok(Err(refusal)) => refused(&refusal),
+            Err(error) => unavailable(&error),
+        }
+    }
+
+    fn commit(&mut self, _: &[u8]) -> Reply {
+        refused(self.refused.as_ref().unwrap_or(&not_read("join")))
+    }
+
+    fn request(&mut self, _: &[u8]) -> Reply {
+        refused(self.refused.as_ref().unwrap_or(&not_read("join")))
+    }
+
+    /// The watch comes with E1 PR 4 (#1478): until then a member's watch is
+    /// refused as something this build does not do.
+    fn watch(&mut self, _: &[u8]) -> Result<Box<dyn TeamEvents>, Vec<u8>> {
+        Err(refusal_bytes(
+            self.refused.as_ref().unwrap_or(&Refusal::Unsupported),
+        ))
+    }
+}
+
+/// Whoever holds an invite's key, for one connection: they may join and do
+/// nothing else.
+struct Joiner {
+    connection: Connection,
+    invite: InviteId,
+    /// Whether the session asks to join, the one kind an invite opens.
+    joining: bool,
+    /// Why the session goes no further, once its opening found it so:
+    /// answered to every frame after.
+    refused: Option<Refusal>,
+}
+
+impl Joiner {
+    fn join(&self, sent: &[u8]) -> Reply {
+        if let Some(refusal) = &self.refused {
+            return refused(refusal);
+        }
+        let Ok(sent) = serde_json::from_slice::<JoinerFrame>(sent) else {
+            return refused(&not_read("join"));
+        };
+        let connection = &self.connection;
+        let joined = connection.runtime.block_on(connection.host.join(
+            &connection.organization,
+            self.invite.clone(),
+            sent,
+        ));
+        match joined {
+            Ok(Ok(answer)) => frame(&answer),
+            Ok(Err(refusal)) => refused(&refusal),
+            Err(error) => unavailable(&error),
+        }
+    }
+}
+
+impl TeamCaller for Joiner {
+    fn id(&self) -> &str {
+        self.invite.as_str()
+    }
+
+    fn place(&self) -> TeamPlace {
+        TeamPlace::Join
+    }
+
+    /// Counts the session against the invite's ten, now that it has a
+    /// place (D0 3.3).
+    fn open(&mut self) -> Reply {
+        let connection = &self.connection;
+        let counted = connection.runtime.block_on(
+            connection
+                .host
+                .open_invite(&connection.organization, self.invite.clone()),
+        );
+        let refusal = match counted {
+            // Counted, and on a kind it may not ask for: told so.
+            Ok(_) if !self.joining => Refusal::KindNotAllowed,
+            Ok(Ok(())) => return frame(&FromHost::<(), ()>::Open { uses: None }),
+            Ok(Err(refusal)) => refusal,
+            Err(error) => return unavailable(&error),
+        };
+        let answer = refused(&refusal);
+        self.refused = Some(refusal);
+        answer
+    }
+
+    fn query(&mut self, _: &[u8]) -> Reply {
+        refused(self.refused.as_ref().unwrap_or(&not_read("query")))
+    }
+
+    fn command(&mut self, _: &str, _: &[u8], _: &[u8]) -> Reply {
+        refused(self.refused.as_ref().unwrap_or(&not_read("command")))
+    }
+
+    fn commit(&mut self, commit: &[u8]) -> Reply {
+        self.join(commit)
+    }
+
+    fn request(&mut self, request: &[u8]) -> Reply {
+        self.join(request)
+    }
+
+    fn watch(&mut self, _: &[u8]) -> Result<Box<dyn TeamEvents>, Vec<u8>> {
+        Err(refusal_bytes(
+            self.refused.as_ref().unwrap_or(&Refusal::KindNotAllowed),
+        ))
+    }
+}
+
+/// A frame of the host's.
+fn frame(frame: &impl Serialize) -> Reply {
+    Reply::Frame(frame_bytes(frame))
+}
+
+fn refused(refusal: &Refusal) -> Reply {
+    Reply::Refused(frame_bytes(&FromHost::<(), _>::Refused {
+        document: refusal,
+    }))
+}
+
+/// A frame that is not what its place in the exchange needs.
+fn not_read(what: &'static str) -> Refusal {
+    Refusal::InvalidBody(what.into())
+}
+
+/// How long a device waits before it asks again an organization that could
+/// not be reached.
+const RETRY_AFTER_MS: u64 = 1_000;
+
+/// The organization could not be reached just now: said as `busy` (D0 9.6),
+/// so the session ends with a frame and the device backs off.
+fn unavailable(error: &super::host::TeamHostError) -> Reply {
+    eprintln!("[team-gate] Could not serve a member: {error}");
+    refused(&Refusal::Busy {
+        retry_after_ms: RETRY_AFTER_MS,
+    })
+}
+
+/// The bytes of a `refused` frame.
+fn refusal_bytes(refusal: &Refusal) -> Vec<u8> {
+    let (Reply::Frame(bytes) | Reply::Refused(bytes)) = refused(refusal);
+    bytes
+}
+
+fn frame_bytes(frame: &impl Serialize) -> Vec<u8> {
+    serde_json::to_vec(frame).expect("a frame is written as JSON")
+}
