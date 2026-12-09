@@ -16,6 +16,7 @@ use super::input::Purpose;
 use super::statement::{Signed, Statement};
 use super::verify::{Broken, Trust};
 use super::{IdentityKeys, PublicKey, SigningInput};
+use crate::conversation::MAX_NAME_BYTES;
 use crate::id::{Handle, OrgId, PrincipalId, RoleName};
 use crate::names::role;
 
@@ -135,6 +136,17 @@ impl Change {
             Self::Member { by, .. } | Self::Removal { by, .. } => Some(by),
             Self::Leave { departed } => Some(&departed.principal),
             Self::Unknown => None,
+        }
+    }
+
+    /// Whether the name it gives is longer than someone who joins may have.
+    /// No host takes such an entry, in its log or beside it, and no reader
+    /// does: an entry is kept, and copied, for as long as its log is read.
+    /// Everything else in it has a bound by its type.
+    pub(crate) fn is_too_long(&self) -> bool {
+        match self {
+            Self::Member { member, .. } => member.display_name.len() > MAX_NAME_BYTES,
+            Self::Removal { .. } | Self::Leave { .. } | Self::Unknown => false,
         }
     }
 }
@@ -315,6 +327,9 @@ pub struct MembershipLog {
     people: BTreeMap<PrincipalId, LoggedPerson>,
     /// The entry that named each of them first.
     named_at: BTreeMap<PrincipalId, u64>,
+    /// How many of its entries were passed over. A history beside the log counts
+    /// only those that are beside it.
+    passed_over: usize,
     seen: Seen,
     beside: Beside,
 }
@@ -340,6 +355,20 @@ struct Other {
     change: Change,
     took_effect: bool,
 }
+
+/// How many entries of one log a reader passes over. The log does not hold at
+/// the next one.
+///
+/// Anyone a log ever named can sign entries that hold and change nothing, also
+/// after they went, and with them a host could make a log longer without end.
+/// An honest host has none by its own rules. But once it went back, an owner
+/// whom a reader saw go can be in again there, and that reader passes over
+/// everything they and those they let in do. A reader who comes to the limit
+/// that way follows this log no further, also once that owner is out again.
+pub const MAX_PASSED_OVER: usize = 5_000;
+
+// What is beside a log has a bound of its own, and never comes to this one.
+const _: () = assert!(MAX_BESIDE <= MAX_PASSED_OVER);
 
 /// What came of reading entries beside a log.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -415,6 +444,9 @@ impl MembershipLog {
         };
         let head = trust.holds(entry)?;
         let takes_effect = trust.authority(entry).is_ok();
+        if !takes_effect && self.passed_over >= MAX_PASSED_OVER {
+            return Err(Broken::TooManyPassedOver);
+        }
         self.add(head, &entry.statement.change, takes_effect);
         Ok(takes_effect)
     }
@@ -560,6 +592,7 @@ impl MembershipLog {
                 });
         }
         if !takes_effect {
+            self.passed_over += 1;
             self.seen.passed_over.insert(hash);
             return;
         }

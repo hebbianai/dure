@@ -20,13 +20,13 @@ use dure_hub_protocol::team::{SessionValue, MAX_TEAM_REQUEST_BYTES, MAX_TEAM_SMA
 use dure_team::frame::{FromHost, ToHost};
 use dure_team::host::{Command, Query, Reply};
 use dure_team::id::ClientId;
-use dure_team::identity::{
-    Attestation, Credential, HostFingerprint, KeyUses, Opener, SentCommand, SentHello, Session, Use,
-};
+use dure_team::identity::{Credential, HostFingerprint, KeyUses, Opener, SentHello, Session, Use};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::keys::KeysError;
+use super::command::{Attested, Sender};
+use super::keys::{KeysError, OrganizationKeys};
+use super::management::{Management, NotManaged, SealedState, Workspace};
 use super::membership::Followed;
 use super::record::{Joined, Kept, Organizations, Progress, RecordError};
 
@@ -179,6 +179,8 @@ pub enum ClientError {
     Keys(KeysError),
     /// The device's key could not sign.
     NotSigned,
+    /// A change that needs this person's approval was not made.
+    Management(NotManaged),
     /// The record names no host a call can reach.
     Host,
     /// A frame this device would write is over its bound. Nothing was sent.
@@ -197,6 +199,7 @@ impl fmt::Display for ClientError {
             Self::Record(error) => error.fmt(formatter),
             Self::Keys(error) => error.fmt(formatter),
             Self::NotSigned => formatter.write_str("the device's key could not sign"),
+            Self::Management(error) => error.fmt(formatter),
             Self::Host => formatter.write_str("the workspace's host cannot be reached as kept"),
             Self::TooLarge => formatter.write_str("the request is too large to send"),
             Self::Frame => formatter.write_str("the host wrote something else"),
@@ -211,6 +214,12 @@ impl std::error::Error for ClientError {}
 impl From<RecordError> for ClientError {
     fn from(error: RecordError) -> Self {
         Self::Record(error)
+    }
+}
+
+impl From<NotManaged> for ClientError {
+    fn from(error: NotManaged) -> Self {
+        Self::Management(error)
     }
 }
 
@@ -332,36 +341,61 @@ impl DeviceClient {
         command: &Command,
         client_id: &ClientId,
     ) -> Result<Answered<Reply>, Failed> {
-        let joined = kept.joined();
         let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
-        let frame = written(
-            &ToHost::Command {
-                requires: names(requires),
-                document: command,
-            },
-            MAX_TEAM_REQUEST_BYTES,
-        )?;
-        let sent = SentCommand {
-            organization: &joined.organization,
-            client_id,
-            bytes: &frame,
+        let attested = sender(kept.joined(), &keys).attest(requires, command, client_id, None)?;
+        self.send_attested(kept, &attested)
+    }
+
+    /// Asks this person to approve one change at the system's prompt, and
+    /// signs it. The app's own log decides first whether it may be made.
+    ///
+    /// Nothing calls this before the record of contract D0, 4.7 exists: it is
+    /// what makes `state` and the join an admission is about. The app's
+    /// windows never supply either, since another program can drive them.
+    ///
+    /// Blocks while they are asked, so never call it on the main thread.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "its caller comes with the record of 4.7 (#1422)")
+    )]
+    pub(crate) fn approve(
+        &self,
+        kept: &Kept,
+        state: SealedState<'_>,
+        management: Management,
+        requires: &[&str],
+        client_id: &ClientId,
+    ) -> Result<Attested, ClientError> {
+        let joined = kept.joined();
+        let keys = self.organizations.keys(kept)?;
+        let workspace = Workspace {
+            state,
+            host: host_fingerprint(&joined.host.fingerprint)?,
+            root_key: &joined.root_key,
+            principal: &joined.principal,
+            sender: sender(joined, &keys),
         };
-        // Presence comes with the system's prompt for it, a step of its own.
-        let attestation = Attestation::sign(
-            &sent,
-            joined.device.clone(),
-            false,
-            &keys,
-            &joined.device_key,
-        )
-        .map_err(|_| ClientError::NotSigned)?;
+        workspace.sign(management, requires, client_id)
+    }
+
+    /// Sends a change this device attested. When the call ends without a
+    /// reply it may have happened: sent again, it is the same change, and
+    /// nobody is asked about it a second time.
+    pub fn send_attested(
+        &self,
+        kept: &Kept,
+        attested: &Attested,
+    ) -> Result<Answered<Reply>, Failed> {
         let attestation = written(
-            &ToHost::<Value>::Attestation(attestation),
+            &ToHost::<Value>::Attestation(attested.attestation.clone()),
             MAX_TEAM_SMALL_BYTES,
         )?;
         self.call(
             kept,
-            |calls, host, sign| calls.command(host, client_id.as_str(), sign, &frame, &attestation),
+            |calls, host, sign| {
+                let client_id = attested.client_id.as_str();
+                calls.command(host, client_id, sign, &attested.frame, &attestation)
+            },
             |reply| match reply {
                 FromHost::Reply { document } => Some(document),
                 _ => None,
@@ -555,7 +589,16 @@ pub(super) fn ended_by(error: HubClientError) -> ClientError {
     }
 }
 
-fn names(requires: &[&str]) -> Vec<String> {
+/// This device in the organization a record is about.
+fn sender<'a>(joined: &'a Joined, keys: &'a OrganizationKeys) -> Sender<'a> {
+    Sender {
+        organization: &joined.organization,
+        device: &joined.device,
+        keys,
+    }
+}
+
+pub(super) fn names(requires: &[&str]) -> Vec<String> {
     requires.iter().map(|name| (*name).to_owned()).collect()
 }
 

@@ -1410,7 +1410,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dure"
-version = "0.2.102"
+version = "0.2.103"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -1445,9 +1445,11 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "objc2-local-authentication",
  "objc2-user-notifications",
  "portable-pty",
  "qrcode",
+ "regex",
  "reqwest",
  "ring",
  "rustls",
@@ -2622,7 +2624,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-client"
-version = "0.2.102"
+version = "0.2.103"
 dependencies = [
  "dirs",
  "fs2",
@@ -2643,7 +2645,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-host"
-version = "0.2.102"
+version = "0.2.103"
 dependencies = [
  "fs2",
  "hmux-local-platform",
@@ -2656,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-local-platform"
-version = "0.2.102"
+version = "0.2.103"
 dependencies = [
  "hmux-session-protocol",
  "libc",
@@ -2665,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime-contract"
-version = "0.2.102"
+version = "0.2.103"
 dependencies = [
  "hmux-session-protocol",
  "serde",
@@ -2674,7 +2676,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-session-protocol"
-version = "0.2.102"
+version = "0.2.103"
 dependencies = [
  "base64 0.23.1",
  "hebbian-agent-provider",
@@ -2684,7 +2686,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-ssh-transport"
-version = "0.2.102"
+version = "0.2.103"
 dependencies = [
  "hmux-client",
  "hmux-runtime-contract",
@@ -4003,6 +4005,17 @@ dependencies = [
  "bitflags 2.13.0",
  "objc2",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-local-authentication"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48e0b8b339e0d9d2ed4416b7f93f9d4daadff7d4dd797f89867cde11aeac607"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-foundation",
 ]
 
 [[package]]
@@ -6643,7 +6656,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-state-protocol"
-version = "0.2.102"
+version = "0.2.103"
 dependencies = [
  "prost",
 ]
