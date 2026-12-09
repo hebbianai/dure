@@ -92,6 +92,16 @@ async fn a_backend_that_does_not_host_answers_nothing() {
 
 /// Turning the hub on with no identity anywhere mints one, registers with
 /// the relay, and pairs, lists and revokes phones as their one writer.
+#[test]
+fn the_team_link_is_listed_only_while_it_may_start() {
+    assert_eq!(features_with(false), ["host.v1"]);
+    assert_eq!(features_with(true), ["host.v1", TEAM_LINK]);
+    // Never in a release build, whatever the environment says.
+    if !cfg!(debug_assertions) {
+        assert!(!starts_team_link());
+    }
+}
+
 #[tokio::test]
 async fn turning_the_hub_on_registers_and_pairs_phones() {
     let dure_home = tempfile::tempdir().unwrap();
