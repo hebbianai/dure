@@ -3,13 +3,16 @@
 //! record (`record.rs`): an answer is built only from what is kept here, and
 //! what it answers with is written here before the answer goes out.
 
+use std::collections::HashSet;
+use std::sync::Mutex;
+
 use dure_hub_client::invite_link;
 use dure_team::host::feature::JOIN;
-use dure_team::host::{Command, PendingJoin, Reply};
+use dure_team::host::{Command, PendingJoin, Reply, MAX_INVITE_CONVERSATIONS};
 use dure_team::id::{DeviceKind, InviteId, OrgId, PrincipalId, ResourceId, RoleName};
 use dure_team::identity::{
-    Commitment, CommittedJoin, IdentityKeys, JoinAnswer, Joiner, MemberDevice, Membership,
-    MembershipLog, PublicKey, Random, Signed,
+    Commitment, CommittedJoin, DeviceCertificate, HostFingerprint, IdentityKeys, JoinAnswer,
+    JoinCode, Joiner, MemberDevice, Membership, MembershipLog, PersonRef, PublicKey, Random, Signed,
 };
 use dure_team::invite_link::{InviteLink, InviteSeed};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -18,9 +21,10 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::client::{ClientError, DeviceClient, Failed};
-use super::management::{AnsweredJoin, Management, SealedState};
+use super::management::{Management, SealedState};
 use super::pending::fresh_client_id;
 use super::presence::holds_a_number;
+use super::lock;
 use super::record::Kept;
 
 /// The most invites one record keeps. The host keeps fewer open at once (D0
@@ -48,6 +52,13 @@ pub struct OwnInvite {
     pub conversations: Vec<ResourceId>,
     pub expires_at_ms: u64,
     pub state: InviteState,
+}
+
+impl OwnInvite {
+    /// Ran out long enough ago to be dropped.
+    fn is_old(&self, now_ms: u64) -> bool {
+        self.expires_at_ms.saturating_add(KEPT_AFTER_MS) <= now_ms
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -82,6 +93,8 @@ pub enum NotKept {
     Full,
     /// The host named an invite this record has already.
     Exists,
+    /// Only an open invite is added.
+    NotOpen,
 }
 
 impl NotKept {
@@ -90,6 +103,7 @@ impl NotKept {
         match self {
             Self::Full => "invites_full",
             Self::Exists => "invite_exists",
+            Self::NotOpen => "invite_not_open",
         }
     }
 }
@@ -107,6 +121,12 @@ pub enum NotAnswered {
     Known,
     /// A name that could be read as a code.
     Number,
+    /// Not the join this app answered for the invite: another commitment,
+    /// request or invite under the same id, or a random that does not open
+    /// what was committed to.
+    Another,
+    /// The joiner has not shown their random yet.
+    Unrevealed,
 }
 
 impl NotAnswered {
@@ -118,6 +138,8 @@ impl NotAnswered {
             Self::Device => "device",
             Self::Known => "known",
             Self::Number => "number",
+            Self::Another => "another_join",
+            Self::Unrevealed => "unrevealed",
         }
     }
 }
@@ -128,8 +150,12 @@ impl Invites {
     }
 
     /// Keeps an invite the host just made, open. Invites that ran out a while
-    /// ago are dropped first; past [`MAX_INVITES`] none is kept.
+    /// ago are dropped first; past [`MAX_INVITES`] none is kept. Only an open
+    /// one is kept so: an answered invite is made by [`Self::answer`] alone.
     pub fn add(&mut self, invite: OwnInvite, now_ms: u64) -> Result<(), NotKept> {
+        if invite.state != InviteState::Open {
+            return Err(NotKept::NotOpen);
+        }
         self.drop_old(now_ms);
         if self
             .0
@@ -145,11 +171,17 @@ impl Invites {
         Ok(())
     }
 
+    /// Whether one more invite would be kept once what ran out a while ago
+    /// is dropped: asked before the person is.
+    pub fn has_room(&self, now_ms: u64) -> bool {
+        let kept = self.0.iter().filter(|invite| !invite.is_old(now_ms));
+        kept.count() < MAX_INVITES
+    }
+
     /// Drops what ran out a while ago. A join for an invite that is not here
     /// is answered by nothing.
     pub fn drop_old(&mut self, now_ms: u64) {
-        self.0
-            .retain(|invite| invite.expires_at_ms.saturating_add(KEPT_AFTER_MS) > now_ms);
+        self.0.retain(|invite| !invite.is_old(now_ms));
     }
 
     fn find(&self, id: &InviteId) -> Option<&OwnInvite> {
@@ -170,6 +202,7 @@ impl Invites {
         join: &PendingJoin,
         organization: &OrgId,
         log: &MembershipLog,
+        devices: &[DeviceCertificate],
         keys: &dyn IdentityKeys,
         now_ms: u64,
     ) -> Result<(), NotAnswered> {
@@ -187,11 +220,7 @@ impl Invites {
         {
             return Err(NotAnswered::Device);
         }
-        let known = log.person(&joiner.principal).is_some()
-            || log.key_was_given(&joiner.person_key)
-            || log.key_was_given(&joiner.device_key)
-            || joiner.person_key == joiner.device_key;
-        if known {
+        if joiner.person_key == joiner.device_key || known(joiner, log, devices) {
             return Err(NotAnswered::Known);
         }
         if holds_a_number(&joiner.display_name) {
@@ -217,11 +246,25 @@ impl Invites {
     }
 
     /// The join answered for `invite`, with the random kept for it, when that
-    /// is `principal`'s.
-    pub fn answered(&self, invite: &InviteId, principal: &PrincipalId) -> Option<Answered<'_>> {
-        let kept = self.find(invite)?;
-        match &kept.state {
-            InviteState::Answered(answered) if answered.joiner.principal == *principal => {
+    /// is `principal`'s and the invite has not run out (4.7 rule 4).
+    pub fn answered(
+        &self,
+        invite: &InviteId,
+        principal: &PrincipalId,
+        now_ms: u64,
+    ) -> Option<Answered<'_>> {
+        self.answered_by(principal, now_ms)
+            .filter(|answered| &answered.invite.id == invite)
+    }
+
+    /// The join this app answered for `principal`, under whichever of its
+    /// invites, while that invite has not run out. The record names it, and
+    /// never what a host lists.
+    pub fn answered_by(&self, principal: &PrincipalId, now_ms: u64) -> Option<Answered<'_>> {
+        self.0.iter().find_map(|kept| match &kept.state {
+            InviteState::Answered(answered)
+                if answered.joiner.principal == *principal && kept.expires_at_ms > now_ms =>
+            {
                 Some(Answered {
                     invite: kept,
                     commitment: &answered.commitment,
@@ -230,7 +273,7 @@ impl Invites {
                 })
             }
             _ => None,
-        }
+        })
     }
 
     /// Decides the invite: nothing more is answered or admitted under it.
@@ -246,17 +289,113 @@ impl Invites {
     }
 }
 
-/// A join this app answered, as its record keeps it.
+/// Whether any id or key of `joiner` is one this app knows as someone
+/// else's: anyone a certificate in any log it read named, by id or person key,
+/// anyone it saw go, and the devices whose certificates came with the log.
+/// The host checks the keys it holds too (`key_in_use`).
+fn known(joiner: &Joiner, log: &MembershipLog, devices: &[DeviceCertificate]) -> bool {
+    let seen = log.seen();
+    let keys = [joiner.person_key, joiner.device_key];
+    let named = keys.iter().any(|key| {
+        let person = PersonRef {
+            principal: joiner.principal.clone(),
+            person_key: *key,
+        };
+        log.key_was_given(key) || seen.named(&person)
+    });
+    let gone = seen.gone().any(|key| keys.contains(key));
+    let device = devices.iter().any(|certificate| {
+        let device = &certificate.statement;
+        device.device == joiner.device || keys.contains(&device.device_key)
+    });
+    log.person(&joiner.principal).is_some() || named || gone || device
+}
+
+/// A join this app answered, as its record keeps it. Only the record makes
+/// one, and only its invite and joiner are open to the rest of the app.
 #[derive(Clone, Copy, Debug)]
 pub struct Answered<'a> {
-    pub invite: &'a OwnInvite,
-    pub commitment: &'a Commitment,
-    pub joiner: &'a Joiner,
-    pub random: Random,
+    invite: &'a OwnInvite,
+    commitment: &'a Commitment,
+    joiner: &'a Joiner,
+    random: Random,
+}
+
+/// A join this app answered, as its sealed record has it (contract D0, 4.7).
+///
+/// Whoever chose `random` after the joiner showed theirs could search for one
+/// that gives the six digits the joiner reads out, and let other keys in. So
+/// only the record makes this, from what it saved before the answer went out,
+/// and none of its fields is open to the rest of the app: K3's admission gets
+/// the code and the person to certify from it, and nothing else.
+#[derive(Clone, Debug)]
+pub struct AnsweredJoin {
+    invite_key: PublicKey,
+    /// What the invite gives.
+    role: RoleName,
+    commitment: Commitment,
+    /// What they asked with.
+    joiner: Joiner,
+    /// What this app drew for its answer.
+    random: Random,
+}
+
+impl AnsweredJoin {
+    /// The code both people compare (5.4), when `revealed` is what the
+    /// joiner committed to: from the host and root key this app pinned, the
+    /// keys of the join it kept, and the random it drew.
+    pub fn code(
+        &self,
+        revealed: Random,
+        host: &HostFingerprint,
+        organization: &OrgId,
+        root_key: &PublicKey,
+    ) -> Option<JoinCode> {
+        let committed = CommittedJoin {
+            invite_key: &self.invite_key,
+            commitment: &self.commitment,
+            joiner: &self.joiner,
+        };
+        let keys = committed.open(revealed)?;
+        Some(JoinCode::of(host, organization, root_key, &keys, &self.random))
+    }
+
+    /// Who is let in, and as what the invite gives.
+    pub fn into_joiner(self) -> (Joiner, RoleName) {
+        (self.joiner, self.role)
+    }
+
+    /// One made outside a record, for the tests of K3's admission.
+    #[cfg(test)]
+    pub(super) fn answered(
+        invite_key: PublicKey,
+        role: RoleName,
+        commitment: Commitment,
+        joiner: Joiner,
+        random: Random,
+    ) -> Self {
+        Self {
+            invite_key,
+            role,
+            commitment,
+            joiner,
+            random,
+        }
+    }
+}
+
+impl<'a> Answered<'a> {
+    pub fn invite(&self) -> &'a OwnInvite {
+        self.invite
+    }
+
+    pub fn joiner(&self) -> &'a Joiner {
+        self.joiner
+    }
 }
 
 impl Answered<'_> {
-    pub fn committed(&self) -> CommittedJoin<'_> {
+    fn committed(&self) -> CommittedJoin<'_> {
         CommittedJoin {
             invite_key: &self.invite.key,
             commitment: self.commitment,
@@ -304,6 +443,9 @@ pub enum JoinFailed {
     NotKept(NotKept),
     /// The host answered something else than such a change brings.
     Unexpected,
+    /// The invite can't be made as drawn up: refused before the person is
+    /// asked.
+    Draft(&'static str),
 }
 
 impl From<Failed> for JoinFailed {
@@ -332,6 +474,26 @@ pub(super) fn invite(
     draft: InviteDraft,
     now_ms: u64,
 ) -> Result<InviteMade, JoinFailed> {
+    let joined = kept.joined();
+    // Everything that could keep the link from being made or used is asked
+    // before the person is: once they approved, the host makes the invite.
+    if !joined.invites.has_room(now_ms) {
+        return Err(JoinFailed::NotKept(NotKept::Full));
+    }
+    if draft.conversations.len() > MAX_INVITE_CONVERSATIONS {
+        return Err(JoinFailed::Draft("invite.conversations"));
+    }
+    // A record kept before the name was has none: the link names the
+    // workspace by its id, as the system's prompts do.
+    let name = if state.name.is_empty() {
+        joined.organization.as_str()
+    } else {
+        state.name
+    };
+    let probe = InviteId::new("inv-probe").map_err(|_| ClientError::NotSigned)?;
+    let probe = link_of(kept, probe, [0; 32], &draft, name, inviter);
+    InviteLink::read(&probe.written()).map_err(|_| JoinFailed::Draft("invite.link"))?;
+
     let (seed, key) = invite_key()?;
     let management = Management::Invite {
         key,
@@ -357,23 +519,37 @@ pub(super) fn invite(
         .update_invites(kept, |invites| invites.add(own, now_ms))
         .map_err(ClientError::from)?;
     kept_it.map_err(JoinFailed::NotKept)?;
+    let expires_at_ms = draft.expires_at_ms;
+    let link = link_of(kept, invite, *seed, &draft, name, inviter);
+    Ok(InviteMade {
+        link: invite_link::wrap(&link.written()),
+        expires_at_ms,
+    })
+}
+
+/// The link of an invite: where the host is and what the joiner trusts from
+/// the record, the seed, and the names it is shown.
+fn link_of(
+    kept: &Kept,
+    invite: InviteId,
+    seed: [u8; 32],
+    draft: &InviteDraft,
+    name: &str,
+    inviter: &str,
+) -> InviteLink {
     let joined = kept.joined();
-    let link = InviteLink {
+    InviteLink {
         relay: joined.host.relay_endpoint.clone(),
         server_id: joined.host.server_id.clone(),
         host_fingerprint: joined.host.fingerprint.clone(),
         organization_id: joined.organization.clone(),
         invite_id: invite,
-        invite_key: InviteSeed::new(*seed),
+        invite_key: InviteSeed::new(seed),
         root_key: joined.root_key,
         expires_at_ms: draft.expires_at_ms,
-        organization_name: state.name.to_owned(),
+        organization_name: name.to_owned(),
         inviter_name: inviter.to_owned(),
-    };
-    Ok(InviteMade {
-        link: invite_link::wrap(&link.written()),
-        expires_at_ms: draft.expires_at_ms,
-    })
+    }
 }
 
 /// A new invite key: its seed, which only the link holds, and its public
@@ -402,42 +578,47 @@ pub(super) fn answer(
     client: &DeviceClient,
     kept: &Kept,
     log: &MembershipLog,
+    devices: &[DeviceCertificate],
     join: &PendingJoin,
     now_ms: u64,
 ) -> Result<(), JoinFailed> {
-    let joined = kept.joined();
     let principal = &join.request.statement.principal;
-    let invites = &joined.invites;
     let keys = client.organizations.keys(kept).map_err(ClientError::from)?;
-    let random = match invites.answered(&join.invite, principal) {
-        Some(answered) => answered.random,
+    let invites = &kept.joined().invites;
+    let kept = match invites.answered(&join.invite, principal, now_ms) {
+        // Only ever the join it answered, as it kept it.
+        Some(answered) if is_the_join(&answered, join) => kept.clone(),
+        Some(_) => return Err(JoinFailed::NotAllowed(NotAnswered::Another)),
         None => {
+            let organization = &kept.joined().organization;
             invites
-                .may_answer(join, &joined.organization, log, &keys, now_ms)
+                .may_answer(join, organization, log, devices, &keys, now_ms)
                 .map_err(JoinFailed::NotAllowed)?;
             let random = draw()?;
-            let (_, answered) = client
+            let (kept, answered) = client
                 .organizations
                 .update_invites(kept, |invites| invites.answer(join, random))
                 .map_err(ClientError::from)?;
             answered.map_err(JoinFailed::NotAllowed)?;
-            random
+            kept
         }
     };
-    let committed = CommittedJoin {
-        invite_key: &invite_key_of(invites, &join.invite)?,
-        commitment: &join.commitment,
-        joiner: &join.request.statement,
-    };
-    let device = own_device(kept, &keys)?;
-    let answer = JoinAnswer::sign(&committed, random, device, &joined.organization, &keys)
+    let joined = kept.joined();
+    // Signed over what the record keeps, never over what a host lists.
+    let answered = joined
+        .invites
+        .answered(&join.invite, principal, now_ms)
+        .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
+    let device = own_device(&kept, &keys)?;
+    let organization = &joined.organization;
+    let answer = JoinAnswer::sign(&answered.committed(), answered.random, device, organization, &keys)
         .map_err(|_| ClientError::NotSigned)?;
     let command = Command::AnswerJoin {
         principal: principal.clone(),
         answer: Box::new(answer),
     };
     match client
-        .command(kept, &[JOIN], &command, &fresh_client_id()?)?
+        .command(&kept, &[JOIN], &command, &fresh_client_id()?)?
         .document
     {
         Reply::Done => Ok(()),
@@ -445,12 +626,33 @@ pub(super) fn answer(
     }
 }
 
-/// The key of an invite this app made, as it kept it: never what a host says.
-fn invite_key_of(invites: &Invites, invite: &InviteId) -> Result<PublicKey, JoinFailed> {
-    let kept = invites
-        .find(invite)
-        .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
-    Ok(kept.key)
+/// The answers the host took in this process, by record, joiner and
+/// commitment: a window's reads send each once, and again after the app
+/// starts anew, when it can't know what the host kept.
+#[derive(Debug, Default)]
+pub struct Sent(Mutex<HashSet<(String, PrincipalId, Commitment)>>);
+
+impl Sent {
+    fn key(kept: &Kept, join: &PendingJoin) -> (String, PrincipalId, Commitment) {
+        let principal = join.request.statement.principal.clone();
+        (kept.id().to_owned(), principal, join.commitment)
+    }
+
+    pub fn has(&self, kept: &Kept, join: &PendingJoin) -> bool {
+        lock(&self.0).contains(&Self::key(kept, join))
+    }
+
+    pub fn add(&self, kept: &Kept, join: &PendingJoin) {
+        lock(&self.0).insert(Self::key(kept, join));
+    }
+}
+
+/// Whether the host lists exactly the join this record answered: its
+/// invite, commitment and request.
+fn is_the_join(answered: &Answered<'_>, join: &PendingJoin) -> bool {
+    answered.invite.id == join.invite
+        && *answered.commitment == join.commitment
+        && *answered.joiner == join.request.statement
 }
 
 /// This device's certificate, as its person's key signs it.
@@ -484,42 +686,54 @@ pub(super) fn admit(
     kept: &Kept,
     state: SealedState<'_>,
     join: &PendingJoin,
+    now_ms: u64,
 ) -> Result<Reply, JoinFailed> {
     let principal = &join.request.statement.principal;
     let invites = &kept.joined().invites;
     let answered = invites
-        .answered(&join.invite, principal)
+        .answered_by(principal, now_ms)
         .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
+    if !is_the_join(&answered, join) {
+        return Err(JoinFailed::NotAllowed(NotAnswered::Another));
+    }
     let revealed = join
         .random
-        .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
+        .ok_or(JoinFailed::NotAllowed(NotAnswered::Unrevealed))?;
     let admitted = answered
         .admitted(revealed)
-        .ok_or(JoinFailed::NotAllowed(NotAnswered::Request))?;
+        .ok_or(JoinFailed::NotAllowed(NotAnswered::Another))?;
+    let invite = answered.invite.id.clone();
     let management = Management::Admit {
         join: admitted,
         revealed,
         handle: join.handle.clone(),
     };
-    decided(client, kept, state, management, &join.invite)
+    decided(client, kept, state, management, &invite, |reply| {
+        matches!(reply, Reply::Confirmed { .. })
+    })
 }
 
-/// Turns away whoever waits under an invite of this app's: at the person's
-/// prompt, and the invite is decided.
+/// Turns away whoever this app answered for `principal`: at the person's
+/// prompt, which names them as the record keeps them, and the record's
+/// invite is decided once the host took it.
 pub(super) fn refuse(
     client: &DeviceClient,
     kept: &Kept,
     state: SealedState<'_>,
-    join: &PendingJoin,
+    principal: &PrincipalId,
+    now_ms: u64,
 ) -> Result<Reply, JoinFailed> {
-    let joiner = join.request.statement.clone();
-    decided(
-        client,
-        kept,
-        state,
-        Management::Refuse { joiner },
-        &join.invite,
-    )
+    let answered = kept
+        .joined()
+        .invites
+        .answered_by(principal, now_ms)
+        .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?;
+    let joiner = answered.joiner.clone();
+    let invite = answered.invite.id.clone();
+    let management = Management::Refuse { joiner };
+    decided(client, kept, state, management, &invite, |reply| {
+        matches!(reply, Reply::Done)
+    })
 }
 
 /// Takes an invite of this app's back, at the person's prompt.
@@ -535,25 +749,27 @@ pub(super) fn cancel(
         .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?
         .id
         .clone();
-    decided(
-        client,
-        kept,
-        state,
-        Management::CancelInvite { key: *key },
-        &invite,
-    )
+    let management = Management::CancelInvite { key: *key };
+    decided(client, kept, state, management, &invite, |reply| {
+        matches!(reply, Reply::Done)
+    })
 }
 
-/// Asks the person, sends, and decides the invite once the host took it.
+/// Asks the person, sends, and decides the invite once the host took it:
+/// only when it answered what such a change brings.
 fn decided(
     client: &DeviceClient,
     kept: &Kept,
     state: SealedState<'_>,
     management: Management,
     invite: &InviteId,
+    taken: fn(&Reply) -> bool,
 ) -> Result<Reply, JoinFailed> {
     let attested = client.approve(kept, state, management, &[JOIN], &fresh_client_id()?)?;
     let reply = client.send_attested(kept, &attested)?.document;
+    if !taken(&reply) {
+        return Err(JoinFailed::Unexpected);
+    }
     client
         .organizations
         .update_invites(kept, |invites| invites.decide(invite))

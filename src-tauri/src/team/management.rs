@@ -18,6 +18,7 @@ use dure_team::identity::{
 use dure_team::names::role;
 
 use super::client::ClientError;
+use super::join_record::AnsweredJoin;
 use super::command::{Attested, Sender};
 use super::keystore::Class;
 use super::messages::Shown;
@@ -144,24 +145,6 @@ enum Writer {
     Person(Member),
     /// An agent: nobody signed it, and the log names no person by its id.
     Agent,
-}
-
-/// A join this app answered, as its sealed record has it (contract D0, 4.7).
-///
-/// Whoever chose `random` after the joiner showed theirs could search for one
-/// that gives the six digits the joiner reads out, and let other keys in. So
-/// only the record makes this, from what it saved before the answer went out.
-/// Its fields are closed to the rest of the app for that reason.
-#[derive(Clone, Debug)]
-pub struct AnsweredJoin {
-    pub(super) invite_key: PublicKey,
-    /// What the invite gives.
-    pub(super) role: RoleName,
-    pub(super) commitment: Commitment,
-    /// What they asked with.
-    pub(super) joiner: Joiner,
-    /// What this app drew for its answer.
-    pub(super) random: Random,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -342,8 +325,10 @@ impl Workspace<'_> {
                 revealed,
                 handle,
             } => {
-                let code = self.code(&join, revealed)?;
-                let AnsweredJoin { joiner, role, .. } = join;
+                let code = join
+                    .code(revealed, &self.host, self.sender.organization, self.root_key)
+                    .ok_or(NotManaged::OtherJoin)?;
+                let (joiner, role) = join.into_joiner();
                 // A handle has one case only, and the log has those of people
                 // who have gone too.
                 let mut people = self.state.log.people();
@@ -530,24 +515,6 @@ impl Workspace<'_> {
         }
     }
 
-    /// The code of a join, when `revealed` is what its joiner committed to.
-    fn code(&self, join: &AnsweredJoin, revealed: Random) -> Result<JoinCode, NotManaged> {
-        let committed = CommittedJoin {
-            invite_key: &join.invite_key,
-            commitment: &join.commitment,
-            joiner: &join.joiner,
-        };
-        let keys = committed.open(revealed).ok_or(NotManaged::OtherJoin)?;
-        let organization = self.sender.organization;
-        Ok(JoinCode::of(
-            &self.host,
-            organization,
-            self.root_key,
-            &keys,
-            &join.random,
-        ))
-    }
-
     /// Whether a device that keeps its keys under `class` can have an
     /// approval count. A test root's counts only beside this app's own.
     fn approves(&self, class: Option<Class>) -> bool {
@@ -653,13 +620,13 @@ mod tests {
             device_key: joiner.device_key,
             random: Random::new([6; 32]),
         };
-        let join = AnsweredJoin {
-            invite_key: opened.invite_key,
-            role: role_name(role),
-            commitment: opened.commitment(),
+        let join = AnsweredJoin::answered(
+            opened.invite_key,
+            role_name(role),
+            opened.commitment(),
             joiner,
-            random: Random::new([7; 32]),
-        };
+            Random::new([7; 32]),
+        );
         (join, opened.random)
     }
 
