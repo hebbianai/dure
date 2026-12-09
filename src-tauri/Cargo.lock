@@ -1475,6 +1475,7 @@ dependencies = [
  "tiny_http",
  "tokio",
  "toml 1.2.2+spec-1.1.0",
+ "unicode-normalization",
  "unicode-security",
  "windows 0.62.2",
  "zeroize",
