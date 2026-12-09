@@ -319,21 +319,36 @@ impl DeviceClient {
                 },
             };
             let read = budget.extend(log, joined, keys, entries.iter().map(|(entry, _)| entry));
-            // Only the entries that held, and their members' certificates.
+            // Only the entries this reading took, once each, and the
+            // certificates that came with them.
             let head = log.head().seq;
             if let Some((devices, held)) = kept_with.as_mut() {
+                let mut through = after;
                 for (entry, device) in entries {
-                    if entry.statement.seq <= head {
+                    let seq = entry.statement.seq;
+                    let taken = seq == through + 1
+                        && seq <= head
+                        && entry
+                            .hash(&joined.organization)
+                            .is_some_and(|hash| log.hash_at(seq) == Some(hash));
+                    if taken {
                         devices.extend(device);
                         held.push(entry);
+                        through = seq;
                     }
                 }
             }
             if let Err(error) = read {
                 pages.broken = Some(error);
-                // Entries that do not continue the log decide nothing, and
-                // the proof that came with them neither (11).
-                if revoked {
+                // Entries that do not hold decide nothing, and the proof that
+                // came with them neither (11). Entries of another history, or
+                // past a gap, are a host that went back: the log from its
+                // first entry decides.
+                let parted = matches!(
+                    error,
+                    Why::Entry(Broken::OutOfOrder { .. } | Broken::OtherHistory { .. })
+                );
+                if revoked && !parted {
                     pages.proof = None;
                     pages.revoked_broke = true;
                 }
