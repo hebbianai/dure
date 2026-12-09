@@ -2,6 +2,7 @@
 //! of what the backend's hub serves.
 
 use super::PhoneHubService;
+use super::home::{HostLock, HubHome};
 use dure_hub_protocol::catalog::HubCatalog;
 use dure_hub_protocol::hello::HubRequest;
 use dure_phone_hub::test_phone;
@@ -10,6 +11,11 @@ use serde_json::{Value, json};
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// The host lock of `dure_home`, taken as the backend that hosts takes it.
+pub(crate) fn host_lock(dure_home: &std::path::Path) -> HostLock {
+    HubHome::in_dure_home(dure_home).lock_host().unwrap()
+}
 
 /// A real relay on loopback.
 pub(crate) fn relay() -> String {

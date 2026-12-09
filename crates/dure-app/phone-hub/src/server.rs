@@ -24,22 +24,20 @@ use super::conversation;
 use super::devices::DeviceRegistry;
 use super::file_diff;
 use super::git_status;
-use super::host::{ChatAgents, LocalBox, RemoteBoxes, RemoteGateway};
+use super::host::{ChatAgents, LocalBox, RemoteBoxes, RemoteGateway, UnplacedAgents};
 use super::identity::HubCertificate;
+use super::layout::{ChatAgent, SidebarLayout};
 use super::listener;
+use super::places::{self, Budget, Holder};
+use super::seats::{self, SessionKey};
 use super::session_account;
 use super::start_agent;
 use super::terminal_width::TerminalWidths;
+use hmux_client::{SessionDescriptor, SessionLifecycle};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-
-/// 동시에 받는 연결의 상한.
-///
-/// 폰 몇 대를 상정한 값이지 성능 손잡이가 아니다. 넘는 연결은 받자마자 닫히므로
-/// 이 값이 낮아서 생기는 최악은 사람이 다시 누르는 것이다.
-const MAX_CONNECTIONS: usize = 8;
 
 /// 논블로킹 `accept` 사이의 잠. 끄기 지연의 상한이기도 하다.
 const ACCEPT_IDLE: std::time::Duration = std::time::Duration::from_millis(50);
@@ -60,7 +58,7 @@ const OWNED_RESTART_BIND_INTERVAL: std::time::Duration = std::time::Duration::fr
 pub(super) const PRE_AUTH_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// 붙어 놓고 아무것도 보내지 않는 상대가 슬롯을 잡아 두지 못하게 하는 시간.
-const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+pub(super) const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Whether the listener runs, and where.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -306,6 +304,42 @@ impl HubServices {
         self
     }
 
+    /// Ask the screen behind `link` every kind only it answers (#1246):
+    /// source control, patches, launches, accounts, settings and staged
+    /// files. `offer` is the launch offer that screen published. A kind no
+    /// screen answers is answered by the hub itself, at once
+    /// (`screen_link::hub::ScreenSink`).
+    #[must_use]
+    pub fn asking_screen(
+        self,
+        link: &Arc<super::screen_link::hub::HubLink>,
+        offer: Arc<start_agent::LaunchOfferState>,
+    ) -> Self {
+        use super::screen_link::hub::ScreenSink;
+        let link = || Arc::clone(link);
+        self.reporting_status(Arc::new(
+            ScreenSink::<dure_hub_protocol::HubGitStatusResult>::new(link()),
+        ))
+        .launching(
+            Arc::new(ScreenSink::<
+                dure_hub_protocol::start_agent::HubStartAgentResult,
+            >::new(link())),
+            offer,
+        )
+        .reporting_diffs(Arc::new(
+            ScreenSink::<dure_hub_protocol::HubFileDiffResult>::new(link()),
+        ))
+        .receiving_files(Arc::new(ScreenSink::<
+            dure_hub_protocol::session_file::SessionFileResult,
+        >::new(link())))
+        .switching_accounts(Arc::new(ScreenSink::<
+            dure_hub_protocol::session_account::HubSessionAccountResult,
+        >::new(link())))
+        .changing_agent_settings(Arc::new(ScreenSink::<
+            dure_hub_protocol::agent_setting::HubAgentSettingResult,
+        >::new(link())))
+    }
+
     /// Attach the side that serves chat-owned agents. Without it, their
     /// requests are refused `unavailable`.
     #[must_use]
@@ -391,11 +425,16 @@ impl StoppedEndpoint {
 ///    "취소했는데 왜 아직 붙어 있나" 를 겪는다.
 /// 2. **인증 전 총 시간을 묶는 것.** `set_read_timeout` 은 `SO_RCVTIMEO` 라 read
 ///    하나마다 걸린다. 19 초마다 1 바이트씩 흘려보내는 상대는 매번 새 예산을
-///    받아 슬롯을 무한히 잡는다. 상한이 8 이므로 그런 연결 여덟 개면 정작 폰이
-///    못 붙고, 화면은 "켜져 있습니다" 라고 말한다.
-#[derive(Default)]
+///    받아 슬롯을 무한히 잡는다.
+/// 3. **Who has a place.** It knows whose each connection is, so it decides who
+///    gets one (`places`), and lets the oldest stranger go for a new one.
 pub(super) struct LiveConnections {
+    /// The oldest first.
     entries: Mutex<Vec<LiveConnection>>,
+    /// Members' devices that were removed a moment ago. Locked only while `entries` is:
+    /// a connection of such a device is either there to be ended, or finds it here.
+    removed: Mutex<Vec<RemovedDevice>>,
+    budget: Budget,
     /// Wakes the deadline sweeper ([`Self::enforce_deadlines`]) when a
     /// connection arrives or the registry closes.
     changed: std::sync::Condvar,
@@ -410,41 +449,157 @@ pub(super) struct LiveConnections {
     closed: AtomicBool,
 }
 
+struct RemovedDevice {
+    organization: String,
+    device: String,
+    /// When whatever it has open is cut.
+    by: std::time::Instant,
+    /// Whatever was without a place at the removal and has none by then was cut.
+    until: std::time::Instant,
+}
+
 struct LiveConnection {
     id: usize,
     /// `shutdown` 만 부르는 복제본. 읽고 쓰는 것은 연결 스레드가 가진 쪽이다.
     handle: std::net::TcpStream,
-    /// 이 시각까지 인증을 마치지 못하면 닫는다.
-    deadline: std::time::Instant,
-    /// 인증을 마쳤다. 마감은 여기까지만 적용된다 — 붙은 뒤에는 조용한 것이
+    /// 이 시각을 넘기면 닫는다. 붙은 폰에게는 없다 — 붙은 뒤에는 조용한 것이
     /// 정상이고(터미널은 사용자가 타이핑할 때만 말한다), 그때부터 시간으로
     /// 끊으면 보고만 있는 폰이 끊긴다.
-    authenticated: Arc<AtomicBool>,
-    device_id: Arc<Mutex<Option<String>>>,
+    deadline: Option<std::time::Instant>,
+    /// Whose it is, once proved.
+    holder: Option<Holder>,
+    /// It made room for another one, or its device was removed, and it is ending.
+    let_go: bool,
+    /// It is a member's watch, which has no end of its own.
+    watch: bool,
 }
 
-struct ConnectionRegistration {
+/// One connection in the registry, for as long as this is held.
+///
+/// The registry has a second handle to the socket, so the other side sees the
+/// connection end only once it is forgotten. That happens when this is dropped,
+/// also when whoever served the connection panicked.
+pub(super) struct ConnectionRegistration {
+    registry: Arc<LiveConnections>,
     id: usize,
-    authenticated: Arc<AtomicBool>,
-    device_id: Arc<Mutex<Option<String>>>,
+}
+
+impl Drop for ConnectionRegistration {
+    fn drop(&mut self) {
+        self.registry.forget(self.id);
+    }
+}
+
+impl ConnectionRegistration {
+    /// Give the connection `budget` from now in place of the deadline it had, unless
+    /// it is ending.
+    pub(super) fn allow(&self, budget: std::time::Duration) {
+        self.registry.change(self.id, |entry| {
+            if !entry.let_go {
+                entry.deadline = Some(std::time::Instant::now() + budget);
+            }
+        });
+    }
+
+    /// Whether the hub is ending it: it made room, or its device was removed.
+    pub(super) fn is_ending(&self) -> bool {
+        let entries = self
+            .registry
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        entries
+            .iter()
+            .any(|entry| entry.id == self.id && entry.let_go)
+    }
+
+    /// The caller proved to be a paired phone. Give it a place of the phones' for as
+    /// long as it likes, or say that they have none left.
+    pub(super) fn prove_phone(&self, device: &str) -> bool {
+        self.registry
+            .prove(self.id, Holder::phone(device), None, 0, false)
+    }
+
+    /// The caller proved to be `holder`, of one of `hosted` organizations. Give it a
+    /// place of theirs for `budget` from now, or say that they have none left.
+    pub(super) fn prove_team(
+        &self,
+        holder: Holder,
+        hosted: usize,
+        budget: std::time::Duration,
+    ) -> bool {
+        self.registry
+            .prove(self.id, holder, Some(budget), hosted, false)
+    }
+
+    /// As [`Self::prove_team`], for a watch. A device has one of an organization:
+    /// this one ends the older and has its place.
+    pub(super) fn prove_watch(
+        &self,
+        holder: Holder,
+        hosted: usize,
+        budget: std::time::Duration,
+    ) -> bool {
+        self.registry
+            .prove(self.id, holder, Some(budget), hosted, true)
+    }
+}
+
+/// One of a fixed number of places, given back however the connection that took
+/// it ends. One that a panic kept would be gone for good, and
+/// `relay_dial::RelayLink::join` would wait for it.
+pub(super) struct Place(Arc<AtomicUsize>);
+
+impl Place {
+    /// A place among `limit`, or `None` when all are taken.
+    pub(super) fn take(taken: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        // One thread takes the places of a link, so this can't go past the limit.
+        if taken.load(Ordering::Acquire) >= limit {
+            return None;
+        }
+        taken.fetch_add(1, Ordering::AcqRel);
+        Some(Self(Arc::clone(taken)))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl Default for LiveConnections {
+    fn default() -> Self {
+        Self::new(places::PHONES)
+    }
 }
 
 impl LiveConnections {
-    /// 등록하고, 연결 스레드가 인증을 알릴 깃발과 지울 때 쓸 id 를 돌려준다.
+    pub(super) fn new(budget: Budget) -> Self {
+        Self {
+            entries: Mutex::default(),
+            removed: Mutex::default(),
+            budget,
+            changed: std::sync::Condvar::new(),
+            next_id: AtomicUsize::default(),
+            closed: AtomicBool::default(),
+        }
+    }
+
+    /// 등록하고, 들고 있는 동안만 등록부에 남는 손잡이를 돌려준다. A full pool
+    /// lets its oldest go.
     ///
     /// `try_clone` 이 실패하면 등록하지 않고 `None` 을 돌려준다. 그 연결은
     /// 끄기로도 마감으로도 닫히지 않으므로, 호출자는 서빙하지 않고 버려야 한다 —
     /// 닫을 수 없는 연결을 받아 두는 것은 상한만 먹고 아무도 못 끊는 슬롯을
     /// 만드는 일이다.
-    fn register(
-        &self,
+    pub(super) fn register(
+        self: &Arc<Self>,
         stream: &std::net::TcpStream,
         budget: std::time::Duration,
     ) -> Option<ConnectionRegistration> {
         let handle = stream.try_clone().ok()?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let authenticated = Arc::new(AtomicBool::new(false));
-        let device_id = Arc::new(Mutex::new(None));
         let mut entries = self
             .entries
             .lock()
@@ -454,25 +609,29 @@ impl LiveConnections {
         }
         // 잠금 *안에서* 본다. 밖에서 보면 `close_all` 이 그 사이에 지나갈 수 있고,
         // 그것이 막으려는 경합 그 자체다.
+        let unproved = |entry: &&mut LiveConnection| entry.holder.is_none() && !entry.let_go;
+        if entries.iter_mut().filter(unproved).count() >= self.budget.unproved {
+            if let Some(oldest) = entries.iter_mut().find(unproved) {
+                oldest.let_go = true;
+                let _ = oldest.handle.shutdown(std::net::Shutdown::Both);
+            }
+        }
         entries.push(LiveConnection {
             id,
             handle,
-            deadline: std::time::Instant::now() + budget,
-            authenticated: Arc::clone(&authenticated),
-            device_id: Arc::clone(&device_id),
+            deadline: Some(std::time::Instant::now() + budget),
+            holder: None,
+            let_go: false,
+            watch: false,
         });
         self.changed.notify_all();
         Some(ConnectionRegistration {
+            registry: Arc::clone(self),
             id,
-            authenticated,
-            device_id,
         })
     }
 
     /// 지금 등록된 연결 수. 시험이 "받아졌다" 를 고정 시간 대신 이것으로 기다린다.
-    ///
-    /// 제품 경로에는 세는 쪽이 없다 — 상한은 `live` 카운터가 지키고, 이 등록부는
-    /// 닫기 위한 것이다. 그래서 시험 전용으로 못박는다.
     #[cfg(test)]
     fn len(&self) -> usize {
         self.entries
@@ -481,7 +640,80 @@ impl LiveConnections {
             .len()
     }
 
-    pub(super) fn forget(&self, id: usize) {
+    fn change(&self, id: usize, change: impl FnOnce(&mut LiveConnection)) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) {
+            change(entry);
+        }
+        // The sweeper may sleep until a later deadline than this one's.
+        self.changed.notify_all();
+    }
+
+    fn prove(
+        &self,
+        id: usize,
+        holder: Holder,
+        budget: Option<std::time::Duration>,
+        hosted: usize,
+        watch: bool,
+    ) -> bool {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let older = |entry: &LiveConnection| {
+            watch && entry.watch && !entry.let_go && entry.holder.as_ref() == Some(&holder)
+        };
+        // One that was let go meanwhile has lost its socket. It takes no place, and no
+        // watch from its device.
+        if !entries.iter().any(|entry| entry.id == id && !entry.let_go) {
+            return false;
+        }
+        let mut leaving = 0;
+        let held: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| Some((entry, entry.holder.as_ref()?)))
+            .filter(|(entry, holder)| {
+                let ends = (entry.let_go || older(entry)) && !holder.stands_aside();
+                leaving += usize::from(ends);
+                !ends || leaving > places::LEAVING
+            })
+            .map(|(_, holder)| holder)
+            .collect();
+        let has_room = self.budget.has_room(&holder, held.iter().copied(), hosted);
+        // Also without room for the new one. A device watches again when it has lost
+        // the older, and the place of that one is what it waits for.
+        for entry in entries.iter_mut().filter(|entry| older(entry)) {
+            entry.let_go = true;
+            let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+        }
+        if !has_room {
+            return false;
+        }
+        let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) else {
+            return false;
+        };
+        // Let in just before its device was removed. It is ending from the start.
+        let now = std::time::Instant::now();
+        let removed = self
+            .removed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .find(|it| it.until > now && holder.is_of(&it.organization, &it.device))
+            .map(|it| it.by);
+        entry.holder = Some(holder);
+        entry.watch = watch;
+        entry.let_go = removed.is_some();
+        entry.deadline = removed.or_else(|| budget.map(|budget| now + budget));
+        self.changed.notify_all();
+        true
+    }
+
+    fn forget(&self, id: usize) {
         let mut entries = self
             .entries
             .lock()
@@ -554,38 +786,72 @@ impl LiveConnections {
         self.changed.notify_all();
     }
 
+    /// End what this member's device has open, within `grace`, and what it opens with a
+    /// hello from before. Nothing is cut sooner: a call may be the one that removed it
+    /// and has yet to be answered, and a watch is told why by its own thread. Whoever
+    /// serves them asks [`ConnectionRegistration::is_ending`], and takes nothing more
+    /// from the device.
+    pub(super) fn end_team_device(
+        &self,
+        organization: &str,
+        device: &str,
+        grace: std::time::Duration,
+    ) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = std::time::Instant::now();
+        let by = now + grace;
+        for entry in entries.iter_mut() {
+            let holder = entry.holder.as_ref();
+            if holder.is_some_and(|holder| holder.is_of(organization, device)) {
+                entry.let_go = true;
+                entry.deadline = Some(entry.deadline.map_or(by, |deadline| deadline.min(by)));
+            }
+        }
+        let mut removed = self
+            .removed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        removed.retain(|it| it.until > now);
+        removed.push(RemovedDevice {
+            organization: organization.to_string(),
+            device: device.to_string(),
+            by,
+            until: now + grace.max(PRE_AUTH_BUDGET),
+        });
+        self.changed.notify_all();
+    }
+
+    /// A phone's connections. The phones' ids are no member device's.
     pub(super) fn close_device(&self, device_id: &str) {
+        let phone = Holder::phone(device_id);
         let entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         for entry in entries.iter() {
-            let matches = entry
-                .device_id
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .as_deref()
-                == Some(device_id);
-            if matches {
+            if entry.holder.as_ref() == Some(&phone) {
                 let _ = entry.handle.shutdown(std::net::Shutdown::Both);
             }
         }
     }
 }
 
-/// Close each connection in `entries` that is past its deadline without
-/// having authenticated, and answer when the next pending one expires.
+/// Close each connection in `entries` that is past its deadline, and answer when
+/// the next pending one expires.
 fn close_expired_in(
     entries: &[LiveConnection],
     now: std::time::Instant,
 ) -> Option<std::time::Instant> {
     let mut next = None::<std::time::Instant>;
     for entry in entries {
-        if entry.authenticated.load(Ordering::Acquire) {
+        let Some(deadline) = entry.deadline else {
             continue;
-        }
-        if now < entry.deadline {
-            next = Some(next.map_or(entry.deadline, |next| next.min(entry.deadline)));
+        };
+        if now < deadline {
+            next = Some(next.map_or(deadline, |next| next.min(deadline)));
         } else {
             let _ = entry.handle.shutdown(std::net::Shutdown::Both);
         }
@@ -630,29 +896,95 @@ pub struct LocalSessions {
     pub local: Arc<dyn LocalBox>,
     /// How the remote boxes the layout names are reached.
     pub remotes: Arc<dyn RemoteBoxes>,
+    /// Who names this box's agents that no seat names (`seats.rs`).
+    pub unplaced: Arc<dyn UnplacedAgents>,
 }
 
 /// How long a list waits for the chat agents' records.
 const CHAT_LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a list waits for one remote box, when its own time allows.
+const REMOTE_LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How long a list waits for the host to name the agents no seat names.
+const UNPLACED_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl LocalSessions {
+    /// Seat this box's running agents that `layout` does not (`seats.rs`).
+    /// A layout no screen published stays unpublished: the phone keeps the
+    /// one it remembers rather than a layout of these seats alone.
+    fn seat_unplaced(
+        &self,
+        layout: &mut SidebarLayout,
+        sessions: &[SessionDescriptor],
+        chats: &[ChatAgent],
+    ) {
+        if !layout.is_published() {
+            return;
+        }
+        let sessions = sessions
+            .iter()
+            .filter(|session| {
+                session.lifecycle == SessionLifecycle::Ready
+                    && !layout.placements.contains_key(&session.session_id)
+            })
+            .map(|session| SessionKey {
+                session_id: session.session_id.clone(),
+                workspace_id: session.workspace_id.clone(),
+            })
+            .collect::<Vec<_>>();
+        let chats = chats
+            .iter()
+            .filter(|agent| !layout.placements.contains_key(&agent.agent_id))
+            .cloned()
+            .collect::<Vec<_>>();
+        if sessions.is_empty() && chats.is_empty() {
+            return;
+        }
+        seats::seat(
+            layout,
+            self.unplaced.find(&sessions, &chats, UNPLACED_BUDGET),
+        );
+    }
+}
+
 impl CatalogSource for LocalSessions {
     fn catalog(&self) -> HubCatalog {
-        let layout = self.layout.get();
+        let until = std::time::Instant::now() + super::roundtrip::ROUND_TRIP_DEADLINE;
+        let mut layout = self.layout.get();
         // Chat-owned agents live on the backend, not in Hmux: a census that
         // fails does not take their rows away.
         let chats = self.chats.list(&layout, CHAT_LIST_BUDGET);
-        let chat_sessions = layout.chat_sessions(chats.agents, &self.box_id, &self.box_label);
+        let remote_hosts = layout.remote_hosts.clone();
+        let within =
+            REMOTE_LIST_BUDGET.min(until.saturating_duration_since(std::time::Instant::now()));
         std::thread::scope(|scope| {
-            let remote = layout
-                .remote_hosts
+            let remote = remote_hosts
                 .iter()
-                .map(|host| (host, scope.spawn(move || self.remotes.catalog(host))))
+                .map(|host| {
+                    (
+                        host,
+                        scope.spawn(move || self.remotes.catalog(host, within)),
+                    )
+                })
                 .collect::<Vec<_>>();
-            let mut catalog = match self.local.census(std::time::Duration::from_millis(1_500)) {
-                Ok(sessions) => HubCatalog {
-                    chat_sessions,
-                    hub_catalog_version: HUB_CATALOG_VERSION,
-                    sessions: sessions
+            let census = self.local.census(std::time::Duration::from_millis(1_500));
+            self.seat_unplaced(
+                &mut layout,
+                census.as_deref().unwrap_or_default(),
+                &chats.agents,
+            );
+            let mut catalog = HubCatalog {
+                chat_sessions: layout.chat_sessions(chats.agents, &self.box_id, &self.box_label),
+                hub_catalog_version: HUB_CATALOG_VERSION,
+                layout: layout.to_catalog_layout(),
+                push_registration: None,
+                sessions: Vec::new(),
+                unreachable: Vec::new(),
+            };
+            match census {
+                Ok(sessions) => {
+                    catalog.sessions = sessions
                         .iter()
                         .map(|descriptor| {
                             let mut entry =
@@ -660,24 +992,14 @@ impl CatalogSource for LocalSessions {
                             layout.present(&mut entry);
                             entry
                         })
-                        .collect::<Vec<HubCatalogEntry>>(),
-                    unreachable: Vec::new(),
-                    layout: self.layout.to_catalog_layout(),
-                    push_registration: None,
-                },
-                Err(error) => HubCatalog {
-                    chat_sessions,
-                    hub_catalog_version: HUB_CATALOG_VERSION,
-                    layout: self.layout.to_catalog_layout(),
-                    push_registration: None,
-                    sessions: Vec::new(),
-                    unreachable: vec![UnreachableBox {
-                        box_id: self.box_id.clone(),
-                        box_label: self.box_label.clone(),
-                        detail: error.to_string(),
-                    }],
-                },
-            };
+                        .collect::<Vec<HubCatalogEntry>>()
+                }
+                Err(error) => catalog.unreachable.push(UnreachableBox {
+                    box_id: self.box_id.clone(),
+                    box_label: self.box_label.clone(),
+                    detail: error.to_string(),
+                }),
+            }
             catalog
                 .unreachable
                 .extend(chats.unread.map(|detail| UnreachableBox {
@@ -937,33 +1259,28 @@ fn serve_loop(
             Ok((stream, _)) => {
                 // 상한을 넘으면 받자마자 닫는다. 대기열에 쌓으면 메모리로 같은
                 // 문제가 되고, 폰은 다시 붙으면 그만이다.
-                if live.load(Ordering::Acquire) >= MAX_CONNECTIONS {
+                let Some(place) = Place::take(&live, places::PHONES.threads()) else {
                     drop(stream);
                     continue;
-                }
+                };
                 // 닫을 손잡이를 못 얻으면 서빙하지 않는다. 그런 연결은 끄기로도
                 // 마감으로도 닫히지 않아서, 받아 두면 아무도 못 끊는 슬롯이 된다.
                 let Some(registration) = connections.register(&stream, pre_auth_budget) else {
                     drop(stream);
                     continue;
                 };
-                live.fetch_add(1, Ordering::AcqRel);
                 let config = config.clone();
                 let registry = registry.clone();
                 let services = services.clone();
-                let live = live.clone();
-                let connections = Arc::clone(&connections);
                 std::thread::spawn(move || {
+                    let _place = place;
                     serve_one(
                         stream,
                         config,
                         registry.as_ref(),
                         services.served(),
-                        &registration.authenticated,
-                        Some(registration.device_id.as_ref()),
+                        &registration,
                     );
-                    connections.forget(registration.id);
-                    live.fetch_sub(1, Ordering::AcqRel);
                 });
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -976,38 +1293,14 @@ fn serve_loop(
     }
 }
 
-/// Serve one phone on a connection this hub already holds, closing it unless
-/// it authenticates within `pre_auth_budget` of now: the budget counts from
-/// here, not from the phone's first byte.
-pub(super) fn serve_tracked_paired_connection(
+/// Serve one phone, on a connection the listener accepted or the relay paired
+/// with this hub.
+pub(super) fn serve_one(
     stream: std::net::TcpStream,
     config: Arc<rustls::ServerConfig>,
     registry: &DeviceRegistry,
     hub: ServedHub<'_>,
-    connections: &Arc<LiveConnections>,
-    pre_auth_budget: std::time::Duration,
-) {
-    let Some(registration) = connections.register(&stream, pre_auth_budget) else {
-        return;
-    };
-    serve_one(
-        stream,
-        config,
-        registry,
-        hub,
-        &registration.authenticated,
-        Some(registration.device_id.as_ref()),
-    );
-    connections.forget(registration.id);
-}
-
-fn serve_one(
-    stream: std::net::TcpStream,
-    config: Arc<rustls::ServerConfig>,
-    registry: &DeviceRegistry,
-    hub: ServedHub<'_>,
-    authenticated: &AtomicBool,
-    device_id: Option<&Mutex<Option<String>>>,
+    connection: &ConnectionRegistration,
 ) {
     // BSD 계열(macOS 포함)에서 `accept` 는 리스너의 O_NONBLOCK 를 물려준다.
     // 리눅스는 물려주지 않는다. 되돌리지 않으면 첫 `read` 가 `WouldBlock` 으로
@@ -1045,14 +1338,15 @@ fn serve_one(
             return;
         }
     };
-    if let Some(slot) = device_id {
-        *slot.lock().unwrap_or_else(|error| error.into_inner()) =
-            Some(hello.device.device_id.clone());
-    }
     // 마감에서 벗어나는 지점. 여기까지 왔다는 것은 등록된 기기가 토큰을
     // 증명했다는 뜻이고, 그 뒤로 조용한 것은 정상이다 — 터미널은 사용자가
     // 타이핑할 때만 말한다.
-    authenticated.store(true, Ordering::Release);
+    //
+    // A phone whose places are all taken is cut off, as it was when the hub did
+    // not answer its dial. It knows no other word for it.
+    if !connection.prove_phone(&hello.device.device_id) {
+        return;
+    }
     if listener::write_ack(&mut tls, hello.device).is_err() {
         return;
     }
@@ -1064,7 +1358,7 @@ fn serve_one(
 mod tests {
     use super::*;
     use crate::host::ListedChats;
-    use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
+    use crate::layout::{ChatAgent, LayoutState, RemoteHost, SidebarLayout};
     use std::io::Read as _;
 
     static HUB_TEST_NETWORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1123,6 +1417,20 @@ mod tests {
         }
     }
 
+    impl RemoteBoxes for OnlyChats {
+        fn catalog(
+            &self,
+            _: &RemoteHost,
+            _: std::time::Duration,
+        ) -> Result<Vec<HubCatalogEntry>, String> {
+            unreachable!("the layout names no remote box")
+        }
+
+        fn gateway(&self, _: &RemoteHost, _: bool) -> Result<RemoteGateway, String> {
+            unreachable!("no phone attaches")
+        }
+    }
+
     fn chat(agent_id: &str, name: Option<&str>) -> ChatAgent {
         ChatAgent {
             agent_id: agent_id.into(),
@@ -1139,7 +1447,8 @@ mod tests {
             layout,
             chats,
             local: Arc::new(OnlyChats(ListedChats::default())),
-            remotes: Arc::new(crate::host::NoRemoteBoxes),
+            remotes: Arc::new(OnlyChats(ListedChats::default())),
+            unplaced: Arc::new(crate::host::NoUnplacedAgents),
         }
         .catalog()
     }
@@ -1213,6 +1522,186 @@ mod tests {
         assert!(listed(Arc::clone(&layout), chats).chat_sessions.is_empty());
         let next = listed(Arc::clone(&layout), layout).chat_sessions;
         assert_eq!(next[0].display_title.as_deref(), Some("Late"));
+    }
+
+    /// This box's sessions and chat agents, and who names the agents no
+    /// seat names: it names each one it is asked about and remembers what it
+    /// was asked.
+    struct Census {
+        sessions: Vec<hmux_client::SessionDescriptor>,
+        chats: ListedChats,
+        asked: Mutex<Vec<(Vec<String>, Vec<String>)>>,
+    }
+
+    impl LocalBox for Census {
+        fn catalog(&self) -> Result<hmux_client::LocalSessionCatalog, hmux_client::ClientError> {
+            unreachable!("the list opens no session")
+        }
+
+        fn census(
+            &self,
+            _: std::time::Duration,
+        ) -> Result<Vec<hmux_client::SessionDescriptor>, String> {
+            Ok(self.sessions.clone())
+        }
+
+        fn process_started_unix_ms(&self, _: u32) -> Option<u64> {
+            None
+        }
+    }
+
+    impl ChatAgents for Census {
+        fn list(&self, _: &SidebarLayout, _: std::time::Duration) -> ListedChats {
+            self.chats.clone()
+        }
+
+        fn find(&self, _: &str, _: std::time::Duration) -> Result<Option<ChatAgent>, String> {
+            unreachable!("the list names every agent itself")
+        }
+    }
+
+    impl UnplacedAgents for Census {
+        fn find(
+            &self,
+            sessions: &[SessionKey],
+            chats: &[ChatAgent],
+            _: std::time::Duration,
+        ) -> Vec<seats::UnplacedAgent> {
+            self.asked.lock().unwrap().push((
+                sessions
+                    .iter()
+                    .map(|session| session.session_id.clone())
+                    .collect(),
+                chats.iter().map(|agent| agent.agent_id.clone()).collect(),
+            ));
+            sessions
+                .iter()
+                .map(|session| session.session_id.clone())
+                .chain(chats.iter().map(|agent| agent.agent_id.clone()))
+                .map(|key| seats::UnplacedAgent {
+                    agent_id: format!("agent-of-{key}"),
+                    title: format!("Started while closed: {key}"),
+                    project: "dure".into(),
+                    provider: "claude".into(),
+                    manager: None,
+                    key,
+                })
+                .collect()
+        }
+    }
+
+    fn session(session_id: &str, lifecycle: hmux_client::SessionLifecycle) -> SessionDescriptor {
+        let mut session = crate::test_hub::descriptor();
+        session.session_id = session_id.into();
+        session.lifecycle = lifecycle;
+        session
+    }
+
+    fn census_of(layout: SidebarLayout) -> (Arc<Census>, HubCatalog) {
+        let census = Arc::new(Census {
+            sessions: vec![
+                session("session-placed", SessionLifecycle::Ready),
+                session("session-new", SessionLifecycle::Ready),
+                session("session-ended", SessionLifecycle::Exited),
+            ],
+            chats: ListedChats {
+                agents: vec![chat("agent-chat", Some("Plan the release"))],
+                unread: None,
+            },
+            asked: Mutex::default(),
+        });
+        let state = Arc::new(LayoutState::default());
+        state.set(layout);
+        let catalog = LocalSessions {
+            box_id: "this-laptop".into(),
+            box_label: "Laptop".into(),
+            layout: state,
+            chats: census.clone(),
+            local: census.clone(),
+            remotes: Arc::new(OnlyChats(ListedChats::default())),
+            unplaced: census.clone(),
+        }
+        .catalog();
+        (census, catalog)
+    }
+
+    /// The host is asked only about running rows no seat names, and the
+    /// agents it names are listed under their own titles in the group the
+    /// desktop gives an agent it has not opened.
+    #[test]
+    fn running_agents_nobody_placed_are_listed_in_the_unopened_group() {
+        let seat = serde_json::json!({
+            "desktop": "Workspace", "project": "dure", "title": "Placed", "order": 0,
+        });
+        let (census, catalog) = census_of(SidebarLayout {
+            placements: [(
+                "session-placed".to_string(),
+                serde_json::from_value(seat).unwrap(),
+            )]
+            .into(),
+            desktop_order: vec!["Workspace".into()],
+            ..Default::default()
+        });
+
+        assert_eq!(
+            *census.asked.lock().unwrap(),
+            [(
+                vec!["session-new".to_string()],
+                vec!["agent-chat".to_string()]
+            )],
+            "an exited row and a seated one are not asked about"
+        );
+        let layout = catalog
+            .layout
+            .expect("the screen's layout, with the new seats");
+        assert_eq!(layout.desktop_order, ["Workspace", seats::UNOPENED_DESKTOP]);
+        assert_eq!(
+            layout.placements["session-new"].desktop,
+            seats::UNOPENED_DESKTOP
+        );
+        assert_eq!(
+            layout.placements["agent-chat"].desktop,
+            seats::UNOPENED_DESKTOP
+        );
+        assert!(!layout.placements.contains_key("session-ended"));
+        let title = |session_id: &str| {
+            catalog
+                .sessions
+                .iter()
+                .find(|entry| entry.session_id == session_id)
+                .and_then(|entry| entry.display_title.clone())
+        };
+        assert_eq!(title("session-placed").as_deref(), Some("Placed"));
+        assert_eq!(
+            title("session-new").as_deref(),
+            Some("Started while closed: session-new")
+        );
+        assert_eq!(title("session-ended"), None);
+        let new = catalog
+            .sessions
+            .iter()
+            .find(|entry| entry.session_id == "session-new")
+            .unwrap();
+        assert_eq!(
+            new.presentation
+                .as_ref()
+                .and_then(|presentation| presentation.agent_id.as_deref()),
+            Some("agent-of-session-new")
+        );
+        assert_eq!(
+            catalog.chat_sessions[0].display_title.as_deref(),
+            Some("Started while closed: agent-chat")
+        );
+    }
+
+    /// With no layout a screen published, the host is not asked and no
+    /// layout is sent: a phone keeps the sidebar it remembers.
+    #[test]
+    fn with_no_published_layout_the_host_is_not_asked() {
+        let (census, catalog) = census_of(SidebarLayout::default());
+        assert!(census.asked.lock().unwrap().is_empty());
+        assert_eq!(catalog.layout, None);
+        assert_eq!(catalog.sessions.len(), 3);
     }
 
     fn is_closed(outcome: &std::io::Result<usize>) -> bool {
@@ -1539,7 +2028,7 @@ mod tests {
     /// 그러면 앱을 종료해야 끊긴다.
     #[test]
     fn a_connection_registered_after_shutdown_began_is_refused() {
-        let connections = LiveConnections::default();
+        let connections = Arc::new(LiveConnections::default());
         let listener = TcpListener::bind("127.0.0.1:0").expect("리스너");
         let port = listener.local_addr().unwrap().port();
         let _peer = std::net::TcpStream::connect(("127.0.0.1", port)).expect("붙는다");
@@ -1567,7 +2056,7 @@ mod tests {
     fn a_connection_that_never_authenticates_is_closed_at_the_deadline() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("리스너");
         let port = listener.local_addr().unwrap().port();
-        let connections = LiveConnections::default();
+        let connections = Arc::new(LiveConnections::default());
 
         let mut peer = std::net::TcpStream::connect(("127.0.0.1", port)).expect("붙는다");
         let (accepted, _) = listener.accept().expect("받는다");
@@ -1598,14 +2087,14 @@ mod tests {
     fn an_authenticated_connection_outlives_the_deadline() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("리스너");
         let port = listener.local_addr().unwrap().port();
-        let connections = LiveConnections::default();
+        let connections = Arc::new(LiveConnections::default());
 
         let mut peer = std::net::TcpStream::connect(("127.0.0.1", port)).expect("붙는다");
         let (accepted, _) = listener.accept().expect("받는다");
         let registration = connections
             .register(&accepted, std::time::Duration::from_millis(1))
             .expect("등록된다");
-        registration.authenticated.store(true, Ordering::Release);
+        assert!(registration.prove_phone("device-1"));
 
         std::thread::sleep(std::time::Duration::from_millis(20));
         connections.close_expired();
@@ -1643,7 +2132,7 @@ mod tests {
         let registration = connections
             .register(&accepted_paired, std::time::Duration::from_millis(300))
             .unwrap();
-        registration.authenticated.store(true, Ordering::Release);
+        assert!(registration.prove_phone("device-1"));
 
         silent
             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
@@ -1666,25 +2155,235 @@ mod tests {
         connections.close_all();
     }
 
+    /// Strangers share a pool, and the oldest of them goes when it is full.
+    /// Whoever proved something stays, and so does the newest.
+    #[test]
+    fn a_full_pool_lets_its_oldest_go_and_nobody_who_proved_who_they_are() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let connections = Arc::new(LiveConnections::default());
+        let dial = || {
+            let peer = std::net::TcpStream::connect(endpoint).unwrap();
+            let (accepted, _) = listener.accept().unwrap();
+            let registration = connections
+                .register(&accepted, std::time::Duration::from_secs(60))
+                .unwrap();
+            (peer, registration)
+        };
+        let (mut phone, proved) = dial();
+        assert!(proved.prove_phone("device-1"));
+        let mut strangers: Vec<_> = (0..places::PHONES.unproved + 2).map(|_| dial()).collect();
+
+        let ended = |peer: &mut std::net::TcpStream| {
+            peer.set_read_timeout(Some(std::time::Duration::from_millis(200)))
+                .unwrap();
+            matches!(peer.read(&mut [0]), Ok(0))
+        };
+        assert!(!ended(&mut phone));
+        let gone: Vec<_> = strangers.iter_mut().map(|(peer, _)| ended(peer)).collect();
+        assert!(gone[0] && gone[1], "{gone:?}");
+        assert!(!gone[2..].contains(&true), "{gone:?}");
+        // One that was let go proves nothing any more.
+        assert!(!strangers[0].1.prove_phone("device-2"));
+    }
+
+    /// The connections of a team link, without the link.
+    struct TeamLink {
+        listener: TcpListener,
+        connections: Arc<LiveConnections>,
+    }
+
+    const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+
+    impl TeamLink {
+        fn new() -> Self {
+            Self {
+                listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+                connections: Arc::new(LiveConnections::new(places::TEAM)),
+            }
+        }
+
+        /// Both ends of a connection, and the hub's hold on it.
+        fn dial(
+            &self,
+        ) -> (
+            std::net::TcpStream,
+            std::net::TcpStream,
+            ConnectionRegistration,
+        ) {
+            let address = self.listener.local_addr().unwrap();
+            let peer = std::net::TcpStream::connect(address).unwrap();
+            peer.set_read_timeout(Some(MINUTE / 2)).unwrap();
+            let (accepted, _) = self.listener.accept().unwrap();
+            let registration = self.connections.register(&accepted, MINUTE).unwrap();
+            (peer, accepted, registration)
+        }
+
+        /// A watch of this device, with two organizations hosted, if it has a place.
+        fn watch(&self, organization: &str, device: usize) -> Option<ConnectionRegistration> {
+            let (_, _, registration) = self.dial();
+            let holder = member(organization, device);
+            registration
+                .prove_watch(holder, 2, MINUTE)
+                .then_some(registration)
+        }
+    }
+
+    fn member(organization: &str, device: usize) -> Holder {
+        let device = format!("mdev-{device}");
+        Holder::team(places::TeamPlace::Member, organization, &device)
+    }
+
+    /// A gate may keep a watch waiting, and a client may ping on. Neither keeps what a
+    /// removed device has open for longer than it takes to say why.
+    #[test]
+    fn nothing_prolongs_what_a_removed_device_has_open() {
+        let link = TeamLink::new();
+        link.connections.enforce_deadlines().unwrap();
+        let mut open = [link.dial(), link.dial()];
+        let [(_, _, watch), (_, _, call)] = &open;
+        assert!(watch.prove_watch(member("org-1", 1), 1, MINUTE));
+        assert!(call.prove_team(member("org-1", 1), 1, MINUTE));
+        assert!(!watch.is_ending());
+
+        let grace = std::time::Duration::from_secs(3);
+        let removed = std::time::Instant::now();
+        link.connections.end_team_device("org-1", "mdev-1", grace);
+        assert!(watch.is_ending());
+        for (_, accepted, held) in &open {
+            held.allow(MINUTE);
+            std::io::Write::write_all(&mut &*accepted, b"!").unwrap();
+        }
+        for (peer, _, _) in &mut open {
+            let mut heard = Vec::new();
+            peer.read_to_end(&mut heard).unwrap();
+            assert_eq!(heard, b"!");
+            assert!(removed.elapsed() >= grace);
+        }
+        link.connections.close_all();
+    }
+
+    /// The gate let its hello in and the removal came before it had a place.
+    #[test]
+    fn a_hello_from_before_the_removal_gets_no_more_than_the_last_words() {
+        let link = TeamLink::new();
+        link.connections.enforce_deadlines().unwrap();
+        let mut late = [link.dial(), link.dial()];
+        let others = [link.dial(), link.dial(), link.dial()];
+        let grace = std::time::Duration::from_millis(200);
+        link.connections.end_team_device("org-1", "mdev-1", grace);
+        // Judging a hello may take longer than the last words.
+        std::thread::sleep(grace * 2);
+
+        let [(_, _, watch), (_, _, call)] = &late;
+        assert!(watch.prove_watch(member("org-1", 1), 2, MINUTE));
+        assert!(call.prove_team(member("org-1", 1), 2, MINUTE));
+        assert!(watch.is_ending() && call.is_ending());
+        for (peer, _, held) in &mut late {
+            held.allow(MINUTE);
+            assert!(matches!(peer.read(&mut [0]), Ok(0)), "it was not cut");
+        }
+
+        let removed = Holder::team(places::TeamPlace::Removed, "org-1", "mdev-1");
+        let holders = [member("org-1", 2), member("org-2", 1), removed];
+        for ((_, _, held), holder) in others.iter().zip(holders) {
+            assert!(held.prove_team(holder.clone(), 2, MINUTE));
+            assert!(!held.is_ending(), "{holder:?}");
+        }
+        // Nor does a later removal end who is there to be told of it.
+        link.connections.end_team_device("org-1", "mdev-1", grace);
+        assert!(!others[2].2.is_ending());
+        link.connections.close_all();
+    }
+
+    /// Whoever watches again has the older one's place, and so has the next member
+    /// when one is removed, while the thread of the one that ends is still there. That
+    /// goes for a few. Otherwise some devices that come back again and again would use
+    /// up the threads, and nobody else would be served.
+    #[test]
+    fn a_few_that_are_ending_give_their_places_up_and_no_more() {
+        let link = TeamLink::new();
+        let mut held: Vec<_> = (0..28)
+            .filter_map(|device| link.watch("org-1", device))
+            .collect();
+        assert_eq!(held.len(), 28);
+        assert!(link.watch("org-1", 99).is_none());
+
+        for device in 0..places::LEAVING - 1 {
+            held.push(link.watch("org-1", device).expect("the older one's place"));
+        }
+        link.connections.end_team_device("org-1", "mdev-10", MINUTE);
+        held.push(link.watch("org-1", 99).expect("the removed one's place"));
+        // With no more of them it has to wait, and what it waits for is ending.
+        assert!(link.watch("org-1", 20).is_none());
+        assert!(held[20].is_ending(), "a dead watch keeps its place");
+        let threads = link.connections.entries.lock().unwrap().len();
+        assert_eq!(threads, 28 + places::LEAVING);
+        let elsewhere = link.watch("org-2", 1);
+        assert!(
+            elsewhere.is_some(),
+            "another organization's place was taken"
+        );
+
+        // The first that ended has ended now.
+        drop(held.remove(0));
+        assert!(link.watch("org-1", 20).is_some());
+    }
+
+    /// The few are the members'. Whoever holds a link could use them up otherwise.
+    #[test]
+    fn whoever_stands_aside_keeps_the_place_until_the_connection_has_ended() {
+        let link = TeamLink::new();
+        let waiting = |device: usize| {
+            let (_, _, registration) = link.dial();
+            let place = places::TeamPlace::Waiting;
+            let holder = Holder::team(place, "org-1", &format!("wait-{device}"));
+            registration
+                .prove_team(holder, 2, MINUTE)
+                .then_some(registration)
+        };
+        let mut held: Vec<_> = (0..4).filter_map(waiting).collect();
+        for device in 0..4 {
+            let device = format!("wait-{device}");
+            link.connections.end_team_device("org-1", &device, MINUTE);
+        }
+        assert!(held.len() == 4 && held.iter().all(ConnectionRegistration::is_ending));
+        assert!(waiting(4).is_none());
+        drop(held.remove(0));
+        assert!(waiting(4).is_some());
+    }
+
+    /// A connection that made room for others while the gate judged it is gone. It
+    /// must not take the device's good watch with it.
+    #[test]
+    fn a_watch_that_was_let_go_meanwhile_ends_no_older_one() {
+        let link = TeamLink::new();
+        let older = link.watch("org-1", 1).expect("a watch");
+        let (_peer, _accepted, newer) = link.dial();
+        let _strangers: Vec<_> = (0..places::TEAM.unproved).map(|_| link.dial()).collect();
+        assert!(!newer.prove_watch(member("org-1", 1), 1, MINUTE));
+        assert!(!older.is_ending());
+    }
+
     #[test]
     fn revoking_one_device_closes_only_that_devices_connections() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = listener.local_addr().unwrap();
-        let connections = LiveConnections::default();
+        let connections = Arc::new(LiveConnections::default());
 
         let mut peer_a = std::net::TcpStream::connect(endpoint).unwrap();
         let (accepted_a, _) = listener.accept().unwrap();
         let registration_a = connections
             .register(&accepted_a, std::time::Duration::from_secs(30))
             .unwrap();
-        *registration_a.device_id.lock().unwrap() = Some("device-a".to_string());
+        assert!(registration_a.prove_phone("device-a"));
 
         let mut peer_b = std::net::TcpStream::connect(endpoint).unwrap();
         let (accepted_b, _) = listener.accept().unwrap();
         let registration_b = connections
             .register(&accepted_b, std::time::Duration::from_secs(30))
             .unwrap();
-        *registration_b.device_id.lock().unwrap() = Some("device-b".to_string());
+        assert!(registration_b.prove_phone("device-b"));
 
         connections.close_device("device-a");
 

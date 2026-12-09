@@ -1410,7 +1410,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dure"
-version = "0.2.100"
+version = "0.2.106"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -1445,9 +1445,11 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "objc2-local-authentication",
  "objc2-user-notifications",
  "portable-pty",
  "qrcode",
+ "regex",
  "reqwest",
  "ring",
  "rustls",
@@ -1473,6 +1475,8 @@ dependencies = [
  "tiny_http",
  "tokio",
  "toml 1.2.2+spec-1.1.0",
+ "unicode-normalization",
+ "unicode-security",
  "windows 0.62.2",
  "zeroize",
 ]
@@ -1581,6 +1585,7 @@ dependencies = [
  "hmux-client",
  "hmux-runtime-contract",
  "hmux-session-protocol",
+ "libc",
  "rcgen",
  "ring",
  "rustls",
@@ -1670,6 +1675,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "unicode-security",
 ]
 
 [[package]]
@@ -2621,7 +2627,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-client"
-version = "0.2.100"
+version = "0.2.106"
 dependencies = [
  "dirs",
  "fs2",
@@ -2642,7 +2648,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-host"
-version = "0.2.100"
+version = "0.2.106"
 dependencies = [
  "fs2",
  "hmux-local-platform",
@@ -2655,7 +2661,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-local-platform"
-version = "0.2.100"
+version = "0.2.106"
 dependencies = [
  "hmux-session-protocol",
  "libc",
@@ -2664,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime-contract"
-version = "0.2.100"
+version = "0.2.106"
 dependencies = [
  "hmux-session-protocol",
  "serde",
@@ -2673,7 +2679,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-session-protocol"
-version = "0.2.100"
+version = "0.2.106"
 dependencies = [
  "base64 0.23.1",
  "hebbian-agent-provider",
@@ -2683,7 +2689,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-ssh-transport"
-version = "0.2.100"
+version = "0.2.106"
 dependencies = [
  "hmux-client",
  "hmux-runtime-contract",
@@ -4002,6 +4008,17 @@ dependencies = [
  "bitflags 2.13.0",
  "objc2",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-local-authentication"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48e0b8b339e0d9d2ed4416b7f93f9d4daadff7d4dd797f89867cde11aeac607"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-foundation",
 ]
 
 [[package]]
@@ -6642,7 +6659,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-state-protocol"
-version = "0.2.100"
+version = "0.2.106"
 dependencies = [
  "prost",
 ]
@@ -7097,6 +7114,31 @@ name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
+
+[[package]]
+name = "unicode-script"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa04c955db05429d464c74d495c1ee677e1866e783a4c3747f9c0cef7756cabf"
+
+[[package]]
+name = "unicode-security"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a23f3d0a5f302dbfdc8c5303c943c325e67cb478611bf1f44fb4c1520c64eb7"
+dependencies = [
+ "unicode-normalization",
+ "unicode-script",
+]
 
 [[package]]
 name = "unicode-segmentation"

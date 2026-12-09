@@ -31,9 +31,9 @@ impl Draft<'_> {
             &self.host.conversation_ref(conversation),
         )?;
         let message = self.message(conversation, seq)?;
-        check_reaction(emoji).map_err(Refusal::InvalidReaction)?;
+        check_reaction(emoji).map_err(|why| Refusal::InvalidReaction(why.into()))?;
         if self.holds_secret(actor, emoji) {
-            return Err(Refusal::InvalidReaction("secret"));
+            return Err(Refusal::InvalidReaction("secret".into()));
         }
 
         let kind = message

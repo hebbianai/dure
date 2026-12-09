@@ -10,7 +10,7 @@
 use super::asked::Asked;
 use super::decide::Draft;
 use super::post::Posting;
-use super::{Caller, Change, Host, Refusal, Reply};
+use super::{Caller, Change, Disk, Host, Refusal, Reply};
 use crate::admission::{MEMBER_STORAGE, kibibytes};
 use crate::file::{Attachment, MAX_ATTACHMENTS, Received, Upload, check_file};
 use crate::id::{AttachmentId, ClientId, ResourceId};
@@ -51,11 +51,11 @@ impl Draft<'_> {
                 Err(Refusal::ClientIdReused)
             };
         }
-        check_file(name, received).map_err(Refusal::InvalidFile)?;
+        check_file(name, received).map_err(|why| Refusal::InvalidFile(why.into()))?;
         if self.holds_secret(actor, name) {
-            return Err(Refusal::InvalidFile("secret"));
+            return Err(Refusal::InvalidFile("secret".into()));
         }
-        if self.host.facts.disk_low() {
+        if self.host.facts.disk() != Disk::Enough {
             return Err(Refusal::DiskLow);
         }
 
@@ -65,14 +65,7 @@ impl Draft<'_> {
             .owner_of(&actor.principal)
             .unwrap_or_else(|| actor.principal.clone());
         let gate = self.storage_gate(&MEMBER_STORAGE, &member);
-        let admission = self.admission(&gate, kibibytes(received.bytes));
-        if !admission.is_accepted() {
-            return Err(Refusal::Limited {
-                limit: gate.key.limit,
-                digest: false,
-                until_ms: admission.until_ms(),
-            });
-        }
+        self.admitted(&gate, kibibytes(received.bytes))?;
 
         let id = self.ids.attachment();
         self.changes.push(Change::PutUpload(Upload {

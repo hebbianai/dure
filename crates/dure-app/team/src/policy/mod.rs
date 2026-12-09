@@ -35,12 +35,17 @@ mod snapshot;
 mod v1;
 mod vocabulary;
 
+pub(crate) use authorize::could;
 pub use authorize::{
-    AccessRequest, Actor, Allowance, Context, Decision, DenyReason, Grant, MAX_MANAGERS,
+    AccessRequest, Actor, Allowance, Attested, Context, Decision, DenyReason, Grant, MAX_MANAGERS,
     MAX_REQUESTERS, authorize,
 };
 pub use facts::{MAX_SET_ROWS, PolicyFacts};
-pub use list::{ListError, MAX_PAGE, Page, PageRequest, authorized_objects, authorized_subjects};
+pub(crate) use list::pass_over;
+pub use list::{
+    ListError, MAX_LIST_PASSED, MAX_PAGE, Page, PageRequest, authorized_objects,
+    authorized_subjects, set_roles,
+};
 pub use relation::{Condition, RelationRow, SetRef, Subject};
 pub use row_check::{RowError, check_row};
 pub use snapshot::PolicySnapshot;

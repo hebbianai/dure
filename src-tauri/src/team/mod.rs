@@ -4,16 +4,44 @@
 //!
 //! What is signed, and when a signature is believed, is
 //! `dure_team::identity`'s. This module keeps the keys and signs the inputs
-//! that module builds. The device client, the commands, the join and the OS
-//! presence check build on it.
+//! that module builds, and asks the person at the system's prompt before a
+//! management command is signed. The join and the commands build on it.
 
+mod chained;
 mod client;
+mod command;
+pub(crate) mod commands;
+mod held;
 mod keys;
 mod keystore;
+mod management;
+mod membership;
+mod messages;
+mod pending;
+mod presence;
+mod reading;
 mod record;
 mod seal;
+#[cfg(test)]
+mod test_host;
+mod watch;
 
 pub use client::{Answered, ClientError, DeviceClient};
+pub use command::Attested;
 pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
+pub use management::{AnsweredJoin, Management, ModeratedMessage, NotManaged, SealedState};
+pub use membership::{Reading, Why};
+pub use messages::{Checked, Shown, Target};
+pub use presence::PresenceError;
+pub use reading::{Change, ConversationsRead, EventsShown, MessagesRead, ShownEvent};
 pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};
+pub use watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
+
+/// A lock, also after a thread that held it panicked: what it guards is
+/// kept whole by each writer.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}

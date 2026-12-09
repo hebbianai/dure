@@ -6,10 +6,10 @@ use dure_team::conversation::{Range, Visibility};
 use dure_team::host::{Answer, Command, Event, Query, Refusal, Reply};
 use dure_team::id::PrincipalKind;
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::DenyReason;
+use dure_team::policy::{Attested, DenyReason};
 use dure_team::principal::{PrincipalFacts, Standing};
 use dure_team::resource::Scope;
-use support::world::{HARBOR, NOW, World, caller, conversation, org, principal};
+use support::world::{HARBOR, NOW, World, caller, conversation, org, principal, take_down};
 
 fn add(id: &str, person: &str) -> Command {
     Command::AddMember {
@@ -64,24 +64,11 @@ fn a_member_of_a_private_channel_puts_another_person_in_it() {
 
     // She is told she is in, and so is whoever was there.
     for watcher in ["prn-zoe", "prn-theo"] {
-        let watched = match world.ask(
-            watcher,
-            Query::Watch {
-                after: 0,
-                limit: 200,
-            },
-        ) {
-            Ok(Answer::Watched(watched)) => watched,
-            other => panic!("watched: {other:?}"),
+        let entered = Event::Entered {
+            conversation: conversation("plans"),
+            principal: principal("prn-zoe"),
         };
-        let entered = watched.events.iter().any(|sent| {
-            sent.event
-                == Event::Entered {
-                    conversation: conversation("plans"),
-                    principal: principal("prn-zoe"),
-                }
-        });
-        assert!(entered, "{watcher}");
+        assert!(world.told(watcher, 0).contains(&entered), "{watcher}");
     }
 
     // Mina owns the organization, and that alone opens no private channel
@@ -92,10 +79,7 @@ fn a_member_of_a_private_channel_puts_another_person_in_it() {
         world.run("prn-zoe", add("plans", "prn-mina")),
         Ok(Reply::Done)
     );
-    let moderate = Command::Moderate {
-        conversation: conversation("plans"),
-        seq: 1,
-    };
+    let moderate = take_down(&world.host, &conversation("plans"), 1);
     assert_eq!(world.run("prn-mina", moderate), Ok(Reply::Done));
 }
 
@@ -114,7 +98,7 @@ fn only_a_member_of_the_channel_adds_to_it() {
     }
     // Not from a device that does not hold the organization's key.
     let mut unattested = caller("prn-theo");
-    unattested.context.attested = false;
+    unattested.context.attested = Attested::No;
     assert_eq!(
         world
             .host
@@ -189,13 +173,15 @@ fn only_a_person_who_is_in_the_organization_is_added() {
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
     // A direct conversation has its two parties and nobody else.
-    let open = Command::OpenDm {
-        id: conversation("dm-theo-mina"),
-        with: principal("prn-mina"),
-        via: conversation("general"),
-    };
     assert_eq!(world.host.written(), written);
-    world.run("prn-theo", open).expect("opened");
+    world
+        .open_dm(
+            "prn-theo",
+            "dm-theo-mina",
+            &principal("prn-mina"),
+            "general",
+        )
+        .expect("opened");
     let written = world.host.written();
     assert_eq!(
         world.run("prn-theo", add("dm-theo-mina", "prn-zoe")),

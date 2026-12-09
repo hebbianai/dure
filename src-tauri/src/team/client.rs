@@ -14,31 +14,43 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use base64::Engine as _;
-use dure_hub_client::team::{CommandCall, QueryCall, TeamClocks, TeamHost};
+use dure_hub_client::team::{CommandCall, QueryCall, TeamClocks, TeamHost, Watch, WatchFrame};
 use dure_hub_client::{HubAddress, HubClientError, HubPin};
 use dure_hub_protocol::team::{SessionValue, MAX_TEAM_REQUEST_BYTES, MAX_TEAM_SMALL_BYTES};
 use dure_team::frame::{FromHost, ToHost};
 use dure_team::host::{Command, Query, Reply};
 use dure_team::id::ClientId;
-use dure_team::identity::{
-    Attestation, Credential, HostFingerprint, KeyUses, Opener, SentCommand, SentHello, Session, Use,
-};
+use dure_team::identity::{Credential, HostFingerprint, KeyUses, Opener, SentHello, Session, Use};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::keys::KeysError;
-use super::record::{Joined, Kept, Organizations, RecordError};
+use super::command::{Attested, Sender};
+use super::keys::{KeysError, OrganizationKeys};
+use super::management::{Management, NotManaged, SealedState, Workspace};
+use super::membership::Followed;
+use super::record::{Joined, Kept, Organizations, Progress, RecordError};
 
 /// Signs the hello of one call over the session's exported value. The hub
 /// client calls it last, just before the hello goes out.
 pub(super) type Signer<'a> = Box<dyn FnOnce(&SessionValue) -> Result<String, String> + 'a>;
 
-/// How far one call came.
-pub(super) struct Called {
+/// How far one session came.
+pub(super) struct Called<E = Vec<u8>> {
     /// The host's `open` frame, once the session came that far.
     pub(super) opened: Option<Vec<u8>>,
-    /// The frame that ended the exchange, or why none did.
-    pub(super) ended: Result<Vec<u8>, HubClientError>,
+    /// The frame that ended the exchange (for a watch, the stream that goes
+    /// on), or why there is none.
+    pub(super) ended: Result<E, HubClientError>,
+}
+
+/// An open watch, frame by frame. Frames of a kind this client does not
+/// know are passed over already.
+pub(super) trait Watching: Send {
+    fn next_frame(&mut self) -> Result<WatchFrame, HubClientError>;
+
+    /// Ends the stream from another thread: the waiting `next_frame`
+    /// returns a lost connection.
+    fn closer(&self) -> Option<Box<dyn FnOnce() + Send>>;
 }
 
 /// The calls of a device, as frames of bytes: the hub client's in the app,
@@ -54,6 +66,8 @@ pub(super) trait Calls: Send + Sync {
         command: &[u8],
         attestation: &[u8],
     ) -> Called;
+
+    fn watch(&self, host: &TeamHost, sign: Signer<'_>, watch: &[u8]) -> Called<Box<dyn Watching>>;
 }
 
 /// The calls, through the relay to the host.
@@ -91,6 +105,30 @@ impl Calls for Hub {
                 ended: Err(error),
             },
         }
+    }
+
+    fn watch(&self, host: &TeamHost, sign: Signer<'_>, watch: &[u8]) -> Called<Box<dyn Watching>> {
+        match Watch::open(host, watch, sign) {
+            Ok(watch) => Called {
+                opened: Some(watch.opened().to_vec()),
+                ended: Ok(Box::new(watch)),
+            },
+            Err(error) => Called {
+                opened: None,
+                ended: Err(error),
+            },
+        }
+    }
+}
+
+impl Watching for Watch {
+    fn next_frame(&mut self) -> Result<WatchFrame, HubClientError> {
+        Watch::next_frame(self)
+    }
+
+    fn closer(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        let closer = Watch::closer(self).ok()?;
+        Some(Box::new(move || closer.close()))
     }
 }
 
@@ -141,6 +179,11 @@ pub enum ClientError {
     Keys(KeysError),
     /// The device's key could not sign.
     NotSigned,
+    /// What a command names is not there as the host shows it and this app
+    /// checks it, or is not the person's own: this device does not sign it.
+    Unsignable,
+    /// A change that needs this person's approval was not made.
+    Management(NotManaged),
     /// The record names no host a call can reach.
     Host,
     /// A frame this device would write is over its bound. Nothing was sent.
@@ -151,6 +194,28 @@ pub enum ClientError {
     Refused(Value),
     /// The host was not reached, or the call ended without its last frame.
     Hub(HubClientError),
+    /// A conversation the host did not list to this app: the app does not
+    /// look for one, and the window lists the conversations first.
+    UnknownConversation,
+    /// The log this device follows shows its person removed: the
+    /// organization's keys and record are gone (D0 11).
+    Removed,
+    /// A change to a message went out and no answer came, for the reason
+    /// given: it is kept, and sent again as it is (`pending.rs`).
+    NotSent(Box<ClientError>),
+    /// As many changes as are kept unsent: no other is signed until the host
+    /// answers some.
+    TooManyUnsent(usize),
+    /// A post's client id names a message this app already holds.
+    ClientIdUsed,
+    /// An earlier change to the message is not sent yet, for the reason
+    /// given: this one was not made.
+    EarlierNotSent(Box<ClientError>),
+    /// The changes kept unsent do not hold: no change to a message is
+    /// signed, since one of them may be kept there.
+    UnsentBroken,
+    /// This app's memory holds: there is nothing to reset.
+    MemoryHolds,
 }
 
 impl fmt::Display for ClientError {
@@ -159,11 +224,25 @@ impl fmt::Display for ClientError {
             Self::Record(error) => error.fmt(formatter),
             Self::Keys(error) => error.fmt(formatter),
             Self::NotSigned => formatter.write_str("the device's key could not sign"),
+            Self::Unsignable => formatter.write_str("this device does not sign that"),
+            Self::Management(error) => error.fmt(formatter),
             Self::Host => formatter.write_str("the workspace's host cannot be reached as kept"),
             Self::TooLarge => formatter.write_str("the request is too large to send"),
             Self::Frame => formatter.write_str("the host wrote something else"),
             Self::Refused(_) => formatter.write_str("the host refused"),
             Self::Hub(error) => formatter.write_str(error.code()),
+            Self::Removed => formatter.write_str("this device is no longer in the workspace"),
+            Self::UnknownConversation => {
+                formatter.write_str("a conversation this app was not listed")
+            }
+            Self::NotSent(error) => write!(formatter, "not sent yet: {error}"),
+            Self::TooManyUnsent(count) => write!(formatter, "{count} changes are not sent yet"),
+            Self::ClientIdUsed => formatter.write_str("that client id names another message"),
+            Self::EarlierNotSent(error) => {
+                write!(formatter, "an earlier change is not sent yet: {error}")
+            }
+            Self::UnsentBroken => formatter.write_str("the changes not yet sent do not hold"),
+            Self::MemoryHolds => formatter.write_str("this app's memory holds"),
         }
     }
 }
@@ -176,43 +255,88 @@ impl From<RecordError> for ClientError {
     }
 }
 
+impl From<NotManaged> for ClientError {
+    fn from(error: NotManaged) -> Self {
+        Self::Management(error)
+    }
+}
+
 impl From<KeysError> for ClientError {
     fn from(error: KeysError) -> Self {
         Self::Keys(error)
     }
 }
 
-/// Each record's count of its hellos while the app runs, by record id. The
-/// record keeps it while the app does not.
-type Counts = HashMap<String, KeyUses>;
+/// What the app knows of one record's key while it runs. The record keeps
+/// it while the app does not.
+#[derive(Clone, Copy)]
+struct Count {
+    uses: KeyUses,
+    /// Uses somewhere else noticed so far, saved or about to be.
+    noticed: u64,
+}
 
-/// The counts of every directory of records in this process. Every client
-/// over one directory shares its counts: two that kept their own would each
-/// take the other's hellos for someone else's.
-static COUNTS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<Counts>>>>> = OnceLock::new();
+impl Count {
+    fn of(progress: &Progress) -> Self {
+        Self {
+            uses: progress.uses,
+            noticed: progress.noticed,
+        }
+    }
 
-fn counts_of(directory: &Path) -> Arc<Mutex<Counts>> {
-    let mut all = COUNTS
+    fn save(self, progress: &mut Progress) {
+        progress.uses = self.uses;
+        progress.noticed = progress.noticed.max(self.noticed);
+    }
+}
+
+/// Each record's count while the app runs, by record id.
+type Counts = HashMap<String, Count>;
+
+/// What the app holds of one directory of records while it runs. Every
+/// client over one directory shares it: two that kept their own counts would
+/// each take the other's hellos for someone else's, and two that followed a
+/// log each would save less than the other had seen.
+#[derive(Default)]
+pub(super) struct Home {
+    counts: Mutex<Counts>,
+    /// The membership log the app follows for each record, by record id.
+    pub(super) logs: Mutex<HashMap<String, Arc<Mutex<Followed>>>>,
+    /// The conversations the hosts listed, for each record.
+    pub(super) conversations: Mutex<super::reading::Conversations>,
+    /// What the app remembers of the messages it verified, for each record.
+    pub(super) held: Mutex<super::held::Memories>,
+    /// The changes sent and not yet answered, for each record.
+    pub(super) pending: Mutex<super::pending::Pendings>,
+    /// The messages a change is being made to now, by record id and the
+    /// message's client id: one change at a time to each.
+    pub(super) changing: Mutex<super::pending::Changing>,
+}
+
+static HOMES: OnceLock<Mutex<HashMap<PathBuf, Arc<Home>>>> = OnceLock::new();
+
+fn home_of(directory: &Path) -> Arc<Home> {
+    let mut all = HOMES
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     Arc::clone(all.entry(directory.to_path_buf()).or_default())
 }
 
-/// As if the app had quit: the next client reads the counts from the
+/// As if the app had quit: the next client reads everything from the
 /// records.
 #[cfg(test)]
 pub(super) fn quit(organizations: &Organizations) {
-    if let Some(all) = COUNTS.get() {
+    if let Some(all) = HOMES.get() {
         all.lock().unwrap().remove(organizations.directory());
     }
 }
 
 /// This device's side of every organization it belongs to.
 pub struct DeviceClient {
-    organizations: Organizations,
+    pub(super) organizations: Organizations,
     calls: Box<dyn Calls>,
-    counts: Arc<Mutex<Counts>>,
+    pub(super) home: Arc<Home>,
 }
 
 impl DeviceClient {
@@ -221,11 +345,11 @@ impl DeviceClient {
     }
 
     pub(super) fn with_calls(organizations: Organizations, calls: Box<dyn Calls>) -> Self {
-        let counts = counts_of(organizations.directory());
+        let home = home_of(organizations.directory());
         Self {
             organizations,
             calls,
-            counts,
+            home,
         }
     }
 
@@ -264,36 +388,73 @@ impl DeviceClient {
         command: &Command,
         client_id: &ClientId,
     ) -> Result<Answered<Reply>, Failed> {
-        let joined = kept.joined();
+        let attested = self.attest(kept, requires, command, client_id)?;
+        self.send_attested(kept, &attested)
+    }
+
+    /// Frames and attests `command` as this device's, without the person's
+    /// approval: to be sent, and sent again as it is.
+    pub(super) fn attest(
+        &self,
+        kept: &Kept,
+        requires: &[&str],
+        command: &Command,
+        client_id: &ClientId,
+    ) -> Result<Attested, Failed> {
         let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
-        let frame = written(
-            &ToHost::Command {
-                requires: names(requires),
-                document: command,
-            },
-            MAX_TEAM_REQUEST_BYTES,
-        )?;
-        let sent = SentCommand {
-            organization: &joined.organization,
-            client_id,
-            bytes: &frame,
+        Ok(sender(kept.joined(), &keys).attest(requires, command, client_id, None)?)
+    }
+
+    /// Asks this person to approve one change at the system's prompt, and
+    /// signs it. The app's own log decides first whether it may be made.
+    ///
+    /// Nothing calls this before the record of contract D0, 4.7 exists: it is
+    /// what makes `state` and the join an admission is about. The app's
+    /// windows never supply either, since another program can drive them.
+    ///
+    /// Blocks while they are asked, so never call it on the main thread.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "its caller comes with the record of 4.7 (#1422)")
+    )]
+    pub(crate) fn approve(
+        &self,
+        kept: &Kept,
+        state: SealedState<'_>,
+        management: Management,
+        requires: &[&str],
+        client_id: &ClientId,
+    ) -> Result<Attested, ClientError> {
+        let joined = kept.joined();
+        let keys = self.organizations.keys(kept)?;
+        let workspace = Workspace {
+            state,
+            host: host_fingerprint(&joined.host.fingerprint)?,
+            root_key: &joined.root_key,
+            principal: &joined.principal,
+            sender: sender(joined, &keys),
         };
-        // Presence comes with the system's prompt for it, a step of its own.
-        let attestation = Attestation::sign(
-            &sent,
-            joined.device.clone(),
-            false,
-            &keys,
-            &joined.device_key,
-        )
-        .map_err(|_| ClientError::NotSigned)?;
+        workspace.sign(management, requires, client_id)
+    }
+
+    /// Sends a change this device attested. When the call ends without a
+    /// reply it may have happened: sent again, it is the same change, and
+    /// nobody is asked about it a second time.
+    pub fn send_attested(
+        &self,
+        kept: &Kept,
+        attested: &Attested,
+    ) -> Result<Answered<Reply>, Failed> {
         let attestation = written(
-            &ToHost::<Value>::Attestation(attestation),
+            &ToHost::<Value>::Attestation(attested.attestation.clone()),
             MAX_TEAM_SMALL_BYTES,
         )?;
         self.call(
             kept,
-            |calls, host, sign| calls.command(host, client_id.as_str(), sign, &frame, &attestation),
+            |calls, host, sign| {
+                let client_id = attested.client_id.as_str();
+                calls.command(host, client_id, sign, &attested.frame, &attestation)
+            },
             |reply| match reply {
                 FromHost::Reply { document } => Some(document),
                 _ => None,
@@ -307,6 +468,25 @@ impl DeviceClient {
         run: impl FnOnce(&dyn Calls, &TeamHost, Signer<'_>) -> Called,
         last: fn(FromHost<T, Value>) -> Option<T>,
     ) -> Result<Answered<T>, Failed> {
+        let (frame, key_use) = self.session(kept, run)?;
+        let document = serde_json::from_slice(&frame)
+            .ok()
+            .and_then(last)
+            .ok_or(Failed {
+                error: ClientError::Frame,
+                key_use: Some(key_use),
+            })?;
+        Ok(Answered { document, key_use })
+    }
+
+    /// Opens one session with a hello of this device's, counted and saved
+    /// before it goes out, and reads the host's count. Gives what ended the
+    /// exchange, and what the count said about the key.
+    pub(super) fn session<E>(
+        &self,
+        kept: &Kept,
+        run: impl FnOnce(&dyn Calls, &TeamHost, Signer<'_>) -> Called<E>,
+    ) -> Result<(E, Use), Failed> {
         let joined = kept.joined();
         let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
         let host = team_host(joined)?;
@@ -354,21 +534,16 @@ impl DeviceClient {
             return Err(error.into());
         };
         let Some(count) = called.opened.as_deref().and_then(open_count) else {
-            self.counts().ended(kept, |uses| uses.unanswered(hello));
+            self.counts().entry(kept).uses.unanswered(hello);
             let error = called.ended.map_or_else(ended_by, |_| ClientError::Frame);
             return Err(error.into());
         };
-        let key_use = self.counts().ended(kept, |uses| uses.opened(hello, count));
-        let failed = |error| Failed {
-            error,
+        let key_use = self.opened(kept, hello, count);
+        let ended = called.ended.map_err(|error| Failed {
+            error: ended_by(error),
             key_use: Some(key_use),
-        };
-        let frame = called.ended.map_err(|error| failed(ended_by(error)))?;
-        let document = serde_json::from_slice(&frame)
-            .ok()
-            .and_then(last)
-            .ok_or_else(|| failed(ClientError::Frame))?;
-        Ok(Answered { document, key_use })
+        })?;
+        Ok((ended, key_use))
     }
 
     /// A hello is about to go out: counted, and saved before it does. One
@@ -383,13 +558,13 @@ impl DeviceClient {
         let mut before = None;
         let mut hello = None;
         let saved = self.organizations.update_progress(kept, |progress| {
-            let uses = counts
+            let count = counts
                 .0
                 .entry(kept.id().to_owned())
-                .or_insert(progress.uses);
-            before = Some(*uses);
-            hello = Some(uses.send());
-            progress.uses = *uses;
+                .or_insert_with(|| Count::of(progress));
+            before = Some(*count);
+            hello = Some(count.uses.send());
+            count.save(progress);
         });
         match (saved, hello) {
             (Ok(_), Some(hello)) => Ok(hello),
@@ -405,23 +580,65 @@ impl DeviceClient {
         }
     }
 
+    /// The host said its count for `hello`. A use somewhere else is kept in
+    /// the record before the caller learns of it, so that neither another
+    /// save nor the app stopping loses it. If that write fails, the next
+    /// hello's save takes it along.
+    fn opened(&self, kept: &Kept, hello: SentHello, count: u64) -> Use {
+        let mut counts = self.counts();
+        let entry = counts.entry(kept);
+        let found = entry.uses.opened(hello, count);
+        if found == Use::Elsewhere {
+            entry.noticed += 1;
+            let count = *entry;
+            let _ = self
+                .organizations
+                .update_progress(kept, |progress| count.save(progress));
+        }
+        found
+    }
+
+    /// The person was told of the uses somewhere else up to `through`, the
+    /// `noticed` count they were shown. One noticed since stays untold.
+    pub fn told(&self, kept: &Kept, through: u64) -> Result<(), RecordError> {
+        let counts = self.counts();
+        let count = counts.0.get(kept.id()).copied();
+        self.organizations
+            .update_progress(kept, |progress| {
+                // What this run knows goes along, so that a finding whose own
+                // write failed is not found again after a restart.
+                if let Some(count) = count {
+                    count.save(progress);
+                }
+                progress.told = progress.told.max(through.min(progress.noticed));
+            })
+            .map(drop)
+    }
+
     fn counts(&self) -> Ledger<'_> {
-        Ledger(self.counts.lock().unwrap_or_else(PoisonError::into_inner))
+        Ledger(
+            self.home
+                .counts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
     }
 }
 
 struct Ledger<'a>(MutexGuard<'a, Counts>);
 
 impl Ledger<'_> {
-    /// A hello this app sent ended. It was counted when it was sent, so its
-    /// record has an entry.
-    fn ended<T>(&mut self, kept: &Kept, end: impl FnOnce(&mut KeyUses) -> T) -> T {
-        end(self.0.entry(kept.id().to_owned()).or_default())
+    /// The count of a hello this app sent. It was counted when it was sent,
+    /// so its record has an entry.
+    fn entry(&mut self, kept: &Kept) -> &mut Count {
+        self.0
+            .entry(kept.id().to_owned())
+            .or_insert_with(|| Count::of(&kept.joined().progress))
     }
 }
 
 /// Why a call whose hello went out ended without its last frame.
-fn ended_by(error: HubClientError) -> ClientError {
+pub(super) fn ended_by(error: HubClientError) -> ClientError {
     match error {
         HubClientError::Refused(frame) => refusal(&frame),
         // Past the hello, a frame out of place or over its bound is the
@@ -431,12 +648,21 @@ fn ended_by(error: HubClientError) -> ClientError {
     }
 }
 
-fn names(requires: &[&str]) -> Vec<String> {
+/// This device in the organization a record is about.
+fn sender<'a>(joined: &'a Joined, keys: &'a OrganizationKeys) -> Sender<'a> {
+    Sender {
+        organization: &joined.organization,
+        device: &joined.device,
+        keys,
+    }
+}
+
+pub(super) fn names(requires: &[&str]) -> Vec<String> {
     requires.iter().map(|name| (*name).to_owned()).collect()
 }
 
 /// A frame as sent, refused here when the host would refuse its size.
-fn written(frame: &impl serde::Serialize, bound: usize) -> Result<Vec<u8>, ClientError> {
+pub(super) fn written(frame: &impl serde::Serialize, bound: usize) -> Result<Vec<u8>, ClientError> {
     let written = serde_json::to_vec(frame).map_err(|_| ClientError::Frame)?;
     if written.len() > bound {
         return Err(ClientError::TooLarge);
@@ -453,9 +679,16 @@ fn open_count(frame: &[u8]) -> Option<u64> {
     }
 }
 
+/// A refusal, when the frame is one: a document that names its reason in
+/// `refused`. Anything else is the host breaking the contract, which says
+/// nothing about this device and ends nothing.
 fn refusal(frame: &[u8]) -> ClientError {
     match serde_json::from_slice::<FromHost<Value, Value>>(frame) {
-        Ok(FromHost::Refused { document }) => ClientError::Refused(document),
+        Ok(FromHost::Refused { document })
+            if document.get("refused").is_some_and(Value::is_string) =>
+        {
+            ClientError::Refused(document)
+        }
         _ => ClientError::Frame,
     }
 }

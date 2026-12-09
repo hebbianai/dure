@@ -372,7 +372,7 @@ pub fn copy_observed(
 
 #[cfg(test)]
 #[path = "terminal_width_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(all(test, unix))]
 #[path = "terminal_width_native_tests.rs"]

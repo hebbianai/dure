@@ -37,6 +37,12 @@
 //   certificates it was given, and what it finds. `author` is whose message it
 //   is when it verifies: an id and a key, because on another log a host can
 //   give the id to someone else.
+// - `hosted`: a command that a device (`from`) sends to a host whose log is
+//   `log`, as it travels (8.2), after the host took the commands `before` it.
+//   `refused` is what the host answers, or `null` when it takes it. Then
+//   `kept` is what it serves of the signature with the message. With
+//   `agentStarts`, the first message is an agent's, named so. Everyone the
+//   log has is in both conversations, and has the device of `devices`.
 // - `removals`: an entry served as the proof that `person` was removed, to the
 //   app of that person, which follows `log` and read the logs `before` it
 //   earlier. Whether the app has to drop its keys, for what it follows or for
@@ -119,10 +125,17 @@ const number = (value) => {
 const flag = (value) => Buffer.from([value ? 1 : 0]);
 const tuple = (values) => Buffer.concat(values.map(part));
 const set = (values) => tuple([...new Set(values)].map(text).sort(Buffer.compare));
-const root = (name) =>
-  name === null
-    ? Buffer.alloc(0)
-    : tuple([text(name.principal), text(name.device), text(name.clientId)]);
+// A message that nobody signs, as an agent's, has no device in its name. It has
+// two parts and not three, so no name of the one kind reads as one of the other,
+// whatever ids a host gives out.
+const UNSIGNED_ROOT = "dure-team-unsigned-root:1";
+const root = (name) => {
+  if (name === null) return Buffer.alloc(0);
+  const [principal, clientId] = [text(name.principal), text(name.clientId)];
+  return name.device === undefined
+    ? tuple([text(UNSIGNED_ROOT), tuple([principal, clientId])])
+    : tuple([principal, text(name.device), clientId]);
+};
 const where = ({ place, head }) => [
   text(place.conversation),
   text(place.kind),
@@ -402,6 +415,7 @@ const DIRECT = {
   parties: [person("theo"), person("mina")],
 };
 const ROOT = { principal: person("mina"), device: "mdev-mina1", clientId: "c-0042" };
+const AGENT_ROOT = { principal: "prn-bot", clientId: "c-0007" };
 const named = {
   principal: person("theo"),
   device: "mdev-theo1",
@@ -622,6 +636,23 @@ const SIGNED = [
     by: "theoDevice",
     fields: message({ threadRoot: ROOT, mentions: [] }),
     changed: { ...otherMessage, threadRoot: otherName(ROOT), mentions: [[person("mina")]] },
+  },
+  {
+    case: "a reply to an agent's message, which nobody signed",
+    label: "dure-team-message:1",
+    by: "theoDevice",
+    fields: message({ threadRoot: AGENT_ROOT, mentions: [] }),
+    changed: {
+      ...otherMessage,
+      threadRoot: [
+        null,
+        { ...AGENT_ROOT, principal: "prn-bot2" },
+        { ...AGENT_ROOT, clientId: "c-0008" },
+        { ...AGENT_ROOT, device: "mdev-theo1" },
+        { principal: UNSIGNED_ROOT, device: AGENT_ROOT.principal, clientId: AGENT_ROOT.clientId },
+      ],
+      mentions: [[person("mina")]],
+    },
   },
   {
     case: "mentions are a set, sorted by their own bytes and not by what is written",
@@ -901,6 +932,20 @@ const OFFERED = [
   offered("a leave of someone who left", 5, leaves("theo"), "theo", "not_in"),
   offered("the last owner leaves", 6, leaves("mina"), "mina", "last_owner"),
   offered("an owner leaves and another stays", 3, leaves("mina"), "mina", "verified"),
+  offered(
+    "the longest name",
+    3,
+    admits("mina", "zoe", "member", { displayName: "é".repeat(40) }),
+    "mina",
+    "verified",
+  ),
+  offered(
+    "a name a byte longer",
+    3,
+    admits("mina", "zoe", "member", { displayName: `${"é".repeat(40)}x` }),
+    "mina",
+    "too_long",
+  ),
   {
     case: "a change no build knows yet",
     held: 3,
@@ -1320,6 +1365,7 @@ const read = (
 };
 const SAID = served(message(), "theoDevice");
 const DIRECTLY = served(message({ place: DIRECT, mentions: [] }), "theoDevice");
+const TO_AN_AGENT = served(message({ threadRoot: AGENT_ROOT, mentions: [] }), "theoDevice");
 const EDITED = served(edit(), "theoDevice");
 const DELETED = served(deletion(), "theoDevice");
 const changed = ({ message: shown, signature }, message, version = {}) => ({
@@ -1374,6 +1420,18 @@ const MESSAGES = [
     { log: anotherLog, devices: [anotherDevice] },
   ),
   read("a message in a direct conversation", "verified", DIRECTLY),
+  read("a reply to an agent's message", "verified", TO_AN_AGENT),
+  read("the same, shown on its own", "signature", changed(TO_AN_AGENT, { threadRoot: null })),
+  read(
+    "the same, shown in a person's thread",
+    "signature",
+    changed(TO_AN_AGENT, { threadRoot: ROOT }),
+  ),
+  read(
+    "the same, shown in the thread of another message of the agent's",
+    "signature",
+    changed(TO_AN_AGENT, { threadRoot: { ...AGENT_ROOT, clientId: "c-0008" } }),
+  ),
   read(
     "an owner's own message",
     "verified",
@@ -1524,6 +1582,180 @@ const MESSAGES = [
   ),
 ];
 
+// --- What a host takes ----------------------------------------------------------------
+
+const MINAS_DEVICE = device(memberDevice("mina"), "mina");
+/** `fields` as a device sends them, signed by `by`. `at` is the message it
+ * changes or replies to, and `instead` what the command says in their place. */
+const sends = (fields, by, { at = 1, ...instead } = {}) => {
+  const { message: shown, signature } = served(fields, by);
+  const { by: device, revision, editedAtMs, deletedAtMs, value } = signature;
+  const { conversation } = shown.place;
+  const { body, mentions, clientId, sentAtMs } = shown;
+  const word = { log: shown.head, signature: value };
+  const forms = {
+    post: {
+      body,
+      mentions,
+      clientId,
+      sentAtMs,
+      ...(shown.threadRoot && { thread: at }),
+    },
+    edit: { seq: at, body, revision, editedAtMs },
+    delete: { seq: at, revision, deletedAtMs },
+  };
+  const form = deletedAtMs !== undefined ? "delete" : editedAtMs !== undefined ? "edit" : "post";
+  return {
+    from: { principal: shown.principal, device },
+    command: { do: form, conversation, ...forms[form], ...word, ...instead },
+    kept: {
+      device: shown.device,
+      ...(form === "delete" ? {} : { sentAtMs }),
+      log: shown.head,
+      signature,
+    },
+  };
+};
+const hosted = (
+  name,
+  refused,
+  { kept, ...sent },
+  { log = held(4), before = [], agentStarts } = {},
+) => ({
+  case: name,
+  log: headHash(log),
+  ...(agentStarts && { agentStarts }),
+  before: before.map(({ from, command }) => ({ from, command })),
+  ...sent,
+  refused,
+  ...(refused === null ? { kept } : {}),
+});
+const unsigned = (what) => ({ refused: "invalid_signature", why: what });
+const POSTED = sends(message(), "theoDevice");
+const MINA_STARTS = sends(
+  message({ ...ROOT, by: ROOT.device, body: "Ready?", mentions: [] }),
+  "minaDevice",
+);
+const reply = (overrides = {}) =>
+  message({ clientId: "c-0002", threadRoot: ROOT, mentions: [], ...overrides });
+const TO_THE_AGENT = sends(reply({ threadRoot: AGENT_ROOT }), "theoDevice");
+const theoIsRemoved = branch(held(4), [[removes("ada", "theo"), "ada"]]);
+
+const HOSTED = [
+  hosted("a post", null, POSTED),
+  hosted(
+    "a post in a direct conversation",
+    null,
+    sends(message({ place: DIRECT, mentions: [] }), "theoDevice"),
+  ),
+  hosted("a reply", null, sends(reply(), "theoDevice"), {
+    before: [MINA_STARTS],
+  }),
+  hosted("a reply to an agent's message", null, TO_THE_AGENT, { agentStarts: AGENT_ROOT }),
+  hosted(
+    "a reply to an agent's message, sent on its own",
+    unsigned("message"),
+    { ...TO_THE_AGENT, command: { ...TO_THE_AGENT.command, thread: undefined } },
+    { agentStarts: AGENT_ROOT },
+  ),
+  hosted(
+    "a post signed on its own, sent as a reply to an agent's message",
+    unsigned("message"),
+    sends(message({ mentions: [] }), "theoDevice", { thread: 1 }),
+    { agentStarts: AGENT_ROOT },
+  ),
+  hosted("an edit", null, sends(edit(), "theoDevice"), { before: [POSTED] }),
+  hosted("a deletion of what was edited", null, sends(deletion(), "theoDevice"), {
+    before: [POSTED, sends(edit(), "theoDevice")],
+  }),
+  hosted(
+    "a head from before the newest entry, when the author was in",
+    null,
+    sends(message({ head: headOf(held(3)) }), "theoDevice"),
+  ),
+  hosted("a post without a signature", unsigned("message"), {
+    ...POSTED,
+    command: Object.fromEntries(
+      Object.entries(POSTED.command).filter(([name]) => name !== "signature"),
+    ),
+  }),
+  hosted("a forged post", unsigned("message"), sends(message(), "zoeDevice")),
+  hosted("a post signed with the person key", unsigned("message"), sends(message(), "theo")),
+  hosted(
+    "another text than was signed",
+    unsigned("message"),
+    sends(message(), "theoDevice", { body: "Shipping at 4." }),
+  ),
+  hosted(
+    "a post signed for another channel",
+    unsigned("message"),
+    sends(message({ place: { ...GENERAL, conversation: "cnv-design" } }), "theoDevice", {
+      conversation: GENERAL.conversation,
+    }),
+  ),
+  hosted(
+    "a post signed for a private channel, in an open one",
+    unsigned("message"),
+    sends(message({ place: { ...GENERAL, visibility: "private" } }), "theoDevice"),
+  ),
+  hosted(
+    "a direct message, in a channel",
+    unsigned("message"),
+    sends(message({ place: DIRECT, mentions: [] }), "theoDevice", {
+      conversation: GENERAL.conversation,
+    }),
+  ),
+  hosted(
+    "a reply signed for another thread",
+    unsigned("message"),
+    sends(reply({ threadRoot: { ...ROOT, clientId: "c-0043" } }), "theoDevice"),
+    { before: [MINA_STARTS] },
+  ),
+  hosted(
+    "a stale head, from before the author came",
+    unsigned("message"),
+    sends(message({ head: headOf(held(2)) }), "theoDevice"),
+  ),
+  hosted(
+    "a head the host does not have yet",
+    { refused: "log_out_of_order", why: { seq: 3 } },
+    POSTED,
+    { log: held(3) },
+  ),
+  hosted(
+    "a head of another history",
+    { refused: "log_conflict", why: headOf(held(4)) },
+    sends(message({ head: FORKED }), "theoDevice"),
+  ),
+  hosted("a removed author", { refused: "revoked", why: { proof: theoIsRemoved[4] } }, POSTED, {
+    log: theoIsRemoved,
+  }),
+  hosted("a forged edit", unsigned("edit"), sends(edit(), "zoeDevice"), {
+    before: [POSTED],
+  }),
+  hosted(
+    "another text than was signed for the edit",
+    unsigned("edit"),
+    sends(edit(), "theoDevice", { body: "Never mind." }),
+    { before: [POSTED] },
+  ),
+  hosted(
+    "an edit that skips a version",
+    { refused: "edit_out_of_order", why: { revision: 0 } },
+    sends(edit({ revision: 2 }), "theoDevice"),
+    { before: [POSTED] },
+  ),
+  hosted("a forged deletion", unsigned("delete"), sends(deletion({ revision: 1 }), "zoeDevice"), {
+    before: [POSTED],
+  }),
+  hosted(
+    "a deletion of a version that is no longer the newest",
+    { refused: "edit_out_of_order", why: { revision: 1 } },
+    sends(deletion({ revision: 1 }), "theoDevice"),
+    { before: [POSTED, sends(edit(), "theoDevice")] },
+  ),
+];
+
 const proof = (name, log, gone, entry, result, before = []) => ({
   case: name,
   before: before.map(headHash),
@@ -1541,9 +1773,14 @@ const signedAgain = branch(held(2), [
   [admits("mina", "theo", "member"), "mina"],
   [removes("mina", "theo"), "mina"],
 ]);
+// The host went back to entry 3. Someone else was let in, and Theo was removed.
+const removedElsewhere = branch(held(3), [
+  [admitsEve("mina"), "mina"],
+  [removes("ada", "theo"), "ada"],
+]);
 const REMOVALS = [
   proof("an owner's removal, next in the log", 5, "ada", LOG[5], true),
-  proof("the same, with entries between that the app was not shown", 3, "ada", LOG[5], true),
+  proof("the same, with entries between that the app was not shown", 3, "ada", LOG[5], false),
   proof("a removal the log already has", 6, "ada", LOG[5], true),
   proof("a removal by an owner", 4, "zoe", adaRemovesZoe, true),
   proof("the same, by an owner the app has seen go", 4, "zoe", adaRemovesZoe, false, [held(6)]),
@@ -1570,6 +1807,24 @@ const REMOVALS = [
     held(2),
     "theo",
     signedAgain[3],
+    false,
+    [held(4)],
+  ),
+  proof("the same, once the app has read that log", signedAgain, "theo", signedAgain[3], true, [
+    held(4),
+  ]),
+  proof(
+    "a removal with the next number that follows another entry than the newest",
+    4,
+    "theo",
+    removedElsewhere[4],
+    false,
+  ),
+  proof(
+    "the same, once the app follows the log the host went back to",
+    removedElsewhere,
+    "theo",
+    removedElsewhere[4],
     true,
     [held(4)],
   ),
@@ -1752,7 +2007,6 @@ const INTRODUCTIONS = [
   introduced("an entry that is no certificate", [LOG[0], LOG[5]], invite(), null),
 ];
 
-const MINAS_DEVICE = device(memberDevice("mina"), "mina");
 const answered = (name, result, overrides = {}) => {
   const { by, certificate, signer, join, random } = {
     by: "mina",
@@ -1863,6 +2117,8 @@ const identityVectors = () => {
     entries: ENTRIES,
     readings: READINGS,
     messages: MESSAGES,
+    devices: [MINAS_DEVICE, THEOS_DEVICE],
+    hosted: HOSTED,
     removals: REMOVALS,
     introductions: INTRODUCTIONS,
     invites: INVITES,

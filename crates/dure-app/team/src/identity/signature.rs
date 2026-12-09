@@ -10,7 +10,7 @@ use super::input::{Purpose, sha256};
 use super::log::LogHead;
 use super::statement::{NotSigned, sign};
 use super::{IdentityKeys, PublicKey, Signature, SigningInput};
-use crate::conversation::{Conversation, ConversationKind, Visibility};
+use crate::conversation::{Conversation, ConversationKind, Message, Visibility};
 use crate::id::{ClientId, DeviceId, OrgId, PrincipalId, ResourceId};
 
 /// A message, by the part of it that its author signed.
@@ -23,6 +23,69 @@ pub struct MessageName {
     pub device: DeviceId,
     pub client_id: ClientId,
 }
+
+impl MessageName {
+    /// The name of a message. `None` for one that nobody signs.
+    pub fn of(message: &Message) -> Option<Self> {
+        Some(Self {
+            principal: message.author.clone(),
+            device: message.device.clone()?,
+            client_id: message.client_id.clone(),
+        })
+    }
+}
+
+/// What a reply names the message by that its thread began with. Nobody can
+/// move it out of the thread then, or into another.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RootName {
+    /// The author: a person, or an agent.
+    pub principal: PrincipalId,
+    /// The device that posted it. `None` for a message that nobody signs, as
+    /// an agent's: its author and its client id name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceId>,
+    pub client_id: ClientId,
+}
+
+impl RootName {
+    /// The name of any message, for what replies to it.
+    pub fn of(message: &Message) -> Self {
+        Self {
+            principal: message.author.clone(),
+            device: message.device.clone(),
+            client_id: message.client_id.clone(),
+        }
+    }
+
+    /// A message that is signed is named by three parts, and one that is not
+    /// by two. Ids are the host's to give and may look like a label, so it is
+    /// not the label alone that tells the two apart: each part is written
+    /// with its length, and nothing reads as both.
+    fn sign_into(&self, input: SigningInput) -> SigningInput {
+        let (principal, client_id) = (self.principal.as_str(), self.client_id.as_str());
+        input.tuple(|name| match &self.device {
+            Some(device) => name.text(principal).text(device.as_str()).text(client_id),
+            None => name
+                .text(UNSIGNED_ROOT)
+                .tuple(|whose| whose.text(principal).text(client_id)),
+        })
+    }
+}
+
+impl From<MessageName> for RootName {
+    fn from(name: MessageName) -> Self {
+        Self {
+            principal: name.principal,
+            device: Some(name.device),
+            client_id: name.client_id,
+        }
+    }
+}
+
+/// What the name of a message that nobody signs begins with.
+const UNSIGNED_ROOT: &str = "dure-team-unsigned-root:1";
 
 /// Where a message was written, as the author's app showed it. A
 /// conversation's id is the host's, so what sort of conversation it was is
@@ -64,6 +127,13 @@ impl<'a> Place<'a> {
         }
     }
 
+    /// The conversation it is.
+    pub fn conversation(&self) -> &'a ResourceId {
+        match self {
+            Self::Channel { conversation, .. } | Self::Dm { conversation, .. } => conversation,
+        }
+    }
+
     /// Whether `author` can have written there. A direct conversation is
     /// between two people, and its author is one of them.
     fn is_open_to(&self, author: &PrincipalId) -> bool {
@@ -73,7 +143,9 @@ impl<'a> Place<'a> {
         }
     }
 
-    fn sign_into(self, input: SigningInput) -> SigningInput {
+    /// `None` for a visibility this build does not know: what it was called
+    /// is not kept, so there is nothing to sign or check.
+    fn sign_into(self, input: SigningInput) -> Option<SigningInput> {
         let (conversation, kind, visibility, parties): (_, _, _, &[PrincipalId]) = match self {
             Self::Channel {
                 conversation,
@@ -87,12 +159,15 @@ impl<'a> Place<'a> {
         let visibility = match visibility {
             Visibility::Open => "open",
             Visibility::Private => "private",
+            Visibility::Unknown => return None,
         };
-        input
-            .text(conversation.as_str())
-            .text(kind)
-            .text(visibility)
-            .set(parties.iter().map(PrincipalId::as_str))
+        Some(
+            input
+                .text(conversation.as_str())
+                .text(kind)
+                .text(visibility)
+                .set(parties.iter().map(PrincipalId::as_str)),
+        )
     }
 }
 
@@ -106,9 +181,8 @@ pub struct Written<'a> {
     /// The newest entry of the membership log that the author's app held
     /// when it signed.
     pub head: LogHead,
-    /// The top-level message of the thread this one replies in, as that
-    /// message's author signed it.
-    pub thread_root: Option<&'a MessageName>,
+    /// The top-level message of the thread this one replies in.
+    pub thread_root: Option<&'a RootName>,
     /// What it says. Nothing, once it was deleted.
     pub content: Option<Content<'a>>,
 }
@@ -160,7 +234,8 @@ pub struct MessageSignature {
 
 impl Written<'_> {
     /// What the author signs for this version. `None` when the two
-    /// contradict each other. A message as it was posted is signed by the
+    /// contradict each other, and for a channel of a visibility this build
+    /// does not know. A message as it was posted is signed by the
     /// device that posted it. An edit has its time and what the message now
     /// says. A deletion has its time, and the message says nothing. The
     /// author of a direct message is one of its two parties.
@@ -175,24 +250,20 @@ impl Written<'_> {
                 .text(organization.as_str())
                 .text(name.principal.as_str());
             let input = place
-                .sign_into(input)
+                .sign_into(input)?
                 .tuple(|head| head.number(self.head.seq).bytes(self.head.hash.as_bytes()));
-            match self.thread_root {
+            Some(match self.thread_root {
                 None => input.absent(),
-                Some(root) => input.tuple(|tuple| {
-                    tuple
-                        .text(root.principal.as_str())
-                        .text(root.device.as_str())
-                        .text(root.client_id.as_str())
-                }),
-            }
+                Some(root) => root.sign_into(input),
+            })
         };
         // A change names the message it is on, and counts up.
         let change = |purpose| {
-            start(purpose)
+            let input = start(purpose)?
                 .text(name.device.as_str())
                 .text(name.client_id.as_str())
-                .number(version.revision)
+                .number(version.revision);
+            Some(input)
         };
         let says = |input: SigningInput, content: &Content<'_>| {
             input
@@ -206,19 +277,19 @@ impl Written<'_> {
             &self.content,
         ) {
             (0, None, None, Some(content)) if version.by == name.device => {
-                let input = start(Purpose::Message)
+                let input = start(Purpose::Message)?
                     .text(name.client_id.as_str())
                     .number(content.sent_at_ms);
                 Some(says(input, content))
             }
             (1.., Some(edited_at_ms), None, Some(content)) => {
-                let input = change(Purpose::Edit)
+                let input = change(Purpose::Edit)?
                     .number(content.sent_at_ms)
                     .number(edited_at_ms);
                 Some(says(input, content))
             }
             (1.., None, Some(deleted_at_ms), None) => {
-                Some(change(Purpose::Delete).number(deleted_at_ms))
+                Some(change(Purpose::Delete)?.number(deleted_at_ms))
             }
             _ => None,
         }
@@ -234,5 +305,42 @@ impl Written<'_> {
     ) -> Result<MessageSignature, NotSigned> {
         let value = sign(self.signing_input(organization, &version), keys, key)?;
         Ok(MessageSignature { version, value })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a newer client called it is not kept, so nobody could check it.
+    #[test]
+    fn a_message_in_a_channel_of_a_visibility_this_build_does_not_know_has_no_signed_form() {
+        let device = DeviceId::new("mdev-theo1").expect("valid");
+        let name = MessageName {
+            principal: PrincipalId::new("prn-theo").expect("valid"),
+            device: device.clone(),
+            client_id: ClientId::new("c-0001").expect("valid"),
+        };
+        let channel = ResourceId::new("design").expect("valid");
+        let organization = OrgId::new("org-harbor").expect("valid");
+        let signed_in = |visibility| {
+            let written = Written {
+                name: &name,
+                place: Place::Channel {
+                    conversation: &channel,
+                    visibility,
+                },
+                head: LogHead::START,
+                thread_root: None,
+                content: Some(Content {
+                    sent_at_ms: 1,
+                    body: "hello",
+                    mentions: &[],
+                }),
+            };
+            written.signing_input(&organization, &Version::posted(device.clone()))
+        };
+        assert!(signed_in(Visibility::Private).is_some());
+        assert!(signed_in(Visibility::Unknown).is_none());
     }
 }

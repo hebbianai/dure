@@ -10,16 +10,18 @@
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use dure_phone_hub::catalog::{serialized_name, HubCatalogEntry};
 use dure_phone_hub::conversation::LocalConversations;
-use dure_phone_hub::host::{ChatAgents, LocalBox, RemoteBoxes, RemoteGateway};
+use dure_phone_hub::host::{ChatAgents, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::push::PushService;
 use dure_phone_hub::server::LocalSessions;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
-use hmux_ssh_transport::{RemoteCatalogSession, SshExecDialer};
+use hmux_ssh_transport::{
+    RemoteCatalogSession, SshExecDialer, SshTransportError, SshTransportHalves,
+};
 use serde_json::Value;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// This desktop: its own box and the remote boxes it was given.
 pub struct ThisDesktop;
@@ -48,8 +50,8 @@ impl LocalBox for ThisDesktop {
 }
 
 impl RemoteBoxes for ThisDesktop {
-    fn catalog(&self, host: &RemoteHost) -> Result<Vec<HubCatalogEntry>, String> {
-        let sessions = crate::remote_hmux::hub_remote_catalog(host)?;
+    fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        let sessions = crate::remote_hmux::hub_remote_catalog(host, within)?;
         Ok(sessions
             .iter()
             .map(|session| remote_entry_from(session, &host.id, &host.name))
@@ -58,13 +60,29 @@ impl RemoteBoxes for ThisDesktop {
 
     fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
         let config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
-        let ssh = SshExecDialer::open_halves(config).map_err(|error| error.to_string())?;
-        Ok(RemoteGateway {
-            reader: Box::new(ssh.reader),
-            writer: Box::new(ssh.writer),
-            interrupt: ssh.interrupt,
-        })
+        opened(SshExecDialer::open_halves(config))
     }
+}
+
+/// Open a remote box's gateway within `within`, for a hub that says how long it
+/// waits.
+pub(super) fn gateway_within(
+    host: &RemoteHost,
+    writable: bool,
+    within: Duration,
+) -> Result<RemoteGateway, String> {
+    let until = Instant::now() + within;
+    let config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
+    opened(SshExecDialer::open_halves_before(config, until))
+}
+
+fn opened(ssh: Result<SshTransportHalves, SshTransportError>) -> Result<RemoteGateway, String> {
+    let ssh = ssh.map_err(|error| error.to_string())?;
+    Ok(RemoteGateway {
+        reader: Box::new(ssh.reader),
+        writer: Box::new(ssh.writer),
+        interrupt: ssh.interrupt,
+    })
 }
 
 /// A remote host's session. Its conversation is not served yet
@@ -115,6 +133,8 @@ pub fn local_sessions(
         layout,
         local: Arc::new(ThisDesktop),
         remotes: Arc::new(ThisDesktop),
+        // The screen seats every agent this desktop knows.
+        unplaced: Arc::new(NoUnplacedAgents),
     }
 }
 

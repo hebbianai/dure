@@ -15,16 +15,16 @@ use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::relay::{
     MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayAnswer, RelayChallenge, RelayControlEvent,
     RelayHello, RelayProof, RelayRejection, RelayRole, RelayUnavailable, decode_nonce,
-    encode_bytes, registration_transcript,
+    encode_bytes, encode_nonce, registration_transcript,
 };
 use dure_hub_protocol::{fingerprint, hello};
-use dure_relay::{PAIR_TIMEOUT, Relay, RelayLimits, serve};
+use dure_relay::{DialRate, PAIR_TIMEOUT, Relay, RelayLimits, Sources, serve};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::process::{Command, Stdio};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
@@ -53,9 +53,14 @@ fn start_relay() -> String {
 
 /// A relay with these limits, and a handle to look at its registrations.
 fn start_relay_with(limits: RelayLimits) -> (String, Arc<Relay>) {
+    start(Relay::with_limits(limits))
+}
+
+/// Serve `relay` on a loopback port of its own.
+fn start(relay: Relay) -> (String, Arc<Relay>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("바인드");
     let endpoint = listener.local_addr().expect("주소").to_string();
-    let relay = Arc::new(Relay::with_limits(limits));
+    let relay = Arc::new(relay);
     let served = Arc::clone(&relay);
     thread::spawn(move || serve(&listener, &served));
     (endpoint, relay)
@@ -171,21 +176,45 @@ fn spawn_hub(
             let RelayControlEvent::Incoming { connection_id } = event else {
                 continue;
             };
-            let mut data = connect(
-                &relay_endpoint,
-                RelayRole::HubData,
-                &server_id,
-                Some(connection_id),
-            );
+            let (relay_endpoint, server_id) = (relay_endpoint.clone(), server_id.clone());
             let serve = Arc::clone(&serve);
-            thread::spawn(move || {
-                let paired: RelayAnswer = read_frame(&mut data).expect("paired");
-                assert_eq!(paired, RelayAnswer::Paired);
-                // Bytes from here on.
-                serve(data);
-            });
+            thread::spawn(move || serve(accept(&relay_endpoint, &server_id, connection_id)));
         }
     });
+}
+
+/// The `connection_id` of the next client the relay announces on `control`.
+fn announced(control: &mut TcpStream) -> String {
+    let event: RelayControlEvent = read_frame(control).expect("an announcement");
+    let RelayControlEvent::Incoming { connection_id } = event else {
+        panic!("expected a client, not {event:?}");
+    };
+    connection_id
+}
+
+/// Take an announced client, as its hub. Bytes from here on.
+fn accept(relay_endpoint: &str, server_id: &str, connection_id: String) -> TcpStream {
+    let mut data = connect(
+        relay_endpoint,
+        RelayRole::HubData,
+        server_id,
+        Some(connection_id),
+    );
+    let paired: RelayAnswer = read_frame(&mut data).expect("paired");
+    assert_eq!(paired, RelayAnswer::Paired);
+    data
+}
+
+/// Decline an announced client as `server_id`. `true` when the relay closed
+/// the connection without a word, which it does whatever the decline named.
+fn decline(relay_endpoint: &str, server_id: &str, connection_id: &str) -> bool {
+    let mut declining = connect(
+        relay_endpoint,
+        RelayRole::HubDecline,
+        server_id,
+        Some(connection_id.to_string()),
+    );
+    closed_within(&mut declining, Duration::from_secs(5))
 }
 
 /// A hub that serves its phones over real TLS.
@@ -390,44 +419,103 @@ fn an_unknown_server_and_an_offline_server_are_told_apart() {
     );
 }
 
-/// A hub answers an announced client with a role this relay does not serve:
-/// declining, which it does not answer yet, or one from a later build. The
-/// client must not be told it is joined to a hub, and gets the timeout it gets
-/// from a hub that says nothing.
+/// A hub answers an announced client with a role from a later build. The client
+/// must not be told it is joined to a hub, and gets the timeout it gets from a
+/// hub that says nothing.
 #[test]
 fn a_role_this_relay_does_not_serve_leaves_the_client_to_its_timeout() {
-    let cases = ["hub_decline", "a_role_from_a_later_build"].map(|role| {
-        thread::spawn(move || {
-            let relay = start_relay();
-            let mut control = register_control(&relay, "server-role", &hub_identity());
-            let endpoint = relay.clone();
-            let hub = thread::spawn(move || {
-                let event: RelayControlEvent = read_frame(&mut control).expect("an announcement");
-                let RelayControlEvent::Incoming { connection_id } = event else {
-                    panic!("{event:?}");
-                };
-                let mut answer = TcpStream::connect(&endpoint).expect("the relay");
-                write_frame(
-                    &mut answer,
-                    &serde_json::json!({
-                        "relay_protocol_version": RELAY_PROTOCOL_VERSION,
-                        "role": role,
-                        "server_id": "server-role",
-                        "connection_id": connection_id,
-                    }),
-                );
-                // Registered until the client has its answer.
-                (control, answer)
-            });
-            let (_client, answer) = phone_hello(&relay, "server-role");
-            hub.join().expect("the hub answered");
-            let reason = RelayUnavailable::Timeout;
-            assert_eq!(answer, RelayAnswer::Unavailable { reason }, "{role}");
-        })
-    });
-    for case in cases {
-        case.join().expect("the client was told");
+    let relay = start_relay();
+    let mut control = register_control(&relay, "server-role", &hub_identity());
+    let mut client = dial(&relay, "server-role");
+    let mut later_build = TcpStream::connect(&relay).expect("the relay");
+    write_frame(
+        &mut later_build,
+        &serde_json::json!({
+            "relay_protocol_version": RELAY_PROTOCOL_VERSION,
+            "role": "a_role_from_a_later_build",
+            "server_id": "server-role",
+            "connection_id": announced(&mut control),
+        }),
+    );
+
+    let answer: RelayAnswer = read_frame(&mut client).expect("an answer");
+    let reason = RelayUnavailable::Timeout;
+    assert_eq!(answer, RelayAnswer::Unavailable { reason });
+}
+
+/// A hub that won't serve a client has the relay tell it `busy` at once, and the
+/// client's place is free again.
+#[test]
+fn a_client_its_hub_declines_is_told_busy_at_once() {
+    let (endpoint, _) = start_relay_with(clients_per_server(1));
+    let mut control = register_control(&endpoint, "server-declines", &hub_identity());
+    let mut declined = dial(&endpoint, "server-declines");
+    let asked = Instant::now();
+
+    let connection_id = announced(&mut control);
+    assert!(
+        decline(&endpoint, "server-declines", &connection_id),
+        "the relay answered the hub"
+    );
+    let answer: RelayAnswer = read_frame(&mut declined).expect("an answer");
+    assert_eq!(answer, BUSY);
+    assert!(asked.elapsed() < PAIR_TIMEOUT, "the answer came too late");
+    assert!(closed_within(&mut declined, Duration::from_secs(5)));
+
+    let mut next = dial(&endpoint, "server-declines");
+    let _hub_end = accept(&endpoint, "server-declines", announced(&mut control));
+    let answer: RelayAnswer = read_frame(&mut next).expect("an answer");
+    assert_eq!(answer, RelayAnswer::Paired);
+}
+
+/// A decline is taken once, for a client that waits, under the server it was
+/// announced on. A guessed id, the waiting client's id under another server, or
+/// a decline replayed after its client was answered changes nothing, and the
+/// relay says nothing that tells it apart from one it took.
+#[test]
+fn a_guessed_mismatched_or_replayed_decline_changes_nothing() {
+    let endpoint = start_relay();
+    let mut control = register_control(&endpoint, "server-target", &hub_identity());
+
+    let mut phone = dial(&endpoint, "server-target");
+    let accepted = announced(&mut control);
+    let mut hub_end = accept(&endpoint, "server-target", accepted.clone());
+    let paired: RelayAnswer = read_frame(&mut phone).expect("an answer");
+    assert_eq!(paired, RelayAnswer::Paired);
+
+    let mut declined = dial(&endpoint, "server-target");
+    let refused = announced(&mut control);
+    assert!(decline(&endpoint, "server-target", &refused));
+    assert_eq!(
+        read_frame::<RelayAnswer>(&mut declined).expect("busy"),
+        BUSY
+    );
+
+    let mut waiting = dial(&endpoint, "server-target");
+    let current = announced(&mut control);
+    let guessed = encode_nonce(&[0x5a; 16]);
+    for (server_id, connection_id) in [
+        ("server-target", guessed.as_str()),
+        ("server-other", current.as_str()),
+        ("server-target", accepted.as_str()),
+        ("server-target", refused.as_str()),
+    ] {
+        assert!(
+            decline(&endpoint, server_id, connection_id),
+            "the relay answered a decline of {connection_id} on {server_id}"
+        );
     }
+
+    hub_end.write_all(b"still").expect("the hub's side is open");
+    let mut heard = [0u8; 5];
+    phone.read_exact(&mut heard).expect("the pair lives on");
+    let _taken = accept(&endpoint, "server-target", current);
+    let answer: RelayAnswer = read_frame(&mut waiting).expect("an answer");
+    assert_eq!(
+        answer,
+        RelayAnswer::Paired,
+        "a decline for no waiting client was taken"
+    );
 }
 
 /// 인증서만 베낀 쪽은 그 `server_id` 를 차지하지 못한다.
@@ -569,8 +657,7 @@ fn a_server_full_of_waiting_clients_turns_the_next_one_away_at_once() {
         dial(&endpoint, "server-waiting"),
     ];
     for _ in &waiting {
-        let event: RelayControlEvent = read_frame(&mut control).expect("incoming");
-        assert!(matches!(event, RelayControlEvent::Incoming { .. }));
+        announced(&mut control);
     }
 
     let asked = Instant::now();
@@ -680,7 +767,11 @@ fn a_client_that_pings_outlives_the_idle_limit() {
 
 /// Whether the relay has closed `stream`, after waiting `wait` for it.
 fn closed_within(stream: &mut TcpStream, wait: Duration) -> bool {
-    stream.set_read_timeout(Some(wait)).expect("deadline");
+    // macOS refuses a timeout on a socket its peer has closed.
+    match stream.set_read_timeout(Some(wait)) {
+        Err(error) if error.kind() == ErrorKind::InvalidInput => return true,
+        set => set.expect("deadline"),
+    }
     match stream.read(&mut [0u8; 1]) {
         Ok(read) => read == 0,
         Err(error) => !matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
@@ -767,20 +858,9 @@ fn a_control_connection_the_relay_gives_up_is_closed_while_its_pair_lives() {
     let (endpoint, relay) = start_relay_with(RelayLimits::default());
     let mut control = register_control(&endpoint, "server-given-up", &hub_identity());
     let mut phone = dial(&endpoint, "server-given-up");
-    let event: RelayControlEvent = read_frame(&mut control).expect("incoming");
-    let RelayControlEvent::Incoming { connection_id } = event else {
-        panic!("expected a client, not {event:?}");
-    };
-    let mut hub_end = connect(
-        &endpoint,
-        RelayRole::HubData,
-        "server-given-up",
-        Some(connection_id),
-    );
-    for end in [&mut phone, &mut hub_end] {
-        let answer: RelayAnswer = read_frame(end).expect("paired");
-        assert_eq!(answer, RelayAnswer::Paired);
-    }
+    let mut hub_end = accept(&endpoint, "server-given-up", announced(&mut control));
+    let answer: RelayAnswer = read_frame(&mut phone).expect("paired");
+    assert_eq!(answer, RelayAnswer::Paired);
 
     // A hub has nothing to say here, so this ends the connection.
     control.write_all(b"?").expect("writes");
@@ -844,33 +924,212 @@ fn a_quiet_control_connection_is_pinged_until_it_ends() {
     assert!(wait_until(|| relay.live_hub_count() == 0));
 }
 
+/// The relay's own binary, running until it is dropped.
+struct Binary(Child);
+
+impl Drop for Binary {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The relay's own binary on a loopback port, with `env` set.
+fn binary(env: &[(&str, &str)]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dure-relay"));
+    command
+        .env("DURE_RELAY_ADDRESS", "127.0.0.1")
+        .env("DURE_RELAY_PORT", "0")
+        .env_remove("DURE_RELAY_PROXY_PROTOCOL")
+        .envs(env.iter().copied())
+        .stderr(Stdio::null());
+    command
+}
+
+/// The relay's own binary, started with `env` set, and where it listens.
+fn start_binary(env: &[(&str, &str)]) -> (Binary, String) {
+    let mut relay = binary(env)
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("starts the relay");
+    let stdout = relay.stdout.take().expect("stdout");
+    let relay = Binary(relay);
+    let mut started = String::new();
+    BufReader::new(stdout)
+        .read_line(&mut started)
+        .expect("the relay says where it listens");
+    let endpoint = started.split_whitespace().nth(1).expect("an address");
+    (relay, endpoint.to_string())
+}
+
 /// Where the system gives no thread for a connection, that connection ends and
 /// the relay goes on. No system has a stack of this size to give.
 #[test]
 fn a_connection_without_a_thread_is_dropped_and_the_relay_goes_on() {
-    let mut relay = Command::new(env!("CARGO_BIN_EXE_dure-relay"))
-        .env("DURE_RELAY_ADDRESS", "127.0.0.1")
-        .env("DURE_RELAY_PORT", "0")
-        .env("RUST_MIN_STACK", (1u64 << 50).to_string())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("starts the relay");
-    let mut started = String::new();
-    BufReader::new(relay.stdout.take().expect("stdout"))
-        .read_line(&mut started)
-        .expect("the relay says where it listens");
-    let endpoint = started.split_whitespace().nth(1).expect("an address");
+    let no_such_stack = (1u64 << 50).to_string();
+    let (_relay, endpoint) = start_binary(&[("RUST_MIN_STACK", &no_such_stack)]);
 
     let dropped = (0..3).all(|_| {
-        TcpStream::connect(endpoint)
+        TcpStream::connect(&endpoint)
             .is_ok_and(|mut stream| closed_within(&mut stream, Duration::from_secs(5)))
     });
-    let _ = relay.kill();
-    let _ = relay.wait();
 
     assert!(
         dropped,
         "the relay stopped, or kept a connection without a thread"
     );
+}
+
+const UNKNOWN: RelayAnswer = RelayAnswer::Unavailable {
+    reason: RelayUnavailable::Unknown,
+};
+
+/// Addresses for documentation, standing in for three places on the internet.
+const HUB_SOURCE: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 1);
+const STRANGER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 66);
+const MEMBER: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 7);
+
+/// What a proxy writes first on a connection from `source`: a PROXY protocol
+/// version 2 header for TCP over IPv4.
+fn proxy_header(source: Ipv4Addr) -> Vec<u8> {
+    let mut header = b"\r\n\r\n\0\r\nQUIT\n".to_vec();
+    header.extend([0x21, 0x11, 0, 12]);
+    header.extend(source.octets());
+    header.extend(Ipv4Addr::LOCALHOST.octets());
+    header.extend([0xC7, 0x38, 0x22, 0x53]);
+    header
+}
+
+/// A proxy in front of the relay at `relay_endpoint`, as the deployed relay
+/// has: whatever dials the returned endpoint reaches the relay as `source`.
+fn proxy_from(relay_endpoint: &str, source: Ipv4Addr) -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("binds");
+    let endpoint = listener.local_addr().expect("address").to_string();
+    let relay_endpoint = relay_endpoint.to_string();
+    thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let mut relay = TcpStream::connect(&relay_endpoint).expect("reaches the relay");
+            relay.write_all(&proxy_header(source)).expect("the header");
+            let client_reads = client.try_clone().expect("a second handle");
+            let relay_reads = relay.try_clone().expect("a second handle");
+            thread::spawn(move || forward(client_reads, relay));
+            thread::spawn(move || forward(relay_reads, client));
+        }
+    });
+    endpoint
+}
+
+/// One direction of a proxied connection. When it ends, so does the other.
+fn forward(mut from: TcpStream, mut to: TcpStream) {
+    let _ = std::io::copy(&mut from, &mut to);
+    let _ = to.shutdown(Shutdown::Both);
+}
+
+/// The next client the relay tells a hub's `control` of.
+fn next_incoming(control: &mut TcpStream) -> String {
+    loop {
+        match read_frame(control).expect("an announcement") {
+            RelayControlEvent::Incoming { connection_id } => return connection_id,
+            RelayControlEvent::Ping => {}
+            event => panic!("{event:?}"),
+        }
+    }
+}
+
+/// A source that keeps dialling one server is turned away once its burst is
+/// spent, and the hub never hears of those dials. A member who dials from
+/// another source is still put through.
+#[test]
+fn a_flood_from_one_source_leaves_a_member_from_another_put_through() {
+    let (relay, _) = start(
+        Relay::with_limits(RelayLimits {
+            dial_rate: DialRate {
+                burst: 3,
+                every: Duration::from_secs(3600),
+            },
+            ..RelayLimits::default()
+        })
+        .with_sources(Sources::ProxyHeader),
+    );
+    let hub = proxy_from(&relay, HUB_SOURCE);
+    let mut control = register_control(&hub, "server-flooded", &hub_identity());
+    control
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("deadline");
+    let stranger = proxy_from(&relay, STRANGER);
+
+    let _waiting: Vec<_> = (0..3)
+        .map(|_| {
+            let waiting = dial(&stranger, "server-flooded");
+            next_incoming(&mut control);
+            waiting
+        })
+        .collect();
+    let (_, over_the_rate) = phone_hello(&stranger, "server-flooded");
+    let mut member = dial(&proxy_from(&relay, MEMBER), "server-flooded");
+    // The next client the hub hears of is the member.
+    let connection_id = next_incoming(&mut control);
+    let mut hub_end = connect(
+        &hub,
+        RelayRole::HubData,
+        "server-flooded",
+        Some(connection_id),
+    );
+
+    assert_eq!(over_the_rate, BUSY);
+    let paired: RelayAnswer = read_frame(&mut member).expect("the member's answer");
+    assert_eq!(paired, RelayAnswer::Paired);
+    let paired: RelayAnswer = read_frame(&mut hub_end).expect("the hub's answer");
+    assert_eq!(paired, RelayAnswer::Paired);
+}
+
+/// Told that a proxy stands in front of it, the relay reads the proxy's header
+/// first, and closes a connection that comes around the proxy without one.
+/// Otherwise a header is not read: anyone could write one, naming any source.
+#[test]
+fn the_relay_reads_a_proxy_header_only_when_told_to() {
+    let (_behind, behind_a_proxy) = start_binary(&[("DURE_RELAY_PROXY_PROTOCOL", "v2")]);
+    let (_facing, facing_clients) = start_binary(&[]);
+
+    let (_, through_the_proxy) =
+        phone_hello(&proxy_from(&behind_a_proxy, STRANGER), "never-registered");
+    let (_, direct) = phone_hello(&facing_clients, "never-registered");
+    // Not `dial`: its timeout could come after the relay closed the connection.
+    let mut around_the_proxy =
+        connect(&behind_a_proxy, RelayRole::Client, "never-registered", None);
+    let mut with_a_written_header = connect(
+        &proxy_from(&facing_clients, STRANGER),
+        RelayRole::Client,
+        "never-registered",
+        None,
+    );
+
+    assert_eq!(through_the_proxy, UNKNOWN);
+    assert_eq!(direct, UNKNOWN);
+    assert!(closed_within(&mut around_the_proxy, Duration::from_secs(5)));
+    assert!(closed_within(
+        &mut with_a_written_header,
+        Duration::from_secs(5)
+    ));
+}
+
+#[test]
+fn a_proxy_setting_the_relay_does_not_know_stops_it_before_it_listens() {
+    let mut relay = Binary(
+        binary(&[("DURE_RELAY_PROXY_PROTOCOL", "v1")])
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("starts the relay"),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let exited = loop {
+        let exited = relay.0.try_wait().expect("the relay's state");
+        if exited.is_some() || Instant::now() > deadline {
+            break exited;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+
+    assert!(exited.is_some_and(|status| !status.success()), "{exited:?}");
 }

@@ -1,6 +1,8 @@
 //! Alerts: what a person chose, who a message alerts, and deciding each
 //! alert again at the moment it is sent.
 
+use serde::{Deserialize, Serialize};
+
 use super::decide::Draft;
 use super::{Allowed, Change, Host, Refusal, Reply};
 use crate::admission::{MEMBER_ALERTS, MEMBER_RELAY_ALERTS, Paid, reach_used};
@@ -15,8 +17,10 @@ use crate::policy::{Actor, Context};
 
 /// What a person chose that holds everywhere: what alerts them where they
 /// chose nothing else, and whom they muted.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Chosen {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<NotificationPref>,
     pub muted: Vec<PrincipalId>,
 }

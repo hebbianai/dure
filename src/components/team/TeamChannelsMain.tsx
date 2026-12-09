@@ -5,6 +5,7 @@ import { useChatContentTypography } from "@/components/agents/chat/useChatConten
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
+import { TeamMemoryNotice } from "@/components/team/TeamMemoryNotice";
 import { TeamMemberList } from "@/components/team/TeamMemberList";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { PANEL_REPLACES_CONVERSATION } from "@/components/team/TeamSidePanel";
@@ -178,6 +179,28 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
  * timeline and composer, and the thread or member list beside it; or, in
  * an organization with no conversations yet, the way to start one. */
 export function TeamChannelsMain() {
+	const { organization } = useChannelsSelection();
+	const broken = organization?.memoryBroken;
+	// The one line about this app's own record heads whatever shows. The
+	// tree stays the same with or without it, so a reset keeps the draft,
+	// the scroll and the open thread.
+	return (
+		<div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+			{organization && broken && (
+				<TeamMemoryNotice
+					organization={organization.id}
+					name={organization.name}
+					prompt={broken.prompt}
+				/>
+			)}
+			<div className="flex min-h-0 min-w-0 flex-1">
+				<ChannelsMainContent />
+			</div>
+		</div>
+	);
+}
+
+function ChannelsMainContent() {
 	const { organization, selected, setCreatingChannel } = useChannelsSelection();
 	const may = organizationControls(organization?.granted ?? []);
 	if (!selected) {

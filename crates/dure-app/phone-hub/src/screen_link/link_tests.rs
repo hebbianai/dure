@@ -9,6 +9,7 @@ use crate::layout::{LayoutState, SidebarLayout};
 use crate::roundtrip::Deliver;
 use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::{Observation, Route, Snapshot, TerminalWidths};
+use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+
+/// What the screen reaches over SSH: remote boxes, and chats on other backends.
+#[path = "reach_tests.rs"]
+mod reach;
 
 /// A kind of round trip that only these tests have.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,7 +68,12 @@ impl Recorded {
 
 impl Published for Recorded {
     fn layout(&self, layout: SidebarLayout) {
-        self.add(format!("layout {}", layout.desktop_order.join(",")));
+        let boxes: String = layout
+            .remote_hosts
+            .iter()
+            .map(|host| format!(" {}", serde_json::to_string(host).unwrap()))
+            .collect();
+        self.add(format!("layout {}{boxes}", layout.desktop_order.join(",")));
     }
 
     fn launch_offer(&self, offer: HubLaunchOffer) {
@@ -139,11 +149,20 @@ impl Hub {
 
     /// A control stream a test speaks on itself.
     fn control(&self, channel: &str, generation: &str) -> (UnixStream, Greeting) {
+        self.control_serving(channel, generation, Probe::PREFIX)
+    }
+
+    fn control_serving(
+        &self,
+        channel: &str,
+        generation: &str,
+        serves: &str,
+    ) -> (UnixStream, Greeting) {
         let mut stream = UnixStream::connect(&self.path).unwrap();
         let hello = wire::encode_hello(Stream::Control {
             channel: channel.into(),
             generation: generation.into(),
-            serves: vec![Probe::PREFIX.into()],
+            serves: vec![serves.into()],
         })
         .unwrap();
         stream.write_all(&hello).unwrap();
@@ -202,6 +221,10 @@ impl<F: Fn(UnixStream) + Send + Sync + 'static> Answers for Answering<F> {
     fn answer(&self, serves: &str, stream: UnixStream) {
         assert_eq!(serves, Probe::PREFIX);
         (self.answer)(stream);
+    }
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        panic!("no test of the link itself lists a remote box")
     }
 
     fn terminal_widths(&self, snapshot: Snapshot) {
@@ -361,6 +384,48 @@ fn each_attachment_is_told_what_the_main_window_published_so_far() {
     desktop.publish_launch_offer(&offer, HubLaunchOffer::published(Vec::new(), Vec::new()));
     let _second = attach();
     told(&["layout Later", "offer true"]);
+}
+
+/// The hub names a remote box by its id and asks the screen to reach it, so
+/// how to reach the box stays in the app. Whether the screen publishes while
+/// attached or tells a new attachment what it published before, the hub hears
+/// only each box's id and name.
+#[test]
+fn a_hub_is_told_a_remote_box_by_its_id_and_name_only() {
+    let hub = Hub::hosting();
+    let desktop = DesktopScreen::default();
+    let (sidebar, offer) = (LayoutState::default(), LaunchOfferState::default());
+    let attach = || {
+        let (attachment, _) = hub.attach(echoing());
+        let attachment = Arc::new(attachment);
+        desktop.attaching();
+        desktop.attached(&attachment, &sidebar, &offer);
+        attachment
+    };
+    let told = |what: &str| {
+        until(what, || *hub.recorded.0.lock().unwrap() == [what]);
+        hub.recorded.take();
+    };
+    let mut published = layout("Work");
+    published.remote_hosts = vec![
+        serde_json::from_value(json!({
+            "id": "box-1", "name": "Build box",
+            "host": "10.0.0.7", "port": 2222, "user": "builder",
+            "auth": "key", "secret_id": null, "key_path": "/keys/build",
+        }))
+        .unwrap(),
+    ];
+    let only_named = r#"layout Work {"id":"box-1","name":"Build box"}"#;
+
+    let first = attach();
+    desktop.publish_layout(&sidebar, published.clone());
+    told(only_named);
+    assert_eq!(sidebar.get(), published, "the app keeps how to reach it");
+    drop(first);
+    told("left");
+
+    let _second = attach();
+    told(only_named);
 }
 
 /// A window follows one generation and never goes back to one it has left
