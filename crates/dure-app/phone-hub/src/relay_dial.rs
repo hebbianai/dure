@@ -61,6 +61,10 @@ const CONTROL_SILENCE_LIMIT: Duration = Duration::from_secs(180);
 /// has no hand free for waits for the relay's own timeout.
 const MAX_DECLINES: usize = 4;
 
+/// How long a removed member's device may still be told so. Longer than a watch waits
+/// for its gate ([`crate::team_gate`]), so that one that is waiting gets to it.
+pub(super) const LAST_WORDS: Duration = Duration::from_secs(10);
+
 /// 화면이 보는 릴레이 상태.
 ///
 /// `running` 과 `registered` 를 나누는 것이 요점이다. 스위치가 켜져 있다는 것과
@@ -336,6 +340,26 @@ impl RelayLink {
         }
     }
 
+    /// A member's device was removed from `organization_id`, which this team link
+    /// serves. From here on the hub hands the gate nothing more from it and writes it no
+    /// more events. A call the gate is answering still gets its answer, and its watch
+    /// the refusal the gate gives when it is asked once more
+    /// ([`crate::team_gate::TeamEvents::next`]). Whatever is left after [`LAST_WORDS`]
+    /// is cut. The same goes for a hello that was let in before and has no place yet.
+    /// One that is let in as a removed device's is not ended: it is told so, and may
+    /// make the one query that a removed device has.
+    ///
+    /// Remove the device first. For any thread, also from a call of the gate's: it takes
+    /// a few short locks, waits for nothing and never calls the gate.
+    pub fn close_team_device(&self, organization_id: &str, device_id: &str) {
+        if let Ok(connections) = self.connections.lock() {
+            if let Some(connections) = connections.as_ref() {
+                connections.end_team_device(organization_id, device_id, LAST_WORDS);
+            }
+        }
+    }
+
+    /// Cut the connections of a paired phone.
     pub fn disconnect_device(&self, device_id: &str) {
         if let Ok(connections) = self.connections.lock() {
             if let Some(connections) = connections.as_ref() {

@@ -19,6 +19,9 @@
 //! staged while the backend it replaces still serves, so it waits for
 //! authority and then for the lock, which the old backend lets go only after
 //! its relay link has stopped and been joined ([`PhoneHubService::shutdown`]).
+//! The team organizations this backend hosts ([`crate::team`]) are open
+//! exactly while it holds the lock: opened when it begins and closed before
+//! the lock goes.
 //!
 //! # What it serves
 //!
@@ -41,10 +44,12 @@ mod chats;
 mod home;
 mod local_box;
 mod screen;
+mod team_ops;
 #[cfg(test)]
 pub(crate) mod test_support;
 
 use crate::backend_runtime_root::BackendRuntimeRoot;
+use crate::team::{self, TeamHome, TeamHost};
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use dure_agent_transcripts::TranscriptLocations;
 use dure_phone_hub::agent_chat::BackendAgentChats;
@@ -54,7 +59,8 @@ use dure_phone_hub::push::{self, PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
-use home::{Adoption, HomeState, HostLock, HostedIdentity, HubHome};
+pub(crate) use home::HostLock;
+use home::{Adoption, HomeState, HostedIdentity, HubHome};
 use screen::ScreenHost;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -82,8 +88,19 @@ const ALERT: &str = "phone_hub.alert";
 const START_OVER: &str = "phone_hub.start_over";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 8] = [
-    STATUS, ENABLE, DISABLE, PAIR, DEVICES, REVOKE, ALERT, START_OVER,
+pub(crate) const OPERATIONS: [&str; 12] = [
+    STATUS,
+    ENABLE,
+    DISABLE,
+    PAIR,
+    DEVICES,
+    REVOKE,
+    ALERT,
+    START_OVER,
+    team_ops::CREATE,
+    team_ops::SEAL,
+    team_ops::LIST,
+    team_ops::DELETE,
 ];
 
 /// The waits between tries to host: the first, and the longest they grow to.
@@ -99,6 +116,7 @@ pub(crate) fn hosts() -> bool {
 
 pub(crate) struct PhoneHubService {
     home: HubHome,
+    team: TeamHome,
     hmux: HmuxToolchainIdentity,
     /// Where this user's agents keep their transcripts.
     transcripts: TranscriptLocations,
@@ -113,6 +131,9 @@ pub(crate) struct PhoneHubService {
 
 /// While this backend holds the host lock.
 struct Hosting {
+    /// Declared before the lock, so that however hosting ends, the stores
+    /// are told to let go of their files before the lock goes.
+    team: TeamHost,
     lock: HostLock,
     state: HomeState,
     link: Arc<RelayLink>,
@@ -158,6 +179,7 @@ impl PhoneHubService {
     ) -> Self {
         Self {
             home: HubHome::in_dure_home(dure_home),
+            team: TeamHome::in_dure_home(dure_home),
             hmux,
             transcripts,
             push: Arc::new(push),
@@ -181,6 +203,25 @@ impl PhoneHubService {
         }
         let mut hosting = self.hosting.lock().await;
         let hosting = hosting.as_mut().ok_or_else(not_hosted)?;
+        let answer = if team_ops::OPERATIONS.contains(&operation) {
+            team_ops::dispatch(hosting, operation, body).await
+        } else {
+            self.hub_operation(hosting, operation, body).await
+        };
+        // What changed the hub changes how members reach this host.
+        hosting
+            .team
+            .set_route(team_ops::route(&hosting.state))
+            .await;
+        answer
+    }
+
+    async fn hub_operation(
+        &self,
+        hosting: &mut Hosting,
+        operation: &str,
+        body: &Value,
+    ) -> Result<Value, BackendDispatchError> {
         match operation {
             STATUS => {
                 expect_schema(body)?;
@@ -303,7 +344,9 @@ impl PhoneHubService {
     }
 
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
+        let team = TeamHost::open(self.team.clone(), &lock, team::system_clock());
         let mut hosting = Hosting {
+            team,
             lock,
             state: HomeState::Absent,
             link: Arc::new(RelayLink::default()),
@@ -312,6 +355,10 @@ impl PhoneHubService {
         };
         self.open_home(&mut hosting);
         hosting.screen.listen();
+        hosting
+            .team
+            .set_route(team_ops::route(&hosting.state))
+            .await;
         *self.hosting.lock().await = Some(hosting);
     }
 
@@ -430,13 +477,15 @@ impl PhoneHubService {
 
     /// Stop hosting. The screen goes first, which answers every phone that
     /// waits for it. The relay link then stops and is joined before the lock
-    /// goes, so the next host's registration is the relay's route.
+    /// goes, so the next host's registration is the relay's route, and the
+    /// team organizations are closed, so the next host can open them.
     pub(crate) async fn shutdown(&self) {
         let Some(mut hosting) = self.hosting.lock().await.take() else {
             return;
         };
         hosting.screen.close();
         stop_link(&hosting.link).await;
+        hosting.team.close().await;
         drop(hosting.lock);
     }
 }
