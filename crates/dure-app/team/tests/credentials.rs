@@ -776,7 +776,7 @@ fn a_log_is_read_from_its_first_entry_and_each_rule_refuses_its_own() {
         assert_eq!(changed, then == "takes_effect", "{}", case.case);
         found.insert(result);
     }
-    assert_eq!(found.len(), 12, "every result has a case: {found:?}");
+    assert_eq!(found.len(), 13, "every result has a case: {found:?}");
 }
 
 #[test]
