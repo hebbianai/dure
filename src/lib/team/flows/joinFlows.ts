@@ -246,7 +246,8 @@ function goesOn(join: TeamJoin): boolean {
 /** A call's answer as the view's outcome: what it gave, when that reads,
  * or the reason it was not done. A call that throws never reaches a window
  * as anything else. */
-async function outcome<Taken extends object>(
+/** What a device client's command answered, read by `read`, or why not. */
+export async function outcome<Taken extends object>(
 	request: () => Promise<unknown>,
 	read: (value: unknown) => Taken | undefined,
 ): Promise<TeamOutcome<Taken>> {
@@ -296,6 +297,10 @@ export function createJoinFlows(
 	let joinsTimer: number | undefined;
 	const waitingTimers = new Map<OrganizationId, number>();
 	const followers = new Map<OrganizationId, number>();
+	// Which reader of each workspace is the live one: a reading still out
+	// from a reader that stopped never arms another.
+	const readers = new Map<OrganizationId, number>();
+	let nextReader = 0;
 
 	const refreshInvites = async (organization: OrganizationId) => {
 		const listed = await ask(`invites:${organization}`, () =>
@@ -412,17 +417,24 @@ export function createJoinFlows(
 		actions,
 		refreshWorkspace,
 		followWaiting(organization) {
-			const again = () => {
+			const again = (reader: number) => {
 				void refreshWaiting(organization).then(() => {
-					if (disposed || !followers.has(organization)) return;
-					waitingTimers.set(organization, timers.set(again, READ_AGAIN_MS));
+					if (disposed || readers.get(organization) !== reader) return;
+					waitingTimers.set(
+						organization,
+						timers.set(() => again(reader), READ_AGAIN_MS),
+					);
 				});
 			};
 			// One reader per workspace, however many follow it: it stops
 			// when the last of them does.
 			const following = followers.get(organization) ?? 0;
 			followers.set(organization, following + 1);
-			if (following === 0) again();
+			if (following === 0) {
+				nextReader += 1;
+				readers.set(organization, nextReader);
+				again(nextReader);
+			}
 			let stopped = false;
 			return () => {
 				if (stopped) return;
@@ -433,6 +445,7 @@ export function createJoinFlows(
 					return;
 				}
 				followers.delete(organization);
+				readers.delete(organization);
 				const timer = waitingTimers.get(organization);
 				if (timer !== undefined) timers.clear(timer);
 				waitingTimers.delete(organization);

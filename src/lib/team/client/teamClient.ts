@@ -26,6 +26,9 @@ export interface JoinedWorkspace {
 	/** Whether the system asks the person to confirm it's them before what
 	 * needs their presence, such as a reset of this app's record. */
 	prompts?: boolean;
+	/** Whether this device can sign management there: an owner's changes,
+	 * an invite. Elsewhere it reads, posts and leaves only. */
+	manages?: boolean;
 }
 
 export interface TeamClient {

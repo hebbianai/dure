@@ -16,6 +16,7 @@ import type {
 	TeamNotDelivered,
 	TeamNotice,
 	TeamPrincipal,
+	TeamRole,
 	TeamReaction,
 } from "@/lib/team/teamModel";
 
@@ -411,7 +412,14 @@ export function readReplied(value: unknown): TeamReply | TeamRefused {
 	return readReply(record(value)?.reply);
 }
 
-/** People as the device client reads them from the log it followed. */
+const ROLES: Readonly<Record<string, TeamRole>> = {
+	"organization.owner": "owner",
+	"organization.member": "member",
+	"organization.viewer": "viewer",
+};
+
+/** People as the device client reads them from the log it followed, with
+ * their roles there. */
 export function readPeople(value: unknown): readonly TeamPrincipal[] {
 	return each(value, (item) => {
 		const doc = record(item);
@@ -421,6 +429,7 @@ export function readPeople(value: unknown): readonly TeamPrincipal[] {
 			id: doc.principal,
 			name: text(doc.name) ? doc.name : doc.handle,
 			handle: doc.handle,
+			role: (text(doc.role) && ROLES[doc.role]) || "member",
 		};
 	});
 }
@@ -437,6 +446,8 @@ export function readTeamError(value: unknown): TeamRefused {
 	if (doc.code === "team_not_confirmed" && text(doc.because))
 		return { refused: { reason: `presence.${doc.because}` } };
 	if (doc.code === "team_not_allowed" && text(doc.because)) return { refused: { reason: doc.because } };
+	if (doc.code === "team_hosting_failed" && text(doc.because))
+		return { refused: { reason: `hosting.${doc.because}` } };
 	return { refused: { reason: doc.code.replace(/^team_/, "") } };
 }
 

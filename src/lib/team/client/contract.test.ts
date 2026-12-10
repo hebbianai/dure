@@ -124,6 +124,14 @@ describe("readTeamError", () => {
 			refused: { reason: "display_name.digits" },
 		});
 		expect(readTeamError({ code: "team_not_allowed" })).toEqual({ refused: { reason: "not_allowed" } });
+		// This computer's hub, by why it did not host.
+		expect(readTeamError({ code: "team_hosting_failed", because: "route" })).toEqual({
+			refused: { reason: "hosting.route" },
+		});
+		expect(readTeamError({ code: "team_not_founded" })).toEqual({ refused: { reason: "not_founded" } });
+		expect(readTeamError({ code: "team_founding_unsettled" })).toEqual({
+			refused: { reason: "founding_unsettled" },
+		});
 		expect(readTeamError({ code: "team_not_sent", because: "team_unreachable" })).toEqual({ refused: { reason: "not_sent" } });
 		expect(readTeamError("not an error")).toEqual({ refused: { reason: "unreadable" } });
 	});
@@ -174,17 +182,22 @@ describe("readReplied", () => {
 });
 
 describe("readPeople", () => {
-	it("shows the people still in, by a name it can read or their handle", () => {
+	it("shows the people still in, by a name it can read or their handle, with their roles in the log", () => {
 		expect(
 			readPeople([
 				{ principal: "prn-mina", name: "Mina Park", handle: "mina", role: "organization.owner" },
 				{ principal: "prn-theo", handle: "theo", role: "organization.member" },
+				{ principal: "prn-ann", handle: "ann", role: "organization.viewer" },
+				// A role this build has no word for is a member's.
+				{ principal: "prn-max", handle: "max", role: "organization.auditor" },
 				{ principal: "prn-zoe", name: "Zoe", handle: "zoe", role: "organization.member", gone: true },
 				{ handle: "nobody" },
 			]),
 		).toEqual([
-			{ kind: "person", id: "prn-mina", name: "Mina Park", handle: "mina" },
-			{ kind: "person", id: "prn-theo", name: "theo", handle: "theo" },
+			{ kind: "person", id: "prn-mina", name: "Mina Park", handle: "mina", role: "owner" },
+			{ kind: "person", id: "prn-theo", name: "theo", handle: "theo", role: "member" },
+			{ kind: "person", id: "prn-ann", name: "ann", handle: "ann", role: "viewer" },
+			{ kind: "person", id: "prn-max", name: "max", handle: "max", role: "member" },
 		]);
 	});
 });
