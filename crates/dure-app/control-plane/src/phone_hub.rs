@@ -30,7 +30,8 @@
 //! the toolchain this backend validated, and this backend's own chat agents
 //! (`chats.rs`), and it sends phone alerts (`alerts.rs`): the screen's, and
 //! those its own watch raises for this computer's terminal agents
-//! (`watch.rs`).
+//! (`watch.rs`). While no screen is attached, its catalog shows the approval
+//! each of those agents waits on as the watch last read it.
 //!
 //! # The screen
 //!
@@ -70,7 +71,7 @@ use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::alerts::{AgentFacts, Alert, Producer, Raised};
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::devices::DeviceRegistry;
-use dure_phone_hub::host::{THIS_BOX_ID, this_box_label};
+use dure_phone_hub::host::{ChatAgents, LocalBox, THIS_BOX_ID, UnplacedAgents, this_box_label};
 use dure_phone_hub::layout::LayoutState;
 use dure_phone_hub::push::{PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
@@ -79,6 +80,7 @@ use dure_phone_hub::screen_link::chats::ChatsByProfile;
 use dure_phone_hub::screen_link::hub::HubLink;
 use dure_phone_hub::screen_link::remote_boxes::ScreenBoxes;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
+use dure_phone_hub::watched_approvals::WatchedApprovals;
 pub(crate) use home::HostLock;
 use home::{Adoption, HomeState, HostedIdentity, HubHome};
 use kept_layout::KeptLayout;
@@ -223,6 +225,8 @@ struct Alerting {
     layout: Arc<LayoutState>,
     /// The link to the desktop's screen, which tells whether one is attached.
     screen: Arc<HubLink>,
+    /// The approvals the watch read, which the hub's catalog serves.
+    approvals: Arc<WatchedApprovals>,
 }
 
 /// While this backend holds the host lock.
@@ -246,6 +250,9 @@ struct Hosting {
     kept: Arc<KeptLayout>,
     /// The one way an alert leaves this backend.
     alerts: Arc<AlertOwner>,
+    /// What the watch read of the approvals the agents wait on, in memory
+    /// only.
+    approvals: Arc<WatchedApprovals>,
     /// Whether this backend was given a push service it can use.
     push_configured: bool,
     screen: ScreenHost,
@@ -277,6 +284,25 @@ impl Hosting {
     async fn stop_link(&self) {
         let _held = self.screen.link.hold();
         stop_link(&self.link).await;
+    }
+
+    /// This box's sessions as a phone lists them, counted by `local`.
+    fn local_sessions(
+        &self,
+        local: Arc<dyn LocalBox>,
+        chats: Arc<dyn ChatAgents>,
+        unplaced: Arc<dyn UnplacedAgents>,
+    ) -> LocalSessions {
+        LocalSessions {
+            box_id: THIS_BOX_ID.to_string(),
+            box_label: this_box_label(),
+            layout: self.kept.layout(),
+            chats,
+            local,
+            remotes: Arc::new(ScreenBoxes::new(Arc::clone(&self.screen.link))),
+            unplaced,
+            watched: Some(Arc::clone(&self.approvals)),
+        }
     }
 }
 
@@ -327,6 +353,7 @@ impl PhoneHubService {
                 push: Arc::clone(&self.push),
                 layout: hosting.kept.layout(),
                 screen: Arc::clone(&hosting.screen.link),
+                approvals: Arc::clone(&hosting.approvals),
             }),
             _ => None,
         });
@@ -595,6 +622,12 @@ impl PhoneHubService {
             &lock,
             team::system_clock(),
         ));
+        let screen = ScreenHost::new(
+            self.runtime_root.clone(),
+            &self.generation,
+            Arc::clone(&kept),
+        );
+        let approvals = Arc::new(WatchedApprovals::new(Arc::clone(&screen.link)));
         let mut hosting = Hosting {
             team,
             team_link: Arc::new(RelayLink::default()),
@@ -604,13 +637,10 @@ impl PhoneHubService {
             state: HomeState::Absent,
             retired: Vec::new(),
             link: Arc::new(RelayLink::default()),
-            screen: ScreenHost::new(
-                self.runtime_root.clone(),
-                &self.generation,
-                Arc::clone(&kept),
-            ),
+            screen,
             kept,
             alerts,
+            approvals,
             push_configured: self.push.configured(),
             backend,
         };
@@ -702,15 +732,7 @@ impl PhoneHubService {
         ));
         let check_identity = self.hmux.clone();
         let services = HubServices::with_gateway(
-            Arc::new(LocalSessions {
-                box_id: THIS_BOX_ID.to_string(),
-                box_label: this_box_label(),
-                layout: hosting.kept.layout(),
-                chats: chats.clone(),
-                local: local.clone(),
-                remotes: Arc::new(ScreenBoxes::new(Arc::clone(&screen.link))),
-                unplaced: own_chats,
-            }),
+            Arc::new(hosting.local_sessions(local.clone(), chats.clone(), own_chats)),
             GatewayProcess::new(
                 THIS_BOX_ID.to_string(),
                 self.hmux.executable_path.clone(),

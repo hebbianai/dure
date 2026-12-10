@@ -898,6 +898,9 @@ pub struct LocalSessions {
     pub remotes: Arc<dyn RemoteBoxes>,
     /// Who names this box's agents that no seat names (`seats.rs`).
     pub unplaced: Arc<dyn UnplacedAgents>,
+    /// The approvals the hub's own watch read of this box's agents, for
+    /// while no screen is attached. None where nothing watches.
+    pub watched: Option<Arc<super::watched_approvals::WatchedApprovals>>,
 }
 
 /// How long a list waits for the chat agents' records.
@@ -992,7 +995,10 @@ impl CatalogSource for LocalSessions {
                             layout.present(&mut entry);
                             entry
                         })
-                        .collect::<Vec<HubCatalogEntry>>()
+                        .collect::<Vec<HubCatalogEntry>>();
+                    if let Some(watched) = &self.watched {
+                        watched.serve(&mut catalog.sessions);
+                    }
                 }
                 Err(error) => catalog.unreachable.push(UnreachableBox {
                     box_id: self.box_id.clone(),
@@ -1449,6 +1455,7 @@ mod tests {
             local: Arc::new(OnlyChats(ListedChats::default())),
             remotes: Arc::new(OnlyChats(ListedChats::default())),
             unplaced: Arc::new(crate::host::NoUnplacedAgents),
+            watched: None,
         }
         .catalog()
     }
@@ -1620,6 +1627,7 @@ mod tests {
             local: census.clone(),
             remotes: Arc::new(OnlyChats(ListedChats::default())),
             unplaced: census.clone(),
+            watched: None,
         }
         .catalog();
         (census, catalog)
