@@ -201,9 +201,17 @@ impl Joined {
     /// Once a founder can add a second device (device-add), that device's
     /// record will be one too without hosting here. What deletes on this
     /// computer already requires the record's host to be this hub, by its
-    /// fingerprint (`team::commands::founded_at`); keep that so (#1422).
+    /// fingerprint (`founded_at`); keep that so (#1422).
     pub fn founded_here(&self) -> bool {
         self.root_key == self.person_key
+    }
+
+    /// Whether this device founded the organization at the hub whose
+    /// fingerprint is `hub`: what that hub's deleting or undoing may forget
+    /// here. One founded at another hub (another channel's backend, or this
+    /// one before it started over) is that hub's.
+    pub fn founded_at(&self, hub: &str) -> bool {
+        self.founded_here() && self.host.fingerprint == hub
     }
 
     /// A record this keystore can keep: its keys are kept here, and it
@@ -941,17 +949,17 @@ impl Organizations {
         is_id(id) && !absent(&self.note_path(kind, id)).unwrap_or(true)
     }
 
-    /// Holds the note of `kind` under `id` for the work it notes. None when
-    /// it is held already, by this process or another, or can't be.
-    pub(super) fn hold_note(&self, kind: Note, id: &str) -> Option<NoteHold> {
-        if !is_id(id) {
-            return None;
-        }
+    /// Holds the work notes of `kind` note, by the key it is about (a
+    /// founding's person key), for as long as it runs: every note naming
+    /// that key, a copy included, is then held. None when it is held
+    /// already, by this process or another, or can't be.
+    pub(super) fn hold_note(&self, kind: Note, key: &PublicKey) -> Option<NoteHold> {
         // Made where the records are, as their lock makes it.
         drop(self.lock(Lock::Write).ok()?);
+        // A key's one spelling, lowercase hexadecimal: a file name.
         let path = self
             .directory
-            .join(format!("{id}.{}.hold", kind.extension()));
+            .join(format!("{key}.{}.hold", kind.extension()));
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]

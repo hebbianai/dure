@@ -1312,30 +1312,92 @@ fn confirm_delete_with(
 }
 
 /// Shows `asked` in the system's own dialog, which no page can click, and
-/// says whether the person confirmed. Where this app has no dialogs, nobody
-/// can confirm.
+/// says whether the person confirmed: with the confirm button only. Cancel
+/// goes first, so that it is the default (Return); closing (Escape, the
+/// close button) cancels too. Where this app has no dialogs, nobody can
+/// confirm.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 fn native_confirm<R: Runtime>(app: &AppHandle<R>, asked: &presence::NativeConfirm) -> bool {
-    use tauri_plugin_dialog::{Dialog, MessageDialogButtons, MessageDialogKind};
-    let Some(dialog) = app.try_state::<Dialog<R>>() else {
-        return false;
-    };
-    dialog
-        .message(asked.message.clone())
-        .title("Dure")
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            asked.confirm.clone(),
-            asked.cancel.clone(),
-        ))
-        .blocking_show()
+    let buttons = rfd::MessageButtons::OkCancelCustom(asked.cancel.clone(), asked.confirm.clone());
+    native_answer(app, asked.message.clone(), buttons)
+        .is_some_and(|answer| native_confirmed(&answer, &asked.confirm))
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+fn native_confirm<R: Runtime>(_app: &AppHandle<R>, _asked: &presence::NativeConfirm) -> bool {
+    false
+}
+
+/// The native confirm's answer, by the label of the button pressed (rfd
+/// 0.17, which tauri-plugin-dialog wraps; its own answers turn closing into
+/// the second button). GTK and the Windows task dialog, asked blocking:
+/// the first button has the focus or is the default, each button answers
+/// its label, and closing answers `Cancel`; GTK's async answers lose the
+/// labels. Blocks: call it off the main thread.
+#[cfg(any(windows, target_os = "linux"))]
+fn native_answer<R: Runtime>(
+    _app: &AppHandle<R>,
+    message: String,
+    buttons: rfd::MessageButtons,
+) -> Option<rfd::MessageDialogResult> {
+    Some(
+        rfd::MessageDialog::new()
+            .set_title("Dure")
+            .set_description(message)
+            .set_level(rfd::MessageLevel::Warning)
+            .set_buttons(buttons)
+            .show(),
+    )
+}
+
+/// On macOS, an alert (NSAlert) on the app's window: its first button is
+/// the default (Return), only a button titled "Cancel" takes Escape, each
+/// button answers its label, and an alert ended any other way answers
+/// `Cancel`. Shown from the main thread and waited on here, as the dialog
+/// plugin shows its own. None without a window to show it on.
+#[cfg(target_os = "macos")]
+fn native_answer<R: Runtime>(
+    app: &AppHandle<R>,
+    message: String,
+    buttons: rfd::MessageButtons,
+) -> Option<rfd::MessageDialogResult> {
+    let (answered, answer) = std::sync::mpsc::channel();
+    let windows = app.clone();
+    app.run_on_main_thread(move || {
+        let windows = windows.webview_windows();
+        let Some(window) = windows
+            .values()
+            .find(|window| window.is_focused().unwrap_or(false))
+            .or_else(|| windows.values().next())
+        else {
+            return;
+        };
+        let dialog = rfd::AsyncMessageDialog::new()
+            .set_title("Dure")
+            .set_description(message)
+            .set_level(rfd::MessageLevel::Warning)
+            .set_buttons(buttons)
+            .set_parent(window)
+            .show();
+        std::thread::spawn(move || {
+            let _ = answered.send(tauri::async_runtime::block_on(dialog));
+        });
+    })
+    .ok()?;
+    answer.recv().ok()
+}
+
+/// Whether the native confirm's `answer` is its confirm button, labelled
+/// `confirm`. Anything else, closing included, cancels.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+fn native_confirmed(answer: &rfd::MessageDialogResult, confirm: &str) -> bool {
+    matches!(answer, rfd::MessageDialogResult::Custom(label) if label == confirm)
 }
 
 /// Whether this device founded the organization `joined` names at the hub
-/// whose fingerprint is `hub`: what deleting there may forget here. A
-/// record founded at another hub (another channel's backend, or this one
-/// before it started over) is that hub's.
+/// whose fingerprint is `hub` (`Joined::founded_at`), when that is known.
 fn founded_at(joined: &super::record::Joined, hub: Option<&str>) -> bool {
-    joined.founded_here() && hub.is_some_and(|hub| hub == joined.host.fingerprint)
+    hub.is_some_and(|hub| joined.founded_at(hub))
 }
 
 /// The organizations this device founded at the hub whose fingerprint is

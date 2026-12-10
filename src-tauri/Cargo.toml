@@ -114,6 +114,13 @@ hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 hmux-ssh-transport = { path = "../hmux/crates/hmux-ssh-transport" }
 
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+# The native confirm of a change the person can't undo (`src/team/commands.rs`
+# `native_confirm`), asked of the dialog library tauri-plugin-dialog wraps:
+# its answers name the button pressed, where the plugin's turn closing into
+# the second button.
+rfd = { version = "0.17", default-features = false, features = ["gtk3", "common-controls-v6"] }
+
 [target.'cfg(windows)'.dependencies]
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
