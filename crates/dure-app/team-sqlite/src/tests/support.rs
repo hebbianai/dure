@@ -238,6 +238,7 @@ pub(super) fn quiet_ports() -> Ports {
             relay: "relay.example:443".to_string(),
         },
         features: EVERY,
+        test_keys: false,
     }
 }
 
@@ -272,12 +273,15 @@ pub(super) async fn harbor(directory: &TempDir) -> TeamStore {
 }
 
 pub(super) async fn harbor_run_by(directory: &TempDir, runner: &Runner) -> TeamStore {
-    let made = TeamStore::found(directory.path(), org(HARBOR), runner.ports(), |_, _| {
-        Served {
-            answer: Ok(()),
-            changes: on_record(),
-            effects: Vec::new(),
-        }
+    harbor_on(directory, runner.ports()).await
+}
+
+/// Harbor in one file, with its people, run with `ports`.
+pub(super) async fn harbor_on(directory: &TempDir, ports: Ports) -> TeamStore {
+    let made = TeamStore::found(directory.path(), org(HARBOR), ports, |_, _| Served {
+        answer: Ok(()),
+        changes: on_record(),
+        effects: Vec::new(),
     });
     let (store, ()) = made.await.expect("stored").expect("Harbor is founded");
     in_a_hurry(&store).await;

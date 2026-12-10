@@ -248,6 +248,7 @@ async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
                 relay: relay.clone(),
             },
             features: FEATURES,
+            test_keys: false,
         };
         TeamStore::open(&directory, organization.clone(), ports)
     };
