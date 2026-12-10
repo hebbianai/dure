@@ -18,7 +18,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
-/// Names the push service's base URL in a host's environment.
+/// Names the push service's send URL in a host's environment, as
+/// `https://<service>/v1/send`. Registration goes to `register` beside it.
 pub const ENDPOINT_ENV: &str = "DURE_PUSH_ENDPOINT";
 
 /// Names, in a debug build only, a file that takes each signed request in
@@ -28,7 +29,7 @@ pub const ENDPOINT_ENV: &str = "DURE_PUSH_ENDPOINT";
 pub const RECORD_ENV: &str = "DURE_QA_PUSH_RECORD";
 
 /// The endpoint a recording service is reached at: never dialed.
-const RECORDED_ENDPOINT: &str = "https://push.qa.invalid/";
+const RECORDED_ENDPOINT: &str = "https://push.qa.invalid/v1/send";
 
 const SIGNING_CONTEXT: &[u8] = b"dure-push-request-v1\0";
 static SEND_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
@@ -590,22 +591,22 @@ mod tests {
         let request = sign_request(&certificate, &subscription(&"ab".repeat(32)), None, 1).unwrap();
         let path = root.path().join("pushes.jsonl");
         let recorded = Recorded { path: path.clone() };
-        let url = Url::parse(RECORDED_ENDPOINT)
-            .unwrap()
-            .join("v1/send")
-            .unwrap();
-        assert_eq!(recorded.post(&url, &request), Ok(Answer::from(200)));
-        assert_eq!(recorded.post(&url, &request), Ok(Answer::from(200)));
+        let send = Url::parse(RECORDED_ENDPOINT).unwrap();
+        let register = send.join("register").unwrap();
+        assert_eq!(recorded.post(&register, &request), Ok(Answer::from(200)));
+        assert_eq!(recorded.post(&send, &request), Ok(Answer::from(200)));
         let lines: Vec<serde_json::Value> = std::fs::read_to_string(&path)
             .unwrap()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        let line = serde_json::json!({
-            "path": "/v1/send",
-            "request": serde_json::to_value(&request).unwrap(),
-        });
-        assert_eq!(lines, [line.clone(), line]);
+        let line = |path: &str| {
+            serde_json::json!({
+                "path": path,
+                "request": serde_json::to_value(&request).unwrap(),
+            })
+        };
+        assert_eq!(lines, [line("/v1/register"), line("/v1/send")]);
         let service = PushService::reached_through(
             Some(RECORDED_ENDPOINT.to_owned()),
             Arc::new(Recorded { path }),

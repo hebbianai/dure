@@ -50,11 +50,32 @@ use std::time::Duration;
 struct Pushes {
     sent: Mutex<Vec<(String, Value)>>,
     status: AtomicU16,
-    /// While set, each alert waits for a word on it before it is answered.
-    gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// While set, each alert is held before it is answered ([`Self::hold`]).
+    gate: Mutex<Option<Gate>>,
+}
+
+/// Holds each alert until a word on `open`, and says on `held` that one is
+/// held.
+struct Gate {
+    open: std::sync::mpsc::Receiver<()>,
+    held: tokio::sync::mpsc::UnboundedSender<()>,
 }
 
 impl Pushes {
+    /// Hold each alert until a word on the first, which the second hears
+    /// each time one reaches the service.
+    fn hold(
+        &self,
+    ) -> (
+        std::sync::mpsc::Sender<()>,
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+    ) {
+        let (open, gate) = std::sync::mpsc::channel();
+        let (held, heard) = tokio::sync::mpsc::unbounded_channel();
+        *self.gate.lock().unwrap() = Some(Gate { open: gate, held });
+        (open, heard)
+    }
+
     /// What was sent since the last time this was asked: each alert's phone,
     /// kind and event id.
     fn take(&self) -> Vec<(String, String, String)> {
@@ -86,7 +107,8 @@ impl PushHttp for Pushes {
             return Ok(Answer::from(200));
         }
         if let Some(gate) = &*self.gate.lock().unwrap() {
-            gate.recv_timeout(Duration::from_secs(10)).unwrap();
+            let _ = gate.held.send(());
+            gate.open.recv_timeout(Duration::from_secs(60)).unwrap();
         }
         let token = message["subscription"]["token"].as_str().unwrap();
         self.sent
@@ -122,6 +144,11 @@ impl Watched {
 
     /// With no phone, and no record of alerts in the home.
     async fn hosting() -> Self {
+        Self::hosting_through(Some("https://push.invalid/v1/send")).await
+    }
+
+    /// As [`Self::hosting`], with the push service at `endpoint`, or none.
+    async fn hosting_through(endpoint: Option<&str>) -> Self {
         let mut hosts = FakeHosts::new().await;
         let home = tempfile::tempdir().unwrap();
         let pushes = Arc::new(Pushes {
@@ -129,8 +156,7 @@ impl Watched {
             status: AtomicU16::new(202),
             gate: Mutex::default(),
         });
-        let push =
-            PushService::reached_through(Some("https://push.invalid/v1/".into()), pushes.clone());
+        let push = PushService::reached_through(endpoint.map(str::to_owned), pushes.clone());
         hosts.state.phone_hub = PhoneHubService::new(
             home.path(),
             hosts.state.hmux_identity.clone(),
@@ -857,8 +883,7 @@ async fn the_watch_sits_a_pass_out_while_it_still_raises_the_last() {
     watched.hosts.add("a", OTHER).await;
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
     let _ = watched.hosts.probes();
-    let (open, gate) = std::sync::mpsc::channel();
-    *watched.pushes.gate.lock().unwrap() = Some(gate);
+    let (open, _held) = watched.pushes.hold();
     watched.read_on().await;
     assert_eq!(watched.hosts.probes(), [["a"]]);
     watched.read_on().await;
@@ -1059,11 +1084,12 @@ async fn what_the_rules_held_back_is_not_announced_after_a_crash() {
         .hosts
         .show("quiet", approval("e1", 0, "attention-1"));
     watched.hosts.show("loud", approval("e1", 0, "attention-1"));
-    let (open, gate) = std::sync::mpsc::channel();
-    *watched.pushes.gate.lock().unwrap() = Some(gate);
+    let (open, mut held) = watched.pushes.hold();
     watched.read_on().await;
     assert_eq!(watched.hosts.probes(), [["quiet", "loud"]]);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::timeout(Duration::from_secs(60), held.recv())
+        .await
+        .expect("the alert reached the service");
     watched.crash(|_| {}).await;
     open.send(()).unwrap();
     watched.watch.settled().await;
@@ -1265,6 +1291,19 @@ async fn the_watch_runs_only_while_on_and_a_phone_takes_alerts() {
         watched.pass().await,
         [alert("approval", "a", "e1:attention:attention-2")]
     );
+}
+
+/// With no push service on this computer, a phone's subscription, kept
+/// though no service took it, starts no watch: nothing it raised would go
+/// out.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_push_service_the_watch_does_not_run() {
+    let mut watched = Watched::hosting_through(None).await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    watched.phone("aa", PushPreference::All);
+    assert_eq!(watched.pass().await, []);
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
 }
 
 /// A sign-in account recovery moves is no wait. One it lists and has not
@@ -1674,8 +1713,7 @@ async fn a_nudge_that_waited_for_the_watch_is_read_once_it_caught_up() {
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
     watched.hosts.show("b", state("e1", 0, None));
     let _ = watched.hosts.probes();
-    let (open, gate) = std::sync::mpsc::channel();
-    *watched.pushes.gate.lock().unwrap() = Some(gate);
+    let (open, _held) = watched.pushes.hold();
     let nudges = watched.hosts.state.phone_hub.nudges();
     let Watched {
         hosts,
@@ -1846,8 +1884,7 @@ async fn the_watch_sits_out_quick_reads_and_nudges_while_it_still_raises() {
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
     watched.hosts.show("b", working("e1", 0));
     let _ = watched.hosts.probes();
-    let (open, gate) = std::sync::mpsc::channel();
-    *watched.pushes.gate.lock().unwrap() = Some(gate);
+    let (open, _held) = watched.pushes.hold();
     watched.read_on().await;
     assert_eq!(watched.hosts.probes(), [["a", "b"]]);
 

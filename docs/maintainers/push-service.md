@@ -11,9 +11,10 @@ lists `alerts.v1` in `phone_hub.status` raises alerts itself for the agents in
 terminal sessions there, so those go out with the app closed, and it passes on
 the app's own alerts. Either way an event id goes out once. An app whose
 backend does not host the hub hosts it itself and sends only while it is open.
-Each reads the service's base URL from `DURE_PUSH_ENDPOINT` in its own
-environment. A backend without it reports `"pushService": "none"` and sends
-nothing.
+Each reads the service's send URL, `https://push.dureai.dev/v1/send`, from
+`DURE_PUSH_ENDPOINT` in its own environment, and registers at `register`
+beside it. A backend without it reports `"pushService": "none"`, sends nothing
+and does not watch its agents for alerts.
 
 ## Who may send
 

@@ -158,11 +158,15 @@ impl Shown {
 }
 
 impl Alerting {
-    /// Whether a paired phone takes alerts.
+    /// Whether a paired phone takes alerts this computer can send. A
+    /// phone's subscription is kept even when no push service took it, and
+    /// with no service nothing the watch raised would go out.
     fn reaches_a_phone(&self) -> bool {
-        self.registry
-            .load()
-            .is_ok_and(|devices| devices.iter().any(|device| device.push.is_some()))
+        self.push.configured()
+            && self
+                .registry
+                .load()
+                .is_ok_and(|devices| devices.iter().any(|device| device.push.is_some()))
     }
 }
 
