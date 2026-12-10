@@ -254,6 +254,23 @@
       "found": []
     },
     {
+      "name": "a credential after Basic",
+      "text": "Authorization: Basic dXNlcjpwYXNzd29yZA==",
+      "redacted": "Authorization: Basic [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "a proxy's credential after Basic, in any case",
+      "text": "proxy-authorization: basic QWxhZGRpbjpvcGVuU2VzYW1l",
+      "redacted": "proxy-authorization: basic [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "the word Basic before a word is no credential",
+      "text": "Basic usage: send Basic authentication with BasicAuthentication1.",
+      "found": []
+    },
+    {
       "name": "a key of capitals alone",
       "text": "AKIAIOSFODNNEXAMPLEX",
       "redacted": "[redacted]",

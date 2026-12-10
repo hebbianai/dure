@@ -1049,6 +1049,31 @@ export function sessionPageNotice(report) {
   return `Every live session is listed. Not shown: ${rows} not alive. ${pages}`;
 }
 
+/** What `dure sessions show` prints below a failed session's row: the
+ * failure's summary and, when its provider said, how the provider's program
+ * ended and the last lines that program wrote to stderr. */
+function sessionFailureDetail({ failure, provider }) {
+  if (!failure) return [];
+  const lines = [`Failure: ${failure.summary}`];
+  const diagnostic = failure.providerDiagnostic;
+  if (!diagnostic) return lines;
+  const program = `The ${provider.id} program`;
+  if (diagnostic.signal) {
+    lines.push(`${program} was ended by ${diagnostic.signal}.`);
+  } else if (diagnostic.exitCode !== null) {
+    lines.push(`${program} exited with code ${diagnostic.exitCode}.`);
+  }
+  if (!diagnostic.stderrTail) {
+    lines.push("It wrote nothing to stderr.");
+    return lines;
+  }
+  lines.push(diagnostic.stderrTruncated
+    ? "Its last stderr lines (earlier ones left out):"
+    : "Its stderr:");
+  lines.push(...diagnostic.stderrTail.split("\n").map((line) => `  ${line}`));
+  return lines;
+}
+
 export function formatSessionQuery(report) {
   if (report.kind === "dure.sessions.error") {
     return [`Dure sessions unavailable: ${report.error.code}`,
@@ -1063,6 +1088,9 @@ export function formatSessionQuery(report) {
     SESSION_TABLE_HEADER,
     ...sessions.map(sessionTableRow),
   ];
+  if (report.kind === "dure.sessions.show") {
+    lines.push(...sessionFailureDetail(report.session));
+  }
   const notice = sessionPageNotice(report);
   if (notice) lines.push(notice);
   const release = backendReleaseNotice(report.backendRelease?.profileId, report.backendRelease);

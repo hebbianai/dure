@@ -27,8 +27,9 @@ enum Find {
     /// Three runs of token characters joined by dots, the first beginning
     /// as a signed token does. All of it goes.
     SignedToken,
-    /// The word `Bearer` and a credential. The credential goes.
-    Bearer,
+    /// The word of an authorization scheme, such as `Bearer`, and a
+    /// credential. The credential goes.
+    Scheme { word: &'static [u8] },
     /// A private key block, from its first line to its last, or to the end
     /// of the text when it is cut off. All of it goes.
     KeyBlock,
@@ -73,7 +74,11 @@ const PATTERNS: &[Pattern] = &[
     },
     Pattern {
         kind: "token",
-        find: Find::Bearer,
+        find: Find::Scheme { word: b"bearer" },
+    },
+    Pattern {
+        kind: "token",
+        find: Find::Scheme { word: b"basic" },
     },
     Pattern {
         kind: "token",
@@ -117,9 +122,9 @@ const SECRET_NAMES: &[&str] = &[
 ];
 
 /// The shortest value of a secret name that is taken out, and the shortest
-/// credential after `Bearer`.
+/// credential after the word of an authorization scheme.
 const MIN_VALUE: usize = 8;
-const MIN_BEARER: usize = 12;
+const MIN_CREDENTIAL: usize = 12;
 /// The shortest run of each part of a signed token.
 const MIN_SIGNED_PART: usize = 4;
 /// The longest name looked at, the longest scheme of an address, and the
@@ -529,8 +534,7 @@ impl Find {
                 }
                 Some((at, end))
             }
-            Self::Bearer => {
-                let word = b"bearer";
+            Self::Scheme { word } => {
                 let after = at + word.len();
                 if !bytes
                     .get(at..after)
@@ -547,7 +551,7 @@ impl Find {
                 let end = run(bytes, start, |byte| {
                     is_token(byte) || matches!(byte, b'.' | b'~' | b'+' | b'/' | b'=')
                 });
-                (end - start >= MIN_BEARER && looks_made(&bytes[start..end]))
+                (end - start >= MIN_CREDENTIAL && looks_made(&bytes[start..end]))
                     .then_some((start, end))
             }
             Self::KeyBlock => {
@@ -656,6 +660,7 @@ mod tests {
             "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJl",
             "Bearer a1b2c3d4e5f6g7h8",
             "bearer",
+            "Basic dXNlcjpwYXNzd29yZA==",
             "-----BEGIN PRIVATE KEY-----",
             "\nMIIB\n",
             "-----END PRIVATE KEY-----",
