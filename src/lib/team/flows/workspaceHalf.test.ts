@@ -25,6 +25,7 @@ function calls(
 		})),
 		leave: vi.fn(async () => null),
 		phones: vi.fn(async () => []),
+		space: vi.fn(async () => ({})),
 		...overrides,
 	};
 }
@@ -211,6 +212,31 @@ describe("createWorkspaceHalf", () => {
 		expect(await half.actions.deleteHosted("org-1")).toEqual({
 			taken: false,
 			notice: { reason: "presence.cancelled" },
+		});
+	});
+
+	it("says why this computer can't host before Create, as the hub says it or a founding answered it", async () => {
+		const route = createWorkspaceHalf(
+			calls({ space: vi.fn(async () => ({ hosting: "route" })) }),
+			vi.fn(),
+		);
+		await route.refresh();
+		expect(route.getSnapshot().hosting).toEqual({
+			available: false,
+			reason: "hosting.route",
+		});
+		const learned = createWorkspaceHalf(
+			calls({
+				create: vi.fn(async () => {
+					throw { code: "team_hosting_failed", because: "full" };
+				}),
+			}),
+			vi.fn(),
+		);
+		await learned.actions.create(draft);
+		expect(learned.getSnapshot().hosting).toEqual({
+			available: false,
+			reason: "hosting.full",
 		});
 	});
 

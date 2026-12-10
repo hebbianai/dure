@@ -272,14 +272,19 @@ describe("creating a workspace", () => {
 		expect(
 			within(dialog()).getByText(t("team.notice.unavailable")),
 		).toBeTruthy();
-		const footerClose = within(dialog())
-			.getAllByRole("button", { name: t("common.close") })
-			.find((button) => button.dataset.slot !== "dialog-close");
-		fireEvent.click(footerClose as HTMLElement);
+		// The form stays, and Create waits until this computer can host.
+		expect(
+			within(dialog())
+				.getByRole("button", { name: t("team.flows.create.confirm") })
+				.hasAttribute("disabled"),
+		).toBe(true);
+		fireEvent.click(
+			within(dialog()).getByRole("button", { name: t("common.cancel") }),
+		);
 		expect(useTeamFlowsView.getState().dialog).toBeNull();
 	});
 
-	it("says why this computer cannot host one, and offers no form", () => {
+	it("says why this computer cannot host one before Create, and keeps Create from it", () => {
 		show({
 			workspace: false,
 			initial: flows({
@@ -292,7 +297,36 @@ describe("creating a workspace", () => {
 		expect(
 			within(dialog()).getByText(t("team.notice.hostingUpdate")),
 		).toBeTruthy();
-		expect(within(dialog()).queryByRole("textbox")).toBeNull();
+		const [name, displayName] = within(dialog()).getAllByRole("textbox");
+		fireEvent.change(name, { target: { value: "Harbor" } });
+		fireEvent.change(displayName, { target: { value: "Mina" } });
+		expect(
+			within(dialog())
+				.getByRole("button", { name: t("team.flows.create.confirm") })
+				.hasAttribute("disabled"),
+		).toBe(true);
+	});
+
+	it("names Settings → Mobile as a link that opens it, where phones can't reach this computer yet", () => {
+		show({
+			workspace: false,
+			initial: flows({
+				hosting: { available: false, reason: "hosting.route" },
+			}),
+		});
+		const opened: (string | undefined)[] = [];
+		const stop = onOpenSettings((page) => opened.push(page));
+		fireEvent.click(
+			screen.getByRole("button", { name: t("team.flows.start.create") }),
+		);
+		fireEvent.click(
+			within(dialog()).getByRole("button", {
+				name: t("team.notice.hostingRouteSettings"),
+			}),
+		);
+		stop();
+		expect(opened).toEqual(["mobile"]);
+		expect(useTeamFlowsView.getState().dialog).toBeNull();
 	});
 
 	it("lists the phones that would reach it as the owner, and sends their removal to Settings → Mobile", () => {

@@ -11,6 +11,9 @@ export interface TeamSpaceStatus {
 	link: boolean;
 	/** How many team organizations this computer's backend hosts. */
 	hosted: number;
+	/** Why this computer can't found a workspace now, when the hub says so
+	 * before it is asked (`route`: phones can't reach it yet). */
+	hosting?: string;
 }
 
 /** The phone hub's word: off without the team link, and `undefined` when

@@ -231,6 +231,8 @@ export const team: Record<string, string> = {
 	"team.notice.notFounded": "No se creó el espacio de trabajo y no quedó nada de él. Inténtalo de nuevo.",
 	"team.notice.foundingUnsettled": "Dure aún no sabe si se creó el espacio de trabajo. Si se creó, aparece en Configuración → Espacios de trabajo; revísalo antes de crearlo de nuevo.",
 	"team.notice.hostingRoute": "Este ordenador podrá alojar un espacio de trabajo cuando los teléfonos puedan conectarse a él. Actívalo en Configuración → Móvil.",
+	"team.notice.hostingRouteLinked": "Este ordenador podrá alojar un espacio de trabajo cuando los teléfonos puedan conectarse a él. Actívalo en {link}.",
+	"team.notice.hostingRouteSettings": "Configuración → Móvil",
 	"team.notice.hostingFull": "Este ordenador ya aloja todos los espacios de trabajo que puede.",
 	"team.notice.hostingStorage": "Este ordenador no pudo guardar el espacio de trabajo. Comprueba el espacio libre en disco e inténtalo de nuevo.",
 	"team.flows.menu.settings": "Ajustes del espacio de trabajo…",

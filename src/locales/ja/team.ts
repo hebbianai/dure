@@ -231,6 +231,8 @@ export const team: Record<string, string> = {
 	"team.notice.notFounded": "ワークスペースは作成されず、何も残っていません。もう一度お試しください。",
 	"team.notice.foundingUnsettled": "ワークスペースが作成されたかどうか、まだわかりません。作成されていれば設定 → ワークスペースに表示されます。もう一度作成する前に確認してください。",
 	"team.notice.hostingRoute": "スマートフォンからこのコンピュータに接続できるようになると、ワークスペースをホストできます。設定 → モバイルでオンにしてください。",
+	"team.notice.hostingRouteLinked": "スマートフォンからこのコンピュータに接続できるようになると、ワークスペースをホストできます。{link}でオンにしてください。",
+	"team.notice.hostingRouteSettings": "設定 → モバイル",
 	"team.notice.hostingFull": "このコンピュータは、ホストできる上限までワークスペースをホストしています。",
 	"team.notice.hostingStorage": "このコンピュータにワークスペースを保存できませんでした。ディスクの空き容量を確認して、もう一度お試しください。",
 	"team.flows.menu.settings": "ワークスペースの設定…",

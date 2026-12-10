@@ -232,6 +232,8 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.notice.notFounded": "The workspace wasn't created, and nothing of it was kept. Try again.",
 	"team.notice.foundingUnsettled": "Dure can't tell yet whether the workspace was created. If it was, it shows in Settings → Workspaces; look there before creating it again.",
 	"team.notice.hostingRoute": "This computer can host a workspace once phones can reach it. Turn that on in Settings → Mobile.",
+	"team.notice.hostingRouteLinked": "This computer can host a workspace once phones can reach it. Turn that on in {link}.",
+	"team.notice.hostingRouteSettings": "Settings → Mobile",
 	"team.notice.hostingFull": "This computer already hosts as many workspaces as it can.",
 	"team.notice.hostingStorage": "This computer couldn't save the workspace. Check its free disk space, then try again.",
 	"team.flows.menu.settings": "Workspace settings…",

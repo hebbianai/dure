@@ -89,6 +89,23 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["founding_unsettled", "team.notice.foundingUnsettled"],
 ]);
 
+/** A reason whose words name a Settings page that puts it right: where
+ * the notice can open it, the page's name is a link to it, in the same
+ * sentence. */
+export const NOTICE_LINKS: ReadonlyMap<
+	string,
+	{ key: string; link: string; page: "mobile" }
+> = new Map([
+	[
+		"hosting.route",
+		{
+			key: "team.notice.hostingRouteLinked",
+			link: "team.notice.hostingRouteSettings",
+			page: "mobile",
+		},
+	],
+]);
+
 export function noticeKey(reason: string): string {
 	return NOTICE.get(reason) ?? "team.notice.notDone";
 }

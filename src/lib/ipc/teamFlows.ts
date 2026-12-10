@@ -6,6 +6,7 @@
 // `joinFlows.ts` and trusted no further than that.
 import { invoke } from "@tauri-apps/api/core";
 import { hubDevices } from "@/lib/ipc/system";
+import { hubTeamSpace } from "@/lib/ipc/teamClient";
 import type { TeamJoinCalls } from "@/lib/team/flows/joinFlows";
 import type { TeamWorkspaceCalls } from "@/lib/team/flows/workspaceHalf";
 
@@ -45,5 +46,6 @@ export function createTauriWorkspaceCalls(): TeamWorkspaceCalls {
 			call("remove_member", { organization, principal }),
 		leave: (organization) => call("leave", { organization }),
 		phones: () => hubDevices(),
+		space: () => hubTeamSpace(),
 	};
 }

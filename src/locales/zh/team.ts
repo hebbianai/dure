@@ -231,6 +231,8 @@ export const team: Record<string, string> = {
 	"team.notice.notFounded": "工作区未创建，也没有留下任何内容。请重试。",
 	"team.notice.foundingUnsettled": "还无法确认工作区是否已创建。如果已创建，它会显示在“设置 → 工作区”中。请先在那里查看，再重新创建。",
 	"team.notice.hostingRoute": "手机能连接到这台电脑后，它才能托管工作区。请在“设置 → 移动端”中开启。",
+	"team.notice.hostingRouteLinked": "手机能连接到这台电脑后，它才能托管工作区。请在“{link}”中开启。",
+	"team.notice.hostingRouteSettings": "设置 → 移动端",
 	"team.notice.hostingFull": "这台电脑托管的工作区已达上限。",
 	"team.notice.hostingStorage": "这台电脑无法保存该工作区。请检查可用磁盘空间，然后重试。",
 	"team.flows.menu.settings": "工作区设置…",

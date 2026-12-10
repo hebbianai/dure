@@ -158,12 +158,18 @@ export function createTauriTeamClient(): TeamClient {
  * link may start, and how many organizations the backend hosts. The hub's
  * operations are the app's native side's only (`hub_team_space`).
  * `undefined` when the hub could not say. */
-export async function hubTeamSpace(): Promise<{ link: boolean; hosted: number } | undefined> {
+export async function hubTeamSpace(): Promise<
+	{ link: boolean; hosted: number; hosting?: string } | undefined
+> {
 	try {
 		const read = await invoke<unknown>("hub_team_space");
 		const doc = record(read);
 		return doc && typeof doc.link === "boolean" && typeof doc.hosted === "number"
-			? { link: doc.link, hosted: doc.hosted }
+			? {
+					link: doc.link,
+					hosted: doc.hosted,
+					...(typeof doc.hosting === "string" && doc.hosting ? { hosting: doc.hosting } : {}),
+				}
 			: undefined;
 	} catch {
 		return undefined;
