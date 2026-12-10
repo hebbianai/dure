@@ -5,6 +5,10 @@
 
 mod autostart;
 mod backend_hub;
+/// The backend's phone hub as the team space's end-to-end test reaches it.
+/// The team space's own hosting takes the same names once it is wired.
+#[cfg(test)]
+pub(crate) use backend_hub::{BackendHub, BackendHubError, PhoneHubRequests};
 pub mod commands;
 pub mod desktop_host;
 pub mod host;

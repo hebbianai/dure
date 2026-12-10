@@ -1,0 +1,707 @@
+//! The team space end to end (#1402 with #1422, evidence for #1286): this
+//! computer's real backend hosts a team organization behind a relay this
+//! test runs on 127.0.0.1, and two devices on this app's real Rust side,
+//! each in a home of its own with the test keystore, take it through
+//! create, invite, join, admit, chat, take down and remove.
+//!
+//! Ignored: it needs a debug `dure-control-plane` and real Hmux binaries, and
+//! it runs only inside a disposable root. The runner sets:
+//! - `DURE_QA_TEAM_E2E_ROOT`: the disposable root; `HOME` is inside it,
+//!   `DURE_HOME` inside `HOME`, and `HMUX_DISCOVERY_ROOT` is
+//!   `$HOME/hmux-discovery`;
+//! - `DURE_QA_CONTROL_PLANE`: a debug `dure-control-plane`, which offers the
+//!   team link only with `DURE_QA_TEAM_LINK=1`;
+//! - `DURE_QA_HMUX`, `DURE_QA_HMUX_RUNTIME`: the Hmux the backend is served
+//!   with.
+//!
+//! No deployed or shared relay is ever dialed: the relay is this process's.
+
+use std::net::{SocketAddr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command as Process, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use dure_phone_hub::host::LOCAL_PROFILE;
+use serde_json::{json, Value};
+
+use crate::dure_backend_transport::DureBackendTransportState;
+use crate::hub::{BackendHub, BackendHubError, PhoneHubRequests};
+
+/// The roots the runner made, checked before anything is started: nothing
+/// here ever reaches the person's own app, hub or hosts.
+struct Roots {
+    home: PathBuf,
+    dure_home: PathBuf,
+    discovery: PathBuf,
+}
+
+impl Roots {
+    fn checked() -> Self {
+        let var = |name: &str| {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| panic!("{name} is set by the runner"))
+        };
+        let root = var("DURE_QA_TEAM_E2E_ROOT");
+        let home = var("HOME");
+        let dure_home = var("DURE_HOME");
+        let discovery = var("HMUX_DISCOVERY_ROOT");
+        assert!(
+            home.starts_with(&root),
+            "HOME is inside the disposable root"
+        );
+        assert!(dure_home.starts_with(&home), "DURE_HOME is inside HOME");
+        assert_eq!(discovery, home.join("hmux-discovery"));
+        if let Some(account) = crate::app_home::account_app_root() {
+            assert!(
+                !dure_home.starts_with(&account),
+                "never the account's own app root"
+            );
+        }
+        for path in [&dure_home, &discovery] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        Self {
+            home,
+            dure_home,
+            discovery,
+        }
+    }
+
+    /// A device's own app root, as a second app on this computer has.
+    fn device(&self, name: &str) -> PathBuf {
+        let root = self.home.join("devices").join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+}
+
+/// A relay of this process's own, on a loopback port.
+fn relay() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let relay = Arc::new(dure_relay::Relay::new());
+    std::thread::Builder::new()
+        .name("qa-relay".into())
+        .spawn(move || dure_relay::serve(&listener, &relay))
+        .unwrap();
+    address
+}
+
+/// The real backend, started for this test and stopped with it: only the
+/// process it started.
+struct Backend {
+    child: Child,
+}
+
+impl Backend {
+    fn start(roots: &Roots) -> Self {
+        let var = |name: &str| {
+            std::env::var_os(name).unwrap_or_else(|| panic!("{name} is set by the runner"))
+        };
+        let descriptor = roots.dure_home.join("backend/control-plane.json");
+        let child = Process::new(var("DURE_QA_CONTROL_PLANE"))
+            .arg("serve")
+            .arg("--home")
+            .arg(&roots.dure_home)
+            .arg("--hmux-bin")
+            .arg(var("DURE_QA_HMUX"))
+            .arg("--hmux-runtime-bin")
+            .arg(var("DURE_QA_HMUX_RUNTIME"))
+            .arg("--hmux-discovery-root")
+            .arg(&roots.discovery)
+            .env("HOME", &roots.home)
+            .env("DURE_HOME", &roots.dure_home)
+            .env("HMUX_DISCOVERY_ROOT", &roots.discovery)
+            // A host started for a test takes the devices' file keys (D0 7).
+            .env("DURE_TEAM_QA_KEYS", "1")
+            .env("DURE_QA_TEAM_LINK", "1")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut backend = Self { child };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !descriptor.exists() {
+            if let Some(status) = backend.child.try_wait().unwrap() {
+                panic!("the backend exited before it served: {status}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the backend did not serve in time"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        backend.write_profile(&descriptor, &roots.dure_home);
+        backend
+    }
+
+    /// This app's local profile, toward the backend just started.
+    fn write_profile(&self, descriptor: &Path, dure_home: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // An earlier test's backend may have left its descriptor: only the
+        // one that names this backend's process is read.
+        let served: Value = loop {
+            if let Ok(text) = std::fs::read_to_string(descriptor) {
+                if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                    if value["processId"] == json!(self.child.id()) {
+                        break value;
+                    }
+                }
+            }
+            assert!(Instant::now() < deadline, "this backend's descriptor reads");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        // What the backend declares, as the app's own profile would carry it.
+        let capabilities = served
+            .get("capabilities")
+            .filter(|listed| listed.is_array())
+            .cloned()
+            .unwrap_or_else(|| json!(["phone_hub.v1", "backend.connection.persistent"]));
+        let profiles = json!({
+            "schemaVersion": 1,
+            "kind": "dure.backend_profiles",
+            "profiles": [{
+                "id": LOCAL_PROFILE,
+                "default": true,
+                "transport": {
+                    "kind": "local",
+                    "endpoint": { "kind": "unix_socket", "path": served["socketPath"] }
+                },
+                "auth": { "kind": "peer" },
+                "trust": { "kind": "local_peer" },
+                "expected": {
+                    "backendId": served["backendId"],
+                    "generation": served["generation"],
+                    "protocol": {
+                        "minimum": { "major": 1, "minor": 0 },
+                        "maximum": { "major": 1, "minor": 0 }
+                    },
+                    "capabilities": capabilities
+                },
+                "deadlineMs": 10_000
+            }]
+        });
+        let path = dure_home.join("backend-profiles.json");
+        std::fs::write(&path, format!("{profiles}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The backend's phone hub, over this app's own transport on the local
+/// profile, as the app reaches it.
+struct Transport(DureBackendTransportState);
+
+impl PhoneHubRequests for Transport {
+    async fn request(
+        &self,
+        operation: &'static str,
+        body: Value,
+    ) -> Result<Value, BackendHubError> {
+        self.0
+            .request_result(LOCAL_PROFILE, operation, body)
+            .await
+            .map_err(|error| BackendHubError::Failed {
+                code: error.code().to_string(),
+                message: error.message().to_string(),
+            })
+    }
+}
+
+fn hub() -> BackendHub<Transport> {
+    BackendHub::new(
+        Transport(DureBackendTransportState::default()),
+        "stable".into(),
+    )
+}
+
+// --- the scenario ------------------------------------------------------------
+
+use dure_team::conversation::{Range, Visibility};
+use dure_team::host::{Command, Query, Reply};
+use dure_team::id::{DeviceKind, OrgId, ResourceId, RoleName};
+use dure_team::names::role;
+
+use super::client::{host_fingerprint, ClientError, DeviceClient};
+use super::hosting::{self, Founding, HostingError, HostingHub};
+use super::join::{self, JoinState, Stage, Stepped};
+use super::join_record::{self, InviteDraft, Sent};
+use super::keystore::{Class, Keystore};
+use super::membership::Reading;
+use super::messages::{Shown, Target};
+use super::pending::fresh_client_id;
+use super::record::{Kept, Organizations};
+
+/// The backend's team operations, asked as the app's `BackendHosting` asks
+/// them, through the same `BackendHub` calls; over this test's transport,
+/// since the app's own needs a running app.
+struct Hosting(BackendHub<Transport>);
+
+impl Hosting {
+    fn ask(&self, operation: &'static str, request: Value) -> Result<Value, HostingError> {
+        tauri::async_runtime::block_on(self.0.team(operation, request))
+            .map_err(|error| HostingError::Hub(error.wire_code().to_owned()))
+    }
+}
+
+impl HostingHub for Hosting {
+    fn team_create(&self, request: &Value) -> Result<Value, HostingError> {
+        self.ask("phone_hub.team_create", request.clone())
+    }
+
+    fn team_seal(&self, request: &Value) -> Result<Value, HostingError> {
+        self.ask("phone_hub.team_seal", request.clone())
+    }
+
+    fn team_delete(&self, organization: &OrgId) -> Result<(), HostingError> {
+        let body = json!({ "schemaVersion": 1, "organizationId": organization });
+        self.ask("phone_hub.team_delete", body).map(drop)
+    }
+
+    fn team_list(&self) -> Result<Vec<Value>, HostingError> {
+        tauri::async_runtime::block_on(self.0.team_list())
+            .map_err(|error| HostingError::Hub(error.wire_code().to_owned()))
+    }
+}
+
+/// A device on this app's real Rust side, in an app root of its own, with
+/// the test keystore: the system's is never touched.
+fn device(roots: &Roots, name: &str) -> DeviceClient {
+    let root = roots.device(name);
+    let keystore = Keystore::for_app_root(&root).unwrap();
+    assert_eq!(
+        keystore.class(),
+        Class::File,
+        "a test keystore, never the system's"
+    );
+    DeviceClient::new(Organizations::new(&root, keystore))
+}
+
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    u64::try_from(since.unwrap().as_millis()).unwrap()
+}
+
+/// Asks `look` again until it gives something, as a person who waits does.
+fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        if let Some(found) = look() {
+            eprintln!("qa: {what}");
+            return found;
+        }
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn current(client: &DeviceClient, organization: &OrgId) -> Kept {
+    client
+        .organizations
+        .find(organization)
+        .unwrap()
+        .expect("the organization's record")
+}
+
+/// Every file under `directory`, by its path below it.
+fn files_under(directory: &std::path::Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut waiting = vec![directory.to_path_buf()];
+    while let Some(next) = waiting.pop() {
+        let Ok(entries) = std::fs::read_dir(&next) else {
+            continue;
+        };
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if path.is_dir() {
+                waiting.push(path);
+            } else {
+                let below = path.strip_prefix(directory).unwrap();
+                found.push(below.display().to_string());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// A post, as a window sends it: it lists the conversations first, and the
+/// app signs it.
+fn post(client: &DeviceClient, kept: &Kept, conversation: &ResourceId, body: &str) {
+    let listed = client.conversations(kept, None, 50).unwrap().document;
+    assert!(
+        listed
+            .items
+            .iter()
+            .any(|item| item.conversation.id == *conversation),
+        "the conversation is listed"
+    );
+    let command = Command::Post {
+        conversation: conversation.clone(),
+        thread: None,
+        body: body.into(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: fresh_client_id().unwrap(),
+        signed: None,
+    };
+    let (replied, _) = client
+        .send_change(kept, command, None, None, now_ms())
+        .unwrap();
+    assert!(
+        matches!(replied.document, Reply::Posted { .. }),
+        "{:?}",
+        replied.document
+    );
+}
+
+/// What a window is shown of a conversation's timeline: each message checked
+/// against the log this app followed. (author's display name, body).
+fn shown(client: &DeviceClient, kept: &Kept, conversation: &ResourceId) -> Vec<(String, String)> {
+    shown_messages(client, kept, conversation)
+        .into_iter()
+        .map(|(name, message)| (name, message.body))
+        .collect()
+}
+
+/// As [`shown`], with each message as the app checked it.
+fn shown_messages(
+    client: &DeviceClient,
+    kept: &Kept,
+    conversation: &ResourceId,
+) -> Vec<(String, dure_team::conversation::Message)> {
+    let listed = client.conversations(kept, None, 50).unwrap().document;
+    let listed = listed
+        .items
+        .into_iter()
+        .find(|item| item.conversation.id == *conversation)
+        .expect("the conversation is listed");
+    let query = Query::Timeline {
+        conversation: conversation.clone(),
+        range: Range::After(0),
+        limit: 50,
+    };
+    let messages = client.messages_page(kept, &query).unwrap().document;
+    let checked = client
+        .check_messages(kept, &listed.conversation, messages, None)
+        .unwrap();
+    let followed = client.followed(kept).unwrap();
+    let log = super::lock(&followed).log.clone();
+    checked
+        .shown
+        .into_iter()
+        .map(|shown| match shown {
+            Shown::Signed { message, author } => {
+                use dure_team::identity::Membership as _;
+                let name = log
+                    .person(&author.principal)
+                    .map(|person| person.member.display_name)
+                    .unwrap_or_default();
+                (name, message)
+            }
+            Shown::Agent { message } => ("an agent".into(), message),
+            Shown::Removed { message } => ("removed".into(), message),
+        })
+        .collect()
+}
+
+/// Ada and Zoe in Harbor on this computer's backend, mid-chat: what
+/// [`chatting`] leaves for a scenario to go on from.
+struct Chatting {
+    /// Hosts Harbor for as long as it lives.
+    backend: Backend,
+    owner: DeviceClient,
+    joiner: DeviceClient,
+    organization: OrgId,
+    plans: ResourceId,
+    /// Zoe's record of Harbor, as her app kept it on joining.
+    zoe: Kept,
+}
+
+/// Ada creates Harbor on this computer's backend and invites Zoe, Zoe
+/// joins, Ada admits her at the code both apps compute (asserted equal), and
+/// both post in plans: each app shows both messages, signed.
+fn chatting(roots: &Roots) -> Chatting {
+    let relay = relay();
+    let backend = Backend::start(roots);
+    let status = tauri::async_runtime::block_on(hub().enable(&relay.to_string())).unwrap();
+    assert_eq!(
+        status.relay.endpoint.as_deref(),
+        Some(relay.to_string().as_str()),
+        "the backend hosts toward this test's relay"
+    );
+    let hosted = tauri::async_runtime::block_on(hub().team_list()).unwrap();
+    assert!(hosted.is_empty(), "a new backend hosts nothing: {hosted:?}");
+
+    // Create: Ada's device founds Harbor, as Settings → Workspaces does.
+    let owner = device(roots, "owner");
+    let founding = Founding {
+        name: "Harbor".into(),
+        display_name: "Ada".into(),
+        device_kind: DeviceKind::new("desktop").unwrap(),
+        client_id: fresh_client_id().unwrap(),
+    };
+    let hosting = Hosting(hub());
+    let kept = hosting::found(&owner, &hosting, &founding, hosting::seal_window()).unwrap();
+    let organization = kept.joined().organization.clone();
+    eprintln!("qa: Harbor is {organization}");
+    // The team link registers once the backend has a route: Ada's first
+    // reading of her log waits for it.
+    until("Ada reads Harbor's log through the relay", || {
+        matches!(owner.follow(&kept), Ok(Reading::Read { .. })).then_some(())
+    });
+
+    // A channel the invite takes Zoe into.
+    let create = Command::CreateChannel {
+        name: "plans".into(),
+        visibility: Visibility::Open,
+        client_id: fresh_client_id().unwrap(),
+    };
+    let kept = current(&owner, &organization);
+    let (made, _) = owner
+        .send_change(&kept, create, None, None, now_ms())
+        .unwrap();
+    let Reply::Conversation { id: plans } = made.document else {
+        panic!("a channel: {:?}", made.document);
+    };
+
+    // Invite: a link Ada gives Zoe out of band.
+    let kept = current(&owner, &organization);
+    let draft = InviteDraft {
+        role: RoleName::new(role::ORGANIZATION_MEMBER).unwrap(),
+        conversations: vec![plans.clone()],
+        expires_at_ms: now_ms() + 60 * 60 * 1_000,
+    };
+    let invited = owner
+        .with_sealed_state(&kept, |state| {
+            join_record::invite(&owner, &kept, state, "Ada", draft, now_ms())
+        })
+        .unwrap()
+        .unwrap();
+
+    // Join: Zoe's device runs the three frames with the host.
+    let joiner = device(roots, "joiner");
+    let joins = JoinState::default();
+    let record = join::start(&joiner, &join::Hub, &joins, &invited.link, "Zoe", now_ms()).unwrap();
+    let id = record.id().to_owned();
+
+    // Ada's app answers the join it reads (4.7 rule 1).
+    let answers = Sent::default();
+    until("Ada's app answers Zoe's join", || {
+        let kept = current(&owner, &organization);
+        owner.follow(&kept).ok()?;
+        let waiting = join_record::pending(&owner, &kept).ok()?;
+        let devices = owner.devices(&kept).ok()?;
+        owner
+            .with_sealed_state(&kept, |state| {
+                let now = now_ms();
+                join_record::answer_all(&owner, &kept, state.log, &devices, &waiting, &answers, now)
+            })
+            .ok()?
+            .ok()?;
+        (!waiting.is_empty()).then_some(())
+    });
+    // Zoe's app keeps the answer that holds, and shows the host its random.
+    until("Zoe's app holds the answer and revealed", || {
+        join::step(&joiner, &joins, &id, now_ms()).ok()?;
+        let record = joiner.organizations.find_joining(&id).ok()?;
+        matches!(
+            record.joining().stage,
+            Stage::Answered { revealed: true, .. }
+        )
+        .then_some(())
+    });
+    let zoes_code = joiner
+        .organizations
+        .find_joining(&id)
+        .unwrap()
+        .joining()
+        .code()
+        .unwrap();
+
+    // Admit: Ada's prompt shows the code from what her app kept.
+    let (admitted, adas_code) = until("Ada admits Zoe", || {
+        let kept = current(&owner, &organization);
+        owner.follow(&kept).ok()?;
+        let waiting = join_record::pending(&owner, &kept).ok()?;
+        let join = waiting.into_iter().find(|join| join.random.is_some())?;
+        let revealed = join.random?;
+        let principal = join.request.statement.principal.clone();
+        let host = host_fingerprint(&kept.joined().host.fingerprint).ok()?;
+        let code = join_record::answered_by(&kept, &principal, now_ms())?
+            .admitted(revealed)?
+            .code(revealed, &host, &organization, &kept.joined().root_key)?;
+        let reply = owner
+            .with_sealed_state(&kept, |state| {
+                join_record::admit(&owner, &kept, state, &join, now_ms())
+            })
+            .ok()?
+            .ok()?;
+        Some((reply, code))
+    });
+    assert!(matches!(admitted, Reply::Confirmed { .. }), "{admitted:?}");
+    assert_eq!(zoes_code, adas_code, "both apps compute one code");
+
+    // Zoe says Ada heard the same number; her app joins once her own
+    // certificate holds in the log it followed.
+    join::confirm_match(&joiner, &joins, &id, |_, _| Ok(())).unwrap();
+    let zoe = until("Zoe's app holds Harbor", || {
+        if let Ok(Some(kept)) = joiner.organizations.find(&organization) {
+            return Some(kept);
+        }
+        let stepped = join::step(&joiner, &joins, &id, now_ms()).ok()?;
+        matches!(stepped, Stepped::Joined).then_some(())?;
+        joiner.organizations.find(&organization).ok().flatten()
+    });
+    assert_eq!(zoe.joined().name, "Harbor");
+
+    // Chat: both post in plans, and each app shows both, signed.
+    post(
+        &owner,
+        &current(&owner, &organization),
+        &plans,
+        "hello from Ada",
+    );
+    post(&joiner, &zoe, &plans, "hello from Zoe");
+    let expected = [
+        ("Ada".to_owned(), "hello from Ada".to_owned()),
+        ("Zoe".to_owned(), "hello from Zoe".to_owned()),
+    ];
+    let adas = until("Ada's app shows both messages", || {
+        let kept = current(&owner, &organization);
+        owner.follow(&kept).ok()?;
+        let shown = shown(&owner, &kept, &plans);
+        (shown.len() == 2).then_some(shown)
+    });
+    assert_eq!(adas, expected);
+    let zoes = until("Zoe's app shows both messages", || {
+        let kept = current(&joiner, &organization);
+        joiner.follow(&kept).ok()?;
+        let shown = shown(&joiner, &kept, &plans);
+        (shown.len() == 2).then_some(shown)
+    });
+    assert_eq!(zoes, expected);
+
+    Chatting {
+        backend,
+        owner,
+        joiner,
+        organization,
+        plans,
+        zoe,
+    }
+}
+
+/// The scenario, end to end: Ada creates Harbor on this computer's backend,
+/// invites Zoe, and admits her at the code both apps compute; both chat with
+/// signed messages each app checks; Ada takes Zoe's message down, then
+/// removes her, and Zoe's app is left with nothing of Harbor.
+#[test]
+#[ignore = "needs a debug dure-control-plane, Hmux and a disposable root"]
+fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
+    let roots = Roots::checked();
+    let Chatting {
+        backend: _backend,
+        owner,
+        joiner,
+        organization,
+        plans,
+        zoe,
+        ..
+    } = chatting(&roots);
+
+    // Take down: Ada, an owner, takes Zoe's message down, named as her app
+    // shows it. Neither app shows its words any more.
+    let kept = current(&owner, &organization);
+    let (_, zoes_message) = shown_messages(&owner, &kept, &plans)
+        .into_iter()
+        .find(|(_, message)| message.body == "hello from Zoe")
+        .expect("Ada's app shows Zoe's message");
+    let target = Target {
+        author: zoes_message.author.clone(),
+        client_id: zoes_message.client_id.clone(),
+    };
+    let client_id = fresh_client_id().unwrap();
+    let seq = zoes_message.seq;
+    let taken = owner
+        .take_down(&kept, &plans, seq, None, &target, &client_id)
+        .unwrap();
+    eprintln!("qa: the host took the take-down: {:?}", taken.document);
+    let without_zoes_words = |shown: &[(String, String)]| {
+        shown
+            .iter()
+            .any(|(name, body)| name == "Ada" && body == "hello from Ada")
+            && !shown.iter().any(|(_, body)| body == "hello from Zoe")
+            && shown.iter().any(|(name, _)| name == "removed")
+    };
+    let adas = until("Ada's app no longer shows Zoe's words", || {
+        let kept = current(&owner, &organization);
+        let shown = shown(&owner, &kept, &plans);
+        without_zoes_words(&shown).then_some(shown)
+    });
+    let zoes = until("Zoe's app no longer shows her words", || {
+        let kept = current(&joiner, &organization);
+        joiner.follow(&kept).ok()?;
+        let shown = shown(&joiner, &kept, &plans);
+        without_zoes_words(&shown).then_some(shown)
+    });
+    eprintln!("qa: after the take-down Ada's app shows {adas:?}, Zoe's {zoes:?}");
+    // Taken down, a message shows in its place as removed, with nothing of
+    // what it said, in either app.
+    let removed_line = [
+        ("Ada".to_owned(), "hello from Ada".to_owned()),
+        ("removed".to_owned(), String::new()),
+    ];
+    assert_eq!(adas, removed_line);
+    assert_eq!(zoes, removed_line);
+
+    // Remove: Ada removes Zoe. Zoe's app, reading its log, finds her
+    // removed and drops Harbor: its record, its keys and what it held.
+    let zoes_team = roots.device("joiner").join("team");
+    let held = files_under(&zoes_team);
+    eprintln!("qa: Zoe's team files before the removal: {held:?}");
+    let keys = |files: &[String]| {
+        files
+            .iter()
+            .filter(|file| file.starts_with("qa-keys/"))
+            .count()
+    };
+    assert!(
+        keys(&held) > 0,
+        "Zoe's keys are in her test keystore: {held:?}"
+    );
+    let kept = current(&owner, &organization);
+    let principal = zoe.joined().principal.clone();
+    let client_id = fresh_client_id().unwrap();
+    let removed = owner
+        .remove_member(&kept, principal, now_ms(), &client_id)
+        .unwrap();
+    eprintln!("qa: the host took the removal: {:?}", removed.document);
+    until("Zoe's app finds her removed", || {
+        match joiner.follow(&zoe) {
+            Ok(Reading::Removed) => Some(()),
+            Err(failed) if matches!(failed.error, ClientError::Removed) => Some(()),
+            _ => None,
+        }
+    });
+    assert!(
+        joiner.organizations.find(&organization).unwrap().is_none(),
+        "Zoe's app holds no Harbor"
+    );
+    let left = files_under(&zoes_team);
+    eprintln!("qa: Zoe's team files after the removal: {left:?}");
+    // Nothing of Harbor is left: no key, no record, no journal. Only the
+    // lock of the app's records stays, which every app root has.
+    assert_eq!(keys(&left), 0, "no key of Zoe's is left: {left:?}");
+    assert_eq!(left, ["organizations/.lock"], "nothing of Harbor is left");
+}
