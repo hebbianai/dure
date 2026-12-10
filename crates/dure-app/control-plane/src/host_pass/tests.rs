@@ -296,7 +296,7 @@ impl Recorder {
 }
 
 impl HostReader for Recorder {
-    fn widens(&self) -> bool {
+    fn widens(&mut self, _: &ServiceState) -> bool {
         self.widens
     }
 

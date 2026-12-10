@@ -29,6 +29,9 @@ pub(crate) struct HostReading {
     /// The checkpoint's Host generation the probe observed.
     pub(crate) authority: AgentCheckpointBindingAuthorityV1,
     pub(crate) runtime: AgentRuntimeState,
+    /// The same state as the Host reported it, for a reader that reads more
+    /// of it than [`AgentRuntimeState`] keeps.
+    pub(crate) reported: serde_json::Value,
 }
 
 impl HostReading {
@@ -40,8 +43,9 @@ impl HostReading {
 /// One user of the pass's readings.
 pub(crate) trait HostReader: Send {
     /// Whether the pass lists every open native terminal Agent instead of
-    /// only account recovery's candidates. Asked as each pass starts.
-    fn widens(&self) -> bool {
+    /// only account recovery's candidates. Asked of every reader as each pass
+    /// starts, so a reader settles there what it does in the pass.
+    fn widens(&mut self, _state: &ServiceState) -> bool {
         false
     }
 
@@ -120,7 +124,10 @@ impl HostPass {
         state: &ServiceState,
         readers: &mut [&mut dyn HostReader],
     ) -> Result<(), &'static str> {
-        let every_agent = readers.iter().any(|reader| reader.widens());
+        let mut every_agent = false;
+        for reader in readers.iter_mut() {
+            every_agent |= reader.widens(state);
+        }
         let mut agents = list(state, every_agent).await?;
         self.rotate(&mut agents);
         let mut targets = Vec::new();
@@ -163,11 +170,12 @@ impl HostPass {
             }
         }
         for batch in targets.chunks(BATCH as usize) {
-            for (target, runtime) in probe(state, batch).await? {
+            for (target, runtime, reported) in probe(state, batch).await? {
                 let reading = HostReading {
                     agent_id: target.agent_id.clone(),
                     authority: target.authority.clone(),
                     runtime,
+                    reported,
                 };
                 for &index in &target.readers {
                     readers[index].read(state, &reading);
@@ -254,8 +262,9 @@ impl ProbeReceipt {
             && self.terminal_epoch.as_deref() == Some(authority.terminal_epoch.as_str())
     }
 
-    fn runtime(&self) -> Option<AgentRuntimeState> {
-        serde_json::from_value(self.agent_runtime_state.clone()?).ok()
+    fn runtime(&self) -> Option<(AgentRuntimeState, serde_json::Value)> {
+        let reported = self.agent_runtime_state.clone()?;
+        Some((serde_json::from_value(reported.clone()).ok()?, reported))
     }
 }
 
@@ -264,7 +273,7 @@ impl ProbeReceipt {
 async fn probe<'a>(
     state: &ServiceState,
     batch: &'a [Target],
-) -> Result<Vec<(&'a Target, AgentRuntimeState)>, &'static str> {
+) -> Result<Vec<(&'a Target, AgentRuntimeState, serde_json::Value)>, &'static str> {
     if batch.is_empty() {
         return Ok(Vec::new());
     }
@@ -302,7 +311,8 @@ async fn probe<'a>(
                 .results
                 .iter()
                 .find(|probe| probe.observes(&target.authority))?;
-            Some((target, probe.runtime()?))
+            let (runtime, reported) = probe.runtime()?;
+            Some((target, runtime, reported))
         })
         .collect())
 }
