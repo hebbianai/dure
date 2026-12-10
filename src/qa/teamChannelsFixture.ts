@@ -540,20 +540,13 @@ function ownerFixture(): TeamChannelsFixture {
 			...snapshot,
 			organizations: snapshot.organizations.map((organization) =>
 				organization.id === open
-					? { ...organization, granted: [...organization.granted, "organization.manage"] }
+					? {
+							...organization,
+							// As a real host grants an owner: the organization's moderation, in
+							// the channels they are a member of.
+							granted: [...organization.granted, "organization.manage", "conversation.moderate"],
+						}
 					: organization,
-			),
-			conversations: new Map(
-				[...snapshot.conversations].map(([organization, listed]) => [
-					organization,
-					organization === open
-						? listed.map((each) =>
-								each.conversation.kind === "channel"
-									? { ...each, granted: [...each.granted, "message.moderate"] }
-									: each,
-							)
-						: listed,
-				]),
 			),
 		},
 	};
