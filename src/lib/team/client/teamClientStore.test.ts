@@ -77,6 +77,37 @@ const marksSent = (command: { mock: { calls: unknown[][] } }) =>
 	});
 
 describe("the team client store over a fake host", () => {
+	it("lets a workspace go once a read or its watch finds this device's person removed", async () => {
+		for (const how of ["read", "watch"] as const) {
+			const host = createFakeTeamHost(seed());
+			let removed = false;
+			let tell: ((watched: TeamWatched) => void) | undefined;
+			const client: TeamClient = {
+				...host.client,
+				workspaces: async () => (removed ? [] : host.client.workspaces()),
+				query: async (organization, query) => {
+					if (how === "read" && query.read === "people") {
+						removed = true;
+						return { refused: { reason: "removed" } };
+					}
+					return host.client.query(organization, query);
+				},
+				watch: (organization, onWatched) => {
+					tell = onWatched;
+					return host.client.watch(organization, onWatched);
+				},
+			};
+			const store = createTeamClientStore(client, { visibility: windowShown().visibility });
+			await store.start();
+			if (how === "watch") {
+				removed = true;
+				tell?.({ gap: true, events: [], removed: true });
+			}
+			await vi.waitFor(() => expect(store.getState().workspaces.size).toBe(0));
+			store.stop();
+		}
+	});
+
 	it("reads every joined workspace: conversations, people and grants", async () => {
 		const { held } = await started();
 		expect([...(held()?.listed.keys() ?? [])]).toEqual(["cnv-design"]);

@@ -337,6 +337,9 @@ pub struct DeviceClient {
     pub(super) organizations: Organizations,
     calls: Box<dyn Calls>,
     pub(super) home: Arc<Home>,
+    /// What asks the person in a native dialog where the system can't.
+    /// Unset, nobody can confirm there, and nothing that needs it is done.
+    pub(super) native: super::presence::Native,
 }
 
 impl DeviceClient {
@@ -350,7 +353,14 @@ impl DeviceClient {
             organizations,
             calls,
             home,
+            native: Arc::new(|_| false),
         }
+    }
+
+    /// The client, asking through `native` where the system can't ask.
+    pub(super) fn with_native(mut self, native: super::presence::Native) -> Self {
+        self.native = native;
+        self
     }
 
     /// Asks the host one question. `requires` names the features it relies
@@ -431,7 +441,7 @@ impl DeviceClient {
             principal: &joined.principal,
             sender: sender(joined, &keys),
         };
-        workspace.sign(management, requires, client_id)
+        workspace.sign(management, requires, client_id, &*self.native)
     }
 
     /// Sends a change this device attested. When the call ends without a

@@ -97,7 +97,9 @@ export function createTauriTeamClient(): TeamClient {
 			};
 			/** Watched anew after a while, longer each time until a batch comes. */
 			const later = () => {
-				if (stopped) return;
+				// One try at a time: a start that both ends on its channel and
+				// is refused asks again once.
+				if (stopped || timer !== undefined) return;
 				timer = setTimeout(() => {
 					timer = undefined;
 					void start();
@@ -118,8 +120,11 @@ export function createTauriTeamClient(): TeamClient {
 					// again, and watch anew unless this device was removed.
 					if (news.news === "ended") {
 						token = undefined;
-						onWatched({ gap: true, events: [] });
-						if (news.code !== "team_removed") later();
+						if (news.code === "team_removed") onWatched({ gap: true, events: [], removed: true });
+						else {
+							onWatched({ gap: true, events: [] });
+							later();
+						}
 					}
 				};
 				try {

@@ -108,6 +108,9 @@ export interface TeamWatched {
 	events: readonly TeamEvent[];
 	/** What this app checked and would not show. */
 	checked?: TeamChecked;
+	/** The watch ended because this device's person was removed: the
+	 * workspace is gone here. */
+	removed?: true;
 }
 
 /** What this app found when it checked what a host sent: the view says it
