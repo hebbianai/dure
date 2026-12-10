@@ -148,7 +148,7 @@ pub(crate) fn terminate_verified_process_session(
     _colocation: &ColocatedSameUserPeer,
     descriptor: &SessionDescriptor,
 ) -> Result<(), ClientError> {
-    if process_generation_is_absent(&descriptor.provider_process)? {
+    if !local_process_generation_retained(&descriptor.provider_process)? {
         return Ok(());
     }
     VerifiedStandaloneProcesses::inspect(descriptor)?.terminate()
@@ -1139,6 +1139,21 @@ pub fn probe_local_process_generation(
     process: &ProcessDescriptor,
 ) -> Result<LocalProcessGenerationStatus, ClientError> {
     probe_local_process_generation_with(process, preflight_process_generation)
+}
+
+/// Whether the exact generation still holds its process-table entry: it runs,
+/// or it finished exiting and is not reaped yet. The probe reports the latter
+/// `Absent`, since it can no longer act, but until it is reaped it still pins
+/// its POSIX session id. A Host keeps its exited provider unreaped on purpose
+/// until the rest of the provider's session is gone, so a caller that
+/// terminates a generation's session must still do so while this holds.
+pub fn local_process_generation_retained(process: &ProcessDescriptor) -> Result<bool, ClientError> {
+    if !process_generation_is_absent(process)? {
+        return Ok(true);
+    }
+    Ok(observe_process(process.process_id)
+        .and_then(|observed| verify_process(process, observed))
+        .is_ok_and(|observed| observed.exited))
 }
 
 /// Whether the process now holding this numeric id finished exiting: it can
@@ -2197,20 +2212,27 @@ mod tests {
             LocalProcessGenerationStatus::Live
         );
         assert!(!wait_until_process_exited(&exact, Duration::ZERO).unwrap());
+        assert!(local_process_generation_retained(&exact).unwrap());
 
         hold_exit_unreaped(&mut child);
         let held = probe_local_process_generation(&exact).unwrap();
         let exited = wait_until_process_exited(&exact, Duration::ZERO).unwrap();
         let provider_terminated = require_provider_terminated(&exact);
+        let retained = local_process_generation_retained(&exact);
         child.wait().unwrap();
 
         assert_eq!(held, LocalProcessGenerationStatus::Absent);
         assert!(exited);
         assert!(provider_terminated.is_ok(), "{provider_terminated:?}");
+        // Unreaped, it still pins its session for a caller that terminates
+        // it. macOS hides a zombie from the process-info calls, so there an
+        // exited generation can no longer be told from a reaped one.
+        assert_eq!(retained.unwrap(), cfg!(target_os = "linux"));
         assert_eq!(
             probe_local_process_generation(&exact).unwrap(),
             LocalProcessGenerationStatus::Absent
         );
+        assert!(!local_process_generation_retained(&exact).unwrap());
     }
 
     /// A session leader that exited unreaped is still a member of its
