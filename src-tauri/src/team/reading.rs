@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use dure_team::conversation::{Conversation, Message, Range};
+use dure_team::conversation::{check_called, Conversation, Message, Range};
 use dure_team::host::{Answer, Event, Listed, MessagePage, Query, MAX_PAGE_ITEMS};
 use dure_team::id::{Action, PrincipalId, ResourceId};
 use dure_team::resource::ResourceRef;
@@ -190,13 +190,22 @@ impl DeviceClient {
         after: Option<ResourceId>,
         limit: usize,
     ) -> Result<Answered<ConversationsRead>, Failed> {
-        let answered =
-            self.query::<Answer>(kept, &[READ], &Query::Conversations { after, limit })?;
+        let query = Query::Conversations {
+            after,
+            limit: most(limit),
+        };
+        let answered = self.query::<Answer>(kept, &[READ], &query)?;
         match answered.document {
             Answer::Conversations {
                 mut items, next, ..
             } => {
-                let dropped = cut(&mut items, limit);
+                let dropped = cut(&mut items, limit, Keep::Oldest);
+                // The host's next is its last one: after a cut, the next page
+                // starts after the last one kept.
+                let next = match dropped {
+                    0 => next,
+                    _ => items.last().map(|listed| listed.conversation.id.clone()),
+                };
                 let conflict = !self
                     .keep_conversations(kept, items.iter().map(|listed| &listed.conversation))?
                     .is_empty();
@@ -232,7 +241,7 @@ impl DeviceClient {
         let query = Query::Timeline {
             conversation: conversation.clone(),
             range,
-            limit,
+            limit: most(limit),
         };
         let page = self.messages(kept, &[READ, SIGNATURES], &query)?;
         let said = page.key_use;
@@ -261,7 +270,7 @@ impl DeviceClient {
             conversation: conversation.clone(),
             root,
             range,
-            limit,
+            limit: most(limit),
         };
         let page = self.messages(kept, &[READ, THREADS, SIGNATURES], &query)?;
         let said = page.key_use;
@@ -655,7 +664,9 @@ impl DeviceClient {
             more,
             following,
         } = page.document;
-        let past = cut(&mut messages, limit);
+        let past = cut(&mut messages, limit, Keep::from(asked.range));
+        // What was let go of is still there to read.
+        let more = more || past > 0;
         let span = |root| Span::read(&messages, root, asked, more, past > 0);
         let (mut checked, root) = match under {
             Under::Top => {
@@ -698,9 +709,9 @@ impl DeviceClient {
         lock(&self.home.conversations).get_mut(kept.id())?.get(id)
     }
 
-    /// Keeps what makes the place of each of `listed`. One this app holds
-    /// as another place is a fault: it keeps what it held. Says which ids
-    /// those were.
+    /// Keeps what makes the place of each of `listed`, and the name the host
+    /// lists it by now. One this app holds as another place is a fault: it
+    /// keeps what it held. Says which ids those were.
     pub(super) fn keep_conversations<'c>(
         &self,
         kept: &Kept,
@@ -722,14 +733,15 @@ impl DeviceClient {
             let now = known.tick();
             if let Some((held, used)) = known.places.get_mut(&conversation.id) {
                 *used = now;
-                if !same_place(held, conversation) {
+                if same_place(held, conversation) {
+                    held.name = listed_name(conversation);
+                } else {
                     conflicting.push(conversation.id.clone());
                 }
                 continue;
             }
-            // Only what makes its place: a name can be as long as a page.
             let conversation = Conversation {
-                name: None,
+                name: listed_name(conversation),
                 ..conversation.clone()
             };
             if known.len() >= MAX_CONVERSATIONS {
@@ -750,6 +762,17 @@ impl DeviceClient {
     }
 }
 
+/// The name the host lists `conversation` by, when it is one a person can
+/// read: what an owner's take-down quotes, as the host's word. A host can
+/// make one as long as a page, or one that hides what it holds; the app
+/// keeps neither, and the prompt gives the channel's id instead.
+fn listed_name(conversation: &Conversation) -> Option<String> {
+    conversation
+        .name
+        .clone()
+        .filter(|name| check_called(name).is_ok())
+}
+
 /// Whether two are the same place: kind, visibility and parties.
 fn same_place(held: &Conversation, listed: &Conversation) -> bool {
     held.kind == listed.kind
@@ -765,13 +788,39 @@ enum Under<'a> {
     Thread(Option<&'a Message>),
 }
 
-/// Keeps at most `limit` of `items`, and no more than an answer holds (D0
-/// 9.5: fifty). Says how many it let go. A page may also end sooner, on its
-/// bytes: a window pages on while `more` is true, whatever it holds.
-fn cut<T>(items: &mut Vec<T>, limit: usize) -> usize {
-    let most = limit.clamp(1, MAX_PAGE_ITEMS);
-    let past = items.len().saturating_sub(most);
-    items.truncate(most);
+/// The most a page is asked for, and kept of: `limit`, at least one, and no
+/// more than an answer holds (D0 9.5: fifty). A page may also end sooner, on
+/// its bytes: a window pages on while `more` is true, whatever it holds.
+fn most(limit: usize) -> usize {
+    limit.clamp(1, MAX_PAGE_ITEMS)
+}
+
+/// Which end of a page, oldest first, a cut keeps: the end its range reads
+/// from, so what it lets go of is what the next page would read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Keep {
+    Oldest,
+    Newest,
+}
+
+impl From<Range> for Keep {
+    fn from(range: Range) -> Self {
+        match range {
+            // The newest, or those before a point from the newest back.
+            Range::Latest | Range::Before(_) => Self::Newest,
+            Range::After(_) | Range::Unknown => Self::Oldest,
+        }
+    }
+}
+
+/// Keeps at most [`most`] of `items` at the `keep` end. Says how many it let
+/// go: only a host that answered with more than was asked has any.
+fn cut<T>(items: &mut Vec<T>, limit: usize, keep: Keep) -> usize {
+    let past = items.len().saturating_sub(most(limit));
+    match keep {
+        Keep::Oldest => items.truncate(items.len() - past),
+        Keep::Newest => drop(items.drain(..past)),
+    }
     past
 }
 

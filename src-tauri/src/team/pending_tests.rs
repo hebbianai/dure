@@ -961,3 +961,67 @@ fn another_post_under_a_kept_posts_client_id_is_not_signed() {
     assert!(host.seen().is_empty());
     assert_eq!(client.all_unsent(kept).unwrap().len(), 1);
 }
+
+#[test]
+fn a_reset_of_a_tampered_memory_leaves_unsent_changes_and_floors_and_still_refuses_an_older_revision(
+) {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    // An answered edit, with its floor, and a post not sent yet.
+    let first = signed(
+        &organization,
+        &general,
+        organization.head(),
+        6,
+        "this",
+        None,
+    );
+    host.then(opens(3, messages_page(vec![first.clone()])));
+    host.then(edited(4));
+    client
+        .send_change(kept, edit(6, "now this"), None, Some(&theos(6)), 9)
+        .unwrap();
+    host.then(no_answer(5));
+    assert!(not_sent(client.send_change(
+        kept,
+        post("c-new", "hello"),
+        None,
+        None,
+        10
+    )));
+    // The memory's files changed outside the app: it does not hold.
+    let directory = organization.member.organizations.directory().to_owned();
+    std::fs::remove_file(directory.join(format!("{}.journal", kept.id()))).unwrap();
+    assert!(!client.memory_holds(kept).unwrap());
+    client.reset_memory(kept).unwrap();
+    assert!(client.memory_holds(kept).unwrap());
+    // The unsent post and the edit's floor stay.
+    assert_eq!(client.all_unsent(kept).unwrap().len(), 1);
+    let client_id = ClientId::new("c-6").unwrap();
+    assert_eq!(
+        client
+            .floor(kept, &mine(&organization, &client_id))
+            .unwrap(),
+        Some(1)
+    );
+    // A host serving the message as before the edit is still refused.
+    host.seen();
+    host.then(opens(6, messages_page(vec![first])));
+    let failed = client
+        .send_change(kept, edit(6, "now that"), None, Some(&theos(6)), 11)
+        .unwrap_err();
+    assert_eq!(failed.error, ClientError::Unsignable);
+    assert_eq!(host.seen().len(), 1, "only the message was read");
+}
+
+#[test]
+fn a_memory_that_holds_is_not_reset() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (_host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let failed = client.reset_memory(kept).unwrap_err();
+    assert_eq!(failed.error, ClientError::MemoryHolds);
+}

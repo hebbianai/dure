@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
@@ -97,6 +97,7 @@ const TAKEN = { taken: true } as const;
 
 function actions(): TeamChannelsActions {
 	return {
+		show: vi.fn(),
 		post: vi.fn(async () => TAKEN),
 		edit: vi.fn(async () => TAKEN),
 		remove: vi.fn(async () => TAKEN),
@@ -107,6 +108,7 @@ function actions(): TeamChannelsActions {
 		openAttachment: vi.fn(),
 		createChannel: vi.fn(async () => ({ taken: true as const, conversation: "c-new" })),
 		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: "d" })),
+		resetMemory: vi.fn(async () => TAKEN),
 	};
 }
 
@@ -353,5 +355,114 @@ describe("the Channels view", () => {
 		);
 		expect(screen.queryByRole("button", { name: t("team.sidebar.createChannel") })).toBeNull();
 		expect(screen.queryByRole("button", { name: t("team.sidebar.startDirectMessage") })).toBeNull();
+	});
+	function withBrokenMemory(prompt: boolean, given = actions()) {
+		const viewer = snapshot();
+		render(
+			<TeamChannelsProvider
+				source={{
+					snapshot: {
+						...viewer,
+						organizations: [{ ...viewer.organizations[0], memoryBroken: { prompt } }],
+					},
+					actions: given,
+				}}
+			>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>,
+		);
+		return given;
+	}
+
+	it("says nothing of its record while it holds", () => {
+		withSource(<TeamChannelsMain />);
+		expect(screen.queryByText(t("team.memory.notice"))).toBeNull();
+		expect(screen.queryByRole("button", { name: t("team.memory.reset") })).toBeNull();
+	});
+
+	it("resets a record that does not hold only after the person confirms, saying what goes and what stays", async () => {
+		const given = withBrokenMemory(true);
+		expect(screen.getByRole("status").textContent).toContain(t("team.memory.notice"));
+		// The conversation still shows below the one line.
+		expect(screen.getByText("hello")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("team.memory.reset") }));
+		const dialog = screen.getByRole("dialog", { name: t("team.memory.title", { name: "Studio" }) });
+		expect(dialog.textContent).toContain(t("team.memory.forgets"));
+		expect(dialog.textContent).toContain(t("team.memory.keeps"));
+		expect(dialog.textContent).toContain(t("team.memory.prompt"));
+		expect(given.resetMemory).not.toHaveBeenCalled();
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("team.memory.confirm") }));
+		});
+		expect(given.resetMemory).toHaveBeenCalledWith("o");
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("keeps the draft in the composer when the record is reset", async () => {
+		function Holder() {
+			const viewer = snapshot();
+			const [shown, setShown] = useState<TeamChannelsSnapshot>({
+				...viewer,
+				organizations: [{ ...viewer.organizations[0], memoryBroken: { prompt: false } }],
+			});
+			const given = actions();
+			given.resetMemory = vi.fn(async (): Promise<TeamOutcome> => {
+				setShown((before) => ({ ...before, organizations: viewer.organizations }));
+				return TAKEN;
+			});
+			return (
+				<TeamChannelsProvider source={{ snapshot: shown, actions: given }}>
+					<TeamChannelsMain />
+				</TeamChannelsProvider>
+			);
+		}
+		render(<Holder />);
+		const composer = t("team.composer.placeholder", { name: "#design" });
+		const draft = screen.getByRole("textbox", { name: composer }) as HTMLTextAreaElement;
+		fireEvent.change(draft, { target: { value: "half a thought" } });
+		fireEvent.click(screen.getByRole("button", { name: t("team.memory.reset") }));
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("team.memory.confirm") }));
+		});
+		expect(screen.queryByRole("button", { name: t("team.memory.reset") })).toBeNull();
+		const after = screen.getByRole("textbox", { name: composer }) as HTMLTextAreaElement;
+		expect(after).toBe(draft);
+		expect(after.value).toBe("half a thought");
+	});
+
+	it("does not promise a system prompt on a device that cannot ask", () => {
+		withBrokenMemory(false);
+		fireEvent.click(screen.getByRole("button", { name: t("team.memory.reset") }));
+		const dialog = screen.getByRole("dialog");
+		expect(dialog.textContent).toContain(t("team.memory.keeps"));
+		expect(dialog.textContent).not.toContain(t("team.memory.prompt"));
+	});
+
+	it("keeps the dialog open and says why when a reset is refused", async () => {
+		const given = actions();
+		given.resetMemory = vi.fn(
+			async (): Promise<TeamOutcome> => ({ taken: false, notice: { reason: "presence.cancelled" } }),
+		);
+		withBrokenMemory(true, given);
+		fireEvent.click(screen.getByRole("button", { name: t("team.memory.reset") }));
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("team.memory.confirm") }));
+		});
+		const dialog = screen.getByRole("dialog");
+		expect(dialog.textContent).toContain(t("team.notice.presenceCancelled"));
+		expect(screen.getByRole("button", { name: t("team.memory.confirm") })).toBeTruthy();
+	});
+
+	it("says a record that holds again has nothing to reset", async () => {
+		const given = actions();
+		given.resetMemory = vi.fn(
+			async (): Promise<TeamOutcome> => ({ taken: false, notice: { reason: "memory_holds" } }),
+		);
+		withBrokenMemory(false, given);
+		fireEvent.click(screen.getByRole("button", { name: t("team.memory.reset") }));
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("team.memory.confirm") }));
+		});
+		expect(screen.getByRole("dialog").textContent).toContain(t("team.notice.memoryHolds"));
 	});
 });

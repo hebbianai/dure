@@ -583,6 +583,35 @@ fn another_memory_at_the_same_count_is_not_this_app_s() {
 }
 
 #[test]
+fn a_reset_cut_short_never_brings_an_older_memory_back() {
+    for (point, holds) in [("chain key removed", false), ("chain reset", true)] {
+        let organization = Organization::new();
+        let organizations = &organization.member.organizations;
+        let kept = &organization.member.kept;
+        let (_, journal) = files(&organization);
+        // One link: a copy of it is a memory this app once held.
+        saves_message(&organization, 1).unwrap();
+        let older = std::fs::read(&journal).unwrap();
+        saves_message(&organization, 2).unwrap();
+        // The copy brought back: the memory does not hold.
+        std::fs::write(&journal, &older).unwrap();
+        assert!(read(&organization).is_none());
+        assert!(stopping_at(point, || {
+            let _ = organizations.reset_chain(kept, Chain::Held);
+        }));
+        // Before the link goes, the memory still does not hold, and the reset
+        // is made again; after, it is cleared at its next reading. Either way
+        // nothing of the copy comes back.
+        assert_eq!(read(&organization).is_some(), holds, "{point}");
+        if !holds {
+            organizations.reset_chain(kept, Chain::Held).unwrap();
+        }
+        let (held, mark) = read(&organization).expect("cleared, not tampered");
+        assert_eq!((held.messages.len(), mark.count), (0, 0), "{point}");
+    }
+}
+
+#[test]
 fn a_save_cut_short_between_the_memory_and_the_record_is_finished() {
     let organization = Organization::new();
     let organizations = &organization.member.organizations;

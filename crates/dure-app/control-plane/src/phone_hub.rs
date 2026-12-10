@@ -98,19 +98,32 @@ fn starts_team_link() -> bool {
 pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 
 /// What this hub speaks inside [`CAPABILITY`], as `phone_hub.status` lists it.
-/// `host.v1`: it hosts the hub on the relay, with pairing, devices, phone
-/// alerts and the operations below. `team_host.v1`: it hosts team
-/// organizations, with the host operations of D0 6. That is listed only
-/// where the team link may start, so that a client offers to host a
-/// workspace only where its members can reach it.
-pub(crate) fn features() -> Vec<&'static str> {
+/// - `host.v1`: it hosts the hub on the relay, with pairing, devices, phone
+///   alerts and the operations below.
+/// - `screen.v1`: the desktop app attaches as its screen. An app lets this
+///   backend host only when it lists both.
+pub(crate) const FEATURES: [&str; 2] = ["host.v1", "screen.v1"];
+
+/// Listed beside [`FEATURES`] while the team organizations' link may start
+/// here ([`starts_team_link`]). The app shows the team space, and the ways
+/// into it, only then: one switch, so nothing shows that cannot work yet,
+/// and turning the link on brings everything in at once.
+pub(crate) const TEAM_LINK: &str = "team_link.v1";
+
+/// Listed with [`TEAM_LINK`]: this backend hosts team organizations, with the
+/// host operations of D0 6. So a client offers to host a workspace only where
+/// its members can reach it.
+pub(crate) const TEAM_HOST: &str = "team_host.v1";
+
+/// What `phone_hub.status` lists now.
+fn features() -> Vec<&'static str> {
     features_with(starts_team_link())
 }
 
 fn features_with(team_link: bool) -> Vec<&'static str> {
-    let mut features = vec!["host.v1"];
+    let mut features = FEATURES.to_vec();
     if team_link {
-        features.push("team_host.v1");
+        features.extend([TEAM_LINK, TEAM_HOST]);
     }
     features
 }

@@ -26,6 +26,7 @@ use serde_json::Value;
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::keys::OrganizationKeys;
 use super::lock;
+use super::management::SealedState;
 use super::reading::heard;
 use super::record::{Joined, Kept};
 
@@ -49,6 +50,14 @@ pub(super) struct Followed {
     /// Whether a reading in this process reached the host's end: until one
     /// did, what this log holds may stop at a page that failed.
     read_through: bool,
+}
+
+/// Someone the followed log let in, as the app shows them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Person {
+    pub member: dure_team::identity::Member,
+    /// Gone by the log, or because this app saw them go.
+    pub gone: bool,
 }
 
 /// Why a reading stopped before the host's newest entry.
@@ -437,13 +446,6 @@ impl DeviceClient {
     }
 
     /// The certificates of members' devices that came with the log so far.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "messages are checked with them once they carry signatures"
-        )
-    )]
     pub(super) fn devices(&self, kept: &Kept) -> Result<Vec<DeviceCertificate>, Failed> {
         let followed = self.followed(kept)?;
         let devices = lock(&followed).devices.clone();
@@ -472,6 +474,74 @@ impl DeviceClient {
             return Ok(None);
         }
         Ok(Some(followed.log.seen().gone().copied().collect()))
+    }
+
+    /// What the app's sealed record of `kept` says, as a change it manages
+    /// is judged by: the organization's name, and the membership log as this
+    /// app followed it, with what it has seen. Only once a reading in this
+    /// process reached the host's end, and with what the record has seen
+    /// now: a rule judged on a log that stopped at a page that failed, or
+    /// that does not know whom another program saw go, could let through
+    /// what it should not. Reading the log again settles both. `then` gets
+    /// a copy of the log as it stood, so the system's prompt it may wait on
+    /// holds up no reading; the host judges the change again on its own log.
+    pub(super) fn with_sealed_state<T>(
+        &self,
+        kept: &Kept,
+        then: impl FnOnce(SealedState<'_>) -> T,
+    ) -> Result<T, Failed> {
+        let current = self.current_record(kept)?;
+        let log = self
+            .read_through(kept, &current, MembershipLog::clone)?
+            .ok_or(ClientError::Unsignable)?;
+        Ok(then(SealedState {
+            name: &current.joined().name,
+            log: &log,
+        }))
+    }
+
+    /// Everyone the log this app followed let in, with their names and roles
+    /// as it has them, and whether they are gone: by the log, or because
+    /// this app saw them go. None until a reading in this process reached the
+    /// host's end with what the record has seen now: who is in is never the
+    /// host's word, nor a log that stopped short.
+    pub fn people(&self, kept: &Kept) -> Result<Vec<Person>, Failed> {
+        let current = self.current_record(kept)?;
+        let people = self.read_through(kept, &current, |log| {
+            log.people()
+                .filter(|person| person.came.is_some())
+                .map(|person| Person {
+                    gone: !person.is_in() || log.saw_go(&person.member.person_key),
+                    member: person.member.clone(),
+                })
+                .collect()
+        })?;
+        Ok(people.unwrap_or_default())
+    }
+
+    /// What the record of `kept` holds now.
+    fn current_record(&self, kept: &Kept) -> Result<Kept, Failed> {
+        Ok(self
+            .organizations
+            .find(&kept.joined().organization)
+            .map_err(ClientError::from)?
+            .ok_or(ClientError::Record(super::record::RecordError::Missing))?)
+    }
+
+    /// `then` over the log this app followed, once a reading in this process
+    /// reached the host's end with what `current`, the record, has seen now;
+    /// nothing before. Reading the log again settles both.
+    fn read_through<T>(
+        &self,
+        kept: &Kept,
+        current: &Kept,
+        then: impl FnOnce(&MembershipLog) -> T,
+    ) -> Result<Option<T>, Failed> {
+        let followed = self.followed(kept)?;
+        let followed = lock(&followed);
+        let current =
+            followed.read_through && current.joined().progress.seen == followed.began_with;
+        Ok(current.then(|| then(&followed.log)))
     }
 
     /// The log this app follows for `kept`, read with what the record has

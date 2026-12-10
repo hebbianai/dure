@@ -1,6 +1,7 @@
 // Development-only root for the Channels view (#1394): the real sidebar
 // column and main area over an in-memory organization, at
-// `?qaTeamChannels=empty|few|many`. main.tsx mounts it under
+// `?qaTeamChannels=empty|few|many|memory|memory-unbound`, with
+// `&qaTeamRefuse=<reason>` to have a reset refused. main.tsx mounts it under
 // import.meta.env.DEV only, so release builds leave it out. Everything a
 // person does here changes the fixture the way the host would answer.
 import {
@@ -21,11 +22,15 @@ import type {
 	TeamListedConversation,
 	TeamMessage,
 } from "@/lib/team/teamModel";
+import { TeamClientSource } from "@/components/team/TeamClientSource";
+import { createFakeTeamHost } from "@/lib/team/client/fakeTeamClient";
 import {
 	newFixtureChannel,
 	newFixtureDm,
+	type TeamChannelsFixture,
 	type TeamChannelsScenario,
 	teamChannelsFixture,
+	teamHostSeed,
 } from "@/qa/teamChannelsFixture";
 
 /** A copy of `map` with `key` set: the snapshot is never changed in place. */
@@ -116,6 +121,7 @@ export function fixtureActions(
 		return TAKEN;
 	};
 	return {
+		show: () => {},
 		post: async (conversation, draft, threadRoot) => {
 			if (tooLong(draft.body)) return refused("invalid_body.too_long");
 			const agents = draft.mentions.filter((id) => latest().directory.get(id)?.kind === "agent");
@@ -254,16 +260,60 @@ export function fixtureActions(
 			}));
 			return { taken: true, conversation: id };
 		},
+		resetMemory: async (organization) => {
+			const refused = new URLSearchParams(window.location.search).get("qaTeamRefuse");
+			if (refused) return { taken: false, notice: { reason: refused } };
+			update((snapshot) => ({
+				...snapshot,
+				organizations: snapshot.organizations.map((each) =>
+					each.id === organization ? { ...each, memoryBroken: undefined } : each,
+				),
+			}));
+			return { taken: true };
+		},
 	};
 }
 
-export function TeamChannelsQaRoot({ scenario }: { scenario: TeamChannelsScenario }) {
-	const fixture = useMemo(() => teamChannelsFixture(scenario), [scenario]);
+/** The pane beside the main area, as the app lays out a sidebar tab. */
+function ChannelsLayout({ scenario }: { scenario: TeamChannelsScenario }) {
+	return (
+		<div data-qa-team-channels={scenario} className="flex h-screen min-h-0 bg-sidebar p-2 pl-0">
+			<TeamChannelsPane className="w-64 shrink-0 pt-1" />
+			<main className="pane-card-surface relative flex min-w-0 flex-1 overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane">
+				<TeamChannelsMain />
+			</main>
+		</div>
+	);
+}
+
+/** The view over the fixture as a fixed source: every designed state,
+ * agents' included. */
+function FixtureChannels({ scenario, fixture }: { scenario: TeamChannelsScenario; fixture: TeamChannelsFixture }) {
 	const [snapshot, setSnapshot] = useState(fixture.snapshot);
 	const current = useRef(snapshot);
 	current.current = snapshot;
 	const actions = useMemo(() => fixtureActions(() => current.current, setSnapshot), []);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
+	return (
+		<TeamChannelsProvider source={source}>
+			<ChannelsLayout scenario={scenario} />
+		</TeamChannelsProvider>
+	);
+}
+
+/** The view over the client state, read through the TeamClient port from
+ * the fake host: the wired path, before the device client exists. */
+function ClientChannels({ fixture }: { fixture: TeamChannelsFixture }) {
+	const host = useMemo(() => createFakeTeamHost(teamHostSeed(fixture)), [fixture]);
+	return (
+		<TeamClientSource client={host.client}>
+			<ChannelsLayout scenario="client" />
+		</TeamClientSource>
+	);
+}
+
+export function TeamChannelsQaRoot({ scenario }: { scenario: TeamChannelsScenario }) {
+	const fixture = useMemo(() => teamChannelsFixture(scenario), [scenario]);
 	useLayoutEffect(() => {
 		const { start } = fixture;
 		if (!start) return;
@@ -272,14 +322,9 @@ export function TeamChannelsQaRoot({ scenario }: { scenario: TeamChannelsScenari
 		if (start.conversation) view.selectConversation(start.organization, start.conversation);
 		if (start.panel) view.openPanel(start.panel);
 	}, [fixture]);
-	return (
-		<TeamChannelsProvider source={source}>
-			<div data-qa-team-channels={scenario} className="flex h-screen min-h-0 bg-sidebar p-2 pl-0">
-				<TeamChannelsPane className="w-64 shrink-0 pt-1" />
-				<main className="pane-card-surface relative flex min-w-0 flex-1 overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane">
-					<TeamChannelsMain />
-				</main>
-			</div>
-		</TeamChannelsProvider>
+	return scenario === "client" ? (
+		<ClientChannels fixture={fixture} />
+	) : (
+		<FixtureChannels scenario={scenario} fixture={fixture} />
 	);
 }

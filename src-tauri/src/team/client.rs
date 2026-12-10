@@ -214,6 +214,8 @@ pub enum ClientError {
     /// The changes kept unsent do not hold: no change to a message is
     /// signed, since one of them may be kept there.
     UnsentBroken,
+    /// This app's memory holds: there is nothing to reset.
+    MemoryHolds,
 }
 
 impl fmt::Display for ClientError {
@@ -240,6 +242,7 @@ impl fmt::Display for ClientError {
                 write!(formatter, "an earlier change is not sent yet: {error}")
             }
             Self::UnsentBroken => formatter.write_str("the changes not yet sent do not hold"),
+            Self::MemoryHolds => formatter.write_str("this app's memory holds"),
         }
     }
 }
@@ -405,15 +408,12 @@ impl DeviceClient {
     /// Asks this person to approve one change at the system's prompt, and
     /// signs it. The app's own log decides first whether it may be made.
     ///
-    /// Nothing calls this before the record of contract D0, 4.7 exists: it is
-    /// what makes `state` and the join an admission is about. The app's
-    /// windows never supply either, since another program can drive them.
+    /// `state` comes only from [`DeviceClient::with_sealed_state`], and the
+    /// join an admission is about only from the sealed record of contract D0,
+    /// 4.7: the app's windows never supply either, since another program can
+    /// drive them. Until that record exists nothing asks for an admission.
     ///
     /// Blocks while they are asked, so never call it on the main thread.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "its caller comes with the record of 4.7 (#1422)")
-    )]
     pub(crate) fn approve(
         &self,
         kept: &Kept,

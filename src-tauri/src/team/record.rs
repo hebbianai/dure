@@ -16,25 +16,30 @@ use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use dure_team::conversation::check_called;
 use dure_team::id::{DeviceId, KeystoreClass, OrgId, PrincipalId};
 use dure_team::identity::{KeyUses, LogHead, PublicKey, Seen};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+use super::join_record::Invites;
 use super::keys::{KeysError, OrganizationKeys};
 use super::keystore::{Class, Item, Keystore, KeystoreError};
 use super::seal::{Covered, Seal, Unsealed};
 
 /// The file format's own version. Another one is left as it is.
-const VERSION: u32 = 5;
+const VERSION: u32 = 7;
 
 /// The versions this build reads. A record of version 2 has no `seen`: what
 /// it read as nothing seen. A build that writes 2 does not read 3, so it
 /// never writes a record without what this one saw. Version 4 has the
 /// memory's link and not the unsent changes': a build that writes 4 does
-/// not read 5, so it never drops their link.
-const READABLE: [u32; 4] = [2, 3, 4, VERSION];
+/// not read 5, so it never drops their link. Version 5 has no name: a build
+/// that writes 5 does not read 6, so it never drops it. Version 6 has no
+/// owner's invites: a build that writes 6 does not read 7, so it never drops
+/// the joins an owner answered (D0 4.7).
+const READABLE: [u32; 6] = [2, 3, 4, 5, 6, VERSION];
 
 /// The most a record file is read for: the contract's largest frame.
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
@@ -53,6 +58,11 @@ const MAX_MARK_BYTES: u64 = 32;
 #[serde(rename_all = "camelCase")]
 pub struct Joined {
     pub organization: OrgId,
+    /// What the organization is called, as this app took it in when it
+    /// created or joined it: the name the system's prompts give it. Empty in
+    /// a record kept before the name was, where they give its id instead.
+    #[serde(default)]
+    pub name: String,
     pub host: Host,
     /// The person key of whoever created the organization: the root of
     /// everything this device verifies there. A member pins it from the
@@ -66,6 +76,10 @@ pub struct Joined {
     pub device_key: PublicKey,
     /// Where the two private keys are kept, as the device certificate says.
     pub keystore_class: KeystoreClass,
+    /// The invites this device's person made, with the join each answered
+    /// (D0 4.7). Only `join_record.rs` changes them.
+    #[serde(default)]
+    pub invites: Invites,
     pub progress: Progress,
 }
 
@@ -156,6 +170,11 @@ impl Joined {
         }
         if Class::named(&self.keystore_class) != Some(keystore.class()) {
             return Err(RecordError::Invalid("keystoreClass"));
+        }
+        // The system's prompts show the name: one they could not show is
+        // never kept. Empty stands for none.
+        if !self.name.is_empty() && check_called(&self.name).is_err() {
+            return Err(RecordError::Invalid("name"));
         }
         Ok(())
     }
@@ -425,6 +444,26 @@ impl Organizations {
         let current = self.open(&kept.id)?;
         let mut joined = current.joined;
         let changed = change(&mut joined.progress);
+        let next = next(current.id, current.generation + 1, &joined)?;
+        self.write(&next, State::Kept, current.generation)?;
+        self.place(&next);
+        Ok((next, changed))
+    }
+
+    /// Changes the invites this device's person made, as [`Self::update_progress`]
+    /// changes how far it came: from the record as it is kept now, under the
+    /// lock, as the next generation. Nothing that depends on the change is
+    /// sent before it returns.
+    pub fn update_invites<T>(
+        &self,
+        kept: &Kept,
+        change: impl FnOnce(&mut Invites) -> T,
+    ) -> Result<(Kept, T), RecordError> {
+        let _lock = self.lock(Lock::Write)?;
+        self.tidy();
+        let current = self.open(&kept.id)?;
+        let mut joined = current.joined;
+        let changed = change(&mut joined.invites);
         let next = next(current.id, current.generation + 1, &joined)?;
         self.write(&next, State::Kept, current.generation)?;
         self.place(&next);
@@ -985,6 +1024,7 @@ pub(super) mod tests {
     fn joined(organization: &str) -> Joined {
         Joined {
             organization: OrgId::new(organization).unwrap(),
+            name: "Harbor".into(),
             host: Host {
                 relay_endpoint: "relay.example:443".into(),
                 server_id: "server-1".into(),
@@ -996,6 +1036,7 @@ pub(super) mod tests {
             person_key: key(2),
             device_key: key(3),
             keystore_class: Class::File.name(),
+            invites: Invites::default(),
             progress: Progress::default(),
         }
     }
@@ -2047,6 +2088,89 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_name_the_prompts_could_not_show_is_not_kept() {
+        let (_temporary, organizations) = home();
+        let unseen = Joined {
+            name: "Harbor\u{200b}".into(),
+            ..joined("org-harbor")
+        };
+        assert_eq!(organizations.add(unseen), Err(RecordError::Invalid("name")));
+        let unnamed = Joined {
+            name: String::new(),
+            ..joined("org-harbor")
+        };
+        assert!(organizations.add(unnamed).is_ok());
+    }
+
+    #[test]
+    fn a_record_version_5_wrote_reads_without_a_name() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let version_now = format!("\"version\": {VERSION}");
+        // As version 5 wrote and sealed it: without a name.
+        let as_5 = written
+            .replacen(&version_now, "\"version\": 5", 1)
+            .replacen("\"name\":\"Harbor\",", "", 1)
+            .replacen("\n    \"name\": \"Harbor\",", "", 1);
+        assert!(!as_5.contains("\"name\""));
+        let body = {
+            let start = as_5.find("\"joined\": ").unwrap() + "\"joined\": ".len();
+            let end = as_5.rfind(",\n  \"seal\"").unwrap();
+            as_5[start..end].to_string()
+        };
+        let seal = Seal::read(&organizations.keystore, kept.id(), kept.generation).unwrap();
+        let tag = seal.tag(Covered {
+            version: 5,
+            record: kept.id(),
+            generation: kept.generation,
+            state: "kept",
+            body: body.as_bytes(),
+        });
+        let saved: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let old_tag = saved["seal"].as_str().unwrap();
+        std::fs::write(&path, as_5.replacen(old_tag, &tag, 1)).unwrap();
+        let read = only(&organizations).unwrap();
+        assert_eq!(read.joined().name, "");
+        assert_eq!(read.joined().organization, kept.joined().organization);
+    }
+
+    #[test]
+    fn a_record_version_6_wrote_reads_without_invites() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let version_now = format!("\"version\": {VERSION}");
+        // As version 6 wrote and sealed it: without an owner's invites.
+        let as_6 = written
+            .replacen(&version_now, "\"version\": 6", 1)
+            .replacen("\"invites\":[],", "", 1)
+            .replacen("\n    \"invites\": [],", "", 1);
+        assert!(!as_6.contains("\"invites\""));
+        let body = {
+            let start = as_6.find("\"joined\": ").unwrap() + "\"joined\": ".len();
+            let end = as_6.rfind(",\n  \"seal\"").unwrap();
+            as_6[start..end].to_string()
+        };
+        let seal = Seal::read(&organizations.keystore, kept.id(), kept.generation).unwrap();
+        let tag = seal.tag(Covered {
+            version: 6,
+            record: kept.id(),
+            generation: kept.generation,
+            state: "kept",
+            body: body.as_bytes(),
+        });
+        let saved: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let old_tag = saved["seal"].as_str().unwrap();
+        std::fs::write(&path, as_6.replacen(old_tag, &tag, 1)).unwrap();
+        let read = only(&organizations).unwrap();
+        assert_eq!(read.joined().invites, Invites::default());
+        assert_eq!(read.joined().name, kept.joined().name);
+    }
+
+    #[test]
     fn the_file_is_the_contract_s_spelling() {
         let (_temporary, organizations) = home();
         let kept = organizations.add(joined("org-harbor")).unwrap();
@@ -2067,6 +2191,7 @@ pub(super) mod tests {
                 "state": "kept",
                 "joined": {
                     "organization": "org-harbor",
+                    "name": "Harbor",
                     "host": {
                         "relayEndpoint": "relay.example:443",
                         "serverId": "server-1",
@@ -2078,6 +2203,7 @@ pub(super) mod tests {
                     "personKey": key(2).to_string(),
                     "deviceKey": key(3).to_string(),
                     "keystoreClass": "file",
+                    "invites": [],
                     "progress": {
                         "uses": { "counted": 0, "unanswered": 0 },
                         "noticed": 0,
@@ -2145,6 +2271,7 @@ pub(super) mod tests {
                 person_key: *keys.person(),
                 device_key: *keys.device(),
                 keystore_class: Class::OsBound.name(),
+                invites: Invites::default(),
                 ..joined("org-harbor")
             })
             .unwrap();

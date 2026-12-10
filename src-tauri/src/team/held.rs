@@ -1202,6 +1202,37 @@ impl DeviceClient {
         }))
     }
 
+    /// Whether this app's memory of `kept` holds.
+    pub(super) fn memory_holds(&self, kept: &Kept) -> Result<bool, Failed> {
+        let memory = self.memory(kept)?;
+        let mut memory = lock(&memory);
+        memory
+            .load(&self.organizations, kept)
+            .map_err(ClientError::from)?;
+        Ok(memory.holding().is_some())
+    }
+
+    /// Resets this app's memory of `kept` while it does not hold: what it
+    /// remembered of verified messages, leavers' marks and read ranges goes,
+    /// and it is learned again from the log and the pages to come. The
+    /// changes kept unsent, and the floors of those answered, stay. A memory
+    /// that holds has nothing to reset: [`ClientError::MemoryHolds`].
+    pub(super) fn reset_memory(&self, kept: &Kept) -> Result<(), Failed> {
+        let memory = self.memory(kept)?;
+        let mut memory = lock(&memory);
+        memory
+            .load(&self.organizations, kept)
+            .map_err(ClientError::from)?;
+        if memory.holding().is_some() {
+            return Err(ClientError::MemoryHolds.into());
+        }
+        self.organizations
+            .reset_chain(kept, Chain::Held)
+            .map_err(ClientError::from)?;
+        *memory = Memory::default();
+        Ok(())
+    }
+
     /// What this app's memory holds of `message`: the revision it verified
     /// newest, deleted or not.
     pub(super) fn memory_of(&self, kept: &Kept, message: &Own<'_>) -> Result<Remembering, Failed> {

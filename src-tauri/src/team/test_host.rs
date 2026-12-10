@@ -21,6 +21,7 @@ use dure_team::identity::{
 };
 
 use super::client::{Called, Calls, DeviceClient, Signer, Watching};
+use super::join_record::Invites;
 use super::keys::OrganizationKeys;
 use super::keystore::{test_file_store, Class};
 use super::record::{Host, Joined, Kept, Organizations, Progress};
@@ -270,6 +271,7 @@ pub(super) fn member_under(
     let kept = organizations
         .add(Joined {
             organization: OrgId::new("org-harbor").unwrap(),
+            name: "Harbor".into(),
             host: Host {
                 relay_endpoint: "relay.example:443".into(),
                 server_id: "server-1".into(),
@@ -281,6 +283,7 @@ pub(super) fn member_under(
             person_key: *keys.person(),
             device_key: *keys.device(),
             keystore_class: Class::File.name(),
+            invites: Invites::default(),
             progress: Progress::default(),
         })
         .unwrap();
@@ -338,6 +341,11 @@ pub(super) fn principal(id: &str) -> PrincipalId {
 
 impl Organization {
     pub(super) fn new() -> Self {
+        Self::with_theo_as("organization.member")
+    }
+
+    /// One where Theo, this device's person, holds `role`.
+    pub(super) fn with_theo_as(role: &str) -> Self {
         let (home, keystore) = test_file_store();
         let owner = OrganizationKeys::generate(&keystore).unwrap();
         let root = *owner.person();
@@ -349,7 +357,7 @@ impl Organization {
         };
         organization.certify(OWNER, root, "organization.owner", "ada");
         let theo = *organization.member.keys.person();
-        organization.certify(THEO, theo, "organization.member", "theo");
+        organization.certify(THEO, theo, role, "theo");
         organization
     }
 
@@ -603,6 +611,12 @@ pub(super) fn answered(document: Answer) -> Value {
 }
 
 pub(super) fn listing(conversations: &[&Conversation]) -> Value {
+    listing_on(conversations, None)
+}
+
+/// A page of the conversations listed, with `next` where the host says more
+/// follow.
+pub(super) fn listing_on(conversations: &[&Conversation], next: Option<ResourceId>) -> Value {
     answered(Answer::Conversations {
         items: conversations
             .iter()
@@ -615,7 +629,7 @@ pub(super) fn listing(conversations: &[&Conversation]) -> Value {
                 retention: None,
             })
             .collect(),
-        next: None,
+        next,
         valid_until_ms: None,
     })
 }

@@ -396,7 +396,7 @@ fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
     let listed: String = build.split_whitespace().collect();
     assert!(listed.contains(
-        r#".commands(&["workspaces","query","command","unsent","try_all_again","told","watch","watch_stop","hello",])"#
+        r#".commands(&["workspaces","query","command","unsent","try_all_again","reset_memory","take_down","people","told","watch","watch_stop","hello","invite","invites","cancel_invite","waiting","admit","refuse",])"#
     ));
 
     let team: serde_json::Value =
@@ -1413,4 +1413,125 @@ fn a_watch_page_that_could_not_be_checked_makes_the_next_one_start_a_new_run() {
     show_page(&client, kept, page(3), &WatchStop::default(), &mut owed);
     assert!(!owed);
     assert_eq!(run(), before + 1);
+}
+
+#[test]
+fn a_window_is_told_why_a_change_it_manages_was_not_made() {
+    use dure_team::identity::{InvalidEntry, NoAuthority};
+    let told = |error| TeamError::from(Failed::from(ClientError::Management(error)));
+    let cancelled = told(NotManaged::Presence(PresenceError::Cancelled));
+    assert_eq!(
+        (cancelled.code, cancelled.because),
+        (NOT_CONFIRMED, Some("cancelled"))
+    );
+    let not_an_owner = told(NotManaged::Log(InvalidEntry::NoAuthority(
+        NoAuthority::NotAnOwner,
+    )));
+    assert_eq!(not_an_owner.code, NOT_AN_OWNER);
+    assert_eq!(told(NotManaged::UnknownAuthor).code, NOT_SIGNED);
+}
+
+#[test]
+fn a_window_is_shown_a_person_by_a_name_it_can_read_or_by_their_handle() {
+    use dure_team::id::{Handle, RoleName};
+    let person = |name: &str| super::super::membership::Person {
+        member: dure_team::identity::Member {
+            principal: PrincipalId::new("prn-mina").unwrap(),
+            person_key: Organization::new().theo(),
+            role: RoleName::new("organization.member").unwrap(),
+            handle: Handle::new("mina").unwrap(),
+            display_name: name.into(),
+        },
+        gone: false,
+    };
+    let shown = serde_json::to_value(TeamPerson::of(person("Mina Park"))).unwrap();
+    assert_eq!(
+        shown,
+        json!({ "principal": "prn-mina", "name": "Mina Park", "handle": "mina", "role": "organization.member" })
+    );
+    // A name that hides what it holds is not shown: the window has the handle.
+    let hidden = TeamPerson::of(person("Mina\u{200b}"));
+    assert_eq!(hidden.name, None);
+}
+
+#[test]
+fn a_window_is_told_whether_the_system_will_ask_the_person() {
+    let organization = Organization::new();
+    let shown = TeamWorkspace::of(&organization.member.kept);
+    // A test root's keys are a plain file: the window's confirm is all.
+    assert!(!shown.prompts);
+    let told = serde_json::to_value(&shown).unwrap();
+    assert_eq!(told["prompts"], json!(false));
+    assert_eq!(told["untoldUses"], json!(0));
+}
+
+#[test]
+fn a_reset_asks_the_person_only_for_a_memory_that_does_not_hold() {
+    use super::super::presence::Action;
+    use super::super::test_host::{conversation, listed, signed};
+    let organization = Organization::new();
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let device = Device {
+        client,
+        organizations: organization.member.organizations.clone(),
+    };
+    // A memory that holds: nothing to reset, and nobody is asked.
+    let posted = signed(&organization, &general, organization.head(), 1, "hi", None);
+    device
+        .client
+        .check_messages(kept, &general, vec![posted], None)
+        .unwrap();
+    let told = reset(&device, kept, |_, _| panic!("nobody is asked")).unwrap_err();
+    assert_eq!(told.code, MEMORY_HOLDS);
+    // Once it does not hold: the person is asked about the reset, and a
+    // cancel leaves it as it is.
+    let journal = organization
+        .member
+        .organizations
+        .directory()
+        .join(format!("{}.journal", kept.id()));
+    std::fs::remove_file(journal).unwrap();
+    let told = reset(&device, kept, |_, request| {
+        assert!(matches!(request.action, Action::ResetMemory));
+        // The workspace by the name the record keeps.
+        assert_eq!(request.workspace, "Harbor");
+        Err(PresenceError::Cancelled)
+    })
+    .unwrap_err();
+    assert_eq!(
+        (told.code, told.because),
+        (NOT_CONFIRMED, Some("cancelled"))
+    );
+    assert!(!device.client.memory_holds(kept).unwrap());
+    // Confirmed: reset, and the log read again.
+    host.then(opens(3, super::super::test_host::page(&[])));
+    reset(&device, kept, |_, _| Ok(())).unwrap();
+    assert!(device.client.memory_holds(kept).unwrap());
+}
+
+/// A change the person or the sealed record did not allow reaches a window
+/// by one name per kind: the prompt as a reset's is, an owner's authority as
+/// its own, and the rest as `team_not_allowed` with its reason.
+#[test]
+fn a_change_not_managed_is_told_by_its_reason() {
+    use dure_team::identity::{InvalidEntry, NoAuthority};
+    let told = |why: NotManaged| {
+        let error = TeamError::from(Failed::from(ClientError::Management(why)));
+        (error.code, error.because)
+    };
+    let presence = NotManaged::Presence(PresenceError::Cancelled);
+    assert_eq!(told(presence), (NOT_CONFIRMED, Some("cancelled")));
+    let unbound = NotManaged::Presence(PresenceError::Unbound);
+    assert_eq!(told(unbound), (NOT_CONFIRMED, Some("unavailable")));
+    let not_owner = NotManaged::Log(InvalidEntry::NoAuthority(NoAuthority::NotAnOwner));
+    assert_eq!(told(not_owner), (NOT_AN_OWNER, None));
+    assert_eq!(told(NotManaged::UnknownAuthor), (NOT_SIGNED, None));
+    assert_eq!(
+        told(NotManaged::OtherJoin),
+        (NOT_ALLOWED, Some("another_join"))
+    );
+    let last = NotManaged::Log(InvalidEntry::NoAuthority(NoAuthority::LastOwner));
+    assert_eq!(told(last), (NOT_ALLOWED, Some("invalid_entry.last_owner")));
 }
