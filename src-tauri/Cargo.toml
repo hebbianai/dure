@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.2.109"
+version = "0.2.110"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -113,6 +113,18 @@ dure-phone-hub = { path = "../crates/dure-app/phone-hub" }
 hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 hmux-ssh-transport = { path = "../hmux/crates/hmux-ssh-transport" }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+# The native confirm of a change the person can't undo (`src/team/commands.rs`
+# `native_answer`), asked of the dialog library tauri-plugin-dialog wraps:
+# its answers name the button pressed, where the plugin's turn closing into
+# the second button.
+rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The native confirm on Linux: a GTK dialog on the app's own main loop,
+# with Cancel its default response (`src/team/commands.rs` `native_answer`).
+gtk = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }

@@ -56,6 +56,43 @@ pub(super) use held_files::{MAX_BASE_BYTES, MAX_LESSON_BYTES};
 /// The most a sweep mark is read for: a generation's digits.
 const MAX_MARK_BYTES: u64 = 32;
 
+/// The most a note is read for: a founding's keys, or a signed leave.
+const MAX_NOTE_BYTES: u64 = 64 * 1024;
+
+/// What a note beside the records is about, by its file's extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Note {
+    /// A founding this device began and has not finished or undone.
+    Founding,
+    /// A leave this device signed, under the record's id, until the host
+    /// took it and the organization is gone here.
+    Leaving,
+}
+
+/// A note held by the work it notes: while held, nothing settles it, in
+/// this process or another over the same records. Let go when dropped.
+pub(super) struct NoteHold {
+    held: Vec<(PathBuf, std::fs::File)>,
+}
+
+impl Drop for NoteHold {
+    fn drop(&mut self) {
+        // Gone before the lock is let go: whoever opens it next holds anew.
+        for (path, _) in &self.held {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+impl Note {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Founding => "founding",
+            Self::Leaving => "leaving",
+        }
+    }
+}
+
 /// One organization this device belongs to.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,6 +195,26 @@ impl Progress {
 }
 
 impl Joined {
+    /// Whether this device founded the organization: its own person key is
+    /// the organization's root. Only `hosting::found` makes such a record,
+    /// and a joined record's root is its founder's key, never its own.
+    ///
+    /// Once a founder can add a second device (device-add), that device's
+    /// record will be one too without hosting here. What deletes on this
+    /// computer already requires the record's host to be this hub, by its
+    /// fingerprint (`founded_at`); keep that so (#1422).
+    pub fn founded_here(&self) -> bool {
+        self.root_key == self.person_key
+    }
+
+    /// Whether this device founded the organization at the hub whose
+    /// fingerprint is `hub`: what that hub's deleting or undoing may forget
+    /// here. One founded at another hub (another channel's backend, or this
+    /// one before it started over) is that hub's.
+    pub fn founded_at(&self, hub: &str) -> bool {
+        self.founded_here() && self.host.fingerprint == hub
+    }
+
     /// A record this keystore can keep: its keys are kept here, and it
     /// names a host and two different keys.
     fn check(&self, keystore: &Keystore) -> Result<(), RecordError> {
@@ -845,6 +902,161 @@ impl Organizations {
         Ok((next, changed))
     }
 
+    /// Keeps a note of `kind` under `id` until what it is about is done, so
+    /// that a stop in between leaves the next start what to finish or undo.
+    /// Written beside its place and renamed over it. A note is not sealed:
+    /// what reads one acts only where the sealed records agree with it.
+    pub(super) fn note(&self, kind: Note, id: &str, body: &[u8]) -> Result<(), RecordError> {
+        if !is_id(id) {
+            return Err(RecordError::Invalid("note"));
+        }
+        // Never more than is read back.
+        if u64::try_from(body.len()).map_or(true, |len| len > MAX_NOTE_BYTES) {
+            return Err(RecordError::Invalid("note"));
+        }
+        let _lock = self.lock(Lock::Write)?;
+        let mut file = tempfile::Builder::new()
+            .prefix(".note.")
+            .suffix(".tmp")
+            .tempfile_in(&self.directory)
+            .map_err(io)?;
+        file.write_all(body).map_err(io)?;
+        file.persist(self.note_path(kind, id))
+            .map_err(|error| io(error.error))?;
+        sync_directory(&self.directory)
+    }
+
+    /// The notes of `kind`, by id. One that can't be read is left out.
+    pub(super) fn notes(&self, kind: Note) -> Vec<(String, Vec<u8>)> {
+        self.names_with(&[kind.extension()])
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|id| {
+                let body = read_bounded(&self.note_path(kind, &id), MAX_NOTE_BYTES).ok()?;
+                Some((id, body))
+            })
+            .collect()
+    }
+
+    /// Whether a record with the id `id` has a file, read or not. True where
+    /// that can't be told.
+    pub(super) fn has_record(&self, id: &str) -> bool {
+        self.ids()
+            .map_or(true, |ids| ids.iter().any(|kept| kept == id))
+    }
+
+    /// Whether a note of `kind` is kept under `id`.
+    pub(super) fn noted(&self, kind: Note, id: &str) -> bool {
+        is_id(id) && !absent(&self.note_path(kind, id)).unwrap_or(true)
+    }
+
+    /// Holds the work notes of `kind` note, by every key it is about (a
+    /// founding's person and device keys), for as long as it runs: a note
+    /// naming any of them, in any place, a copy included, is then held. None
+    /// when one is held already, by this process or another, or can't be.
+    pub(super) fn hold_note(&self, kind: Note, keys: &[PublicKey]) -> Option<NoteHold> {
+        // Made where the records are, as their lock makes it.
+        drop(self.lock(Lock::Write).ok()?);
+        // Each held so far is let go, its file gone, when a later one can't be.
+        let mut hold = NoteHold {
+            held: Vec::with_capacity(keys.len()),
+        };
+        for key in keys {
+            // A key's one spelling, lowercase hexadecimal: a file name.
+            let path = self
+                .directory
+                .join(format!("{key}.{}.hold", kind.extension()));
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).write(true).create(true).truncate(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options
+                    .mode(0o600)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            let file = options.open(&path).ok()?;
+            fs2::FileExt::try_lock_exclusive(&file).ok()?;
+            hold.held.push((path, file));
+        }
+        Some(hold)
+    }
+
+    /// Whether this store keeps the keys a founding made while no record
+    /// names either, as either of its keys: then they are that founding's
+    /// alone. Not when a record can't be read to say.
+    pub(super) fn holds_unnamed_keys(
+        &self,
+        class: &KeystoreClass,
+        person: PublicKey,
+        device: PublicKey,
+    ) -> Result<bool, RecordError> {
+        if Class::named(class) != Some(self.keystore.class()) {
+            return Ok(false);
+        }
+        let _lock = self.lock(Lock::Read)?;
+        for id in self.ids()? {
+            // A join's keys are this device's too.
+            let opened = self.read(&id)?;
+            if names_either(opened.record.body.keys(), person, device) {
+                return Ok(false);
+            }
+        }
+        Ok(self.keystore.read(Item::Key(&person)).is_ok())
+    }
+
+    /// Drops the note of `kind` under `id`, once what it was about is done.
+    pub(super) fn unnote(&self, kind: Note, id: &str) -> Result<(), RecordError> {
+        if !is_id(id) {
+            return Err(RecordError::Invalid("note"));
+        }
+        remove(&self.note_path(kind, id))?;
+        sync_directory(&self.directory)
+    }
+
+    /// The keystore class this build keeps keys under.
+    pub(super) fn class(&self) -> Class {
+        self.keystore.class()
+    }
+
+    /// A new id for a note that names no record.
+    pub(super) fn new_note_id() -> Result<String, RecordError> {
+        new_id()
+    }
+
+    fn note_path(&self, kind: Note, id: &str) -> PathBuf {
+        self.directory.join(format!("{id}.{}", kind.extension()))
+    }
+
+    /// Deletes the keys a founding made for a record it never kept, unless a
+    /// record names one of them, or one can't be read to say: those keys
+    /// then stay.
+    pub(super) fn forget_unnamed_keys(
+        &self,
+        class: &KeystoreClass,
+        person: PublicKey,
+        device: PublicKey,
+    ) -> Result<(), RecordError> {
+        let _lock = self.lock(Lock::Write)?;
+        for id in self.ids()? {
+            // A join's keys are this device's too.
+            let opened = self.read(&id)?;
+            if names_either(opened.record.body.keys(), person, device) {
+                return Err(RecordError::Exists);
+            }
+        }
+        OrganizationKeys::open(&self.keystore, class, person, device)
+            .map_err(|_| RecordError::OtherBuild)?
+            .forget()
+            .map_err(RecordError::Keystore)
+    }
+
+    /// New keys for an organization this device founds, kept in this
+    /// store's keystore until a record names them or they are forgotten.
+    pub(super) fn new_keys(&self) -> Result<OrganizationKeys, KeysError> {
+        OrganizationKeys::generate(&self.keystore)
+    }
+
     /// Forgets the record and deletes what is left of it, its keys first.
     /// Only a record whose seal holds is forgotten: trusted state that fails
     /// its check drops nothing. A record that is not there is `Missing`.
@@ -1424,6 +1636,13 @@ fn new_id() -> Result<String, RecordError> {
         .fill(&mut bytes)
         .map_err(|_| io("the system's random generator failed"))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Whether a record's `keys` name `person` or `device`, each as either of
+/// its keys: a note that swaps a record's keys still names them.
+fn names_either(keys: [&PublicKey; 2], person: PublicKey, device: PublicKey) -> bool {
+    keys.into_iter()
+        .any(|named| *named == person || *named == device)
 }
 
 fn is_id(id: &str) -> bool {

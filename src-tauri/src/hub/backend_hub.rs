@@ -51,6 +51,15 @@ impl BackendHubError {
             _ => None,
         }
     }
+
+    /// The code the backend would give for it, also where it gave none.
+    pub(crate) fn wire_code(&self) -> &str {
+        match self {
+            Self::Unsupported => "phone_hub_unsupported",
+            Self::NotHosted => "phone_hub_not_hosted",
+            Self::Failed { code, .. } => code,
+        }
+    }
 }
 
 impl std::fmt::Display for BackendHubError {
@@ -139,6 +148,63 @@ struct Devices {
 #[derive(Deserialize)]
 struct Revoked {
     revoked: bool,
+}
+
+/// The hub's team operations as the team space founds and seals through
+/// them: each blocks on the hub, so call it off the async runtime.
+pub(crate) struct BackendHosting(pub BackendHub);
+
+impl BackendHosting {
+    fn ask(
+        &self,
+        operation: &'static str,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value, crate::team::hosting::HostingError> {
+        tauri::async_runtime::block_on(self.0.team(operation, request))
+            .map_err(|error| crate::team::hosting::HostingError::Hub(error.wire_code().to_owned()))
+    }
+}
+
+impl crate::team::hosting::HostingHub for BackendHosting {
+    fn fingerprint(&self) -> Result<String, crate::team::hosting::HostingError> {
+        use crate::team::hosting::HostingError;
+        match tauri::async_runtime::block_on(self.0.fingerprint()) {
+            Ok(Some(fingerprint)) => Ok(fingerprint),
+            // No identity yet: it hosts nothing.
+            Ok(None) => Err(HostingError::Hub("phone_hub_identity_absent".to_owned())),
+            Err(error) => Err(HostingError::Hub(error.wire_code().to_owned())),
+        }
+    }
+
+    fn team_create(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<serde_json::Value, crate::team::hosting::HostingError> {
+        self.ask("phone_hub.team_create", request.clone())
+    }
+
+    fn team_seal(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<serde_json::Value, crate::team::hosting::HostingError> {
+        self.ask("phone_hub.team_seal", request.clone())
+    }
+
+    fn team_delete(
+        &self,
+        organization: &dure_team::id::OrgId,
+    ) -> Result<(), crate::team::hosting::HostingError> {
+        self.ask(
+            "phone_hub.team_delete",
+            json!({ "schemaVersion": 1, "organizationId": organization }),
+        )
+        .map(drop)
+    }
+
+    fn team_list(&self) -> Result<Vec<serde_json::Value>, crate::team::hosting::HostingError> {
+        tauri::async_runtime::block_on(self.0.team_list())
+            .map_err(|error| crate::team::hosting::HostingError::Hub(error.wire_code().to_owned()))
+    }
 }
 
 /// The phone hub of this computer's Dure backend.
@@ -237,6 +303,26 @@ impl<R: PhoneHubRequests> BackendHub<R> {
             .call::<Listed>("phone_hub.team_list", json!({}))
             .await?
             .organizations)
+    }
+
+    /// This hub's certificate fingerprint, which the organizations it hosts
+    /// name it by. None while it has no identity.
+    pub async fn fingerprint(&self) -> Result<Option<String>, BackendHubError> {
+        let status: serde_json::Value = self.call("phone_hub.status", json!({})).await?;
+        Ok(status
+            .get("fingerprint")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned))
+    }
+
+    /// A team operation of the hub's (`phone_hub.team_*`), as the hub answers
+    /// it: the answer, or the core's refusal inside it.
+    pub async fn team(
+        &self,
+        operation: &'static str,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value, BackendHubError> {
+        self.call(operation, request).await
     }
 
     /// The paired phones. A home without an identity has none.

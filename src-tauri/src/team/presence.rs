@@ -127,6 +127,10 @@ pub(super) enum Action<'a> {
     /// This app's memory of the workspace, which no longer holds, cleared:
     /// it gives up what it remembered against a host going back.
     ResetMemory,
+    /// A workspace this computer hosts, deleted for everyone in it.
+    Delete,
+    /// A workspace its host froze, opened again for everyone in it.
+    Unfreeze,
     /// The joiner's own confirmation (D0 5.4, 5.5): only if the inviter said
     /// that the number they heard was this one. The inviter is named as the
     /// owners' certificates name them, quoted, before the code, and brings no
@@ -162,6 +166,74 @@ pub(super) fn approve(class: Class, request: &Request<'_>) -> Result<Presence, P
     static OPEN: Mutex<()> = Mutex::new(());
     approve_through(class, request, system::languages, |reason| {
         alone(&OPEN, || system::ask(reason))
+    })
+}
+
+/// A question shown in a native dialog, which no page can answer: what a
+/// device whose keystore can't prompt asks before a change it can't undo.
+#[derive(Debug, PartialEq)]
+pub(crate) struct NativeConfirm {
+    pub message: String,
+    pub confirm: String,
+    pub cancel: String,
+}
+
+/// Shows a native confirmation, and says whether the person confirmed.
+pub(crate) type Native = std::sync::Arc<dyn Fn(&NativeConfirm) -> bool + Send + Sync>;
+
+/// Asks the person to confirm `request`, a change they can't undo, where
+/// no page can answer for them: the system's prompt where this build's
+/// keystore lets an approval count, a native dialog with the same words
+/// where it can't (os_unbound), and nobody in a disposable test root. Blocks
+/// until they answer, so never call it on the main thread.
+pub(super) fn confirm(
+    class: Class,
+    request: &Request<'_>,
+    native: &dyn Fn(&NativeConfirm) -> bool,
+) -> Result<(), PresenceError> {
+    if class == Class::OsUnbound {
+        return confirm_natively(request, native);
+    }
+    approve(class, request).map(drop)
+}
+
+/// Asks in a native dialog, with the words the system's prompt would show.
+pub(super) fn confirm_natively(
+    request: &Request<'_>,
+    native: &dyn Fn(&NativeConfirm) -> bool,
+) -> Result<(), PresenceError> {
+    static OPEN: Mutex<()> = Mutex::new(());
+    confirm_natively_in(request, &system::languages(), |asked| {
+        alone(&OPEN, || {
+            if native(asked) {
+                Ok(())
+            } else {
+                Err(PresenceError::Cancelled)
+            }
+        })
+    })
+}
+
+fn confirm_natively_in(
+    request: &Request<'_>,
+    languages: &Languages,
+    ask: impl FnOnce(&NativeConfirm) -> Result<(), PresenceError>,
+) -> Result<(), PresenceError> {
+    let words = request.words(languages)?;
+    let copy = copy(languages.computer.as_deref());
+    // The button says what it does, never a bare OK: only these are asked
+    // about where the system can't ask.
+    let button = match request.action {
+        Action::Leave => "native_leave",
+        Action::Delete => "native_delete",
+        Action::ResetMemory => "native_reset",
+        _ => return Err(PresenceError::Unnamed),
+    };
+    let workspace = shown(request.workspace, request.organization.as_str());
+    ask(&NativeConfirm {
+        message: fill(&copy["native_confirm"], &[("reason", words)]),
+        confirm: fill(&copy[button], &[("workspace", workspace)]),
+        cancel: copy["native_cancel"].clone(),
     })
 }
 
@@ -266,6 +338,8 @@ impl Request<'_> {
             }
             Action::Leave => "leave",
             Action::ResetMemory => "reset_memory",
+            Action::Delete => "delete",
+            Action::Unfreeze => "unfreeze",
             Action::TakeDown {
                 author,
                 channel,
@@ -989,6 +1063,85 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Where the system can't ask, a native dialog says what its prompt
+    /// would, framed and answered in the computer's language; declined, it
+    /// is a cancel. Where it can, or in a test root, no dialog shows.
+    #[test]
+    fn a_native_confirm_says_what_the_system_would() {
+        let organization = OrgId::new("org-1").unwrap();
+        let request = Request {
+            organization: &organization,
+            workspace: "Harbor",
+            action: Action::Leave,
+        };
+        let languages = Languages {
+            computer: Some("ko-KR".into()),
+            account: Some("en-US".into()),
+        };
+        let mut shown = None;
+        let answer = confirm_natively_in(&request, &languages, |asked| {
+            shown = Some((
+                asked.message.clone(),
+                asked.confirm.clone(),
+                asked.cancel.clone(),
+            ));
+            Err(PresenceError::Cancelled)
+        });
+        assert_eq!(answer, Err(PresenceError::Cancelled));
+        let (message, confirm, cancel) = shown.unwrap();
+        let words = request.words(&languages).unwrap();
+        assert_eq!(message, format!("Dure에서 확인을 요청합니다: {words}"));
+        assert!(message.contains("for good"), "{message}");
+        // The button says what it does, in the computer's language.
+        assert_eq!(
+            confirm.replace(['\u{2068}', '\u{2069}'], ""),
+            "“Harbor”에서 나가기"
+        );
+        assert_eq!(cancel, "취소");
+
+        assert_eq!(
+            confirm_natively_in(&request, &languages, |_| Ok(())),
+            Ok(())
+        );
+        // Each change asked about there has its own words; any other is not
+        // asked about at all.
+        for (action, label) in [
+            (Action::Delete, "Delete “Harbor”"),
+            (Action::ResetMemory, "Reset"),
+        ] {
+            let request = Request { action, ..request };
+            let english = Languages::default();
+            let mut shown = None;
+            confirm_natively_in(&request, &english, |asked| {
+                shown = Some(asked.confirm.replace(['\u{2068}', '\u{2069}'], ""));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(shown.as_deref(), Some(label));
+        }
+        let create = Request {
+            action: Action::Create,
+            ..request
+        };
+        assert_eq!(
+            confirm_natively_in(&create, &languages, |_| panic!("not asked")),
+            Err(PresenceError::Unnamed)
+        );
+        // A test root asks nobody, and shows no dialog.
+        assert_eq!(
+            super::confirm(Class::File, &request, &|_| panic!("no dialog")),
+            Ok(())
+        );
+        assert_eq!(
+            super::confirm(Class::OsUnbound, &request, &|_| false),
+            Err(PresenceError::Cancelled)
+        );
+        assert_eq!(
+            super::confirm(Class::OsUnbound, &request, &|_| true),
+            Ok(())
+        );
     }
 
     /// The app's seven languages, each with every phrase and its places.
