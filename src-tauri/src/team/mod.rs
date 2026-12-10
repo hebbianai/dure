@@ -20,6 +20,7 @@ mod management;
 mod membership;
 mod membership_changes;
 mod messages;
+mod moderation;
 mod pending;
 mod presence;
 mod reading;
