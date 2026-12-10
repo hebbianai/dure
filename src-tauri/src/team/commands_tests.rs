@@ -6,7 +6,7 @@ use super::super::keys::KeysError;
 use super::super::keystore::KeystoreError;
 use super::super::record::RecordError;
 use super::super::test_host::{
-    client, opens, page, refused, revoked, Organization, TestHost, THEO,
+    client, opens, page, refused, revoked, Organization, TestHost, OWNER, THEO,
 };
 use super::*;
 use std::sync::{Arc, Mutex};
@@ -530,6 +530,44 @@ fn device(organization: &Organization, host: &TestHost) -> Device {
         client: client(&organization.member, host),
         organizations: organization.member.organizations.clone(),
     }
+}
+
+/// A window asks who is in as soon as it opens, before this process read
+/// the log: it is read to the host's end then, once, rather than showing
+/// nobody. Then it is not asked again.
+#[test]
+fn who_is_in_is_read_from_the_log_the_first_time_a_window_asks() {
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    let device = device(&organization, &host);
+    let kept = &organization.member.kept;
+    let people = people_now(&device, kept).unwrap();
+    let mut principals: Vec<_> = people
+        .iter()
+        .map(|person| (person.principal.as_str(), person.role.as_str()))
+        .collect();
+    principals.sort();
+    assert_eq!(
+        principals,
+        [(OWNER, "organization.owner"), (THEO, "organization.member")]
+    );
+    // Read through: the host, which has nothing more scripted, is not
+    // asked again.
+    assert_eq!(people_now(&device, kept).unwrap(), people);
+}
+
+/// Read then, the log may show the window's person removed: it is told so.
+#[test]
+fn who_is_in_read_the_first_time_may_show_its_person_removed() {
+    let organization = Organization::new();
+    let mut log = organization.log.clone();
+    log.push(organization.next(organization.removal_of(THEO, organization.theo())));
+    let host = TestHost::new(&organization.member.organizations, [opens(1, page(&log))]);
+    let told = people_now(&device(&organization, &host), &organization.member.kept);
+    assert_eq!(told, Err(TeamError::code(REMOVED)));
 }
 
 fn revoked_call(device: &Device, organization: &Organization) -> TeamError {
