@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 
 use super::backend_hub::{BackendHosting, BackendHub, BackendHubError};
 use crate::team::commands::{
-    caller, forget_founded, found_here, founded_here, hosting_failed, may_delete_here, TeamError,
-    TeamFounded,
+    caller, forget_founded, found_here, founded_here, hosting_failed, may_delete_here, settle_here,
+    TeamError, TeamFounded,
 };
 
 /// Founds a team organization this computer's backend hosts, with this
@@ -62,12 +62,23 @@ pub async fn hub_team_list(
         Err(BackendHubError::NotHosted | BackendHubError::Unsupported) => return Ok(Vec::new()),
         Err(error) => return Err(hosting_failed(error.wire_code())),
     };
-    let founded = tauri::async_runtime::spawn_blocking(move || founded_here(&app))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
+    let founded = tauri::async_runtime::spawn_blocking(move || {
+        settle(&app);
+        founded_here(&app)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default();
     Ok(hosted_of(&listed, &founded))
+}
+
+/// Finishes or undoes what foundings a stop cut short left, through this
+/// computer's hub. Blocks on it: call it off the runtime.
+pub(super) fn settle(app: &tauri::AppHandle) {
+    if let Ok(hub) = BackendHub::local(app) {
+        settle_here(app, &BackendHosting(hub));
+    }
 }
 
 /// The hub's list as Settings shows it, by what this device founded. One

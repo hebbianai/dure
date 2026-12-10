@@ -302,6 +302,13 @@ pub async fn hub_team_space(app: tauri::AppHandle) -> Result<Option<HubTeamSpace
     };
     Ok(Some(
         team_space_of(&status.hub.features, || async {
+            // Where the link may start, what a founding cut short left is
+            // finished or undone as the app comes up.
+            let settling = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                super::team_commands::settle(&settling);
+            })
+            .await;
             // Sealed ones only: one being founded is no workspace yet.
             hub.team_list().await.map_or(0, |listed| {
                 super::team_commands::hosted_of(&listed, &Default::default()).len()

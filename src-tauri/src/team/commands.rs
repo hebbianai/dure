@@ -1227,6 +1227,8 @@ pub(crate) fn found_here<R: Runtime>(
     }
     let state = app.state::<TeamState>();
     let device = state.device()?;
+    // What an earlier founding left is settled before another begins.
+    super::hosting::settle_foundings(&device.client, hub);
     let founding = Founding {
         name: name.to_owned(),
         display_name: display_name.to_owned(),
@@ -1247,6 +1249,14 @@ pub(crate) fn found_here<R: Runtime>(
         Err(NotFounded::Late | NotFounded::Kept | NotFounded::Answer) => {
             Err(TeamError::code(NOT_FOUNDED))
         }
+    }
+}
+
+/// Finishes or undoes what foundings a stop cut short left noted
+/// (`hosting::settle_foundings`). Blocks on the hub: call it off the runtime.
+pub(crate) fn settle_here<R: Runtime>(app: &AppHandle<R>, hub: &dyn super::hosting::HostingHub) {
+    if let Ok(device) = app.state::<TeamState>().device() {
+        super::hosting::settle_foundings(&device.client, hub);
     }
 }
 

@@ -190,6 +190,11 @@ impl crate::team::hosting::HostingHub for BackendHosting {
         )
         .map(drop)
     }
+
+    fn team_list(&self) -> Result<Vec<serde_json::Value>, crate::team::hosting::HostingError> {
+        tauri::async_runtime::block_on(self.0.team_list())
+            .map_err(|error| crate::team::hosting::HostingError::Hub(error.wire_code().to_owned()))
+    }
 }
 
 /// The phone hub of this computer's Dure backend.
