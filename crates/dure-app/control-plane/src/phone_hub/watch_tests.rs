@@ -21,6 +21,7 @@ use dure_hub_protocol::conversation::{
     HubConversationTranscriptResult,
 };
 use dure_hub_protocol::push::{ApnsEnvironment, PushLanguage, PushPreference, PushSubscription};
+use dure_phone_hub::alerts::AlertRules;
 use dure_phone_hub::catalog::HubCatalogEntry;
 use dure_phone_hub::conversation::{
     ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
@@ -222,6 +223,23 @@ impl Watched {
 
     fn record(&self) -> PathBuf {
         self.home.path().join("phone-hub").join("alerts.json")
+    }
+
+    /// Once the record says whether the person wants the finished turns of
+    /// managed agents.
+    async fn rule_recorded(&self, managed_agent_done: bool) {
+        for _ in 0..200 {
+            let record = std::fs::read(self.record())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            if record
+                .is_some_and(|record| record["rules"]["managed_agent_done"] == managed_agent_done)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the record never had the rule {managed_agent_done}");
     }
 
     fn later(&self, by: Duration) {
@@ -946,6 +964,93 @@ async fn what_the_rules_held_back_is_not_announced_after_a_crash() {
     assert_eq!(
         watched.pass().await,
         [alert("approval", "loud", "e1:attention:attention-1")]
+    );
+}
+
+/// The person's rule for the finished turns of managed agents is the
+/// screen's to tell (design 7.4). Until a screen does, it is off: a managed
+/// agent's finished turn is held and heard, not sent. Once the screen turns
+/// it on, the next one is sent, also after the screen left. A muted agent
+/// and a dispatched worker stay held either way.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screen_tells_the_hub_the_persons_rule_for_managed_agents() {
+    let mut watched = Watched::new().await;
+    for name in ["lead", "managed", "muted", "worker"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    let store = &watched.hosts.state.store;
+    store
+        .put_agent_manager_choices(&[AgentManagerChoiceRecordV1 {
+            schema_version: 1,
+            agent_id: AgentIdV1::new("managed").unwrap(),
+            manager_choice: AgentManagerChoiceV1::Agent(AgentIdV1::new("lead").unwrap()),
+            updated_at_ms: 4,
+        }])
+        .await
+        .unwrap();
+    launch_worker_in(store, "worker-session", "worker-workspace").await;
+    let kept = watched.hosts.state.phone_hub.kept_layout().await.unwrap();
+    kept.publish(SidebarLayout {
+        placements: [(
+            "muted-session".to_owned(),
+            SessionPlacement {
+                desktop: "Workspace".into(),
+                project: "dure".into(),
+                title: "Muted".into(),
+                order: 0,
+                branch: None,
+                presentation: Some(SessionPresentation {
+                    agent_id: Some("muted".into()),
+                    notifications_muted: Some(true),
+                    ..SessionPresentation::default()
+                }),
+            },
+        )]
+        .into(),
+        desktop_order: vec!["Workspace".into()],
+        ..SidebarLayout::default()
+    });
+    kept.screen_left();
+    let ruled = ["managed", "muted", "worker"];
+    let owner = watched.alerting().owner;
+
+    for name in ruled {
+        watched.hosts.show(name, state("e1", 1, None));
+    }
+    assert_eq!(watched.pass().await, []);
+    assert_eq!(
+        owner.heard("managed-session").map(|heard| heard.turns),
+        Some(1)
+    );
+    assert!(!owner.was_sent("hmux:managed-session:e1:turn:1"));
+
+    let screen = watched.attach_screen().await;
+    screen.publish_alert_rules(AlertRules {
+        managed_agent_done: true,
+    });
+    watched.rule_recorded(true).await;
+    for name in ruled {
+        watched.hosts.show(name, state("e1", 2, None));
+    }
+    assert_eq!(
+        watched.pass().await,
+        [alert("done", "managed", "e1:turn:2")]
+    );
+
+    drop(screen);
+    for _ in 0..200 {
+        if !watched.alerting().screen.attached() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!watched.alerting().screen.attached());
+    for name in ruled {
+        watched.hosts.show(name, state("e1", 3, None));
+    }
+    assert_eq!(
+        watched.pass().await,
+        [alert("done", "managed", "e1:turn:3")]
     );
 }
 

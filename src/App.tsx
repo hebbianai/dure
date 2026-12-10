@@ -90,7 +90,12 @@ import { useHubSidebarLayout } from "@/components/hub/useHubSidebarLayout";
 import { useHubStartAgent } from "@/components/hub/useHubStartAgent";
 import { useHubSessionAccount } from "@/components/hub/useHubSessionAccount";
 import { useHubAgentSetting } from "@/components/hub/useHubAgentSetting";
-import { hubPublishLaunchOffer, hubSetSidebarLayout } from "@/lib/ipc/system";
+import { publishHubAlertRules } from "@/lib/hub/alertRules";
+import {
+  hubPublishAlertRules,
+  hubPublishLaunchOffer,
+  hubSetSidebarLayout,
+} from "@/lib/ipc/system";
 
 function useBackendCompatibility() {
   // 일회성 검사가 아니라 주기 감시 — dev에선 프론트만 리로드되어 skew가
@@ -167,6 +172,11 @@ export default function App() {
   // 접어 둔 채로 세션을 옮긴 사람의 폰이 옛 묶음을 계속 보게 되기 때문이다.
   useHubSidebarLayout(hubSetSidebarLayout);
   useHubLaunchOffer(hubPublishLaunchOffer);
+  // The alert rule the backend's hub follows while the app is closed.
+  useEffect(
+    () => (isMainWindow() ? publishHubAlertRules(hubPublishAlertRules) : undefined),
+    [],
+  );
   useHubStartAgent();
   useHubSessionAccount();
   useHubAgentSetting();
