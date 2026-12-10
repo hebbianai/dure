@@ -6,7 +6,6 @@
 // finished or undone later, by the note it keeps from before the hub is
 // asked (`settle_foundings`).
 
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use dure_team::host::SEAL_WITHIN_MS;
@@ -18,7 +17,7 @@ use serde_json::{json, Value};
 use super::client::{ClientError, DeviceClient};
 use super::join_record::Invites;
 use super::management::{Management, SealedState};
-use super::record::{Host, Joined, Kept, Note, Organizations, Progress, RecordError};
+use super::record::{Host, Joined, Kept, Note, NoteHold, Organizations, Progress, RecordError};
 
 /// The hub's team operations, which only the app's native side may ask. The
 /// app asks them of its backend; a test, of a hub it scripts.
@@ -64,6 +63,10 @@ pub(crate) enum NotFounded {
     Late,
     /// This app could not keep its note, record or keys.
     Kept,
+    /// The seal went unanswered and the hub can't say yet whether it took
+    /// it: kept noted, and settled once it can. Founding again may make a
+    /// second one.
+    Unsettled,
     /// The hub's answer could not be read.
     Answer,
 }
@@ -100,22 +103,14 @@ struct FoundingNote {
     organization: Option<OrgId>,
 }
 
-/// The foundings running in this process, by their notes' ids: settling
-/// leaves them to the founding itself.
-static RUNNING: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-fn running() -> std::sync::MutexGuard<'static, Vec<String>> {
-    RUNNING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// A founding under way, with its note.
+/// A founding under way, with its note, held for as long as it runs: no
+/// settling, in this process or another over the same records, meets it.
 struct Begun<'a> {
     client: &'a DeviceClient,
     hub: &'a dyn HostingHub,
     id: String,
     note: FoundingNote,
+    _held: NoteHold,
 }
 
 impl Begun<'_> {
@@ -137,12 +132,6 @@ impl Begun<'_> {
         if undo_founding(self.client, self.hub, &self.note) {
             let _ = self.client.organizations.unnote(Note::Founding, &self.id);
         }
-    }
-}
-
-impl Drop for Begun<'_> {
-    fn drop(&mut self) {
-        running().retain(|id| id != &self.id);
     }
 }
 
@@ -169,15 +158,18 @@ pub(crate) fn found(
         .new_keys()
         .map_err(|_| NotFounded::Kept)?;
     let started = Instant::now();
-    let Ok(id) = Organizations::new_note_id() else {
+    let held = Organizations::new_note_id()
+        .ok()
+        .and_then(|id| Some((client.organizations.hold_note(Note::Founding, &id)?, id)));
+    let Some((held, id)) = held else {
         let _ = keys.forget();
         return Err(NotFounded::Kept);
     };
-    running().push(id.clone());
     let mut begun = Begun {
         client,
         hub,
         id,
+        _held: held,
         note: FoundingNote {
             client_id: founding.client_id.clone(),
             keystore_class: keys.class(),
@@ -317,7 +309,7 @@ pub(crate) fn found(
                 begun.undo();
                 Err(NotFounded::Hub(error))
             }
-            Listed::Unknown => Err(NotFounded::Hub(error)),
+            Listed::Unknown => Err(NotFounded::Unsettled),
         },
     }
 }
@@ -325,18 +317,26 @@ pub(crate) fn found(
 /// Finishes or undoes what a founding this device began and did not end
 /// left noted, as the hub says it stands: sealed, its note goes; not sealed,
 /// or gone from the hub, it is taken back out; not known (the hub can't be
-/// reached, or can't open it), it stays noted. A note without the
-/// organization's id leaves only its keys, which go unless a record names
-/// them. Foundings running in this process are theirs to finish.
+/// reached, or can't open it, or says what this build does not know), it
+/// stays noted. A note without the organization's id leaves only its keys.
+/// A founding still running, here or in another process, is its own to
+/// finish: its note is held.
 pub(crate) fn settle_foundings(client: &DeviceClient, hub: &dyn HostingHub) {
-    let notes: Vec<_> = client
-        .organizations
-        .notes(Note::Founding)
-        .into_iter()
-        .filter(|(id, _)| !running().contains(id))
-        .collect();
+    let notes = client.organizations.notes(Note::Founding);
     let mut listed: Option<Option<Vec<Value>>> = None;
-    for (id, body) in notes {
+    for (id, _) in notes {
+        let Some(_held) = client.organizations.hold_note(Note::Founding, &id) else {
+            continue;
+        };
+        // As it is now that it is held: its founding may have ended.
+        let Some((_, body)) = client
+            .organizations
+            .notes(Note::Founding)
+            .into_iter()
+            .find(|(noted, _)| noted == &id)
+        else {
+            continue;
+        };
         // One no build of this app wrote acts on nothing.
         let Ok(note) = serde_json::from_slice::<FoundingNote>(&body) else {
             let _ = client.organizations.unnote(Note::Founding, &id);
@@ -368,7 +368,8 @@ enum Listed {
     Sealed,
     /// Being founded still, or gone.
     NotSealed,
-    /// The hub can't be reached, or can't open it.
+    /// The hub can't be reached, or can't open it, or lists it in a way
+    /// this build does not know: a newer hub's state is no reason to undo.
     Unknown,
 }
 
@@ -381,34 +382,58 @@ fn state_in(listed: &[Value], organization: &OrgId) -> Listed {
     let entry = listed
         .iter()
         .find(|entry| entry["organizationId"] == organization.as_str());
-    match entry.and_then(|entry| entry["state"].as_str()) {
+    let Some(entry) = entry else {
+        return Listed::NotSealed;
+    };
+    match entry["state"].as_str() {
         Some("active" | "frozen") => Listed::Sealed,
-        Some("unavailable") => Listed::Unknown,
-        _ => Listed::NotSealed,
+        Some("unsealed") => Listed::NotSealed,
+        _ => Listed::Unknown,
     }
 }
 
 /// Takes a founding back out: the organization at the hub, then this app's
-/// record of it when it is the founding's, else the keys it made, unless a
-/// record names them. True once nothing of it is left to undo.
+/// record of it, else the keys it made. Only what the sealed records and the
+/// keystore show was this device's founding is touched, the hub's
+/// organization included: a note is not sealed, and one another program
+/// wrote undoes nothing. True once nothing of it is left to undo.
 fn undo_founding(client: &DeviceClient, hub: &dyn HostingHub, note: &FoundingNote) -> bool {
+    // This founding's record: one this device founded, with the note's keys.
+    let record = match note
+        .organization
+        .as_ref()
+        .map(|organization| client.organizations.find(organization))
+    {
+        Some(Ok(Some(kept)))
+            if kept.joined().founded_here() && kept.joined().person_key == note.person_key =>
+        {
+            Some(kept)
+        }
+        Some(Err(_)) => return false,
+        _ => None,
+    };
+    // Else its keys, held here and named by no record.
+    if record.is_none() {
+        match client.organizations.holds_unnamed_keys(
+            &note.keystore_class,
+            note.person_key,
+            note.device_key,
+        ) {
+            Ok(true) => {}
+            // Nothing of it is this device's: the note goes, and only it.
+            Ok(false) => return true,
+            Err(_) => return false,
+        }
+    }
     if let Some(organization) = &note.organization {
         match hub.team_delete(organization) {
             Ok(()) => {}
             Err(HostingError::Hub(code)) if code == UNKNOWN => {}
             Err(_) => return false,
         }
-        match client.organizations.find(organization) {
-            Ok(Some(kept))
-                if kept.joined().founded_here() && kept.joined().person_key == note.person_key =>
-            {
-                return client.gone(&kept).is_ok();
-            }
-            // Another record by that id is not this founding's: the one it
-            // would have kept was refused, and its keys are not named there.
-            Ok(_) => {}
-            Err(_) => return false,
-        }
+    }
+    if let Some(kept) = record {
+        return client.gone(&kept).is_ok();
     }
     match client.organizations.forget_unnamed_keys(
         &note.keystore_class,

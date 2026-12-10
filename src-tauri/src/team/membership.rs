@@ -250,7 +250,8 @@ impl DeviceClient {
                     log: &theirs,
                     ..trust
                 }
-                .was_removed(&me);
+                .was_removed(&me)
+                    || self.left_in(kept, &theirs, &me);
                 conflict = !removed;
             }
         }

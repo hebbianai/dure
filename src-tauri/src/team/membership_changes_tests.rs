@@ -155,21 +155,69 @@ fn a_leave_the_host_took_with_its_reply_lost_ends_it_here() {
     assert!(!leaving(&client, &organization));
 }
 
-/// A stop after the host took the leave and before the organization went
-/// here leaves it noted as left: settling, as the app does when it starts,
-/// finishes it without asking the host anything.
+/// A note is not sealed, so another program could write one: one that
+/// says the person left drops nothing, and one that can't be read goes.
 #[test]
-fn a_leave_noted_as_left_is_finished_by_settling() {
+fn a_note_another_program_wrote_drops_nothing() {
     let organization = Organization::new();
     let (host, client) = following(&organization);
     host.seen();
     client
-        .note_leaving(&organization.member.kept, &Leaving::Left)
+        .organizations
+        .note(
+            Note::Leaving,
+            organization.member.kept.id(),
+            br#"{"leave":"left"}"#,
+        )
         .unwrap();
     client.settle_leaves();
-    assert!(kept_now(&client, &organization).is_none());
+    assert!(kept_now(&client, &organization).is_some());
     assert!(!leaving(&client, &organization));
     assert!(host.seen().is_empty());
+}
+
+/// A stop after a leave went, before its answer: as the app starts, it is
+/// sent again as it went, and the host's word that this device is out,
+/// with its log showing the leave, ends it here.
+#[test]
+fn a_leave_a_stop_cut_short_is_settled_as_the_app_starts() {
+    let organization = Organization::new();
+    let (host, client) = ready(&organization);
+    host.then(lost());
+    client
+        .leave(&organization.member.kept, 7, &client_id())
+        .unwrap_err();
+    let first = host.seen();
+
+    let entry = theos_leave(&organization);
+    host.then(refused(3, revoked(entry.clone(), Vec::new())));
+    host.then(opens(4, page(&[entry])));
+    client.settle_leaves();
+    let again = host.seen();
+    assert_eq!(again[0].frames, first[1].frames);
+    assert!(kept_now(&client, &organization).is_none());
+    assert!(!leaving(&client, &organization));
+}
+
+/// A note no build of this app wrote can't be sent again: asked to leave,
+/// the person is asked anew, and the new leave is what is noted.
+#[test]
+fn a_leave_noted_unreadably_is_signed_anew() {
+    let organization = Organization::new();
+    let (host, client) = ready(&organization);
+    client
+        .organizations
+        .note(Note::Leaving, organization.member.kept.id(), b"not a leave")
+        .unwrap();
+    host.then(opens(3, done()));
+    client
+        .leave(&organization.member.kept, 7, &client_id())
+        .unwrap();
+    let sent = sent(&host);
+    assert_eq!(sent[0]["read"], "members");
+    assert_eq!(sent[1]["do"], "leave_organization");
+    assert!(kept_now(&client, &organization).is_none());
+    assert!(!leaving(&client, &organization));
 }
 
 /// A leave that could not be noted is not sent: a lost reply could then
@@ -210,8 +258,10 @@ fn a_reading_ends_it_on_its_own_leave_only_while_that_leave_is_noted() {
     let organization = Organization::new();
     let entry = theos_leave(&organization);
     let (host, client) = following(&organization);
+    // Any note arms it: what it says is not what decides.
     client
-        .note_leaving(&organization.member.kept, &Leaving::Left)
+        .organizations
+        .note(Note::Leaving, organization.member.kept.id(), b"{}")
         .unwrap();
     host.then(opens(2, page(&[entry])));
     assert_eq!(

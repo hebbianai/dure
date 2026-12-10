@@ -62,9 +62,10 @@ pub async fn hub_team_list(
         Err(BackendHubError::NotHosted | BackendHubError::Unsupported) => return Ok(Vec::new()),
         Err(error) => return Err(hosting_failed(error.wire_code())),
     };
+    let fingerprint = hub.fingerprint().await.ok().flatten();
     let founded = tauri::async_runtime::spawn_blocking(move || {
         settle(&app);
-        founded_here(&app)
+        founded_here(&app, fingerprint.as_deref())
     })
     .await
     .ok()
@@ -126,9 +127,10 @@ fn deleted_there(answer: &Result<Value, BackendHubError>) -> bool {
 /// Deletes a team organization this computer's backend hosts, once the
 /// person confirmed it at the system's prompt or, where the system can't
 /// ask, in a native dialog no page can answer, and then forgets this device's record and keys for
-/// it when this device founded it: also when the hub no longer hosts it, so
-/// that record is never stuck. A membership this device joined is never
-/// forgotten this way, and the hub is not asked: the person leaves it.
+/// it when this device founded it at this hub: also when the hub no longer
+/// hosts it, so that record is never stuck. A membership this device joined,
+/// or one founded at another hub, is never forgotten this way, and the hub
+/// is not asked: the person leaves it, or deletes it there.
 #[tauri::command]
 pub async fn hub_team_delete(
     app: tauri::AppHandle,
@@ -138,16 +140,22 @@ pub async fn hub_team_delete(
     caller(&webview)?;
     let organization =
         dure_team::id::OrgId::new(organization).map_err(|_| TeamError::not_allowed())?;
+    let hub = BackendHub::local(&app).map_err(|_| TeamError::unreachable())?;
+    let fingerprint = hub
+        .fingerprint()
+        .await
+        .map_err(|error| hosting_failed(error.wire_code()))?;
     let checking = app.clone();
     let asked = organization.clone();
-    // Not a membership it joined, and confirmed where no page can answer.
+    let this_hub = fingerprint.clone();
+    // Not a membership it joined, nor one founded at another hub, and
+    // confirmed where no page can answer.
     tauri::async_runtime::spawn_blocking(move || {
-        may_delete_here(&checking, &asked)?;
+        may_delete_here(&checking, &asked, this_hub.as_deref())?;
         confirm_delete(&checking, &asked)
     })
     .await
     .map_err(|_| TeamError::unreachable())??;
-    let hub = BackendHub::local(&app).map_err(|_| TeamError::unreachable())?;
     let deleted = hub
         .team(
             "phone_hub.team_delete",
@@ -160,9 +168,11 @@ pub async fn hub_team_delete(
             Ok(_) => TeamError::unreachable(),
         });
     }
-    tauri::async_runtime::spawn_blocking(move || forget_founded(&app, &organization))
-        .await
-        .map_err(|_| TeamError::unreachable())?
+    tauri::async_runtime::spawn_blocking(move || {
+        forget_founded(&app, &organization, fingerprint.as_deref())
+    })
+    .await
+    .map_err(|_| TeamError::unreachable())?
 }
 
 #[cfg(test)]

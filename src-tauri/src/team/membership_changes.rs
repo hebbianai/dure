@@ -16,34 +16,45 @@ use serde::{Deserialize, Serialize};
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::command::Attested;
+use super::lock;
 use super::management::Management;
 use super::membership::Reading;
 use super::pending::{bearing, Refused};
 use super::record::{Kept, Note};
 
-/// A leave this device signed, as its note keeps it.
+/// A leave this device signed and the host has not answered yet, as its
+/// note keeps it: sent again as it went. The note says nothing of what the
+/// host did, so it drops nothing by itself; only the host's answer, or a
+/// reading of its log that shows this leave, ends the organization here.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "leave", rename_all = "snake_case", deny_unknown_fields)]
-enum Leaving {
-    /// Signed and not answered yet: sent again as it went.
-    #[serde(rename_all = "camelCase")]
-    Signed {
-        client_id: ClientId,
-        frame: Vec<u8>,
-        attestation: Attestation,
-    },
-    /// The host took it: what is left here goes.
-    Left,
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Leaving {
+    client_id: ClientId,
+    frame: Vec<u8>,
+    attestation: Attestation,
 }
 
 impl Leaving {
     fn of(attested: &Attested) -> Self {
-        Self::Signed {
+        Self {
             client_id: attested.client_id.clone(),
             frame: attested.frame.clone(),
             attestation: attested.attestation.clone(),
         }
     }
+
+    fn attested(self) -> Attested {
+        Attested {
+            client_id: self.client_id,
+            frame: self.frame,
+            attestation: self.attestation,
+        }
+    }
+}
+
+/// The one leave of an organization under way at a time.
+fn leave_turn() -> ClientId {
+    ClientId::new("leave").expect("a client id")
 }
 
 impl DeviceClient {
@@ -90,18 +101,18 @@ impl DeviceClient {
     /// sent again. Judged and refused, it goes. Refused because this device
     /// is out already, a reading says whether by this leave.
     pub fn leave(&self, kept: &Kept, at_ms: u64, client_id: &ClientId) -> Result<(), Failed> {
+        let turn = self.changing(kept, &leave_turn());
+        let _turn = lock(&turn);
         let attested = match self.leaving(kept) {
-            Some(Leaving::Left) => return self.left(kept),
-            Some(Leaving::Signed {
-                client_id,
-                frame,
-                attestation,
-            }) => Attested {
-                client_id,
-                frame,
-                attestation,
-            },
-            None => {
+            Some(Ok(leaving)) => leaving.attested(),
+            noted => {
+                // One no build of this app wrote, or too long to read, can't
+                // be sent again: it goes, and the person is asked anew.
+                if noted.is_some() {
+                    self.organizations
+                        .unnote(Note::Leaving, kept.id())
+                        .map_err(ClientError::from)?;
+                }
                 self.read_through_now(kept)?;
                 let attested = self.with_sealed_state(kept, |state| {
                     self.approve(kept, state, Management::Leave { at_ms }, &[JOIN], client_id)
@@ -118,7 +129,15 @@ impl DeviceClient {
     /// Sends a noted leave, and settles its note by the host's answer.
     fn send_leave(&self, kept: &Kept, attested: &Attested) -> Result<(), Failed> {
         let failed = match self.send_attested(kept, attested) {
-            Ok(_) => return self.left(kept),
+            Ok(_) => {
+                // The host took it. Should the organization not go here now,
+                // the note stays: sent again, the host says this device is
+                // out, and a reading of its log ends it.
+                if self.gone(kept).is_ok() {
+                    let _ = self.organizations.unnote(Note::Leaving, kept.id());
+                }
+                return Ok(());
+            }
             Err(failed) => failed,
         };
         match &failed.error {
@@ -142,19 +161,18 @@ impl DeviceClient {
         }
     }
 
-    /// The host took the leave: noted as left, then the organization goes
-    /// here, and the note with it. A stop in between leaves the note.
-    fn left(&self, kept: &Kept) -> Result<(), Failed> {
-        self.note_leaving(kept, &Leaving::Left)?;
-        self.gone(kept)?;
-        let _ = self.organizations.unnote(Note::Leaving, kept.id());
-        Ok(())
-    }
-
-    fn leaving(&self, kept: &Kept) -> Option<Leaving> {
+    /// The leave noted for `kept`: none, or one that reads, or one that
+    /// does not.
+    fn leaving(&self, kept: &Kept) -> Option<Result<Leaving, ()>> {
+        if !self.organizations.noted(Note::Leaving, kept.id()) {
+            return None;
+        }
         let notes = self.organizations.notes(Note::Leaving);
-        let (_, body) = notes.into_iter().find(|(id, _)| id == kept.id())?;
-        serde_json::from_slice(&body).ok()
+        let body = notes.into_iter().find(|(id, _)| id == kept.id());
+        Some(
+            body.and_then(|(_, body)| serde_json::from_slice(&body).ok())
+                .ok_or(()),
+        )
     }
 
     fn note_leaving(&self, kept: &Kept, leaving: &Leaving) -> Result<(), Failed> {
@@ -164,9 +182,10 @@ impl DeviceClient {
             .map_err(|error| ClientError::from(error).into())
     }
 
-    /// Finishes the leaves a stop or a lost reply left noted: one the host
-    /// took goes here; one it has not answered is sent again as it went. A
-    /// note whose record is gone goes with it. Blocks on the host.
+    /// Sends the leaves a stop or a lost reply left noted again, as they
+    /// went: the host's answer, or a reading of its log, ends each here. A
+    /// note that can't be read, or whose record is gone, goes. Blocks on
+    /// the host.
     pub fn settle_leaves(&self) {
         let records: Vec<Kept> = self
             .organizations
@@ -178,22 +197,16 @@ impl DeviceClient {
         for (id, _) in self.organizations.notes(Note::Leaving) {
             match records.iter().find(|kept| kept.id() == id) {
                 Some(kept) => {
-                    if let Some(leaving) = self.leaving(kept) {
-                        let _ = match leaving {
-                            Leaving::Left => self.left(kept),
-                            Leaving::Signed {
-                                client_id,
-                                frame,
-                                attestation,
-                            } => self.send_leave(
-                                kept,
-                                &Attested {
-                                    client_id,
-                                    frame,
-                                    attestation,
-                                },
-                            ),
-                        };
+                    let turn = self.changing(kept, &leave_turn());
+                    let _turn = lock(&turn);
+                    match self.leaving(kept) {
+                        Some(Ok(leaving)) => {
+                            let _ = self.send_leave(kept, &leaving.attested());
+                        }
+                        Some(Err(())) => {
+                            let _ = self.organizations.unnote(Note::Leaving, &id);
+                        }
+                        None => {}
                     }
                 }
                 // Gone, and not only unreadable now: the note goes too.
