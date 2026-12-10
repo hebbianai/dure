@@ -582,6 +582,27 @@ async fn what_the_screen_told_first_is_not_told_again() {
     assert_eq!(watched.pass().await, []);
 }
 
+/// An episode the screen sent before under the watch's event id counts as
+/// told: the screen's alert about it under another id is held.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screens_alert_about_an_episode_sent_before_is_held() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", state("e1", 0, None));
+    assert_eq!(watched.pass().await, []);
+    let event = "hmux:a-session:e1:attention:attention-1";
+    watched
+        .alert_as_the_loop_reads(screen_alert("a-session", event))
+        .await;
+    assert_eq!(watched.pushes.take(), [screens(event)]);
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    watched
+        .alert_as_the_loop_reads(screen_alert("a-session", "desktop:a:attention-1"))
+        .await;
+    assert_eq!(watched.pushes.take(), []);
+    assert_eq!(watched.pass().await, []);
+}
+
 /// A Host that does not answer removes nothing: its agent's wait is not told
 /// again when it answers. An agent bound to another session since is heard
 /// of under that one alone.
