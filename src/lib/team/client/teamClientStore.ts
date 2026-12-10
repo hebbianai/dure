@@ -46,6 +46,8 @@ const READ_MARK_MS = 3_000;
 /** What the store keeps of one workspace's watch besides its state. */
 interface Watching {
 	stop: () => void;
+	/** It was stopped: what it started (a re-read after a gap) ends. */
+	stopped: boolean;
 	/** Events lately applied, numbered as they were received (the host's
 	 * log position stays with the device client), to replay over a read's
 	 * answer. */
@@ -70,6 +72,8 @@ const MAX_RETRY_MS = 30_000;
 export interface TeamClientState {
 	/** Joined workspaces in the order the device lists them. */
 	workspaces: ReadonlyMap<OrganizationId, WorkspaceState>;
+	/** The device listed them: until then, none is known to be missing. */
+	read: boolean;
 }
 
 const UNREACHABLE: TeamRefused = { refused: { reason: "unavailable" } };
@@ -79,11 +83,13 @@ export function createTeamClientStore(
 	options: { retryMs?: number; readMarkMs?: number; visibility?: PageVisibility } = {},
 ) {
 	const retryMs = options.retryMs ?? RETRY_MS;
-	let state: TeamClientState = { workspaces: new Map() };
+	let state: TeamClientState = { workspaces: new Map(), read: false };
 	const listeners = new Set<() => void>();
 	const watching = new Map<OrganizationId, Watching>();
 	/** Counts starts and stops, so an answer to an older start does nothing. */
 	let generation = 0;
+	/** Started and not stopped since: only then does a refresh list again. */
+	let running = false;
 	/** What the view shows, read again after a watch gap. */
 	const shown = new Map<OrganizationId, { conversations: Set<ConversationId>; threads: Set<string> }>();
 
@@ -98,7 +104,7 @@ export function createTeamClientStore(
 	const update = (organization: OrganizationId, change: (held: WorkspaceState) => WorkspaceState) => {
 		const held = state.workspaces.get(organization);
 		if (!held) return;
-		set({ workspaces: new Map(state.workspaces).set(organization, change(held)) });
+		set({ ...state, workspaces: new Map(state.workspaces).set(organization, change(held)) });
 	};
 	const shownIn = (organization: OrganizationId) => {
 		let entry = shown.get(organization);
@@ -129,8 +135,8 @@ export function createTeamClientStore(
 		const epoch = watching.get(organization)?.epoch;
 		const answer = await ask(organization, query);
 		// This device's person was found removed: the workspace is gone here,
-		// and the workspaces are listed and read again without it.
-		if ("refused" in answer && answer.refused.reason === "removed") void store.start();
+		// and the workspaces are listed again without it.
+		if ("refused" in answer && answer.refused.reason === "removed") void store.refresh();
 		if (!("refused" in answer)) {
 			const watch = watching.get(organization);
 			// After a gap what is shown is read again: the re-read that the
@@ -234,11 +240,15 @@ export function createTeamClientStore(
 		if (watch.rereading) return;
 		watch.rereading = true;
 		let wait = retryMs;
+		// A watch stopped meanwhile (its workspace gone, or watched anew)
+		// reads no more.
+		const gone = () => mine !== generation || watch.stopped;
 		try {
 			for (;;) {
+				if (gone()) return;
 				const epoch = watch.epoch;
 				const reached = await readAll(organization);
-				if (mine !== generation) return;
+				if (gone()) return;
 				if (reached && epoch === watch.epoch) {
 					update(organization, (current) => ({ ...current, stale: false }));
 					return;
@@ -282,8 +292,12 @@ export function createTeamClientStore(
 	};
 
 	const watch = (organization: OrganizationId, mine: number) => {
+		// One watch a workspace: one already there, as a refresh and a start
+		// that crossed leave it, is stopped rather than left unseen.
+		watching.get(organization)?.stop();
 		const watch: Watching = {
 			stop: () => {},
+			stopped: false,
 			recent: [],
 			received: 0,
 			epoch: 0,
@@ -292,12 +306,12 @@ export function createTeamClientStore(
 			rereading: false,
 		};
 		watching.set(organization, watch);
-		watch.stop = client.watch(organization, (watched) => {
-			if (mine !== generation) return;
+		const unwatch = client.watch(organization, (watched) => {
+			if (mine !== generation || watch.stopped) return;
 			// Its person removed, the workspace is gone here: listed again, it
 			// goes, and its watch with it.
 			if (watched.removed) {
-				void store.start();
+				void store.refresh();
 				return;
 			}
 			if (watched.gap) {
@@ -316,6 +330,10 @@ export function createTeamClientStore(
 			if (before) enqueue(organization, followUps(before, watched.events));
 			if (watched.gap) void reread(organization, watch, mine);
 		});
+		watch.stop = () => {
+			watch.stopped = true;
+			unwatch();
+		};
 	};
 
 	const named = async (organization: OrganizationId, mine: number) => {
@@ -403,6 +421,7 @@ export function createTeamClientStore(
 		},
 		/** Reads every joined workspace and starts watching each. */
 		async start() {
+			running = true;
 			stopWatching();
 			marks.stop();
 			marks.start();
@@ -415,7 +434,10 @@ export function createTeamClientStore(
 			}
 			// Stopped, or started again, while the list was on its way.
 			if (mine !== generation) return;
-			set({ workspaces: new Map(joined.map((workspace) => [workspace.id, emptyWorkspace(workspace)])) });
+			set({
+				workspaces: new Map(joined.map((workspace) => [workspace.id, emptyWorkspace(workspace)])),
+				read: true,
+			});
 			for (const workspace of joined) watch(workspace.id, mine);
 			// A name the device's record does not keep comes from the host's
 			// hello; until it does, the view shows the workspace's id.
@@ -425,9 +447,68 @@ export function createTeamClientStore(
 			await Promise.all(joined.map((workspace) => readAll(workspace.id)));
 		},
 		stop() {
+			running = false;
 			generation += 1;
 			stopWatching();
 			marks.stop();
+		},
+		/** Lists the workspaces again after a change to who is in, keeping
+		 * what is held: one still listed keeps its state and its watch, one
+		 * new is read and watched, one gone goes. With `organization`, its
+		 * people and grants are read again too. Read marks are left alone. */
+		async refresh(organization?: OrganizationId) {
+			// A stopped store starts nothing again; one not started yet lists
+			// everything once it starts.
+			if (!running) return;
+			const mine = generation;
+			let joined: Awaited<ReturnType<TeamClient["workspaces"]>>;
+			try {
+				joined = await client.workspaces();
+			} catch {
+				return;
+			}
+			if (mine !== generation) return;
+			const listed = new Set(joined.map((workspace) => workspace.id));
+			const added = joined.filter((workspace) => !state.workspaces.has(workspace.id));
+			for (const gone of state.workspaces.keys()) {
+				if (listed.has(gone)) continue;
+				watching.get(gone)?.stop();
+				watching.delete(gone);
+				shown.delete(gone);
+			}
+			set({
+				workspaces: new Map(
+					joined.map((workspace) => {
+						const held = state.workspaces.get(workspace.id);
+						return [
+							workspace.id,
+							held
+								? { ...held, workspace: { ...workspace, name: workspace.name ?? held.workspace.name } }
+								: emptyWorkspace(workspace),
+						];
+					}),
+				),
+				read: true,
+			});
+			for (const workspace of added) {
+				watch(workspace.id, mine);
+				if (workspace.name === undefined) void named(workspace.id, mine);
+			}
+			const again =
+				organization && listed.has(organization) && !added.some((each) => each.id === organization)
+					? [
+							read(organization, { read: "people" }, { read: "people" }),
+							read(
+								organization,
+								{
+									read: "granted",
+									resource: { scope: { in: "organization", id: organization }, kind: "organization", id: organization },
+								},
+								{ read: "granted" },
+							),
+						]
+					: [];
+			await Promise.all([...added.map((workspace) => readAll(workspace.id)), ...again]);
 		},
 		/** The view shows this conversation, or one of its threads: read it if
 		 * it has not been, and keep it current from then on. */
