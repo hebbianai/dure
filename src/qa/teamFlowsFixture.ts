@@ -638,6 +638,7 @@ export function createFakeTeamFlows(
 			gone(organization, false);
 			return { taken: true };
 		},
+		readHosting: async () => {},
 	};
 	return {
 		subscribe(listener: () => void) {

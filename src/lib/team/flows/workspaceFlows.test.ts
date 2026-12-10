@@ -265,7 +265,7 @@ describe("Settings → Workspaces", () => {
 		const [managed] = workspaceSettingsRows([ws("a", "A", "member")], []);
 		expect(workspaceControls(managed).forget).toBe(false);
 		const [stranded] = workspaceSettingsRows(
-			[{ ...ws("a", "A", "member"), forgettable: true }],
+			[{ ...ws("a", "A", "member"), stranded: { because: "hosted_elsewhere" } }],
 			[],
 		);
 		expect(workspaceControls(stranded).forget).toBe(true);

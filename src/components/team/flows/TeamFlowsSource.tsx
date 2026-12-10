@@ -102,7 +102,7 @@ export function TeamFlowsSource({
 			state
 				? flowsWorkspaces(state.workspaces).map((workspace) => ({
 						...workspace,
-						forgettable: hosting?.forgettable.includes(workspace.id) ?? false,
+						stranded: hosting?.forgettable.get(workspace.id),
 					}))
 				: [],
 		[state, hosting?.forgettable],

@@ -173,7 +173,7 @@ describe("createWorkspaceHalf", () => {
 				hosted: [
 					{ id: "org-new", name: "Harbor", state: "active", created: true },
 				],
-				forgettable: [],
+				forgettable: new Map(),
 			}),
 		);
 	});
@@ -220,15 +220,41 @@ describe("createWorkspaceHalf", () => {
 		});
 	});
 
-	it("reads which workspaces this device may forget, and forgets one natively", async () => {
-		const made = calls({ forgettable: vi.fn(async () => ["org-old", 7]) });
+	it("reads which workspaces this device may forget and why, and forgets one natively", async () => {
+		const made = calls({
+			forgettable: vi.fn(async () => [
+				{ organization: "org-old", because: "silent", sinceMs: 1_000 },
+				{ organization: "org-moved", because: "hosted_elsewhere" },
+				{ organization: "org-odd", because: "silent" },
+				{ organization: "org-new", because: "something_newer" },
+				"org-bare",
+				7,
+			]),
+		});
 		const changed = vi.fn();
 		const half = createWorkspaceHalf(made, changed);
-		await half.refresh();
-		expect(half.getSnapshot().forgettable).toEqual(["org-old"]);
+		await half.actions.readHosting();
+		expect([...half.getSnapshot().forgettable]).toEqual([
+			["org-old", { because: "silent", sinceMs: 1_000 }],
+			["org-moved", { because: "hosted_elsewhere" }],
+		]);
 		expect(await half.actions.forget("org-old")).toEqual({ taken: true });
 		expect(made.forget).toHaveBeenCalledWith("org-old");
 		expect(changed).toHaveBeenCalledOnce();
+	});
+
+	it("reads what may be forgotten again after a forget was refused", async () => {
+		const made = calls({
+			forget: vi.fn(async () => {
+				throw { code: "team_not_allowed" };
+			}),
+		});
+		const half = createWorkspaceHalf(made, vi.fn());
+		expect(await half.actions.forget("org-old")).toEqual({
+			taken: false,
+			notice: { reason: "not_allowed" },
+		});
+		await vi.waitFor(() => expect(made.forgettable).toHaveBeenCalledOnce());
 	});
 
 	it("says why this computer can't host before Create, as the hub says it or a founding answered it", async () => {

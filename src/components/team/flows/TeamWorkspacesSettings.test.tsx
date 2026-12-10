@@ -90,6 +90,7 @@ function actions(): TeamFlowsActions {
 		unfreeze: vi.fn(async () => TAKEN),
 		deleteHosted: vi.fn(async () => TAKEN),
 		forget: vi.fn(async () => TAKEN),
+		readHosting: vi.fn(async () => {}),
 	};
 }
 
@@ -181,7 +182,13 @@ describe("Settings → Workspaces", () => {
 			}),
 		).toBeNull();
 		cleanup();
-		const acts = show(snapshot({ workspaces: [{ ...HARBOR, forgettable: true }] }));
+		const acts = show(
+			snapshot({ workspaces: [{ ...HARBOR, stranded: { because: "hosted_elsewhere" } }] }),
+		);
+		// What the hub says was read again as the page opened.
+		expect(acts.readHosting).toHaveBeenCalledOnce();
+		// Why it is offered, in the workspace's facts.
+		expect(within(section("Harbor")).getByText(new RegExp(t("team.flows.settings.hostedElsewhere")))).toBeTruthy();
 		fireEvent.click(
 			within(section("Harbor")).getByRole("button", {
 				name: t("team.flows.settings.forget"),

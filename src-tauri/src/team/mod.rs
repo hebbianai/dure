@@ -44,8 +44,6 @@ pub use reading::{Change, ConversationsRead, EventsShown, MessagesRead, ShownEve
 pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};
 pub use watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
 
-/// A lock, also after a thread that held it panicked: what it guards is
-/// kept whole by each writer.
 /// The time now, as the person's clock says it.
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -55,6 +53,8 @@ fn now_ms() -> u64 {
         })
 }
 
+/// A lock, also after a thread that held it panicked: what it guards is
+/// kept whole by each writer.
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()

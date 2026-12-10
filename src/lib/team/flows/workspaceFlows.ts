@@ -191,9 +191,10 @@ export function workspaceControls(row: WorkspaceSettingsRow) {
 		freeze: hosted?.state === "active",
 		unfreeze: frozen && manages,
 		delete: hosted !== undefined,
-		/** This device can't manage it any more (founded at another hub
-		 * identity, or its host silent for a week): it may be forgotten here. */
-		forget: joined?.forgettable === true,
+		/** This device can't manage it any more (founded at a server this
+		 * computer no longer runs, or its host silent for a week): it may be
+		 * forgotten here. */
+		forget: joined?.stranded !== undefined,
 		/** A workspace this computer hosts that this app did not make. */
 		stranger: hosted !== undefined && !hosted.created,
 	};

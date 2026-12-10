@@ -138,10 +138,15 @@ export interface TeamWorkspace {
 	 * and posts only, owner or not. */
 	manages: boolean;
 	members: readonly TeamMember[];
-	/** This device can't manage it any more: founded at another hub
-	 * identity, or its host silent for a week. It may be forgotten here. */
-	forgettable?: boolean;
+	/** This device can't manage it any more, and why: it may be forgotten
+	 * here. */
+	stranded?: TeamStranded;
 }
+
+/** Why this device can't manage a workspace any more: it founded it at a
+ * server this computer no longer runs, or its host has not answered since
+ * `sinceMs` (a week or more). */
+export type TeamStranded = { because: "hosted_elsewhere" } | { because: "silent"; sinceMs: number };
 
 /** A workspace this computer's backend hosts, as `team_list` answers
  * (section 6). Freezing and deleting one needs no key: they only take away. */
@@ -242,6 +247,9 @@ export interface TeamFlowsActions {
 	/** Forgets a workspace this device can't manage any more, here only:
 	 * it may still exist for the others in it. */
 	forget(organization: OrganizationId): Promise<TeamOutcome>;
+	/** Reads again what this computer's hub says: the workspaces it hosts,
+	 * the phones, and which workspaces may be forgotten here now. */
+	readHosting(): Promise<void>;
 }
 
 export interface TeamFlowsSource {

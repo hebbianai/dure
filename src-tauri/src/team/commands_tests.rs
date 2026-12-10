@@ -1501,7 +1501,7 @@ fn a_window_is_shown_a_person_by_a_name_it_can_read_or_by_their_handle() {
 #[test]
 fn a_window_is_told_whether_the_system_will_ask_the_person() {
     let organization = Organization::new();
-    let shown = TeamWorkspace::of(&organization.member.kept);
+    let shown = TeamWorkspace::of(organization.member.kept.joined());
     // A test root's keys are a plain file: the window's confirm is all.
     assert!(!shown.prompts);
     let told = serde_json::to_value(&shown).unwrap();
@@ -1509,6 +1509,111 @@ fn a_window_is_told_whether_the_system_will_ask_the_person() {
     // Yet it manages: a test root's keys sign as a bound device's would.
     assert_eq!(told["manages"], json!(true));
     assert_eq!(told["untoldUses"], json!(0));
+}
+
+/// Forgetting here asks the host once more, then the person, by the
+/// workspace's name, and forgets only while this device may: a host that
+/// answers the try, a cancel, and a host that answered while the person was
+/// asked each keep it.
+#[test]
+fn a_workspace_is_forgotten_here_only_while_it_may_be_and_once_confirmed() {
+    use super::super::presence::Action;
+    use super::super::test_host::{answers, failing, following, page};
+    use dure_hub_client::HubClientError;
+    const WEEK: u64 = 7 * 24 * 60 * 60 * 1000;
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let hub = Some(kept.joined().host.fingerprint.clone());
+    let hub = hub.as_deref();
+    let still_kept = |device: &Device| {
+        device
+            .organizations
+            .list()
+            .unwrap()
+            .into_iter()
+            .filter_map(Result::ok)
+            .any(|each| each.id() == kept.id())
+    };
+    // Its host has not been silent: nobody, and no host, is asked.
+    let device = Device {
+        client,
+        organizations: organization.member.organizations.clone(),
+    };
+    host.seen();
+    let told = forget_kept(&device, kept, hub, |_, _| panic!("nobody is asked")).unwrap_err();
+    assert_eq!(told.code, NOT_ALLOWED);
+    assert!(host.seen().is_empty());
+    // Silent since a week ago, as the record keeps it, after a restart.
+    let week_ago = || {
+        organization
+            .member
+            .organizations
+            .update_progress(kept, |progress| {
+                progress.silent_since = Some(super::super::now_ms() - WEEK);
+            })
+            .unwrap();
+        super::super::client::quit(&organization.member.organizations);
+        Device {
+            client: super::super::test_host::client(&organization.member, &host),
+            organizations: organization.member.organizations.clone(),
+        }
+    };
+    // The host answers the try: its silence is dropped, nobody is asked.
+    let device = week_ago();
+    host.then(answers(2));
+    let told = forget_kept(&device, kept, hub, |_, _| panic!("nobody is asked")).unwrap_err();
+    assert_eq!(told.code, NOT_ALLOWED);
+    assert_eq!(device.client.silence(kept), Default::default());
+    // Still silent at the try, then cancelled: kept.
+    let device = week_ago();
+    host.then(failing(HubClientError::Silent));
+    let told = forget_kept(&device, kept, hub, |_, request| {
+        assert!(matches!(request.action, Action::Forget));
+        assert_eq!(request.workspace, "Harbor");
+        Err(PresenceError::Cancelled)
+    })
+    .unwrap_err();
+    assert_eq!(
+        (told.code, told.because),
+        (NOT_CONFIRMED, Some("cancelled"))
+    );
+    assert!(still_kept(&device));
+    // The host answers while the person is asked: kept.
+    host.then(failing(HubClientError::Silent));
+    let told = forget_kept(&device, kept, hub, |_, _| {
+        host.then(super::super::test_host::opens(3, page(&[])));
+        device.client.follow(kept).unwrap();
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(told.code, NOT_ALLOWED);
+    assert!(still_kept(&device));
+    // Silent at the try, and confirmed: forgotten, with nothing sent (the
+    // try went no further than the host's silence).
+    let device = week_ago();
+    host.then(failing(HubClientError::Silent));
+    host.seen();
+    forget_kept(&device, kept, hub, |_, _| Ok(())).unwrap();
+    assert!(!still_kept(&device));
+    assert!(host.seen().is_empty());
+}
+
+/// A window names a workspace as the person saw it when they created or
+/// joined it, before any host answers; never by a name it may not show.
+#[test]
+fn a_window_is_told_the_name_the_record_keeps() {
+    let organization = Organization::new();
+    let mut joined = organization.member.kept.joined().clone();
+    let named = joined.name.clone();
+    assert!(!named.is_empty());
+    assert_eq!(TeamWorkspace::of(&joined).name, Some(named));
+    for hidden in ["", "Harbor\u{202e}", "\u{200b}"] {
+        joined.name = hidden.into();
+        let shown = TeamWorkspace::of(&joined);
+        assert_eq!(shown.name, None, "{hidden:?}");
+        assert!(serde_json::to_value(&shown).unwrap().get("name").is_none());
+    }
 }
 
 #[test]
@@ -1723,37 +1828,96 @@ fn a_window_gets_a_removed_message_as_removed() {
     assert!(written.get("device").is_none() && written.get("signature").is_none());
 }
 
-/// A workspace this device can't manage any more may be forgotten here:
-/// one founded at another hub identity at once, any other only after its
-/// host has not answered for a week, so a host briefly down invites no
-/// wipe.
+/// A workspace this device can't manage any more may be forgotten here, and
+/// the window is told why: one founded at another hub identity at once, one
+/// joined only after its host has not answered for a week and was silent
+/// within the hour too, so neither a host briefly down nor a silence from
+/// before the app started invites a wipe.
 #[test]
 fn a_workspace_may_be_forgotten_here_only_once_it_can_t_be_managed() {
+    use super::super::client::Silence;
     const DAY: u64 = 24 * 60 * 60 * 1000;
+    const MINUTE: u64 = 60 * 1000;
     let organization = Organization::new();
     let joined = organization.member.kept.joined().clone();
     let this_hub = joined.host.fingerprint.clone();
     let now = 30 * DAY;
-    // Joined, its host answering or silent for less than a week: not yet.
-    assert!(!may_forget(&joined, None, Some(&this_hub), now));
-    assert!(!may_forget(
-        &joined,
-        Some(now - 6 * DAY),
-        Some(&this_hub),
-        now
-    ));
-    // Silent for a week: yes.
-    assert!(may_forget(
-        &joined,
-        Some(now - 7 * DAY),
-        Some(&this_hub),
-        now
-    ));
-    // Founded here, at this hub: not on its own; at another hub: at once.
+    let hub = Some(this_hub.as_str());
+    let silent = |since: u64, latest: u64| Silence {
+        since_ms: Some(since),
+        latest_ms: Some(latest),
+    };
+    let lately = now - MINUTE;
+    // Joined, its host answering or silent for less than a week: not yet,
+    // wherever it is hosted.
+    assert_eq!(stranded(&joined, Silence::default(), hub, now), None);
+    assert_eq!(
+        stranded(&joined, Silence::default(), Some("SHA256:another-hub"), now),
+        None
+    );
+    assert_eq!(
+        stranded(&joined, silent(now - 6 * DAY, lately), hub, now),
+        None
+    );
+    // Silent for a week and lately: yes, since then.
+    let since_ms = now - 7 * DAY;
+    assert_eq!(
+        stranded(&joined, silent(since_ms, lately), hub, now),
+        Some(Stranded::Silent { since_ms })
+    );
+    // Not silent lately, or not heard in this run: no.
+    assert_eq!(
+        stranded(&joined, silent(since_ms, now - 61 * MINUTE), hub, now),
+        None
+    );
+    let unheard = Silence {
+        since_ms: Some(since_ms),
+        latest_ms: None,
+    };
+    assert_eq!(stranded(&joined, unheard, hub, now), None);
+    // Founded here, at this hub or where this hub can't say what it is:
+    // never, silent or not, as Delete is the way out there; at another hub:
+    // at once, as founded elsewhere even when its host is also silent.
     let mut founded = joined.clone();
     founded.root_key = founded.person_key;
-    assert!(!may_forget(&founded, None, Some(&this_hub), now));
-    assert!(may_forget(&founded, None, Some("SHA256:another-hub"), now));
-    // Where this hub can't say what it is, only the silence counts.
-    assert!(!may_forget(&founded, None, None, now));
+    let week = silent(since_ms, lately);
+    assert_eq!(stranded(&founded, Silence::default(), hub, now), None);
+    assert_eq!(stranded(&founded, week, hub, now), None);
+    let elsewhere = Some("SHA256:another-hub");
+    assert_eq!(
+        stranded(&founded, Silence::default(), elsewhere, now),
+        Some(Stranded::HostedElsewhere)
+    );
+    assert_eq!(
+        stranded(&founded, week, elsewhere, now),
+        Some(Stranded::HostedElsewhere)
+    );
+    assert_eq!(stranded(&founded, Silence::default(), None, now), None);
+    assert_eq!(stranded(&founded, week, None, now), None);
+    // Where this hub can't say what it is, a joined one's silence counts.
+    assert_eq!(
+        stranded(&joined, week, None, now),
+        Some(Stranded::Silent { since_ms })
+    );
+    // A silence kept from a time still to come is no week.
+    assert_eq!(stranded(&joined, silent(now + DAY, lately), hub, now), None);
+    // The window reads each by its organization and why.
+    let told = serde_json::to_value([
+        Forgettable {
+            organization: "org-a".into(),
+            why: Stranded::Silent { since_ms },
+        },
+        Forgettable {
+            organization: "org-b".into(),
+            why: Stranded::HostedElsewhere,
+        },
+    ])
+    .unwrap();
+    assert_eq!(
+        told,
+        json!([
+            { "organization": "org-a", "because": "silent", "sinceMs": since_ms },
+            { "organization": "org-b", "because": "hosted_elsewhere" },
+        ])
+    );
 }

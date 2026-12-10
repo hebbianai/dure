@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use base64::Engine as _;
 use dure_hub_client::team::{CommandCall, QueryCall, TeamClocks, TeamHost, Watch, WatchFrame};
 use dure_hub_client::{HubAddress, HubClientError, HubPin};
+use dure_hub_protocol::relay::RelayUnavailable;
 use dure_hub_protocol::team::{SessionValue, MAX_TEAM_REQUEST_BYTES, MAX_TEAM_SMALL_BYTES};
 use dure_team::frame::{FromHost, ToHost};
 use dure_team::host::{Command, Query, Reply};
@@ -28,8 +29,8 @@ use super::command::{Attested, Sender};
 use super::keys::{KeysError, OrganizationKeys};
 use super::management::{Management, NotManaged, SealedState, Workspace};
 use super::membership::Followed;
-use super::now_ms;
-use super::record::{Host, Joined, Kept, Note, Organizations, Progress, RecordError};
+use super::record::{Host, Joined, Kept, Organizations, Progress, RecordError};
+use super::{lock, now_ms};
 
 /// Signs the hello of one call over the session's exported value. The hub
 /// client calls it last, just before the hello goes out.
@@ -312,6 +313,49 @@ pub(super) struct Home {
     /// The messages a change is being made to now, by record id and the
     /// message's client id: one change at a time to each.
     pub(super) changing: Mutex<super::pending::Changing>,
+    /// What this run knows of each record's host being silent, by record
+    /// id. Also what keeps the writing of a silence one at a time.
+    pub(super) silence: Mutex<HashMap<String, Silence>>,
+}
+
+/// Whether a record's host has been silent.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Silence {
+    /// Since when, in ms, as the record keeps it.
+    pub since_ms: Option<u64>,
+    /// When, in ms, it was last silent at a call in this run: none until a
+    /// call since the app started heard it silent, and again at an answer.
+    pub latest_ms: Option<u64>,
+}
+
+/// How long a try of the host before it is forgotten here waits for its
+/// answer once it took the hello.
+const TRY_HOST: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What one call says of a record's host: it answered, in any way, a
+/// refusal too; it is silent; or nothing either way.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Heard {
+    Answered,
+    Silent,
+    Nothing,
+}
+
+impl Heard {
+    /// A call that ended with `error`. Silent only where the way to the host
+    /// was there and the host itself did not answer: the pinned hub closed
+    /// without a word, something else answers in its place, or the relay
+    /// says its computer is offline. This device's own network, a relay that
+    /// is busy or slow, and a connection lost midway say nothing of the host.
+    pub(super) fn of(error: &HubClientError) -> Self {
+        match error {
+            HubClientError::Silent
+            | HubClientError::NotThisHub(_)
+            | HubClientError::Relay(RelayUnavailable::Offline) => Self::Silent,
+            HubClientError::Refused(_) => Self::Answered,
+            _ => Self::Nothing,
+        }
+    }
 }
 
 static HOMES: OnceLock<Mutex<HashMap<PathBuf, Arc<Home>>>> = OnceLock::new();
@@ -537,8 +581,8 @@ impl DeviceClient {
         // count.
         let Some(hello) = sent else {
             // Nothing went out: the host could not be reached to ask.
-            if called.ended.is_err() {
-                self.heard(kept, false);
+            if let Err(error) = &called.ended {
+                self.heard(kept, Heard::of(error));
             }
             let error = called
                 .ended
@@ -546,13 +590,18 @@ impl DeviceClient {
             return Err(error.into());
         };
         let Some(count) = called.opened.as_deref().and_then(open_count) else {
-            self.heard(kept, false);
+            // The host wrote something of its own, or did not.
+            let heard = called
+                .ended
+                .as_ref()
+                .map_or_else(Heard::of, |_| Heard::Answered);
+            self.heard(kept, heard);
             self.counts().entry(kept).uses.unanswered(hello);
             let error = called.ended.map_or_else(ended_by, |_| ClientError::Frame);
             return Err(error.into());
         };
         let key_use = self.opened(kept, hello, count);
-        self.heard(kept, true);
+        self.heard(kept, Heard::Answered);
         let ended = called.ended.map_err(|error| Failed {
             error: ended_by(error),
             key_use: Some(key_use),
@@ -560,27 +609,83 @@ impl DeviceClient {
         Ok((ended, key_use))
     }
 
-    /// Whether the host answered this call. The first silence after an
-    /// answer is noted with when it began, and an answer drops the note:
-    /// written only when that changes. It only says since when the host has
-    /// not answered; it decides nothing by itself.
-    fn heard(&self, kept: &Kept, answered: bool) {
-        let noted = self.organizations.noted(Note::Silent, kept.id());
-        if answered && noted {
-            let _ = self.organizations.unnote(Note::Silent, kept.id());
-        } else if !answered && !noted {
-            let now = now_ms().to_string();
-            let _ = self
+    /// What this call said of the host. The first silence after an answer
+    /// is kept in the record with when it began, and an answer drops it:
+    /// written only when that changes, or when the kept start is still to
+    /// come (the clock was ahead) and so begins now. It only says since when
+    /// the host has not answered; it decides nothing by itself.
+    pub(super) fn heard(&self, kept: &Kept, heard: Heard) {
+        if heard == Heard::Nothing || kept.is_joining() {
+            return;
+        }
+        let mut all = lock(&self.home.silence);
+        let known = match all.get(kept.id()) {
+            Some(known) => *known,
+            // Read from the record once a run: every write after keeps both.
+            None => match self.organizations.current(kept) {
+                Ok(current) => Silence {
+                    since_ms: current.joined().progress.silent_since,
+                    latest_ms: None,
+                },
+                // A record gone meanwhile, or one that can't be read: nothing
+                // is written of it.
+                Err(_) => return,
+            },
+        };
+        let now = now_ms();
+        let next = match heard {
+            Heard::Silent => Silence {
+                since_ms: known.since_ms.filter(|since| *since <= now).or(Some(now)),
+                latest_ms: Some(now),
+            },
+            Heard::Answered | Heard::Nothing => Silence::default(),
+        };
+        if next.since_ms != known.since_ms
+            && self
                 .organizations
-                .note(Note::Silent, kept.id(), now.as_bytes());
+                .update_progress(kept, |progress| progress.silent_since = next.since_ms)
+                .is_err()
+        {
+            all.remove(kept.id());
+            return;
+        }
+        all.insert(kept.id().to_owned(), next);
+    }
+
+    /// Whether the host of `kept` has been silent: since when, as the record
+    /// keeps it, and when it was last silent in this run.
+    pub(super) fn silence(&self, kept: &Kept) -> Silence {
+        if let Some(known) = lock(&self.home.silence).get(kept.id()) {
+            return *known;
+        }
+        Silence {
+            since_ms: self
+                .organizations
+                .current(kept)
+                .ok()
+                .and_then(|current| current.joined().progress.silent_since),
+            latest_ms: None,
         }
     }
 
-    /// Since when, in ms, the host of `kept` has not answered, as noted.
-    pub(super) fn silent_since(&self, kept: &Kept) -> Option<u64> {
-        let notes = self.organizations.notes(Note::Silent);
-        let (_, body) = notes.into_iter().find(|(id, _)| id == kept.id())?;
-        std::str::from_utf8(&body).ok()?.trim().parse().ok()
+    /// Asks the host for its hello once, only to hear now whether it
+    /// answers, within `TRY_HOST` once it took the hello. What the call says
+    /// of the host is kept as any call's is.
+    pub(super) fn try_host(&self, kept: &Kept) {
+        let Ok(frame) = written(
+            &ToHost::Query {
+                requires: names(&[]),
+                document: &Query::Hello,
+            },
+            MAX_TEAM_REQUEST_BYTES,
+        ) else {
+            return;
+        };
+        let _ = self.session(kept, |calls, host, sign| {
+            let mut host = host.clone();
+            host.clocks.call = TRY_HOST;
+            calls.query(&host, sign, &frame)
+        });
     }
 
     /// A hello is about to go out: counted, and saved before it does. One

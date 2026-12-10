@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 use super::backend_hub::{BackendHosting, BackendHub, BackendHubError};
 use crate::team::commands::{
     caller, confirm_delete, forget_founded, forget_stranded, forgettable_here, found_here,
-    founded_here, hosting_failed, may_delete_here, settle_here, sign_unfreeze, TeamError,
-    TeamFounded,
+    founded_here, hosting_failed, may_delete_here, settle_here, sign_unfreeze, Forgettable,
+    TeamError, TeamFounded,
 };
 
 /// Founds a team organization this computer's backend hosts, with this
@@ -254,24 +254,19 @@ pub async fn hub_team_unfreeze(
     }
 }
 
-/// The workspaces this device may forget on its own now: founded at
-/// another hub identity, or whose host has not answered for a week. Settings
-/// offers "Forget on this computer" for these only.
+/// The workspaces this device may forget on its own now, and why: founded
+/// at another hub identity, or whose host has not answered for a week.
+/// Settings offers "Forget on this computer" for these only, saying why.
 #[tauri::command]
 pub async fn hub_team_forgettable(
     app: tauri::AppHandle,
     webview: tauri::Webview,
-) -> Result<Vec<String>, TeamError> {
+) -> Result<Vec<Forgettable>, TeamError> {
     caller(&webview)?;
     let fingerprint = this_hub(&app).await;
-    let forgettable = tauri::async_runtime::spawn_blocking(move || {
-        forgettable_here(&app, fingerprint.as_deref())
-    })
-    .await
-    .map_err(|_| TeamError::unreachable())??;
-    let mut ids: Vec<String> = forgettable.into_iter().collect();
-    ids.sort();
-    Ok(ids)
+    tauri::async_runtime::spawn_blocking(move || forgettable_here(&app, fingerprint.as_deref()))
+        .await
+        .map_err(|_| TeamError::unreachable())?
 }
 
 /// Forgets a workspace this device can't manage any more on this computer

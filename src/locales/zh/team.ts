@@ -269,6 +269,8 @@ export const team: Record<string, string> = {
 	"team.flows.settings.deleteQuestion": "要为所有人删除 {name} 及其全部历史吗？此操作无法撤销。",
 	"team.flows.settings.forget": "在这台电脑上忘记",
 	"team.flows.settings.forgetQuestion": "要在这台电脑上忘记 {name} 吗？此应用会删除它的密钥和消息。对其中的其他人来说它可能仍然存在。",
+	"team.flows.settings.silentSince": "托管它的电脑自 {day} 起没有响应",
+	"team.flows.settings.hostedElsewhere": "托管在这台电脑已不再运行的服务器上",
 	"team.flows.hosting.startOver": "{names} 中的队友将无法再连接到这台电脑，在被重新邀请之前无法回来。",
 	"team.notice.lastOwner": "工作区需要一位所有者。请在此所有者离开前邀请另一位所有者。",
 	"team.flows.settings.soleOwner": "你是唯一的所有者。要离开，请先邀请另一位所有者。",

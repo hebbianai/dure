@@ -582,12 +582,10 @@ impl DeviceClient {
     }
 
     /// The organization is forgotten on this device at the person's word,
-    /// with nothing sent: as `gone`, and what was noted of it goes too.
+    /// with nothing sent: as `gone`, and a leave it noted goes too.
     pub(super) fn forget(&self, kept: &Kept) -> Result<(), Failed> {
         self.gone(kept)?;
-        for note in [Note::Leaving, Note::Silent] {
-            let _ = self.organizations.unnote(note, kept.id());
-        }
+        let _ = self.organizations.unnote(Note::Leaving, kept.id());
         Ok(())
     }
 
@@ -636,6 +634,7 @@ impl DeviceClient {
         lock(&self.home.conversations).remove(kept.id());
         lock(&self.home.held).remove(kept.id());
         lock(&self.home.pending).remove(kept.id());
+        lock(&self.home.silence).remove(kept.id());
         Ok(())
     }
 }

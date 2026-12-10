@@ -10,11 +10,16 @@ import type {
 	TeamClientState,
 	TeamClientStore,
 } from "@/lib/team/client/teamClientStore";
+import { emptyWorkspace } from "@/lib/team/client/workspaceState";
 import type { TeamFlowsSource as Source } from "@/lib/team/flows/flowsModel";
 
-/** A store that holds no workspace and says what it was asked to read again. */
-function store() {
-	const state: TeamClientState = { workspaces: new Map(), read: true };
+/** A store that holds `ids`' workspaces, empty, and says what it was asked
+ * to read again. */
+function store(ids: string[] = []) {
+	const state: TeamClientState = {
+		workspaces: new Map(ids.map((id) => [id, emptyWorkspace({ id, name: id, principal: "prn-ada" })])),
+		read: true,
+	};
 	return {
 		subscribe: () => () => {},
 		getState: () => state,
@@ -48,7 +53,7 @@ function calls(joins: unknown[] = []): TeamFlowsCalls {
 			space: vi.fn(async () => ({})),
 			freeze: vi.fn(),
 			unfreeze: vi.fn(),
-			forgettable: vi.fn(async () => []),
+			forgettable: vi.fn(async (): Promise<unknown> => []),
 			forget: vi.fn(),
 		},
 	};
@@ -91,6 +96,20 @@ describe("TeamFlowsSource", () => {
 			await source?.actions.admit("org-1", "prn-zoe");
 		});
 		expect(held.refresh).toHaveBeenCalledWith("org-1");
+	});
+
+	it("says which workspaces may be forgotten here, and why, each by its id", async () => {
+		const made = calls();
+		made.workspace.forgettable = vi.fn(async () => [
+			{ organization: "org-b", because: "silent", sinceMs: 5 },
+		]);
+		const { seen } = mount(store(["org-a", "org-b"]), made);
+		await act(async () => {});
+		const workspaces = seen[seen.length - 1]?.snapshot.workspaces ?? [];
+		expect(workspaces.map(({ id, stranded }) => ({ id, stranded }))).toEqual([
+			{ id: "org-a", stranded: undefined },
+			{ id: "org-b", stranded: { because: "silent", sinceMs: 5 } },
+		]);
 	});
 
 	it("lists the workspaces again once for a join that reached one the store does not hold", async () => {
