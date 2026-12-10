@@ -264,6 +264,19 @@ describe("window main view", () => {
 		expect(store.getState().tab).toBe("github");
 	});
 
+	it("brings the deck back from Channels as from Work, to the tab it came from", () => {
+		const store = createWindowSidebarStore(MAIN_WINDOW_SIDEBAR_DEFAULT);
+		store.getState().setTab("files");
+		store.getState().setTab("channels");
+		store.getState().showSpaces();
+		expect(store.getState().tab).toBe("files");
+		// Channels then Work: still back to the deck's own tab.
+		store.getState().setTab("channels");
+		store.getState().setTab("work");
+		store.getState().showSpaces();
+		expect(store.getState().tab).toBe("files");
+	});
+
 	it("returns to Spaces when the tab it came from was a retired plugin view", () => {
 		const store = createWindowSidebarStore(MAIN_WINDOW_SIDEBAR_DEFAULT);
 		store.getState().openPluginView({ containerKey: "tracker", viewId: null });

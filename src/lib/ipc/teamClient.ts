@@ -1,0 +1,166 @@
+// The TeamClient port over the device client (`src-tauri/src/team/commands.rs`):
+// every call is the `team` plugin's, and what comes back is read by the
+// contract's readers for the device client's forms. Rust checks the caller,
+// signs from its own bytes and checks everything a host sends; nothing here
+// is trusted beyond being read.
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { pageGeneration } from "@/lib/ipc/conversations";
+import {
+	readNews,
+	readPeople,
+	readReplied,
+	readShown,
+	readTeamError,
+	type TeamCommand,
+	type TeamRefused,
+} from "@/lib/team/client/contract";
+import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
+
+/** The least time between a watch that ended and the next (the device
+ * client keeps the same floor), doubling up to the longest while one does
+ * not hold. */
+const RESTART_MS = 1_000;
+const MAX_RESTART_MS = 30_000;
+
+const call = <T>(command: string, args?: Record<string, unknown>) =>
+	invoke<T>(`plugin:team|${command}`, args);
+
+/** A call's value read, or its error as the view's refusal. */
+async function settled<T, R>(request: Promise<T>, read: (value: T) => R): Promise<R | TeamRefused> {
+	try {
+		return read(await request);
+	} catch (error) {
+		return readTeamError(error);
+	}
+}
+
+const record = (value: unknown): Record<string, unknown> | undefined =>
+	typeof value === "object" && value !== null && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+
+/** A workspace as the device lists it, when it reads as one. */
+function readWorkspace(value: unknown): JoinedWorkspace | undefined {
+	const doc = record(value);
+	if (!doc || typeof doc.id !== "string" || typeof doc.principal !== "string") return undefined;
+	return { id: doc.id, principal: doc.principal, prompts: doc.prompts === true };
+}
+
+/** A command as the device client takes it: the core's command, and apart
+ * from it the message the window shows by its author and client id (an
+ * edit's, a deletion's, or a reply's root) with, for an edit or deletion,
+ * the thread it is in. The core's command itself carries neither. */
+function apart(command: TeamCommand) {
+	switch (command.do) {
+		case "edit":
+		case "delete": {
+			const { target, thread, ...document } = command;
+			return { command: document, target, ...(thread === undefined ? {} : { thread }) };
+		}
+		case "post": {
+			const { target, ...document } = command;
+			return { command: document, ...(target ? { target } : {}) };
+		}
+		default:
+			return { command };
+	}
+}
+
+export function createTauriTeamClient(): TeamClient {
+	return {
+		workspaces: async () => {
+			const listed = await call<unknown>("workspaces");
+			return (Array.isArray(listed) ? listed : []).flatMap((each) => readWorkspace(each) ?? []);
+		},
+		query: (organization, query) => {
+			// Who is in comes from the log the device client followed, never
+			// from the host's list; a channel's members wait for the core's read.
+			if (query.read === "people")
+				return settled(call<unknown>("people", { organization }), (value) => ({
+					answer: "people" as const,
+					people: readPeople(value),
+				}));
+			if (query.read === "members") return Promise.resolve({ answer: "members", members: [] });
+			return settled(call<unknown>("query", { organization, query }), readShown);
+		},
+		command: (organization, command) =>
+			settled(call<unknown>("command", { organization, ...apart(command) }), readReplied),
+		watch: (organization, onWatched) => {
+			let stopped = false;
+			let token: number | undefined;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			let wait = RESTART_MS;
+			const stop = (at: number | undefined) => {
+				if (at !== undefined) void call("watch_stop", { organization, token: at }).catch(() => {});
+			};
+			/** Watched anew after a while, longer each time until a batch comes. */
+			const later = () => {
+				if (stopped) return;
+				timer = setTimeout(() => {
+					timer = undefined;
+					void start();
+				}, wait);
+				wait = Math.min(wait * 2, MAX_RESTART_MS);
+			};
+			const start = async () => {
+				if (stopped) return;
+				const channel = new Channel<unknown>();
+				channel.onmessage = (value) => {
+					if (stopped) return;
+					const news = readNews(value);
+					if (news.news === "watched") {
+						wait = RESTART_MS;
+						onWatched(news.watched);
+					}
+					// A watch that ended may have passed something over: read
+					// again, and watch anew unless this device was removed.
+					if (news.news === "ended") {
+						token = undefined;
+						onWatched({ gap: true, events: [] });
+						if (news.code !== "team_removed") later();
+					}
+				};
+				try {
+					const generation = await pageGeneration();
+					const started = await call<number>("watch", { organization, generation, onNews: channel });
+					if (stopped) stop(started);
+					else token = started;
+				} catch {
+					// Refused (busy, unreachable, a page that reloaded): asked again.
+					later();
+				}
+			};
+			void start();
+			return () => {
+				stopped = true;
+				if (timer !== undefined) clearTimeout(timer);
+				stop(token);
+			};
+		},
+		resetMemory: (organization) =>
+			settled(call<unknown>("reset_memory", { organization }), () => ({ reply: "done" as const })),
+		takeDown: (organization, { conversation, seq, thread, target }) =>
+			settled(call<unknown>("take_down", { organization, conversation, seq, thread, target }), readReplied),
+		hello: (organization) =>
+			settled(call<unknown>("hello", { organization }), (value) => {
+				const name = record(value)?.name;
+				return typeof name === "string" ? { name } : readTeamError({ code: "team_host_error" });
+			}),
+	};
+}
+
+/** What the team space reads of this computer's phone hub: whether the team
+ * link may start, and how many organizations the backend hosts. The hub's
+ * operations are the app's native side's only (`hub_team_space`).
+ * `undefined` when the hub could not say. */
+export async function hubTeamSpace(): Promise<{ link: boolean; hosted: number } | undefined> {
+	try {
+		const read = await invoke<unknown>("hub_team_space");
+		const doc = record(read);
+		return doc && typeof doc.link === "boolean" && typeof doc.hosted === "number"
+			? { link: doc.link, hosted: doc.hosted }
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}

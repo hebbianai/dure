@@ -148,10 +148,18 @@ fn main() {
             "unsent",
             "try_all_again",
             "reset_memory",
+            "take_down",
+            "people",
             "told",
             "watch",
             "watch_stop",
             "hello",
+            "invite",
+            "invites",
+            "cancel_invite",
+            "waiting",
+            "admit",
+            "refuse",
         ])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
     tauri_build::try_build(

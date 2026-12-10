@@ -90,6 +90,18 @@ async fn a_backend_that_does_not_host_answers_nothing() {
     }
 }
 
+/// The status lists the team link beside what the hub hosts only while the
+/// link may start, and never in a release build.
+#[test]
+fn the_team_link_is_listed_only_while_it_may_start() {
+    assert_eq!(features_with(false), FEATURES);
+    assert_eq!(features_with(true), [&FEATURES[..], &[TEAM_LINK]].concat());
+    assert!(!FEATURES.contains(&TEAM_LINK));
+    if !cfg!(debug_assertions) {
+        assert!(!starts_team_link());
+    }
+}
+
 /// Turning the hub on with no identity anywhere mints one, registers with
 /// the relay, and pairs, lists and revokes phones as their one writer.
 #[tokio::test]
@@ -98,7 +110,7 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     let relay = relay();
     let service = hosting(dure_home.path()).await;
     let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
-    assert_eq!(status["features"], json!(["host.v1"]));
+    assert_eq!(status["features"], json!(["host.v1", "screen.v1"]));
     assert_eq!(status["home"], "absent");
     assert_eq!(status["ownerChannel"], Value::Null);
 

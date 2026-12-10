@@ -97,6 +97,7 @@ const TAKEN = { taken: true } as const;
 
 function actions(): TeamChannelsActions {
 	return {
+		show: vi.fn(),
 		post: vi.fn(async () => TAKEN),
 		edit: vi.fn(async () => TAKEN),
 		remove: vi.fn(async () => TAKEN),

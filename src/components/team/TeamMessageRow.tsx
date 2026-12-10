@@ -90,11 +90,11 @@ export function TeamMessageRow({
 						person: author.name,
 						handle: author.handle,
 						channel: place.name,
-						workspace: organization.name,
+						workspace: organization.name ?? organization.id,
 					})
 				: t("team.message.takeDownAgent", {
 						channel: place.name,
-						workspace: organization.name,
+						workspace: organization.name ?? organization.id,
 					})
 			: undefined;
 	const mentioned = useMemo(

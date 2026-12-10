@@ -17,9 +17,11 @@ export type ConversationId = string;
 
 interface TeamOrganization {
 	id: OrganizationId;
-	name: string;
+	/** Its name and whether it is the person's own come from the host's
+	 * hello: unknown until then, when the view names it by its id. */
+	name?: string;
 	/** The person's own organization: only they and their agents are in it. */
-	personal: boolean;
+	personal?: boolean;
 	/** The actions the host grants the reader on the organization itself,
 	 * such as `conversation.create` and `dm.open`. */
 	granted: readonly string[];
@@ -75,6 +77,8 @@ export interface TeamConversation {
 	/** A direct conversation's two parties. */
 	parties?: readonly [PrincipalId, PrincipalId];
 	lastSeq: number;
+	/** Retention removed every message up to here. */
+	purgedThrough?: number;
 }
 
 /** A conversation as its reader lists it (`host::read::Listed`), with the
@@ -89,7 +93,7 @@ export interface TeamListedConversation {
 	granted: readonly string[];
 }
 
-interface TeamReaction {
+export interface TeamReaction {
 	emoji: string;
 	by: readonly PrincipalId[];
 }
@@ -105,7 +109,7 @@ export interface TeamAttachment {
 /** One agent a message did not reach. `reason` is the core's limit name
  * (`agent.incoming`, `conversation.agent_run`, ...) or what became of the
  * delivery (`delivery.refused`, `delivery.expired`). */
-interface TeamNotDelivered {
+export interface TeamNotDelivered {
 	agent: PrincipalId;
 	reason: string;
 	/** When the reason ends, when a time says so. */
@@ -144,6 +148,9 @@ export interface TeamMessage {
 	deletedAtMs?: number;
 	/** How many replies a top-level message has. */
 	replies: number;
+	/** How this app checked it: a person signed it, or it is an agent's,
+	 * which only the host vouches for. Absent where nothing was checked. */
+	shownAs?: "signed" | "agent";
 	reactions?: readonly TeamReaction[];
 	attachments?: readonly TeamAttachment[];
 	notDelivered?: readonly TeamNotDelivered[];
@@ -224,6 +231,9 @@ interface TeamChannelDraft {
 /** What the view asks of whoever holds the organization: the fixture now,
  * the backend's team contract once it is wired. */
 export interface TeamChannelsActions {
+	/** The view shows this conversation, or one thread of it: a source that
+	 * reads from a host reads it now and keeps it current. */
+	show(conversation: ConversationId, threadRoot?: number): void;
 	post(
 		conversation: ConversationId,
 		draft: TeamDraft,
