@@ -108,11 +108,15 @@ pub enum Command {
         device_certificate: Box<DeviceCertificate>,
     },
     /// Opens again an organization its host froze, as an owner present at
-    /// the device (D0 6). The host freezes it by itself ([`freeze`]): that
-    /// only takes away, and asks nobody.
+    /// the device (D0 6), answering the freeze numbered `freeze`: the newest,
+    /// as `hello` says. One signed for an earlier freeze opens no later one.
+    /// The host freezes it by itself ([`freeze`]): that only takes away, and
+    /// asks nobody.
     ///
     /// [`freeze`]: super::freeze
-    Unfreeze,
+    Unfreeze {
+        freeze: u64,
+    },
     /// Invites one person, as the owner who sends it signed. The host gives
     /// the invite its id. Sent again, it names the invite it made the first
     /// time.
@@ -556,6 +560,11 @@ pub enum Refusal {
     EditOutOfOrder {
         revision: u64,
     },
+    /// An unfreeze answers another freeze than the newest, which is this
+    /// one: it was signed for an earlier freeze, and opens no later one.
+    FreezeMismatch {
+        freeze: u64,
+    },
     /// What the caller's device confirmed names another client id than the
     /// command does ([`Command::client_id`]).
     ClientIdMismatch,
@@ -599,11 +608,13 @@ impl From<DenyReason> for Refusal {
 pub enum Change {
     /// Makes the organization, as the first change of its store.
     Found(Charter),
-    /// The host froze the organization: from now on it is read-only, but
-    /// for what its owners do about an incident, anyone's leave, and the
-    /// membership entries owners signed
-    /// ([`goes_on_frozen`](super::goes_on_frozen)).
-    Freeze,
+    /// The host froze the organization, as its freeze numbered `number`, the
+    /// one after the last: from now on it is read-only, but for what its
+    /// owners do about an incident, anyone's leave, and the membership
+    /// entries owners signed ([`goes_on_frozen`](super::goes_on_frozen)).
+    Freeze {
+        number: u64,
+    },
     /// An owner opened the organization again.
     Unfreeze,
     /// Someone new, whom the membership log does not have yet.
@@ -854,7 +865,7 @@ impl Change {
             | Self::MarkRead { .. }
             | Self::Log { .. }
             // Whether it is frozen is one mark on the organization.
-            | Self::Freeze
+            | Self::Freeze { .. }
             | Self::Unfreeze => false,
         }
     }

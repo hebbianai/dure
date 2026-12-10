@@ -1784,7 +1784,7 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         // system's presence prompt from the sealed record (K3's approve),
         // never as a document a window sends.
         Command::Seal { .. }
-        | Command::Unfreeze
+        | Command::Unfreeze { .. }
         | Command::Invite { .. }
         | Command::CancelInvite { .. }
         | Command::AnswerJoin { .. }
