@@ -16,8 +16,10 @@
     "reset_memory": "reset what it remembers of the messages in “{workspace}”",
     "delete": "delete “{workspace}” and its history for everyone",
     "native_confirm": "Dure is asking you to confirm: {reason}",
-    "native_ok": "Confirm",
-    "native_cancel": "Cancel"
+    "native_cancel": "Cancel",
+    "native_leave": "Leave “{workspace}”",
+    "native_delete": "Delete “{workspace}”",
+    "native_reset": "Reset"
   },
   "ko": {
     "create": "“{workspace}” 만들기",
@@ -36,8 +38,10 @@
     "reset_memory": "“{workspace}”의 메시지에 대해 기억한 내용 초기화하기",
     "delete": "“{workspace}”와 그 기록을 모두에게서 삭제하기",
     "native_confirm": "Dure에서 확인을 요청합니다: {reason}",
-    "native_ok": "확인",
-    "native_cancel": "취소"
+    "native_cancel": "취소",
+    "native_leave": "“{workspace}”에서 나가기",
+    "native_delete": "“{workspace}” 삭제",
+    "native_reset": "초기화"
   },
   "ja": {
     "create": "「{workspace}」を作成",
@@ -56,8 +60,10 @@
     "reset_memory": "「{workspace}」のメッセージについて記憶した内容をリセット",
     "delete": "「{workspace}」とその履歴を全員から削除",
     "native_confirm": "Dure が確認を求めています: {reason}",
-    "native_ok": "確認",
-    "native_cancel": "キャンセル"
+    "native_cancel": "キャンセル",
+    "native_leave": "「{workspace}」から退出",
+    "native_delete": "「{workspace}」を削除",
+    "native_reset": "リセット"
   },
   "zh": {
     "create": "创建“{workspace}”",
@@ -76,8 +82,10 @@
     "reset_memory": "重置对“{workspace}”中消息的记忆",
     "delete": "为所有人删除“{workspace}”及其历史",
     "native_confirm": "Dure 请你确认：{reason}",
-    "native_ok": "确认",
-    "native_cancel": "取消"
+    "native_cancel": "取消",
+    "native_leave": "退出“{workspace}”",
+    "native_delete": "删除“{workspace}”",
+    "native_reset": "重置"
   },
   "es": {
     "create": "crear “{workspace}”",
@@ -96,8 +104,10 @@
     "reset_memory": "restablecer lo que recuerda de los mensajes de “{workspace}”",
     "delete": "eliminar “{workspace}” y su historial para todos",
     "native_confirm": "Dure te pide que confirmes: {reason}",
-    "native_ok": "Confirmar",
-    "native_cancel": "Cancelar"
+    "native_cancel": "Cancelar",
+    "native_leave": "Salir de “{workspace}”",
+    "native_delete": "Eliminar “{workspace}”",
+    "native_reset": "Restablecer"
   },
   "fr": {
     "create": "créer « {workspace} »",
@@ -116,8 +126,10 @@
     "reset_memory": "réinitialiser sa mémoire des messages de « {workspace} »",
     "delete": "supprimer « {workspace} » et son historique pour tout le monde",
     "native_confirm": "Dure vous demande de confirmer : {reason}",
-    "native_ok": "Confirmer",
-    "native_cancel": "Annuler"
+    "native_cancel": "Annuler",
+    "native_leave": "Quitter « {workspace} »",
+    "native_delete": "Supprimer « {workspace} »",
+    "native_reset": "Réinitialiser"
   },
   "pt": {
     "create": "criar “{workspace}”",
@@ -136,7 +148,9 @@
     "reset_memory": "redefinir o que lembra das mensagens de “{workspace}”",
     "delete": "excluir “{workspace}” e seu histórico para todos",
     "native_confirm": "O Dure pede que você confirme: {reason}",
-    "native_ok": "Confirmar",
-    "native_cancel": "Cancelar"
+    "native_cancel": "Cancelar",
+    "native_leave": "Sair de “{workspace}”",
+    "native_delete": "Excluir “{workspace}”",
+    "native_reset": "Redefinir"
   }
 }
