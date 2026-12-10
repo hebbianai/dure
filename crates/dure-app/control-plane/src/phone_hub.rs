@@ -61,12 +61,13 @@ mod unplaced;
 mod watch;
 
 use crate::backend_runtime_root::BackendRuntimeRoot;
+use crate::host_pass::Nudges;
 use crate::team::{self, TeamHome, TeamHost};
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use alerts::AlertOwner;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_phone_hub::agent_chat::BackendAgentChats;
-use dure_phone_hub::alerts::{AgentFacts, Alert, Producer, Raised};
+use dure_phone_hub::alerts::{AgentFacts, Alert, Held, Producer, Raised};
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::host::{THIS_BOX_ID, this_box_label};
@@ -75,11 +76,13 @@ use dure_phone_hub::push::{PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::screen_link::chats::ChatsByProfile;
+use dure_phone_hub::screen_link::hub::HubLink;
 use dure_phone_hub::screen_link::remote_boxes::ScreenBoxes;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
 pub(crate) use home::HostLock;
 use home::{Adoption, HomeState, HostedIdentity, HubHome};
 use kept_layout::KeptLayout;
+use local_box::NudgedConversations;
 use screen::ScreenHost;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -203,6 +206,10 @@ pub(crate) struct PhoneHubService {
     /// What the watch raises through, kept beside `hosting` for a reader
     /// that cannot wait for it.
     alerting: std::sync::Mutex<Option<Alerting>>,
+    /// The Host pass's nudges: through them the watch reads at once an agent
+    /// the screen alerted about, or one a phone wrote to through this hub.
+    /// Made with the hub, which may nudge before the pass starts.
+    nudges: Nudges,
 }
 
 /// What the hub's own watch raises alerts through, while this backend hosts
@@ -214,6 +221,8 @@ struct Alerting {
     push: Arc<PushService>,
     /// The sidebar, with each agent's mute.
     layout: Arc<LayoutState>,
+    /// The link to the desktop's screen, which tells whether one is attached.
+    screen: Arc<HubLink>,
 }
 
 /// While this backend holds the host lock.
@@ -288,7 +297,13 @@ impl PhoneHubService {
             generation: generation.to_string(),
             hosting: Mutex::new(None),
             alerting: std::sync::Mutex::new(None),
+            nudges: Nudges::default(),
         }
+    }
+
+    /// What the Host pass reads between two passes for the watch.
+    pub(crate) fn nudges(&self) -> Nudges {
+        self.nudges.clone()
     }
 
     /// What the watch raises through now: none without a home, or with a
@@ -308,6 +323,7 @@ impl PhoneHubService {
                 registry: Arc::clone(&identity.registry),
                 push: Arc::clone(&self.push),
                 layout: hosting.kept.layout(),
+                screen: Arc::clone(&hosting.screen.link),
             }),
             _ => None,
         });
@@ -323,15 +339,29 @@ impl PhoneHubService {
             let request: AlertRequest = parse(body)?;
             let (registry, owner) = self.alert_owner().await?;
             let alert = Alert::from_screen(&request.event, request.provider);
-            let raised = owner
-                .raise(
-                    registry,
-                    Arc::clone(&self.push),
-                    alert,
-                    Producer::Screen,
-                    AgentFacts::default(),
-                )
-                .await;
+            let raised = if self.found_here(&owner, &alert).await {
+                Raised::Held(Held::TheHubsOwn)
+            } else {
+                let key = alert
+                    .about
+                    .as_ref()
+                    .map(|subject| subject.key.as_str().to_owned());
+                let raised = owner
+                    .raise(
+                        registry,
+                        Arc::clone(&self.push),
+                        alert,
+                        Producer::Screen,
+                        AgentFacts::default(),
+                    )
+                    .await;
+                // The watch decides for the agent: it reads it now, so the
+                // alert is about as fast as the screen's (design 4.1).
+                if let (Raised::Held(Held::TheHubsOwn), Some(key)) = (&raised, key) {
+                    self.nudges.nudge(&key);
+                }
+                raised
+            };
             return match raised {
                 Raised::Failed(why) => Err(BackendDispatchError::from(format!(
                     "phone_hub_alert_failed: {why}"
@@ -353,6 +383,22 @@ impl PhoneHubService {
         self.refresh_team(hosting).await;
         self.hold_alerting(Some(hosting));
         answer
+    }
+
+    /// Whether the screen's `alert` is about an agent the running watch does
+    /// not know yet, whose Host on this computer answers when the pass reads
+    /// its session now: the agent is then the hub's own, and the watch decides
+    /// (design 4.1). The pass is waited for no longer than its probe's budget,
+    /// and on any failure the screen's alert goes on: a missed hold costs at
+    /// most a duplicate, while a lost alert costs the person.
+    async fn found_here(&self, owner: &AlertOwner, alert: &Alert) -> bool {
+        let Some(subject) = &alert.about else {
+            return false;
+        };
+        if !owner.watch_runs() || owner.decides_for(alert) {
+            return false;
+        }
+        self.nudges.here(subject.key.as_str()).await == Some(true)
     }
 
     /// Hosts the team organizations by the route the hub now gives, and
@@ -675,10 +721,11 @@ impl PhoneHubService {
                 },
             )),
         )
-        .serving_conversations(Arc::new(LocalConversations::new(
-            local,
-            self.transcripts.clone(),
-        )))
+        .serving_conversations(Arc::new(NudgedConversations {
+            sink: LocalConversations::new(local, self.transcripts.clone()),
+            owner: Arc::clone(&hosting.alerts),
+            nudges: self.nudges.clone(),
+        }))
         .serving_agent_chats(Arc::new(BackendAgentChats {
             agents: chats.clone(),
             backend: chats,

@@ -546,7 +546,7 @@ impl AlertOwner {
 
     /// Whether the watch runs and decides for the agent `alert` is about:
     /// one it read in its last complete pass, or one the record holds.
-    fn decides_for(&self, alert: &Alert) -> bool {
+    pub(crate) fn decides_for(&self, alert: &Alert) -> bool {
         let Some(subject) = &alert.about else {
             return false;
         };
@@ -575,6 +575,12 @@ impl AlertOwner {
             FirstLook::WaitsOnly
         };
         state.look.start(kind);
+    }
+
+    /// Whether the watch runs here and decides for the agents it reads: it
+    /// ended a complete pass and has not stopped since.
+    pub(crate) fn watch_runs(&self) -> bool {
+        self.state().watched.is_some()
     }
 
     /// The watch stopped: the screen's alerts go out again.

@@ -3,7 +3,8 @@
 use super::*;
 use crate::host_pass::HostPass;
 use crate::host_pass::tests::{FakeHosts, OTHER, RECOVERING};
-use crate::phone_hub::test_support::{operation, relay, turn_on};
+use crate::phone_hub::local_box::NudgedConversations;
+use crate::phone_hub::test_support::{attach_as, operation, relay, turn_on};
 use crate::phone_hub::{ALERT, PhoneHubService};
 use base64::Engine as _;
 use dure_app::{
@@ -13,10 +14,23 @@ use dure_app::{
     DelegateOnceTaskSpecV1, ProviderIdV1, RuntimeKindIdV1, WorkflowCoordinatorBindingV1,
     WorkflowSessionGenerationV1, WorkflowStore as _,
 };
+use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
 use dure_hub_protocol::catalog::SessionPresentation;
+use dure_hub_protocol::conversation::{
+    ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
+    HubConversationTranscriptResult,
+};
 use dure_hub_protocol::push::{ApnsEnvironment, PushLanguage, PushPreference, PushSubscription};
+use dure_phone_hub::catalog::HubCatalogEntry;
+use dure_phone_hub::conversation::{
+    ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
+    TranscriptRequest,
+};
 use dure_phone_hub::layout::SessionPlacement;
 use dure_phone_hub::push::{Answer, PushHttp, PushService, SignedRequest, Unreachable};
+use dure_phone_hub::screen_link::screen::{Answers, Attachment};
+use dure_phone_hub::terminal_width::Snapshot;
+use dure_phone_hub::watch::Changes;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -214,6 +228,80 @@ impl Watched {
         self.clock
             .fetch_add(u64::try_from(by.as_millis()).unwrap(), Ordering::SeqCst);
     }
+
+    /// A quick read between two passes, once the watch dealt with it: what
+    /// the push service was sent meanwhile.
+    async fn quickly(&mut self) -> Vec<(String, String, String)> {
+        self.pass
+            .read_working(
+                &self.hosts.state,
+                &mut [&mut self.watch as &mut dyn HostReader],
+            )
+            .await
+            .unwrap();
+        self.watch.settled().await;
+        self.pushes.take()
+    }
+
+    /// The read of what the pass was nudged to read, once the watch dealt
+    /// with it: what the push service was sent meanwhile.
+    async fn nudged(&mut self) -> Vec<(String, String, String)> {
+        let nudges = self.hosts.state.phone_hub.nudges();
+        self.pass
+            .read_nudged(
+                &self.hosts.state,
+                &mut [&mut self.watch as &mut dyn HostReader],
+                &nudges,
+            )
+            .await
+            .unwrap();
+        self.watch.settled().await;
+        self.pushes.take()
+    }
+
+    /// The screen's `alert`, while the pass reads what it is nudged to read
+    /// as its loop does, once the watch dealt with it.
+    async fn alert_as_the_loop_reads(&mut self, alert: Value) {
+        let nudges = self.hosts.state.phone_hub.nudges();
+        let state = &self.hosts.state;
+        let dispatched = operation(&state.phone_hub, ALERT, alert);
+        tokio::pin!(dispatched);
+        loop {
+            tokio::select! {
+                _ = &mut dispatched => break,
+                () = nudges.nudged() => self
+                    .pass
+                    .read_nudged(state, &mut [&mut self.watch as &mut dyn HostReader], &nudges)
+                    .await
+                    .unwrap(),
+            }
+        }
+        self.watch.settled().await;
+    }
+
+    /// The desktop app attaches as the hub's screen.
+    async fn attach_screen(&self) -> Attachment {
+        attach_as(&self.hosts.state.phone_hub, "stable", Arc::new(Quiet))
+            .await
+            .expect("the owner's screen")
+    }
+}
+
+/// A screen that answers nothing.
+struct Quiet;
+
+impl Answers for Quiet {
+    fn serves(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn answer(&self, _: &str, _: std::os::unix::net::UnixStream) {}
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        Err("it reaches nothing".into())
+    }
+
+    fn terminal_widths(&self, _: Snapshot) {}
 }
 
 /// An agent's running state, as its Host reports it, in `epoch` with `turns`
@@ -238,6 +326,26 @@ fn state(epoch: &str, turns: u64, wait: Option<(&str, &str)>) -> Value {
 
 fn approval(epoch: &str, turns: u64, id: &str) -> Value {
     state(epoch, turns, Some(("approval_required", id)))
+}
+
+/// At work in `epoch`, with `turns` finished.
+fn working(epoch: &str, turns: u64) -> Value {
+    let mut state = state(epoch, turns, None);
+    state["activity"] = "working".into();
+    state
+}
+
+/// The screen's approval alert about the session `key`, as `event_id`.
+fn screen_alert(key: &str, event_id: &str) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "event": { "kind": "approval", "eventId": event_id, "sessionId": key },
+    })
+}
+
+/// The screen's approval alert as the phone `aa` was sent it.
+fn screens(event_id: &str) -> (String, String, String) {
+    ("aa".to_owned(), "approval".to_owned(), event_id.to_owned())
 }
 
 /// Stopped at the provider's sign-in, in the Host of the Agent `r`.
@@ -415,7 +523,9 @@ async fn the_screens_alert_about_a_watched_agent_is_held_and_one_about_another_i
     };
     let hub = &watched.hosts.state.phone_hub;
     operation(hub, ALERT, from_screen("a-session", "attention-1")).await;
-    operation(hub, ALERT, from_screen("remote-session", "attention-1")).await;
+    watched
+        .alert_as_the_loop_reads(from_screen("remote-session", "attention-1"))
+        .await;
     assert_eq!(
         watched.pushes.take(),
         [(
@@ -453,7 +563,7 @@ async fn what_the_screen_told_first_is_not_told_again() {
             "sessionId": "a-session",
         },
     });
-    operation(&watched.hosts.state.phone_hub, ALERT, event).await;
+    watched.alert_as_the_loop_reads(event).await;
     assert_eq!(watched.pushes.take().len(), 1);
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
     assert_eq!(watched.pass().await, []);
@@ -931,4 +1041,275 @@ async fn what_did_not_reach_a_phone_is_raised_again() {
             "hmux:a-session:e1:attention:attention-2".to_owned()
         )]
     );
+}
+
+/// Between two passes the watch reads the agents last read working every
+/// 5 s, so a wait shows without the next pass. With nobody working it starts
+/// no `hmux`, and with a screen attached it keeps the resting pace (design
+/// 6.3, question 2).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_watch_reads_working_agents_quickly_while_no_screen_is_attached() {
+    let mut watched = Watched::new().await;
+    for name in ["a", "b"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    watched.hosts.show("a", working("e1", 0));
+    watched.hosts.show("b", state("e1", 0, None));
+    assert_eq!(watched.pass().await, []);
+    let _ = watched.hosts.probes();
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    assert_eq!(
+        watched.quickly().await,
+        [alert("approval", "a", "e1:attention:attention-1")]
+    );
+    assert_eq!(watched.hosts.probes(), [["a"]]);
+    assert_eq!(watched.quickly().await, []);
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+
+    watched.hosts.show("a", working("e1", 0));
+    assert_eq!(watched.pass().await, []);
+    let _screen = watched.attach_screen().await;
+    let _ = watched.hosts.probes();
+    watched.hosts.show("a", approval("e1", 0, "attention-2"));
+    assert_eq!(watched.quickly().await, []);
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+}
+
+/// A quick read never counts as a complete pass: what was heard of the
+/// agents it did not read is kept, the screen's alerts about them are still
+/// the watch's, and an agent owed its first look keeps it (design 7.2).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quick_read_drops_nothing_and_ends_no_first_look() {
+    let mut watched = Watched::hosting().await;
+    watched.phone("aa", PushPreference::All);
+    for name in ["a", "b", "c"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    watched.hosts.show("a", working("e1", 1));
+    watched.hosts.show("c", state("e1", 2, None));
+    // b's Host is silent in the first complete pass.
+    assert_eq!(watched.pass().await, []);
+    watched.hosts.show("b", state("e1", 5, None));
+    let _ = watched.hosts.probes();
+    assert_eq!(watched.quickly().await, []);
+    assert_eq!(watched.hosts.probes(), [["a"]]);
+
+    assert!(watched.alerting().owner.heard("c-session").is_some());
+    let hub = &watched.hosts.state.phone_hub;
+    let event = "hmux:c-session:e1:attention:attention-1";
+    operation(hub, ALERT, screen_alert("c-session", event)).await;
+    assert_eq!(watched.pushes.take(), []);
+    assert_eq!(watched.pass().await, [], "b's old turns are not news");
+}
+
+/// The screen's alert about an agent the watch reads is held, and the watch
+/// reads that agent at once: its alert comes within one probe of it, not
+/// with the next pass (design 4.1).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screens_alert_about_a_watched_agent_makes_the_watch_read_it_now() {
+    let mut watched = Watched::new().await;
+    for name in ["a", "b"] {
+        watched.hosts.add(name, OTHER).await;
+        watched.hosts.show(name, state("e1", 0, None));
+    }
+    assert_eq!(watched.pass().await, []);
+    let _ = watched.hosts.probes();
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    let event = "hmux:a-session:e1:attention:attention-1";
+    operation(
+        &watched.hosts.state.phone_hub,
+        ALERT,
+        screen_alert("a-session", event),
+    )
+    .await;
+    assert_eq!(watched.pushes.take(), []);
+    assert_eq!(
+        watched.nudged().await,
+        [alert("approval", "a", "e1:attention:attention-1")]
+    );
+    assert_eq!(watched.hosts.probes(), [["a"]]);
+}
+
+/// The screen's alert about a session the watch does not know yet: the pass
+/// reads it first. A Host of this computer answers for an agent of this
+/// backend, so the agent is the hub's own: the screen's alert is held, and
+/// the watch raises its own (design 4.1).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screens_alert_about_a_new_agent_here_is_held_and_the_watch_raises() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    // The desktop names the episode its own way.
+    watched
+        .alert_as_the_loop_reads(screen_alert("a-session", "desktop:a:attention-1"))
+        .await;
+    assert_eq!(
+        watched.pushes.take(),
+        [alert("approval", "a", "e1:attention:attention-1")]
+    );
+    assert_eq!(watched.hosts.probes(), [["a"]]);
+}
+
+/// The screen's alert about a session no Host of this computer answers for
+/// goes out: an agent of this backend whose Host is silent, and a session
+/// that is no agent of this backend at all, which costs no probe. A "not
+/// here" is remembered: the next alert about that session within 30 s is
+/// sent without a read.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screens_alert_about_an_agent_not_here_is_sent_and_not_read_again_soon() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("z", OTHER).await;
+    watched
+        .alert_as_the_loop_reads(screen_alert("z-session", "desktop:z:attention-1"))
+        .await;
+    watched
+        .alert_as_the_loop_reads(screen_alert("remote-session", "desktop:remote:1"))
+        .await;
+    assert_eq!(
+        watched.pushes.take(),
+        [
+            screens("desktop:remote:1"),
+            screens("desktop:z:attention-1")
+        ]
+    );
+    assert_eq!(watched.hosts.probes(), [["z"]]);
+
+    watched
+        .alert_as_the_loop_reads(screen_alert("z-session", "desktop:z:attention-2"))
+        .await;
+    assert_eq!(watched.pushes.take(), [screens("desktop:z:attention-2")]);
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+}
+
+/// A conversation sink whose every write ends as it holds.
+struct Writes(HubAgentPromptResult);
+
+impl ConversationSink for Writes {
+    fn transcript(&self, _: TranscriptRequest) -> HubConversationTranscriptResult {
+        unreachable!()
+    }
+
+    fn prompt(&self, _: PromptRequest) -> HubAgentPromptResult {
+        self.0.clone()
+    }
+
+    fn background_work(&self, _: SessionRequest) -> HubAgentBackgroundWorkResult {
+        unreachable!()
+    }
+
+    fn approval_answer(&self, _: ApprovalAnswerRequest) -> HubAgentPromptResult {
+        self.0.clone()
+    }
+
+    fn image(&self, _: ImageRequest) -> HubConversationImageResult {
+        unreachable!()
+    }
+
+    fn watch(&self, _: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
+        unreachable!()
+    }
+}
+
+/// An approval answer a phone wrote through this hub makes the watch read
+/// that agent soon, so one it set working goes on at the quick pace. One
+/// the Host refused wrote nothing, and reads nothing (design 6.3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phones_approval_answer_makes_the_watch_read_that_agent() {
+    let mut watched = Watched::new().await;
+    for name in ["a", "b"] {
+        watched.hosts.add(name, OTHER).await;
+        watched.hosts.show(name, approval("e1", 0, "attention-1"));
+    }
+    assert_eq!(watched.pass().await.len(), 2);
+    let _ = watched.hosts.probes();
+    let owner = watched.alerting().owner;
+    let nudges = watched.hosts.state.phone_hub.nudges();
+    let phone = |answer: HubAgentPromptResult| NudgedConversations {
+        sink: Writes(answer),
+        owner: Arc::clone(&owner),
+        nudges: nudges.clone(),
+    };
+    let answer = || ApprovalAnswerRequest {
+        workspace_id: "a-workspace".into(),
+        session_id: "a-session".into(),
+        expected_terminal_epoch: "e1".into(),
+        attention_id: "attention-1".into(),
+        choice: "approve".into(),
+    };
+    let refused = HubAgentPromptResult::refused(ConversationRefusal::AttentionChanged, "answered");
+    phone(refused).approval_answer(answer());
+    assert_eq!(watched.nudged().await, []);
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+
+    watched.hosts.show("a", working("e1", 0));
+    phone(HubAgentPromptResult::written("e1", "record-1")).approval_answer(answer());
+    assert_eq!(watched.nudged().await, []);
+    assert_eq!(watched.hosts.probes(), [["a"]]);
+    assert_eq!(watched.quickly().await, []);
+    assert_eq!(watched.hosts.probes(), [["a"]]);
+}
+
+/// Many nudges for one agent before the pass takes them are one read, and
+/// nothing waits after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_nudges_for_one_agent_are_one_probe() {
+    let mut watched = Watched::new().await;
+    for name in ["a", "b"] {
+        watched.hosts.add(name, OTHER).await;
+        watched.hosts.show(name, state("e1", 0, None));
+    }
+    assert_eq!(watched.pass().await, []);
+    let _ = watched.hosts.probes();
+    let nudges = watched.hosts.state.phone_hub.nudges();
+    for _ in 0..5 {
+        nudges.nudge("a-session");
+    }
+    nudges.nudge("b-session");
+    assert_eq!(watched.nudged().await, []);
+    assert_eq!(watched.hosts.probes(), [["a", "b"]]);
+    assert_eq!(watched.nudged().await, []);
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+}
+
+/// While the watch's task still raises what a pass read, it sits out the
+/// quick reads and the nudges too. A nudge waits for it, and is read once
+/// the task caught up.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_watch_sits_out_quick_reads_and_nudges_while_it_still_raises() {
+    let mut watched = Watched::new().await;
+    for name in ["a", "b"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    watched.hosts.show("b", working("e1", 0));
+    let _ = watched.hosts.probes();
+    let (open, gate) = std::sync::mpsc::channel();
+    *watched.pushes.gate.lock().unwrap() = Some(gate);
+    watched.read_on().await;
+    assert_eq!(watched.hosts.probes(), [["a", "b"]]);
+
+    let state = &watched.hosts.state;
+    state.phone_hub.nudges().nudge("a-session");
+    let mut readers = [&mut watched.watch as &mut dyn HostReader];
+    watched
+        .pass
+        .read_working(state, &mut readers)
+        .await
+        .unwrap();
+    watched
+        .pass
+        .read_nudged(state, &mut readers, &state.phone_hub.nudges())
+        .await
+        .unwrap();
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+
+    open.send(()).unwrap();
+    watched.watch.settled().await;
+    *watched.pushes.gate.lock().unwrap() = None;
+    assert_eq!(
+        watched.pushes.take(),
+        [alert("approval", "a", "e1:attention:attention-1")]
+    );
+    assert_eq!(watched.nudged().await, []);
+    assert_eq!(watched.hosts.probes(), [["a"]]);
 }

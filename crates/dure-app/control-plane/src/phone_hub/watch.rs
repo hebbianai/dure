@@ -11,7 +11,14 @@
 //! the reader hands what it is given, in order, to a task of its own. While
 //! that task is still on one pass, the watch sits the next out: what it is
 //! handed never piles up behind a slow push service, and is never older than
-//! a pass.
+//! a pass. So it does with each read between two passes, where a nudge waits
+//! for it.
+//!
+//! Between two passes it reads the agents last read working every 5 s, while
+//! no screen is attached, and an agent it is nudged to read at once: one the
+//! screen alerted about, or one a phone wrote to through this hub (#1246 S3
+//! design 6.3). With a screen attached it keeps the resting pace: the
+//! screen's alerts nudge it for the agents the screen shows (question 2).
 //!
 //! Dark until the switch: it runs only in a debug build whose runner asked for
 //! it (`raises_alerts`).
@@ -38,7 +45,7 @@ use super::{Alerting, raises_alerts};
 use crate::agent_manager::{self, RowManager};
 use crate::agent_spawn_parents::{self, RunParent};
 use crate::hmux_session_inspection::AgentRuntimeActivity;
-use crate::host_pass::{HostReader, HostReading};
+use crate::host_pass::{Between, HostReader, HostReading, Nudges};
 use crate::{HmuxToolchainIdentity, ServiceState, query_hmux_sessions};
 
 /// How long a sign-in that account recovery lists but has not taken waits
@@ -159,6 +166,7 @@ impl AlertWatch {
             pass: WatchPass::default(),
             signing_out: HashMap::new(),
             behind: Arc::clone(&behind),
+            nudges: state.phone_hub.nudges(),
         };
         tokio::spawn(watch.run(heard));
         Self {
@@ -231,6 +239,25 @@ impl HostReader for AlertWatch {
             let _ = self.told.send(Told::End { complete });
         }
     }
+
+    /// Between two passes it reads while it ran in the last one and its
+    /// task has dealt with what it was told: the working agents only while
+    /// no screen is attached, and what it is nudged to read.
+    fn reads_between(&mut self, state: &ServiceState, between: Between) -> bool {
+        if !self.runs || self.behind.load(Ordering::Acquire) {
+            return false;
+        }
+        if between == Between::Quick
+            && state
+                .phone_hub
+                .alerting()
+                .is_none_or(|alerting| alerting.screen.attached())
+        {
+            return false;
+        }
+        self.behind.store(true, Ordering::Release);
+        true
+    }
 }
 
 /// The watch's task.
@@ -247,6 +274,8 @@ struct Watch {
     signing_out: HashMap<String, (String, u64)>,
     /// Cleared as each pass ends here.
     behind: Arc<AtomicBool>,
+    /// The pass's, woken once this caught up, for a nudge that waits.
+    nudges: Nudges,
 }
 
 impl Watch {
@@ -266,6 +295,7 @@ impl Watch {
                 Told::End { complete } => {
                     self.end(complete).await;
                     self.behind.store(false, Ordering::Release);
+                    self.nudges.wake();
                 }
                 #[cfg(test)]
                 Told::Settled(settled) => {
@@ -297,6 +327,9 @@ impl Watch {
         self.pass = WatchPass::default();
     }
 
+    /// A pass ended, or a read between two passes, which is never complete:
+    /// it drops nothing, ends no first look and leaves the agents the watch
+    /// decides for as they are (`AlertOwner::end_pass`).
     async fn end(&mut self, complete: bool) {
         let pass = std::mem::take(&mut self.pass);
         let Some(alerting) = &self.alerting else {
