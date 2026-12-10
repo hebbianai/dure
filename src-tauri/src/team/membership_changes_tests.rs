@@ -373,10 +373,25 @@ fn a_silent_host_is_kept_from_its_first_silence_until_it_answers() {
     client.follow(kept).unwrap_err();
     assert_eq!(client.silence(kept), Silence::default());
     assert_eq!(sealed(), None);
+    // So is one before it counted the hello: refused at the open.
     host.then(failing(HubClientError::Silent));
     client.follow(kept).unwrap_err();
     assert!(sealed().is_some());
-    host.then(opens(4, page(&[])));
+    host.then(super::super::test_host::Step {
+        signs: true,
+        opened: None,
+        ended: Err(HubClientError::Refused(super::super::test_host::frame(
+            json!({ "frame": "refused", "document": { "refused": "busy" } }),
+        ))),
+    });
+    client.follow(kept).unwrap_err();
+    assert_eq!(client.silence(kept), Silence::default());
+    assert_eq!(sealed(), None);
+    host.then(failing(HubClientError::Silent));
+    client.follow(kept).unwrap_err();
+    assert!(sealed().is_some());
+    // Hellos so far: the follow's, the lost one's, the refused two.
+    host.then(opens(5, page(&[])));
     client.follow(kept).unwrap();
     assert_eq!(client.silence(kept), Silence::default());
     assert_eq!(sealed(), None);
