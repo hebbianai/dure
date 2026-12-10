@@ -90,6 +90,17 @@ async fn a_backend_that_does_not_host_answers_nothing() {
     }
 }
 
+/// The status lists the team link beside what the hub hosts only while the
+/// link may start, and never in a release build.
+#[test]
+fn the_team_link_is_listed_only_while_it_may_start() {
+    assert_eq!(features_with(false), ["host.v1"]);
+    assert_eq!(features_with(true), ["host.v1", TEAM_LINK]);
+    if !cfg!(debug_assertions) {
+        assert!(!starts_team_link());
+    }
+}
+
 /// Turning the hub on with no identity anywhere mints one, registers with
 /// the relay, and pairs, lists and revokes phones as their one writer.
 #[tokio::test]

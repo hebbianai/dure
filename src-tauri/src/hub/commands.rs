@@ -282,6 +282,51 @@ pub(super) fn stop_in_app(app: &tauri::AppHandle) {
     state.relay.join();
 }
 
+/// What the team space reads of this computer's phone hub (one switch, the
+/// backend's word): whether the team organizations' link may start here,
+/// and how many the backend hosts. `None` when the hub could not say. The
+/// phone hub's operations are the app's native side's only, so a window
+/// asks here.
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTeamSpace {
+    pub link: bool,
+    pub hosted: usize,
+}
+
+#[tauri::command]
+pub async fn hub_team_space(app: tauri::AppHandle) -> Result<Option<HubTeamSpace>, String> {
+    let hub = super::backend_hub::BackendHub::local(&app)?;
+    let Ok(status) = hub.status().await else {
+        return Ok(None);
+    };
+    Ok(Some(
+        team_space_of(&status.hub.features, || async {
+            hub.team_list().await.map_or(0, |listed| listed.len())
+        })
+        .await,
+    ))
+}
+
+/// The switch from what the hub lists: the team link, and only then the
+/// hosted count.
+async fn team_space_of<F: std::future::Future<Output = usize>>(
+    features: &[String],
+    hosted: impl FnOnce() -> F,
+) -> HubTeamSpace {
+    if features.iter().any(|feature| feature == "team_link.v1") {
+        HubTeamSpace {
+            link: true,
+            hosted: hosted().await,
+        }
+    } else {
+        HubTeamSpace {
+            link: false,
+            hosted: 0,
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn hub_devices(app: tauri::AppHandle) -> Result<Vec<PairedDevice>, String> {
     host::task(&app)?
@@ -436,6 +481,36 @@ impl PhoneHost for InAppHub<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_team_space_is_the_hub_s_team_link_and_only_then_what_it_hosts() {
+        let asked = std::cell::Cell::new(false);
+        let hosted = || async {
+            asked.set(true);
+            2
+        };
+        let off = super::team_space_of(&["host.v1".to_string()], hosted).await;
+        assert_eq!(
+            off,
+            super::HubTeamSpace {
+                link: false,
+                hosted: 0
+            }
+        );
+        assert!(!asked.get(), "no list without the link");
+        let on = super::team_space_of(
+            &["host.v1".to_string(), "team_link.v1".to_string()],
+            || async { 2 },
+        )
+        .await;
+        assert_eq!(
+            on,
+            super::HubTeamSpace {
+                link: true,
+                hosted: 2
+            }
+        );
+    }
 
     /// The screen's reply crosses the window boundary as the TypeScript bridge
     /// writes it, and a reading outside 0–100 is clamped rather than wrapped.
