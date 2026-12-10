@@ -76,6 +76,24 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 		return undefined;
 	};
 	const unknownConversation = { taken: false, notice: { reason: "unknown_conversation" } } as const;
+	const unknownMessage = { taken: false, notice: { reason: "unknown_message" } } as const;
+	/** Message `seq` of `conversation` as the view shows it: at the top level
+	 * or in a thread read. A change names it by its author and client id. */
+	const shownMessage = (organization: OrganizationId, conversation: ConversationId, seq: number) => {
+		const held = store.getState().workspaces.get(organization);
+		if (!held) return undefined;
+		// As the view shows them: a thread's copy over the top level's.
+		const windows = [
+			...[...held.threads].filter(([key]) => key.startsWith(`${conversation}\u0000`)).map(([, window]) => window),
+			held.timelines.get(conversation),
+		];
+		for (const window of windows) {
+			const found = window?.messages.find((message) => message.seq === seq);
+			if (found) return found;
+		}
+		return undefined;
+	};
+	const targetOf = (message: TeamMessage) => ({ author: message.author, clientId: message.clientId });
 	const inConversation = (
 		conversation: ConversationId,
 		send: (organization: OrganizationId) => ReturnType<TeamClientStore["send"]>,
@@ -90,10 +108,13 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 		},
 		post: (conversation, draft, threadRoot) =>
 			inConversation(conversation, async (organization) => {
+				// A reply answers the root the view shows.
+				const root = threadRoot === undefined ? undefined : shownMessage(organization, conversation, threadRoot);
+				if (threadRoot !== undefined && !root) return unknownMessage;
 				const outcome = await store.send(organization, {
 					do: "post",
 					conversation,
-					...(threadRoot === undefined ? {} : { thread: threadRoot }),
+					...(threadRoot === undefined || !root ? {} : { thread: threadRoot, target: targetOf(root) }),
 					body: draft.body,
 					mentions: draft.mentions,
 					clientId: crypto.randomUUID(),
@@ -106,13 +127,30 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 					: { taken: true };
 			}),
 		edit: (conversation, seq, body) =>
-			inConversation(conversation, (organization) =>
-				store.send(organization, { do: "edit", conversation, seq, body }),
-			),
+			inConversation(conversation, async (organization) => {
+				const shown = shownMessage(organization, conversation, seq);
+				if (!shown) return unknownMessage;
+				return store.send(organization, {
+					do: "edit",
+					conversation,
+					seq,
+					body,
+					target: targetOf(shown),
+					...(shown.threadRoot === undefined ? {} : { thread: shown.threadRoot }),
+				});
+			}),
 		remove: (conversation, seq) =>
-			inConversation(conversation, (organization) =>
-				store.send(organization, { do: "delete", conversation, seq }),
-			),
+			inConversation(conversation, async (organization) => {
+				const shown = shownMessage(organization, conversation, seq);
+				if (!shown) return unknownMessage;
+				return store.send(organization, {
+					do: "delete",
+					conversation,
+					seq,
+					target: targetOf(shown),
+					...(shown.threadRoot === undefined ? {} : { thread: shown.threadRoot }),
+				});
+			}),
 		react: (conversation, seq, emoji, on) =>
 			inConversation(conversation, (organization) =>
 				store.send(organization, { do: "react", conversation, seq, emoji, on }),

@@ -62,11 +62,29 @@ export type TeamCommand =
 			body: string;
 			mentions: readonly PrincipalId[];
 			clientId: string;
+			/** For a reply: the root the window shows it under. */
+			target?: TeamTarget;
 	  }
-	| { do: "edit"; conversation: ConversationId; seq: number; body: string }
-	| { do: "delete"; conversation: ConversationId; seq: number }
+	| {
+			do: "edit";
+			conversation: ConversationId;
+			seq: number;
+			body: string;
+			target: TeamTarget;
+			/** The root of the thread it is in, when it is a reply. */
+			thread?: number;
+	  }
+	| { do: "delete"; conversation: ConversationId; seq: number; target: TeamTarget; thread?: number }
 	| { do: "react"; conversation: ConversationId; seq: number; emoji: string; on: boolean }
 	| { do: "mark_read"; conversation: ConversationId; seq: number };
+
+/** The message the window shows, by what its author signed: the host's
+ * number only says where to look. The device client takes it apart from
+ * the core's command. */
+interface TeamTarget {
+	author: PrincipalId;
+	clientId: string;
+}
 
 /** One thing a watcher is told, after the log entry `seq`. */
 export type TeamEvent =
@@ -408,8 +426,9 @@ export function readPeople(value: unknown): readonly TeamPrincipal[] {
 }
 
 /** A device client's error, as the view's notice: the host's refusal by
- * its own reason, a refusal at the system's prompt by why, and anything
- * else by its code. */
+ * its own reason, a refusal at the system's prompt by why, what this app's
+ * own record or rules do not allow by why (`link.spent`, `display_name.digits`,
+ * `another_join`, ...), and anything else by its code. */
 export function readTeamError(value: unknown): TeamRefused {
 	const doc = record(value);
 	if (!doc || !text(doc.code)) return UNREADABLE;
@@ -417,6 +436,7 @@ export function readTeamError(value: unknown): TeamRefused {
 	if (doc.code === "team_unreachable") return { refused: { reason: "unavailable" } };
 	if (doc.code === "team_not_confirmed" && text(doc.because))
 		return { refused: { reason: `presence.${doc.because}` } };
+	if (doc.code === "team_not_allowed" && text(doc.because)) return { refused: { reason: doc.because } };
 	return { refused: { reason: doc.code.replace(/^team_/, "") } };
 }
 

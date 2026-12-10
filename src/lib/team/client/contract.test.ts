@@ -118,6 +118,12 @@ describe("readTeamError", () => {
 		expect(readTeamError({ code: "team_unreachable" })).toEqual({ refused: { reason: "unavailable" } });
 		expect(readTeamError({ code: "team_not_confirmed", because: "cancelled" })).toEqual({ refused: { reason: "presence.cancelled" } });
 		expect(readTeamError({ code: "team_memory_holds" })).toEqual({ refused: { reason: "memory_holds" } });
+		// What this app's own record or rules do not allow, by why.
+		expect(readTeamError({ code: "team_not_allowed", because: "link.spent" })).toEqual({ refused: { reason: "link.spent" } });
+		expect(readTeamError({ code: "team_not_allowed", because: "display_name.digits" })).toEqual({
+			refused: { reason: "display_name.digits" },
+		});
+		expect(readTeamError({ code: "team_not_allowed" })).toEqual({ refused: { reason: "not_allowed" } });
 		expect(readTeamError({ code: "team_not_sent", because: "team_unreachable" })).toEqual({ refused: { reason: "not_sent" } });
 		expect(readTeamError("not an error")).toEqual({ refused: { reason: "unreadable" } });
 	});

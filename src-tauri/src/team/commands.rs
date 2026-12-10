@@ -952,7 +952,7 @@ impl Device {
 /// windows showing the app's own page. The capability grants the commands
 /// by label pattern; a page that may create windows can choose such a label,
 /// so the window must also be one Rust opened as a full window.
-fn caller<R: Runtime>(webview: &Webview<R>) -> Result<String, TeamError> {
+pub(crate) fn caller<R: Runtime>(webview: &Webview<R>) -> Result<String, TeamError> {
     let label = webview.label();
     let url = webview.url().map_err(|_| TeamError::code(NOT_ALLOWED))?;
     let full_window = webview
