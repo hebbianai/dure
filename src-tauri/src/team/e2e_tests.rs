@@ -26,7 +26,7 @@ use dure_phone_hub::host::LOCAL_PROFILE;
 use serde_json::{json, Value};
 
 use crate::dure_backend_transport::DureBackendTransportState;
-use crate::hub::{BackendHub, BackendHubError, PhoneHubRequests};
+use crate::hub::{BackendHosting, BackendHub, BackendHubError, PhoneHubRequests};
 
 /// The roots the runner made, checked before anything is started: nothing
 /// here ever reaches the person's own app, hub or hosts.
@@ -193,7 +193,21 @@ impl Backend {
 }
 
 impl Drop for Backend {
+    /// Stops the backend as a person's computer would, so that whatever it
+    /// started stops with it, and kills it only if it is still there after.
     fn drop(&mut self) {
+        if let Ok(pid) = libc::pid_t::try_from(self.child.id()) {
+            // SAFETY: the pid is this test's own child, not reaped yet, so
+            // it names no other process.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -234,7 +248,7 @@ use dure_team::id::{DeviceKind, OrgId, ResourceId, RoleName};
 use dure_team::names::role;
 
 use super::client::{host_fingerprint, ClientError, DeviceClient};
-use super::hosting::{self, Founding, HostingError, HostingHub};
+use super::hosting::{self, Founding};
 use super::join::{self, JoinState, Stage, Stepped};
 use super::join_record::{self, InviteDraft, Sent};
 use super::keystore::{Class, Keystore};
@@ -242,38 +256,6 @@ use super::membership::Reading;
 use super::messages::{Shown, Target};
 use super::pending::fresh_client_id;
 use super::record::{Kept, Organizations};
-
-/// The backend's team operations, asked as the app's `BackendHosting` asks
-/// them, through the same `BackendHub` calls; over this test's transport,
-/// since the app's own needs a running app.
-struct Hosting(BackendHub<Transport>);
-
-impl Hosting {
-    fn ask(&self, operation: &'static str, request: Value) -> Result<Value, HostingError> {
-        tauri::async_runtime::block_on(self.0.team(operation, request))
-            .map_err(|error| HostingError::Hub(error.wire_code().to_owned()))
-    }
-}
-
-impl HostingHub for Hosting {
-    fn team_create(&self, request: &Value) -> Result<Value, HostingError> {
-        self.ask("phone_hub.team_create", request.clone())
-    }
-
-    fn team_seal(&self, request: &Value) -> Result<Value, HostingError> {
-        self.ask("phone_hub.team_seal", request.clone())
-    }
-
-    fn team_delete(&self, organization: &OrgId) -> Result<(), HostingError> {
-        let body = json!({ "schemaVersion": 1, "organizationId": organization });
-        self.ask("phone_hub.team_delete", body).map(drop)
-    }
-
-    fn team_list(&self) -> Result<Vec<Value>, HostingError> {
-        tauri::async_runtime::block_on(self.0.team_list())
-            .map_err(|error| HostingError::Hub(error.wire_code().to_owned()))
-    }
-}
 
 /// A device on this app's real Rust side, in an app root of its own, with
 /// the test keystore: the system's is never touched.
@@ -451,7 +433,7 @@ fn chatting(roots: &Roots) -> Chatting {
         device_kind: DeviceKind::new("desktop").unwrap(),
         client_id: fresh_client_id().unwrap(),
     };
-    let hosting = Hosting(hub());
+    let hosting = BackendHosting(hub());
     let kept = hosting::found(&owner, &hosting, &founding, hosting::seal_window()).unwrap();
     let organization = kept.joined().organization.clone();
     eprintln!("qa: Harbor is {organization}");

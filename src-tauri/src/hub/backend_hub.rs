@@ -152,9 +152,9 @@ struct Revoked {
 
 /// The hub's team operations as the team space founds and seals through
 /// them: each blocks on the hub, so call it off the async runtime.
-pub(crate) struct BackendHosting(pub BackendHub);
+pub(crate) struct BackendHosting<R = LocalBackend>(pub BackendHub<R>);
 
-impl BackendHosting {
+impl<R: PhoneHubRequests> BackendHosting<R> {
     fn ask(
         &self,
         operation: &'static str,
@@ -165,7 +165,7 @@ impl BackendHosting {
     }
 }
 
-impl crate::team::hosting::HostingHub for BackendHosting {
+impl<R: PhoneHubRequests> crate::team::hosting::HostingHub for BackendHosting<R> {
     fn fingerprint(&self) -> Result<String, crate::team::hosting::HostingError> {
         use crate::team::hosting::HostingError;
         match tauri::async_runtime::block_on(self.0.fingerprint()) {

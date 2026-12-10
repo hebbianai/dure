@@ -51,15 +51,24 @@ function person(name) {
   return { name, home, env };
 }
 
-const freePort = () =>
-  new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
+const handedOut = new Set();
+/** A port nothing listens on now and this run has not handed out before. */
+async function freePort() {
+  for (;;) {
+    const port = await new Promise((resolve, reject) => {
+      const server = net.createServer();
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        const { port: bound } = server.address();
+        server.close(() => resolve(bound));
+      });
     });
-  });
+    if (!handedOut.has(port)) {
+      handedOut.add(port);
+      return port;
+    }
+  }
+}
 
 async function listening(port, deadline) {
   while (Date.now() < deadline) {
@@ -249,26 +258,57 @@ function filesUnder(directory) {
   return found.sort();
 }
 
-/** What each running backend of this run was started with, of the two QA
- * switches: the proof that both reached it. */
-function backendSwitches() {
-  const found = [];
-  for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
-    let command;
-    let environment;
-    try {
-      command = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
-      environment = fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-    } catch {
-      continue;
-    }
-    if (!command.some((part) => part.endsWith("dure-control-plane")) || !command.includes("serve")) continue;
-    const home = environment.find((entry) => entry.startsWith("DURE_HOME=")) ?? "DURE_HOME unset";
-    const switches = environment.filter((entry) =>
-      entry.startsWith("DURE_QA_TEAM_LINK=") || entry.startsWith("DURE_TEAM_QA_KEYS="));
-    found.push(`${pid} ${home.slice(home.indexOf(runRoot) === -1 ? 0 : home.indexOf(runRoot) + runRoot.length)} ${switches.join(" ") || "no switches"}`);
+/** A person's own backend: the process its descriptor names, only while
+ * that process is a `serve` with this person's DURE_HOME (a path no other
+ * run has), and the QA switches it was started with. */
+function backendOf(who) {
+  let pid;
+  try {
+    const descriptor = path.join(who.env.DURE_HOME, "backend/control-plane.json");
+    pid = JSON.parse(fs.readFileSync(descriptor, "utf8")).processId;
+  } catch {
+    return undefined;
   }
-  return found;
+  if (!Number.isInteger(pid) || pid <= 1) return undefined;
+  let command;
+  let environment;
+  try {
+    command = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+    environment = fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+  } catch {
+    return undefined;
+  }
+  if (!command.some((part) => part.endsWith("dure-control-plane")) || !command.includes("serve")) return undefined;
+  if (!environment.includes(`DURE_HOME=${who.env.DURE_HOME}`)) return undefined;
+  const switches = environment.filter((entry) =>
+    entry === "DURE_QA_TEAM_LINK=1" || entry === "DURE_TEAM_QA_KEYS=1");
+  return { pid, switches };
+}
+
+/** Stops a person's backend, which their app started in a session of its
+ * own and leaves running when it quits: by the pid its descriptor names,
+ * checked to be this person's, and its process group when it leads one. */
+async function stopBackend(who) {
+  const backend = backendOf(who);
+  if (!backend) return;
+  const { pid } = backend;
+  const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+  const group = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
+  const target = group === pid ? -pid : pid;
+  const signal = (name) => {
+    try {
+      process.kill(target, name);
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+  };
+  signal("SIGTERM");
+  const deadline = Date.now() + 10_000;
+  while (backendOf(who) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  if (backendOf(who)) signal("SIGKILL");
+  log(`${who.name}: stopped the backend (${target < 0 ? "process group " : ""}${pid})`);
 }
 
 /** What a confirm row looks like now: whether it is there, the notice
@@ -453,12 +493,18 @@ try {
   await both("open", windows);
   // Each app's backend, started by the app, with both switches.
   const started = Date.now() + STEP_MS;
-  let switches = backendSwitches();
-  while (switches.length < 2 && Date.now() < started) {
+  let backends = [ada, zoe].map(backendOf);
+  while (backends.some((backend) => !backend) && Date.now() < started) {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
-    switches = backendSwitches();
+    backends = [ada, zoe].map(backendOf);
   }
-  log(`backends: ${JSON.stringify(switches)}`);
+  log(`backends: ${JSON.stringify(backends)}`);
+  for (const [who, backend] of [[ada, backends[0]], [zoe, backends[1]]]) {
+    if (!backend) throw new Error(`${who.name}'s app started no backend of its own`);
+    if (backend.switches.length !== 2) {
+      throw new Error(`${who.name}'s backend was started with ${JSON.stringify(backend.switches)}, not both switches`);
+    }
+  }
 
   // Create: Ada's app founds Harbor on her own backend.
   await start(owner, "Create a workspace");
@@ -546,43 +592,43 @@ try {
   // app shows its words any more; Ada's own stays.
   const takeDown = "@title='Take down…' or @aria-label='Take down…'";
   try {
-  await owner.clickUnhovered(
-    `(${containing("hello from Zoe")}/ancestor::*[.//button[${takeDown}]][1]//button[${takeDown}])[1]`,
-    "Take down… on Zoe's message",
-  );
-  await both("take-down-question", windows);
-  await pressConfirm(owner, "Take down", "take-down");
-  await new Promise((resolve) => setTimeout(resolve, 3_000));
-  const afterTakeDown = String(await owner.shown());
-  const around = afterTakeDown.indexOf("hello from Zoe");
-  log(`ada's screen after Take down: ${JSON.stringify(afterTakeDown.slice(Math.max(0, around - 200), around + 400))}`);
-  // Both windows replace it with one line, as the watch tells them, with no
-  // fresh read.
-  for (const window of windows) {
-    const shown = await window
-      .waitFor(containing("This message was removed."), "the removed line", 30_000)
-      .then(() => true, () => false);
-    const dropped = await window
-      .gone(containing("hello from Zoe"), "Zoe's words", 5_000)
-      .then(() => true, () => false);
-    if (!shown || !dropped) {
-      log(`${window.who.name}: no removed line or Zoe's words still there; reading the channel again`);
-      await window.click(button("Work"), "the Work tab");
-      await window.click(button("Channels"), "the Channels tab");
-      const afterRead = await window
-        .waitFor(containing("This message was removed."), "the removed line after a fresh read", 15_000)
-        .then(() => "shows", () => "does not show");
-      throw new Error(`${window.who.name}: the removed line did not come by itself (after a fresh read it ${afterRead})`);
+    await owner.clickUnhovered(
+      `(${containing("hello from Zoe")}/ancestor::*[.//button[${takeDown}]][1]//button[${takeDown}])[1]`,
+      "Take down… on Zoe's message",
+    );
+    await both("take-down-question", windows);
+    await pressConfirm(owner, "Take down", "take-down");
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    const afterTakeDown = String(await owner.shown());
+    const around = afterTakeDown.indexOf("hello from Zoe");
+    log(`ada's screen after Take down: ${JSON.stringify(afterTakeDown.slice(Math.max(0, around - 200), around + 400))}`);
+    // Both windows replace it with one line, as the watch tells them, with no
+    // fresh read.
+    for (const window of windows) {
+      const shown = await window
+        .waitFor(containing("This message was removed."), "the removed line", 30_000)
+        .then(() => true, () => false);
+      const dropped = await window
+        .gone(containing("hello from Zoe"), "Zoe's words", 5_000)
+        .then(() => true, () => false);
+      if (!shown || !dropped) {
+        log(`${window.who.name}: no removed line or Zoe's words still there; reading the channel again`);
+        await window.click(button("Work"), "the Work tab");
+        await window.click(button("Channels"), "the Channels tab");
+        const afterRead = await window
+          .waitFor(containing("This message was removed."), "the removed line after a fresh read", 15_000)
+          .then(() => "shows", () => "does not show");
+        throw new Error(`${window.who.name}: the removed line did not come by itself (after a fresh read it ${afterRead})`);
+      }
+      log(`${window.who.name}: shows "This message was removed." in place of Zoe's words`);
+      if (rounds > 0) {
+        const pressed = (await timesOf(owner)).takeDownAt;
+        const removed = (await timesOf(window)).removedAt;
+        log(`latency take-down → removed line in ${window.who.name}'s window: ${removed !== null && pressed !== null ? removed - pressed : "unmeasured"} ms`);
+      }
+      await window.waitFor(containing("hello from Ada"), "Ada's message");
     }
-    log(`${window.who.name}: shows "This message was removed." in place of Zoe's words`);
-    if (rounds > 0) {
-      const pressed = (await timesOf(owner)).takeDownAt;
-      const removed = (await timesOf(window)).removedAt;
-      log(`latency take-down → removed line in ${window.who.name}'s window: ${removed !== null && pressed !== null ? removed - pressed : "unmeasured"} ms`);
-    }
-    await window.waitFor(containing("hello from Ada"), "Ada's message");
-  }
-  await both("taken-down", windows);
+    await both("taken-down", windows);
   } catch (error) {
     // Recorded, and the run fails at its end; what comes after it is still
     // shown.
@@ -606,7 +652,9 @@ try {
     await owner.waitFor(containing("This message was deleted."), "Ada's message deleted");
     await both("deleted-own", windows);
   } catch (error) {
-    log(`delete of Ada's own message: ${error.message}`);
+    // Recorded, and the run fails at its end, as take-down's does.
+    unfinished.push(`delete: ${error.message}`);
+    log(`delete of Ada's own message did not happen: ${error.message}`);
   }
 
   // Latency: each message from Enter in one window to its node in the
@@ -623,12 +671,15 @@ try {
 
   // Remove: Ada removes Zoe in Settings → Workspaces.
   const zoesTeam = path.join(zoe.env.DURE_HOME, "team");
-  log(`Zoe's team files before the removal: ${JSON.stringify(filesUnder(zoesTeam))}`);
+  const before = filesUnder(zoesTeam);
+  log(`Zoe's team files before the removal: ${JSON.stringify(before)}`);
+  // Without keys before, "no key left" after would prove nothing.
+  if (!before.some((file) => file.startsWith("qa-keys/"))) throw new Error("Zoe's app holds no test key before the removal");
   await openSettings(owner);
   await owner.click(button("Workspaces"), "Workspaces");
   await both("settings", windows);
   await owner.click(`(${containing("Zoe")}/following::button[normalize-space(.)='Remove'])[1]`, "Remove Zoe");
-  await owner.click(`(//button[normalize-space(.)='Remove'])[last()]`, "confirm the removal");
+  await owner.click(`//*[@data-slot='inline-confirm']//button[normalize-space(.)='Remove']`, "confirm the removal");
   await both("removed", windows);
 
   // Zoe's app finds her removed and keeps nothing of Harbor.
@@ -674,6 +725,7 @@ try {
   }
 } finally {
   for (const window of windows) await window.close();
+  for (const who of [ada, zoe]) await stopBackend(who).catch((error) => log(`${who.name}: ${error.message}`));
   relay.stop();
 }
 if (failed) process.exit(1);
