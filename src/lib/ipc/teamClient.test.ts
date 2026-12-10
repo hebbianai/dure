@@ -71,6 +71,21 @@ describe("the TeamClient over the device client", () => {
 		expect(mocks.invoke).toHaveBeenLastCalledWith("plugin:team|people", { organization: "org-1" });
 	});
 
+	it("takes a message down by the one the view shows, in its thread", async () => {
+		mocks.invoke.mockResolvedValueOnce({ reply: { reply: "done" }, keyUse: "own" });
+		const target = { author: "prn-ray", clientId: "c-2" };
+		expect(
+			await createTauriTeamClient().takeDown("org-1", { conversation: "cnv-1", seq: 2, thread: 1, target }),
+		).toEqual({ reply: "done" });
+		expect(mocks.invoke).toHaveBeenLastCalledWith("plugin:team|take_down", {
+			organization: "org-1",
+			conversation: "cnv-1",
+			seq: 2,
+			thread: 1,
+			target,
+		});
+	});
+
 	it("sends a change with the message it names apart from the core's command", async () => {
 		mocks.invoke.mockResolvedValueOnce({ reply: { reply: "done" }, keyUse: "own" });
 		const client = createTauriTeamClient();
