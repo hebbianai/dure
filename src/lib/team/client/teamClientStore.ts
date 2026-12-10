@@ -131,8 +131,8 @@ export function createTeamClientStore(
 		const epoch = watching.get(organization)?.epoch;
 		const answer = await ask(organization, query);
 		// This device's person was found removed: the workspace is gone here,
-		// and the workspaces are listed and read again without it.
-		if ("refused" in answer && answer.refused.reason === "removed") void store.start();
+		// and the workspaces are listed again without it.
+		if ("refused" in answer && answer.refused.reason === "removed") void store.refresh();
 		if (!("refused" in answer)) {
 			const watch = watching.get(organization);
 			// After a gap what is shown is read again: the re-read that the
@@ -299,7 +299,7 @@ export function createTeamClientStore(
 			// Its person removed, the workspace is gone here: listed again, it
 			// goes, and its watch with it.
 			if (watched.removed) {
-				void store.start();
+				void store.refresh();
 				return;
 			}
 			if (watched.gap) {
