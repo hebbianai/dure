@@ -1,0 +1,391 @@
+// #1402: the driver of scripts/qa/team-two-app-smoke.sh. Two real Dure apps,
+// each in roots of its own under one disposable run root, each driven over
+// WebDriver (tauri-driver and WebKitWebDriver) through its own window, by
+// the words the window shows. A screenshot of both windows is kept at every
+// step, and what both windows show is kept when a step fails.
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { hostedByAnApp, startLocalRelay } from "./phone-hub-harness.mjs";
+
+const [appTree, relayBinary, evidence] = process.argv.slice(2);
+if (!appTree || !relayBinary || !evidence) {
+  throw new Error("usage: team-two-app-driver.mjs <app tree> <dure-relay> <evidence directory>");
+}
+const application = path.resolve(appTree, "bin/dure-desktop");
+const STEP_MS = Number(process.env.DURE_QA_STEP_MS || 90_000);
+// Kept with the evidence, so the apps' and backends' own logs stay. The keys
+// in it are test files of this run and nothing else.
+fs.mkdirSync(evidence, { recursive: true });
+const runRoot = fs.mkdtempSync(path.join(path.resolve(evidence), "run-"));
+const log = (line) => {
+  const stamped = `${new Date().toISOString()} ${line}`;
+  console.log(stamped);
+  fs.appendFileSync(path.join(evidence, "steps.log"), `${stamped}\n`);
+};
+
+/** A person's own roots: HOME, DURE_HOME, Hmux discovery and the XDG
+ * directories, all under the run root and never the account's. */
+function person(name) {
+  const base = path.join(runRoot, name);
+  const home = path.join(base, "home");
+  const env = {
+    ...process.env,
+    HOME: home,
+    DURE_HOME: path.join(home, ".dure"),
+    HMUX_DISCOVERY_ROOT: path.join(home, "hmux-discovery"),
+    XDG_DATA_HOME: path.join(home, ".local/share"),
+    XDG_CONFIG_HOME: path.join(home, ".config"),
+    XDG_CACHE_HOME: path.join(home, ".cache"),
+    XDG_STATE_HOME: path.join(home, ".local/state"),
+    XDG_RUNTIME_DIR: path.join(base, "run"),
+    DURE_QA_TEAM_LINK: "1",
+    DURE_TEAM_QA_KEYS: "1",
+  };
+  for (const key of ["DURE_HOME", "HMUX_DISCOVERY_ROOT", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"]) {
+    fs.mkdirSync(env[key], { recursive: true, mode: 0o700 });
+  }
+  if (!env.DURE_HOME.startsWith(runRoot)) throw new Error("DURE_HOME escaped the run root");
+  return { name, home, env };
+}
+
+const freePort = () =>
+  new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+
+async function listening(port, deadline) {
+  while (Date.now() < deadline) {
+    const open = await new Promise((resolve) => {
+      const socket = net.connect(port, "127.0.0.1", () => {
+        socket.end();
+        resolve(true);
+      });
+      socket.once("error", () => resolve(false));
+    });
+    if (open) return true;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return false;
+}
+
+/** An XPath string literal for `text`, whatever quotes it holds. */
+function quoted(text) {
+  if (!text.includes("'")) return `'${text}'`;
+  if (!text.includes('"')) return `"${text}"`;
+  return `concat(${text.split("'").map((part) => `'${part}'`).join(`, "'", `)})`;
+}
+
+const buttonContaining = (text) =>
+  `//*[(self::button or @role='menuitem' or @role='button' or @role='tab' or self::a)][contains(normalize-space(.), ${quoted(text)})]`;
+const button = (text) =>
+  `//*[(self::button or @role='menuitem' or @role='button' or @role='tab' or self::a)][normalize-space(.)=${quoted(text)} or @aria-label=${quoted(text)}]`;
+const containing = (text) => `//*[contains(normalize-space(.), ${quoted(text)}) and not(.//*[contains(normalize-space(.), ${quoted(text)})])]`;
+const field = (label) =>
+  `(//label[normalize-space(.)=${quoted(label)}]/following::*[self::input or self::textarea][1])`;
+
+/** One app's window, over its own tauri-driver. */
+class Window {
+  constructor(who) {
+    this.who = who;
+  }
+
+  async start() {
+    this.port = await freePort();
+    const nativePort = await freePort();
+    // Its own session bus, so the two apps never take each other for an
+    // instance already running.
+    this.driver = spawn("dbus-run-session", ["--", "tauri-driver", "--port", String(this.port),
+      "--native-port", String(nativePort)], {
+      env: this.who.env,
+      detached: true,
+      stdio: ["ignore", fs.openSync(path.join(evidence, `${this.who.name}-driver.log`), "a"),
+        fs.openSync(path.join(evidence, `${this.who.name}-driver.log`), "a")],
+    });
+    if (!(await listening(this.port, Date.now() + 20_000))) {
+      throw new Error(`${this.who.name}: tauri-driver did not listen`);
+    }
+    const session = await this.call("POST", "/session", {
+      capabilities: { alwaysMatch: { "tauri:options": { application } } },
+    }, false);
+    this.session = session.sessionId;
+    log(`${this.who.name}: the app is open`);
+  }
+
+  async call(method, route, body, inSession = true) {
+    const url = `http://127.0.0.1:${this.port}${inSession ? `/session/${this.session}` : ""}${route}`;
+    const response = await fetch(url, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const answer = await response.json();
+    if (answer.value && answer.value.error) {
+      const error = new Error(`${this.who.name} ${method} ${route}: ${answer.value.error}: ${answer.value.message}`);
+      error.code = answer.value.error;
+      throw error;
+    }
+    return answer.value;
+  }
+
+  async find(xpath) {
+    const found = await this.call("POST", "/elements", { using: "xpath", value: xpath });
+    for (const each of found) {
+      const element = Object.values(each)[0];
+      const shown = await this.call("GET", `/element/${element}/displayed`).catch(() => false);
+      if (shown) return element;
+    }
+    return undefined;
+  }
+
+  async waitFor(xpath, what = xpath, ms = STEP_MS) {
+    const deadline = Date.now() + ms;
+    for (;;) {
+      const element = await this.find(xpath).catch(() => undefined);
+      if (element) return element;
+      if (Date.now() > deadline) throw new Error(`${this.who.name}: timed out waiting for ${what}`);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+
+  async click(xpath, what) {
+    const element = await this.waitFor(xpath, what);
+    try {
+      await this.call("POST", `/element/${element}/click`, {});
+    } catch (error) {
+      // Something drawn over it, such as a notice in a corner: click it as
+      // a script does, and say so.
+      if (error.code !== "element click intercepted") throw error;
+      await this.call("POST", "/execute/sync", {
+        script: "arguments[0].click()",
+        args: [{ "element-6066-11e4-a52f-4f735a6ec74f": element }],
+      });
+      log(`${this.who.name}: ${what ?? xpath} was covered, clicked it by script`);
+    }
+    log(`${this.who.name}: clicked ${what ?? xpath}`);
+  }
+
+  async type(xpath, text, what) {
+    const element = await this.waitFor(xpath, what);
+    await this.call("POST", `/element/${element}/clear`, {}).catch(() => {});
+    await this.call("POST", `/element/${element}/value`, { text });
+    log(`${this.who.name}: typed into ${what ?? xpath}`);
+  }
+
+  async value(xpath, what) {
+    const element = await this.waitFor(xpath, what);
+    return this.call("GET", `/element/${element}/property/value`);
+  }
+
+  async text(xpath, what) {
+    const element = await this.waitFor(xpath, what);
+    return this.call("GET", `/element/${element}/text`);
+  }
+
+  async shown() {
+    return this.call("POST", "/execute/sync", { script: "return document.body.innerText", args: [] });
+  }
+
+  async shot(name) {
+    const png = await this.call("GET", "/screenshot");
+    fs.writeFileSync(path.join(evidence, `${name}-${this.who.name}.png`), Buffer.from(png, "base64"));
+  }
+
+  async close() {
+    if (this.session) await this.call("DELETE", "").catch(() => {});
+    if (this.driver?.pid) {
+      try {
+        process.kill(-this.driver.pid, "SIGTERM");
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    }
+  }
+}
+
+/** Every file under `directory`, by its path below it. */
+function filesUnder(directory) {
+  const found = [];
+  const walk = (at) => {
+    for (const entry of fs.readdirSync(at, { withFileTypes: true })) {
+      const next = path.join(at, entry.name);
+      if (entry.isDirectory()) walk(next);
+      else found.push(path.relative(directory, next));
+    }
+  };
+  if (fs.existsSync(directory)) walk(directory);
+  return found.sort();
+}
+
+/** What each running backend of this run was started with, of the two QA
+ * switches: the proof that both reached it. */
+function backendSwitches() {
+  const found = [];
+  for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+    let command;
+    let environment;
+    try {
+      command = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+      environment = fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+    } catch {
+      continue;
+    }
+    if (!command.some((part) => part.endsWith("dure-control-plane")) || !command.includes("serve")) continue;
+    const home = environment.find((entry) => entry.startsWith("DURE_HOME=")) ?? "DURE_HOME unset";
+    const switches = environment.filter((entry) =>
+      entry.startsWith("DURE_QA_TEAM_LINK=") || entry.startsWith("DURE_TEAM_QA_KEYS="));
+    found.push(`${pid} ${home.slice(home.indexOf(runRoot) === -1 ? 0 : home.indexOf(runRoot) + runRoot.length)} ${switches.join(" ") || "no switches"}`);
+  }
+  return found;
+}
+
+/** Opens a flow from where a fresh app offers it: the Channels tab once it
+ * shows, else Settings → Workspaces. */
+async function start(window, words) {
+  if (await window.find(button("Channels")).catch(() => undefined)) {
+    await window.click(button("Channels"), "the Channels tab");
+  } else {
+    await window.click(`//button[starts-with(@aria-label, 'Settings')]`, "Settings");
+    await window.click(button("Workspaces"), "Settings → Workspaces");
+  }
+  await window.click(buttonContaining(words), words);
+}
+
+let step = 0;
+async function both(name, windows) {
+  step += 1;
+  const label = `${String(step).padStart(2, "0")}-${name}`;
+  for (const window of windows) await window.shot(label).catch((error) => log(`shot failed: ${error.message}`));
+}
+
+const relay = await startLocalRelay({ relayBinary });
+log(`relay on ${relay.endpoint}`);
+const ada = person("ada");
+const zoe = person("zoe");
+// Ada's app hosted its hub on this run's relay before: it hosts again as it
+// starts, and its backend founds workspaces on that route.
+hostedByAnApp(path.join(ada.env.XDG_DATA_HOME, "io.hebbian.ade"), { relay: relay.endpoint });
+const owner = new Window(ada);
+const joiner = new Window(zoe);
+const windows = [owner, joiner];
+let failed;
+try {
+  await owner.start();
+  await joiner.start();
+  await both("open", windows);
+  // Each app's backend, started by the app, with both switches.
+  const started = Date.now() + STEP_MS;
+  let switches = backendSwitches();
+  while (switches.length < 2 && Date.now() < started) {
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    switches = backendSwitches();
+  }
+  log(`backends: ${JSON.stringify(switches)}`);
+
+  // Create: Ada's app founds Harbor on her own backend.
+  await start(owner, "Create a workspace");
+  await owner.type(field("Workspace name"), "Harbor", "the workspace name");
+  await owner.type(field("Your name"), "Ada", "Ada's name");
+  await both("create-filled", windows);
+  await owner.click(button("Create"), "Create");
+  await owner.waitFor(containing("Harbor is ready"), "Harbor is ready");
+  await both("created", windows);
+  await owner.click(button("Not now"), "Not now");
+
+  // A channel the invite takes Zoe into.
+  await owner.click(button("Create a channel"), "Create a channel");
+  await owner.type(`(//input[@type='text' or not(@type)])[last()]`, "plans", "the channel name");
+  await both("channel-filled", windows);
+  await owner.click(button("Create"), "Create the channel");
+  await owner.waitFor(containing("plans"), "the plans channel");
+
+  // Invite: a member link that takes Zoe into plans.
+  await owner.click(button("Harbor"), "the workspace menu");
+  await owner.click(button("Invite people to Harbor…"), "Invite people");
+  await owner.click(`//label[contains(normalize-space(.), 'plans')]`, "plans in the invite");
+  await both("invite-filled", windows);
+  await owner.click(button("Make link"), "Make link");
+  const link = await owner.value(field("Invite link"), "the invite link");
+  if (!link.startsWith("dure-team:")) throw new Error(`not an invite link: ${link}`);
+  log(`Ada's app made an invite link of ${link.length} characters`);
+  await both("invite-link", windows);
+  await owner.click(button("Done"), "Done");
+
+  // Join: Zoe pastes the link and gives her name.
+  await start(joiner, "Join");
+  await joiner.type(field("Invite link"), link, "the invite link");
+  await joiner.waitFor(containing("Invited by Ada"), "the invite's preview");
+  await joiner.type(field("Your name"), "Zoe", "Zoe's name");
+  await both("join-filled", windows);
+  await joiner.click(button("Join"), "Join");
+
+  // Admit: Ada's app shows Zoe waiting, and the number both apps compute.
+  await owner.click(buttonContaining("Waiting to join"), "the waiting row");
+  await owner.waitFor(containing("Test build · number"), "the owner's test number");
+  const ownersNumber = (await owner.text(containing("Test build · number"))).replace(/\D/g, "");
+  const joinersNumber = (await joiner.text(containing("Code "), "the joiner's code")).replace(/\D/g, "");
+  log(`numbers: Ada's app ${ownersNumber}, Zoe's app ${joinersNumber}`);
+  await both("numbers", windows);
+  if (!ownersNumber || ownersNumber !== joinersNumber) throw new Error("the two apps show different numbers");
+  await owner.click(button("Admit"), "Admit");
+  await owner.waitFor(containing("“Zoe” is in."), "Zoe is in");
+  await both("admitted", windows);
+  await joiner.click(button("Ada said it matched"), "Ada said it matched");
+  await joiner.waitFor(containing("You're in Harbor"), "You're in Harbor");
+  await both("joined", windows);
+  await joiner.click(button("Open Harbor"), "Open Harbor");
+
+  // Chat: both post in plans and each app shows both.
+  for (const [window, words] of [[owner, "hello from Ada"], [joiner, "hello from Zoe"]]) {
+    await window.click(`//*[normalize-space(.)='plans' or normalize-space(.)='# plans' or normalize-space(.)='#plans']`, "plans");
+    await window.type(`//textarea[starts-with(@placeholder, 'Message')]`, `${words}`, "the composer");
+  }
+  for (const window of windows) {
+    await window.waitFor(containing("hello from Ada"), "Ada's message");
+    await window.waitFor(containing("hello from Zoe"), "Zoe's message");
+  }
+  await both("chat", windows);
+
+  // Remove: Ada removes Zoe in Settings → Workspaces.
+  const zoesTeam = path.join(zoe.env.DURE_HOME, "team");
+  log(`Zoe's team files before the removal: ${JSON.stringify(filesUnder(zoesTeam))}`);
+  await owner.click(`//button[starts-with(@aria-label, 'Settings')]`, "Settings");
+  await owner.click(button("Workspaces"), "Workspaces");
+  await both("settings", windows);
+  await owner.click(`(${containing("Zoe")}/following::button[normalize-space(.)='Remove'])[1]`, "Remove Zoe");
+  await owner.click(`(//button[normalize-space(.)='Remove'])[last()]`, "confirm the removal");
+  await both("removed", windows);
+
+  // Zoe's app finds her removed and keeps nothing of Harbor.
+  const deadline = Date.now() + STEP_MS;
+  let left = filesUnder(zoesTeam);
+  while (Date.now() < deadline) {
+    left = filesUnder(zoesTeam);
+    if (!left.some((file) => file !== "organizations/.lock" && !file.endsWith(".lock"))) break;
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
+  log(`Zoe's team files after the removal: ${JSON.stringify(left)}`);
+  await both("after-removal", windows);
+  if (left.some((file) => file.startsWith("qa-keys/"))) throw new Error("a key of Zoe's is left");
+  if (left.some((file) => file !== "organizations/.lock")) throw new Error("something of Harbor is left");
+  log("passed");
+} catch (error) {
+  failed = error;
+  log(`failed: ${error.message}`);
+  for (const window of windows) {
+    await window.shot("failed").catch(() => {});
+    const shown = await window.shown().catch((reason) => `(unreadable: ${reason.message})`);
+    fs.writeFileSync(path.join(evidence, `failed-${window.who.name}.txt`), String(shown));
+  }
+} finally {
+  for (const window of windows) await window.close();
+  relay.stop();
+}
+if (failed) process.exit(1);
