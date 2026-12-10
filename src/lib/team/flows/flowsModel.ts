@@ -30,9 +30,10 @@ import type {
 	OrganizationId,
 	PrincipalId,
 	TeamOutcome,
+	TeamRole,
 } from "@/lib/team/teamModel";
 
-export type TeamInviteRole = "member" | "owner" | "viewer";
+export type TeamInviteRole = TeamRole;
 
 /** A phone paired with this computer's hub, from the hub's own device list.
  * Paired phones reach the workspace this computer hosts as its owner, so
@@ -144,7 +145,8 @@ export interface TeamWorkspace {
 export interface TeamHostedWorkspace {
 	id: OrganizationId;
 	name: string;
-	state: "active" | "frozen";
+	/** `unavailable`: the hub can't open it now. It can still be deleted. */
+	state: "active" | "frozen" | "unavailable";
 	/** This app created it. One it did not is shown as such, since another
 	 * program of this user could have made it. */
 	created: boolean;

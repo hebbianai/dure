@@ -246,7 +246,8 @@ function goesOn(join: TeamJoin): boolean {
 /** A call's answer as the view's outcome: what it gave, when that reads,
  * or the reason it was not done. A call that throws never reaches a window
  * as anything else. */
-async function outcome<Taken extends object>(
+/** What a device client's command answered, read by `read`, or why not. */
+export async function outcome<Taken extends object>(
 	request: () => Promise<unknown>,
 	read: (value: unknown) => Taken | undefined,
 ): Promise<TeamOutcome<Taken>> {

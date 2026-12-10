@@ -43,7 +43,12 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
 function readWorkspace(value: unknown): JoinedWorkspace | undefined {
 	const doc = record(value);
 	if (!doc || typeof doc.id !== "string" || typeof doc.principal !== "string") return undefined;
-	return { id: doc.id, principal: doc.principal, prompts: doc.prompts === true };
+	return {
+		id: doc.id,
+		principal: doc.principal,
+		prompts: doc.prompts === true,
+		manages: doc.manages === true,
+	};
 }
 
 /** A command as the device client takes it: the core's command, and apart

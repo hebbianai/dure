@@ -76,6 +76,14 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["hosting.backend", "team.notice.hostingBackend"],
 	["hosting.update", "team.notice.hostingUpdate"],
 	["hosting.platform", "team.notice.hostingPlatform"],
+	// This computer's hub, by why it did not do a hosting request.
+	["hosting.not_hosted", "team.notice.hostingBackend"],
+	["hosting.broken", "team.notice.hostingBackend"],
+	["hosting.copied", "team.notice.hostingBackend"],
+	["hosting.route", "team.notice.hostingRoute"],
+	["hosting.full", "team.notice.hostingFull"],
+	["hosting.storage", "team.notice.hostingStorage"],
+	["not_founded", "team.notice.notFounded"],
 ]);
 
 export function noticeKey(reason: string): string {

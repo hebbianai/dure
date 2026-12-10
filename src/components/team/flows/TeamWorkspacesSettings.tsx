@@ -112,6 +112,7 @@ function WorkspaceSection({
 			: t("team.flows.settings.notIn"),
 		row.hosted && t("team.flows.settings.hostedHere"),
 		row.hosted?.state === "frozen" && t("team.flows.settings.frozen"),
+		row.hosted?.state === "unavailable" && t("team.flows.settings.unavailable"),
 	].filter(Boolean);
 	const answer = (request: () => Promise<TeamOutcome>) =>
 		void run(request, () => setQuestion(undefined));

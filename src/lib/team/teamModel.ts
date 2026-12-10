@@ -47,8 +47,14 @@ interface PrincipalCommon {
 	handle: string;
 }
 
+/** A person's role in a workspace, by the log's word for it. */
+export type TeamRole = "member" | "owner" | "viewer";
+
 export interface TeamPerson extends PrincipalCommon {
 	kind: "person";
+	/** As the log this app followed has it. A role this build has no word
+	 * for reads as a member's. */
+	role?: TeamRole;
 }
 
 export interface TeamAgent extends PrincipalCommon {

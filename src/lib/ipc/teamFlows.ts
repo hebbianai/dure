@@ -5,7 +5,9 @@
 // and checks everything a host sends; what comes back here is read by
 // `joinFlows.ts` and trusted no further than that.
 import { invoke } from "@tauri-apps/api/core";
+import { hubDevices } from "@/lib/ipc/system";
 import type { TeamJoinCalls } from "@/lib/team/flows/joinFlows";
+import type { TeamWorkspaceCalls } from "@/lib/team/flows/workspaceHalf";
 
 const call = (command: string, args?: Record<string, unknown>) =>
 	invoke<unknown>(`plugin:team|${command}`, args);
@@ -28,5 +30,20 @@ export function createTauriJoinCalls(): TeamJoinCalls {
 		confirmMatch: (join) => call("confirm_match", { join }),
 		cancelJoin: (join) => call("cancel_join", { join }),
 		dismissJoin: (join) => call("dismiss_join", { join }),
+	};
+}
+
+/** The workspace half's calls: founding, listing and deleting what this
+ * computer's hub hosts are the app's native commands (`hub_team_*`, never a
+ * window's backend request); removing and leaving are the `team` plugin's. */
+export function createTauriWorkspaceCalls(): TeamWorkspaceCalls {
+	return {
+		create: (name, displayName) => invoke<unknown>("hub_team_create", { name, displayName }),
+		hosted: () => invoke<unknown>("hub_team_list"),
+		deleteHosted: (organization) => invoke<unknown>("hub_team_delete", { organization }),
+		removeMember: (organization, principal) =>
+			call("remove_member", { organization, principal }),
+		leave: (organization) => call("leave", { organization }),
+		phones: () => hubDevices(),
 	};
 }
