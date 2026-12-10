@@ -27,9 +27,12 @@ enum Find {
     /// Three runs of token characters joined by dots, the first beginning
     /// as a signed token does. All of it goes.
     SignedToken,
-    /// The word of an authorization scheme, such as `Bearer`, and a
-    /// credential. The credential goes.
-    Scheme { word: &'static [u8] },
+    /// The word `Bearer` and a credential. The credential goes.
+    Bearer,
+    /// An `Authorization` header, or `Proxy-Authorization`, and its value:
+    /// a credential, after the word of its scheme when it has one. The
+    /// credential goes.
+    Authorization,
     /// A private key block, from its first line to its last, or to the end
     /// of the text when it is cut off. All of it goes.
     KeyBlock,
@@ -74,11 +77,11 @@ const PATTERNS: &[Pattern] = &[
     },
     Pattern {
         kind: "token",
-        find: Find::Scheme { word: b"bearer" },
+        find: Find::Authorization,
     },
     Pattern {
         kind: "token",
-        find: Find::Scheme { word: b"basic" },
+        find: Find::Bearer,
     },
     Pattern {
         kind: "token",
@@ -122,9 +125,9 @@ const SECRET_NAMES: &[&str] = &[
 ];
 
 /// The shortest value of a secret name that is taken out, and the shortest
-/// credential after the word of an authorization scheme.
+/// credential after `Bearer` or in an `Authorization` header.
 const MIN_VALUE: usize = 8;
-const MIN_CREDENTIAL: usize = 12;
+const MIN_BEARER: usize = 12;
 /// The shortest run of each part of a signed token.
 const MIN_SIGNED_PART: usize = 4;
 /// The longest name looked at, the longest scheme of an address, and the
@@ -231,6 +234,19 @@ fn is_word(byte: u8) -> bool {
 
 fn is_token(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+}
+
+fn is_blank(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t')
+}
+
+/// The credential that begins at `start`, if one does: a run of what a
+/// token or its encoding holds, long enough and reading as made.
+fn credential(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    let end = run(bytes, start, |byte| {
+        is_token(byte) || matches!(byte, b'.' | b'~' | b'+' | b'/' | b'=')
+    });
+    (end - start >= MIN_BEARER && looks_made(&bytes[start..end])).then_some((start, end))
 }
 
 /// Whether a written-out line break or tab ends just before `at`: the
@@ -534,7 +550,8 @@ impl Find {
                 }
                 Some((at, end))
             }
-            Self::Scheme { word } => {
+            Self::Bearer => {
+                let word = b"bearer";
                 let after = at + word.len();
                 if !bytes
                     .get(at..after)
@@ -542,17 +559,40 @@ impl Find {
                 {
                     return None;
                 }
-                let start = run(bytes, after, |byte| matches!(byte, b' ' | b'\t'));
+                let start = run(bytes, after, is_blank);
                 // The word alone, or as part of another, names nothing:
                 // nothing is read on from it.
                 if start == after {
                     return None;
                 }
-                let end = run(bytes, start, |byte| {
-                    is_token(byte) || matches!(byte, b'.' | b'~' | b'+' | b'/' | b'=')
-                });
-                (end - start >= MIN_CREDENTIAL && looks_made(&bytes[start..end]))
-                    .then_some((start, end))
+                credential(bytes, start)
+            }
+            Self::Authorization => {
+                let word = b"authorization";
+                let after = at + word.len();
+                if !bytes
+                    .get(at..after)
+                    .is_some_and(|start| start.eq_ignore_ascii_case(word))
+                {
+                    return None;
+                }
+                // `Authorization: …`, `"Authorization": "…"` or
+                // `authorization=…`; the word in a sentence gives nothing.
+                let named = run(bytes, run_within(bytes, after, 1, is_quote), is_blank);
+                if !matches!(bytes.get(named), Some(b':' | b'=')) {
+                    return None;
+                }
+                let value = run(bytes, named + 1, |byte| is_blank(byte) || is_quote(byte));
+                let scheme = run_within(bytes, value, MAX_NAME, |byte| byte.is_ascii_alphabetic());
+                let after_scheme = run(bytes, scheme, is_blank);
+                credential(
+                    bytes,
+                    if scheme > value && after_scheme > scheme {
+                        after_scheme
+                    } else {
+                        value
+                    },
+                )
             }
             Self::KeyBlock => {
                 if !rest.starts_with(BLOCK) {
@@ -660,7 +700,8 @@ mod tests {
             "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJl",
             "Bearer a1b2c3d4e5f6g7h8",
             "bearer",
-            "Basic dXNlcjpwYXNzd29yZA==",
+            "Authorization: Token ",
+            "Proxy-Authorization: 9f8e7d6c5b4a3928",
             "-----BEGIN PRIVATE KEY-----",
             "\nMIIB\n",
             "-----END PRIVATE KEY-----",

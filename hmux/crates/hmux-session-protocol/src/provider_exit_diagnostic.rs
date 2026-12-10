@@ -38,7 +38,9 @@ pub struct ProviderExitDiagnostic {
 impl ProviderExitDiagnostic {
     /// A diagnostic from the end of what the program wrote to stderr.
     /// `head_cut` says the text starts partway through a line, because the
-    /// provider kept only a bounded tail; that partial line is left out.
+    /// provider kept only a bounded tail; that partial line is left out, or
+    /// its partial word when the text has no line break, so the end of a
+    /// secret the cut went through never stays.
     /// `redact` takes what looks like a secret out of the text once terminal
     /// control is gone from it, so no escape sequence can split a secret it
     /// would recognize, and before the text is cut to its last lines.
@@ -51,9 +53,13 @@ impl ProviderExitDiagnostic {
         redact: impl FnOnce(&str) -> String,
     ) -> Self {
         let stderr = displayable_text(stderr);
-        let whole_lines = match stderr.split_once('\n') {
-            Some((_, rest)) if head_cut => rest,
-            _ => stderr.as_str(),
+        let whole_lines = if head_cut {
+            stderr
+                .split_once('\n')
+                .or_else(|| stderr.split_once(char::is_whitespace))
+                .map_or("", |(_, rest)| rest)
+        } else {
+            stderr.as_str()
         };
         let (stderr_tail, cut) = last_lines(&displayable_text(&redact(whole_lines)));
         Self {
@@ -113,28 +119,31 @@ fn displayable_text(text: &str) -> String {
 }
 
 /// Skips the rest of an escape sequence whose ESC was just read: a control
-/// sequence (`ESC [` … final byte), an operating system command or string
-/// (`ESC ]`, `ESC P`, `ESC X`, `ESC ^`, `ESC _` … BEL or `ESC \`), or a
-/// two-character escape.
+/// sequence (`ESC [`, parameter and intermediate bytes, a final byte), an
+/// operating system command or string (`ESC ]`, `ESC P`, `ESC X`, `ESC ^`,
+/// `ESC _` … BEL or `ESC \`), an escape with intermediate bytes such as
+/// `ESC ( B`, or a two-character escape. A line break ends any of them and
+/// is kept, so an unfinished one never hides the lines after it.
 fn skip_escape_sequence(characters: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    match characters.next() {
+    let within =
+        |range: std::ops::RangeInclusive<char>| move |character: &char| range.contains(character);
+    match characters.next_if(|character| *character != '\n') {
         Some('[') => {
-            for character in characters.by_ref() {
-                if ('\u{40}'..='\u{7e}').contains(&character) {
+            while characters.next_if(within('\u{20}'..='\u{3f}')).is_some() {}
+            characters.next_if(within('\u{40}'..='\u{7e}'));
+        }
+        Some(']' | 'P' | 'X' | '^' | '_') => {
+            while let Some(character) = characters.next_if(|character| *character != '\n') {
+                if character == '\u{7}'
+                    || (character == '\u{1b}' && characters.next_if_eq(&'\\').is_some())
+                {
                     break;
                 }
             }
         }
-        Some(']' | 'P' | 'X' | '^' | '_') => {
-            while let Some(character) = characters.next() {
-                if character == '\u{7}' {
-                    break;
-                }
-                if character == '\u{1b}' && characters.peek() == Some(&'\\') {
-                    characters.next();
-                    break;
-                }
-            }
+        Some('\u{20}'..='\u{2f}') => {
+            while characters.next_if(within('\u{20}'..='\u{2f}')).is_some() {}
+            characters.next_if(within('\u{30}'..='\u{7e}'));
         }
         _ => {}
     }
@@ -246,6 +255,26 @@ mod tests {
         let kept = diagnostic("ken-tail-of-a-line\nwhole line\n", true);
         assert_eq!(kept.stderr_tail, "whole line");
         assert!(kept.stderr_truncated);
+    }
+
+    #[test]
+    fn a_cut_head_without_a_line_break_leaves_out_its_partial_word() {
+        // The cut went through a key whose prefix the redactor would know.
+        let kept = diagnostic(
+            "\u{1b}[31m03-Zq7Xw2Vb9Nc4Md1Lf6Kg3\u{1b}[0m rest of it",
+            true,
+        );
+        assert_eq!(kept.stderr_tail, "rest of it");
+        assert!(kept.stderr_truncated);
+        assert_eq!(diagnostic("03-Zq7Xw2Vb9Nc4Md1Lf6Kg3", true).stderr_tail, "");
+    }
+
+    #[test]
+    fn an_escape_with_intermediate_bytes_or_left_unfinished_hides_nothing_after_it() {
+        assert_eq!(
+            diagnostic("a\u{1b}(Bb\u{1b}[\nfatal\u{1b}]0;t\nlost\u{1b}", false).stderr_tail,
+            "ab\nfatal\nlost"
+        );
     }
 
     #[test]
