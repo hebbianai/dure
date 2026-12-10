@@ -162,7 +162,7 @@ class Window {
     } catch (error) {
       // Something drawn over it, such as a notice in a corner: click it as
       // a script does, and say so.
-      if (error.code !== "element click intercepted") throw error;
+      if (error.code !== "element click intercepted" && error.code !== "element not interactable") throw error;
       await this.call("POST", "/execute/sync", {
         script: "arguments[0].click()",
         args: [{ "element-6066-11e4-a52f-4f735a6ec74f": element }],
@@ -329,6 +329,7 @@ const owner = new Window(ada);
 const joiner = new Window(zoe);
 const windows = [owner, joiner];
 let failed;
+const unfinished = [];
 try {
   await owner.start();
   await joiner.start();
@@ -399,6 +400,7 @@ try {
   await owner.click(button("Admit"), "Admit");
   await owner.waitFor(containing("“Zoe” is in."), "Zoe is in");
   await both("admitted", windows);
+  await owner.click(`//*[@role='dialog']//button[normalize-space(.)='Close']`, "Close the waiting dialog");
   await joiner.click(button("Ada said it matched"), "Ada said it matched");
   await joiner.waitFor(containing("You're in Harbor"), "You're in Harbor");
   await both("joined", windows);
@@ -407,8 +409,11 @@ try {
 
   // Chat: both post in plans and each app shows both.
   for (const [window, words] of [[owner, "hello from Ada"], [joiner, "hello from Zoe"]]) {
-    await window.click(`//*[normalize-space(.)='plans' or normalize-space(.)='# plans' or normalize-space(.)='#plans']`, "plans");
-    await window.type(`//textarea[starts-with(@placeholder, 'Message')]`, `${words}`, "the composer");
+    const composer = `//textarea[@placeholder='Message #plans' or @placeholder='Message plans']`;
+    if (!(await window.find(composer).catch(() => undefined))) {
+      await window.click(`//*[(self::button or self::a or @role='button' or @role='option' or @role='treeitem')][contains(normalize-space(.), 'plans')]`, "plans");
+    }
+    await window.type(composer, `${words}\uE007`, "the composer");
   }
   for (const window of windows) {
     await window.waitFor(containing("hello from Ada"), "Ada's message");
@@ -419,6 +424,7 @@ try {
   // Take down: Ada takes Zoe's message down from its actions, and neither
   // app shows its words any more; Ada's own stays.
   const takeDown = "@title='Take down…' or @aria-label='Take down…'";
+  try {
   await owner.clickUnhovered(
     `(${containing("hello from Zoe")}/ancestor::*[.//button[${takeDown}]][1]//button[${takeDown}])[1]`,
     "Take down… on Zoe's message",
@@ -430,6 +436,13 @@ try {
     await window.waitFor(containing("hello from Ada"), "Ada's message");
   }
   await both("taken-down", windows);
+  } catch (error) {
+    // Recorded, and the run fails at its end; what comes after it is still
+    // shown.
+    unfinished.push(`take down: ${error.message}`);
+    log(`take-down did not happen: ${error.message}`);
+    await both("take-down-missing", windows);
+  }
 
   // Remove: Ada removes Zoe in Settings → Workspaces.
   const zoesTeam = path.join(zoe.env.DURE_HOME, "team");
@@ -453,6 +466,7 @@ try {
   await both("after-removal", windows);
   if (left.some((file) => file.startsWith("qa-keys/"))) throw new Error("a key of Zoe's is left");
   if (left.some((file) => file !== "organizations/.lock")) throw new Error("something of Harbor is left");
+  if (unfinished.length > 0) throw new Error(`everything else passed; not done: ${unfinished.join("; ")}`);
   log("passed");
 } catch (error) {
   failed = error;
@@ -461,6 +475,25 @@ try {
     await window.shot("failed").catch(() => {});
     const shown = await window.shown().catch((reason) => `(unreadable: ${reason.message})`);
     fs.writeFileSync(path.join(evidence, `failed-${window.who.name}.txt`), String(shown));
+    const markup = await window
+      .call("POST", "/execute/sync", { script: "return document.body.outerHTML", args: [] })
+      .catch((reason) => `(unreadable: ${reason.message})`);
+    fs.writeFileSync(path.join(evidence, `failed-${window.who.name}.html`), String(markup));
+    // What the app's own team commands answer now, as its windows ask them.
+    const asked = await window
+      .call("POST", "/execute/async", {
+        script: `const done = arguments[arguments.length - 1];
+          const ask = (command, args) => window.__TAURI_INTERNALS__.invoke("plugin:team|" + command, args)
+            .then((value) => ({ command, args, value }), (error) => ({ command, args, error: String(error && (error.code || error.message) || error) }));
+          ask("workspaces").then(async (listed) => {
+            const ids = Array.isArray(listed.value) ? listed.value.map((each) => each.id || each.organization).filter(Boolean) : [];
+            const people = await Promise.all(ids.map((organization) => ask("people", { organization })));
+            done(JSON.stringify([listed, ...people]));
+          }, (error) => done("error " + error));`,
+        args: [],
+      })
+      .catch((reason) => `(unreadable: ${reason.message})`);
+    fs.writeFileSync(path.join(evidence, `failed-${window.who.name}-team.json`), String(asked));
   }
 } finally {
   for (const window of windows) await window.close();
