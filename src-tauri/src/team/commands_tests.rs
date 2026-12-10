@@ -1519,3 +1519,39 @@ fn a_change_not_managed_is_told_by_its_reason() {
     let last = NotManaged::Log(InvalidEntry::NoAuthority(NoAuthority::LastOwner));
     assert_eq!(told(last), (NOT_ALLOWED, Some("invalid_entry.last_owner")));
 }
+
+/// The hub's codes reach the window as why a hosting request was not done,
+/// and one this app does not know as a hub it could not reach.
+#[test]
+fn a_hub_s_failure_reaches_the_window_as_why() {
+    let because = |code: &str| {
+        let error = hosting_failed(code);
+        (error.code, error.because)
+    };
+    assert_eq!(
+        because("team_route_unavailable"),
+        (HOSTING_FAILED, Some("route"))
+    );
+    assert_eq!(because("team_host_full"), (HOSTING_FAILED, Some("full")));
+    assert_eq!(
+        because("phone_hub_home_copied"),
+        (HOSTING_FAILED, Some("copied"))
+    );
+    assert_eq!(
+        because("phone_hub_not_hosted"),
+        (HOSTING_FAILED, Some("not_hosted"))
+    );
+    assert_eq!(
+        because("phone_hub_unsupported"),
+        (HOSTING_FAILED, Some("not_hosted"))
+    );
+    assert_eq!(
+        because("team_storage_failed"),
+        (HOSTING_FAILED, Some("storage"))
+    );
+    assert_eq!(
+        because("phone_hub_operation_unknown"),
+        (HOSTING_FAILED, Some("update"))
+    );
+    assert_eq!(because("phone_hub_failed"), (UNREACHABLE, None));
+}

@@ -95,6 +95,7 @@ fn an_owner_founds_an_organization_and_seals_it_with_the_keys_it_made() {
         json!(joined.device_key.to_string())
     );
     assert_eq!(joined.root_key, joined.person_key);
+    assert!(joined.founded_here());
     // The seal is the command frame as signed, with its attestation.
     let seal = &asked[1].1;
     assert_eq!(seal["organizationId"], "org-harbor");
@@ -134,4 +135,12 @@ fn a_seal_past_the_hub_s_window_is_not_sent() {
         .find(&OrgId::new("org-harbor").unwrap())
         .unwrap()
         .is_none());
+}
+
+/// Deleting at this computer's hub forgets only what this device founded:
+/// a membership it joined is rooted in its founder's key, never its own.
+#[test]
+fn a_record_this_device_joined_is_never_one_it_founded() {
+    let organization = super::super::test_host::Organization::new();
+    assert!(!organization.member.kept.joined().founded_here());
 }

@@ -51,6 +51,15 @@ impl BackendHubError {
             _ => None,
         }
     }
+
+    /// The code the backend would give for it, also where it gave none.
+    pub(crate) fn wire_code(&self) -> &str {
+        match self {
+            Self::Unsupported => "phone_hub_unsupported",
+            Self::NotHosted => "phone_hub_not_hosted",
+            Self::Failed { code, .. } => code,
+        }
+    }
 }
 
 impl std::fmt::Display for BackendHubError {
@@ -151,11 +160,8 @@ impl BackendHosting {
         operation: &'static str,
         request: serde_json::Value,
     ) -> Result<serde_json::Value, crate::team::hosting::HostingError> {
-        tauri::async_runtime::block_on(self.0.team(operation, request)).map_err(|error| {
-            crate::team::hosting::HostingError::Hub(
-                error.code().unwrap_or("phone_hub_failed").to_string(),
-            )
-        })
+        tauri::async_runtime::block_on(self.0.team(operation, request))
+            .map_err(|error| crate::team::hosting::HostingError::Hub(error.wire_code().to_owned()))
     }
 }
 

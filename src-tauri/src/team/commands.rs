@@ -489,6 +489,11 @@ impl TeamError {
         Self::code(UNREACHABLE)
     }
 
+    /// What the window asked for is not one this app takes.
+    pub(crate) fn not_allowed() -> Self {
+        Self::code(NOT_ALLOWED)
+    }
+
     /// The hub refused, with the core's refusal it answered (shown as any
     /// refusal is), when it reads as one.
     fn refused_by_hub(refusal: &Value) -> Self {
@@ -1238,16 +1243,15 @@ pub(crate) fn found_here<R: Runtime>(
         Err(NotFounded::Hub(HostingError::Refused(refusal))) => {
             Err(TeamError::refused_by_hub(&refusal))
         }
-        Err(NotFounded::Hub(HostingError::Hub(_))) => Err(TeamError::code(UNREACHABLE)),
+        Err(NotFounded::Hub(HostingError::Hub(code))) => Err(hosting_failed(&code)),
         Err(NotFounded::Late | NotFounded::Kept | NotFounded::Answer) => {
             Err(TeamError::code(NOT_FOUNDED))
         }
     }
 }
 
-/// The organizations this device keeps a record of: the ones this app
-/// founded or joined. A record that cannot be read is not counted.
-pub(crate) fn kept_here<R: Runtime>(app: &AppHandle<R>) -> Result<HashSet<String>, TeamError> {
+/// The organizations this device founded, as their records say.
+pub(crate) fn founded_here<R: Runtime>(app: &AppHandle<R>) -> Result<HashSet<String>, TeamError> {
     let state = app.state::<TeamState>();
     let device = state.device()?;
     let listed = device
@@ -1257,14 +1261,16 @@ pub(crate) fn kept_here<R: Runtime>(app: &AppHandle<R>) -> Result<HashSet<String
     Ok(listed
         .into_iter()
         .filter_map(Result::ok)
+        .filter(|kept| kept.joined().founded_here())
         .map(|kept| kept.joined().organization.as_str().to_owned())
         .collect())
 }
 
-/// Forgets this device's record of `organization`, its keys and what this
-/// app held of it, when it keeps one: what deleting an organization this
-/// computer hosted leaves behind here. Nothing kept: nothing to forget.
-pub(crate) fn forget_here<R: Runtime>(
+/// Whether deleting `organization` at this computer's hub may go on: not
+/// while this device holds a membership there it did not found. Deleting
+/// must never take that away with no prompt and nothing sent to its host;
+/// the person leaves it instead.
+pub(crate) fn may_delete_here<R: Runtime>(
     app: &AppHandle<R>,
     organization: &OrgId,
 ) -> Result<(), TeamError> {
@@ -1275,8 +1281,59 @@ pub(crate) fn forget_here<R: Runtime>(
         .find(organization)
         .map_err(|_| TeamError::code(UNAVAILABLE))?;
     match kept {
-        Some(kept) => device.client.gone(&kept).map_err(TeamError::from),
+        Some(kept) if !kept.joined().founded_here() => Err(TeamError::code(NOT_ALLOWED)),
+        _ => Ok(()),
+    }
+}
+
+/// Forgets this device's record of `organization`, its keys and what this
+/// app held of it, once the hub hosts it no more, when this device founded
+/// it. A record it joined stays (`may_delete_here` let none through).
+pub(crate) fn forget_founded<R: Runtime>(
+    app: &AppHandle<R>,
+    organization: &OrgId,
+) -> Result<(), TeamError> {
+    let state = app.state::<TeamState>();
+    let device = state.device()?;
+    let kept = device
+        .organizations
+        .find(organization)
+        .map_err(|_| TeamError::code(UNAVAILABLE))?;
+    match kept {
+        Some(kept) if kept.joined().founded_here() => {
+            device.client.gone(&kept).map_err(TeamError::from)
+        }
+        Some(_) => Err(TeamError::code(NOT_ALLOWED)),
         None => Ok(()),
+    }
+}
+
+/// A hosting request this computer's hub did not do, by why.
+const HOSTING_FAILED: &str = "team_hosting_failed";
+
+/// What the window is told when this computer's hub did not do a hosting
+/// request, by the hub's code: why, as one word, when the hub said one this
+/// app knows; else that it could not be reached.
+pub(crate) fn hosting_failed(code: &str) -> TeamError {
+    let because = match code {
+        "team_route_unavailable" => "route",
+        "team_host_full" => "full",
+        "phone_hub_home_copied" => "copied",
+        "phone_hub_not_hosted" | "phone_hub_identity_absent" | "phone_hub_unsupported" => {
+            "not_hosted"
+        }
+        "phone_hub_identity_broken" => "broken",
+        "team_storage_failed" | "phone_hub_storage_failed" | "team_organization_unavailable" => {
+            "storage"
+        }
+        "team_organization_unknown" => "unknown",
+        // A backend from before the operation, or one that reads it otherwise.
+        "phone_hub_operation_unknown" | "phone_hub_request_invalid" => "update",
+        _ => return TeamError::code(UNREACHABLE),
+    };
+    TeamError {
+        because: Some(because),
+        ..TeamError::code(HOSTING_FAILED)
     }
 }
 

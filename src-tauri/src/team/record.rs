@@ -155,6 +155,18 @@ impl Progress {
 }
 
 impl Joined {
+    /// Whether this device founded the organization: its own person key is
+    /// the organization's root. Only `hosting::found` makes such a record,
+    /// and a joined record's root is its founder's key, never its own.
+    ///
+    /// Once a founder can add a second device (device-add), that device's
+    /// record will be one too without hosting here: what deletes on this
+    /// computer must then also require the record's host to be this hub, by
+    /// its server id and fingerprint (#1422).
+    pub fn founded_here(&self) -> bool {
+        self.root_key == self.person_key
+    }
+
     /// A record this keystore can keep: its keys are kept here, and it
     /// names a host and two different keys.
     fn check(&self, keystore: &Keystore) -> Result<(), RecordError> {
@@ -470,15 +482,15 @@ impl Organizations {
         Ok((next, changed))
     }
 
-    /// Forgets the record and deletes what is left of it, its keys first.
-    /// Only a record whose seal holds is forgotten: trusted state that fails
-    /// its check drops nothing. A record that is not there is `Missing`.
     /// New keys for an organization this device founds, kept in this
     /// store's keystore until a record names them or they are forgotten.
     pub(super) fn new_keys(&self) -> Result<OrganizationKeys, KeysError> {
         OrganizationKeys::generate(&self.keystore)
     }
 
+    /// Forgets the record and deletes what is left of it, its keys first.
+    /// Only a record whose seal holds is forgotten: trusted state that fails
+    /// its check drops nothing. A record that is not there is `Missing`.
     pub fn forget(&self, kept: &Kept) -> Result<(), RecordError> {
         self.forget_with(kept, |_| {})
     }
