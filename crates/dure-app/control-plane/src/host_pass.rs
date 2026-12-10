@@ -47,7 +47,8 @@ pub(crate) trait HostReader: Send {
 
     /// Whether to read this listed Agent's Host in this pass. Asked once per
     /// Agent and pass, with its checkpoint authority when it has one; the
-    /// Host of an Agent without one is never probed.
+    /// Host of an Agent without one is never probed. An Agent only the
+    /// widening lists is not offered while its authority cannot be read.
     fn wants(
         &mut self,
         state: &ServiceState,
@@ -124,11 +125,24 @@ impl HostPass {
         self.rotate(&mut agents);
         let mut targets = Vec::new();
         for agent in &agents {
-            let authority = state
+            let authority = match state
                 .store
                 .agent_checkpoint_binding_authority(&agent.agent_id)
                 .await
-                .map_err(|_| "host_pass_store_failed")?;
+            {
+                Ok(authority) => authority,
+                // An Agent only the widening lists costs only its own reading,
+                // so recovery's candidates are read as without the widening.
+                Err(error) if !agent.recovery_candidate => {
+                    eprintln!(
+                        "Dure Host pass skipped Agent {}: its checkpoint authority is unreadable: \
+                         {error}",
+                        agent.agent_id
+                    );
+                    continue;
+                }
+                Err(_) => return Err("host_pass_store_failed"),
+            };
             let wanted_by = readers
                 .iter_mut()
                 .enumerate()

@@ -182,6 +182,33 @@ impl FakeHosts {
         self.write();
     }
 
+    /// The checkpoint authority of `name` can no longer be read: its runner
+    /// principal is no identifier.
+    pub(crate) async fn corrupt_authority(&self, name: &str) {
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(self.state.store.database_path()),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE agent_checkpoint_binding_authorities SET runner_principal = '' \
+             WHERE agent_id = ?1",
+        )
+        .bind(name)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        let agent_id = AgentIdV1::new(name).unwrap();
+        assert!(
+            self.state
+                .store
+                .agent_checkpoint_binding_authority(&agent_id)
+                .await
+                .is_err()
+        );
+    }
+
     /// `hmux` prints `payload` in place of a receipt, or fails when `None`.
     pub(crate) fn print(&self, payload: Option<&str>) {
         match payload {
@@ -347,6 +374,74 @@ async fn a_widening_reader_reads_every_open_native_agent_and_recovery_still_read
     assert_eq!(recorder.last(), (true, names(&["a", "b"])));
     // Agent b fails the same way, but recovery does not cover its provider.
     assert_eq!(woken(&mut wakes), names(&["a"]));
+}
+
+#[tokio::test]
+async fn an_unreadable_authority_of_an_agent_only_the_widening_lists_skips_only_that_agent() {
+    let mut hosts = FakeHosts::new().await;
+    for (name, provider) in [("a", RECOVERING), ("b", OTHER)] {
+        hosts.add(name, provider).await;
+        hosts.show(name, usage_limit("attention-3"));
+    }
+    hosts.corrupt_authority("b").await;
+    let (wake, mut wakes) = tokio::sync::mpsc::unbounded_channel();
+    let mut recovery = crate::agent_recovery::NativeFailures::new(wake);
+    let mut recorder = Recorder::widening();
+    let mut pass = HostPass::default();
+    pass.read(
+        &hosts.state,
+        &mut [
+            &mut recovery as &mut dyn HostReader,
+            &mut recorder as &mut dyn HostReader,
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    assert_eq!(recorder.last(), (true, names(&["a"])));
+    assert_eq!(woken(&mut wakes), names(&["a"]));
+
+    // A candidate's unreadable authority still ends the pass, as it does
+    // without the widening.
+    hosts.corrupt_authority("a").await;
+    assert_eq!(
+        pass.read(
+            &hosts.state,
+            &mut [
+                &mut recovery as &mut dyn HostReader,
+                &mut recorder as &mut dyn HostReader,
+            ],
+        )
+        .await,
+        Err("host_pass_store_failed")
+    );
+    assert_eq!(recorder.last(), (false, Vec::new()));
+    assert_eq!(hosts.probes(), Vec::<Vec<String>>::new());
+}
+
+/// More Agents than one batch takes: the store lists them in pages, and the
+/// pass probes each once, in two batches.
+#[tokio::test]
+async fn more_agents_than_a_batch_are_listed_in_pages_and_probed_in_two_batches() {
+    let mut hosts = FakeHosts::new().await;
+    let every = (0..BATCH + 2)
+        .map(|index| format!("agent-{index:03}"))
+        .collect::<Vec<_>>();
+    for name in &every {
+        hosts.add(name, RECOVERING).await;
+        hosts.show(name, resting(1));
+    }
+    let (first, second) = every.split_at(BATCH as usize);
+    // Recovery's candidates, then every open native terminal Agent: here
+    // the same Agents, through both lists.
+    for mut recorder in [Recorder::default(), Recorder::widening()] {
+        HostPass::default()
+            .read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+            .await
+            .unwrap();
+        assert_eq!(hosts.probes(), [first.to_vec(), second.to_vec()]);
+        assert_eq!(recorder.last(), (true, every.clone()));
+    }
 }
 
 #[tokio::test]

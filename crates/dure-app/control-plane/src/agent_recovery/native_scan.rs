@@ -134,11 +134,14 @@ fn recoverable_failure(runtime: &AgentRuntimeState) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use dure_app::{AgentNativeTurnFailureV1, AgentRecoveryStore, AgentTurnFailureReasonV1};
+    use dure_app::{
+        AgentNativeTurnFailureV1, AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1,
+    };
 
     use super::super::target_wait::TargetFacts;
     use super::*;
     use crate::hmux_session_inspection::HmuxSessionInspection;
+    use crate::host_pass::HostPass;
     use crate::host_pass::tests::{FakeHosts, RECOVERING, resting, usage_limit};
 
     fn failure(state: serde_json::Value) -> Option<String> {
@@ -195,6 +198,24 @@ mod tests {
     async fn scan_wakes(hosts: &FakeHosts, sent: &mut BTreeSet<Episode>) -> Vec<String> {
         let (wake, mut woken) = mpsc::unbounded_channel();
         scan(&hosts.state, &wake, sent).await.unwrap();
+        drain(&mut woken)
+    }
+
+    /// One pass of a reader that lives across passes, and the Agents it
+    /// woke the owner for.
+    async fn read_with(
+        hosts: &FakeHosts,
+        failures: &mut NativeFailures,
+        woken: &mut mpsc::UnboundedReceiver<AgentIdV1>,
+    ) -> Vec<String> {
+        HostPass::default()
+            .read(&hosts.state, &mut [failures as &mut dyn HostReader])
+            .await
+            .unwrap();
+        drain(woken)
+    }
+
+    fn drain(woken: &mut mpsc::UnboundedReceiver<AgentIdV1>) -> Vec<String> {
         std::iter::from_fn(|| woken.try_recv().ok())
             .map(|agent_id| agent_id.as_str().to_owned())
             .collect()
@@ -233,11 +254,9 @@ mod tests {
         assert_eq!(scan_wakes(&hosts, &mut sent).await, NOBODY);
     }
 
-    #[tokio::test]
-    async fn an_unfinished_attempt_wakes_the_owner_unprobed_until_the_owner_watches_its_host() {
-        let mut hosts = FakeHosts::new().await;
-        let agent_id = hosts.add("a", RECOVERING).await;
-        hosts.show("a", usage_limit("attention-3"));
+    /// The owner's attempt for a usage limit `a` reached at `attention-3`,
+    /// before it settles.
+    async fn unfinished_attempt(hosts: &FakeHosts, agent_id: &AgentIdV1) -> String {
         let failure = AgentNativeTurnFailureV1 {
             terminal_epoch: "a-terminal".into(),
             attention_id: "attention-3".into(),
@@ -249,16 +268,16 @@ mod tests {
         hosts
             .state
             .store
-            .prepare_agent_recovery(&agent_id, 300, Some(&failure))
+            .prepare_agent_recovery(agent_id, 300, Some(&failure))
             .await
             .unwrap()
-            .unwrap();
-        let mut sent = BTreeSet::new();
-        assert_eq!(scan_wakes(&hosts, &mut sent).await, ["a"]);
-        assert_eq!(hosts.probes(), Vec::<Vec<String>>::new());
+            .unwrap()
+            .attempt_id()
+            .to_owned()
+    }
 
-        // The owner waits on the Host as it saw it: only a change wakes it.
-        hosts.show("a", resting(3));
+    /// The owner waits on the Host of `a` as it saw it at `revision`.
+    fn watch(hosts: &FakeHosts, agent_id: &AgentIdV1, revision: u32) {
         let seen: HmuxSessionInspection = serde_json::from_value(serde_json::json!({
             "schema_version": 1,
             "session_id": "a-session",
@@ -273,17 +292,62 @@ mod tests {
             "terminal_epoch": "a-terminal",
             "output_seq": "9",
             "health": "healthy",
-            "agentRuntimeState": resting(3),
+            "agentRuntimeState": resting(revision),
         }))
         .unwrap();
         hosts.state.native_recovery_watches.wait(
-            &agent_id,
+            agent_id,
             "a-terminal",
             Some((&seen, TargetFacts::of(&seen, true))),
         );
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_attempt_wakes_the_owner_unprobed_until_the_owner_watches_its_host() {
+        let mut hosts = FakeHosts::new().await;
+        let agent_id = hosts.add("a", RECOVERING).await;
+        hosts.show("a", usage_limit("attention-3"));
+        unfinished_attempt(&hosts, &agent_id).await;
+        let mut sent = BTreeSet::new();
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, ["a"]);
+        assert_eq!(hosts.probes(), Vec::<Vec<String>>::new());
+
+        // The owner waits on the Host as it saw it: only a change wakes it.
+        hosts.show("a", resting(3));
+        watch(&hosts, &agent_id, 3);
         assert_eq!(scan_wakes(&hosts, &mut sent).await, NOBODY);
         assert_eq!(hosts.probes(), [["a"]]);
         hosts.show("a", resting(4));
         assert_eq!(scan_wakes(&hosts, &mut sent).await, ["a"]);
+    }
+
+    /// A pass forgets which Agents it watched: once the attempt settled, a
+    /// failure of the same Agent is an episode like any other.
+    #[tokio::test]
+    async fn an_agent_watched_in_one_pass_is_read_for_failures_once_its_attempt_settled() {
+        let mut hosts = FakeHosts::new().await;
+        let agent_id = hosts.add("a", RECOVERING).await;
+        hosts.show("a", resting(3));
+        let attempt_id = unfinished_attempt(&hosts, &agent_id).await;
+        watch(&hosts, &agent_id, 3);
+        let (wake, mut woken) = mpsc::unbounded_channel();
+        let mut failures = NativeFailures::new(wake);
+        assert_eq!(read_with(&hosts, &mut failures, &mut woken).await, NOBODY);
+
+        hosts
+            .state
+            .store
+            .stop_agent_recovery(&attempt_id, &AgentRecoveryStopV1::Superseded)
+            .await
+            .unwrap();
+        hosts.state.native_recovery_watches.settle(&agent_id);
+        hosts.show("a", usage_limit("attention-4"));
+        assert_eq!(read_with(&hosts, &mut failures, &mut woken).await, ["a"]);
+        assert_eq!(read_with(&hosts, &mut failures, &mut woken).await, NOBODY);
+        assert!(failures.sent.contains(&(
+            agent_id,
+            "a-terminal".to_owned(),
+            "attention-4".to_owned()
+        )));
     }
 }
