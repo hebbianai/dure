@@ -10,6 +10,7 @@ mod admit;
 mod agents;
 mod asked;
 mod audit;
+mod channel_members;
 mod command;
 mod decide;
 mod deliver;
@@ -40,6 +41,7 @@ mod staged;
 mod watch;
 
 pub use audit::AuditPage;
+pub use channel_members::{ChannelMember, ChannelMembersPage};
 pub use command::{
     Acting, Caller, Change, Command, Effect, Outcome, Refusal, Reply, Settlement, Why,
 };

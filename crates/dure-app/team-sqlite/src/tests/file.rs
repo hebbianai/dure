@@ -746,6 +746,28 @@ async fn a_freeze_from_before_its_number_is_the_first() {
     assert_eq!(frozen.expect("looked up"), (true, 1));
 }
 
+/// A file of version 8 knows whom an audit entry is about and has no freeze
+/// number yet: its freeze opens as the first, as one of version 7 does.
+#[tokio::test]
+async fn a_freeze_of_a_file_of_version_8_is_the_first() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let runner = Runner::default();
+    let store = harbor_run_by(&directory, &runner).await;
+    assert!(frozen_by_its_host(&store).await);
+    store.close().await.expect("closed");
+    alter(
+        &directory,
+        "ALTER TABLE organization DROP COLUMN freeze;
+         PRAGMA user_version = 8;",
+    );
+
+    let store = TeamStore::open(directory.path(), org(HARBOR), runner.ports())
+        .await
+        .expect("opened");
+    let frozen = look(&store, |facts| (facts.frozen(), facts.freezes())).await;
+    assert_eq!(frozen.expect("looked up"), (true, 1));
+}
+
 /// A file of version 6 holds an organization that was never frozen, and its
 /// host can freeze it once it is opened.
 #[tokio::test]

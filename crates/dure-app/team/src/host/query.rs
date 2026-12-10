@@ -3,6 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::audit::AuditPage;
+use super::channel_members::ChannelMembersPage;
 use super::directory::Place;
 use super::entries::MembersPage;
 use super::files::fetch;
@@ -52,6 +53,15 @@ pub enum Query {
     },
     /// Who asked to join with an invite of the caller's own, and waits.
     PendingJoins {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<PrincipalId>,
+        limit: usize,
+    },
+    /// Who is in a conversation: those with a row of their own there who
+    /// may still read it, in principal id order after `after`. Asked only by
+    /// whoever may read it.
+    ChannelMembers {
+        conversation: ResourceId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<PrincipalId>,
         limit: usize,
@@ -130,6 +140,7 @@ pub enum Answer {
     Hello(Box<Hello>),
     Members(MembersPage),
     PendingJoins(PendingJoinsPage),
+    ChannelMembers(ChannelMembersPage),
     Messages(MessagePage),
     Granted(Vec<Action>),
     Watched(Watched),
@@ -261,6 +272,18 @@ pub(super) fn answer_framed(
         Query::PendingJoins { after, limit } => host
             .pending_joins_page(&actor, &caller.context, after.as_ref(), *limit)
             .map(Answer::PendingJoins),
+        Query::ChannelMembers {
+            conversation,
+            after,
+            limit,
+        } => {
+            // Before anything of the conversation is looked up: whoever may
+            // not read it is told the same whether or not it exists.
+            read(host, &actor, caller, conversation)?;
+            let now_ms = caller.context.now_ms;
+            host.channel_members(conversation, after.as_ref(), *limit, now_ms)
+                .map(Answer::ChannelMembers)
+        }
         Query::Timeline {
             conversation,
             range,

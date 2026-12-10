@@ -807,6 +807,12 @@ fn a_window_reads_conversations_their_messages_and_what_it_may_do_and_nothing_el
         })),
         Ok(true)
     );
+    assert_eq!(
+        read(json!({
+            "read": "channel_members", "conversation": "general", "after": "prn-mina", "limit": 50
+        })),
+        Ok(true)
+    );
     // A search mixes conversations; the rest is the app's own or a host's.
     for document in [
         json!({ "read": "search", "text": "x", "limit": 5 }),

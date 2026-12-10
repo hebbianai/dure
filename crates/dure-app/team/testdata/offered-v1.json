@@ -13,6 +13,7 @@
     "watch.v1",
     "signatures.v1",
     "limits.v1",
-    "moderation.v1"
+    "moderation.v1",
+    "conversations.members.v1"
   ]
 }
