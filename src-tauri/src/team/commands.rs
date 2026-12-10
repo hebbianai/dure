@@ -13,7 +13,7 @@
 //! windows of the `team` capability reach them. A window's watches end when
 //! its page loads again or the window closes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1243,6 +1243,22 @@ pub(crate) fn found_here<R: Runtime>(
             Err(TeamError::code(NOT_FOUNDED))
         }
     }
+}
+
+/// The organizations this device keeps a record of: the ones this app
+/// founded or joined. A record that cannot be read is not counted.
+pub(crate) fn kept_here<R: Runtime>(app: &AppHandle<R>) -> Result<HashSet<String>, TeamError> {
+    let state = app.state::<TeamState>();
+    let device = state.device()?;
+    let listed = device
+        .organizations
+        .list()
+        .map_err(|_| TeamError::code(UNAVAILABLE))?;
+    Ok(listed
+        .into_iter()
+        .filter_map(Result::ok)
+        .map(|kept| kept.joined().organization.as_str().to_owned())
+        .collect())
 }
 
 /// Forgets this device's record of `organization`, its keys and what this
