@@ -136,6 +136,7 @@ fn quiet_ports() -> Ports {
         cursors: Box::new(PlainCursors),
         route: route(),
         features: FEATURES,
+        test_keys: false,
     }
 }
 
@@ -1072,4 +1073,35 @@ async fn a_creation_made_again_takes_the_place_it_held() {
     host.create(asked, founding()).await.unwrap().unwrap();
     assert_eq!(host.list().await.unwrap().len(), super::host::MAX_HOSTED);
     host.close().await;
+}
+
+/// A founder whose keys are in a plain file seals Harbor only on a host
+/// started for a test (D0 section 7, ruling 12). On any other host what her
+/// device signs proves nothing, and the seal, which needs her presence, is
+/// refused.
+#[tokio::test]
+async fn a_founder_with_keys_in_a_file_seals_only_on_a_host_that_takes_test_keys() {
+    for test_keys in [false, true] {
+        let dure_home = tempfile::tempdir().unwrap();
+        let lock = host_lock(dure_home.path());
+        let home = TeamHome::in_dure_home(dure_home.path());
+        let host = TeamHost::open(home, &lock, fixed(NOW)).with_test_keys(test_keys);
+        host.set_route(Some(route())).await;
+        let mut seeds = Seeds::default();
+        let mut founding = signing_founding(&mut seeds);
+        founding.root.keystore_class = KeystoreClass::new(KeystoreClass::FILE).expect("a class");
+        let created = host.create(client(), founding.clone()).await;
+        let created = created.expect("hosted").expect("founded");
+        let sealed = sealing(&created, &founding, &seeds, true);
+        let sealed = host.seal(&created.organization, sealed).await.unwrap();
+        let expected = if test_keys {
+            Ok(dure_team::host::Reply::Done)
+        } else {
+            Err(Refusal::from(
+                dure_team::policy::DenyReason::NeedsAttestation,
+            ))
+        };
+        assert_eq!(sealed, expected, "test keys {test_keys}");
+        host.close().await;
+    }
 }
