@@ -268,7 +268,9 @@ fn pages_hold_fifty_and_go_on_from_next() {
     let mut listed = Vec::new();
     let mut after = None;
     let mut pages = 0;
-    loop {
+    // 122 rows, fifty looked at a page: a list that goes on longer never
+    // moves on from its cursor.
+    while pages < 10 {
         let answered = page(world.ask("prn-mina", members_of("crowd", after.clone(), 1_000)));
         assert!(answered.members.len() <= MAX_PAGE_ITEMS);
         listed.extend(answered.members.into_iter().map(|member| member.principal));
@@ -282,7 +284,6 @@ fn pages_hold_fifty_and_go_on_from_next() {
     expected.push(principal("prn-mina"));
     expected.sort();
     assert_eq!(listed, expected);
-    // 122 rows, fifty looked at a page.
     assert_eq!(pages, 3);
 }
 
