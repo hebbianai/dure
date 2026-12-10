@@ -26,6 +26,8 @@ function calls(
 		leave: vi.fn(async () => null),
 		phones: vi.fn(async () => []),
 		space: vi.fn(async () => ({})),
+		freeze: vi.fn(async () => null),
+		unfreeze: vi.fn(async () => null),
 		...overrides,
 	};
 }
@@ -240,12 +242,14 @@ describe("createWorkspaceHalf", () => {
 		});
 	});
 
-	it("has no freeze to ask until the hub has one", async () => {
-		const half = createWorkspaceHalf(calls(), vi.fn());
-		expect(await half.actions.freeze("org-1")).toEqual({
-			taken: false,
-			notice: { reason: "hosting.update" },
-		});
+	it("freezes and unfreezes through this computer's hub, and reads the hosted list again", async () => {
+		const made = calls();
+		const half = createWorkspaceHalf(made, vi.fn());
+		expect(await half.actions.freeze("org-1")).toEqual({ taken: true });
+		expect(made.freeze).toHaveBeenCalledWith("org-1");
+		expect(await half.actions.unfreeze("org-1")).toEqual({ taken: true });
+		expect(made.unfreeze).toHaveBeenCalledWith("org-1");
+		await vi.waitFor(() => expect(made.hosted).toHaveBeenCalledTimes(2));
 	});
 
 	it("lands only the newest reading of the hosted list", async () => {

@@ -42,6 +42,8 @@ export function createTauriWorkspaceCalls(): TeamWorkspaceCalls {
 		create: (name, displayName) => invoke<unknown>("hub_team_create", { name, displayName }),
 		hosted: () => invoke<unknown>("hub_team_list"),
 		deleteHosted: (organization) => invoke<unknown>("hub_team_delete", { organization }),
+		freeze: (organization) => invoke<unknown>("hub_team_freeze", { organization }),
+		unfreeze: (organization) => invoke<unknown>("hub_team_unfreeze", { organization }),
 		removeMember: (organization, principal) =>
 			call("remove_member", { organization, principal }),
 		leave: (organization) => call("leave", { organization }),
