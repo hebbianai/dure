@@ -123,25 +123,6 @@ fn features_with(team_link: bool) -> Vec<&'static str> {
     features
 }
 
-/// Listed beside [`FEATURES`] while the team organizations' link may start
-/// here ([`starts_team_link`]). The app shows the team space, and the ways
-/// into it, only then: one switch, so nothing shows that cannot work yet,
-/// and turning the link on brings everything in at once.
-pub(crate) const TEAM_LINK: &str = "team_link.v1";
-
-/// What `phone_hub.status` lists now.
-fn features() -> Vec<&'static str> {
-    features_with(starts_team_link())
-}
-
-fn features_with(team_link: bool) -> Vec<&'static str> {
-    let mut features = FEATURES.to_vec();
-    if team_link {
-        features.push(TEAM_LINK);
-    }
-    features
-}
-
 const STATUS: &str = "phone_hub.status";
 const ENABLE: &str = "phone_hub.enable";
 const DISABLE: &str = "phone_hub.disable";
