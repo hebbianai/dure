@@ -29,6 +29,8 @@ use std::time::Duration;
 struct Pushes {
     sent: Mutex<Vec<(String, Value)>>,
     status: AtomicU16,
+    /// While set, each alert waits for a word on it before it is answered.
+    gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl Pushes {
@@ -61,6 +63,9 @@ impl PushHttp for Pushes {
         let message: Value = serde_json::from_slice(&message).unwrap();
         if message["event"].is_null() {
             return Ok(Answer::from(200));
+        }
+        if let Some(gate) = &*self.gate.lock().unwrap() {
+            gate.recv_timeout(Duration::from_secs(10)).unwrap();
         }
         let token = message["subscription"]["token"].as_str().unwrap();
         self.sent
@@ -101,6 +106,7 @@ impl Watched {
         let pushes = Arc::new(Pushes {
             sent: Mutex::default(),
             status: AtomicU16::new(202),
+            gate: Mutex::default(),
         });
         let push =
             PushService::reached_through(Some("https://push.invalid/v1/".into()), pushes.clone());
@@ -169,6 +175,12 @@ impl Watched {
 
     /// One pass, once the watch dealt with it.
     async fn read(&mut self) {
+        self.read_on().await;
+        self.watch.settled().await;
+    }
+
+    /// One pass, which the watch may still be dealing with.
+    async fn read_on(&mut self) {
         self.pass
             .read(
                 &self.hosts.state,
@@ -176,7 +188,6 @@ impl Watched {
             )
             .await
             .unwrap();
-        self.watch.settled().await;
     }
 
     /// The backend is replaced: its hub closes, and hosts again from its home.
@@ -484,6 +495,66 @@ async fn a_host_that_does_not_answer_removes_nothing() {
         .unwrap();
     assert_eq!(watched.pass().await, []);
     assert_eq!(owner.heard("a-session"), None);
+}
+
+/// A pass that cannot read an agent's binding does not know which session it
+/// is bound to: what the watch heard of it is kept, and an agent it could
+/// not read in its first complete pass keeps its first look. Once they can be
+/// read again, nothing old is told late (change 5).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_whose_binding_cannot_be_read_keeps_what_was_heard() {
+    let mut watched = Watched::hosting().await;
+    watched.phone("aa", PushPreference::All);
+    for name in ["a", "b"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    watched.hosts.show("a", state("e1", 2, None));
+    watched.hosts.show("b", state("e1", 4, None));
+    watched.hosts.corrupt_authority("b").await;
+    assert_eq!(watched.pass().await, []);
+    watched.hosts.corrupt_authority("a").await;
+    assert_eq!(watched.pass().await, []);
+    assert!(watched.alerting().owner.heard("a-session").is_some());
+
+    for name in ["a", "b"] {
+        watched.hosts.mend_authority(name).await;
+    }
+    assert_eq!(watched.pass().await, []);
+    watched.hosts.show("a", state("e1", 3, None));
+    watched.hosts.show("b", state("e1", 5, None));
+    assert_eq!(
+        watched.pass().await,
+        [
+            alert("done", "a", "e1:turn:3"),
+            alert("done", "b", "e1:turn:5")
+        ]
+    );
+}
+
+/// While its task still raises what one pass read, the watch sits the next
+/// pass out: what it is handed never piles up behind a slow push service.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_watch_sits_a_pass_out_while_it_still_raises_the_last() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    let _ = watched.hosts.probes();
+    let (open, gate) = std::sync::mpsc::channel();
+    *watched.pushes.gate.lock().unwrap() = Some(gate);
+    watched.read_on().await;
+    assert_eq!(watched.hosts.probes(), [["a"]]);
+    watched.read_on().await;
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+
+    open.send(()).unwrap();
+    watched.watch.settled().await;
+    *watched.pushes.gate.lock().unwrap() = None;
+    assert_eq!(
+        watched.pushes.take(),
+        [alert("approval", "a", "e1:attention:attention-1")]
+    );
+    assert_eq!(watched.pass().await, []);
+    assert_eq!(watched.hosts.probes(), [["a"]]);
 }
 
 /// A wait the agent was answered on between two passes was never read, and

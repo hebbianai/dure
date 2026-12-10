@@ -8,13 +8,17 @@
 //! here: a restart reads again and compares again.
 //!
 //! The pass reads without waiting and raising waits for the push service, so
-//! the reader hands what it is given, in order, to a task of its own.
+//! the reader hands what it is given, in order, to a task of its own. While
+//! that task is still on one pass, the watch sits the next out: what it is
+//! handed never piles up behind a slow push service, and is never older than
+//! a pass.
 //!
 //! Dark until the switch: it runs only in a debug build whose runner asked for
 //! it (`raises_alerts`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentRecoveryStore as _, DomainStore as _,
@@ -29,7 +33,7 @@ use hmux_session_protocol::{AgentApprovalRequest, AgentRuntimeAttention, AgentRu
 use serde::Deserialize as _;
 use tokio::sync::mpsc;
 
-use super::alerts::{FirstLook, now_ms};
+use super::alerts::{FirstLook, WatchPass, now_ms};
 use super::{Alerting, raises_alerts};
 use crate::agent_manager::{self, RowManager};
 use crate::agent_spawn_parents::{self, RunParent};
@@ -52,6 +56,8 @@ pub(crate) struct AlertWatch {
     opted_in: bool,
     /// Whether it runs in this pass.
     runs: bool,
+    /// The task has not ended the last pass it was told.
+    behind: Arc<AtomicBool>,
     told: mpsc::UnboundedSender<Told>,
 }
 
@@ -59,8 +65,13 @@ pub(crate) struct AlertWatch {
 enum Told {
     /// A pass starts, with the hub it raises through while the watch runs.
     Begin(Option<Alerting>),
-    /// The pass listed the agent bound to this session.
-    Listed(String),
+    /// The pass listed `agent`, bound to the session `key`.
+    Listed {
+        key: String,
+        agent: AgentIdV1,
+    },
+    /// The pass listed `agent` and could not read its binding.
+    Unread(AgentIdV1),
     Read(Box<Shown>),
     End {
         complete: bool,
@@ -139,19 +150,21 @@ impl AlertWatch {
 
     fn start(state: &ServiceState, opted_in: bool, now_ms: Clock) -> Self {
         let (told, heard) = mpsc::unbounded_channel();
+        let behind = Arc::new(AtomicBool::new(false));
         let watch = Watch {
             store: Arc::clone(&state.store),
             hmux: state.hmux_identity.clone(),
             now_ms,
             alerting: None,
-            listed: BTreeSet::new(),
-            read: BTreeSet::new(),
+            pass: WatchPass::default(),
             signing_out: HashMap::new(),
+            behind: Arc::clone(&behind),
         };
         tokio::spawn(watch.run(heard));
         Self {
             opted_in,
             runs: false,
+            behind,
             told,
         }
     }
@@ -167,14 +180,20 @@ impl AlertWatch {
 
 impl HostReader for AlertWatch {
     /// It runs while the hub hosts a home of its own that a paired phone
-    /// takes alerts from, and then reads every open terminal agent.
+    /// takes alerts from, and then reads every open terminal agent. It sits
+    /// the pass out while its task is still on the last one.
     fn widens(&mut self, state: &ServiceState) -> bool {
+        if self.behind.load(Ordering::Acquire) {
+            self.runs = false;
+            return false;
+        }
         let alerting = self
             .opted_in
             .then(|| state.phone_hub.alerting())
             .flatten()
             .filter(Alerting::reaches_a_phone);
         self.runs = alerting.is_some();
+        self.behind.store(self.runs, Ordering::Release);
         let _ = self.told.send(Told::Begin(alerting));
         self.runs
     }
@@ -182,16 +201,23 @@ impl HostReader for AlertWatch {
     fn wants(
         &mut self,
         _: &ServiceState,
-        _: &NativeTerminalAgentV1,
+        agent: &NativeTerminalAgentV1,
         authority: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool {
         let Some(authority) = authority.filter(|_| self.runs) else {
             return false;
         };
-        let _ = self
-            .told
-            .send(Told::Listed(authority.binding.session_id.clone()));
+        let _ = self.told.send(Told::Listed {
+            key: authority.binding.session_id.clone(),
+            agent: agent.agent_id.clone(),
+        });
         true
+    }
+
+    fn unread(&mut self, _: &ServiceState, agent: &NativeTerminalAgentV1) {
+        if self.runs {
+            let _ = self.told.send(Told::Unread(agent.agent_id.clone()));
+        }
     }
 
     fn read(&mut self, _: &ServiceState, reading: &HostReading) {
@@ -214,12 +240,13 @@ struct Watch {
     now_ms: Clock,
     /// The hub this pass raises through, while the watch runs.
     alerting: Option<Alerting>,
-    /// The agents this pass listed and read, by phone key.
-    listed: BTreeSet<String>,
-    read: BTreeSet<String>,
+    /// What this pass went through so far.
+    pass: WatchPass,
     /// For each agent at a sign-in recovery lists and has not taken: that
     /// episode, and when the watch first saw it.
     signing_out: HashMap<String, (String, u64)>,
+    /// Cleared as each pass ends here.
+    behind: Arc<AtomicBool>,
 }
 
 impl Watch {
@@ -227,11 +254,19 @@ impl Watch {
         while let Some(told) = told.recv().await {
             match told {
                 Told::Begin(alerting) => self.begin(alerting),
-                Told::Listed(key) => {
-                    self.listed.insert(key);
+                Told::Listed { key, agent } => {
+                    self.pass.bound.insert(key);
+                    self.pass.agents.insert(agent);
+                }
+                Told::Unread(agent) => {
+                    self.pass.agents.insert(agent);
+                    self.pass.binding_unread = true;
                 }
                 Told::Read(shown) => self.look(*shown).await,
-                Told::End { complete } => self.end(complete).await,
+                Told::End { complete } => {
+                    self.end(complete).await;
+                    self.behind.store(false, Ordering::Release);
+                }
                 #[cfg(test)]
                 Told::Settled(settled) => {
                     let _ = settled.send(());
@@ -259,20 +294,18 @@ impl Watch {
             }
         }
         self.alerting = alerting;
-        self.listed.clear();
-        self.read.clear();
+        self.pass = WatchPass::default();
     }
 
     async fn end(&mut self, complete: bool) {
+        let pass = std::mem::take(&mut self.pass);
         let Some(alerting) = &self.alerting else {
             return;
         };
-        let listed = std::mem::take(&mut self.listed);
-        if complete {
-            self.signing_out.retain(|key, _| listed.contains(key));
+        if complete && !pass.binding_unread {
+            self.signing_out.retain(|key, _| pass.bound.contains(key));
         }
-        let read = std::mem::take(&mut self.read);
-        alerting.owner.end_pass(complete, listed, read).await;
+        alerting.owner.end_pass(complete, pass).await;
     }
 
     /// Tell the person what `shown` is due to tell, once. What was heard is
@@ -283,9 +316,9 @@ impl Watch {
             return;
         };
         let owner = &alerting.owner;
-        self.read.insert(shown.key.clone());
+        self.pass.read.insert(shown.key.clone());
         let known = owner.heard(&shown.key);
-        let first = owner.first_look(&shown.key);
+        let first = owner.first_look(&shown.agent_id);
         let (mut due, mut heard) = compare(&shown.reading, known.as_ref(), first);
         if due
             .as_ref()
@@ -299,7 +332,7 @@ impl Watch {
             (due, heard) = compare(&reading, known.as_ref(), first);
         }
         let Some(episode) = due else {
-            owner.hear(&shown.key, heard);
+            owner.hear(&shown.key, &shown.agent_id, heard);
             return;
         };
         let event_id = episode.event_id(
@@ -308,7 +341,7 @@ impl Watch {
         );
         // The screen told it first.
         if owner.was_sent(&event_id) {
-            owner.hear(&shown.key, heard);
+            owner.hear(&shown.key, &shown.agent_id, heard);
             return;
         }
         let occasion = match episode.kind {
@@ -353,7 +386,7 @@ impl Watch {
             Raised::Failed(_) | Raised::NotHosted => false,
         };
         if dealt_with {
-            owner.hear(&shown.key, heard);
+            owner.hear(&shown.key, &shown.agent_id, heard);
         }
     }
 

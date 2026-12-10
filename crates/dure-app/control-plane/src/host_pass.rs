@@ -52,13 +52,19 @@ pub(crate) trait HostReader: Send {
     /// Whether to read this listed Agent's Host in this pass. Asked once per
     /// Agent and pass, with its checkpoint authority when it has one; the
     /// Host of an Agent without one is never probed. An Agent only the
-    /// widening lists is not offered while its authority cannot be read.
+    /// widening lists is not offered while its authority cannot be read: it
+    /// goes to [`HostReader::unread`] instead.
     fn wants(
         &mut self,
         state: &ServiceState,
         agent: &NativeTerminalAgentV1,
         authority: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool;
+
+    /// The pass skips this Agent, which only the widening lists, because its
+    /// authority cannot be read: which session it is bound to is not known
+    /// in this pass.
+    fn unread(&mut self, _state: &ServiceState, _agent: &NativeTerminalAgentV1) {}
 
     /// What the Host of an Agent this reader wanted shows now. A Host that
     /// does not answer gives no reading.
@@ -146,6 +152,9 @@ impl HostPass {
                          {error}",
                         agent.agent_id
                     );
+                    for reader in readers.iter_mut() {
+                        reader.unread(state, agent);
+                    }
                     continue;
                 }
                 Err(_) => return Err("host_pass_store_failed"),

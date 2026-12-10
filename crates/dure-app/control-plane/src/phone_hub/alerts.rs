@@ -13,6 +13,7 @@
 //! how the watch first compares an agent ([`FirstLook`]).
 
 use crate::private_record;
+use dure_app::AgentIdV1;
 use dure_hub_protocol::push::PushKind;
 use dure_phone_hub::alerts::{
     AgentFacts, Alert, AlertRules, Held, MAX_EVENT_ID_BYTES, Producer, Raised, held_by_rules,
@@ -184,14 +185,30 @@ pub(crate) enum FirstLook {
     WaitsOnly,
 }
 
-/// The watch's first look at each agent since it started reading here.
+/// The watch's first look at each agent since it started reading here, by
+/// agent: the session an agent is bound to may change meanwhile, or be
+/// unreadable in a pass.
 struct Look {
     kind: FirstLook,
     /// `None` until the watch's first complete pass ends. Then the agents
     /// that pass listed and the watch did not hear, still owed a first look.
-    owed: Option<BTreeSet<String>>,
+    owed: Option<BTreeSet<AgentIdV1>>,
     /// Until then, the agents the watch heard.
-    heard: BTreeSet<String>,
+    heard: BTreeSet<AgentIdV1>,
+}
+
+/// What one pass of the watch went through.
+#[derive(Default)]
+pub(crate) struct WatchPass {
+    /// The sessions the agents it listed are bound to now: their phone keys.
+    pub(crate) bound: BTreeSet<String>,
+    /// Every agent it listed, with those whose binding could not be read.
+    pub(crate) agents: BTreeSet<AgentIdV1>,
+    /// Some listed agent's binding could not be read, so which sessions are
+    /// bound now is not known in full.
+    pub(crate) binding_unread: bool,
+    /// The phone keys of the agents it read.
+    pub(crate) read: BTreeSet<String>,
 }
 
 impl Look {
@@ -512,12 +529,12 @@ impl AlertOwner {
         self.state().watched = None;
     }
 
-    /// How the watch compares the agent `key` now.
-    pub(crate) fn first_look(&self, key: &str) -> FirstLook {
+    /// How the watch compares `agent` now.
+    pub(crate) fn first_look(&self, agent: &AgentIdV1) -> FirstLook {
         let state = self.state();
         let owed = match &state.look.owed {
-            None => !state.look.heard.contains(key),
-            Some(owed) => owed.contains(key),
+            None => !state.look.heard.contains(agent),
+            Some(owed) => owed.contains(agent),
         };
         if owed {
             state.look.kind
@@ -535,18 +552,18 @@ impl AlertOwner {
         })
     }
 
-    /// The watch heard `heard` of the agent `key`. It is written with the
-    /// record's next change, or as the pass ends.
-    pub(crate) fn hear(&self, key: &str, heard: Heard) {
+    /// The watch heard `heard` of `agent`, bound to the session `key`. It is
+    /// written with the record's next change, or as the pass ends.
+    pub(crate) fn hear(&self, key: &str, agent: &AgentIdV1, heard: Heard) {
         let now = (self.now_ms)();
         let mut state = self.state();
         let look = &mut state.look;
         match &mut look.owed {
             None => {
-                look.heard.insert(key.to_string());
+                look.heard.insert(agent.clone());
             }
             Some(owed) => {
-                owed.remove(key);
+                owed.remove(agent);
             }
         }
         let same = state.record.agents.get(key).is_some_and(|known| {
@@ -577,23 +594,23 @@ impl AlertOwner {
         self.state().record.sent.iter().any(|sent| sent == event_id)
     }
 
-    /// The watch ended a pass that listed the agents `listed` and read
-    /// `read`. A complete one names the agents the watch decides for, drops
-    /// what was heard of a session no listed agent is bound to now, and ends
-    /// the first look of every agent it listed. A Host that did not answer
-    /// keeps what was heard of its agent.
-    pub(crate) async fn end_pass(
-        self: &Arc<Self>,
-        complete: bool,
-        listed: BTreeSet<String>,
-        read: BTreeSet<String>,
-    ) {
+    /// The watch ended `pass`. A complete one names the agents the watch
+    /// decides for, drops what was heard of a session no listed agent is
+    /// bound to now, and ends the first look of every agent it listed. A
+    /// Host that did not answer keeps what was heard of its agent, and a
+    /// binding that could not be read keeps everything.
+    pub(crate) async fn end_pass(self: &Arc<Self>, complete: bool, pass: WatchPass) {
         {
             let now = (self.now_ms)();
             let mut state = self.state();
             if complete {
                 let before = state.record.agents.len();
-                state.record.agents.retain(|key, _| listed.contains(key));
+                if !pass.binding_unread {
+                    state
+                        .record
+                        .agents
+                        .retain(|key, _| pass.bound.contains(key));
+                }
                 if state.record.agents.len() != before {
                     state.unwritten = true;
                 }
@@ -601,13 +618,13 @@ impl AlertOwner {
                 match &mut look.owed {
                     None => {
                         let heard = std::mem::take(&mut look.heard);
-                        look.owed = Some(listed.difference(&heard).cloned().collect());
+                        look.owed = Some(pass.agents.difference(&heard).cloned().collect());
                     }
-                    Some(owed) => owed.retain(|key| listed.contains(key)),
+                    Some(owed) => owed.retain(|agent| pass.agents.contains(agent)),
                 }
                 state.seed = false;
                 state.current_at_ms = Some(now);
-                state.watched = Some(read);
+                state.watched = Some(pass.read);
             }
             state.record = std::mem::take(&mut state.record).capped();
             if !state.unwritten {
