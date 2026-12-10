@@ -12,7 +12,7 @@ import type {
 	TeamReply,
 } from "@/lib/team/client/contract";
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
-import type { TeamClient } from "@/lib/team/client/teamClient";
+import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
 import {
 	applyWatched,
 	emptyWorkspace,
@@ -354,6 +354,20 @@ export function createTeamClientStore(
 		// have settled one kept: what is kept is read again.
 		if (reply === undefined || "refused" in reply || state.workspaces.get(organization)?.unsent.length)
 			void readUnsent(organization);
+		return outcomeOf(reply);
+	};
+	/** A take-down's outcome, as the view takes it. */
+	const takeDown = async (organization: OrganizationId, message: TeamShownMessage): Promise<TeamOutcome> => {
+		try {
+			return outcomeOf(await client.takeDown(organization, message));
+		} catch {
+			return outcomeOf(undefined);
+		}
+	};
+	/** A change's outcome from its reply, its refusal, or no answer. */
+	const outcomeOf = (
+		reply: TeamReply | TeamRefused | undefined,
+	): TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }> => {
 		if (reply === undefined) return { taken: false, notice: UNREACHABLE.refused };
 		if ("refused" in reply) return { taken: false, notice: reply.refused };
 		if (reply.reply === "conversation") return { taken: true, conversation: reply.id };
@@ -496,6 +510,7 @@ export function createTeamClientStore(
 			);
 		},
 		send,
+		takeDown,
 		/** The person read the conversation up to `seq`: shown at once, and
 		 * told the host at most once per interval, never from a hidden
 		 * window. */

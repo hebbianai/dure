@@ -147,6 +147,8 @@ export function createTauriTeamClient(): TeamClient {
 		tryAllAgain: (organization) => settled(call<unknown>("try_all_again", { organization }), readAgain),
 		resetMemory: (organization) =>
 			settled(call<unknown>("reset_memory", { organization }), () => ({ reply: "done" as const })),
+		takeDown: (organization, { conversation, seq, thread, target }) =>
+			settled(call<unknown>("take_down", { organization, conversation, seq, thread, target }), readReplied),
 		hello: (organization) =>
 			settled(call<unknown>("hello", { organization }), (value) => {
 				const name = record(value)?.name;

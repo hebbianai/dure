@@ -1291,6 +1291,7 @@ impl DeviceClient {
 
     /// This organization's memory in this process, read on first use.
     pub(super) fn memory(&self, kept: &Kept) -> Result<Arc<Mutex<Memory>>, Failed> {
+        debug_assert!(!kept.is_joining(), "a join holds no messages");
         let mut all = lock(&self.home.held);
         Ok(Arc::clone(all.entry(kept.id().to_owned()).or_default()))
     }

@@ -141,10 +141,20 @@ describe("the team client store over a fake host", () => {
 			tryAllAgain: async () => {
 				throw new Error("offline");
 			},
+			takeDown: async () => {
+				throw new Error("offline");
+			},
 			watch: () => () => {},
 		};
 		const cut = createTeamClientStore(offline);
 		await cut.start();
+		expect(
+			await cut.takeDown("org-studio", {
+				conversation: "cnv-design",
+				seq: 1,
+				target: { author: "prn-ray", clientId: "c-1" },
+			}),
+		).toEqual({ taken: false, notice: { reason: "unavailable" } });
 		expect(await cut.send("org-studio", { do: "react", conversation: "cnv-design", seq: 1, emoji: "👍", on: true })).toEqual({
 			taken: false,
 			notice: { reason: "unavailable" },
@@ -452,6 +462,36 @@ describe("what a change names", () => {
 		// One the view does not show is not sent at all.
 		expect(await actions.remove("cnv-design", 99)).toEqual({ taken: false, notice: { reason: "unknown_message" } });
 		expect(sent).toHaveLength(3);
+	});
+
+	it("takes down the message the view shows, by its author and client id, in its thread", async () => {
+		const host = createFakeTeamHost(seed());
+		const taken: unknown[] = [];
+		const recording: TeamClient = {
+			...host.client,
+			takeDown: async (organization, message) => {
+				taken.push([organization, message]);
+				return host.client.takeDown(organization, message);
+			},
+		};
+		const store = createTeamClientStore(recording, { visibility: windowShown().visibility });
+		await store.start();
+		await store.show("org-studio", "cnv-design");
+		await store.show("org-studio", "cnv-design", 1);
+		const actions = channelsActions(store);
+		expect(await actions.takeDown("cnv-design", 2)).toEqual({ taken: true });
+		expect(taken).toEqual([
+			[
+				"org-studio",
+				{ conversation: "cnv-design", seq: 2, thread: 1, target: { author: "prn-ray", clientId: "c-2" } },
+			],
+		]);
+		// One the view does not show is not sent at all.
+		expect(await actions.takeDown("cnv-design", 99)).toEqual({
+			taken: false,
+			notice: { reason: "unknown_message" },
+		});
+		expect(taken).toHaveLength(1);
 	});
 });
 

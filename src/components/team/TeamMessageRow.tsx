@@ -13,6 +13,7 @@ import {
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { TeamQuestion } from "@/components/team/TeamQuestion";
 import { TeamUnsentChangeLine } from "@/components/team/TeamUnsent";
+import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
 import { messageControls } from "@/lib/team/grantedControls";
@@ -25,7 +26,16 @@ import { cn } from "@/lib/utils";
 
 /** Where focus goes when an edit or a delete is finished: back to the
  * control that started it, or to the row once the message is gone. */
-type FocusReturn = "edit" | "delete" | "row";
+type FocusReturn = "edit" | "delete" | "takeDown" | "row";
+
+/** A take-down tried again after one that went out unanswered finds the
+ * message already gone, and the app will not sign for what it cannot see:
+ * that reads as done, not as a failure. */
+function alreadyTakenDown(outcome: TeamOutcome): TeamOutcome {
+	return !outcome.taken && outcome.notice.reason === "not_signed"
+		? { taken: false, notice: { reason: "already_taken_down" } }
+		: outcome;
+}
 
 /** One message in a conversation or a thread: its author line (left out
  * when it continues the same author's run), its body as the one renderer
@@ -51,19 +61,43 @@ export function TeamMessageRow({
 }) {
 	const { snapshot, actions } = useTeamChannels();
 	const { directory, viewer } = snapshot;
-	const [mode, setMode] = useState<"read" | "edit" | "confirmDelete">("read");
+	const [mode, setMode] = useState<"read" | "edit" | "confirmDelete" | "confirmTakeDown">(
+		"read",
+	);
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
 	const rowRef = useRef<HTMLElement>(null);
 	const editRef = useRef<HTMLButtonElement>(null);
 	const deleteRef = useRef<HTMLButtonElement>(null);
+	const takeDownRef = useRef<HTMLButtonElement>(null);
 	const focusReturn = useRef<FocusReturn | null>(null);
 	// What the row shows now, for an answer that arrives later: an edit
 	// taken after the person already left it must not move focus again.
 	const modeNow = useRef(mode);
 	modeNow.current = mode;
 	const author = directory.get(message.author);
-	const controls = messageControls(granted, message, viewer, inThread);
+	const { organization, listed } = useChannelsSelection();
+	const place = listed.find((each) => each.conversation.id === message.conversation)?.conversation;
+	const controls = messageControls(granted, message, viewer, inThread, {
+		channel: place?.kind === "channel",
+		organizationGranted: organization?.granted ?? [],
+	});
+	// The confirm names the author and the place as the system's prompt
+	// does, so an owner is asked about one message only once in words.
+	const takeDownQuestion =
+		controls.takeDown && author && organization && place?.name
+			? author.kind === "person"
+				? t("team.message.takeDownPerson", {
+						person: author.name,
+						handle: author.handle,
+						channel: place.name,
+						workspace: organization.name ?? organization.id,
+					})
+				: t("team.message.takeDownAgent", {
+						channel: place.name,
+						workspace: organization.name ?? organization.id,
+					})
+			: undefined;
 	const mentioned = useMemo(
 		() => message.mentions.flatMap((id) => directory.get(id) ?? []),
 		[message.mentions, directory],
@@ -82,7 +116,8 @@ export function TeamMessageRow({
 		const to = focusReturn.current;
 		if (mode !== "read" || !to) return;
 		focusReturn.current = null;
-		const target = { edit: editRef, delete: deleteRef, row: rowRef }[to].current;
+		const target = { edit: editRef, delete: deleteRef, takeDown: takeDownRef, row: rowRef }[to]
+			.current;
 		(target ?? rowRef.current)?.focus();
 	}, [mode, deleted]);
 
@@ -193,13 +228,28 @@ export function TeamMessageRow({
 					/>
 				)}
 				{unsentChange && <TeamUnsentChangeLine conversation={message.conversation} kept={unsentChange} />}
+				{mode === "confirmTakeDown" && takeDownQuestion && (
+					<InlineConfirmRow
+						question={takeDownQuestion}
+						confirmLabel={t("team.message.takeDownConfirm")}
+						cancelLabel={t("common.cancel")}
+						busy={busy}
+						onCancel={() => finish("takeDown")}
+						onConfirm={() =>
+							void request(() => actions.takeDown(conversation, seq).then(alreadyTakenDown)).then(
+								(taken) => finish(taken ? "row" : "takeDown"),
+							)
+						}
+					/>
+				)}
 				{notice && <TeamInlineNotice notice={notice} />}
 			</div>
 			{mode === "read" && (
 				<MessageActions
-					controls={controls}
+					controls={{ ...controls, takeDown: takeDownQuestion !== undefined }}
 					editRef={editRef}
 					deleteRef={deleteRef}
+					takeDownRef={takeDownRef}
 					onReact={(emoji) => {
 						const given = message.reactions?.some(
 							(reaction) => reaction.emoji === emoji && reaction.by.includes(viewer),
@@ -212,6 +262,10 @@ export function TeamMessageRow({
 						setMode("edit");
 					}}
 					onRemove={() => setMode("confirmDelete")}
+					onTakeDown={() => {
+						setNotice(undefined);
+						setMode("confirmTakeDown");
+					}}
 				/>
 			)}
 		</article>

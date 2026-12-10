@@ -17,6 +17,9 @@ const ALL = [
 	"file.upload",
 ];
 
+/** A channel, where the reader is no owner. */
+const CHANNEL = { channel: true, organizationGranted: ["organization.read"] };
+
 const message = (extra: Partial<TeamMessage> = {}): TeamMessage => ({
 	id: "m1",
 	conversation: "c1",
@@ -32,33 +35,54 @@ const message = (extra: Partial<TeamMessage> = {}): TeamMessage => ({
 
 describe("messageControls", () => {
 	it("offers edit and delete on one's own live message only", () => {
-		expect(messageControls(ALL, message(), "mina", false)).toEqual({
+		expect(messageControls(ALL, message(), "mina", false, CHANNEL)).toEqual({
 			react: true,
 			reply: true,
 			edit: true,
 			remove: true,
+			takeDown: false,
 		});
-		expect(messageControls(ALL, message(), "ray", false)).toMatchObject({
+		expect(messageControls(ALL, message(), "ray", false, CHANNEL)).toMatchObject({
 			edit: false,
 			remove: false,
 		});
 		expect(
-			messageControls(ALL, message({ deletedAtMs: 1, body: "" }), "mina", false),
-		).toEqual({ react: false, reply: false, edit: false, remove: false });
+			messageControls(ALL, message({ deletedAtMs: 1, body: "" }), "mina", false, CHANNEL),
+		).toEqual({ react: false, reply: false, edit: false, remove: false, takeDown: false });
 	});
 
 	it("shows nothing the host did not grant", () => {
-		expect(messageControls([], message(), "mina", false)).toEqual({
+		expect(messageControls([], message(), "mina", false, CHANNEL)).toEqual({
 			react: false,
 			reply: false,
 			edit: false,
 			remove: false,
+			takeDown: false,
 		});
 	});
 
+	it("offers an owner to take someone else's live message down in a channel only", () => {
+		const moderates = [...ALL, "message.moderate"];
+		const owner = { channel: true, organizationGranted: ["organization.manage"] };
+		const takesDown = (
+			granted: readonly string[],
+			viewer: string,
+			place: typeof owner,
+			extra: Partial<TeamMessage> = {},
+		) => messageControls(granted, message(extra), viewer, false, place).takeDown;
+		expect(takesDown(moderates, "ray", owner)).toBe(true);
+		// One's own goes by delete; a gone message, a direct conversation, no
+		// moderation granted here, or no owner's say: no take-down.
+		expect(takesDown(moderates, "mina", owner)).toBe(false);
+		expect(takesDown(moderates, "ray", owner, { deletedAtMs: 1, body: "" })).toBe(false);
+		expect(takesDown(moderates, "ray", { ...owner, channel: false })).toBe(false);
+		expect(takesDown(ALL, "ray", owner)).toBe(false);
+		expect(takesDown(moderates, "ray", CHANNEL)).toBe(false);
+	});
+
 	it("starts no thread inside a thread", () => {
-		expect(messageControls(ALL, message(), "mina", true).reply).toBe(false);
-		expect(messageControls(ALL, message({ threadRoot: 1 }), "mina", false).reply).toBe(false);
+		expect(messageControls(ALL, message(), "mina", true, CHANNEL).reply).toBe(false);
+		expect(messageControls(ALL, message({ threadRoot: 1 }), "mina", false, CHANNEL).reply).toBe(false);
 	});
 });
 

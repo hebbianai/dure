@@ -161,6 +161,12 @@ fn main() {
             "waiting",
             "admit",
             "refuse",
+            "read_link",
+            "join",
+            "joins",
+            "confirm_match",
+            "cancel_join",
+            "dismiss_join",
         ])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
     tauri_build::try_build(
