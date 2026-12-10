@@ -672,3 +672,114 @@ fn a_note_this_build_can_t_read_stays() {
     assert!(hub.asked().is_empty());
     assert_eq!(client.organizations.notes(Note::Founding).len(), 1);
 }
+
+/// A note naming an organization whose record this founding did not make
+/// (a founded record with another device key) goes, with nothing asked of
+/// the hub and nothing forgotten.
+#[test]
+fn a_note_naming_another_founding_s_organization_asks_nothing() {
+    let (_home, client) = device();
+    let at_a = Scripted::sealing(done());
+    let kept = found(&client, &at_a, &founding(), seal_window()).unwrap();
+    let joined = kept.joined();
+    let planted = FoundingNote {
+        hub: hub_a(),
+        client_id: ClientId::new("planted").unwrap(),
+        keystore_class: joined.keystore_class.clone(),
+        person_key: joined.person_key,
+        device_key: super::super::keys::test_key(9),
+        organization: Some(joined.organization.clone()),
+    };
+    client
+        .organizations
+        .note(
+            Note::Founding,
+            &Organizations::new_note_id().unwrap(),
+            &serde_json::to_vec(&planted).unwrap(),
+        )
+        .unwrap();
+    let hub = Scripted::sealing(done());
+    *hub.list.borrow_mut() = listed("unsealed");
+    settle_foundings(&client, &hub);
+    assert!(!hub.asked().contains(&"delete".to_owned()));
+    assert!(noted(&client).is_empty());
+    assert!(record(&client).is_some());
+    assert!(has_key(&client, &joined.person_key));
+    assert!(has_key(&client, &joined.device_key));
+}
+
+/// Each note is judged by the hub's list as it is once its founding is
+/// held, never by one read for an earlier note.
+#[test]
+fn each_note_is_listed_once_its_founding_is_held() {
+    let (_home, client) = device();
+    let mut made = Vec::new();
+    for organization in ["org-one", "org-two"] {
+        let keys = client.organizations.new_keys().unwrap();
+        let note = FoundingNote {
+            hub: hub_a(),
+            client_id: ClientId::new("found-2").unwrap(),
+            keystore_class: keys.class(),
+            person_key: *keys.person(),
+            device_key: *keys.device(),
+            organization: Some(OrgId::new(organization).unwrap()),
+        };
+        client
+            .organizations
+            .note(
+                Note::Founding,
+                &Organizations::new_note_id().unwrap(),
+                &serde_json::to_vec(&note).unwrap(),
+            )
+            .unwrap();
+        made.push(keys);
+    }
+    let hub = Scripted::sealing(done());
+    *hub.list.borrow_mut() = Err(failed());
+    settle_foundings(&client, &hub);
+    assert_eq!(hub.asked(), ["list", "list"]);
+    assert_eq!(noted(&client).len(), 2);
+}
+
+/// A hold that can't take every key it asks for holds none, and leaves no
+/// file of its own behind.
+#[test]
+fn a_hold_is_of_every_key_or_none() {
+    let (home, client) = device();
+    let keys = client.organizations.new_keys().unwrap();
+    let held = client
+        .organizations
+        .hold_note(Note::Founding, &[*keys.device()])
+        .unwrap();
+    // The hold files under the records, wherever they are kept.
+    fn holds(directory: &std::path::Path) -> usize {
+        std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    holds(&path)
+                } else {
+                    usize::from(
+                        path.extension()
+                            .is_some_and(|extension| extension == "hold"),
+                    )
+                }
+            })
+            .sum()
+    }
+    let files = || holds(home.path());
+    let before = files();
+    assert_eq!(before, 1);
+    assert!(client
+        .organizations
+        .hold_note(Note::Founding, &[*keys.person(), *keys.device()])
+        .is_none());
+    assert_eq!(files(), before);
+    // The person key alone was let go: it can be held.
+    assert!(client
+        .organizations
+        .hold_note(Note::Founding, &[*keys.person()])
+        .is_some());
+    drop(held);
+}

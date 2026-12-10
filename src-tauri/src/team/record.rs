@@ -957,7 +957,10 @@ impl Organizations {
     pub(super) fn hold_note(&self, kind: Note, keys: &[PublicKey]) -> Option<NoteHold> {
         // Made where the records are, as their lock makes it.
         drop(self.lock(Lock::Write).ok()?);
-        let mut held = Vec::with_capacity(keys.len());
+        // Each held so far is let go, its file gone, when a later one can't be.
+        let mut hold = NoteHold {
+            held: Vec::with_capacity(keys.len()),
+        };
         for key in keys {
             // A key's one spelling, lowercase hexadecimal: a file name.
             let path = self
@@ -974,10 +977,9 @@ impl Organizations {
             }
             let file = options.open(&path).ok()?;
             fs2::FileExt::try_lock_exclusive(&file).ok()?;
-            // Those held so far are let go with `held` when one can't be.
-            held.push((path, file));
+            hold.held.push((path, file));
         }
-        Some(NoteHold { held })
+        Some(hold)
     }
 
     /// Whether this store keeps the keys a founding made while no record

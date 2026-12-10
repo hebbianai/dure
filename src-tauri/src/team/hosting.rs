@@ -355,7 +355,6 @@ pub(crate) fn settle_foundings(client: &DeviceClient, hub: &dyn HostingHub) {
     let Ok(here) = hub.fingerprint() else {
         return;
     };
-    let mut listed: Option<Option<Vec<Value>>> = None;
     for (id, body) in notes {
         // One this build can't read acts on nothing, and stays: another
         // channel's build, older or newer, may have written it.
@@ -387,17 +386,14 @@ pub(crate) fn settle_foundings(client: &DeviceClient, hub: &dyn HostingHub) {
         };
         let settled = match &note.organization {
             None => undo_founding(client, hub, &note, &here),
-            Some(organization) => {
-                let listed = listed.get_or_insert_with(|| hub.team_list().ok());
-                match listed
-                    .as_deref()
-                    .map(|listed| state_in(listed, organization))
-                {
-                    Some(Listed::Sealed) => true,
-                    Some(Listed::NotSealed) => undo_founding(client, hub, &note, &here),
-                    Some(Listed::Unknown) | None => false,
-                }
-            }
+            // As the hub lists it now that its founding is held: a list read
+            // for an earlier note may show it before a founding that ran
+            // meanwhile sealed it.
+            Some(organization) => match listed_state(hub, organization) {
+                Listed::Sealed => true,
+                Listed::NotSealed => undo_founding(client, hub, &note, &here),
+                Listed::Unknown => false,
+            },
         };
         if settled {
             let _ = client.organizations.unnote(Note::Founding, &id);
@@ -453,24 +449,33 @@ fn undo_founding(
         return false;
     }
     // This founding's record: one this device founded, with the note's keys.
+    // Where the organization's record is not this founding's (joined, or
+    // with other keys), the organization is not its to delete: only keys of
+    // its own, named by no record, may go.
+    let mut its_organization = true;
     let record = match note
         .organization
         .as_ref()
         .map(|organization| client.organizations.find(organization))
     {
-        Some(Ok(Some(kept)))
-            if kept.joined().founded_here()
-                && kept.joined().person_key == note.person_key
-                && kept.joined().device_key == note.device_key =>
-        {
-            // Founded at another hub after all: it stays, and so does the note.
-            if !kept.joined().founded_at(here) {
+        Some(Ok(Some(kept))) => {
+            let joined = kept.joined();
+            if !joined.founded_here()
+                || joined.person_key != note.person_key
+                || joined.device_key != note.device_key
+            {
+                its_organization = false;
+                None
+            } else if !joined.founded_at(here) {
+                // Founded at another hub after all: it stays, and so does
+                // the note.
                 return false;
+            } else {
+                Some(kept)
             }
-            Some(kept)
         }
         Some(Err(_)) => return false,
-        _ => None,
+        Some(Ok(None)) | None => None,
     };
     // Else its keys, held here and named by no record.
     if record.is_none() {
@@ -485,7 +490,7 @@ fn undo_founding(
             Err(_) => return false,
         }
     }
-    if let Some(organization) = &note.organization {
+    if let Some(organization) = note.organization.as_ref().filter(|_| its_organization) {
         match hub.team_delete(organization) {
             Ok(()) => {}
             Err(HostingError::Hub(code)) if code == UNKNOWN => {}
