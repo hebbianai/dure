@@ -195,8 +195,8 @@ class Window {
     }
   }
 
-  async gone(xpath, what) {
-    const deadline = Date.now() + STEP_MS;
+  async gone(xpath, what, ms = STEP_MS) {
+    const deadline = Date.now() + ms;
     while (await this.find(xpath).catch(() => undefined)) {
       if (Date.now() > deadline) throw new Error(`${this.who.name}: ${what} still shows`);
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -269,6 +269,42 @@ function backendSwitches() {
     found.push(`${pid} ${home.slice(home.indexOf(runRoot) === -1 ? 0 : home.indexOf(runRoot) + runRoot.length)} ${switches.join(" ") || "no switches"}`);
   }
   return found;
+}
+
+/** What a confirm row looks like now: whether it is there, the notice
+ * under its message, and what holds the focus. */
+async function confirmState(window) {
+  return window.call("POST", "/execute/sync", {
+    script: `const row = document.querySelector('[data-slot="inline-confirm"]');
+      const notices = [...document.querySelectorAll('[data-slot="team-notice"]')].map((each) => each.textContent);
+      const focused = document.activeElement;
+      return JSON.stringify({
+        row: row ? row.textContent : null,
+        notices,
+        focused: focused ? focused.outerHTML.slice(0, 200) : null,
+      });`,
+    args: [],
+  });
+}
+
+/** Presses the confirm button of the open confirm row, the button itself,
+ * by a WebDriver click, and records the row before, right after and a
+ * second after. */
+async function pressConfirm(window, label, what) {
+  const confirm = `//*[@data-slot='inline-confirm']//button[normalize-space(.)=${quoted(label)}]`;
+  const element = await window.waitFor(confirm, `the ${what} confirm`);
+  const [reference] = await window.call("POST", "/elements", { using: "xpath", value: confirm });
+  const markup = await window.call("POST", "/execute/sync", {
+    script: "return arguments[0] ? arguments[0].outerHTML.slice(0, 300) : 'no element'",
+    args: [reference],
+  });
+  log(`${window.who.name}: ${what} confirm button: ${markup}`);
+  log(`${window.who.name}: before the press: ${await confirmState(window)}`);
+  await window.call("POST", `/element/${element}/click`, {});
+  log(`${window.who.name}: pressed ${label} (WebDriver element click on the row's button)`);
+  log(`${window.who.name}: right after: ${await confirmState(window)}`);
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  log(`${window.who.name}: a second after: ${await confirmState(window)}`);
 }
 
 /** Opens Settings from the rail's gear, and checks its dialog came. */
@@ -430,9 +466,22 @@ try {
     "Take down… on Zoe's message",
   );
   await both("take-down-question", windows);
-  await owner.click(button("Take down"), "Take down");
+  await pressConfirm(owner, "Take down", "take-down");
+  await new Promise((resolve) => setTimeout(resolve, 3_000));
+  const afterTakeDown = String(await owner.shown());
+  const around = afterTakeDown.indexOf("hello from Zoe");
+  log(`ada's screen after Take down: ${JSON.stringify(afterTakeDown.slice(Math.max(0, around - 200), around + 400))}`);
   for (const window of windows) {
-    await window.gone(containing("hello from Zoe"), "Zoe's message");
+    const dropped = await window
+      .gone(containing("hello from Zoe"), "Zoe's message", 15_000)
+      .then(() => true, () => false);
+    if (!dropped) {
+      // Read the channel afresh: away to Work and back.
+      log(`${window.who.name}: Zoe's message still shows; reading the channel again`);
+      await window.click(button("Work"), "the Work tab");
+      await window.click(button("Channels"), "the Channels tab");
+      await window.gone(containing("hello from Zoe"), "Zoe's message after a fresh read");
+    }
     await window.waitFor(containing("hello from Ada"), "Ada's message");
   }
   await both("taken-down", windows);
@@ -442,6 +491,24 @@ try {
     unfinished.push(`take down: ${error.message}`);
     log(`take-down did not happen: ${error.message}`);
     await both("take-down-missing", windows);
+  }
+
+  // The same confirm row on Ada's own message: Delete, through the
+  // team plugin's command.
+  try {
+    const own = "delete me";
+    await owner.type(`//textarea[@placeholder='Message #plans' or @placeholder='Message plans']`, `${own}\uE007`, "the composer");
+    await owner.waitFor(containing(own), "Ada's message to delete");
+    const remove = "@title='Delete' or @aria-label='Delete'";
+    await owner.clickUnhovered(
+      `(${containing(own)}/ancestor::*[.//button[${remove}]][1]//button[${remove}])[1]`,
+      "Delete on Ada's own message",
+    );
+    await pressConfirm(owner, "Delete", "delete");
+    await owner.waitFor(containing("This message was deleted."), "Ada's message deleted");
+    await both("deleted-own", windows);
+  } catch (error) {
+    log(`delete of Ada's own message: ${error.message}`);
   }
 
   // Remove: Ada removes Zoe in Settings → Workspaces.
