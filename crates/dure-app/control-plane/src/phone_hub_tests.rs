@@ -869,11 +869,14 @@ async fn the_screens_layout_is_kept_once_it_leaves() {
     .await;
 
     drop(screen);
-    until("the screen left", async || {
-        attached(&service).await == false
-    })
+    // The hub tells its host last: the status already reads detached while
+    // the layout still has what the screen observed live.
+    until(
+        "the hub keeps the layout without its live state",
+        async || kept.layout().get() == published.kept(),
+    )
     .await;
-    assert_eq!(kept.layout().get(), published.kept());
+    assert_eq!(attached(&service).await, false);
     service.shutdown().await;
 
     let next = hosting(dure_home.path()).await;
