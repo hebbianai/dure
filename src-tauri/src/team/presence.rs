@@ -223,11 +223,16 @@ impl Request<'_> {
                 handle,
             } => {
                 check_called(person).map_err(|_| PresenceError::Unnamed)?;
+                let [workspace, person, handle] = without_a_number([
+                    values[0].1.clone(),
+                    shown(person, ""),
+                    apart(handle.as_str()),
+                ]);
                 values = vec![
-                    ("workspace", without_a_number(&values[0].1)),
+                    ("workspace", workspace),
                     ("code", compared(code)),
-                    ("person", without_a_number(&shown(person, ""))),
-                    ("handle", without_a_number(&apart(handle.as_str()))),
+                    ("person", person),
+                    ("handle", handle),
                 ];
                 named(role, ADMIT)?
             }
@@ -358,18 +363,31 @@ fn cut(value: &str) -> String {
     short
 }
 
-/// Where a code is compared, nobody else's words hold a second one: four
-/// digits or more are blotted out (contract D0, 4.7 rule 1, for names that
-/// rule does not reach). A digit is anything Unicode calls one, or draws like
-/// one (its UTS 39 skeleton is a digit, as Cyrillic З is 3). Unicode draws 0
-/// and 1 like the letters O and l, so those letters stay. Numerals that are
-/// spelled out stay too: many are ordinary parts of a name.
-fn without_a_number(words: &str) -> String {
-    if words.chars().filter(|character| digit(*character)).count() < 4 {
-        return words.to_owned();
+/// Where a code is compared, nobody else's words hold a second one: when
+/// the other values of the prompt hold four digits or more between them,
+/// every digit in them is blotted out, so that no number can be put together
+/// from three values of three digits each (contract D0, 4.7 rule 1, for names
+/// that rule does not reach). A digit is anything Unicode calls one, or draws
+/// like one (its UTS 39 skeleton is a digit, as Cyrillic З is 3). Unicode
+/// draws 0 and 1 like the letters O and l, so those letters stay. Numerals
+/// that are spelled out stay too: many are ordinary parts of a name.
+fn without_a_number<const N: usize>(values: [String; N]) -> [String; N] {
+    let digits: usize = values.iter().map(|words| digits(words)).sum();
+    if digits < 4 {
+        return values;
     }
     let blotted = |character| if digit(character) { '•' } else { character };
-    words.chars().map(blotted).collect()
+    values.map(|words| words.chars().map(blotted).collect())
+}
+
+/// Whether `words` hold four digits or more, counting what is drawn like one:
+/// a name that does could be read as a code (D0 4.7 rule 1).
+pub(super) fn holds_a_number(words: &str) -> bool {
+    digits(words) >= 4
+}
+
+fn digits(words: &str) -> usize {
+    words.chars().filter(|character| digit(*character)).count()
 }
 
 /// Whether `character` is a digit, or is drawn like one. A mark it carries
@@ -799,6 +817,11 @@ mod tests {
         assert_eq!(
             admitted("Harbor 195 113", "Theo １９５１", "195113"),
             format!("{said}“Harbor ••• •••” as a member. They join as “Theo ••••” (@••••••)")
+        );
+        // Nor can three values bring one between them.
+        assert_eq!(
+            admitted("Harbor 19", "Theo 5", "t-13"),
+            format!("{said}“Harbor ••” as a member. They join as “Theo •” (@t-••)")
         );
         // Fewer digits are no code, and a numeral that is spelled out is as
         // often part of a name.
