@@ -34,7 +34,7 @@ const QUICK_INTERVAL: Duration = Duration::from_secs(5);
 /// One probe batch, the most targets `hmux session probe-batch` takes.
 const BATCH: u32 = hmux_client::MAX_EXACT_SESSION_PROBE_TARGETS as u32;
 /// Shared by discovery and the batch's probes, inside the query timeout.
-const PROBE_BUDGET: Duration = Duration::from_secs(2);
+pub(crate) const PROBE_BUDGET: Duration = Duration::from_secs(2);
 /// How many Agents a nudged session is read for: one per exact generation,
 /// and a few legacy duplicates.
 const SESSION_OWNERS: u32 = 4;

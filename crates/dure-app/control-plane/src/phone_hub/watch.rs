@@ -40,7 +40,7 @@ use hmux_session_protocol::{AgentApprovalRequest, AgentRuntimeAttention, AgentRu
 use serde::Deserialize as _;
 use tokio::sync::mpsc;
 
-use super::alerts::{AlertOwner, FirstLook, WatchPass, now_ms};
+use super::alerts::{FirstLook, WatchPass, now_ms};
 use super::{Alerting, raises_alerts};
 use crate::agent_manager::{self, RowManager};
 use crate::agent_spawn_parents::{self, RunParent};
@@ -63,8 +63,6 @@ pub(crate) struct AlertWatch {
     opted_in: bool,
     /// Whether it runs in this pass.
     runs: bool,
-    /// What it raises through, as of the last pass it ran in.
-    owner: Option<Arc<AlertOwner>>,
     /// The task has not ended the last pass it was told.
     behind: Arc<AtomicBool>,
     told: mpsc::UnboundedSender<Told>,
@@ -174,7 +172,6 @@ impl AlertWatch {
         Self {
             opted_in,
             runs: false,
-            owner: None,
             behind,
             told,
         }
@@ -204,9 +201,6 @@ impl HostReader for AlertWatch {
             .flatten()
             .filter(Alerting::reaches_a_phone);
         self.runs = alerting.is_some();
-        self.owner = alerting
-            .as_ref()
-            .map(|alerting| Arc::clone(&alerting.owner));
         self.behind.store(self.runs, Ordering::Release);
         let _ = self.told.send(Told::Begin(alerting));
         self.runs
@@ -265,17 +259,11 @@ impl HostReader for AlertWatch {
         true
     }
 
-    /// Only on a reading it understands of a running agent whose first look
-    /// compares it with the record: from any other it tells nothing, so the
-    /// screen's alert about that agent must not be held for it. Asked before
-    /// the task is handed the reading, so the first look is the one the task
-    /// will use.
+    /// On every reading it understands: its task looks at each, and tells
+    /// whoever awaits that look whether the person was told
+    /// (`AlertOwner::looked`).
     fn acts_on(&self, reading: &HostReading) -> bool {
-        self.owner
-            .as_ref()
-            .is_some_and(|owner| owner.first_look(&reading.agent_id) == FirstLook::Record)
-            && Shown::of(reading)
-                .is_some_and(|shown| shown.reading.lifecycle == AgentRuntimeLifecycle::Running)
+        Shown::of(reading).is_some()
     }
 
     fn reads_working(&self) -> bool {
@@ -388,6 +376,7 @@ impl Watch {
         }
         let Some(episode) = due else {
             owner.hear(&shown.key, &shown.agent_id, heard);
+            owner.looked(&shown.key, false);
             return;
         };
         let event_id = episode.event_id(
@@ -397,6 +386,7 @@ impl Watch {
         // The screen told it first.
         if owner.was_sent(&event_id) {
             owner.hear(&shown.key, &shown.agent_id, heard);
+            owner.looked(&shown.key, true);
             return;
         }
         let occasion = match episode.kind {
@@ -443,6 +433,12 @@ impl Watch {
         if dealt_with {
             owner.hear(&shown.key, &shown.agent_id, heard);
         }
+        // Held by the person's rules, which the screen applied itself, or
+        // not sent at all: the screen's own alert goes on.
+        owner.looked(
+            &shown.key,
+            matches!(raised, Raised::Sent { .. } | Raised::AlreadySent),
+        );
     }
 
     /// What the person's rules read of the agent: only what can hold

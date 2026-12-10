@@ -408,8 +408,9 @@ async fn a_new_home_begins_with_nothing_sent() {
     );
 }
 
-/// The watch's alert is held by the person's rules, and a held episode is
-/// heard: unmuting does not announce it later.
+/// The watch's alert is held by the person's rules, and is not recorded as
+/// sent: the screen, which applied the rules itself, may still send that
+/// episode. That the watch does not raise it again is its ledger's.
 #[tokio::test]
 async fn the_watch_is_held_by_the_rules_and_the_screen_is_not() {
     let hub = Hub::new();
@@ -424,18 +425,9 @@ async fn the_watch_is_held_by_the_rules_and_the_screen_is_not() {
             .await,
         Raised::Held(Held::Muted)
     );
+    assert!(!owner.was_sent(&finished("1").event_id));
     assert_eq!(
-        hub.raise_as(
-            &owner,
-            finished("1"),
-            Producer::Watch,
-            AgentFacts::default()
-        )
-        .await,
-        Raised::AlreadySent
-    );
-    assert_eq!(
-        hub.raise_as(&owner, finished("2"), Producer::Screen, muted)
+        hub.raise_as(&owner, finished("1"), Producer::Screen, muted)
             .await,
         Raised::Sent { phones: 1 },
         "the screen applied the rules itself"

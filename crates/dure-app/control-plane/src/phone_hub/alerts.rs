@@ -22,9 +22,10 @@ use dure_phone_hub::attention::{HEARD_WAITS, Heard};
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::push::{self, Delivery, PushService};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::oneshot;
 
 /// The record, in the hub's home.
 pub(crate) const FILE: &str = "alerts.json";
@@ -173,6 +174,9 @@ struct State {
     look: Look,
     /// The watch ended a complete pass here and has not stopped since.
     watching: bool,
+    /// Who waits to learn whether the watch's next look at a phone key
+    /// tells the person anything (`PhoneHubService::the_watch_tells`).
+    awaiting: HashMap<String, Vec<oneshot::Sender<bool>>>,
 }
 
 /// How the watch compares an agent the first time it reads it after it
@@ -326,6 +330,7 @@ impl AlertOwner {
                 current_at_ms,
                 look: Look::default(),
                 watching: false,
+                awaiting: HashMap::new(),
             }),
             now_ms,
         })
@@ -338,9 +343,11 @@ impl AlertOwner {
     /// Send `alert` to the paired phones that take its kind, once each.
     ///
     /// An alert of the hub's own watch is held when the person's rules hold
-    /// it, given what the watch knows of the agent (`facts`). The screen
-    /// applied the rules before it asked, and the hub holds the screen's
-    /// alert for the watch before it gets here (`PhoneHubService::dispatch`).
+    /// it, given what the watch knows of the agent (`facts`). It is not
+    /// recorded as sent: the watch hears it, so it does not raise it again,
+    /// while the screen, which applied the person's rules before it asked,
+    /// may still send it. The hub holds the screen's alert for the watch
+    /// before it gets here (`PhoneHubService::dispatch`).
     pub(crate) async fn raise(
         self: &Arc<Self>,
         registry: Arc<DeviceRegistry>,
@@ -361,7 +368,6 @@ impl AlertOwner {
         if from == Producer::Watch {
             let rules = self.state().rules;
             if let Some(held) = held_by_rules(&alert.occasion, facts, rules) {
-                self.settle(&event_id).await;
                 return Raised::Held(held);
             }
         }
@@ -563,6 +569,39 @@ impl AlertOwner {
     /// stopped since. Only then may the hub hold the screen's alerts for it.
     pub(crate) fn watch_runs(&self) -> bool {
         self.state().watching
+    }
+
+    /// Learn whether the watch's next look at `key` tells the person
+    /// anything. Asked before that look can happen, and given up with
+    /// [`AlertOwner::stop_awaiting`].
+    pub(crate) fn await_look(&self, key: &str) -> oneshot::Receiver<bool> {
+        let (sender, receiver) = oneshot::channel();
+        self.state()
+            .awaiting
+            .entry(key.to_owned())
+            .or_default()
+            .push(sender);
+        receiver
+    }
+
+    /// Forgets those no longer waiting for a look at `key`.
+    pub(crate) fn stop_awaiting(&self, key: &str) {
+        let mut state = self.state();
+        if let Some(waiting) = state.awaiting.get_mut(key) {
+            waiting.retain(|sender| !sender.is_closed());
+            if waiting.is_empty() {
+                state.awaiting.remove(key);
+            }
+        }
+    }
+
+    /// The watch looked at `key`, and `told` the person of it or not: an
+    /// episode it raised, or one sent before.
+    pub(crate) fn looked(&self, key: &str, told: bool) {
+        let waiting = self.state().awaiting.remove(key);
+        for sender in waiting.into_iter().flatten() {
+            let _ = sender.send(told);
+        }
     }
 
     /// The watch stopped: the screen's alerts go out again.

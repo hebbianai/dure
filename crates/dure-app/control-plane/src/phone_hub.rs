@@ -61,7 +61,7 @@ mod unplaced;
 mod watch;
 
 use crate::backend_runtime_root::BackendRuntimeRoot;
-use crate::host_pass::Nudges;
+use crate::host_pass::{Nudges, PROBE_BUDGET};
 use crate::team::{self, TeamHome, TeamHost};
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use alerts::AlertOwner;
@@ -375,21 +375,33 @@ impl PhoneHubService {
         answer
     }
 
-    /// Whether the running watch tells what the screen's `alert` is about,
-    /// so the alert is held (design 4.1): the pass reads the agent's session
-    /// now, and the watch acts on what its Host on this computer shows. It
-    /// then tells the alert within one probe of the screen, as fast as the
-    /// screen would. The pass is waited for no longer than its probe's
-    /// budget. On any failure, or with an agent the watch would tell nothing
-    /// of (one that exited, or one owed a first look that records without
-    /// telling), the alert goes on: a missed hold costs at most a duplicate,
-    /// which the shared event id prevents, while a lost alert costs the
-    /// person.
+    /// Whether the running watch told the person what the screen's `alert`
+    /// is about, so the screen's alert is held (design 4.1): the pass reads
+    /// the agent's session now, and the watch looks at what its Host on this
+    /// computer shows. It is held only once the watch raised an episode of
+    /// that agent, or found one sent before. Otherwise the alert goes on: a
+    /// Host that is not here or does not answer, a state the watch cannot
+    /// read, an agent that exited, a wait it recorded without telling it, one
+    /// the person's rules or the sign-in grace hold back on the hub's side.
+    /// The whole wait is bounded by the probe's budget, after which the
+    /// alert goes on too: a missed hold costs at most a duplicate, which the
+    /// shared event id prevents, while a lost alert costs the person.
     async fn the_watch_tells(&self, owner: &AlertOwner, alert: &Alert) -> bool {
         let Some(subject) = &alert.about else {
             return false;
         };
-        owner.watch_runs() && self.nudges.here(subject.key.as_str()).await == Some(true)
+        if !owner.watch_runs() {
+            return false;
+        }
+        let key = subject.key.as_str();
+        let looked = owner.await_look(key);
+        let told = tokio::time::timeout(PROBE_BUDGET, async {
+            self.nudges.here(key).await == Some(true) && looked.await == Ok(true)
+        })
+        .await
+            == Ok(true);
+        owner.stop_awaiting(key);
+        told
     }
 
     /// Hosts the team organizations by the route the hub now gives, and

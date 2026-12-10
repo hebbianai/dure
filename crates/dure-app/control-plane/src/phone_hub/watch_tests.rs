@@ -501,12 +501,14 @@ async fn after_a_crash_a_standing_wait_is_told_and_old_turns_are_not() {
     );
 }
 
-/// The screen's alert about an agent the watch reads is answered and not
-/// sent: the watch tells it, once. One about an agent the watch does not
-/// read goes out, and so does every alert of the screen once the watch
-/// stopped (design 4.1, 4.3).
+/// While the watch runs, the screen's alert about an agent whose Host shows
+/// the wait is held, and the watch tells it. One the watch tells nothing of
+/// now, as a wait the Host does not show yet, goes out, and the watch does
+/// not tell it again; so does one about an agent the watch does not read.
+/// Once the watch stopped, every alert of the screen goes out at once (design
+/// 4.1, 4.3).
 #[tokio::test(flavor = "multi_thread")]
-async fn the_screens_alert_about_a_watched_agent_is_held_and_one_about_another_is_sent() {
+async fn the_screens_alert_is_held_only_when_the_watch_tells_it() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
     watched.hosts.show("a", state("e1", 0, None));
@@ -521,38 +523,43 @@ async fn the_screens_alert_about_a_watched_agent_is_held_and_one_about_another_i
             },
         })
     };
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
     watched
         .alert_as_the_loop_reads(from_screen("a-session", "attention-1"))
+        .await;
+    assert_eq!(
+        watched.pushes.take(),
+        [alert("approval", "a", "e1:attention:attention-1")]
+    );
+
+    watched
+        .alert_as_the_loop_reads(from_screen("a-session", "attention-2"))
         .await;
     watched
         .alert_as_the_loop_reads(from_screen("remote-session", "attention-1"))
         .await;
     assert_eq!(
         watched.pushes.take(),
-        [(
-            "aa".to_owned(),
-            "approval".to_owned(),
-            "hmux:remote-session:e1:attention:attention-1".to_owned()
-        )]
+        [
+            screens("hmux:a-session:e1:attention:attention-2"),
+            screens("hmux:remote-session:e1:attention:attention-1"),
+        ]
     );
-    watched.hosts.show("a", approval("e1", 0, "attention-1"));
-    assert_eq!(
-        watched.pass().await,
-        [alert("approval", "a", "e1:attention:attention-1")]
-    );
+    watched.hosts.show("a", approval("e1", 0, "attention-2"));
+    assert_eq!(watched.pass().await, []);
 
     watched.watch.opted_in = false;
     assert_eq!(watched.pass().await, []);
     let hub = &watched.hosts.state.phone_hub;
     let started = std::time::Instant::now();
-    operation(hub, ALERT, from_screen("a-session", "attention-2")).await;
+    operation(hub, ALERT, from_screen("a-session", "attention-3")).await;
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "with the watch off, the screen's alert waits for no read"
     );
     assert_eq!(
         watched.pushes.take(),
-        [alert("approval", "a", "e1:attention:attention-2")]
+        [alert("approval", "a", "e1:attention:attention-3")]
     );
 }
 
@@ -1101,11 +1108,15 @@ async fn a_quick_read_drops_nothing_and_ends_no_first_look() {
     assert_eq!(watched.hosts.probes(), [["a"]]);
 
     assert!(watched.alerting().owner.heard("c-session").is_some());
+    watched.hosts.show("c", approval("e1", 2, "attention-1"));
     let event = "hmux:c-session:e1:attention:attention-1";
     watched
         .alert_as_the_loop_reads(screen_alert("c-session", event))
         .await;
-    assert_eq!(watched.pushes.take(), []);
+    assert_eq!(
+        watched.pushes.take(),
+        [alert("approval", "c", "e1:attention:attention-1")]
+    );
     assert_eq!(watched.pass().await, [], "b's old turns are not news");
 }
 
@@ -1205,6 +1216,79 @@ async fn the_screens_alert_goes_out_when_the_watch_would_tell_nothing() {
         .await;
     assert_eq!(watched.pushes.take(), [screens(event)]);
     assert_eq!(watched.hosts.probes(), [["a"], ["b"]]);
+    // What the watch cannot read is remembered as not here a while.
+    let event = "hmux:b-session:e1:attention:attention-2";
+    watched
+        .alert_as_the_loop_reads(screen_alert("b-session", event))
+        .await;
+    assert_eq!(watched.pushes.take(), [screens(event)]);
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+}
+
+/// The screen's alert about a wait the watch took in without telling it, on
+/// its first look at a new home, goes out: the watch finds nothing new.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screens_alert_about_a_wait_the_watch_recorded_goes_out() {
+    let mut watched = Watched::hosting().await;
+    watched.phone("aa", PushPreference::All);
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    assert_eq!(watched.pass().await, [], "the first look records it");
+    let event = "hmux:a-session:e1:attention:attention-1";
+    watched
+        .alert_as_the_loop_reads(screen_alert("a-session", event))
+        .await;
+    assert_eq!(watched.pushes.take(), [screens(event)]);
+}
+
+/// The screen's alert that the hub's own rules would hold goes out: the
+/// screen applied the person's rules itself, and here a managed agent's
+/// finished turn is one the person asked for on the desktop.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screens_alert_the_hubs_rules_would_hold_goes_out() {
+    let mut watched = Watched::new().await;
+    for name in ["lead", "managed"] {
+        watched.hosts.add(name, OTHER).await;
+        watched.hosts.show(name, state("e1", 0, None));
+    }
+    watched
+        .hosts
+        .state
+        .store
+        .put_agent_manager_choices(&[AgentManagerChoiceRecordV1 {
+            schema_version: 1,
+            agent_id: AgentIdV1::new("managed").unwrap(),
+            manager_choice: AgentManagerChoiceV1::Agent(AgentIdV1::new("lead").unwrap()),
+            updated_at_ms: 4,
+        }])
+        .await
+        .unwrap();
+    assert_eq!(watched.pass().await, []);
+    watched.hosts.show("managed", state("e1", 1, None));
+    let event = "hmux:managed-session:e1:turn:1";
+    watched
+        .alert_as_the_loop_reads(screen_alert("managed-session", event))
+        .await;
+    assert_eq!(watched.pushes.take(), [screens(event)]);
+    assert_eq!(watched.pass().await, []);
+}
+
+/// The screen's sign-in alert goes out when the desktop's grace ended, even
+/// while the watch's own grace for it runs, and the watch does not tell it
+/// again when its grace ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screens_sign_in_alert_goes_out_while_the_watch_still_waits() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("r", RECOVERING).await;
+    watched.hosts.show("r", signed_out("attention-1"));
+    assert_eq!(watched.pass().await, []);
+    let event = "hmux:r-session:r-terminal:attention:attention-1";
+    watched
+        .alert_as_the_loop_reads(screen_alert("r-session", event))
+        .await;
+    assert_eq!(watched.pushes.take(), [screens(event)]);
+    watched.later(Duration::from_secs(45));
+    assert_eq!(watched.pass().await, []);
 }
 
 /// A nudge that comes while the watch still raises what the loop's last pass
