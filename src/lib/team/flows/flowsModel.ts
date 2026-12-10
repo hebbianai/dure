@@ -161,6 +161,9 @@ export interface TeamFlowsSnapshot {
 	workspaces: readonly TeamWorkspace[];
 	/** Empty where this computer hosts none, or cannot say. */
 	hosted: readonly TeamHostedWorkspace[];
+	/** The device listed this app's workspaces: until then, none is known to
+	 * be missing. A fixture's are always listed. */
+	ready?: boolean;
 }
 
 export interface TeamCreateDraft {

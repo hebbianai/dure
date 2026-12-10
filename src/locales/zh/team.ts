@@ -235,6 +235,8 @@ export const team: Record<string, string> = {
 	"team.notice.hostingRouteSettings": "设置 → 移动端",
 	"team.notice.hostingFull": "这台电脑托管的工作区已达上限。",
 	"team.notice.hostingStorage": "这台电脑无法保存该工作区。请检查可用磁盘空间，然后重试。",
+	"team.notice.hostingHub": "托管工作区前，请先在“设置 → 移动端”中检查这台电脑的手机连接。",
+	"team.notice.hostingGone": "这台电脑不再托管那个工作区。",
 	"team.flows.menu.settings": "工作区设置…",
 	"team.flows.settings.title": "工作区",
 	"team.flows.settings.description": "此应用加入的团队工作区，以及这台电脑托管的工作区。",

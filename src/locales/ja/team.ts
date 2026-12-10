@@ -235,6 +235,8 @@ export const team: Record<string, string> = {
 	"team.notice.hostingRouteSettings": "設定 → モバイル",
 	"team.notice.hostingFull": "このコンピュータは、ホストできる上限までワークスペースをホストしています。",
 	"team.notice.hostingStorage": "このコンピュータにワークスペースを保存できませんでした。ディスクの空き容量を確認して、もう一度お試しください。",
+	"team.notice.hostingHub": "ワークスペースをホストする前に、設定 → モバイルでこのコンピュータのスマートフォン接続を確認してください。",
+	"team.notice.hostingGone": "このコンピュータはそのワークスペースをもうホストしていません。",
 	"team.flows.menu.settings": "ワークスペースの設定…",
 	"team.flows.settings.title": "ワークスペース",
 	"team.flows.settings.description": "このアプリが参加しているチームワークスペースと、このコンピュータがホストするワークスペースです。",

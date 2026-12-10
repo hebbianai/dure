@@ -235,6 +235,8 @@ export const team: Record<string, string> = {
 	"team.notice.hostingRouteSettings": "Configuración → Móvil",
 	"team.notice.hostingFull": "Este ordenador ya aloja todos los espacios de trabajo que puede.",
 	"team.notice.hostingStorage": "Este ordenador no pudo guardar el espacio de trabajo. Comprueba el espacio libre en disco e inténtalo de nuevo.",
+	"team.notice.hostingHub": "Antes de alojar un espacio de trabajo, revisa el acceso desde el teléfono de este ordenador en Configuración → Móvil.",
+	"team.notice.hostingGone": "Este ordenador ya no aloja ese espacio de trabajo.",
 	"team.flows.menu.settings": "Ajustes del espacio de trabajo…",
 	"team.flows.settings.title": "Espacios de trabajo",
 	"team.flows.settings.description": "Los espacios de trabajo de equipo en los que está esta app y los que aloja este ordenador.",

@@ -147,10 +147,11 @@ export function flowsWorkspaces(
 }
 
 /** The workspace half over `calls`. `membershipChanged` is told when this
- * app's workspaces or their people changed: the store reads them again. */
+ * app's workspaces changed, or with an organization when its people did:
+ * the store reads them again. */
 export function createWorkspaceHalf(
 	calls: TeamWorkspaceCalls,
-	membershipChanged: () => void,
+	membershipChanged: (organization?: OrganizationId) => void,
 ): WorkspaceHalf {
 	let snapshot: WorkspaceHalfSnapshot = {
 		hosting: { available: true, phones: [] },
@@ -183,10 +184,11 @@ export function createWorkspaceHalf(
 	const changing = async <Taken extends object>(
 		request: Promise<TeamOutcome<Taken>>,
 		hosting: boolean,
+		people?: OrganizationId,
 	): Promise<TeamOutcome<Taken>> => {
 		const answered = await request;
 		if (answered.taken) {
-			membershipChanged();
+			membershipChanged(people);
 			if (hosting) void refresh();
 		}
 		return answered;
@@ -224,6 +226,7 @@ export function createWorkspaceHalf(
 				changing(
 					outcome(() => calls.removeMember(organization, principal), done),
 					false,
+					organization,
 				),
 			leave: (organization) =>
 				changing(

@@ -1,43 +1,81 @@
-import { type ReactNode, useEffect, useMemo, useSyncExternalStore } from "react";
+import {
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useMemo,
+	useSyncExternalStore,
+} from "react";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
-import { type TeamFlowsCalls, TeamFlowsSource } from "@/components/team/flows/TeamFlowsSource";
-import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
+import {
+	type TeamFlowsCalls,
+	TeamFlowsSource,
+} from "@/components/team/flows/TeamFlowsSource";
+import {
+	channelsActions,
+	channelsSnapshot,
+} from "@/lib/team/client/channelsSource";
 import type { TeamClient } from "@/lib/team/client/teamClient";
-import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
+import {
+	createTeamClientStore,
+	type TeamClientState,
+} from "@/lib/team/client/teamClientStore";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
+
+const NOTHING_HELD: TeamClientState = { workspaces: new Map(), read: false };
 
 /** The Channels view over a host: the client state of every joined
  * workspace, read through one TeamClient and kept current by its watch,
  * given to the view as the same source the fixture gives. With `flows`, the
- * workspace flows read the same state (`TeamFlowsSource`). */
+ * workspace flows read the same state (`TeamFlowsSource`).
+ *
+ * Without a client (the team link off, or not known yet) it gives nothing,
+ * and the same providers stay around the app: what is under them is never
+ * mounted again when a client comes. */
 export function TeamClientSource({
 	client,
 	flows,
 	children,
 }: {
-	client: TeamClient;
+	client?: TeamClient;
 	flows?: TeamFlowsCalls;
 	children: ReactNode;
 }) {
-	const store = useMemo(() => createTeamClientStore(client), [client]);
+	const store = useMemo(
+		() => (client ? createTeamClientStore(client) : undefined),
+		[client],
+	);
 	useEffect(() => {
+		if (!store) return;
 		void store.start();
 		return () => store.stop();
 	}, [store]);
-	const state = useSyncExternalStore(store.subscribe, store.getState);
+	const subscribe = useCallback(
+		(listener: () => void) => store?.subscribe(listener) ?? (() => {}),
+		[store],
+	);
+	const getState = useCallback(
+		() => store?.getState() ?? NOTHING_HELD,
+		[store],
+	);
+	const state = useSyncExternalStore(subscribe, getState);
 	const organization = useChannelsView((view) => view.organization);
-	const actions = useMemo(() => channelsActions(store), [store]);
-	const snapshot = useMemo(() => channelsSnapshot(state, organization), [state, organization]);
-	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
+	const actions = useMemo(
+		() => (store ? channelsActions(store) : undefined),
+		[store],
+	);
+	const snapshot = useMemo(
+		() => channelsSnapshot(state, organization),
+		[state, organization],
+	);
+	const source = useMemo(
+		() => (actions ? { snapshot, actions } : null),
+		[snapshot, actions],
+	);
 	return (
 		<TeamChannelsProvider source={source}>
-			{flows ? (
-				<TeamFlowsSource store={store} calls={flows}>
-					{children}
-				</TeamFlowsSource>
-			) : (
-				children
-			)}
+			<TeamFlowsSource store={store} calls={store ? flows : undefined}>
+				{children}
+			</TeamFlowsSource>
 		</TeamChannelsProvider>
 	);
 }

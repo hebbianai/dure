@@ -524,8 +524,14 @@ describe("inviting", () => {
 		}
 	});
 
-	it("is offered only where the host grants an invite", () => {
-		show();
+	it("is offered only where the host grants an invite and this app can sign it", () => {
+		const studio = (manages: boolean) =>
+			flows({
+				workspaces: [
+					{ id: "o", name: "Studio", role: "owner", manages, members: [] },
+				],
+			});
+		show({ initial: studio(true) });
 		fireEvent.pointerDown(screen.getByRole("button", { name: /Studio/ }), {
 			button: 0,
 			ctrlKey: false,
@@ -535,6 +541,17 @@ describe("inviting", () => {
 				name: t("team.flows.menu.invite", { name: "Studio" }),
 			}),
 		).toBeTruthy();
+		cleanup();
+		show({ initial: studio(false) });
+		fireEvent.pointerDown(screen.getByRole("button", { name: /Studio/ }), {
+			button: 0,
+			ctrlKey: false,
+		});
+		expect(
+			screen.queryByRole("menuitem", {
+				name: t("team.flows.menu.invite", { name: "Studio" }),
+			}),
+		).toBeNull();
 	});
 
 	it("brings someone only into channels the inviter can add them to, and shows the link once", async () => {

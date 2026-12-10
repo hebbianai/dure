@@ -36,12 +36,17 @@ import { cn } from "@/lib/utils";
 /** The workspace menu's flows, after its list of workspaces. */
 export function TeamFlowsMenuItems() {
 	const { organization } = useChannelsSelection();
+	const { snapshot } = useTeamFlows();
 	const open = useTeamFlowsView((view) => view.open);
 	const may = organizationControls(organization?.granted ?? []);
+	// An invite is signed: only where this app's keys can sign it.
+	const signs = snapshot.workspaces.some(
+		(workspace) => workspace.id === organization?.id && workspace.manages,
+	);
 	return (
 		<>
 			<DropdownMenuSeparator />
-			{organization && may.invite && (
+			{organization && may.invite && signs && (
 				<DropdownMenuItem
 					onSelect={() =>
 						open({ kind: "invite", organization: organization.id })

@@ -235,6 +235,8 @@ export const team: Record<string, string> = {
 	"team.notice.hostingRouteSettings": "Paramètres → Mobile",
 	"team.notice.hostingFull": "Cet ordinateur héberge déjà autant d’espaces de travail qu’il le peut.",
 	"team.notice.hostingStorage": "Cet ordinateur n’a pas pu enregistrer l’espace de travail. Vérifiez l’espace disque libre, puis réessayez.",
+	"team.notice.hostingHub": "Avant d’héberger un espace de travail, vérifiez l’accès depuis le téléphone de cet ordinateur dans Paramètres → Mobile.",
+	"team.notice.hostingGone": "Cet ordinateur n’héberge plus cet espace de travail.",
 	"team.flows.menu.settings": "Réglages de l’espace de travail…",
 	"team.flows.settings.title": "Espaces de travail",
 	"team.flows.settings.description": "Les espaces de travail d’équipe dont fait partie cette app, et ceux qu’héberge cet ordinateur.",

@@ -236,6 +236,8 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.notice.hostingRouteSettings": "Settings → Mobile",
 	"team.notice.hostingFull": "This computer already hosts as many workspaces as it can.",
 	"team.notice.hostingStorage": "This computer couldn't save the workspace. Check its free disk space, then try again.",
+	"team.notice.hostingHub": "Phone access on this computer needs attention in Settings → Mobile before it can host a workspace.",
+	"team.notice.hostingGone": "This computer doesn't host that workspace any more.",
 	"team.flows.menu.settings": "Workspace settings…",
 	"team.flows.settings.title": "Workspaces",
 	"team.flows.settings.description": "Team workspaces this app is in, and the ones this computer hosts.",

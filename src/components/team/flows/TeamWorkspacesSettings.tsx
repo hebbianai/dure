@@ -242,6 +242,15 @@ export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
 	const { snapshot } = useTeamFlows();
 	const openFlow = useTeamFlowsView((view) => view.open);
 	const rows = workspaceSettingsRows(snapshot.workspaces, snapshot.hosted);
+	// Not listed yet: nothing says there is none.
+	if (rows.length === 0 && snapshot.ready === false) {
+		return (
+			<PageTitle
+				title={t("team.flows.settings.title")}
+				desc={t("team.flows.settings.description")}
+			/>
+		);
+	}
 	return (
 		<>
 			<PageTitle

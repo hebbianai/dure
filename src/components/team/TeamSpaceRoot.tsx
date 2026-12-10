@@ -1,5 +1,5 @@
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { useOptionalTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
 import { createTauriTeamClient } from "@/lib/ipc/teamClient";
 import { createTauriJoinCalls, createTauriWorkspaceCalls } from "@/lib/ipc/teamFlows";
@@ -25,10 +25,9 @@ export function useChannelsTabShown(): boolean {
 	return useContext(TeamSpaceShown);
 }
 
-function Shown({ hosted, children }: { hosted: number; children: ReactNode }) {
-	const { snapshot } = useTeamChannels();
-	const joined = snapshot.organizations.length;
-	const shown = channelsTabShown({ link: true, hosted }, joined);
+function Shown({ link, hosted, children }: { link: boolean; hosted: number; children: ReactNode }) {
+	const joined = useOptionalTeamChannels()?.snapshot.organizations.length ?? 0;
+	const shown = channelsTabShown({ link, hosted }, joined);
 	// The last workspace gone: the tab goes with it. Not before the device's
 	// list first came, which starts empty.
 	const had = useRef(joined);
@@ -74,10 +73,13 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 			space?.link ? { join: createTauriJoinCalls(), workspace: createTauriWorkspaceCalls() } : undefined,
 		[space?.link],
 	);
-	if (!space?.link || !client) return children;
+	// The same providers whether the link is on or not, or not known yet:
+	// the app under them is never mounted again when the hub's word comes.
 	return (
 		<TeamClientSource client={client} flows={flows}>
-			<Shown hosted={space.hosted}>{children}</Shown>
+			<Shown link={space?.link === true} hosted={space?.hosted ?? 0}>
+				{children}
+			</Shown>
 		</TeamClientSource>
 	);
 }
