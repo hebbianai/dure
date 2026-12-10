@@ -136,7 +136,9 @@ impl Change {
 /// The message a verdict shows.
 fn shown_message(shown: &Shown) -> &Message {
     match shown {
-        Shown::Signed { message, .. } | Shown::Agent { message } => message,
+        Shown::Signed { message, .. } | Shown::Agent { message } | Shown::Removed { message } => {
+            message
+        }
     }
 }
 

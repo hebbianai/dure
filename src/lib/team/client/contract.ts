@@ -371,7 +371,9 @@ function readChecked(doc: Document): TeamChecked | undefined {
 function readShownMessage(value: unknown): TeamMessage | undefined {
 	const message = readMessage(value);
 	const shownAs = record(value)?.shownAs;
-	return message && (shownAs === "signed" || shownAs === "agent") ? { ...message, shownAs } : undefined;
+	return message && (shownAs === "signed" || shownAs === "agent" || shownAs === "removed")
+		? { ...message, shownAs }
+		: undefined;
 }
 
 /** A device client's read (`{ read: { answer, with }, keyUse }`). */

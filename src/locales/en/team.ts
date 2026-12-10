@@ -26,6 +26,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.message.forPeople": "for {names}",
 	"team.message.edited": "edited",
 	"team.message.deleted": "This message was deleted.",
+	"team.message.removed": "This message was removed.",
 	"team.message.react": "Add a reaction",
 	"team.message.reply": "Reply in thread",
 	"team.message.edit": "Edit",

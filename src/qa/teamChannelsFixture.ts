@@ -293,7 +293,9 @@ function fewFixture(): TeamChannelsFixture {
 	const general = [
 		message("c-general", 1, "p-theo", at(8, 2), "Morning. Release notes for 0.3 are in the doc."),
 		message("c-general", 2, "p-ana", at(8, 30), "Thanks, reading now."),
-		message("c-general", 3, "p-ray", at(11, 10), "Lunch at noon?"),
+		// An owner took one down: the host's word, nothing of it shown.
+		message("c-general", 3, "p-theo", at(9, 5), "", { deletedAtMs: at(9, 40), shownAs: "removed" }),
+		message("c-general", 4, "p-ray", at(11, 10), "Lunch at noon?"),
 	];
 	const dmRay = [
 		message("d-ray", 1, "p-ray", at(11, 20), "Do you have a minute for the CSP review after lunch?"),
@@ -329,7 +331,7 @@ function fewFixture(): TeamChannelsFixture {
 			conversations: keyed({
 				"o-personal": [listed("c-notes", { name: "notes", lastSeq: 2 })],
 				"o-studio": [
-					listed("c-general", { name: "general", lastSeq: 3, unread: 1 }),
+					listed("c-general", { name: "general", lastSeq: 4, unread: 1 }),
 					listed("c-design", { name: "design", lastSeq: 14, unread: 4, mentions: 1 }),
 					listed("c-release", { name: "release", privateChannel: true }),
 					listed("d-ray", { dm: [VIEWER, "p-ray"], lastSeq: 1, unread: 1, mentions: 1 }),

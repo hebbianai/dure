@@ -455,6 +455,8 @@ fn shown_message(shown: Shown) -> Value {
     let (message, shown_as) = match shown {
         Shown::Signed { message, .. } => (message, "signed"),
         Shown::Agent { message } => (message, "agent"),
+        // The host's word: a window replaces only a copy it holds with it.
+        Shown::Removed { message } => (message, "removed"),
     };
     // Its signature and device were checked here; the window has no use
     // for them.

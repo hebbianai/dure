@@ -908,7 +908,7 @@ impl Held {
                 .flatten()
                 .filter_map(|shown| match shown {
                     Shown::Signed { message, .. } => Some(message.seq),
-                    Shown::Agent { .. } => None,
+                    Shown::Agent { .. } | Shown::Removed { .. } => None,
                 })
                 .max()
         };
@@ -1093,11 +1093,14 @@ pub(super) struct Remembered {
     pub(super) broken: bool,
 }
 
-/// Only what is nobody's signed word: an agent's message.
+/// Only what is nobody's signed word: an agent's message, and one the host
+/// says was removed.
 fn agents_only(verdicts: Vec<Option<Shown>>) -> Vec<Option<Shown>> {
     verdicts
         .into_iter()
-        .map(|verdict| verdict.filter(|shown| matches!(shown, Shown::Agent { .. })))
+        .map(|verdict| {
+            verdict.filter(|shown| matches!(shown, Shown::Agent { .. } | Shown::Removed { .. }))
+        })
         .collect()
 }
 

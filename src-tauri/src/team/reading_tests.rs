@@ -721,7 +721,9 @@ fn numbers(read: &MessagesRead) -> Vec<u64> {
         .shown
         .iter()
         .map(|shown| match shown {
-            Shown::Signed { message, .. } | Shown::Agent { message } => message.seq,
+            Shown::Signed { message, .. }
+            | Shown::Agent { message }
+            | Shown::Removed { message } => message.seq,
         })
         .collect()
 }
@@ -840,4 +842,38 @@ fn a_conversation_keeps_the_name_the_host_lists_it_by_now_when_a_person_can_read
         client.kept_conversation(kept, &general.id).unwrap().name,
         None
     );
+}
+
+/// An owner's take-down told by the watch: the host's deleted, empty and
+/// unsigned message is shown as removed, a deletion the window replaces its
+/// copy with.
+#[test]
+fn a_take_down_told_by_the_watch_is_shown_as_removed() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let mut taken = signed(
+        &organization,
+        &general,
+        organization.head(),
+        6,
+        "spam",
+        None,
+    );
+    taken.empty(1_700_000_000_000, None);
+    // It claims no signature: the log is read on first.
+    host.then(opens(3, page(&[])));
+    let shown = client
+        .check_events(kept, vec![Event::Deleted(taken)], &WatchStop::default())
+        .unwrap();
+    assert_eq!(shown.dropped, 0);
+    assert!(matches!(
+        shown.events.as_slice(),
+        [ShownEvent::Message {
+            change: Change::Deleted,
+            shown: Shown::Removed { message },
+            ..
+        }] if message.seq == 6 && message.body.is_empty()
+    ));
 }

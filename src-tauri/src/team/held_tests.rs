@@ -1601,9 +1601,9 @@ fn a_watch_page_of_top_level_and_thread_messages_keeps_each_in_its_place() {
         .map(|event| match event {
             super::super::reading::ShownEvent::Message { shown, root, .. } => {
                 let body = |shown: &Shown| match shown {
-                    Shown::Signed { message, .. } | Shown::Agent { message } => {
-                        message.body.clone()
-                    }
+                    Shown::Signed { message, .. }
+                    | Shown::Agent { message }
+                    | Shown::Removed { message } => message.body.clone(),
                 };
                 let root = root.as_deref().map(|root| match root {
                     super::super::reading::RootShown::Checked(shown) => body(shown),

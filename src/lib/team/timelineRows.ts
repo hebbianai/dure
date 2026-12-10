@@ -148,8 +148,10 @@ export function timelineRows(
 			rows.push({ kind: "unread", key: "unread" });
 			previous = undefined;
 		}
+		// One the host says was removed names no one: it continues no run.
 		const grouped =
 			previous !== undefined &&
+			message.shownAs !== "removed" &&
 			previous.author === message.author &&
 			previous.deletedAtMs === undefined &&
 			message.question === undefined &&

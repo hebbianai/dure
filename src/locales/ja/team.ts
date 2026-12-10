@@ -25,6 +25,7 @@ export const team: Record<string, string> = {
 	"team.message.forPeople": "{names} の依頼",
 	"team.message.edited": "編集済み",
 	"team.message.deleted": "このメッセージは削除されました。",
+	"team.message.removed": "このメッセージは取り下げられました。",
 	"team.message.react": "リアクションを追加",
 	"team.message.reply": "スレッドで返信",
 	"team.message.edit": "編集",
