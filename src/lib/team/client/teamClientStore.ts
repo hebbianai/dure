@@ -54,6 +54,10 @@ const READS_AT_ONCE = 4;
  * wait, and is left that long by the re-read. */
 const BUSY_TRIES = 4;
 const BUSY_WAIT_MS = 150;
+/** A host too busy is waited for once where its wait is this short; past
+ * it the re-read waits. No wait a host names is longer than an hour. */
+const BRIEF_BUSY_MS = 5_000;
+const MAX_BUSY_MS = 3_600_000;
 
 /** Runs `reads` with at most `limit` under way at once, in order. */
 async function inTurn<T>(reads: readonly (() => Promise<T>)[], limit: number): Promise<T[]> {
@@ -125,6 +129,9 @@ export function createTeamClientStore(
 	let state: TeamClientState = { workspaces: new Map(), read: false };
 	const listeners = new Set<() => void>();
 	const watching = new Map<OrganizationId, Watching>();
+	/** For each workspace, how many list reads began, and the newest that
+	 * was applied: an older list never replaces a newer one. */
+	const lists = new Map<OrganizationId, { began: number; applied: number }>();
 	/** Counts starts and stops, so an answer to an older start does nothing. */
 	let generation = 0;
 	/** Started and not stopped since: only then does a refresh list again. */
@@ -159,6 +166,7 @@ export function createTeamClientStore(
 	 * again a few times, while the store runs. */
 	const ask = async (organization: OrganizationId, query: TeamQuery): Promise<TeamAnswer | TeamRefused> => {
 		const mine = generation;
+		let hostWaited = false;
 		for (let tried = 1; ; tried += 1) {
 			let answer: TeamAnswer | TeamRefused;
 			try {
@@ -166,14 +174,21 @@ export function createTeamClientStore(
 			} catch {
 				return UNREACHABLE;
 			}
-			const again =
-				"refused" in answer &&
-				answer.refused.reason === "busy" &&
-				answer.refused.retryAfterMs === undefined &&
-				tried < BUSY_TRIES &&
-				mine === generation;
-			if (!again) return answer;
-			await new Promise((resume) => setTimeout(resume, spread(busyMs * tried)));
+			if (!("refused" in answer) || answer.refused.reason !== "busy") return answer;
+			const asked = answer.refused.retryAfterMs;
+			let wait: number;
+			if (asked === undefined) {
+				// The device client's own: its calls under way end soon.
+				if (tried >= BUSY_TRIES) return answer;
+				wait = spread(busyMs * tried);
+			} else {
+				// The host's: waited for once, when briefly.
+				if (hostWaited || asked > BRIEF_BUSY_MS) return answer;
+				hostWaited = true;
+				wait = spread(asked);
+			}
+			await new Promise((resume) => setTimeout(resume, wait));
+			if (mine !== generation) return answer;
 		}
 	};
 	/** Where the watch was when a read was asked for. */
@@ -228,10 +243,13 @@ export function createTeamClientStore(
 	};
 
 	/** Every page of the conversations listed, applied as one list once all
-	 * are read: a page refused leaves the list as it was. A list read across
-	 * a gap is not applied: the re-read after the gap lists them anew. */
+	 * are read: a page refused leaves the list as it was, and so does a list
+	 * a later one was applied over meanwhile (a gap's re-read). */
 	const readConversations = async (organization: OrganizationId): Promise<TeamAnswer | TeamRefused> => {
 		const when = askedAt(organization);
+		const order = lists.get(organization) ?? { began: 0, applied: 0 };
+		lists.set(organization, order);
+		const mine = ++order.began;
 		const items: Extract<TeamAnswer, { answer: "conversations" }>["items"][number][] = [];
 		let memoryBroken = false;
 		let after: ConversationId | undefined;
@@ -245,17 +263,21 @@ export function createTeamClientStore(
 				return answered(organization, answer, { read: "conversations", replace: true }, when);
 			items.push(...answer.items);
 			memoryBroken ||= answer.checked?.memoryBroken === true;
-			// A host that does not go on is not read on.
-			if (answer.next === undefined || answer.next === after) break;
+			if (answer.next === undefined) {
+				const whole: TeamAnswer = {
+					answer: "conversations",
+					items,
+					...(memoryBroken ? { checked: { memoryBroken: true } } : {}),
+				};
+				if (mine < order.applied) return whole;
+				order.applied = mine;
+				return answered(organization, whole, { read: "conversations", replace: true }, when);
+			}
+			// A host that does not go on gives no whole list.
+			if (answer.next === after) break;
 			after = answer.next;
 		}
-		const whole: TeamAnswer = {
-			answer: "conversations",
-			items,
-			...(memoryBroken ? { checked: { memoryBroken: true } } : {}),
-		};
-		if (watching.get(organization)?.epoch !== when.epoch) return whole;
-		return answered(organization, whole, { read: "conversations", replace: true }, when);
+		return { refused: { reason: "unreadable" } };
 	};
 	const readGrants = (organization: OrganizationId, conversation: ConversationId) =>
 		read(
@@ -327,10 +349,13 @@ export function createTeamClientStore(
 				? [(answer as TeamRefused).refused]
 				: [],
 		);
-		// Read again no sooner than a busy host asked.
+		// Read again no sooner than a busy host asked, and within the hour.
 		return unread.length === 0
 			? { reached: true, waitMs: 0 }
-			: { reached: false, waitMs: Math.max(0, ...unread.map((notice) => notice.retryAfterMs ?? 0)) };
+			: {
+					reached: false,
+					waitMs: Math.min(MAX_BUSY_MS, Math.max(0, ...unread.map((notice) => notice.retryAfterMs ?? 0))),
+				};
 	};
 
 	/** Reads everything again after a gap until one whole read finishes with
@@ -354,7 +379,7 @@ export function createTeamClientStore(
 					return;
 				}
 				if (!reached) {
-					await new Promise((resume) => setTimeout(resume, Math.max(spread(wait), waitMs)));
+					await new Promise((resume) => setTimeout(resume, spread(Math.max(wait, waitMs))));
 					wait = Math.min(wait * 2, MAX_RETRY_MS);
 				}
 			}
@@ -683,8 +708,9 @@ export function createTeamClientStore(
 			const held = () => state.workspaces.get(organization);
 			const shares = (conversation: ConversationId) =>
 				held()?.members.get(conversation)?.includes(principal) ?? false;
-			const known = [...(held()?.members.keys() ?? [])].find(shares);
-			if (known) return known;
+			const known = () => [...(held()?.members.keys() ?? [])].find(shares);
+			const found = known();
+			if (found) return found;
 			let refused: TeamRefused | undefined;
 			// Refused for the whole workspace: no other read would do better.
 			const whole = (answer: TeamRefused) => ["busy", "unavailable", "removed"].includes(answer.refused.reason);
@@ -697,7 +723,7 @@ export function createTeamClientStore(
 				}
 				const answer = await readMembers(organization, conversation);
 				if ("refused" in answer) {
-					if (whole(answer)) return answer;
+					if (whole(answer)) return known() ?? answer;
 					refused ??= answer;
 				} else if (shares(conversation)) return conversation;
 			}
@@ -714,7 +740,7 @@ export function createTeamClientStore(
 					});
 					if ("refused" in answer) {
 						if (answer.refused.reason === "removed") void store.refresh();
-						if (whole(answer)) return answer;
+						if (whole(answer)) return known() ?? answer;
 						refused ??= answer;
 						break;
 					}

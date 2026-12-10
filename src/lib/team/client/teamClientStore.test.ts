@@ -461,10 +461,11 @@ describe("the store's reads and the watch together", () => {
 		expect(timelines).toBeGreaterThan(before);
 	});
 
-	it("asks the device client a few times at most, and never a host that said how long to wait", async () => {
+	it("asks the device client a few times at most, a host that is briefly busy once more after its wait, and a long busy host no more", async () => {
 		for (const [refusal, calls] of [
 			[{ reason: "busy" }, 4],
-			[{ reason: "busy", retryAfterMs: 2000 }, 1],
+			[{ reason: "busy", retryAfterMs: 20 }, 2],
+			[{ reason: "busy", retryAfterMs: 6_000 }, 1],
 		] as const) {
 			const host = createFakeTeamHost(seed());
 			const crowded: TeamClient = {
@@ -512,6 +513,55 @@ describe("the store's reads and the watch together", () => {
 		await started;
 		await vi.waitFor(() => expect(workspace()?.stale).toBe(false));
 		expect(workspace()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(3);
+	});
+
+	it("applies a list read across a gap while no later one was applied, as a watch that opens with a gap would", async () => {
+		const host = createFakeTeamHost(seed());
+		const held: (() => void)[] = [];
+		const slow: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				if (query.read !== "conversations") return host.client.query(organization, query);
+				const answer = await host.client.query(organization, query);
+				await new Promise<void>((resume) => held.push(resume));
+				return answer;
+			},
+		};
+		const store = createTeamClientStore(slow, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		const started = store.start();
+		const workspace = () => store.getState().workspaces.get("org-studio");
+		await vi.waitFor(() => expect(held).toHaveLength(1));
+		host.restartLog("org-studio");
+		// The gap's re-read asks for its own list, held too.
+		await vi.waitFor(() => expect(held).toHaveLength(2));
+		held[0]();
+		await vi.waitFor(() => expect(workspace()?.listed.has("cnv-design")).toBe(true));
+		held[1]();
+		await started;
+		await vi.waitFor(() => expect(workspace()?.stale).toBe(false));
+	});
+
+	it("leaves a host that asks to be left far too long an hour at most, and never asks it in a loop", async () => {
+		const host = createFakeTeamHost(seed());
+		let busy = false;
+		let timelines = 0;
+		const crowded: TeamClient = {
+			...host.client,
+			query: (organization, query) => {
+				if (query.read !== "timeline" || !busy) return host.client.query(organization, query);
+				timelines += 1;
+				return Promise.resolve({ refused: { reason: "busy", retryAfterMs: 1e12 } });
+			},
+		};
+		const store = createTeamClientStore(crowded, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		await store.start();
+		await store.show("org-studio", "cnv-design");
+		busy = true;
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(timelines).toBe(1));
+		await new Promise((resume) => setTimeout(resume, 50));
+		expect(timelines).toBe(1);
+		store.stop();
 	});
 
 	it("asks a read the device client was too busy for again, a moment later", async () => {
