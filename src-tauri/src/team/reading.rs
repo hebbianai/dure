@@ -915,7 +915,6 @@ pub(super) fn told_too(failed: Failed, said: Use) -> Failed {
     }
 }
 
-/// An answer of another kind than the one asked for.
 /// Whether a page of who is in a conversation goes on from `after`: each
 /// member after the one before and after `after`, and its `next`, when it has
 /// one, past `after` and not before its last member.
@@ -934,6 +933,7 @@ fn goes_on(after: Option<&PrincipalId>, page: &ChannelMembersPage) -> bool {
     })
 }
 
+/// An answer of another kind than the one asked for.
 fn not_an_answer(key_use: Use) -> Failed {
     Failed {
         error: ClientError::Frame,
