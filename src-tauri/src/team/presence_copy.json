@@ -14,7 +14,14 @@
     "take_down_agent": "take down a message by an agent in “{channel}” of “{workspace}”",
     "leave": "leave “{workspace}” for good",
     "reset_memory": "reset what it remembers of the messages in “{workspace}”",
-    "keep_join": "join “{workspace}” only if “{inviter}” told you that {code} matched"
+    "keep_join": "join “{workspace}” only if “{inviter}” told you that {code} matched",
+    "delete": "delete “{workspace}” and its history for everyone",
+    "native_confirm": "Dure is asking you to confirm: {reason}",
+    "native_cancel": "Cancel",
+    "native_leave": "Leave “{workspace}”",
+    "native_delete": "Delete “{workspace}”",
+    "native_reset": "Reset",
+    "unfreeze": "open “{workspace}” again after it was frozen"
   },
   "ko": {
     "create": "“{workspace}” 만들기",
@@ -31,7 +38,14 @@
     "take_down_agent": "에이전트가 “{workspace}”의 “{channel}”에 쓴 메시지 내리기",
     "leave": "“{workspace}”에서 완전히 나가기",
     "reset_memory": "“{workspace}”의 메시지에 대해 기억한 내용 초기화하기",
-    "keep_join": "초대한 “{inviter}”에게서 코드({code})가 맞다는 말을 들은 경우에만 “{workspace}”에 참여하기"
+    "keep_join": "초대한 “{inviter}”에게서 코드({code})가 맞다는 말을 들은 경우에만 “{workspace}”에 참여하기",
+    "delete": "“{workspace}”와 그 기록을 모두에게서 삭제하기",
+    "native_confirm": "Dure에서 확인을 요청합니다: {reason}",
+    "native_cancel": "취소",
+    "native_leave": "“{workspace}”에서 나가기",
+    "native_delete": "“{workspace}” 삭제",
+    "native_reset": "초기화",
+    "unfreeze": "동결된 “{workspace}” 다시 열기"
   },
   "ja": {
     "create": "「{workspace}」を作成",
@@ -48,7 +62,14 @@
     "take_down_agent": "エージェントが「{workspace}」の「{channel}」に書いたメッセージを削除",
     "leave": "「{workspace}」から完全に退出",
     "reset_memory": "「{workspace}」のメッセージについて記憶した内容をリセット",
-    "keep_join": "招待した「{inviter}」からコード（{code}）が一致したと聞いた場合だけ「{workspace}」に参加"
+    "keep_join": "招待した「{inviter}」からコード（{code}）が一致したと聞いた場合だけ「{workspace}」に参加",
+    "delete": "「{workspace}」とその履歴を全員から削除",
+    "native_confirm": "Dure が確認を求めています: {reason}",
+    "native_cancel": "キャンセル",
+    "native_leave": "「{workspace}」から退出",
+    "native_delete": "「{workspace}」を削除",
+    "native_reset": "リセット",
+    "unfreeze": "凍結された「{workspace}」を再び開く"
   },
   "zh": {
     "create": "创建“{workspace}”",
@@ -65,7 +86,14 @@
     "take_down_agent": "删除某个代理在“{workspace}”的“{channel}”中发的一条消息",
     "leave": "永久退出“{workspace}”",
     "reset_memory": "重置对“{workspace}”中消息的记忆",
-    "keep_join": "仅在邀请人“{inviter}”告诉你代码 {code} 一致时才加入“{workspace}”"
+    "keep_join": "仅在邀请人“{inviter}”告诉你代码 {code} 一致时才加入“{workspace}”",
+    "delete": "为所有人删除“{workspace}”及其历史",
+    "native_confirm": "Dure 请你确认：{reason}",
+    "native_cancel": "取消",
+    "native_leave": "退出“{workspace}”",
+    "native_delete": "删除“{workspace}”",
+    "native_reset": "重置",
+    "unfreeze": "重新开放已冻结的“{workspace}”"
   },
   "es": {
     "create": "crear “{workspace}”",
@@ -82,7 +110,14 @@
     "take_down_agent": "retirar un mensaje de un agente en “{channel}” de “{workspace}”",
     "leave": "salir de “{workspace}” definitivamente",
     "reset_memory": "restablecer lo que recuerda de los mensajes de “{workspace}”",
-    "keep_join": "unirte a “{workspace}” solo si “{inviter}” te dijo que {code} coincidía"
+    "keep_join": "unirte a “{workspace}” solo si “{inviter}” te dijo que {code} coincidía",
+    "delete": "eliminar “{workspace}” y su historial para todos",
+    "native_confirm": "Dure te pide que confirmes: {reason}",
+    "native_cancel": "Cancelar",
+    "native_leave": "Salir de “{workspace}”",
+    "native_delete": "Eliminar “{workspace}”",
+    "native_reset": "Restablecer",
+    "unfreeze": "volver a abrir “{workspace}”, que estaba congelado"
   },
   "fr": {
     "create": "créer « {workspace} »",
@@ -99,7 +134,14 @@
     "take_down_agent": "retirer un message d’un agent dans « {channel} » de « {workspace} »",
     "leave": "quitter « {workspace} » définitivement",
     "reset_memory": "réinitialiser sa mémoire des messages de « {workspace} »",
-    "keep_join": "rejoindre « {workspace} » uniquement si « {inviter} » vous a dit que {code} correspondait"
+    "keep_join": "rejoindre « {workspace} » uniquement si « {inviter} » vous a dit que {code} correspondait",
+    "delete": "supprimer « {workspace} » et son historique pour tout le monde",
+    "native_confirm": "Dure vous demande de confirmer : {reason}",
+    "native_cancel": "Annuler",
+    "native_leave": "Quitter « {workspace} »",
+    "native_delete": "Supprimer « {workspace} »",
+    "native_reset": "Réinitialiser",
+    "unfreeze": "rouvrir « {workspace} », qui était gelé"
   },
   "pt": {
     "create": "criar “{workspace}”",
@@ -116,6 +158,13 @@
     "take_down_agent": "remover uma mensagem de um agente em “{channel}” de “{workspace}”",
     "leave": "sair de “{workspace}” definitivamente",
     "reset_memory": "redefinir o que lembra das mensagens de “{workspace}”",
-    "keep_join": "entrar em “{workspace}” somente se “{inviter}” disse a você que {code} conferia"
+    "keep_join": "entrar em “{workspace}” somente se “{inviter}” disse a você que {code} conferia",
+    "delete": "excluir “{workspace}” e seu histórico para todos",
+    "native_confirm": "O Dure pede que você confirme: {reason}",
+    "native_cancel": "Cancelar",
+    "native_leave": "Sair de “{workspace}”",
+    "native_delete": "Excluir “{workspace}”",
+    "native_reset": "Redefinir",
+    "unfreeze": "reabrir “{workspace}”, que estava congelado"
   }
 }

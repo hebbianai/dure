@@ -396,7 +396,7 @@ fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
     let listed: String = build.split_whitespace().collect();
     assert!(listed.contains(
-        r#".commands(&["workspaces","query","command","unsent","try_all_again","try_again","reset_memory","take_down","people","told","watch","watch_stop","hello","invite","invites","cancel_invite","waiting","admit","refuse","read_link","join","joins","confirm_match","cancel_join","dismiss_join",])"#
+        r#".commands(&["workspaces","query","command","unsent","try_all_again","try_again","reset_memory","take_down","people","told","watch","watch_stop","hello","invite","invites","cancel_invite","waiting","admit","refuse","read_link","join","joins","confirm_match","cancel_join","dismiss_join","remove_member","leave",])"#
     ));
 
     let team: serde_json::Value =
@@ -1130,7 +1130,7 @@ fn a_watch_page_that_could_not_be_checked_is_an_empty_gap_and_the_watch_goes_on(
 /// A team state whose records are in a directory of its own.
 fn state() -> (tempfile::TempDir, TeamState) {
     let home = tempfile::tempdir().unwrap();
-    let state = TeamState::new(Root::At(home.path().to_path_buf()));
+    let state = TeamState::new(Root::At(home.path().to_path_buf()), Arc::new(|_| false));
     (home, state)
 }
 
@@ -1540,4 +1540,124 @@ fn a_change_not_managed_is_told_by_its_reason() {
     );
     let last = NotManaged::Log(InvalidEntry::NoAuthority(NoAuthority::LastOwner));
     assert_eq!(told(last), (NOT_ALLOWED, Some("invalid_entry.last_owner")));
+}
+
+/// The hub's codes reach the window as why a hosting request was not done,
+/// and one this app does not know as a hub it could not reach.
+#[test]
+fn a_hub_s_failure_reaches_the_window_as_why() {
+    let because = |code: &str| {
+        let error = hosting_failed(code);
+        (error.code, error.because)
+    };
+    assert_eq!(
+        because("team_route_unavailable"),
+        (HOSTING_FAILED, Some("route"))
+    );
+    assert_eq!(because("team_host_full"), (HOSTING_FAILED, Some("full")));
+    assert_eq!(
+        because("phone_hub_home_copied"),
+        (HOSTING_FAILED, Some("copied"))
+    );
+    assert_eq!(
+        because("phone_hub_not_hosted"),
+        (HOSTING_FAILED, Some("not_hosted"))
+    );
+    assert_eq!(
+        because("phone_hub_unsupported"),
+        (HOSTING_FAILED, Some("update"))
+    );
+    assert_eq!(
+        because("team_storage_failed"),
+        (HOSTING_FAILED, Some("storage"))
+    );
+    assert_eq!(
+        because("phone_hub_operation_unknown"),
+        (HOSTING_FAILED, Some("update"))
+    );
+    assert_eq!(because("phone_hub_failed"), (UNREACHABLE, None));
+}
+
+/// A delete is confirmed where no page can answer for it, and named as this
+/// device founded it, or by its id: declined, the window is told so, and
+/// the command goes no further.
+#[test]
+fn a_delete_is_asked_about_by_the_name_this_device_founded_it_under() {
+    use super::super::presence::Action;
+    let organization = Organization::new();
+    let device = Device {
+        client: DeviceClient::new(organization.member.organizations.clone()),
+        organizations: organization.member.organizations.clone(),
+    };
+    // Joined, not founded: its name is not this device's to give.
+    let mut asked = None;
+    let told = confirm_delete_with(&device, organization.id(), |request| {
+        assert!(matches!(request.action, Action::Delete));
+        asked = Some(request.workspace.to_owned());
+        Err(PresenceError::Cancelled)
+    })
+    .unwrap_err();
+    assert_eq!(
+        (told.code, told.because),
+        (NOT_CONFIRMED, Some("cancelled"))
+    );
+    assert_eq!(asked.as_deref(), Some(""));
+    confirm_delete_with(&device, organization.id(), |_| Ok(())).unwrap();
+}
+
+/// Deleting at this computer's hub forgets a record only when this device
+/// founded it there: never one it joined, nor one founded at another hub
+/// (another channel's backend, or this one before it started over).
+#[test]
+fn a_delete_here_forgets_only_what_this_device_founded_at_this_hub() {
+    let organization = Organization::new();
+    let mut joined = organization.member.kept.joined().clone();
+    let this_hub = joined.host.fingerprint.clone();
+    assert!(!founded_at(&joined, Some(&this_hub)));
+    joined.root_key = joined.person_key;
+    assert!(founded_at(&joined, Some(&this_hub)));
+    assert!(!founded_at(&joined, Some("SHA256:another-hub")));
+    assert!(!founded_at(&joined, None));
+}
+
+/// The native confirm puts Cancel first, which every system's dialog makes
+/// its default (Return), and confirms by the confirm button alone.
+#[test]
+fn the_native_confirm_s_default_is_cancel() {
+    let asked = presence::NativeConfirm {
+        message: "Leave “Harbor”?".into(),
+        confirm: "Leave “Harbor”".into(),
+        cancel: "Cancel".into(),
+    };
+    assert_eq!(
+        native_buttons(&asked),
+        [("Cancel", false), ("Leave “Harbor”", true)]
+    );
+}
+
+/// On macOS and Windows, rfd answers each button by its label and closing
+/// by `Cancel`: only the confirm's label confirms.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn the_native_confirm_confirms_by_its_confirm_button_only() {
+    use rfd::MessageDialogResult as Answer;
+    let asked = presence::NativeConfirm {
+        message: "Leave “Harbor”?".into(),
+        confirm: "Leave “Harbor”".into(),
+        cancel: "Cancel".into(),
+    };
+    assert!(native_confirmed(
+        &Answer::Custom(asked.confirm.clone()),
+        &asked
+    ));
+    for answer in [
+        Answer::Custom("Cancel".into()),
+        Answer::Cancel,
+        Answer::Ok,
+        Answer::Yes,
+        Answer::No,
+        Answer::Custom("Leave".into()),
+    ] {
+        assert!(!native_confirmed(&answer, &asked), "{answer:?}");
+    }
 }

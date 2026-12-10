@@ -13,7 +13,7 @@
 //! windows of the `team` capability reach them. A window's watches end when
 //! its page loads again or the window closes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -51,6 +51,8 @@ use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
 mod join_commands;
 #[path = "joiner_commands.rs"]
 mod joiner_commands;
+#[path = "membership_commands.rs"]
+mod membership_commands;
 
 /// The plugin's name.
 pub(crate) const NAME: &str = "team";
@@ -486,6 +488,27 @@ pub struct TeamError {
 }
 
 impl TeamError {
+    /// The host, or this computer's hub, could not be reached.
+    pub(crate) fn unreachable() -> Self {
+        Self::code(UNREACHABLE)
+    }
+
+    /// What the window asked for is not one this app takes.
+    pub(crate) fn not_allowed() -> Self {
+        Self::code(NOT_ALLOWED)
+    }
+
+    /// The hub refused, with the core's refusal it answered (shown as any
+    /// refusal is), when it reads as one.
+    pub(crate) fn refused_by_hub(refusal: &Value) -> Self {
+        Self {
+            refusal: serde_json::from_value::<Refusal>(refusal.clone())
+                .ok()
+                .map(|refusal| shown(&refusal)),
+            ..Self::code(REFUSED)
+        }
+    }
+
     fn code(code: &'static str) -> Self {
         Self {
             code,
@@ -675,6 +698,8 @@ pub(crate) enum Root {
 /// made on first use, and the watches the windows asked for.
 pub struct TeamState {
     root: Root,
+    /// Asks the person in a native dialog where the system can't.
+    native: presence::Native,
     device: Mutex<Option<Arc<Device>>>,
     /// One per organization, by its id: the host ends the older of two. Its
     /// news goes to every page that asked for it.
@@ -749,9 +774,10 @@ impl Shared {
 }
 
 impl TeamState {
-    fn new(root: Root) -> Self {
+    fn new(root: Root, native: presence::Native) -> Self {
         Self {
             root,
+            native,
             device: Mutex::default(),
             watches: Mutex::default(),
             in_flight: Mutex::default(),
@@ -782,7 +808,7 @@ impl TeamState {
         let keystore = Keystore::for_app_root(&root).map_err(|_| TeamError::code(UNAVAILABLE))?;
         let organizations = Organizations::new(&root, keystore);
         let made = Arc::new(Device {
-            client: DeviceClient::new(organizations.clone()),
+            client: DeviceClient::new(organizations.clone()).with_native(self.native.clone()),
             organizations,
         });
         *device = Some(Arc::clone(&made));
@@ -945,7 +971,7 @@ impl Device {
 /// windows showing the app's own page. The capability grants the commands
 /// by label pattern; a page that may create windows can choose such a label,
 /// so the window must also be one Rust opened as a full window.
-fn caller<R: Runtime>(webview: &Webview<R>) -> Result<String, TeamError> {
+pub(crate) fn caller<R: Runtime>(webview: &Webview<R>) -> Result<String, TeamError> {
     let label = webview.label();
     let url = webview.url().map_err(|_| TeamError::code(NOT_ALLOWED))?;
     let full_window = webview
@@ -1177,6 +1203,390 @@ async fn unsent<R: Runtime>(
     .await
 }
 
+/// The window's name for an organization founded here, once sealed.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFounded {
+    pub organization: String,
+}
+
+/// A founding that did not go through, as a window is told it.
+const NOT_FOUNDED: &str = "team_not_founded";
+
+/// A founding whose seal went unanswered, which the hub can't say yet it
+/// took.
+const FOUNDING_UNSETTLED: &str = "team_founding_unsettled";
+
+/// Founds an organization this computer's backend hosts, through `hub`, with
+/// this device's person as its first owner (`hosting::found`). The names are
+/// the person's, checked as the core takes names; everything signed is made
+/// here. Blocks while the system asks the person: call it off the runtime.
+pub(crate) fn found_here<R: Runtime>(
+    app: &AppHandle<R>,
+    hub: &dyn super::hosting::HostingHub,
+    name: &str,
+    display_name: &str,
+) -> Result<TeamFounded, TeamError> {
+    use super::hosting::{found, seal_window, Founding, HostingError, NotFounded};
+    if check_called(name).is_err() || check_called(display_name).is_err() {
+        return Err(TeamError::code(NOT_ALLOWED));
+    }
+    let state = app.state::<TeamState>();
+    let device = state.device()?;
+    // What an earlier founding left is settled before another begins.
+    super::hosting::settle_foundings(&device.client, hub);
+    let founding = Founding {
+        name: name.to_owned(),
+        display_name: display_name.to_owned(),
+        device_kind: dure_team::id::DeviceKind::new(dure_team::id::DeviceKind::DESKTOP)
+            .map_err(|_| TeamError::code(UNAVAILABLE))?,
+        client_id: fresh_client_id().map_err(|error| TeamError::from(Failed::from(error)))?,
+    };
+    match found(&device.client, hub, &founding, seal_window()) {
+        Ok(kept) => Ok(TeamFounded {
+            organization: kept.joined().organization.as_str().to_owned(),
+        }),
+        // At the system's prompt, as any change the person confirms.
+        Err(NotFounded::Seal(error)) => Err(TeamError::from(Failed::from(error))),
+        Err(NotFounded::Hub(HostingError::Refused(refusal))) => {
+            Err(TeamError::refused_by_hub(&refusal))
+        }
+        Err(NotFounded::Hub(HostingError::Hub(code))) => Err(hosting_failed(&code)),
+        Err(NotFounded::Late | NotFounded::Kept | NotFounded::Answer) => {
+            Err(TeamError::code(NOT_FOUNDED))
+        }
+        // Not known yet: Settings lists it once the hub says it was sealed.
+        Err(NotFounded::Unsettled) => Err(TeamError::code(FOUNDING_UNSETTLED)),
+    }
+}
+
+/// Finishes or undoes what foundings a stop cut short left noted
+/// (`hosting::settle_foundings`). Blocks on the hub: call it off the runtime.
+pub(crate) fn settle_here<R: Runtime>(app: &AppHandle<R>, hub: &dyn super::hosting::HostingHub) {
+    if let Ok(device) = app.state::<TeamState>().device() {
+        super::hosting::settle_foundings(&device.client, hub);
+    }
+}
+
+/// The person did not confirm, as the window is told it.
+fn not_confirmed(error: PresenceError) -> TeamError {
+    TeamError {
+        because: Some(unconfirmed(error)),
+        ..TeamError::code(NOT_CONFIRMED)
+    }
+}
+
+/// Asks the person to confirm deleting `organization` at this computer's
+/// hub, where no page can answer for them (`presence::confirm`): it is gone
+/// for everyone, history and all. Named as this device founded it, or by
+/// its id. Blocks while they are asked: call it off the runtime.
+pub(crate) fn confirm_delete<R: Runtime>(
+    app: &AppHandle<R>,
+    organization: &OrgId,
+) -> Result<(), TeamError> {
+    let state = app.state::<TeamState>();
+    let device = state.device()?;
+    let class = device.organizations.class();
+    confirm_delete_with(&device, organization, |request| {
+        presence::confirm(class, request, &*device.client.native)
+    })
+}
+
+/// The confirmation of a delete, asked about with `confirm`.
+fn confirm_delete_with(
+    device: &Device,
+    organization: &OrgId,
+    confirm: impl FnOnce(&Request<'_>) -> Result<(), PresenceError>,
+) -> Result<(), TeamError> {
+    let name = device
+        .organizations
+        .find(organization)
+        .ok()
+        .flatten()
+        .filter(|kept| kept.joined().founded_here())
+        .map(|kept| kept.joined().name.clone())
+        .unwrap_or_default();
+    confirm(&Request {
+        organization,
+        workspace: &name,
+        action: presence::Action::Delete,
+    })
+    .map_err(not_confirmed)
+}
+
+/// Shows `asked` in the system's own dialog, which no page can click, and
+/// says whether the person confirmed: with the confirm button only. Its
+/// buttons go as `native_buttons` orders them, Cancel the default (Return);
+/// closing (Escape, the close button) cancels too. Shown from the main
+/// thread, never holding it up, and waited on here: call it off the main
+/// thread. Where this app has no dialogs, nobody can confirm.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+fn native_confirm<R: Runtime>(app: &AppHandle<R>, asked: &presence::NativeConfirm) -> bool {
+    native_answer(app, asked).unwrap_or(false)
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+fn native_confirm<R: Runtime>(_app: &AppHandle<R>, _asked: &presence::NativeConfirm) -> bool {
+    false
+}
+
+/// The native confirm's buttons, in order, each with whether it confirms:
+/// Cancel first, which every system's dialog makes its default (GTK by the
+/// default response given it, NSAlert and the Windows task dialog by
+/// place), then the confirm.
+fn native_buttons(asked: &presence::NativeConfirm) -> [(&str, bool); 2] {
+    [(&asked.cancel, false), (&asked.confirm, true)]
+}
+
+/// GTK: a dialog of the app's own, on its main loop, which it never holds
+/// up as a blocking one would. Cancel is its default response, and only
+/// the confirm's (`Accept`) confirms: closing answers `DeleteEvent`. On
+/// the focused window, when there is one. None when it was never answered.
+#[cfg(target_os = "linux")]
+fn native_answer<R: Runtime>(app: &AppHandle<R>, asked: &presence::NativeConfirm) -> Option<bool> {
+    use gtk::prelude::*;
+    let (answered, answer) = std::sync::mpsc::channel();
+    let (message, buttons) = (
+        asked.message.clone(),
+        native_buttons(asked).map(|(label, confirms)| (label.to_owned(), confirms)),
+    );
+    let windows = app.clone();
+    app.run_on_main_thread(move || {
+        let parent = windows
+            .webview_windows()
+            .into_values()
+            .find(|window| window.is_focused().unwrap_or(false))
+            .and_then(|window| window.gtk_window().ok());
+        let dialog = gtk::MessageDialog::new(
+            parent.as_ref(),
+            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            gtk::MessageType::Warning,
+            gtk::ButtonsType::None,
+            &message,
+        );
+        dialog.set_title("Dure");
+        for (label, confirms) in &buttons {
+            let response = if *confirms {
+                gtk::ResponseType::Accept
+            } else {
+                gtk::ResponseType::Cancel
+            };
+            dialog.add_button(label, response);
+        }
+        dialog.set_default_response(gtk::ResponseType::Cancel);
+        let answered = std::cell::Cell::new(Some(answered));
+        dialog.connect_response(move |dialog, response| {
+            if let Some(answered) = answered.take() {
+                let _ = answered.send(response == gtk::ResponseType::Accept);
+            }
+            // SAFETY: the dialog is this closure's alone; nothing uses it
+            // after it is destroyed.
+            unsafe { dialog.destroy() };
+        });
+        dialog.show_all();
+        if let Some(cancel) = dialog.widget_for_response(gtk::ResponseType::Cancel) {
+            cancel.grab_focus();
+        }
+    })
+    .ok()?;
+    answer.recv().ok()
+}
+
+/// Windows: the task dialog (rfd 0.17, which tauri-plugin-dialog wraps),
+/// asked blocking on this thread, which it runs its own loop on. Its first
+/// button is its default; each button answers its label, and closing
+/// answers `Cancel`. The plugin's own answers turn closing into its second
+/// button, so it is asked directly.
+#[cfg(windows)]
+fn native_answer<R: Runtime>(_app: &AppHandle<R>, asked: &presence::NativeConfirm) -> Option<bool> {
+    let [(first, _), (second, _)] = native_buttons(asked);
+    let answer = rfd::MessageDialog::new()
+        .set_title("Dure")
+        .set_description(asked.message.clone())
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            first.to_owned(),
+            second.to_owned(),
+        ))
+        .show();
+    Some(native_confirmed(&answer, asked))
+}
+
+/// macOS: an alert (NSAlert, through rfd) on the focused window: its first
+/// button is the default (Return), only a button titled "Cancel" takes
+/// Escape, each button answers its label, and an alert ended any other way
+/// answers `Cancel`. Shown from the main thread, never holding it up. None
+/// without a focused window, where the alert could go unseen.
+#[cfg(target_os = "macos")]
+fn native_answer<R: Runtime>(app: &AppHandle<R>, asked: &presence::NativeConfirm) -> Option<bool> {
+    let (answered, answer) = std::sync::mpsc::channel();
+    let [(first, _), (second, _)] = native_buttons(asked);
+    let buttons = rfd::MessageButtons::OkCancelCustom(first.to_owned(), second.to_owned());
+    let (message, windows) = (asked.message.clone(), app.clone());
+    app.run_on_main_thread(move || {
+        let Some(window) = windows
+            .webview_windows()
+            .into_values()
+            .find(|window| window.is_focused().unwrap_or(false))
+        else {
+            return;
+        };
+        let dialog = rfd::AsyncMessageDialog::new()
+            .set_title("Dure")
+            .set_description(message)
+            .set_level(rfd::MessageLevel::Warning)
+            .set_buttons(buttons)
+            .set_parent(&window)
+            .show();
+        std::thread::spawn(move || {
+            let _ = answered.send(tauri::async_runtime::block_on(dialog));
+        });
+    })
+    .ok()?;
+    let answer = answer.recv().ok()?;
+    Some(native_confirmed(&answer, asked))
+}
+
+/// Whether rfd's `answer` is the confirm button: its label, and nothing
+/// else, closing included.
+#[cfg(any(target_os = "macos", windows))]
+fn native_confirmed(answer: &rfd::MessageDialogResult, asked: &presence::NativeConfirm) -> bool {
+    matches!(answer, rfd::MessageDialogResult::Custom(label) if *label == asked.confirm)
+}
+
+/// Whether this device founded the organization `joined` names at the hub
+/// whose fingerprint is `hub` (`Joined::founded_at`), when that is known.
+fn founded_at(joined: &super::record::Joined, hub: Option<&str>) -> bool {
+    hub.is_some_and(|hub| joined.founded_at(hub))
+}
+
+/// The organizations this device founded at the hub whose fingerprint is
+/// `hub`, as their records say.
+pub(crate) fn founded_here<R: Runtime>(
+    app: &AppHandle<R>,
+    hub: Option<&str>,
+) -> Result<HashSet<String>, TeamError> {
+    let state = app.state::<TeamState>();
+    let device = state.device()?;
+    let listed = device
+        .organizations
+        .list()
+        .map_err(|_| TeamError::code(UNAVAILABLE))?;
+    Ok(listed
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|kept| founded_at(kept.joined(), hub))
+        .map(|kept| kept.joined().organization.as_str().to_owned())
+        .collect())
+}
+
+/// Whether deleting `organization` at this computer's hub, whose
+/// fingerprint is `hub`, may go on: not while this device holds a record of
+/// it that it did not found there. Deleting must never take a membership
+/// away with no prompt and nothing sent to its host; the person leaves it
+/// instead.
+pub(crate) fn may_delete_here<R: Runtime>(
+    app: &AppHandle<R>,
+    organization: &OrgId,
+    hub: Option<&str>,
+) -> Result<(), TeamError> {
+    let state = app.state::<TeamState>();
+    let device = state.device()?;
+    let kept = device
+        .organizations
+        .find(organization)
+        .map_err(|_| TeamError::code(UNAVAILABLE))?;
+    match kept {
+        Some(kept) if !founded_at(kept.joined(), hub) => Err(TeamError::code(NOT_ALLOWED)),
+        _ => Ok(()),
+    }
+}
+
+/// An unfreeze this device signed, as the hub carries it.
+pub(crate) struct SignedUnfreeze {
+    pub client_id: String,
+    pub command: String,
+    pub attestation: Value,
+}
+
+/// Signs the unfreeze of `organization`, frozen as `freeze`, as an owner of
+/// it on this device, once the person confirmed it at the system's prompt.
+/// Blocks while they are asked: call it off the runtime.
+pub(crate) fn sign_unfreeze<R: Runtime>(
+    app: &AppHandle<R>,
+    organization: &OrgId,
+    freeze: u64,
+) -> Result<SignedUnfreeze, TeamError> {
+    let state = app.state::<TeamState>();
+    let _flight = state.take_off(organization)?;
+    let device = state.device()?;
+    let kept = device.kept(organization.as_str())?;
+    let client_id = fresh_client_id().map_err(|error| TeamError::from(Failed::from(error)))?;
+    let attested = device
+        .client
+        .unfreeze(&kept, freeze, &client_id)
+        .map_err(|failed| standing(&device, &kept, failed))?;
+    Ok(SignedUnfreeze {
+        client_id: attested.client_id.as_str().to_owned(),
+        command: String::from_utf8(attested.frame).map_err(|_| TeamError::code(NOT_SIGNED))?,
+        attestation: serde_json::to_value(&attested.attestation)
+            .map_err(|_| TeamError::code(NOT_SIGNED))?,
+    })
+}
+
+/// Forgets this device's record of `organization`, its keys and what this
+/// app held of it, once the hub whose fingerprint is `hub` hosts it no
+/// more, when this device founded it there. Any other record stays
+/// (`may_delete_here` let none through).
+pub(crate) fn forget_founded<R: Runtime>(
+    app: &AppHandle<R>,
+    organization: &OrgId,
+    hub: Option<&str>,
+) -> Result<(), TeamError> {
+    let state = app.state::<TeamState>();
+    let device = state.device()?;
+    let kept = device
+        .organizations
+        .find(organization)
+        .map_err(|_| TeamError::code(UNAVAILABLE))?;
+    match kept {
+        Some(kept) if founded_at(kept.joined(), hub) => {
+            device.client.gone(&kept).map_err(TeamError::from)
+        }
+        Some(_) => Err(TeamError::code(NOT_ALLOWED)),
+        None => Ok(()),
+    }
+}
+
+/// A hosting request this computer's hub did not do, by why.
+const HOSTING_FAILED: &str = "team_hosting_failed";
+
+/// What the window is told when this computer's hub did not do a hosting
+/// request, by the hub's code: why, as one word, when the hub said one this
+/// app knows; else that it could not be reached.
+pub(crate) fn hosting_failed(code: &str) -> TeamError {
+    let because = match code {
+        "team_route_unavailable" => "route",
+        "team_host_full" => "full",
+        "phone_hub_home_copied" => "copied",
+        "phone_hub_not_hosted" | "phone_hub_identity_absent" => "not_hosted",
+        "phone_hub_identity_broken" => "broken",
+        "team_storage_failed" | "phone_hub_storage_failed" | "team_organization_unavailable" => {
+            "storage"
+        }
+        "team_organization_unknown" => "unknown",
+        // A backend from before the operation, or one that reads it otherwise.
+        "phone_hub_operation_unknown" | "phone_hub_request_invalid" | "phone_hub_unsupported" => {
+            "update"
+        }
+        _ => return TeamError::code(UNREACHABLE),
+    };
+    TeamError {
+        because: Some(because),
+        ..TeamError::code(HOSTING_FAILED)
+    }
+}
+
 /// Sends the change kept unsent to the person's message `message` (its
 /// client id) again, as it went: "Try again" on one message. Nothing when
 /// nothing is kept for it.
@@ -1259,7 +1669,7 @@ async fn reset_memory<R: Runtime>(
         let device = state.device()?;
         let kept = device.kept(organization.as_str())?;
         reset(&device, &kept, |class, request| {
-            presence::approve(class, request).map(drop)
+            presence::confirm(class, request, &*device.client.native)
         })
     })
     .await
@@ -1281,9 +1691,10 @@ fn unconfirmed(error: PresenceError) -> &'static str {
 ///
 /// A reset gives up what the memory kept against a host going back, and a
 /// program that changed its files could drive a window to finish the job: so
-/// where the device can ask (os_bound), the system asks the person. On a
-/// device that cannot (os_unbound), the window's confirm is all there is.
-/// Nobody is asked while the memory holds. Afterwards the log is read again.
+/// the person is asked where no page can answer for them, by the system
+/// where the device can ask (os_bound), and in a native dialog with the same
+/// words where it can't (os_unbound). Nobody is asked while the memory
+/// holds. Afterwards the log is read again.
 fn reset(
     device: &Device,
     kept: &Kept,
@@ -1293,23 +1704,17 @@ fn reset(
         return Err(TeamError::code(MEMORY_HOLDS));
     }
     let joined = kept.joined();
-    match Class::named(&joined.keystore_class) {
-        Some(Class::OsUnbound) => {}
-        Some(class) => {
-            // A record kept before its name was gives none: the prompt names
-            // the organization's id instead.
-            let request = Request {
-                organization: &joined.organization,
-                workspace: &joined.name,
-                action: presence::Action::ResetMemory,
-            };
-            approve(class, &request).map_err(|error| TeamError {
-                because: Some(unconfirmed(error)),
-                ..TeamError::code(NOT_CONFIRMED)
-            })?;
-        }
-        None => return Err(TeamError::code(UNAVAILABLE)),
-    }
+    let Some(class) = Class::named(&joined.keystore_class) else {
+        return Err(TeamError::code(UNAVAILABLE));
+    };
+    // A record kept before its name was gives none: the prompt names the
+    // organization's id instead.
+    let request = Request {
+        organization: &joined.organization,
+        workspace: &joined.name,
+        action: presence::Action::ResetMemory,
+    };
+    approve(class, &request).map_err(not_confirmed)?;
     device
         .client
         .reset_memory(kept)
@@ -1914,10 +2319,15 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             joiner_commands::joins,
             joiner_commands::confirm_match,
             joiner_commands::cancel_join,
-            joiner_commands::dismiss_join
+            joiner_commands::dismiss_join,
+            membership_commands::remove_member,
+            membership_commands::leave
         ])
         .setup(move |app, _api| {
-            app.manage(TeamState::new(root));
+            let dialogs = app.clone();
+            let native: presence::Native =
+                Arc::new(move |asked: &presence::NativeConfirm| native_confirm(&dialogs, asked));
+            app.manage(TeamState::new(root, native));
             // What a drop cut short left goes now, off the launch's way.
             let app = app.clone();
             let _ = std::thread::Builder::new()
@@ -1933,6 +2343,9 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
                         {
                             joiner_commands::run_joins(&app);
                         }
+                        // A leave the host took, or did not answer, before a
+                        // stop is finished, or sent again as it went.
+                        device.client.settle_leaves();
                     }
                 });
             Ok(())
