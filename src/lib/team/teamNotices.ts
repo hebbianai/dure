@@ -72,6 +72,8 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["organization.invites", "team.notice.openInvites"],
 	["frozen", "team.notice.frozen"],
 	["memory_holds", "team.notice.memoryHolds"],
+	["not_an_owner", "team.notice.notAnOwner"],
+	["already_taken_down", "team.notice.alreadyTakenDown"],
 	["feature_missing", "team.notice.featureMissing"],
 	["hosting.backend", "team.notice.hostingBackend"],
 	["hosting.update", "team.notice.hostingUpdate"],
@@ -89,6 +91,14 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 
 export function noticeKey(reason: string): string {
 	return NOTICE.get(reason) ?? "team.notice.notDone";
+}
+
+/** Reasons that say what was asked is already so: told as done, not as a
+ * failure. */
+const ALREADY_DONE: ReadonlySet<string> = new Set(["already_taken_down"]);
+
+export function noticeSaysDone(reason: string): boolean {
+	return ALREADY_DONE.has(reason);
 }
 
 /** A request's outcome, with a source that threw, at once or later, read

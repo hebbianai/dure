@@ -126,6 +126,17 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 					? { taken: true, notice: { reason: limited.reason, untilMs: limited.untilMs } }
 					: { taken: true };
 			}),
+		takeDown: (conversation, seq) =>
+			inConversation(conversation, async (organization) => {
+				const shown = shownMessage(organization, conversation, seq);
+				if (!shown) return unknownMessage;
+				return store.takeDown(organization, {
+					conversation,
+					seq,
+					...(shown.threadRoot === undefined ? {} : { thread: shown.threadRoot }),
+					target: targetOf(shown),
+				});
+			}),
 		edit: (conversation, seq, body) =>
 			inConversation(conversation, async (organization) => {
 				const shown = shownMessage(organization, conversation, seq);
