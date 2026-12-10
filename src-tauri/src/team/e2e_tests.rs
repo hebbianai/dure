@@ -133,6 +133,15 @@ impl Backend {
             std::thread::sleep(Duration::from_millis(100));
         }
         backend.write_profile(&descriptor, &roots.dure_home);
+        // It hosts its phone hub a moment after it serves, once it holds the
+        // hub's lock; until then the hub answers that it is not hosted.
+        until("the backend hosts its phone hub", || {
+            match tauri::async_runtime::block_on(hub().status()) {
+                Err(BackendHubError::NotHosted) => None,
+                Err(other) => panic!("the backend's phone hub answers: {other:?}"),
+                Ok(_) => Some(()),
+            }
+        });
         backend
     }
 
