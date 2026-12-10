@@ -292,6 +292,10 @@ pub(super) fn stop_in_app(app: &tauri::AppHandle) {
 pub struct HubTeamSpace {
     pub link: bool,
     pub hosted: usize,
+    /// Why this computer can't found a workspace now, when the hub says so
+    /// before it is asked: `route` while phones can't reach it (no relay).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hosting: Option<&'static str>,
 }
 
 #[tauri::command]
@@ -300,8 +304,9 @@ pub async fn hub_team_space(app: tauri::AppHandle) -> Result<Option<HubTeamSpace
     let Ok(status) = hub.status().await else {
         return Ok(None);
     };
+    let relay = status.relay.endpoint.clone();
     Ok(Some(
-        team_space_of(&status.hub.features, || async {
+        team_space_of(&status.hub.features, relay.as_deref(), || async {
             // Where the link may start, what a founding cut short left is
             // finished or undone as the app comes up.
             let settling = app.clone();
@@ -322,17 +327,21 @@ pub async fn hub_team_space(app: tauri::AppHandle) -> Result<Option<HubTeamSpace
 /// hosted count.
 async fn team_space_of<F: std::future::Future<Output = usize>>(
     features: &[String],
+    relay: Option<&str>,
     hosted: impl FnOnce() -> F,
 ) -> HubTeamSpace {
     if features.iter().any(|feature| feature == "team_link.v1") {
         HubTeamSpace {
             link: true,
             hosted: hosted().await,
+            // The hub founds a workspace only where phones reach it.
+            hosting: relay.is_none().then_some("route"),
         }
     } else {
         HubTeamSpace {
             link: false,
             hosted: 0,
+            hosting: None,
         }
     }
 }
@@ -499,27 +508,29 @@ mod tests {
             asked.set(true);
             2
         };
-        let off = super::team_space_of(&["host.v1".to_string()], hosted).await;
+        let off = super::team_space_of(&["host.v1".to_string()], None, hosted).await;
         assert_eq!(
             off,
             super::HubTeamSpace {
                 link: false,
-                hosted: 0
+                hosted: 0,
+                hosting: None,
             }
         );
         assert!(!asked.get(), "no list without the link");
-        let on = super::team_space_of(
-            &["host.v1".to_string(), "team_link.v1".to_string()],
-            || async { 2 },
-        )
-        .await;
+        let link = ["host.v1".to_string(), "team_link.v1".to_string()];
+        let on = super::team_space_of(&link, Some("relay.example:443"), || async { 2 }).await;
         assert_eq!(
             on,
             super::HubTeamSpace {
                 link: true,
-                hosted: 2
+                hosted: 2,
+                hosting: None,
             }
         );
+        // No relay yet: phones can't reach it, and the hub founds nothing.
+        let unrouted = super::team_space_of(&link, None, || async { 0 }).await;
+        assert_eq!(unrouted.hosting, Some("route"));
     }
 
     /// The screen's reply crosses the window boundary as the TypeScript bridge
