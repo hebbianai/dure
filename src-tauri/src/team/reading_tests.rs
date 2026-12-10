@@ -723,9 +723,9 @@ fn numbers(read: &MessagesRead) -> Vec<u64> {
         .shown
         .iter()
         .map(|shown| match shown {
-            Shown::Signed { message, .. } | Shown::Agent { message } | Shown::Removed { message } => {
-                message.seq
-            }
+            Shown::Signed { message, .. }
+            | Shown::Agent { message }
+            | Shown::Removed { message } => message.seq,
         })
         .collect()
 }
