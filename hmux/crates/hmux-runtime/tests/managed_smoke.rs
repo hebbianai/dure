@@ -15,6 +15,9 @@ mod unresponsive_host_stop;
 #[path = "managed_smoke/conversation_announcement.rs"]
 mod conversation_announcement;
 
+#[path = "managed_smoke/provider_exit_diagnostic.rs"]
+mod provider_exit_diagnostic;
+
 #[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/background_work.rs"]
 mod background_work;
