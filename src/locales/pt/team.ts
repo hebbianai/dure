@@ -223,6 +223,7 @@ export const team: Record<string, string> = {
 	"team.notice.hostingUpdate": "O backend do Dure neste computador precisa de uma atualização para hospedar um espaço de trabalho.",
 	"team.notice.hostingPlatform": "Por enquanto, só um Mac pode hospedar um espaço de trabalho.",
 	"team.notice.notFounded": "O espaço de trabalho não foi criado, e nada dele foi mantido. Tente de novo.",
+	"team.notice.foundingUnsettled": "O Dure ainda não sabe se o espaço de trabalho foi criado. Se foi, ele aparece em Configurações → Espaços de trabalho; confira lá antes de criá-lo de novo.",
 	"team.notice.hostingRoute": "Este computador poderá hospedar um espaço de trabalho quando os celulares puderem se conectar a ele. Ative isso em Configurações → Móvel.",
 	"team.notice.hostingFull": "Este computador já hospeda todos os espaços de trabalho que pode.",
 	"team.notice.hostingStorage": "Este computador não conseguiu salvar o espaço de trabalho. Verifique o espaço livre em disco e tente de novo.",

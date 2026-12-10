@@ -84,6 +84,7 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["hosting.full", "team.notice.hostingFull"],
 	["hosting.storage", "team.notice.hostingStorage"],
 	["not_founded", "team.notice.notFounded"],
+	["founding_unsettled", "team.notice.foundingUnsettled"],
 ]);
 
 export function noticeKey(reason: string): string {

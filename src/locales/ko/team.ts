@@ -223,6 +223,7 @@ export const team: Record<string, string> = {
 	"team.notice.hostingUpdate": "워크스페이스를 호스팅하려면 이 컴퓨터의 Dure 백엔드를 업데이트해야 합니다.",
 	"team.notice.hostingPlatform": "지금은 Mac에서만 워크스페이스를 호스팅할 수 있습니다.",
 	"team.notice.notFounded": "워크스페이스를 만들지 못했고, 남은 것은 없습니다. 다시 시도하세요.",
+	"team.notice.foundingUnsettled": "워크스페이스가 만들어졌는지 아직 알 수 없습니다. 만들어졌다면 설정 → 워크스페이스에 표시됩니다. 다시 만들기 전에 그곳을 확인하세요.",
 	"team.notice.hostingRoute": "휴대폰에서 이 컴퓨터에 연결할 수 있어야 워크스페이스를 호스팅할 수 있습니다. 설정 → 모바일에서 켜세요.",
 	"team.notice.hostingFull": "이 컴퓨터는 이미 호스팅할 수 있는 만큼 워크스페이스를 호스팅하고 있습니다.",
 	"team.notice.hostingStorage": "이 컴퓨터에 워크스페이스를 저장하지 못했습니다. 디스크 여유 공간을 확인한 뒤 다시 시도하세요.",

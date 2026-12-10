@@ -129,6 +129,9 @@ describe("readTeamError", () => {
 			refused: { reason: "hosting.route" },
 		});
 		expect(readTeamError({ code: "team_not_founded" })).toEqual({ refused: { reason: "not_founded" } });
+		expect(readTeamError({ code: "team_founding_unsettled" })).toEqual({
+			refused: { reason: "founding_unsettled" },
+		});
 		expect(readTeamError({ code: "team_not_sent", because: "team_unreachable" })).toEqual({ refused: { reason: "not_sent" } });
 		expect(readTeamError("not an error")).toEqual({ refused: { reason: "unreadable" } });
 	});
