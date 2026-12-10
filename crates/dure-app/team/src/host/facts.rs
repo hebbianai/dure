@@ -43,6 +43,10 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// since.
     fn frozen(&self) -> bool;
 
+    /// The number of the newest freeze of the organization, which an unfreeze
+    /// answers: 0 while its host never froze it.
+    fn freezes(&self) -> u64;
+
     /// A person on record: in the membership log, or waiting for it.
     fn person_record(&self, id: &PrincipalId) -> Option<Person>;
 

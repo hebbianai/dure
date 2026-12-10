@@ -96,7 +96,7 @@ impl Ceiling {
     pub(super) fn of(command: &Command) -> Self {
         match command {
             Command::Seal { .. }
-            | Command::Unfreeze
+            | Command::Unfreeze { .. }
             | Command::CancelInvite { .. }
             | Command::AnswerJoin { .. }
             | Command::RevealJoin { .. }
@@ -262,7 +262,7 @@ impl<'a> Draft<'a> {
                 certificate,
                 device_certificate,
             } => self.seal(certificate, device_certificate),
-            Command::Unfreeze => self.unfreeze(&self.themselves()?),
+            Command::Unfreeze { freeze } => self.unfreeze(&self.themselves()?, *freeze),
             Command::Invite { statement } => self.invite(&self.actor()?, statement),
             Command::CancelInvite { key } => self.cancel_invite(&self.actor()?, key),
             Command::AnswerJoin { principal, answer } => {

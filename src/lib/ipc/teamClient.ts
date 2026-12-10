@@ -6,11 +6,13 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { pageGeneration } from "@/lib/ipc/conversations";
 import {
+	readAgain,
 	readNews,
 	readPeople,
 	readReplied,
 	readShown,
 	readTeamError,
+	readUnsent,
 	type TeamCommand,
 	type TeamRefused,
 } from "@/lib/team/client/contract";
@@ -137,6 +139,12 @@ export function createTauriTeamClient(): TeamClient {
 				stop(token);
 			};
 		},
+		unsent: (organization) => settled(call<unknown>("unsent", { organization }), readUnsent),
+		tryAgain: (organization, message) =>
+			settled(call<unknown>("try_again", { organization, message }), (value) =>
+				value === null ? null : readReplied(value),
+			),
+		tryAllAgain: (organization) => settled(call<unknown>("try_all_again", { organization }), readAgain),
 		resetMemory: (organization) =>
 			settled(call<unknown>("reset_memory", { organization }), () => ({ reply: "done" as const })),
 		takeDown: (organization, { conversation, seq, thread, target }) =>

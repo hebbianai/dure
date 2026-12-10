@@ -641,6 +641,63 @@ async fn an_invite_opens_a_join_and_nothing_else() {
     harbor.host.close().await;
 }
 
+/// A frozen organization through the gate (D0 6): what a member asks is
+/// answered and a watch goes on, a command is refused `frozen`, and nobody
+/// joins by an invite made before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frozen_organization_answers_and_takes_nothing_new_through_the_gate() {
+    let mut harbor = harbor().await;
+    let organization = harbor.created.organization.clone();
+    let device = harbor.created.device.clone();
+    let watching = watch_from(&harbor, &harbor.credential(60), 60, None).await;
+    let (watching, _) = begun(watching.expect("watching")).await;
+    let (invite, invite_key) = harbor.invite().await;
+    harbor.host.freeze(&organization).await.unwrap();
+
+    let token = harbor.credential(61);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Query, &token, 61).await;
+    let (caller, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
+    assert!(uses(&opened).is_some(), "{opened:?}");
+    let asking = serde_json::to_vec(&ToHost::Query {
+        requires: Vec::new(),
+        document: conversations(),
+    })
+    .unwrap();
+    let (_, answered) = call(caller, move |caller| caller.query(&asking)).await;
+    assert!(
+        matches!(
+            (&answered, read(&answered)),
+            (Frame::Frame(_), FromHost::Answer { .. })
+        ),
+        "{answered:?}"
+    );
+
+    let channel = create_channel();
+    let (frame, attestation) = harbor.command(&channel, &[], "c-general", &device, false);
+    let token = harbor.credential(62);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Command, &token, 62).await;
+    let (caller, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
+    assert!(uses(&opened).is_some(), "{opened:?}");
+    let (_, replied) = call(caller, move |caller| {
+        caller.command("c-general", &frame, &attestation)
+    })
+    .await;
+    assert_eq!(refusal(&replied), Refusal::Frozen);
+
+    let (_, told) = next(watching, NO_WAIT).await;
+    assert!(
+        matches!(told, Frame::Frame(_)),
+        "the watch goes on: {told:?}"
+    );
+
+    let opener = Opener::Invite(invite);
+    let token = harbor.token(opener, &organization, &invite_key, 63);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Join, &token, 63).await;
+    let (_, opened) = call(caller.expect("admitted to join"), |caller| caller.open()).await;
+    assert_eq!(refusal(&opened), Refusal::Frozen);
+    harbor.host.close().await;
+}
+
 /// When the store of an organization hosted here cannot be opened, a hello
 /// for it is not judged: the app tries again and is never told it is out.
 /// An id that is hosted nowhere here is still unknown.

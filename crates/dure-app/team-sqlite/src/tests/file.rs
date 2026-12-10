@@ -157,7 +157,7 @@ async fn a_file_this_build_does_not_know_is_left_as_it_is() {
             newer,
             Err(StoreError::TooNew {
                 found: 99,
-                known: 8
+                known: 9
             })
         ),
         "{newer:?}"
@@ -515,7 +515,8 @@ async fn messages_from_before_they_were_signed_stay_as_they_were() {
     store.close().await.expect("closed");
     alter(
         &directory,
-        "ALTER TABLE audit DROP COLUMN about;
+        "ALTER TABLE organization DROP COLUMN freeze;
+         ALTER TABLE audit DROP COLUMN about;
          ALTER TABLE organization DROP COLUMN frozen;
          DROP INDEX IF EXISTS conversation_by_looks;
          ALTER TABLE conversation DROP COLUMN name_looks;
@@ -562,7 +563,8 @@ async fn channels_from_before_know_what_their_names_look_like() {
     // The same as "plans", with a Cyrillic а, before anything said so.
     alter(
         &directory,
-        "ALTER TABLE audit DROP COLUMN about;
+        "ALTER TABLE organization DROP COLUMN freeze;
+         ALTER TABLE audit DROP COLUMN about;
          ALTER TABLE organization DROP COLUMN frozen;
          DROP INDEX IF EXISTS conversation_by_looks;
          ALTER TABLE conversation DROP COLUMN name_looks;
@@ -587,6 +589,7 @@ async fn channels_from_before_know_what_their_names_look_like() {
 /// channel's in the whole organization.
 const VERSION_4: &str = "
     PRAGMA foreign_keys = OFF;
+    ALTER TABLE organization DROP COLUMN freeze;
     ALTER TABLE audit DROP COLUMN about;
     ALTER TABLE organization DROP COLUMN frozen;
     CREATE TABLE conversation_before (
@@ -713,10 +716,34 @@ async fn a_freeze_outlasts_a_restart() {
     let store = TeamStore::open(directory.path(), org(HARBOR), runner.ports())
         .await
         .expect("opened");
-    let frozen = look(&store, |facts| facts.frozen()).await;
-    assert!(frozen.expect("looked up"));
+    let frozen = look(&store, |facts| (facts.frozen(), facts.freezes())).await;
+    assert_eq!(frozen.expect("looked up"), (true, 1));
     let made = store.run(caller("prn-mina", NOW), channel("general")).await;
     assert_eq!(made.expect("served"), Err(Refusal::Frozen));
+}
+
+/// A file of version 7 holds whether the organization is frozen, and no
+/// number for it: one that was frozen opens frozen as its first freeze, so
+/// an unfreeze answers it, and the next freeze is the second.
+#[tokio::test]
+async fn a_freeze_from_before_its_number_is_the_first() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let runner = Runner::default();
+    let store = harbor_run_by(&directory, &runner).await;
+    assert!(frozen_by_its_host(&store).await);
+    store.close().await.expect("closed");
+    alter(
+        &directory,
+        "ALTER TABLE organization DROP COLUMN freeze;
+         ALTER TABLE audit DROP COLUMN about;
+         PRAGMA user_version = 7;",
+    );
+
+    let store = TeamStore::open(directory.path(), org(HARBOR), runner.ports())
+        .await
+        .expect("opened");
+    let frozen = look(&store, |facts| (facts.frozen(), facts.freezes())).await;
+    assert_eq!(frozen.expect("looked up"), (true, 1));
 }
 
 /// A file of version 6 holds an organization that was never frozen, and its
@@ -732,7 +759,8 @@ async fn an_organization_from_before_was_never_frozen() {
         .expect("closed");
     alter(
         &directory,
-        "ALTER TABLE audit DROP COLUMN about;
+        "ALTER TABLE organization DROP COLUMN freeze;
+         ALTER TABLE audit DROP COLUMN about;
          ALTER TABLE organization DROP COLUMN frozen;
          PRAGMA user_version = 6;",
     );
