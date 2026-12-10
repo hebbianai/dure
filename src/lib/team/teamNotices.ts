@@ -79,14 +79,41 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["hosting.update", "team.notice.hostingUpdate"],
 	["hosting.platform", "team.notice.hostingPlatform"],
 	// This computer's hub, by why it did not do a hosting request.
-	["hosting.not_hosted", "team.notice.hostingBackend"],
-	["hosting.broken", "team.notice.hostingBackend"],
-	["hosting.copied", "team.notice.hostingBackend"],
+	// The hub is not on: phones can't reach this computer, as for a route.
+	["hosting.not_hosted", "team.notice.hostingRoute"],
+	["hosting.broken", "team.notice.hostingHub"],
+	["hosting.copied", "team.notice.hostingHub"],
+	["hosting.unknown", "team.notice.hostingGone"],
 	["hosting.route", "team.notice.hostingRoute"],
 	["hosting.full", "team.notice.hostingFull"],
 	["hosting.storage", "team.notice.hostingStorage"],
 	["not_founded", "team.notice.notFounded"],
 	["founding_unsettled", "team.notice.foundingUnsettled"],
+]);
+
+/** A reason whose words name a Settings page that puts it right: where
+ * the notice can open it, the page's name is a link to it, in the same
+ * sentence. */
+export const NOTICE_LINKS: ReadonlyMap<
+	string,
+	{ key: string; link: string; page: "mobile" }
+> = new Map([
+	[
+		"hosting.route",
+		{
+			key: "team.notice.hostingRouteLinked",
+			link: "team.notice.hostingRouteSettings",
+			page: "mobile",
+		},
+	],
+	[
+		"hosting.not_hosted",
+		{
+			key: "team.notice.hostingRouteLinked",
+			link: "team.notice.hostingRouteSettings",
+			page: "mobile",
+		},
+	],
 ]);
 
 export function noticeKey(reason: string): string {

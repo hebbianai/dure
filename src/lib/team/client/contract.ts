@@ -412,11 +412,11 @@ export function readReplied(value: unknown): TeamReply | TeamRefused {
 	return readReply(record(value)?.reply);
 }
 
-const ROLES: Readonly<Record<string, TeamRole>> = {
-	"organization.owner": "owner",
-	"organization.member": "member",
-	"organization.viewer": "viewer",
-};
+const ROLES: ReadonlyMap<string, TeamRole> = new Map([
+	["organization.owner", "owner"],
+	["organization.member", "member"],
+	["organization.viewer", "viewer"],
+]);
 
 /** People as the device client reads them from the log it followed, with
  * their roles there. */
@@ -429,7 +429,7 @@ export function readPeople(value: unknown): readonly TeamPrincipal[] {
 			id: doc.principal,
 			name: text(doc.name) ? doc.name : doc.handle,
 			handle: doc.handle,
-			role: (text(doc.role) && ROLES[doc.role]) || "member",
+			role: (text(doc.role) && ROLES.get(doc.role)) || "member",
 		};
 	});
 }

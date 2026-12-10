@@ -1,5 +1,5 @@
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { useOptionalTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
 import { createTauriTeamClient } from "@/lib/ipc/teamClient";
 import { createTauriJoinCalls, createTauriWorkspaceCalls } from "@/lib/ipc/teamFlows";
@@ -11,6 +11,12 @@ const TeamSpaceShown = createContext(false);
 /** What the phone hub said, asked once per app run: again after it could
  * not say. */
 let status: Promise<TeamSpaceStatus | undefined> | undefined;
+
+/** How soon the hub is asked again when it could not say, doubling up to
+ * `ASK_AGAIN_MAX_MS`: a backend still coming up answers within seconds, and
+ * one that does not is not asked without end. */
+const ASK_AGAIN_MS = 3_000;
+const ASK_AGAIN_MAX_MS = 60_000;
 
 /** A window whose stored tab is Channels while the team space does not show
  * goes back to the deck, in the store too, so everything that follows the
@@ -25,10 +31,9 @@ export function useChannelsTabShown(): boolean {
 	return useContext(TeamSpaceShown);
 }
 
-function Shown({ hosted, children }: { hosted: number; children: ReactNode }) {
-	const { snapshot } = useTeamChannels();
-	const joined = snapshot.organizations.length;
-	const shown = channelsTabShown({ link: true, hosted }, joined);
+function Shown({ link, hosted, children }: { link: boolean; hosted: number; children: ReactNode }) {
+	const joined = useOptionalTeamChannels()?.snapshot.organizations.length ?? 0;
+	const shown = channelsTabShown({ link, hosted }, joined);
 	// The last workspace gone: the tab goes with it. Not before the device's
 	// list first came, which starts empty.
 	const had = useRef(joined);
@@ -47,14 +52,23 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 	const [space, setSpace] = useState<TeamSpaceStatus>();
 	useEffect(() => {
 		let live = true;
+		let again: ReturnType<typeof setTimeout> | undefined;
+		let wait = ASK_AGAIN_MS;
 		const ask = () => {
+			clearTimeout(again);
+			again = undefined;
 			status ??= readTeamSpace();
 			void status.then((read) => {
 				if (!live) return;
 				if (read === undefined) {
-					// The hub could not say: asked again when the window is next
-					// focused, and the stored tab is left as it is meanwhile.
+					// The hub could not say (a backend still coming up): asked
+					// again soon, and when the window is next focused. The
+					// stored tab is left as it is meanwhile.
 					status = undefined;
+					if (again === undefined) {
+						again = setTimeout(ask, wait);
+						wait = Math.min(wait * 2, ASK_AGAIN_MAX_MS);
+					}
 					return;
 				}
 				setSpace(read);
@@ -65,6 +79,7 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 		window.addEventListener("focus", ask);
 		return () => {
 			live = false;
+			clearTimeout(again);
 			window.removeEventListener("focus", ask);
 		};
 	}, []);
@@ -74,10 +89,13 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 			space?.link ? { join: createTauriJoinCalls(), workspace: createTauriWorkspaceCalls() } : undefined,
 		[space?.link],
 	);
-	if (!space?.link || !client) return children;
+	// The same providers whether the link is on or not, or not known yet:
+	// the app under them is never mounted again when the hub's word comes.
 	return (
 		<TeamClientSource client={client} flows={flows}>
-			<Shown hosted={space.hosted}>{children}</Shown>
+			<Shown link={space?.link === true} hosted={space?.hosted ?? 0}>
+				{children}
+			</Shown>
 		</TeamClientSource>
 	);
 }

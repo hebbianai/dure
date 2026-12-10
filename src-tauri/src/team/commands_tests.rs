@@ -1561,7 +1561,7 @@ fn a_hub_s_failure_reaches_the_window_as_why() {
     );
     assert_eq!(
         because("phone_hub_unsupported"),
-        (HOSTING_FAILED, Some("not_hosted"))
+        (HOSTING_FAILED, Some("update"))
     );
     assert_eq!(
         because("team_storage_failed"),

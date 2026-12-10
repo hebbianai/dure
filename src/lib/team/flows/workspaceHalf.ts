@@ -36,6 +36,9 @@ export interface TeamWorkspaceCalls {
 	leave(organization: OrganizationId): Promise<unknown>;
 	/** The phones paired with this computer's hub. */
 	phones(): Promise<unknown>;
+	/** What this computer's hub says of the team space: why it can't found
+	 * a workspace now, if it says so before it is asked. */
+	space(): Promise<{ hosting?: string } | undefined>;
 }
 
 interface WorkspaceHalfSnapshot {
@@ -144,10 +147,11 @@ export function flowsWorkspaces(
 }
 
 /** The workspace half over `calls`. `membershipChanged` is told when this
- * app's workspaces or their people changed: the store reads them again. */
+ * app's workspaces changed, or with an organization when its people did:
+ * the store reads them again. */
 export function createWorkspaceHalf(
 	calls: TeamWorkspaceCalls,
-	membershipChanged: () => void,
+	membershipChanged: (organization?: OrganizationId) => void,
 ): WorkspaceHalf {
 	let snapshot: WorkspaceHalfSnapshot = {
 		hosting: { available: true, phones: [] },
@@ -163,13 +167,16 @@ export function createWorkspaceHalf(
 	let reading = 0;
 	const refresh = async () => {
 		const mine = ++reading;
-		const [hosted, phones] = await Promise.all([
+		const [hosted, phones, space] = await Promise.all([
 			calls.hosted().then(readHosted, () => undefined),
 			calls.phones().then(readPhones, () => []),
+			calls.space().catch(() => undefined),
 		]);
 		if (mine !== reading) return;
 		set({
-			hosting: { available: true, phones },
+			hosting: space?.hosting
+				? { available: false, reason: `hosting.${space.hosting}` }
+				: { available: true, phones },
 			...(hosted ? { hosted } : {}),
 		});
 	};
@@ -177,10 +184,11 @@ export function createWorkspaceHalf(
 	const changing = async <Taken extends object>(
 		request: Promise<TeamOutcome<Taken>>,
 		hosting: boolean,
+		people?: OrganizationId,
 	): Promise<TeamOutcome<Taken>> => {
 		const answered = await request;
 		if (answered.taken) {
-			membershipChanged();
+			membershipChanged(people);
 			if (hosting) void refresh();
 		}
 		return answered;
@@ -199,18 +207,26 @@ export function createWorkspaceHalf(
 		getSnapshot: () => snapshot,
 		refresh,
 		actions: {
-			create: (draft) =>
-				changing(
+			create: async (draft) => {
+				const founded = await changing(
 					outcome(
 						() => calls.create(draft.name, draft.displayName),
 						readFounded,
 					),
 					true,
-				),
+				);
+				// Why this computer can't host is known from now on: the dialog
+				// says it before the next try, until a reading says otherwise.
+				if (!founded.taken && founded.notice.reason.startsWith("hosting.")) {
+					set({ hosting: { available: false, reason: founded.notice.reason } });
+				}
+				return founded;
+			},
 			removeMember: (organization, principal) =>
 				changing(
 					outcome(() => calls.removeMember(organization, principal), done),
 					false,
+					organization,
 				),
 			leave: (organization) =>
 				changing(

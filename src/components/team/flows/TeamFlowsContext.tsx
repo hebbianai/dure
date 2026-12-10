@@ -22,7 +22,8 @@ export function TeamFlowsProvider({
 	source,
 	children,
 }: {
-	source: TeamFlowsSource;
+	/** None until there is one: the tree under it stays as it is. */
+	source: TeamFlowsSource | null;
 	children: ReactNode;
 }) {
 	return (

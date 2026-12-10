@@ -24,9 +24,8 @@ import { type PrincipalId, principalName, type TeamMessage } from "@/lib/team/te
 import { notDeliveredKey } from "@/lib/team/teamNotices";
 import { momentLabel } from "@/lib/team/teamTime";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
-import { MENU_SURFACE_CLASS } from "@/lib/ui/menuSurface";
+import { MENU_SURFACE_CLASS, OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
-import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 
 /** The reactions a hover offers. */
 const QUICK_REACTIONS = ["👍", "✅", "👀", "🎉", "❤️", "🙏"] as const;

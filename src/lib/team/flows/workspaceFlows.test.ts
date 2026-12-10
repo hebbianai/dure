@@ -261,6 +261,18 @@ describe("Settings → Workspaces", () => {
 		});
 	});
 
+	it("offers neither Leave nor the only-owner note before the workspace's people are read", () => {
+		const [unread] = workspaceSettingsRows(
+			[{ ...ws("a", "A", "member"), members: [] }],
+			[],
+		);
+		expect(workspaceControls(unread)).toMatchObject({
+			leave: false,
+			soleOwner: false,
+			inviteOwner: false,
+		});
+	});
+
 	it("never offers Leave to the only owner, and says why", () => {
 		const owner = {
 			principal: "me",

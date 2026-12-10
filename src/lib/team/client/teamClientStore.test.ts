@@ -423,6 +423,23 @@ describe("a workspace's name and record", () => {
 });
 
 
+describe("reading the workspaces again", () => {
+	it("keeps what is held of a workspace still listed, and reads its people again", async () => {
+		const host = createFakeTeamHost(seed());
+		const store = createTeamClientStore(host.client, { visibility: windowShown().visibility });
+		await store.start();
+		await store.show("org-studio", "cnv-design");
+		const before = store.getState().workspaces.get("org-studio");
+		expect(before?.timelines.size).toBeGreaterThan(0);
+		await store.refresh("org-studio");
+		const after = store.getState().workspaces.get("org-studio");
+		// Nothing shown went blank: the conversation's messages stay.
+		expect(after?.timelines.get("cnv-design")).toEqual(before?.timelines.get("cnv-design"));
+		expect(after?.people.size).toBe(before?.people.size);
+		expect(store.getState().read).toBe(true);
+	});
+});
+
 describe("what a change names", () => {
 	it("names the message the view shows, a reply's thread, and a reply's root", async () => {
 		const host = createFakeTeamHost(seed());
