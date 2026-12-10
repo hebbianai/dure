@@ -261,7 +261,12 @@ impl AppEffects for World {
         }
     }
 
-    async fn attach(&self, screen: &ScreenAddress, ended: OnEnd) -> Result<Attached, String> {
+    async fn attach(
+        &self,
+        screen: &ScreenAddress,
+        _: &[String],
+        ended: OnEnd,
+    ) -> Result<Attached, String> {
         let mut state = self.state();
         state.did.push("attach");
         state.ends.push(Some(ended));

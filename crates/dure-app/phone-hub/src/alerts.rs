@@ -7,6 +7,7 @@
 
 use crate::push::PushEvent;
 use dure_hub_protocol::push::{PushApproval, PushId, PushKind, PushReply};
+use serde::{Deserialize, Serialize};
 
 /// The longest event id an alert may have, as the push service takes it.
 pub const MAX_EVENT_ID_BYTES: usize = 512;
@@ -106,8 +107,11 @@ pub struct AgentFacts {
     pub managed: bool,
 }
 
-/// The person's choices the hub holds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The person's choices the hub holds, as the screen last told them
+/// (`FromScreen::AlertRules`). A rule a screen or a record does not name is
+/// off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AlertRules {
     /// Tell of the finished turns of agents another agent manages.
     pub managed_agent_done: bool,

@@ -143,10 +143,12 @@ impl AppEffects for Desktop {
     async fn attach(
         &self,
         screen: &ScreenAddress,
+        features: &[String],
         ended: OnEnd,
     ) -> Result<Arc<Attachment>, String> {
         let (screen, channel) = (screen.clone(), self.channel.clone());
-        self.blocking(move |app| attach(app, screen, &channel, ended))
+        let takes = takes_alert_rules(features);
+        self.blocking(move |app| attach(app, screen, &channel, takes, ended))
             .await
     }
 
@@ -210,11 +212,18 @@ fn answer_lost(error: &BackendHubError) -> bool {
     }
 }
 
+/// Whether a hub that lists `features` takes the person's alert rules from
+/// its screen: only one that raises alerts itself (#1246 S3 design 7.4).
+fn takes_alert_rules(features: &[String]) -> bool {
+    features.iter().any(|feature| feature == "alerts.v1")
+}
+
 /// Attach this app as the screen of the backend's hub.
 fn attach(
     app: &AppHandle,
     address: ScreenAddress,
     channel: &str,
+    takes_alert_rules: bool,
     ended: OnEnd,
 ) -> Result<Arc<Attachment>, String> {
     let state = app.state::<HubState>();
@@ -257,7 +266,7 @@ fn attach(
     let attachment = Arc::new(attachment);
     state
         .screen
-        .attached(&attachment, &state.layout, &state.launch);
+        .attached(&attachment, &state.layout, &state.launch, takes_alert_rules);
     Ok(attachment)
 }
 
@@ -433,6 +442,22 @@ mod tests {
             .iter()
             .any(|kind| kind == wire::CHAT_REQUEST));
         assert!(screen.serves().iter().any(|kind| kind == wire::CHAT_WATCH));
+    }
+
+    /// The app tells the person's alert rules only to a hub that lists
+    /// `alerts.v1`.
+    #[test]
+    fn only_a_hub_that_lists_alerts_takes_the_alert_rules() {
+        let features = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_string()).collect()
+        };
+        assert!(!takes_alert_rules(&features(&["host.v1", "screen.v1"])));
+        assert!(!takes_alert_rules(&features(&[])));
+        assert!(takes_alert_rules(&features(&[
+            "host.v1",
+            "screen.v1",
+            "alerts.v1"
+        ])));
     }
 
     /// Only the hub's own refusal has a reason to show the person, and waits for

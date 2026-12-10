@@ -434,6 +434,121 @@ async fn the_watch_is_held_by_the_rules_and_the_screen_is_not() {
     );
 }
 
+const MANAGED: AgentFacts = AgentFacts {
+    muted: false,
+    dispatched_worker: false,
+    managed: true,
+};
+
+const MANAGED_TURNS: AlertRules = AlertRules {
+    managed_agent_done: true,
+};
+
+/// The person's rules the screen told are written at once, so the next host
+/// in this home follows them, also after a crash. Until a screen tells
+/// them, they are off.
+#[tokio::test]
+async fn the_persons_rules_are_the_next_hosts() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    assert_eq!(
+        hub.raise_as(&owner, finished("1"), Producer::Watch, MANAGED)
+            .await,
+        Raised::Held(Held::ManagedAgent)
+    );
+    owner.follow_rules(MANAGED_TURNS);
+
+    // The host stops without closing the record.
+    let next = hub.owner();
+    assert_eq!(
+        hub.raise_as(&next, finished("1"), Producer::Watch, MANAGED)
+            .await,
+        Raised::Sent { phones: 1 }
+    );
+}
+
+/// A record a build before the rules wrote is read, with the rules off.
+#[tokio::test]
+async fn a_record_from_before_the_rules_reads_them_as_off() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    hub.write_record(&format!(
+        r#"{{"alerts_version":1,"seeded":true,"sent":["{}"]}}"#,
+        finished("0").event_id
+    ));
+    let owner = hub.owner();
+    assert_eq!(
+        hub.raise(&owner, finished("0")).await,
+        Raised::AlreadySent,
+        "the record was read"
+    );
+    assert_eq!(
+        hub.raise_as(&owner, finished("1"), Producer::Watch, MANAGED)
+            .await,
+        Raised::Held(Held::ManagedAgent)
+    );
+}
+
+/// A new home keeps the person's rules, and the next host in it has them,
+/// though the screen that tells them again changes nothing.
+#[tokio::test]
+async fn a_new_home_keeps_the_persons_rules() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    owner.follow_rules(MANAGED_TURNS);
+    std::fs::remove_file(hub.file()).unwrap();
+    owner.home_is_new();
+    owner.follow_rules(MANAGED_TURNS);
+    owner.close(true);
+
+    let next = hub.owner();
+    assert_eq!(
+        hub.raise_as(&next, finished("1"), Producer::Watch, MANAGED)
+            .await,
+        Raised::Sent { phones: 1 }
+    );
+}
+
+/// Rules the record could not be written with are written with what the
+/// watch heard next, so a host that stops without closing leaves them.
+#[tokio::test]
+async fn rules_that_could_not_be_written_are_written_with_what_the_watch_heard() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    std::fs::create_dir_all(hub.file().join("in-the-way")).unwrap();
+    owner.follow_rules(MANAGED_TURNS);
+    std::fs::remove_dir_all(hub.file()).unwrap();
+    owner.keep_heard().await;
+
+    // The host stops without closing the record.
+    let next = hub.owner();
+    assert_eq!(
+        hub.raise_as(&next, finished("1"), Producer::Watch, MANAGED)
+            .await,
+        Raised::Sent { phones: 1 }
+    );
+}
+
+/// Rules the record could not be written with hold here all the same, as
+/// any change of the record does.
+#[tokio::test]
+async fn rules_that_could_not_be_written_hold_here() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    std::fs::create_dir_all(hub.file().join("in-the-way")).unwrap();
+    owner.follow_rules(MANAGED_TURNS);
+    assert!(hub.file().is_dir());
+    assert_eq!(
+        hub.raise_as(&owner, finished("1"), Producer::Watch, MANAGED)
+            .await,
+        Raised::Sent { phones: 1 }
+    );
+}
+
 #[tokio::test]
 async fn an_episode_no_phone_takes_is_not_sent_later() {
     let hub = Hub::new();
