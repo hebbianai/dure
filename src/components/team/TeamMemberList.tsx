@@ -6,7 +6,7 @@ import { TeamSidePanel } from "@/components/team/TeamSidePanel";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { t } from "@/lib/i18n";
-import { type AgentNode, memberTree, subtreeStates } from "@/lib/team/memberTree";
+import { type AgentNode, memberTree, membersShown, subtreeStates } from "@/lib/team/memberTree";
 import { principalName, type TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { cn } from "@/lib/utils";
@@ -156,7 +156,7 @@ export function TeamMemberList({
 						))}
 					</Section>
 				)}
-				{snapshot.moreMembers?.has(conversation) && (
+				{membersShown(snapshot, conversation).more && (
 					<p className="m-0 px-4 pb-3 text-meta text-muted-foreground">{t("team.members.more")}</p>
 				)}
 			</ScrollArea>

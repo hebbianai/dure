@@ -38,6 +38,27 @@ const LIST_PAGE = 100;
 /** How many members one read asks for: the most a host lists on a page
  * (`MAX_PAGE_ITEMS`). Past them the view says more follow. */
 const MEMBERS_PAGE = 50;
+/** How many pages past the one held a search for someone among a
+ * conversation's members reads, keeping none. */
+const MEMBERS_SEARCHED = 20;
+/** How many reads of one workspace a whole read has under way at once: the
+ * device client lets a workspace have eight calls under way, its watch
+ * holds one, and what the person does needs some. */
+const READS_AT_ONCE = 4;
+
+/** Runs `reads` with at most `limit` under way at once, in order. */
+async function inTurn<T>(reads: readonly (() => Promise<T>)[], limit: number): Promise<T[]> {
+	const done: T[] = [];
+	let next = 0;
+	const reader = async () => {
+		while (next < reads.length) {
+			const at = next++;
+			done[at] = await reads[at]();
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(limit, reads.length) }, reader));
+	return done;
+}
 /** How many recent events are kept to replay after a read: the core's own
  * bound on how far behind a watcher may be (`watch::MAX_BEHIND`). */
 const RECENT = 1_000;
@@ -205,6 +226,28 @@ export function createTeamClientStore(
 			{ read: "channel_members", conversation, limit: MEMBERS_PAGE },
 			{ read: "channel_members", conversation },
 		);
+	/** Whether `principal` is among `conversation`'s members past the page
+	 * held: read on a page at a time, up to `MEMBERS_SEARCHED`, keeping none. */
+	const listedPast = async (organization: OrganizationId, conversation: ConversationId, principal: string) => {
+		let after = state.workspaces.get(organization)?.moreMembers.get(conversation);
+		for (let page = 0; after !== undefined && page < MEMBERS_SEARCHED; page += 1) {
+			let answer: Awaited<ReturnType<TeamClient["query"]>>;
+			try {
+				answer = await client.query(organization, {
+					read: "channel_members",
+					conversation,
+					after,
+					limit: MEMBERS_PAGE,
+				});
+			} catch {
+				return false;
+			}
+			if (!("answer" in answer) || answer.answer !== "channel_members") return false;
+			if (answer.members.includes(principal)) return true;
+			after = answer.next;
+		}
+		return false;
+	};
 
 	/** Everything the workspace shows, read from the start: on joining it,
 	 * and after a watch gap. False when the host could not be reached for
@@ -225,19 +268,25 @@ export function createTeamClientStore(
 		]);
 		const held = state.workspaces.get(organization);
 		const view = shownIn(organization);
-		const second = await Promise.all([
-			...[...(held?.listed.keys() ?? [])].map((conversation) => readGrants(organization, conversation)),
-			...[...(held?.members.keys() ?? [])].map((conversation) => readMembers(organization, conversation)),
-			...[...view.conversations].map((conversation) => readTimeline(organization, conversation)),
-			...[...view.threads].map((key) => {
-				const [conversation, root] = key.split("\u0000");
-				return readThread(organization, conversation, Number(root));
-			}),
-		]);
-		const unreachable = (answer: unknown) =>
+		// What is shown first, a few at a time: the device client refuses a
+		// workspace more calls than it lets be under way.
+		const second = await inTurn<unknown>(
+			[
+				...[...view.conversations].map((conversation) => () => readTimeline(organization, conversation)),
+				...[...view.threads].map((key) => () => {
+					const [conversation, root] = key.split("\u0000");
+					return readThread(organization, conversation, Number(root));
+				}),
+				...[...(held?.members.keys() ?? [])].map((conversation) => () => readMembers(organization, conversation)),
+				...[...(held?.listed.keys() ?? [])].map((conversation) => () => readGrants(organization, conversation)),
+			],
+			READS_AT_ONCE,
+		);
+		// Not reached, or too busy to read: read again later.
+		const unread = (answer: unknown) =>
 			typeof answer === "object" && answer !== null && "refused" in answer &&
-			(answer as TeamRefused).refused.reason === UNREACHABLE.refused.reason;
-		return ![...first, ...second].some(unreachable);
+			[UNREACHABLE.refused.reason, "busy"].includes((answer as TeamRefused).refused.reason);
+		return ![...first, ...second].some(unread);
 	};
 
 	/** Reads everything again after a gap until one whole read finishes with
@@ -588,9 +637,11 @@ export function createTeamClientStore(
 			const known = [...(held()?.members.keys() ?? [])].find(shares);
 			if (known) return known;
 			for (const conversation of held()?.listed.keys() ?? []) {
-				if (held()?.members.has(conversation)) continue;
-				await readMembers(organization, conversation);
-				if (shares(conversation)) return conversation;
+				if (!held()?.members.has(conversation)) {
+					await readMembers(organization, conversation);
+					if (shares(conversation)) return conversation;
+				}
+				if (await listedPast(organization, conversation, principal)) return conversation;
 			}
 			return undefined;
 		},

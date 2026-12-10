@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { t } from "@/lib/i18n";
 import { organizationControls } from "@/lib/team/grantedControls";
+import { membersShown } from "@/lib/team/memberTree";
 import { teamPrincipalLine } from "@/lib/team/principalLine";
 import {
 	conversationTitle,
@@ -40,10 +41,9 @@ function ConversationHeader({
 	const { snapshot } = useTeamChannels();
 	const { conversation } = listed;
 	const partner = dmPartner(snapshot, conversation);
-	// While the host has more to list than its page held: "50+".
-	const members = `${snapshot.members.get(conversation.id)?.length ?? 0}${
-		snapshot.moreMembers?.has(conversation.id) ? "+" : ""
-	}`;
+	// The members the list shows, and "+" while there are more: "50+".
+	const shown = membersShown(snapshot, conversation.id);
+	const members = `${shown.count}${shown.more ? "+" : ""}`;
 	const Glyph = conversation.visibility === "private" ? Lock : Hash;
 	const detail =
 		partner?.kind === "agent"

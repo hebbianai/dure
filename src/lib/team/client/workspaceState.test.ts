@@ -209,7 +209,7 @@ describe("applyWatched", () => {
 		const asked = { read: "channel_members", conversation: "c" } as const;
 		const paged = withAnswer(workspace(), { answer: "channel_members", members: ["mina"], next: "mina" }, asked);
 		expect(paged.members.get("c")).toEqual(["mina"]);
-		expect(paged.moreMembers.has("c")).toBe(true);
+		expect(paged.moreMembers.get("c")).toBe("mina");
 		const whole = withAnswer(paged, { answer: "channel_members", members: ["mina", "ray"] }, asked);
 		expect(whole.members.get("c")).toEqual(["mina", "ray"]);
 		expect(whole.moreMembers.has("c")).toBe(false);

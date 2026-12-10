@@ -474,6 +474,10 @@ describe("the Channels view", () => {
 		rerender(view(live));
 		expect(screen.getByRole("button", { name: t("team.members.show", { count: "3" }) })).toBeTruthy();
 		expect(screen.queryByText(t("team.members.more"))).toBeNull();
+		// Someone the list can't name is not counted, and is said to be there.
+		rerender(view({ ...live, members: new Map([["c", ["mina", "ray", "theo", "zed"]]]) }));
+		expect(screen.getByRole("button", { name: t("team.members.show", { count: "3+" }) })).toBeTruthy();
+		expect(screen.getByText(t("team.members.more"))).toBeTruthy();
 	});
 
 	it("heads the people among a channel's members only while agents are listed too", () => {

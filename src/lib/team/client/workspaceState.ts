@@ -42,8 +42,9 @@ export interface WorkspaceState {
 	/** Who is in each conversation shown so far: the first page the host
 	 * lists. */
 	members: ReadonlyMap<ConversationId, readonly PrincipalId[]>;
-	/** Conversations with more members than their page lists. */
-	moreMembers: ReadonlySet<ConversationId>;
+	/** Conversations with more members than their page lists, by where
+	 * the next page goes on from. */
+	moreMembers: ReadonlyMap<ConversationId, PrincipalId>;
 	timelines: ReadonlyMap<ConversationId, MessageWindow>;
 	/** Keyed by `threadKey`. */
 	threads: ReadonlyMap<string, MessageWindow>;
@@ -66,7 +67,7 @@ export function emptyWorkspace(workspace: JoinedWorkspace): WorkspaceState {
 		listed: new Map(),
 		conversationGrants: new Map(),
 		members: new Map(),
-		moreMembers: new Set(),
+		moreMembers: new Map(),
 		timelines: new Map(),
 		threads: new Map(),
 		stale: false,
@@ -188,9 +189,9 @@ function answerOnto(
 				: state;
 		case "channel_members": {
 			if (answer.answer !== "channel_members") return state;
-			const moreMembers = new Set(state.moreMembers);
+			const moreMembers = new Map(state.moreMembers);
 			if (answer.next === undefined) moreMembers.delete(asked.conversation);
-			else moreMembers.add(asked.conversation);
+			else moreMembers.set(asked.conversation, answer.next);
 			return { ...state, members: withEntry(state.members, asked.conversation, answer.members), moreMembers };
 		}
 		case "timeline":

@@ -46,7 +46,7 @@ export function channelsSnapshot(
 			})),
 		);
 		for (const [conversation, list] of held.members) members.set(conversation, list);
-		for (const conversation of held.moreMembers) moreMembers.add(conversation);
+		for (const conversation of held.moreMembers.keys()) moreMembers.add(conversation);
 		for (const [conversation, window] of held.timelines) messages.set(conversation, window.messages);
 		for (const [key, window] of held.threads) {
 			const [conversation] = key.split("\u0000");

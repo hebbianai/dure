@@ -352,7 +352,51 @@ describe("the store's reads and the watch together", () => {
 		await store.show("org-studio", "cnv-design");
 		expect(query).toHaveBeenCalledWith("org-studio", { read: "channel_members", conversation: "cnv-design", limit: 50 });
 		expect(held()?.members.get("cnv-design")).toHaveLength(50);
-		expect(held()?.moreMembers.has("cnv-design")).toBe(true);
+		// The next page goes on after the last one listed.
+		expect(held()?.moreMembers.get("cnv-design")).toBe("prn-x47");
+		expect(channelsSnapshot(store.getState(), "org-studio").moreMembers?.has("cnv-design")).toBe(true);
+	});
+
+	it("finds someone to write to past the members page held, keeping no more of it", async () => {
+		const [studio] = seed();
+		for (let index = 0; index < 60; index += 1)
+			studio.conversations[0].members.push(`prn-x${String(index).padStart(2, "0")}`);
+		const host = createFakeTeamHost([studio]);
+		const store = createTeamClientStore(host.client, { visibility: windowShown().visibility });
+		await store.start();
+		expect(await store.sharedConversation("org-studio", "prn-x55")).toBe("cnv-design");
+		expect(await store.sharedConversation("org-studio", "prn-nobody")).toBeUndefined();
+		expect(store.getState().workspaces.get("org-studio")?.members.get("cnv-design")).toHaveLength(50);
+	});
+
+	it("reads a whole workspace a few reads at a time, as the device client lets it", async () => {
+		const [studio] = seed();
+		for (let index = 0; index < 6; index += 1) {
+			studio.conversations.push({
+				...structuredClone(studio.conversations[0]),
+				conversation: { ...studio.conversations[0].conversation, id: `cnv-more-${index}`, name: `more-${index}` },
+			});
+		}
+		const host = createFakeTeamHost([studio]);
+		let under = 0;
+		let most = 0;
+		const counting: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				under += 1;
+				most = Math.max(most, under);
+				await new Promise((resume) => setTimeout(resume, 1));
+				try {
+					return await host.client.query(organization, query);
+				} finally {
+					under -= 1;
+				}
+			},
+		};
+		const store = createTeamClientStore(counting, { visibility: windowShown().visibility });
+		await store.start();
+		expect(store.getState().workspaces.get("org-studio")?.conversationGrants.size).toBe(7);
+		expect(most).toBeLessThanOrEqual(4);
 	});
 
 	it("reads members again after a gap, since an entry it passed over may have changed them", async () => {
@@ -386,6 +430,31 @@ describe("the store's reads and the watch together", () => {
 		reachable = true;
 		await vi.waitFor(() => expect(held()?.stale).toBe(false));
 		expect(held()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(3);
+	});
+
+	it("stays stale while the device client is too busy for some of a whole read", async () => {
+		const host = createFakeTeamHost(seed());
+		let busy = false;
+		const crowded: TeamClient = {
+			...host.client,
+			query: (organization, query) =>
+				busy && query.read === "timeline"
+					? Promise.resolve({ refused: { reason: "busy" } })
+					: host.client.query(organization, query),
+		};
+		const store = createTeamClientStore(crowded, { retryMs: 5 });
+		await store.start();
+		await store.show("org-studio", "cnv-design");
+		const held = () => store.getState().workspaces.get("org-studio");
+		busy = true;
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "x", mentions: [], clientId: "b" });
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(held()?.stale).toBe(true));
+		await new Promise((resume) => setTimeout(resume, 30));
+		expect(held()?.stale).toBe(true);
+		busy = false;
+		await vi.waitFor(() => expect(held()?.stale).toBe(false));
+		expect(held()?.timelines.get("cnv-design")?.messages.map((each) => each.body)).toContain("x");
 	});
 
 	it("leaves no watch behind when stopped before it started", async () => {
