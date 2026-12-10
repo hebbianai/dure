@@ -328,8 +328,17 @@ fn current(client: &DeviceClient, organization: &OrgId) -> Kept {
         .expect("the organization's record")
 }
 
-/// A post, as a window sends it: the app signs it.
+/// A post, as a window sends it: it lists the conversations first, and the
+/// app signs it.
 fn post(client: &DeviceClient, kept: &Kept, conversation: &ResourceId, body: &str) {
+    let listed = client.conversations(kept, None, 50).unwrap().document;
+    assert!(
+        listed
+            .items
+            .iter()
+            .any(|item| item.conversation.id == *conversation),
+        "the conversation is listed"
+    );
     let command = Command::Post {
         conversation: conversation.clone(),
         thread: None,
