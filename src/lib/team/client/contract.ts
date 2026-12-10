@@ -1,0 +1,459 @@
+// The team contract as this client speaks it: the queries and commands it
+// sends a host, and what a host answers. The forms are the core's serde
+// forms (`crates/dure-app/team`, `host/query.rs`, `host/command.rs`,
+// `host/watch.rs`), whose golden documents are `testdata/wire-v1.json`.
+// What comes back is read here, once, at the boundary: a document this
+// build cannot read becomes a refusal, a variant it does not know becomes
+// the contract's own unknown, and nothing here throws.
+import type {
+	ConversationId,
+	OrganizationId,
+	PrincipalId,
+	TeamAttachment,
+	TeamConversation,
+	TeamListedConversation,
+	TeamMessage,
+	TeamNotDelivered,
+	TeamNotice,
+	TeamPrincipal,
+	TeamReaction,
+} from "@/lib/team/teamModel";
+
+/** Which messages of a conversation or thread: the newest, or the ones
+ * just before or after a sequence number. */
+export type TeamRange = "latest" | { before: number } | { after: number };
+
+/** What a resource is, as the policy names it. */
+interface TeamResourceRef {
+	scope: { in: "organization"; id: OrganizationId };
+	kind: "organization" | "conversation";
+	id: string;
+}
+
+export type TeamQuery =
+	| { read: "conversations"; after?: ConversationId; limit: number }
+	| { read: "timeline"; conversation: ConversationId; range: TeamRange; limit: number }
+	| {
+			read: "thread";
+			conversation: ConversationId;
+			root: number;
+			range: TeamRange;
+			limit: number;
+	  }
+	| { read: "granted"; resource: TeamResourceRef }
+	// Not in the core yet: the people directory and a conversation's members
+	// come with membership (lane C1). Until then a source answers these from
+	// what it holds, and the names stay this client's.
+	| { read: "people" }
+	| { read: "members"; conversation: ConversationId };
+
+export type TeamCommand =
+	| {
+			do: "create_channel";
+			name: string;
+			visibility: TeamConversation["visibility"];
+			clientId: string;
+	  }
+	| { do: "open_dm"; with: PrincipalId; via: ConversationId }
+	| {
+			do: "post";
+			conversation: ConversationId;
+			thread?: number;
+			body: string;
+			mentions: readonly PrincipalId[];
+			clientId: string;
+	  }
+	| { do: "edit"; conversation: ConversationId; seq: number; body: string }
+	| { do: "delete"; conversation: ConversationId; seq: number }
+	| { do: "react"; conversation: ConversationId; seq: number; emoji: string; on: boolean }
+	| { do: "mark_read"; conversation: ConversationId; seq: number };
+
+/** One thing a watcher is told, after the log entry `seq`. */
+export type TeamEvent =
+	| { event: "conversation"; conversation: TeamConversation }
+	| { event: "posted" | "edited" | "deleted"; message: TeamMessage }
+	| {
+			event: "reacted";
+			conversation: ConversationId;
+			seq: number;
+			reactions: readonly TeamReaction[];
+	  }
+	| { event: "purged"; conversation: ConversationId; through: number }
+	| { event: "entered" | "left"; conversation: ConversationId; principal: PrincipalId }
+	| { event: "unknown" };
+
+/** What a watch tells the view. The host's cursor stays with the device
+ * client (D0 9.3), so this carries no position to watch from. */
+export interface TeamWatched {
+	/** The watch passed something over: read again whatever is shown. */
+	gap: boolean;
+	events: readonly TeamEvent[];
+	/** What this app checked and would not show. */
+	checked?: TeamChecked;
+}
+
+/** What this app found when it checked what a host sent: the view says it
+ * plainly, and shows nothing it could not check as signed. */
+export interface TeamChecked {
+	/** How many it would not show. */
+	dropped?: number;
+	/** The host shows another membership than the log this app follows. */
+	membershipConflict?: boolean;
+	/** A conversation is another place than this app holds it as. */
+	placeConflict?: boolean;
+	/** This app's own record of what it checked does not hold. */
+	memoryBroken?: boolean;
+}
+
+export interface TeamMessagePage {
+	/** Oldest first. */
+	messages: readonly TeamMessage[];
+	/** More lie beyond this page, in the direction asked. */
+	more: boolean;
+	checked?: TeamChecked;
+}
+
+export type TeamAnswer =
+	| {
+			answer: "conversations";
+			items: readonly Omit<TeamListedConversation, "granted">[];
+			next?: ConversationId;
+			checked?: TeamChecked;
+	  }
+	| ({ answer: "messages" } & TeamMessagePage)
+	| { answer: "granted"; actions: readonly string[] }
+	| { answer: "people"; people: readonly TeamPrincipal[] }
+	| { answer: "members"; members: readonly PrincipalId[] }
+	| { answer: "unknown" };
+
+export type TeamReply =
+	| { reply: "done" }
+	| { reply: "conversation"; id: ConversationId }
+	| { reply: "posted"; seq: number; notDelivered: readonly TeamNotDelivered[] }
+	| { reply: "unknown" };
+
+/** A host's refusal, as the notice the view says it with. */
+export interface TeamRefused {
+	refused: TeamNotice;
+}
+
+// --- reading what a host sends --------------------------------------------
+
+type Document = Record<string, unknown>;
+
+const record = (value: unknown): Document | undefined =>
+	typeof value === "object" && value !== null && !Array.isArray(value)
+		? (value as Document)
+		: undefined;
+const text = (value: unknown): value is string => typeof value === "string";
+const count = (value: unknown): value is number =>
+	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const moment = (value: unknown): value is number =>
+	typeof value === "number" && Number.isSafeInteger(value);
+const texts = (value: unknown): readonly string[] | undefined =>
+	Array.isArray(value) && value.every(text) ? value : undefined;
+/** Each item `read` can read; an item it cannot is left out. */
+const each = <T>(value: unknown, read: (item: unknown) => T | undefined): T[] =>
+	Array.isArray(value) ? value.flatMap((item) => read(item) ?? []) : [];
+
+const UNREADABLE: TeamRefused = { refused: { reason: "unreadable" } };
+
+function readConversation(value: unknown): TeamConversation | undefined {
+	const doc = record(value);
+	if (!doc || !text(doc.id) || !count(doc.lastSeq)) return undefined;
+	if (doc.kind !== "channel" && doc.kind !== "dm") return undefined;
+	const parties = texts(doc.parties);
+	return {
+		id: doc.id,
+		kind: doc.kind,
+		// Anything but "open" is read as the narrower "private".
+		visibility: doc.visibility === "open" ? "open" : "private",
+		...(text(doc.name) ? { name: doc.name } : {}),
+		...(parties?.length === 2 ? { parties: [parties[0], parties[1]] as const } : {}),
+		lastSeq: doc.lastSeq,
+		...(count(doc.purgedThrough) && doc.purgedThrough > 0 ? { purgedThrough: doc.purgedThrough } : {}),
+	};
+}
+
+function readReaction(value: unknown): TeamReaction | undefined {
+	const doc = record(value);
+	const by = texts(doc?.by);
+	return doc && text(doc.emoji) && by ? { emoji: doc.emoji, by } : undefined;
+}
+
+function readAttachment(value: unknown): TeamAttachment | undefined {
+	const doc = record(value);
+	if (!doc || !text(doc.id) || !text(doc.name) || !text(doc.mediaType) || !count(doc.bytes))
+		return undefined;
+	return {
+		id: doc.id,
+		name: doc.name,
+		mediaType: doc.mediaType,
+		bytes: doc.bytes,
+		sha256: text(doc.sha256) ? doc.sha256 : "",
+	};
+}
+
+/** What the core calls `limit` the view calls `reason`: the one table of
+ * reasons says both. */
+function readNotDelivered(value: unknown): TeamNotDelivered | undefined {
+	const doc = record(value);
+	if (!doc || !text(doc.agent) || !text(doc.limit)) return undefined;
+	return {
+		agent: doc.agent,
+		reason: doc.limit,
+		...(moment(doc.untilMs) ? { untilMs: doc.untilMs } : {}),
+	};
+}
+
+function readMessage(value: unknown): TeamMessage | undefined {
+	const doc = record(value);
+	if (
+		!doc ||
+		!text(doc.id) ||
+		!text(doc.conversation) ||
+		!count(doc.seq) ||
+		!text(doc.author) ||
+		!text(doc.body) ||
+		!moment(doc.createdAtMs)
+	)
+		return undefined;
+	const onBehalfOf = texts(doc.onBehalfOf) ?? [];
+	const reactions = each(doc.reactions, readReaction);
+	const attachments = each(doc.attachments, readAttachment);
+	const notDelivered = each(doc.notDelivered, readNotDelivered);
+	return {
+		id: doc.id,
+		conversation: doc.conversation,
+		seq: doc.seq,
+		...(count(doc.threadRoot) ? { threadRoot: doc.threadRoot } : {}),
+		author: doc.author,
+		...(onBehalfOf.length ? { onBehalfOf } : {}),
+		body: doc.body,
+		mentions: texts(doc.mentions) ?? [],
+		clientId: text(doc.clientId) ? doc.clientId : "",
+		createdAtMs: doc.createdAtMs,
+		...(moment(doc.editedAtMs) ? { editedAtMs: doc.editedAtMs } : {}),
+		...(moment(doc.deletedAtMs) ? { deletedAtMs: doc.deletedAtMs } : {}),
+		replies: count(doc.replies) ? doc.replies : 0,
+		...(reactions.length ? { reactions } : {}),
+		...(attachments.length ? { attachments } : {}),
+		...(notDelivered.length ? { notDelivered } : {}),
+	};
+}
+
+function readListed(value: unknown): Omit<TeamListedConversation, "granted"> | undefined {
+	const doc = record(value);
+	const conversation = readConversation(doc?.conversation);
+	if (!doc || !conversation) return undefined;
+	const lastReadSeq = count(doc.lastReadSeq) ? doc.lastReadSeq : 0;
+	return {
+		conversation,
+		lastReadSeq,
+		unread: count(doc.unread) ? doc.unread : Math.max(0, conversation.lastSeq - lastReadSeq),
+		mentions: count(doc.mentions) ? doc.mentions : 0,
+	};
+}
+
+function readEvent(value: unknown): TeamEvent {
+	const doc = record(value);
+	switch (doc?.event) {
+		case "conversation": {
+			const conversation = readConversation(doc);
+			return conversation ? { event: "conversation", conversation } : { event: "unknown" };
+		}
+		case "posted":
+		case "edited":
+		case "deleted": {
+			const message = readMessage(doc);
+			return message ? { event: doc.event, message } : { event: "unknown" };
+		}
+		case "reacted":
+			return text(doc.conversation) && count(doc.seq)
+				? {
+						event: "reacted",
+						conversation: doc.conversation,
+						seq: doc.seq,
+						reactions: each(doc.reactions, readReaction),
+					}
+				: { event: "unknown" };
+		case "purged":
+			return text(doc.conversation) && count(doc.through)
+				? { event: "purged", conversation: doc.conversation, through: doc.through }
+				: { event: "unknown" };
+		case "entered":
+		case "left":
+			return text(doc.conversation) && text(doc.principal)
+				? { event: doc.event, conversation: doc.conversation, principal: doc.principal }
+				: { event: "unknown" };
+		default:
+			return { event: "unknown" };
+	}
+}
+
+/** A refusal as the view's notice: the core's tag, with its reason where
+ * the tag alone does not say it. */
+function readRefusal(value: unknown): TeamRefused | undefined {
+	const doc = record(value);
+	if (!doc || !text(doc.refused)) return undefined;
+	const why = doc.why;
+	if (doc.refused === "limited") {
+		const limit = record(why);
+		return {
+			refused: {
+				reason: limit && text(limit.limit) ? limit.limit : "limited",
+				...(limit && moment(limit.untilMs) ? { untilMs: limit.untilMs } : {}),
+			},
+		};
+	}
+	if (text(why) && doc.refused.startsWith("invalid_"))
+		return { refused: { reason: `${doc.refused}.${why}` } };
+	return { refused: { reason: doc.refused } };
+}
+
+/** What a host answered a command with. */
+function readReply(value: unknown): TeamReply | TeamRefused {
+	const refused = readRefusal(value);
+	if (refused) return refused;
+	const doc = record(value);
+	switch (doc?.reply) {
+		case "done":
+			return { reply: "done" };
+		case "conversation":
+			return text(doc.id) ? { reply: "conversation", id: doc.id } : UNREADABLE;
+		case "posted":
+			return count(doc.seq)
+				? { reply: "posted", seq: doc.seq, notDelivered: each(doc.notDelivered, readNotDelivered) }
+				: UNREADABLE;
+		case undefined:
+			return UNREADABLE;
+		default:
+			return { reply: "unknown" };
+	}
+}
+
+// --- reading what the device client hands over ----------------------------
+// The device client (src-tauri/src/team/commands.rs) checks what a host sends
+// and hands over its own typed forms: a read with how it was checked, a
+// reply, a watch's news, and an error by its code. These read them.
+
+/** What this app found on a checked page or watch batch, when anything. */
+function readChecked(doc: Document): TeamChecked | undefined {
+	const checked: TeamChecked = {
+		...(count(doc.dropped) && doc.dropped > 0 ? { dropped: doc.dropped } : {}),
+		...(doc.conflict === true || doc.membershipConflict === true ? { membershipConflict: true } : {}),
+		...(doc.placeConflict === true ? { placeConflict: true } : {}),
+		...(doc.memoryBroken === true ? { memoryBroken: true } : {}),
+	};
+	return Object.keys(checked).length ? checked : undefined;
+}
+
+/** A checked message: the core's form with how this app checked it. */
+function readShownMessage(value: unknown): TeamMessage | undefined {
+	const message = readMessage(value);
+	const shownAs = record(value)?.shownAs;
+	return message && (shownAs === "signed" || shownAs === "agent") ? { ...message, shownAs } : undefined;
+}
+
+/** A device client's read (`{ read: { answer, with }, keyUse }`). */
+export function readShown(value: unknown): TeamAnswer | TeamRefused {
+	const doc = record(record(value)?.read);
+	const body = record(doc?.with);
+	switch (doc?.answer) {
+		case "conversations": {
+			if (!body) return UNREADABLE;
+			const checked = readChecked(body);
+			return {
+				answer: "conversations",
+				items: each(body.items, readListed),
+				...(text(body.next) ? { next: body.next } : {}),
+				...(checked ? { checked } : {}),
+			};
+		}
+		case "messages": {
+			if (!body) return UNREADABLE;
+			const checked = readChecked(body);
+			return {
+				answer: "messages",
+				// A message that did not come checked is not shown.
+				messages: each(body.messages, readShownMessage),
+				more: body.more === true,
+				...(checked ? { checked } : {}),
+			};
+		}
+		case "granted":
+			return { answer: "granted", actions: texts(doc?.with) ?? [] };
+		default:
+			return UNREADABLE;
+	}
+}
+
+/** A device client's reply (`{ reply, keyUse }`): the core's reply. */
+export function readReplied(value: unknown): TeamReply | TeamRefused {
+	return readReply(record(value)?.reply);
+}
+
+/** People as the device client reads them from the log it followed. */
+export function readPeople(value: unknown): readonly TeamPrincipal[] {
+	return each(value, (item) => {
+		const doc = record(item);
+		if (!doc || !text(doc.principal) || !text(doc.handle) || doc.gone === true) return undefined;
+		return {
+			kind: "person" as const,
+			id: doc.principal,
+			name: text(doc.name) ? doc.name : doc.handle,
+			handle: doc.handle,
+		};
+	});
+}
+
+/** A device client's error, as the view's notice: the host's refusal by
+ * its own reason, a refusal at the system's prompt by why, and anything
+ * else by its code. */
+export function readTeamError(value: unknown): TeamRefused {
+	const doc = record(value);
+	if (!doc || !text(doc.code)) return UNREADABLE;
+	if (doc.code === "team_refused") return readRefusal(doc.refusal) ?? { refused: { reason: "refused" } };
+	if (doc.code === "team_unreachable") return { refused: { reason: "unavailable" } };
+	if (doc.code === "team_not_confirmed" && text(doc.because))
+		return { refused: { reason: `presence.${doc.because}` } };
+	return { refused: { reason: doc.code.replace(/^team_/, "") } };
+}
+
+/** What a device client's watch tells: a checked batch, that the watch
+ * ended (by its code), or nothing the view acts on. */
+export type TeamNews =
+	| { news: "watched"; watched: TeamWatched; more: boolean }
+	| { news: "ended"; code: string }
+	| { news: "other" };
+
+export function readNews(value: unknown): TeamNews {
+	const doc = record(value);
+	switch (doc?.news) {
+		case "watched": {
+			if (!Array.isArray(doc.events)) return { news: "other" };
+			const checked = readChecked(doc);
+			return {
+				news: "watched",
+				watched: {
+					gap: doc.gap === true,
+					events: doc.events.map((item) => {
+						const event = readEvent(item);
+						// A message event's message came checked, or not at all.
+						if ("message" in event) {
+							const message = readShownMessage(item);
+							return message ? { ...event, message } : { event: "unknown" as const };
+						}
+						return event;
+					}),
+					...(checked ? { checked } : {}),
+				},
+				more: doc.more === true,
+			};
+		}
+		case "ended":
+			return { news: "ended", code: text(doc.code) ? doc.code : "team_stopped" };
+		default:
+			return { news: "other" };
+	}
+}

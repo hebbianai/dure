@@ -446,13 +446,6 @@ impl DeviceClient {
     }
 
     /// The certificates of members' devices that came with the log so far.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "messages are checked with them once they carry signatures"
-        )
-    )]
     pub(super) fn devices(&self, kept: &Kept) -> Result<Vec<DeviceCertificate>, Failed> {
         let followed = self.followed(kept)?;
         let devices = lock(&followed).devices.clone();

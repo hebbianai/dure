@@ -3,7 +3,7 @@ import type { ComponentProps } from "react";
 import type { ExtraProps } from "react-markdown";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { IconButton } from "@/components/ui/icon-button";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { codeBlockText } from "@/lib/markdown/codeBlockText";
 import { showCopyFailure } from "@/lib/platform/clipboardWrite";
 
@@ -35,6 +35,8 @@ export function CopyableCodeBlock({
 			<pre {...props} />
 			{copyText && (
 				<IconButton
+					// UI inside a message: the window's language, not the message's.
+					lang={currentLang()}
 					title={t("common.copyCode")}
 					className="absolute top-2.5 right-2.5 bg-[var(--prose-chip)] shadow-[9px_0_0_var(--prose-chip),-8px_0_8px_var(--prose-chip)] opacity-0 transition-opacity duration-150 group-hover/code:opacity-100 hover:bg-muted focus-visible:opacity-100 any-pointer-coarse:opacity-100"
 					onClick={() => void copyCode(copyText())}
