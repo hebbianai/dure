@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { defaultAgentRunName } from "../cli/lib/agent-run.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { sameAgentExecutionProfile } from "../cli/lib/contracts/agent-runtime.mjs";
 import { MANAGED_REHOST_RUNNING_EXIT_CODE } from "../cli/lib/managed-rehost-named.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "../cli/lib/run-account-switch.mjs";
@@ -634,9 +635,12 @@ describe("Run account switching", () => {
       if (request.operation === "agent_runtime.projection.inspect") return { result: f.runtime };
       if (request.operation === "provider_recovery.get") return { result: { schemaVersion: 1, profiles: [profile], policy: null,
         ...(agentRan === undefined ? {} : { agentRan: agentRan ? [profile] : [] }) } };
-      if (request.operation === "agent_runtime.transition") return { result: { schemaVersion: 1, receipt: {
-        ...f.runtime.receipt, selectionRevision: 2, executionProfile: request.body.targetExecutionProfile,
-      } } };
+      // As the backend's admission: a source already on the target login is
+      // kept with its own selection; anything else selects the next revision.
+      if (request.operation === "agent_runtime.transition") return { result: { schemaVersion: 1,
+        receipt: sameAgentExecutionProfile(f.runtime.receipt.executionProfile, request.body.targetExecutionProfile)
+          ? f.runtime.receipt
+          : { ...f.runtime.receipt, selectionRevision: 2, executionProfile: request.body.targetExecutionProfile } } };
       throw new Error(`Unexpected operation ${request.operation}`);
     });
     return { ...f, profile, opts: { rest: ["switch-account", f.entry.name], account: "work" } };
@@ -747,6 +751,7 @@ describe("Run account switching", () => {
     for (const mode of ["native_cli", "structured_protocol"]) {
       const f = accountFixture("claude", "local", mode);
       f.runtime.receipt.executionProfile = profile;
+      const transitions = () => f.requestBackend.mock.calls.filter((c) => c[1].operation === "agent_runtime.transition");
       for (const confirmRestart of [false, true]) {
         const report = await collectRunsCommand({ ...f, opts: { ...f.opts, account, confirmRestart } });
         expect(report).toMatchObject({ ok: true, accountSwitch: { state: "unchanged", execution: "not_needed",
@@ -755,27 +760,13 @@ describe("Run account switching", () => {
         expect(runsCommandExitCode(report)).toBe(0);
         const text = formatRunsCommand(report);
         expect(text).toContain("This Agent already uses this account, so nothing was switched or restarted.");
-        expect(text).toContain(`To restart its provider on the same conversation: dure runs resume ${f.entry.name} --confirm-restart`);
+        expect(text).toContain(`If its provider has stopped: dure runs resume ${f.entry.name} --confirm-restart`);
         expect(text).not.toContain("Apply");
+        expect(text).not.toContain("(completed)");
+        // The preview asks nothing; an apply reports the backend's own answer.
+        expect(transitions()).toHaveLength(confirmRestart ? 1 : 0);
       }
-      expect(f.requestBackend.mock.calls.map((c) => c[1].operation)).not.toContain("agent_runtime.transition");
     }
-  });
-
-  it("reports a switch the backend kept as it was as unchanged, never completed", async () => {
-    // The observation named another login, but by the time the backend
-    // admitted the switch the Agent already used this one: it kept the same
-    // selection, so nothing restarted.
-    const f = accountFixture("claude", "local", "structured_protocol");
-    const answer = f.requestBackend.getMockImplementation();
-    f.requestBackend.mockImplementation(async (profile, request) => request.operation === "agent_runtime.transition"
-      ? { result: { schemaVersion: 1, receipt: { ...f.runtime.receipt, selectionRevision: 1,
-        executionProfile: request.body.targetExecutionProfile } } }
-      : answer(profile, request));
-    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
-    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "unchanged", execution: "not_needed",
-      result: { receipt: { selectionRevision: 1 } } } });
-    expect(formatRunsCommand(report)).not.toContain("(completed)");
   });
 
   it("switches explicitly to provider default without looking up another personal account", async () => {

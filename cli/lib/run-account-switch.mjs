@@ -55,12 +55,13 @@ export async function collectRunAccountSwitch({
   }
   const account = profile?.referenceId ?? requested;
   const credentialGeneration = profile?.credentialGeneration;
-  // A running source already on this login is kept as it is: the backend
-  // neither switches nor restarts it, so there is nothing to apply.
+  // The backend keeps a running source already on this login as it is, so
+  // the preview offers no Apply; an apply reports the backend's own answer.
   const unchanged = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ok: true,
     state: "unchanged", execution: "not_needed", continuation: { resume: resumeCommand(run.agentId, backend),
       status: statusCommand(run.agentId, backend) } };
-  if (!closed && sameAgentExecutionProfile(source.executionProfile, agentExecutionProfile(account, credentialGeneration))) {
+  if (!confirmRestart && !closed &&
+      sameAgentExecutionProfile(source.executionProfile, agentExecutionProfile(account, credentialGeneration))) {
     return unchanged;
   }
   // Read before the switch, which makes it a login an Agent ran on.
@@ -107,8 +108,8 @@ export async function collectRunAccountSwitch({
     return { ...prepared, ok: false, state: "unconfirmed", execution: "unconfirmed",
       error: { code: "account_switch_receipt_mismatch", message: "Inspect the retained status command; the requested conversation was not confirmed." } };
   }
-  // Every switch selects a new revision; the same one is the source the
-  // backend kept because it already used this login.
+  // Every switch selects a new revision; the backend answers a source it
+  // kept, because it already used this login, with that source's revision.
   if (!closed && receipt.selectionRevision === sourceRevision) return { ...unchanged, result: report.result };
   const completed = { ...prepared, state: "completed", execution: "completed",
     conversationId: receipt.providerConversationRef ?? null, result: report.result };
@@ -172,7 +173,7 @@ const NEXT_STEPS = {
     ? ["The provider exited as it started on the new account; restarted the same conversation."] : [],
   unchanged: (_report, reference) => [
     "This Agent already uses this account, so nothing was switched or restarted.",
-    `To restart its provider on the same conversation: ${runCommandLine(reference, "resume", "--confirm-restart")}`,
+    `If its provider has stopped: ${runCommandLine(reference, "resume", "--confirm-restart")}`,
   ],
 };
 
