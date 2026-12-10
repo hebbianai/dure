@@ -524,19 +524,23 @@ impl AlertOwner {
 
     /// The screen told the person's rules (`FromScreen::AlertRules`). They
     /// hold from now on, also once the screen leaves, and are written at
-    /// once for the next host in this home. Called on the screen link's
-    /// reader, which may wait on the disk.
+    /// once for the next host in this home. A write that fails is the
+    /// watch's to write again, as what it heard is. Called on the screen
+    /// link's reader, which may wait on the disk.
     pub(crate) fn follow_rules(&self, rules: AlertRules) {
         let mut state = self.state();
         if state.record.rules == rules {
             return;
         }
         state.record.rules = rules;
+        state.unwritten = true;
         self.write(&mut state);
     }
 
     /// The hub's home is a new one: nothing was sent from it, and the watch
-    /// seeds it. The person's rules stay: the screen does not tell them again.
+    /// seeds it. The person's rules stay, and a record holding them is
+    /// written at once: a screen that tells the same rules again writes
+    /// nothing.
     pub(crate) fn home_is_new(&self) {
         let mut state = self.state();
         state.record = Record {
@@ -548,6 +552,10 @@ impl AlertOwner {
         state.current_at_ms = None;
         state.look = Look::default();
         state.look.start(FirstLook::Seed);
+        if state.record.rules != AlertRules::default() {
+            state.unwritten = true;
+            self.write(&mut state);
+        }
     }
 
     /// The host lock goes: nothing more is written, whatever is still being

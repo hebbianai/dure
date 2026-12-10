@@ -490,16 +490,43 @@ async fn a_record_from_before_the_rules_reads_them_as_off() {
     );
 }
 
-/// A new home keeps the person's rules: the screen does not tell them again.
+/// A new home keeps the person's rules, and the next host in it has them,
+/// though the screen that tells them again changes nothing.
 #[tokio::test]
 async fn a_new_home_keeps_the_persons_rules() {
     let hub = Hub::new();
     hub.phone("aa");
     let owner = hub.owner();
     owner.follow_rules(MANAGED_TURNS);
+    std::fs::remove_file(hub.file()).unwrap();
     owner.home_is_new();
+    owner.follow_rules(MANAGED_TURNS);
+    owner.close(true);
+
+    let next = hub.owner();
     assert_eq!(
-        hub.raise_as(&owner, finished("1"), Producer::Watch, MANAGED)
+        hub.raise_as(&next, finished("1"), Producer::Watch, MANAGED)
+            .await,
+        Raised::Sent { phones: 1 }
+    );
+}
+
+/// Rules the record could not be written with are written with what the
+/// watch heard next, so a host that stops without closing leaves them.
+#[tokio::test]
+async fn rules_that_could_not_be_written_are_written_with_what_the_watch_heard() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    std::fs::create_dir_all(hub.file().join("in-the-way")).unwrap();
+    owner.follow_rules(MANAGED_TURNS);
+    std::fs::remove_dir_all(hub.file()).unwrap();
+    owner.keep_heard().await;
+
+    // The host stops without closing the record.
+    let next = hub.owner();
+    assert_eq!(
+        hub.raise_as(&next, finished("1"), Producer::Watch, MANAGED)
             .await,
         Raised::Sent { phones: 1 }
     );
