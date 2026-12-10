@@ -1,6 +1,7 @@
 //! What the hub's own watch read, as this box's catalog serves it.
 
 use super::*;
+use crate::alerts::AlertRules;
 use crate::host::remote_box_tests::{REMOTE_BOX, rows_of, sessions_reaching};
 use crate::host::{LocalBox, RemoteBoxes, RemoteGateway};
 use crate::layout::{RemoteHost, SidebarLayout};
@@ -21,6 +22,8 @@ impl Published for NoScreen {
     fn layout(&self, _: SidebarLayout) {}
 
     fn launch_offer(&self, _: HubLaunchOffer) {}
+
+    fn alert_rules(&self, _: AlertRules) {}
 
     fn screen_left(&self) {}
 }

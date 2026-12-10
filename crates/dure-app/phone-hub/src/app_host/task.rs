@@ -60,10 +60,12 @@ pub trait AppEffects: Send + Sync + 'static {
     /// Remember that this app's phones live in the backend.
     fn mark_handed_over(&self);
 
-    /// Attach as the screen. `ended` is called once when that is over.
+    /// Attach as the screen of a hub that lists `features`. `ended` is called
+    /// once when that is over.
     fn attach(
         &self,
         screen: &ScreenAddress,
+        features: &[String],
         ended: OnEnd,
     ) -> impl Future<Output = Result<Self::Attachment, String>> + Send;
 
@@ -362,6 +364,7 @@ impl<E: AppEffects> Work<E> {
             .effects
             .attach(
                 &screen,
+                &status.features,
                 Box::new(move |how| {
                     if let Some(messages) = ended.upgrade() {
                         let _ = messages.send(Message::Ended(number, how));

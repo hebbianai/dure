@@ -37,8 +37,9 @@
 //!
 //! The desktop app attaches as the hub's screen over a socket of its own
 //! (`screen.rs`), whose address `phone_hub.status` hands out. Only the app
-//! channel the home belongs to may. It publishes the sidebar's layout and the
-//! launch offer, is told the phones' terminal widths, and answers what only
+//! channel the home belongs to may. It publishes the sidebar's layout, the
+//! launch offer and the person's alert rules (kept in the alert record), is
+//! told the phones' terminal widths, and answers what only
 //! it can: source control, patches, launches, accounts, settings and staged
 //! files. Remote servers and the chat agents of other backends are reached
 //! through it. With no screen attached, the hub refuses all of those itself,
@@ -623,6 +624,7 @@ impl PhoneHubService {
             self.runtime_root.clone(),
             &self.generation,
             Arc::clone(&kept),
+            Arc::clone(&alerts),
         );
         let approvals = Arc::new(WatchedApprovals::new(Arc::clone(&screen.link)));
         let mut hosting = Hosting {
