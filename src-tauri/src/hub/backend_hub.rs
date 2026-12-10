@@ -45,6 +45,18 @@ impl BackendHubError {
         }
     }
 
+    /// What the backend's refusal means for the hub, however the request
+    /// reached it.
+    pub(crate) fn from_transport(
+        error: &crate::dure_backend_transport::DureBackendTransportError,
+    ) -> Self {
+        match error.code() {
+            _ if error.missing_capability() == Some(CAPABILITY) => Self::Unsupported,
+            "phone_hub_not_hosted" => Self::NotHosted,
+            code => Self::failed(code, error.message()),
+        }
+    }
+
     fn code(&self) -> Option<&str> {
         match self {
             Self::Failed { code, .. } => Some(code),
@@ -109,11 +121,7 @@ impl PhoneHubRequests for LocalBackend {
                 "The desktop's request ended early",
             )
         })?
-        .map_err(|error| match error.code() {
-            _ if error.missing_capability() == Some(CAPABILITY) => BackendHubError::Unsupported,
-            "phone_hub_not_hosted" => BackendHubError::NotHosted,
-            code => BackendHubError::failed(code, error.message()),
-        })
+        .map_err(|error| BackendHubError::from_transport(&error))
     }
 }
 

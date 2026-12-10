@@ -31,7 +31,7 @@ env \
   DURE_QA_HMUX_RUNTIME="${DURE_QA_HMUX_RUNTIME:-$repo/dist/qa-hmux/hmux-runtime}" \
   "$@" || status=$?
 if [ "$status" -eq 0 ]; then
-  rm -rf -- "$root"
+  rm -rf -- "$root" || echo "could not remove this run's root: $root" >&2
 else
   echo "kept this run's root: $root" >&2
 fi

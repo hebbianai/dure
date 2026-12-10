@@ -244,6 +244,30 @@ class Window {
   }
 }
 
+/** Whatever of this run is still running once its apps and backends are
+ * stopped: processes whose environment names this run's root, a path no
+ * other run has. They are named in the log and asked to stop. */
+function stopLeftovers() {
+  for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+    if (Number(pid) === process.pid) continue;
+    let environment;
+    let command;
+    try {
+      environment = fs.readFileSync(`/proc/${pid}/environ`, "utf8");
+      command = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ").trim();
+    } catch {
+      continue;
+    }
+    if (!command || !environment.includes(runRoot)) continue;
+    log(`left running: ${pid} ${command.slice(0, 160)}; stopping it`);
+    try {
+      process.kill(Number(pid), "SIGTERM");
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+  }
+}
+
 /** Every file under `directory`, by its path below it. */
 function filesUnder(directory) {
   const found = [];
@@ -350,12 +374,16 @@ async function pressConfirm(window, label, what) {
       break;
     } catch (error) {
       if (!/intercepted/.test(error.message) || attempt === 3) throw error;
-      const over = await window.call("POST", "/execute/sync", {
-        script: `const box = arguments[0].getBoundingClientRect();
-          const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-          return at ? at.outerHTML.slice(0, 200) : "nothing";`,
-        args: [reference],
-      });
+      const over = await window
+        .call("POST", "/execute/sync", {
+          script: `const button = arguments[0];
+            if (!button || !button.isConnected) return "nothing: the button is gone";
+            const box = button.getBoundingClientRect();
+            const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+            return at ? at.outerHTML.slice(0, 200) : "nothing";`,
+          args: [{ "element-6066-11e4-a52f-4f735a6ec74f": element }],
+        })
+        .catch((reason) => `(unreadable: ${reason.message})`);
       log(`${window.who.name}: the ${what} click was intercepted by ${over}; trying again`);
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
@@ -746,5 +774,6 @@ try {
   for (const window of windows) await window.close();
   for (const who of [ada, zoe]) await stopBackend(who).catch((error) => log(`${who.name}: ${error.message}`));
   relay.stop();
+  stopLeftovers();
 }
 if (failed) process.exit(1);

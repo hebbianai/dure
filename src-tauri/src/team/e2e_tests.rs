@@ -241,10 +241,7 @@ impl PhoneHubRequests for Transport {
         self.0
             .request_result(LOCAL_PROFILE, operation, body)
             .await
-            .map_err(|error| BackendHubError::Failed {
-                code: error.code().to_string(),
-                message: error.message().to_string(),
-            })
+            .map_err(|error| BackendHubError::from_transport(&error))
     }
 }
 
