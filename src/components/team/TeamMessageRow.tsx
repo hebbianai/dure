@@ -22,6 +22,7 @@ import type { TeamMessage, TeamNotice, TeamOutcome } from "@/lib/team/teamModel"
 import { settle } from "@/lib/team/teamNotices";
 import { clockTime } from "@/lib/team/teamTime";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
+import { ITALIC_CLASS } from "@/lib/ui/uprightItalic";
 import { cn } from "@/lib/utils";
 
 /** Where focus goes when an edit or a delete is finished: back to the
@@ -64,7 +65,9 @@ function RemovedMessageRow({ grouped }: { grouped: boolean }) {
 				!grouped && "mt-3",
 			)}
 		>
-			<p className="col-start-2 m-0 text-meta text-muted-foreground italic">{t("team.message.removed")}</p>
+			<p className={cn("col-start-2 m-0 text-meta text-muted-foreground", ITALIC_CLASS)}>
+				{t("team.message.removed")}
+			</p>
 		</article>
 	);
 }
@@ -207,7 +210,7 @@ function LiveMessageRow({
 			)}
 			<div className="col-start-2 flex min-w-0 flex-col gap-1.5">
 				{deleted ? (
-					<p className="m-0 text-muted-foreground italic">{t("team.message.deleted")}</p>
+					<p className={cn("m-0 text-muted-foreground", ITALIC_CLASS)}>{t("team.message.deleted")}</p>
 				) : mode === "edit" ? (
 					<EditBody
 						body={message.body}
