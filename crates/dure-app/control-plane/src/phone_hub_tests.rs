@@ -94,8 +94,9 @@ async fn a_backend_that_does_not_host_answers_nothing() {
 /// link may start, and never in a release build.
 #[test]
 fn the_team_link_is_listed_only_while_it_may_start() {
-    assert_eq!(features_with(false), ["host.v1"]);
-    assert_eq!(features_with(true), ["host.v1", TEAM_LINK]);
+    assert_eq!(features_with(false), FEATURES);
+    assert_eq!(features_with(true), [&FEATURES[..], &[TEAM_LINK]].concat());
+    assert!(!FEATURES.contains(&TEAM_LINK));
     if !cfg!(debug_assertions) {
         assert!(!starts_team_link());
     }
