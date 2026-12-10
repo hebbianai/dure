@@ -46,6 +46,8 @@ const READ_MARK_MS = 3_000;
 /** What the store keeps of one workspace's watch besides its state. */
 interface Watching {
 	stop: () => void;
+	/** It was stopped: what it started (a re-read after a gap) ends. */
+	stopped: boolean;
 	/** Events lately applied, numbered as they were received (the host's
 	 * log position stays with the device client), to replay over a read's
 	 * answer. */
@@ -86,6 +88,8 @@ export function createTeamClientStore(
 	const watching = new Map<OrganizationId, Watching>();
 	/** Counts starts and stops, so an answer to an older start does nothing. */
 	let generation = 0;
+	/** Started and not stopped since: only then does a refresh list again. */
+	let running = false;
 	/** What the view shows, read again after a watch gap. */
 	const shown = new Map<OrganizationId, { conversations: Set<ConversationId>; threads: Set<string> }>();
 
@@ -236,11 +240,15 @@ export function createTeamClientStore(
 		if (watch.rereading) return;
 		watch.rereading = true;
 		let wait = retryMs;
+		// A watch stopped meanwhile (its workspace gone, or watched anew)
+		// reads no more.
+		const gone = () => mine !== generation || watch.stopped;
 		try {
 			for (;;) {
+				if (gone()) return;
 				const epoch = watch.epoch;
 				const reached = await readAll(organization);
-				if (mine !== generation) return;
+				if (gone()) return;
 				if (reached && epoch === watch.epoch) {
 					update(organization, (current) => ({ ...current, stale: false }));
 					return;
@@ -284,8 +292,12 @@ export function createTeamClientStore(
 	};
 
 	const watch = (organization: OrganizationId, mine: number) => {
+		// One watch a workspace: one already there, as a refresh and a start
+		// that crossed leave it, is stopped rather than left unseen.
+		watching.get(organization)?.stop();
 		const watch: Watching = {
 			stop: () => {},
+			stopped: false,
 			recent: [],
 			received: 0,
 			epoch: 0,
@@ -294,8 +306,8 @@ export function createTeamClientStore(
 			rereading: false,
 		};
 		watching.set(organization, watch);
-		watch.stop = client.watch(organization, (watched) => {
-			if (mine !== generation) return;
+		const unwatch = client.watch(organization, (watched) => {
+			if (mine !== generation || watch.stopped) return;
 			// Its person removed, the workspace is gone here: listed again, it
 			// goes, and its watch with it.
 			if (watched.removed) {
@@ -318,6 +330,10 @@ export function createTeamClientStore(
 			if (before) enqueue(organization, followUps(before, watched.events));
 			if (watched.gap) void reread(organization, watch, mine);
 		});
+		watch.stop = () => {
+			watch.stopped = true;
+			unwatch();
+		};
 	};
 
 	const named = async (organization: OrganizationId, mine: number) => {
@@ -405,6 +421,7 @@ export function createTeamClientStore(
 		},
 		/** Reads every joined workspace and starts watching each. */
 		async start() {
+			running = true;
 			stopWatching();
 			marks.stop();
 			marks.start();
@@ -430,6 +447,7 @@ export function createTeamClientStore(
 			await Promise.all(joined.map((workspace) => readAll(workspace.id)));
 		},
 		stop() {
+			running = false;
 			generation += 1;
 			stopWatching();
 			marks.stop();
@@ -439,6 +457,9 @@ export function createTeamClientStore(
 		 * new is read and watched, one gone goes. With `organization`, its
 		 * people and grants are read again too. Read marks are left alone. */
 		async refresh(organization?: OrganizationId) {
+			// A stopped store starts nothing again; one not started yet lists
+			// everything once it starts.
+			if (!running) return;
 			const mine = generation;
 			let joined: Awaited<ReturnType<TeamClient["workspaces"]>>;
 			try {
