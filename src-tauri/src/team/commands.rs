@@ -1088,8 +1088,8 @@ impl TeamPerson {
     }
 }
 
-/// Who is in `organization` and who has gone, as this app followed its log.
-/// None before a reading in this process reached the host's end.
+/// Who is in `organization` and who has gone, as this app followed its log
+/// (`people_now`).
 #[tauri::command]
 async fn people<R: Runtime>(
     app: AppHandle<R>,
@@ -1101,10 +1101,27 @@ async fn people<R: Runtime>(
     blocking(app, move |state| {
         let device = state.device()?;
         let kept = device.kept(organization.as_str())?;
-        let people = device.client.people(&kept).map_err(TeamError::from)?;
-        Ok(people.into_iter().map(TeamPerson::of).collect())
+        people_now(&device, &kept)
     })
     .await
+}
+
+/// Who is in `kept`'s organization, as this app followed its log, which is
+/// read to the host's end first when no reading in this process has been:
+/// the device client shows nobody before, and a window asks as soon as it
+/// opens. An organization always has its reader in it, so nobody means not
+/// read yet. A reading that stops short still shows nobody.
+fn people_now(device: &Device, kept: &Kept) -> Result<Vec<TeamPerson>, TeamError> {
+    let mut people = device.client.people(kept).map_err(TeamError::from)?;
+    if people.is_empty() {
+        match device.client.follow(kept) {
+            Ok(Reading::Removed) => return Err(TeamError::code(REMOVED)),
+            Ok(_) => {}
+            Err(failed) => return Err(failed.into()),
+        }
+        people = device.client.people(kept).map_err(TeamError::from)?;
+    }
+    Ok(people.into_iter().map(TeamPerson::of).collect())
 }
 
 /// The organizations this device belongs to. A record that fails its check
