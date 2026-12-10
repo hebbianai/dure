@@ -19,6 +19,7 @@ mod keystore;
 mod management;
 mod membership;
 mod messages;
+mod moderation;
 mod pending;
 mod presence;
 mod reading;

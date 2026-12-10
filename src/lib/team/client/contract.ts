@@ -62,11 +62,29 @@ export type TeamCommand =
 			body: string;
 			mentions: readonly PrincipalId[];
 			clientId: string;
+			/** For a reply: the root the window shows it under. */
+			target?: TeamTarget;
 	  }
-	| { do: "edit"; conversation: ConversationId; seq: number; body: string }
-	| { do: "delete"; conversation: ConversationId; seq: number }
+	| {
+			do: "edit";
+			conversation: ConversationId;
+			seq: number;
+			body: string;
+			target: TeamTarget;
+			/** The root of the thread it is in, when it is a reply. */
+			thread?: number;
+	  }
+	| { do: "delete"; conversation: ConversationId; seq: number; target: TeamTarget; thread?: number }
 	| { do: "react"; conversation: ConversationId; seq: number; emoji: string; on: boolean }
 	| { do: "mark_read"; conversation: ConversationId; seq: number };
+
+/** The message the window shows, by what its author signed: the host's
+ * number only says where to look. The device client takes it apart from
+ * the core's command. */
+interface TeamTarget {
+	author: PrincipalId;
+	clientId: string;
+}
 
 /** One thing a watcher is told, after the log entry `seq`. */
 export type TeamEvent =

@@ -759,21 +759,44 @@ test("pre-verification limits count an IPv6 client by its /64", async () => {
 test("v2: alert limits answer 429 before APNs, and one computer cannot spend another's approvals", async () => {
   const now = clock();
   const sender = recorder();
-  const post = await service({ sender, now, limits: { ...createLimits({ now }), tokenSends: createBuckets({ capacity: 62, refillMs: 24 * 3600_000, now }) } });
+  const post = await service({ sender, now, limits: { ...createLimits({ now }), tokenSends: createBuckets({ capacity: 67, refillMs: 24 * 3600_000, reserve: 50, now }) } });
   const phone = phoneKey();
   await bind(post, sender, phone, now);
-  for (let index = 0; index < 10; index++) assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now), { event: approval(`a${index}`) }))).status, 202);
-  const capped = await post("/v2/send", v2(now, "send", grantFor(phone, now), { event: approval("a10") }));
+  // A computer's burst of approvals: its 10 and the 5 it keeps for them.
+  for (let index = 0; index < 15; index++) assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now), { event: approval(`a${index}`) }))).status, 202);
+  const capped = await post("/v2/send", v2(now, "send", grantFor(phone, now), { event: approval("a15") }));
   assert.deepEqual(capped, { status: 429, body: { status: "rate_limited" }, retryAfter: "60" });
-  assert.equal(sender.sends.length, 10);
+  assert.equal(sender.sends.length, 15);
   // Another computer of the same phone still reaches it.
   assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now, { by: hubB }), { by: hubB, event: approval("b0") }))).status, 202);
-  // The token's daily budget: 62 - 11 used leaves 51, of which 50 are for approvals.
+  // The token's daily budget: 67 - 16 used leaves 51, of which 50 are for approvals.
   const done = (eventId) => ({ kind: "done", eventId, sessionId: "managed_1" });
   assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now, { by: hubB }), { by: hubB, event: done("d0") }))).status, 202);
   assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now, { by: hubB }), { by: hubB, event: done("d1") }))).status, 429);
   assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now, { by: hubB }), { by: hubB, event: approval("b1") }))).status, 202);
-  assert.equal(sender.sends.length, 13);
+  assert.equal(sender.sends.length, 18);
+});
+
+test("v2: after a burst of other alerts, a computer's approval still goes at once", async () => {
+  const now = clock();
+  const sender = recorder();
+  const post = await service({ sender, now });
+  const phone = phoneKey();
+  await bind(post, sender, phone, now);
+  const send = (event) => post("/v2/send", v2(now, "send", grantFor(phone, now), { event }));
+  const done = (eventId) => ({ kind: "done", eventId, sessionId: "managed_1" });
+  const notice = (eventId) => ({ kind: "message", eventId, sessionId: "managed_1", notice: eventId });
+  // Other alerts alone keep today's limit: a burst of 10, then one a minute.
+  for (let index = 0; index < 10; index++) assert.equal((await send(index % 2 ? notice(`n${index}`) : done(`d${index}`))).status, 202);
+  assert.deepEqual(await send(done("d10")), { status: 429, body: { status: "rate_limited" }, retryAfter: "60" });
+  now.advance(60_000);
+  assert.equal((await send(done("d10"))).status, 202);
+  assert.equal((await send(done("d11"))).status, 429);
+  // The approvals that follow are not held back by them.
+  for (let index = 0; index < 5; index++) assert.equal((await send(approval(`a${index}`))).status, 202, `approval ${index}`);
+  assert.deepEqual(await send(approval("a5")), { status: 429, body: { status: "rate_limited" }, retryAfter: "60" });
+  assert.deepEqual(sender.sends.slice(-6).map(({ message }) => message.event.kind), ["done", "approval", "approval", "approval", "approval", "approval"]);
+  assert.equal(sender.sends.length, 16);
 });
 
 test("pre-verification limits: repeated failures and registers from one client wait", async () => {
@@ -857,7 +880,7 @@ test("v1 lasts while an allowlist is set, padded or not; without one only v2 is 
 test("v1: the per-token daily budget keeps its last alerts for approvals", async () => {
   const now = clock();
   const sender = recorder();
-  const post = await service({ sender, now, allowedHubs: [fingerprint], limits: { ...createLimits({ now }), tokenSends: createBuckets({ capacity: 51, refillMs: 24 * 3600_000, now }) } });
+  const post = await service({ sender, now, allowedHubs: [fingerprint], limits: { ...createLimits({ now }), tokenSends: createBuckets({ capacity: 51, refillMs: 24 * 3600_000, reserve: 50, now }) } });
   const alert = (kind, eventId) => signedBy(hubA, { ...baseMessage(), issuedAt: seconds(now), event: { kind, eventId } }, "dure-push-request-v1\0");
   assert.equal((await post("/v1/send", alert("done", "d0"))).status, 202);
   assert.equal((await post("/v1/send", alert("done", "d1"))).status, 429);

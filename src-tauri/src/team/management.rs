@@ -115,18 +115,17 @@ pub struct ModeratedMessage {
 impl ModeratedMessage {
     /// A message that the check showed, in the channel the host listed it in.
     /// Nothing for a direct conversation, a message of another conversation,
-    /// or one that is already gone.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "#1422's owner moderation route calls it")
-    )]
+    /// or one that is already gone. A channel the host listed by no name a
+    /// person can read is named by its id in the prompt.
     pub(super) fn of(conversation: &Conversation, shown: &Shown) -> Option<Self> {
         let (message, signed_by) = match shown {
             Shown::Signed { message, author } => (message, Some(author.clone())),
             Shown::Agent { message } => (message, None),
         };
+        // A channel without a name a person can read is given by its id in
+        // the prompt: no name keeps an owner from taking a message down.
         let channel = match conversation.kind {
-            ConversationKind::Channel => conversation.name.clone()?,
+            ConversationKind::Channel => conversation.name.clone().unwrap_or_default(),
             ConversationKind::Dm | ConversationKind::Unknown => return None,
         };
         let live = message.deleted_at_ms.is_none();
