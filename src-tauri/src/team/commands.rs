@@ -1205,6 +1205,10 @@ pub struct TeamFounded {
 /// A founding that did not go through, as a window is told it.
 const NOT_FOUNDED: &str = "team_not_founded";
 
+/// A founding whose seal went unanswered, which the hub can't say yet it
+/// took.
+const FOUNDING_UNSETTLED: &str = "team_founding_unsettled";
+
 /// Founds an organization this computer's backend hosts, through `hub`, with
 /// this device's person as its first owner (`hosting::found`). The names are
 /// the person's, checked as the core takes names; everything signed is made
@@ -1243,6 +1247,8 @@ pub(crate) fn found_here<R: Runtime>(
         Err(NotFounded::Late | NotFounded::Kept | NotFounded::Answer) => {
             Err(TeamError::code(NOT_FOUNDED))
         }
+        // Not known yet: Settings lists it once the hub says it was sealed.
+        Err(NotFounded::Unsettled) => Err(TeamError::code(FOUNDING_UNSETTLED)),
     }
 }
 

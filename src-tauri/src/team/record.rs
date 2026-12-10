@@ -66,6 +66,20 @@ pub(super) enum Note {
     Leaving,
 }
 
+/// A note held by the work it notes: while held, nothing settles it, in
+/// this process or another over the same records. Let go when dropped.
+pub(super) struct NoteHold {
+    path: PathBuf,
+    _file: std::fs::File,
+}
+
+impl Drop for NoteHold {
+    fn drop(&mut self) {
+        // Gone before the lock is let go: whoever opens it next holds anew.
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 impl Note {
     fn extension(self) -> &'static str {
         match self {
@@ -550,6 +564,53 @@ impl Organizations {
     /// Whether a note of `kind` is kept under `id`.
     pub(super) fn noted(&self, kind: Note, id: &str) -> bool {
         is_id(id) && !absent(&self.note_path(kind, id)).unwrap_or(true)
+    }
+
+    /// Holds the note of `kind` under `id` for the work it notes. None when
+    /// it is held already, by this process or another, or can't be.
+    pub(super) fn hold_note(&self, kind: Note, id: &str) -> Option<NoteHold> {
+        if !is_id(id) {
+            return None;
+        }
+        // Made where the records are, as their lock makes it.
+        drop(self.lock(Lock::Write).ok()?);
+        let path = self
+            .directory
+            .join(format!("{id}.{}.hold", kind.extension()));
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = options.open(&path).ok()?;
+        fs2::FileExt::try_lock_exclusive(&file).ok()?;
+        Some(NoteHold { path, _file: file })
+    }
+
+    /// Whether this store keeps the keys a founding made while no record
+    /// names either: then they are that founding's alone. Not when a record
+    /// can't be read to say.
+    pub(super) fn holds_unnamed_keys(
+        &self,
+        class: &KeystoreClass,
+        person: PublicKey,
+        device: PublicKey,
+    ) -> Result<bool, RecordError> {
+        if Class::named(class) != Some(self.keystore.class()) {
+            return Ok(false);
+        }
+        let _lock = self.lock(Lock::Read)?;
+        for id in self.ids()? {
+            let joined = &self.read(&id)?.kept.joined;
+            if joined.person_key == person || joined.device_key == device {
+                return Ok(false);
+            }
+        }
+        Ok(self.keystore.read(Item::Key(&person)).is_ok())
     }
 
     /// Drops the note of `kind` under `id`, once what it was about is done.

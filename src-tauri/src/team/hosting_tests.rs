@@ -296,7 +296,9 @@ fn an_unanswered_seal_the_hub_can_t_say_of_stays_noted_until_it_can() {
     let (_home, client) = device();
     let hub = Scripted::sealing(Err(failed()));
     *hub.list.borrow_mut() = Err(failed());
-    found(&client, &hub, &founding(), seal_window()).unwrap_err();
+    let failed_now = found(&client, &hub, &founding(), seal_window()).unwrap_err();
+    // Not a failure the window may found again over: not known yet.
+    assert!(matches!(failed_now, NotFounded::Unsettled));
     assert_eq!(noted(&client).len(), 1);
     assert!(record(&client).is_some());
 
@@ -344,10 +346,56 @@ fn a_note_naming_a_joined_record_forgets_nothing_of_it() {
     assert!(has_key(&client, &joined.person_key));
     assert!(has_key(&client, &joined.device_key));
     assert!(noted(&client).is_empty());
+    // Nor is the hub asked to delete anything on its word.
+    assert!(!hub.asked().contains(&"delete".to_owned()));
+}
+
+/// A note naming keys this device does not hold founded nothing here: the
+/// hub is not asked to delete what it names, unsealed or not.
+#[test]
+fn a_note_naming_keys_this_device_does_not_hold_undoes_nothing() {
+    let (_home, client) = device();
+    let note = FoundingNote {
+        client_id: ClientId::new("planted").unwrap(),
+        keystore_class: client.organizations.keystore().class().name(),
+        person_key: super::super::keys::test_key(1),
+        device_key: super::super::keys::test_key(2),
+        organization: Some(OrgId::new(ORGANIZATION).unwrap()),
+    };
+    let id = Organizations::new_note_id().unwrap();
+    client
+        .organizations
+        .note(Note::Founding, &id, &serde_json::to_vec(&note).unwrap())
+        .unwrap();
+    let hub = Scripted::sealing(done());
+    *hub.list.borrow_mut() = listed("unsealed");
+    settle_foundings(&client, &hub);
+    assert_eq!(hub.asked(), ["list"]);
+    assert!(noted(&client).is_empty());
+}
+
+/// A hub newer than this build may list a state it does not know: that is
+/// no reason to undo, and the founding stays noted.
+#[test]
+fn a_state_this_build_does_not_know_undoes_nothing() {
+    let (_home, client) = device();
+    let hub = Scripted::sealing(Err(failed()));
+    *hub.list.borrow_mut() = Err(failed());
+    found(&client, &hub, &founding(), seal_window()).unwrap_err();
+    for state in [
+        listed("archived"),
+        Ok(vec![json!({ "organizationId": ORGANIZATION })]),
+    ] {
+        *hub.list.borrow_mut() = state;
+        settle_foundings(&client, &hub);
+        assert_eq!(noted(&client).len(), 1);
+        assert!(record(&client).is_some());
+    }
+    assert!(!hub.asked().contains(&"delete".to_owned()));
 }
 
 #[test]
-fn settling_leaves_a_founding_running_in_this_process_alone() {
+fn settling_leaves_a_founding_still_running_alone() {
     let (_home, client) = device();
     let keys = client.organizations.new_keys().unwrap();
     let id = Organizations::new_note_id().unwrap();
@@ -363,11 +411,12 @@ fn settling_leaves_a_founding_running_in_this_process_alone() {
         .note(Note::Founding, &id, &serde_json::to_vec(&note).unwrap())
         .unwrap();
     let hub = Scripted::sealing(done());
-    running().push(id.clone());
+    // Held, as a founding running here or in another process holds it.
+    let held = client.organizations.hold_note(Note::Founding, &id).unwrap();
     settle_foundings(&client, &hub);
-    running().retain(|running| running != &id);
     assert_eq!(noted(&client).len(), 1);
     assert!(has_key(&client, keys.person()));
+    drop(held);
 
     // Not running, and never named by the hub: its keys go.
     settle_foundings(&client, &hub);
