@@ -909,6 +909,15 @@ fn a_test_device_shows_the_number_its_prompt_would_once_her_random_opens_the_joi
     assert_eq!(test_code(&kept, &answered, &before), None);
     let wrong = waiting(zoe("Zoe"), INVITE, Some(Random::new([8; 32])));
     assert_eq!(test_code(&kept, &answered, &wrong), None);
+    // Nor for a join the host lists as another than the one answered, even
+    // with her random: under another invite, or with another commitment.
+    let mut elsewhere = waiting(zoe("Zoe"), INVITE, Some(zoes_random()));
+    elsewhere.invite = InviteId::new("inv-2").unwrap();
+    let mut recommitted = waiting(zoe("Zoe"), INVITE, Some(zoes_random()));
+    recommitted.commitment = Commitment::new([1; 32]);
+    for other in [elsewhere, recommitted] {
+        assert_eq!(test_code(&kept, &answered, &other), None);
+    }
     let shown = waiting(zoe("Zoe"), INVITE, Some(zoes_random()));
     let code = test_code(&kept, &answered, &shown).expect("a test device shows it");
     // The number the admission's prompt is made with, from the same keys.

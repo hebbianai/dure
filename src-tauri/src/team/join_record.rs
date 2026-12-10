@@ -785,7 +785,8 @@ pub(super) fn test_code(
     join: &PendingJoin,
 ) -> Option<JoinCode> {
     let joined = kept.joined();
-    if !shows_numbers(&joined.keystore_class) {
+    // Only for the join the record answered, exactly as it kept it.
+    if !shows_numbers(&joined.keystore_class) || !is_the_join(answered, join) {
         return None;
     }
     let revealed = join.random?;
@@ -795,9 +796,10 @@ pub(super) fn test_code(
 }
 
 /// Whether a device that keeps its keys under `class` may show a join's
-/// number in a window: only a test device, whose keys are a plain file.
+/// number in a window: only a test device, whose keys are a plain file, and
+/// only in a development build, the one build that can keep keys so.
 pub(super) fn shows_numbers(class: &KeystoreClass) -> bool {
-    Class::named(class) == Some(Class::File)
+    cfg!(debug_assertions) && Class::named(class) == Some(Class::File)
 }
 
 /// Whether the host lists exactly the join this record answered: its
