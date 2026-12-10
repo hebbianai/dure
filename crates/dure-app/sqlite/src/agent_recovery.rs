@@ -1117,7 +1117,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 .begin()
                 .await
                 .map_err(|error| map_sqlx("read_signed_out_switches", error))?;
-            // The native scanner's own candidates: the owner moves no other.
+            // Recovery's own candidates: the owner moves no other.
             let candidates =
                 native_recovery_candidates_on(&mut transaction, None, u32::MAX).await?;
             let mut switches = Vec::new();
@@ -1318,12 +1318,34 @@ async fn update_native_continuation(
     Ok(*record)
 }
 
-/// One Agent the native recovery scanner probes or wakes.
+/// One Agent native account recovery reads in the Host pass, or wakes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeRecoveryCandidateV1 {
     pub agent_id: AgentIdV1,
     /// The Agent has a native attempt that still owns work.
     pub unfinished_attempt: bool,
+}
+
+/// One Agent whose Host the backend's Host pass may read: an open native
+/// terminal Agent, or one with an unfinished native attempt.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeTerminalAgentV1 {
+    pub agent_id: AgentIdV1,
+    /// Native account recovery lists the Agent too, as
+    /// `agent_native_recovery_candidates` does.
+    pub recovery_candidate: bool,
+    /// The Agent has a native attempt that still owns work.
+    pub unfinished_attempt: bool,
+}
+
+impl From<NativeRecoveryCandidateV1> for NativeTerminalAgentV1 {
+    fn from(candidate: NativeRecoveryCandidateV1) -> Self {
+        Self {
+            agent_id: candidate.agent_id,
+            recovery_candidate: true,
+            unfinished_attempt: candidate.unfinished_attempt,
+        }
+    }
 }
 
 /// Open native terminal Agents whose provider switches accounts or continues
@@ -1336,17 +1358,55 @@ async fn native_recovery_candidates_on(
     after: Option<&AgentIdV1>,
     limit: u32,
 ) -> Result<Vec<NativeRecoveryCandidateV1>, DomainStoreErrorV1> {
-    let rows = sqlx::query_as::<_, (String, bool)>(AssertSqlSafe(format!(
-        "SELECT agent_id, MAX(unfinished) FROM (\
-         SELECT selections.agent_id AS agent_id, 0 AS unfinished \
-         FROM agent_runtime_selections AS selections \
-         JOIN provider_recovery_policies AS policies \
-         ON selections.provider_id = policies.provider_id \
-         WHERE selections.interaction_profile = 'native_cli' \
-         AND (json_extract(policies.record_json, '$.enabled') = 1 \
-         OR json_extract(policies.record_json, '$.continueAfterReset') = 1) \
+    Ok(native_terminal_agents_on(connection, after, limit, false)
+        .await?
+        .into_iter()
+        .map(|agent| NativeRecoveryCandidateV1 {
+            agent_id: agent.agent_id,
+            unfinished_attempt: agent.unfinished_attempt,
+        })
+        .collect())
+}
+
+/// Recovery's candidates, or with `every_provider` also the open native
+/// terminal Agents of every other provider, each marked with whether recovery
+/// lists it. One query for both, so the wider list always holds the narrower.
+async fn native_terminal_agents_on(
+    connection: &mut SqliteConnection,
+    after: Option<&AgentIdV1>,
+    limit: u32,
+    every_provider: bool,
+) -> Result<Vec<NativeTerminalAgentV1>, DomainStoreErrorV1> {
+    // The provider's policy switches accounts or continues after a reset.
+    let recovers = "(json_extract(policies.record_json, '$.enabled') = 1 \
+         OR json_extract(policies.record_json, '$.continueAfterReset') = 1)";
+    let (open, operation) = if every_provider {
+        (
+            format!(
+                "SELECT selections.agent_id AS agent_id, COALESCE({recovers}, 0) AS candidate, \
+                 0 AS unfinished FROM agent_runtime_selections AS selections \
+                 LEFT JOIN provider_recovery_policies AS policies \
+                 ON selections.provider_id = policies.provider_id \
+                 WHERE selections.interaction_profile = 'native_cli'"
+            ),
+            "read_native_terminal_agents",
+        )
+    } else {
+        (
+            format!(
+                "SELECT selections.agent_id AS agent_id, 1 AS candidate, 0 AS unfinished \
+                 FROM agent_runtime_selections AS selections \
+                 JOIN provider_recovery_policies AS policies \
+                 ON selections.provider_id = policies.provider_id \
+                 WHERE selections.interaction_profile = 'native_cli' AND {recovers}"
+            ),
+            "read_native_recovery_candidates",
+        )
+    };
+    let rows = sqlx::query_as::<_, (String, bool, bool)>(AssertSqlSafe(format!(
+        "SELECT agent_id, MAX(candidate), MAX(unfinished) FROM ({open} \
          AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}) \
-         UNION ALL SELECT agent_id, 1 FROM agent_recoveries \
+         UNION ALL SELECT agent_id, 1, 1 FROM agent_recoveries \
          WHERE json_extract(record_json, '$.nativeFailure') IS NOT NULL AND {UNFINISHED}) \
          WHERE ?1 IS NULL OR agent_id > ?1 GROUP BY agent_id ORDER BY agent_id LIMIT ?2"
     )))
@@ -1354,12 +1414,13 @@ async fn native_recovery_candidates_on(
     .bind(limit)
     .fetch_all(&mut *connection)
     .await
-    .map_err(|error| map_sqlx("read_native_recovery_candidates", error))?;
+    .map_err(|error| map_sqlx(operation, error))?;
     rows.into_iter()
-        .map(|(agent_id, unfinished_attempt)| {
-            Ok(NativeRecoveryCandidateV1 {
+        .map(|(agent_id, recovery_candidate, unfinished_attempt)| {
+            Ok(NativeTerminalAgentV1 {
                 agent_id: AgentIdV1::new(agent_id)
                     .map_err(|error| corrupt_identifier("native recovery candidate", error))?,
+                recovery_candidate,
                 unfinished_attempt,
             })
         })
@@ -1383,5 +1444,22 @@ impl SqliteDomainStore {
             .await
             .map_err(|error| map_sqlx("read_native_recovery_candidates", error))?;
         native_recovery_candidates_on(&mut connection, after, limit).await
+    }
+
+    /// Every open native terminal Agent, whatever its provider, and Agents
+    /// with an unfinished native attempt, in pages, each marked with whether
+    /// `agent_native_recovery_candidates` lists it too. For the Host pass
+    /// when a reader needs more than recovery's candidates.
+    pub async fn agent_native_terminal_agents(
+        &self,
+        after: Option<&AgentIdV1>,
+        limit: u32,
+    ) -> Result<Vec<NativeTerminalAgentV1>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_native_terminal_agents", error))?;
+        native_terminal_agents_on(&mut connection, after, limit, true).await
     }
 }

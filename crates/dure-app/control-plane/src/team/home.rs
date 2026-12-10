@@ -17,7 +17,7 @@ use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
-use dure_team::id::{ClientId, OrgId};
+use dure_team::id::{ClientId, DeviceId, OrgId, PrincipalId};
 use serde::{Deserialize, Serialize};
 
 use crate::{ControlPlaneError, assert_owner_directory, ensure_owner_subdirectory, private_record};
@@ -47,6 +47,19 @@ pub(crate) struct Audited {
     pub(crate) organization: OrgId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) client_id: Option<ClientId>,
+    /// For what a device signed, the seal and the unfreeze: who signed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) by: Option<Signer>,
+}
+
+/// The device a verified attestation names, and the principal that device is
+/// on record for, if the store could say.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Signer {
+    pub(crate) device: DeviceId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) principal: Option<PrincipalId>,
 }
 
 /// The path below `DURE_HOME`, one directory at a time.

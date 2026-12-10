@@ -129,6 +129,9 @@ export function fixtureActions(
 		show: () => {},
 		post: async (conversation, draft, threadRoot) => {
 			if (tooLong(draft.body)) return refused("invalid_body.too_long");
+			// The bound of changes kept unsent, for the capture of what it says.
+			if (new URLSearchParams(window.location.search).get("qaTeamRefuse") === "too_many_unsent")
+				return { taken: false, notice: { reason: "too_many_unsent", count: 256 } };
 			const agents = draft.mentions.filter((id) => latest().directory.get(id)?.kind === "agent");
 			// Past two agents in one message, this person's reach is spent.
 			const limited = agents.length >= 2;
@@ -262,6 +265,22 @@ export function fixtureActions(
 				members: withEntry(snapshot.members, id, [snapshot.viewer, principal]),
 			}));
 			return { taken: true, conversation: id };
+		},
+		// A change kept unsent goes when tried again, as the device client sends it.
+		tryAgain: async (conversation, message) => {
+			update((snapshot) => ({
+				...snapshot,
+				unsent: withEntry(
+					snapshot.unsent ?? new Map(),
+					conversation,
+					(snapshot.unsent?.get(conversation) ?? []).filter((each) => each.message !== message),
+				),
+			}));
+			return { taken: true };
+		},
+		tryAllAgain: async () => {
+			update((snapshot) => ({ ...snapshot, unsent: new Map() }));
+			return { taken: true };
 		},
 		resetMemory: async (organization) => {
 			const refused = new URLSearchParams(window.location.search).get("qaTeamRefuse");

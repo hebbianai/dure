@@ -109,6 +109,8 @@ function actions(): TeamChannelsActions {
 		createChannel: vi.fn(async () => ({ taken: true as const, conversation: "c-new" })),
 		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: "d" })),
 		resetMemory: vi.fn(async () => TAKEN),
+		tryAgain: vi.fn(async () => TAKEN),
+		tryAllAgain: vi.fn(async () => TAKEN),
 		takeDown: vi.fn(async () => TAKEN),
 	};
 }
@@ -212,6 +214,27 @@ describe("TeamComposer", () => {
 		});
 		expect(input.value).toBe("too much");
 		expect(screen.getByRole("status").textContent).toContain(t("team.notice.tooLong"));
+	});
+
+	it("says how many changes are not sent yet, and sends them all again", async () => {
+		const given = actions();
+		given.post = vi.fn(async () => ({
+			taken: false as const,
+			notice: { reason: "too_many_unsent", count: 256 },
+		}));
+		withSource(<TeamComposer conversation="c" granted={ALL} placeholder="Message #design" />, given);
+		const input = screen.getByRole("textbox", { name: "Message #design" }) as HTMLTextAreaElement;
+		fireEvent.change(input, { target: { value: "one more" } });
+		await act(async () => {
+			fireEvent.keyDown(input, { key: "Enter" });
+		});
+		expect(screen.getByRole("status").textContent).toContain(
+			t("team.notice.tooManyUnsent", { count: 256 }),
+		);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("team.unsent.tryAllAgain") }));
+		});
+		expect(given.tryAllAgain).toHaveBeenCalledWith("o");
 	});
 
 	it("says the conversation is read-only when writing is not granted", () => {
@@ -527,4 +550,54 @@ describe("the Channels view", () => {
 		});
 		expect(screen.getByRole("dialog").textContent).toContain(t("team.notice.memoryHolds"));
 	});
+
+describe("changes not sent yet", () => {
+	function withUnsent(given = actions()) {
+		const viewer = snapshot();
+		render(
+			<TeamChannelsProvider
+				source={{
+					snapshot: {
+						...viewer,
+						unsent: new Map([
+							[
+								"c",
+								[
+									{ change: "edit", message: "x", body: "hello again" },
+									{ change: "post", message: "p-1", body: "is anyone there?" },
+								],
+							],
+						]),
+					},
+					actions: given,
+				}}
+			>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>,
+		);
+		return given;
+	}
+
+	it("says an edit of one's own message is not sent yet, and sends it again as it went", async () => {
+		const given = withUnsent();
+		expect(screen.getByText(t("team.unsent.edit"))).toBeTruthy();
+		const buttons = screen.getAllByRole("button", { name: t("team.unsent.tryAgain") });
+		await act(async () => {
+			fireEvent.click(buttons[0]);
+		});
+		expect(given.tryAgain).toHaveBeenCalledWith("c", "x");
+	});
+
+	it("shows a post not sent yet above the composer with its words, never a way to discard it", async () => {
+		const given = withUnsent();
+		expect(screen.getByText("is anyone there?")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /discard/i })).toBeNull();
+		const buttons = screen.getAllByRole("button", { name: t("team.unsent.tryAgain") });
+		await act(async () => {
+			fireEvent.click(buttons[buttons.length - 1]);
+		});
+		expect(given.tryAgain).toHaveBeenCalledWith("c", "p-1");
+	});
+});
+
 });
