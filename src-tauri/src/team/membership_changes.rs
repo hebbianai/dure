@@ -91,6 +91,23 @@ impl DeviceClient {
         self.send_attested(kept, &attested)
     }
 
+    /// Signs the unfreeze of the organization its host froze as `freeze`, as an
+    /// owner, once the person confirmed it at the system's prompt, on the log
+    /// read to the host's end just before. This computer's hub carries it:
+    /// an organization is frozen and opened again where it is hosted.
+    pub fn unfreeze(
+        &self,
+        kept: &Kept,
+        freeze: u64,
+        client_id: &ClientId,
+    ) -> Result<Attested, Failed> {
+        self.read_through_now(kept)?;
+        let attested = self.with_sealed_state(kept, |state| {
+            self.approve(kept, state, Management::Unfreeze { freeze }, &[], client_id)
+        })??;
+        Ok(attested)
+    }
+
     /// Leaves the organization, once the person confirmed it at the system's
     /// prompt; as of `at_ms`. A leave this device signed before and the host
     /// did not answer goes again as it went, and nobody is asked twice. Once

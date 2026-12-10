@@ -20,7 +20,8 @@
     "native_cancel": "Cancel",
     "native_leave": "Leave “{workspace}”",
     "native_delete": "Delete “{workspace}”",
-    "native_reset": "Reset"
+    "native_reset": "Reset",
+    "unfreeze": "open “{workspace}” again after it was frozen"
   },
   "ko": {
     "create": "“{workspace}” 만들기",
@@ -43,7 +44,8 @@
     "native_cancel": "취소",
     "native_leave": "“{workspace}”에서 나가기",
     "native_delete": "“{workspace}” 삭제",
-    "native_reset": "초기화"
+    "native_reset": "초기화",
+    "unfreeze": "동결된 “{workspace}” 다시 열기"
   },
   "ja": {
     "create": "「{workspace}」を作成",
@@ -66,7 +68,8 @@
     "native_cancel": "キャンセル",
     "native_leave": "「{workspace}」から退出",
     "native_delete": "「{workspace}」を削除",
-    "native_reset": "リセット"
+    "native_reset": "リセット",
+    "unfreeze": "凍結された「{workspace}」を再び開く"
   },
   "zh": {
     "create": "创建“{workspace}”",
@@ -89,7 +92,8 @@
     "native_cancel": "取消",
     "native_leave": "退出“{workspace}”",
     "native_delete": "删除“{workspace}”",
-    "native_reset": "重置"
+    "native_reset": "重置",
+    "unfreeze": "重新开放已冻结的“{workspace}”"
   },
   "es": {
     "create": "crear “{workspace}”",
@@ -112,7 +116,8 @@
     "native_cancel": "Cancelar",
     "native_leave": "Salir de “{workspace}”",
     "native_delete": "Eliminar “{workspace}”",
-    "native_reset": "Restablecer"
+    "native_reset": "Restablecer",
+    "unfreeze": "volver a abrir “{workspace}”, que estaba congelado"
   },
   "fr": {
     "create": "créer « {workspace} »",
@@ -135,7 +140,8 @@
     "native_cancel": "Annuler",
     "native_leave": "Quitter « {workspace} »",
     "native_delete": "Supprimer « {workspace} »",
-    "native_reset": "Réinitialiser"
+    "native_reset": "Réinitialiser",
+    "unfreeze": "rouvrir « {workspace} », qui était gelé"
   },
   "pt": {
     "create": "criar “{workspace}”",
@@ -158,6 +164,7 @@
     "native_cancel": "Cancelar",
     "native_leave": "Sair de “{workspace}”",
     "native_delete": "Excluir “{workspace}”",
-    "native_reset": "Redefinir"
+    "native_reset": "Redefinir",
+    "unfreeze": "reabrir “{workspace}”, que estava congelado"
   }
 }

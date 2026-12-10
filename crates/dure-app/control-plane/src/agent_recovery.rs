@@ -11,9 +11,9 @@
 mod native_scan;
 mod target_wait;
 
+pub(crate) use native_scan::NativeFailures;
 #[cfg(test)]
 pub(crate) use native_scan::scan;
-pub(crate) use native_scan::scan_native_failures;
 pub(crate) use target_wait::TargetWatches;
 use target_wait::{TargetFacts, TargetStep};
 

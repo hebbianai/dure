@@ -504,7 +504,7 @@ impl TeamError {
 
     /// The hub refused, with the core's refusal it answered (shown as any
     /// refusal is), when it reads as one.
-    fn refused_by_hub(refusal: &Value) -> Self {
+    pub(crate) fn refused_by_hub(refusal: &Value) -> Self {
         Self {
             refusal: serde_json::from_value::<Refusal>(refusal.clone())
                 .ok()
@@ -1386,6 +1386,38 @@ pub(crate) fn may_delete_here<R: Runtime>(
     }
 }
 
+/// An unfreeze this device signed, as the hub carries it.
+pub(crate) struct SignedUnfreeze {
+    pub client_id: String,
+    pub command: String,
+    pub attestation: Value,
+}
+
+/// Signs the unfreeze of `organization`, frozen as `freeze`, as an owner of
+/// it on this device, once the person confirmed it at the system's prompt.
+/// Blocks while they are asked: call it off the runtime.
+pub(crate) fn sign_unfreeze<R: Runtime>(
+    app: &AppHandle<R>,
+    organization: &OrgId,
+    freeze: u64,
+) -> Result<SignedUnfreeze, TeamError> {
+    let state = app.state::<TeamState>();
+    let _flight = state.take_off(organization)?;
+    let device = state.device()?;
+    let kept = device.kept(organization.as_str())?;
+    let client_id = fresh_client_id().map_err(|error| TeamError::from(Failed::from(error)))?;
+    let attested = device
+        .client
+        .unfreeze(&kept, freeze, &client_id)
+        .map_err(|failed| standing(&device, &kept, failed))?;
+    Ok(SignedUnfreeze {
+        client_id: attested.client_id.as_str().to_owned(),
+        command: String::from_utf8(attested.frame).map_err(|_| TeamError::code(NOT_SIGNED))?,
+        attestation: serde_json::to_value(&attested.attestation)
+            .map_err(|_| TeamError::code(NOT_SIGNED))?,
+    })
+}
+
 /// Forgets this device's record of `organization`, its keys and what this
 /// app held of it, once the hub whose fingerprint is `hub` hosts it no
 /// more, when this device founded it there. Any other record stays
@@ -2044,7 +2076,7 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         // system's presence prompt from the sealed record (K3's approve),
         // never as a document a window sends.
         Command::Seal { .. }
-        | Command::Unfreeze
+        | Command::Unfreeze { .. }
         | Command::Invite { .. }
         | Command::CancelInvite { .. }
         | Command::AnswerJoin { .. }
