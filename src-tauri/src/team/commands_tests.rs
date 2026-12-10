@@ -1709,9 +1709,11 @@ fn a_window_gets_a_removed_message_as_removed() {
         "id": "msg-6", "conversation": "general", "seq": 6, "author": "prn-zoe",
         "onBehalfOf": [], "body": "", "mentions": [], "clientId": "c-6",
         "createdAtMs": 1, "deletedAtMs": 2, "replies": 0, "notDelivered": [],
-        "reactions": [], "attachments": [],
+        "reactions": [], "attachments": [], "device": "mdev-zoe1",
     }))
     .unwrap();
+    // The verdict keeps the device for the memory; the window never sees it.
+    assert!(message.device.is_some());
     let written = shown_message(super::super::messages::Shown::Removed { message });
     assert_eq!(written["shownAs"], "removed");
     assert_eq!(written["body"], "");

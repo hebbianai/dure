@@ -530,8 +530,13 @@ impl Held {
     }
 
     /// What may be shown of `shown` by what this app holds, learning what is
-    /// new. An agent's message is nobody's signed word, and passes.
+    /// new. An agent's message is nobody's signed word, and passes. The
+    /// host's word that a message was removed teaches nothing, and passes
+    /// only where it is no word against what is held ([`Self::removal_holds`]).
     fn admit(&mut self, key: &HeldKey, shown: Shown) -> Option<Shown> {
+        if let Shown::Removed { message } = &shown {
+            return self.removal_holds(key, message).then_some(shown);
+        }
         let Shown::Signed { message, author } = &shown else {
             return Some(shown);
         };
@@ -637,6 +642,31 @@ impl Held {
             self.changed.messages.insert(name);
         }
         Some(shown)
+    }
+
+    /// Whether the host may say `message` was removed: at a number a host
+    /// gives, and of the message held live there, or where none is held. Not
+    /// of one held deleted, which its author signed and which is final; not
+    /// of one held at another number or in another thread; and not at a
+    /// number another message holds.
+    fn removal_holds(&self, key: &HeldKey, message: &Message) -> bool {
+        if message.seq == 0 || message.thread_root.is_some_and(|root| message.seq <= root) {
+            return false;
+        }
+        let Some(name) = name_of(key, message) else {
+            // Without a device it names none it holds: only where none is.
+            let spot = (message.conversation.as_str().to_owned(), message.seq);
+            return !self.order.spots.contains_key(&spot);
+        };
+        if self.deleted.contains_key(&name) {
+            return false;
+        }
+        let elsewhere = self.messages.get(&name).is_some_and(|held| {
+            held.spot.conversation != message.conversation.as_str()
+                || held.spot.seq != message.seq
+                || held.spot.thread_root != message.thread_root
+        });
+        !elsewhere && !self.taken_by_another(message, &name)
     }
 
     /// The message it let go of is no longer held at its number.
@@ -1093,14 +1123,13 @@ pub(super) struct Remembered {
     pub(super) broken: bool,
 }
 
-/// Only what is nobody's signed word: an agent's message, and one the host
-/// says was removed.
+/// Only what is nobody's signed word and says nothing of a person's: an
+/// agent's message. That one was removed is a word about a person's, which
+/// a memory that does not hold there cannot weigh.
 fn agents_only(verdicts: Vec<Option<Shown>>) -> Vec<Option<Shown>> {
     verdicts
         .into_iter()
-        .map(|verdict| {
-            verdict.filter(|shown| matches!(shown, Shown::Agent { .. } | Shown::Removed { .. }))
-        })
+        .map(|verdict| verdict.filter(|shown| matches!(shown, Shown::Agent { .. })))
         .collect()
 }
 

@@ -164,11 +164,12 @@ pub struct MessagesRead {
 /// The message a thread's replies were checked under.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RootShown {
-    /// Checked as a message of the timeline: a person's signed, or an
-    /// agent's.
+    /// Checked as a message of the timeline: a person's signed, an agent's,
+    /// or one the host says was removed, which names no one.
     Checked(Box<Shown>),
-    /// It does not verify, or is deleted: its replies are its authors', and
-    /// it shows only as whose message it was, and where.
+    /// It does not verify, or the memory does not let it show: its replies
+    /// are their authors', and it shows only as whose message it was, and
+    /// where.
     Unverified { seq: u64, author: PrincipalId },
 }
 

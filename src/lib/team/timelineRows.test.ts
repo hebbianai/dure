@@ -139,6 +139,20 @@ describe("timelineRows and a message the host says was removed", () => {
 		);
 		expect(shape(rows)).toEqual(["day", "1", "2", "3"]);
 	});
+
+	it("names no one and says no time in its thread's summary", () => {
+		const rows = timelineRows(
+			[
+				message(1, "mina", DAY, { replies: 2 }),
+				message(2, "ray", DAY + MINUTE, { threadRoot: 1 }),
+				message(3, "zed", DAY + 2 * MINUTE, { threadRoot: 1, body: "", deletedAtMs: DAY, shownAs: "removed" }),
+			],
+			[],
+			{ kind: "conversation", lastReadSeq: 3, viewer: "mina" },
+		);
+		const root = rows.find((row) => row.kind === "message" && row.message.seq === 1);
+		expect(root?.kind === "message" && root.thread).toEqual({ replies: 2, repliers: ["ray"], lastReplyAtMs: DAY + MINUTE });
+	});
 });
 
 describe("timelineRows in a thread", () => {

@@ -255,11 +255,13 @@ describe("TeamMessageRow", () => {
 		/>
 	);
 
+	const rays = (extra: Partial<TeamMessage> = {}) => message({ id: "c:3", seq: 3, author: "ray", body: "spam", ...extra });
+
 	/** A row of Ray's channel message, read by an owner. */
-	function ownersRow(given = actions()) {
+	function ownersView(given: TeamChannelsActions, value = rays()) {
 		const viewer = snapshot();
 		const organization = viewer.organizations[0];
-		render(
+		return (
 			<TeamChannelsProvider
 				source={{
 					snapshot: {
@@ -274,9 +276,13 @@ describe("TeamMessageRow", () => {
 					actions: given,
 				}}
 			>
-				{row(message({ id: "c:3", seq: 3, author: "ray", body: "spam" }), ALL)}
-			</TeamChannelsProvider>,
+				{row(value, ALL)}
+			</TeamChannelsProvider>
 		);
+	}
+
+	function ownersRow(given = actions()) {
+		render(ownersView(given));
 		return given;
 	}
 
@@ -309,6 +315,34 @@ describe("TeamMessageRow", () => {
 			fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDownConfirm") }));
 		});
 		expect(screen.getByText(t("team.notice.alreadyTakenDown"))).toBeTruthy();
+	});
+
+	it("keeps focus on the row once the message taken down shows as removed, whichever comes first", async () => {
+		const removed = rays({ body: "", deletedAtMs: 5, shownAs: "removed" });
+		const article = () => screen.getByRole("article", { name: t("team.message.removed") });
+		// The answer first, then the watch.
+		const given = actions();
+		const { rerender } = render(ownersView(given));
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDown") }));
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDownConfirm") }));
+		});
+		const row = document.activeElement;
+		expect(row?.tagName).toBe("ARTICLE");
+		rerender(ownersView(given, removed));
+		expect(document.activeElement).toBe(article());
+		expect(article()).toBe(row);
+		cleanup();
+		// The watch first, while the answer is on its way.
+		let answer: (outcome: TeamOutcome) => void = () => {};
+		const waiting = actions();
+		waiting.takeDown = vi.fn(() => new Promise<TeamOutcome>((resolve) => (answer = resolve)));
+		const later = render(ownersView(waiting));
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDown") }));
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDownConfirm") }));
+		later.rerender(ownersView(waiting, removed));
+		await act(async () => answer({ taken: true }));
+		expect(document.activeElement).toBe(article());
 	});
 
 	it("offers no take-down to someone who is not an owner", () => {
@@ -406,6 +440,24 @@ describe("the Channels view", () => {
 			panel: null,
 			creatingChannel: false,
 		});
+	});
+
+	it("offers no reply under a message the host says was removed", () => {
+		const live = snapshot();
+		const view = (value: TeamChannelsSnapshot) => (
+			<TeamChannelsProvider source={{ snapshot: value, actions: actions() }}>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(view(live));
+		fireEvent.click(screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) }));
+		const reply = () => screen.queryByRole("textbox", { name: t("team.composer.replyPlaceholder") });
+		expect(reply()).toBeTruthy();
+		const messages = (live.messages.get("c") ?? []).map((each) =>
+			each.seq === 1 ? { ...each, body: "", deletedAtMs: 5, shownAs: "removed" as const } : each,
+		);
+		rerender(view({ ...live, messages: new Map([["c", messages]]) }));
+		expect(reply()).toBeNull();
 	});
 
 	it("moves focus into a thread when it opens and back to its opener when it closes", () => {

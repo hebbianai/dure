@@ -80,6 +80,42 @@ describe("a message the host says was removed", () => {
 			[2, "removed"],
 		]);
 	});
+
+	it("takes the place only of the message it names, where it was and when", () => {
+		const held = [message(5, { replies: 2 }), message(6, { deletedAtMs: 4, body: "", shownAs: "signed" })];
+		const shown = (page: TeamMessage[]) =>
+			withPage(withPage(undefined, "latest", { messages: held, more: false }), "latest", { messages: page, more: false })
+				.messages.map((each) => [each.seq, each.shownAs ?? "copy"]);
+		// Another's message at that number, one in a thread, or a deletion
+		// its author signed: the window keeps what it has.
+		expect(shown([{ ...removed(5), author: "zed" }, message(6, held[1])])).toEqual([[6, "signed"]]);
+		expect(shown([{ ...removed(5), clientId: "other" }])).toEqual([]);
+		expect(shown([{ ...removed(5), threadRoot: 3 }])).toEqual([]);
+		expect(shown([message(5), removed(6)])).toEqual([[5, "copy"]]);
+		// The one it names keeps its time and replies, and nothing it said.
+		const window = withPage(withPage(undefined, "latest", { messages: held, more: false }), "latest", {
+			messages: [{ ...removed(5), createdAtMs: 999, body: "still here", reactions: [{ emoji: "👍", by: ["ray"] }] }],
+			more: false,
+		});
+		expect(window.messages[0]).toMatchObject({ seq: 5, shownAs: "removed", createdAtMs: 5, replies: 2, body: "", reactions: [] });
+		// Read again, it stays.
+		expect(withPage(window, "latest", { messages: [removed(5)], more: false }).messages.map((each) => each.shownAs)).toEqual([
+			"removed",
+		]);
+	});
+
+	it("from the watch, replaces only the message it names, and takes no reaction after", () => {
+		const other = applyWatched(workspace(), watched([{ event: "deleted", message: { ...removed(2), author: "zed" } }]));
+		expect(other.timelines.get("c")?.messages[1]).toMatchObject({ seq: 2, body: "message 2" });
+		const state = applyWatched(
+			workspace(),
+			watched([
+				{ event: "deleted", message: removed(2) },
+				{ event: "reacted", conversation: "c", seq: 2, reactions: [{ emoji: "👍", by: ["ray"] }] },
+			]),
+		);
+		expect(state.timelines.get("c")?.messages[1]).toMatchObject({ seq: 2, shownAs: "removed", reactions: [] });
+	});
 });
 
 describe("applyWatched", () => {

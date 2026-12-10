@@ -38,32 +38,19 @@ function alreadyTakenDown(outcome: TeamOutcome): TeamOutcome {
 		: outcome;
 }
 
-type MessageRowProps = Parameters<typeof LiveMessageRow>[0];
-
-/** One message in a conversation or a thread. One the host says was removed
- * is a muted line in its place. */
-export function TeamMessageRow(props: MessageRowProps) {
-	return props.message.shownAs === "removed" ? (
-		<RemovedMessageRow grouped={props.grouped} />
-	) : (
-		<LiveMessageRow {...props} />
-	);
-}
-
 /** A message the host says was removed, as an owner's take-down leaves one:
  * its word, unverified. Where the message was, and nothing of it: no author,
- * no thread, no controls. */
-function RemovedMessageRow({ grouped }: { grouped: boolean }) {
+ * no thread, no controls. It is the same element as the row it replaces,
+ * so focus on that row stays. Never grouped, it always opens a run. */
+function removedRow(rowRef: React.RefObject<HTMLElement | null>) {
 	return (
 		<article
+			ref={rowRef}
 			tabIndex={-1}
 			data-slot="team-message"
 			data-removed=""
 			aria-label={t("team.message.removed")}
-			className={cn(
-				"-mx-2 grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2.5 rounded-md px-2 py-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-				!grouped && "mt-3",
-			)}
+			className="-mx-2 mt-3 grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2.5 rounded-md px-2 py-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
 		>
 			<p className={cn("col-start-2 m-0 text-meta text-muted-foreground", ITALIC_CLASS)}>
 				{t("team.message.removed")}
@@ -72,14 +59,14 @@ function RemovedMessageRow({ grouped }: { grouped: boolean }) {
 	);
 }
 
-/** A message with something of it to show: its author line (left out
+/** One message in a conversation or a thread: its author line (left out
  * when it continues the same author's run), its body as the one renderer
  * reads it, then what hangs off it — files, a question, reactions, its
  * thread, deliveries an agent did not get. Its own controls show on hover
  * and only for what the host grants; a delete is confirmed in the row. What
  * the host refuses is said under the message, and a refused edit keeps its
- * text. */
-function LiveMessageRow({
+ * text. One the host says was removed is a muted line in its place. */
+export function TeamMessageRow({
 	message,
 	grouped,
 	thread,
@@ -171,6 +158,7 @@ function LiveMessageRow({
 	};
 	const { conversation, seq } = message;
 
+	if (message.shownAs === "removed") return removedRow(rowRef);
 	return (
 		<article
 			ref={rowRef}
