@@ -12,6 +12,7 @@ import type {
 	TeamListedConversation,
 	TeamMessage,
 	TeamPrincipal,
+	TeamUnsent,
 } from "@/lib/team/teamModel";
 
 /** The view shows one organization's viewer: whom this app is there. */
@@ -29,7 +30,11 @@ export function channelsSnapshot(
 	const members = new Map<ConversationId, readonly PrincipalId[]>();
 	const messages = new Map<ConversationId, readonly TeamMessage[]>();
 	const organizationMembers = new Map<OrganizationId, readonly PrincipalId[]>();
+	const unsent = new Map<ConversationId, TeamUnsent[]>();
 	for (const held of workspaces) {
+		for (const { conversation, seq: _seq, ...change } of held.unsent) {
+			unsent.set(conversation, [...(unsent.get(conversation) ?? []), change]);
+		}
 		for (const [id, person] of held.people) directory.set(id, person);
 		organizationMembers.set(held.workspace.id, [...held.people.keys()]);
 		conversations.set(
@@ -64,6 +69,7 @@ export function channelsSnapshot(
 		messages,
 		// Milestones are not in the contract at the people-only milestone.
 		milestones: new Map(),
+		unsent,
 	};
 }
 
@@ -182,6 +188,9 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 				: { taken: false, notice: outcome.taken ? { reason: "unreadable" } : outcome.notice };
 		},
 		resetMemory: (organization) => store.resetMemory(organization),
+		tryAgain: (conversation, message) =>
+			inConversation(conversation, (organization) => store.tryAgain(organization, message)),
+		tryAllAgain: (organization) => store.tryAllAgain(organization),
 		openDirectMessage: async (organization, principal) => {
 			const via = await store.sharedConversation(organization, principal);
 			if (!via) return { taken: false, notice: { reason: "not_shared" } };

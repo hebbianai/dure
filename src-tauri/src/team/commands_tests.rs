@@ -396,7 +396,7 @@ fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
     let listed: String = build.split_whitespace().collect();
     assert!(listed.contains(
-        r#".commands(&["workspaces","query","command","unsent","try_all_again","reset_memory","take_down","people","told","watch","watch_stop","hello","invite","invites","cancel_invite","waiting","admit","refuse","read_link","join","joins","confirm_match","cancel_join","dismiss_join",])"#
+        r#".commands(&["workspaces","query","command","unsent","try_all_again","try_again","reset_memory","take_down","people","told","watch","watch_stop","hello","invite","invites","cancel_invite","waiting","admit","refuse","read_link","join","joins","confirm_match","cancel_join","dismiss_join",])"#
     ));
 
     let team: serde_json::Value =

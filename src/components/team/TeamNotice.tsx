@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 export function TeamNoticeText({ notice }: { notice: TeamNotice }) {
 	return (
 		<>
-			{t(noticeKey(notice.reason))}
+			{t(noticeKey(notice.reason), { count: notice.count ?? 0 })}
 			{notice.untilMs !== undefined && (
 				<span className="ml-1.5 text-[0.9em] tabular-nums">
 					{t("team.notDelivered.until", { time: momentLabel(notice.untilMs, Date.now()) })}
