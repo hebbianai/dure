@@ -256,7 +256,8 @@ fn assert_stop_retires_an_unanswering_host<Guard>(
 /// A provider that cannot stop until `HOLD` after a SIGSTOP reaches it, as on
 /// a machine too loaded to run it. Its only thread spawns a child into another
 /// session and waits, uninterruptibly, for the child to exec; the child first
-/// opens a FIFO, which blocks until this test opens the other end.
+/// opens a FIFO, which blocks until this test opens the other end. Once let go
+/// it sleeps for 30 s, like the sleeping provider.
 #[cfg(target_os = "linux")]
 struct LateStoppingProvider {
     directory: tempfile::TempDir,
@@ -267,10 +268,10 @@ impl LateStoppingProvider {
     /// Longer than the 100 ms the stop once gave a SIGSTOP to take effect,
     /// and well inside the 1 s it gives now.
     const HOLD: Duration = Duration::from_millis(300);
-    const SCRIPT: &str = "import os, sys\n\
+    const SCRIPT: &str = "import os, sys, time\n\
         os.posix_spawn('/bin/true', ['true'], {}, setsid=True,\n    \
         file_actions=[(os.POSIX_SPAWN_OPEN, 3, sys.argv[1], os.O_RDONLY, 0)])\n\
-        os.pause()\n";
+        time.sleep(30)\n";
 
     fn new() -> Self {
         use std::os::unix::ffi::OsStrExt;
@@ -309,7 +310,11 @@ impl LateStoppingProvider {
     fn release_late(&self, provider: &ProcessDescriptor) -> LateRelease {
         let process_id = provider.process_id;
         let deadline = Instant::now() + Duration::from_secs(10);
-        while linux_process_state(process_id) != 'D' {
+        // Held means waiting on its spawned child, not a passing
+        // uninterruptible read while python starts.
+        while linux_process_stat(process_id).map(|stat| stat.state) != Some('D')
+            || !has_child(process_id)
+        {
             assert!(
                 Instant::now() < deadline,
                 "the provider never reached its uninterruptible wait"
@@ -327,13 +332,7 @@ impl LateStoppingProvider {
                 if !dropped.load(Ordering::Acquire) {
                     thread::sleep(Self::HOLD);
                 }
-                // Opened for reading and writing, a FIFO never blocks, and the
-                // waiting child's open completes.
-                OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&fifo)
-                    .unwrap()
+                open_release_end(&fifo).unwrap()
             }
         });
         LateRelease {
@@ -341,6 +340,22 @@ impl LateStoppingProvider {
             releasing: Some(releasing),
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LateStoppingProvider {
+    /// A test that fails before it releases the provider must not leave it
+    /// held for good, so the FIFO opens before its directory is removed.
+    fn drop(&mut self) {
+        let _ = open_release_end(&self.fifo());
+    }
+}
+
+/// Opened for reading and writing, a FIFO never blocks, and the child's
+/// waiting open completes.
+#[cfg(target_os = "linux")]
+fn open_release_end(fifo: &std::path::Path) -> std::io::Result<fs::File> {
+    OpenOptions::new().read(true).write(true).open(fifo)
 }
 
 #[cfg(target_os = "linux")]
@@ -360,13 +375,30 @@ impl Drop for LateRelease {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_process_state(process_id: u32) -> char {
-    let stat = fs::read_to_string(format!("/proc/{process_id}/stat")).unwrap();
-    stat[stat.rfind(')').unwrap() + 1..]
-        .split_whitespace()
-        .next()
-        .and_then(|state| state.chars().next())
+struct LinuxProcessStat {
+    state: char,
+    parent_process_id: u32,
+}
+
+#[cfg(target_os = "linux")]
+fn linux_process_stat(process_id: u32) -> Option<LinuxProcessStat> {
+    let stat = fs::read_to_string(format!("/proc/{process_id}/stat")).ok()?;
+    let mut fields = stat[stat.rfind(')')? + 1..].split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let parent_process_id = fields.next()?.parse().ok()?;
+    Some(LinuxProcessStat {
+        state,
+        parent_process_id,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn has_child(process_id: u32) -> bool {
+    fs::read_dir("/proc")
         .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter_map(linux_process_stat)
+        .any(|stat| stat.parent_process_id == process_id)
 }
 
 /// Whether a SIGSTOP is pending for the process: sent, and not yet taken.
