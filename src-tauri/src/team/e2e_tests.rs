@@ -254,7 +254,7 @@ use dure_team::host::{Command, Query, Reply};
 use dure_team::id::{DeviceKind, OrgId, ResourceId, RoleName};
 use dure_team::names::role;
 
-use super::client::{host_fingerprint, DeviceClient};
+use super::client::{host_fingerprint, ClientError, DeviceClient};
 use super::hosting::{self, Founding, HostingError, HostingHub};
 use super::join::{self, JoinState, Stage, Stepped};
 use super::join_record::{self, InviteDraft, Sent};
@@ -326,6 +326,27 @@ fn current(client: &DeviceClient, organization: &OrgId) -> Kept {
         .find(organization)
         .unwrap()
         .expect("the organization's record")
+}
+
+/// Every file under `directory`, by its path below it.
+fn files_under(directory: &std::path::Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut waiting = vec![directory.to_path_buf()];
+    while let Some(next) = waiting.pop() {
+        let Ok(entries) = std::fs::read_dir(&next) else {
+            continue;
+        };
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if path.is_dir() {
+                waiting.push(path);
+            } else {
+                let below = path.strip_prefix(directory).unwrap();
+                found.push(below.display().to_string());
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 /// A post, as a window sends it: it lists the conversations first, and the
@@ -554,4 +575,44 @@ fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
         (shown.len() == 2).then_some(shown)
     });
     assert_eq!(zoes, expected);
+
+    // Remove: Ada removes Zoe. Zoe's app, reading its log, finds her
+    // removed and drops Harbor: its record, its keys and what it held.
+    let zoes_team = roots.device("joiner").join("team");
+    let held = files_under(&zoes_team);
+    eprintln!("qa: Zoe's team files before the removal: {held:?}");
+    let keys = |files: &[String]| {
+        files
+            .iter()
+            .filter(|file| file.starts_with("qa-keys/"))
+            .count()
+    };
+    assert!(
+        keys(&held) > 0,
+        "Zoe's keys are in her test keystore: {held:?}"
+    );
+    let kept = current(&owner, &organization);
+    let principal = zoe.joined().principal.clone();
+    let client_id = fresh_client_id().unwrap();
+    let removed = owner
+        .remove_member(&kept, principal, now_ms(), &client_id)
+        .unwrap();
+    eprintln!("qa: the host took the removal: {:?}", removed.document);
+    until("Zoe's app finds her removed", || {
+        match joiner.follow(&zoe) {
+            Ok(Reading::Removed) => Some(()),
+            Err(failed) if matches!(failed.error, ClientError::Removed) => Some(()),
+            _ => None,
+        }
+    });
+    assert!(
+        joiner.organizations.find(&organization).unwrap().is_none(),
+        "Zoe's app holds no Harbor"
+    );
+    let left = files_under(&zoes_team);
+    eprintln!("qa: Zoe's team files after the removal: {left:?}");
+    // Nothing of Harbor is left: no key, no record, no journal. Only the
+    // lock of the app's records stays, which every app root has.
+    assert_eq!(keys(&left), 0, "no key of Zoe's is left: {left:?}");
+    assert_eq!(left, ["organizations/.lock"], "nothing of Harbor is left");
 }
