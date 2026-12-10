@@ -307,6 +307,87 @@ async function pressConfirm(window, label, what) {
   log(`${window.who.name}: a second after: ${await confirmState(window)}`);
 }
 
+/** Times, inside each page and on the one clock both pages share, when a
+ * marked message is sent (Enter in the composer) and when a node holding it
+ * is added; and when the removed line first shows. Installed once. */
+async function installTimers(window) {
+  await window.call("POST", "/execute/sync", {
+    script: `if (!window.__qaTimes) {
+        const times = { sent: {}, seen: {}, removedAt: null, takeDownAt: null };
+        window.__qaTimes = times;
+        const mark = /lat-(\\d+)-x/;
+        const note = (node) => {
+          const text = node.nodeType === 3 ? node.data : node.textContent || "";
+          for (const found of text.matchAll(/lat-(\\d+)-x/g)) {
+            if (!(found[1] in times.seen)) times.seen[found[1]] = Date.now();
+          }
+          if (times.removedAt === null && text.includes("This message was removed.")) times.removedAt = Date.now();
+        };
+        new MutationObserver((records) => {
+          for (const record of records) {
+            if (record.type === "characterData") note(record.target);
+            for (const added of record.addedNodes) note(added);
+          }
+        }).observe(document.body, { childList: true, subtree: true, characterData: true });
+        document.addEventListener("keydown", (event) => {
+          const target = event.target;
+          if (event.key !== "Enter" || !target || target.tagName !== "TEXTAREA") return;
+          const found = mark.exec(target.value);
+          if (found) times.sent[found[1]] = Date.now();
+        }, true);
+        document.addEventListener("click", (event) => {
+          const button = event.target && event.target.closest && event.target.closest('[data-slot="inline-confirm"] button');
+          if (button && button.textContent.trim() === "Take down") times.takeDownAt = Date.now();
+        }, true);
+      }`,
+    args: [],
+  });
+}
+
+const timesOf = async (window) =>
+  JSON.parse(await window.call("POST", "/execute/sync", { script: "return JSON.stringify(window.__qaTimes)", args: [] }));
+
+function percentile(sorted, fraction) {
+  if (sorted.length === 0) return NaN;
+  const at = Math.min(sorted.length - 1, Math.ceil(fraction * sorted.length) - 1);
+  return sorted[Math.max(0, at)];
+}
+
+/** Sends `count` marked messages from `sender`, one at a time, each once
+ * the last has shown in `receiver`, and returns the send-to-shown gaps. */
+async function timeMessages(sender, receiver, count, first) {
+  const composer = `//textarea[@placeholder='Message #plans' or @placeholder='Message plans']`;
+  const gaps = [];
+  for (let index = first; index < first + count; index += 1) {
+    const element = await sender.waitFor(composer, "the composer");
+    await sender.call("POST", `/element/${element}/value`, { text: `lat-${index}-x\uE007` });
+    const deadline = Date.now() + 30_000;
+    let seen;
+    while (Date.now() < deadline) {
+      const theirs = await timesOf(receiver);
+      if (String(index) in theirs.seen) {
+        seen = theirs.seen[String(index)];
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const mine = await timesOf(sender);
+    const sent = mine.sent[String(index)];
+    if (seen === undefined || sent === undefined) {
+      log(`latency: message ${index} from ${sender.who.name} never showed in ${receiver.who.name}'s window`);
+      gaps.push(Infinity);
+      continue;
+    }
+    gaps.push(seen - sent);
+  }
+  return { gaps };
+}
+
+function summary(name, values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return `${name}: n=${sorted.length} p50=${percentile(sorted, 0.5)} ms p95=${percentile(sorted, 0.95)} ms min=${sorted[0]} ms max=${sorted[sorted.length - 1]} ms`;
+}
+
 /** Opens Settings from the rail's gear, and checks its dialog came. */
 async function openSettings(window) {
   const gear = `//button[starts-with(@aria-label, 'Settings')]`;
@@ -457,6 +538,10 @@ try {
   }
   await both("chat", windows);
 
+
+  const rounds = Number(process.env.DURE_QA_LATENCY || 0);
+  if (rounds > 0) for (const window of windows) await installTimers(window);
+
   // Take down: Ada takes Zoe's message down from its actions, and neither
   // app shows its words any more; Ada's own stays.
   const takeDown = "@title='Take down…' or @aria-label='Take down…'";
@@ -490,6 +575,11 @@ try {
       throw new Error(`${window.who.name}: the removed line did not come by itself (after a fresh read it ${afterRead})`);
     }
     log(`${window.who.name}: shows "This message was removed." in place of Zoe's words`);
+    if (rounds > 0) {
+      const pressed = (await timesOf(owner)).takeDownAt;
+      const removed = (await timesOf(window)).removedAt;
+      log(`latency take-down → removed line in ${window.who.name}'s window: ${removed !== null && pressed !== null ? removed - pressed : "unmeasured"} ms`);
+    }
     await window.waitFor(containing("hello from Ada"), "Ada's message");
   }
   await both("taken-down", windows);
@@ -517,6 +607,18 @@ try {
     await both("deleted-own", windows);
   } catch (error) {
     log(`delete of Ada's own message: ${error.message}`);
+  }
+
+  // Latency: each message from Enter in one window to its node in the
+  // other, measured in the pages, on the clock both share.
+  if (rounds > 0) {
+    const adaToZoe = await timeMessages(owner, joiner, rounds, 0);
+    const zoeToAda = await timeMessages(joiner, owner, rounds, 1000);
+    log(`latency ${summary("Ada → Zoe", adaToZoe.gaps)}; gaps ${JSON.stringify(adaToZoe.gaps)}`);
+    log(`latency ${summary("Zoe → Ada", zoeToAda.gaps)}; gaps ${JSON.stringify(zoeToAda.gaps)}`);
+    log(`latency ${summary("both ways", [...adaToZoe.gaps, ...zoeToAda.gaps])}`);
+    fs.writeFileSync(path.join(evidence, "latency.json"), JSON.stringify({ adaToZoe, zoeToAda }, null, 2));
+    await both("latency", windows);
   }
 
   // Remove: Ada removes Zoe in Settings → Workspaces.
