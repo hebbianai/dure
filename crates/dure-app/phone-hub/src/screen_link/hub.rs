@@ -48,8 +48,9 @@ const CONTROL_WRITE_LIMIT: Duration = Duration::from_secs(5);
 /// What the hub keeps of a question's time to pass the answer on.
 const ANSWER_MARGIN: Duration = Duration::from_millis(250);
 
-/// What the hub's host does with what the screen publishes. The link's reader
-/// calls these, so they only store.
+/// What the hub's host does with what the screen publishes. The link calls
+/// these under its own lock, in the order screens come and go, so they only
+/// store: they never wait and never call back into the link.
 pub trait Published: Send + Sync {
     fn layout(&self, layout: crate::layout::SidebarLayout);
     fn launch_offer(&self, offer: HubLaunchOffer);
@@ -82,6 +83,12 @@ impl State {
     fn name(&mut self, prefix: &str) -> String {
         self.next_id += 1;
         format!("{prefix}-{}", self.next_id)
+    }
+
+    fn is_current(&self, screen: &Arc<Screen>) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, screen))
     }
 }
 
@@ -134,13 +141,12 @@ impl HubLink {
     pub fn set_owner(&self, owner: Option<String>) {
         let gone = {
             let mut state = self.state();
-            let gone = state
-                .current
-                .take_if(|screen| Some(&screen.channel) != owner.as_ref());
+            let gone =
+                self.take_screen(&mut state, |screen| Some(&screen.channel) != owner.as_ref());
             state.owner = owner;
             gone
         };
-        self.let_go(gone, Detached::Closing);
+        let_go(gone);
     }
 
     /// Answer every waiting question at once, and every new one, until the
@@ -167,16 +173,22 @@ impl HubLink {
         let gone = {
             let mut state = self.state();
             state.closed = true;
-            state.current.take()
+            self.take_screen(&mut state, |_| true)
         };
-        self.let_go(gone, Detached::Closing);
+        let_go(gone);
     }
 
-    fn let_go(&self, screen: Option<Arc<Screen>>, reason: Detached) {
-        if let Some(screen) = screen {
-            screen.detach(Some(reason));
-            self.published.screen_left();
-        }
+    /// Take the screen out of `current` when `goes` says so, and tell the host
+    /// it left under the same lock: what it published never lands after that,
+    /// and what a newer screen publishes never lands before it.
+    fn take_screen(
+        &self,
+        state: &mut State,
+        goes: impl FnOnce(&Arc<Screen>) -> bool,
+    ) -> Option<Arc<Screen>> {
+        let gone = state.current.take_if(|screen| goes(screen))?;
+        self.published.screen_left();
+        Some(gone)
     }
 
     /// Serve one accepted connection until it ends. The host has checked that
@@ -284,7 +296,10 @@ impl HubLink {
             let Ok(message) = serde_json::from_slice::<FromScreen>(&bytes) else {
                 continue;
             };
-            if !self.is_current(&screen) {
+            // Checked and handed on under one lock: a screen let go meanwhile
+            // has its last word refused, not kept after it left.
+            let state = self.state();
+            if !state.is_current(&screen) {
                 break;
             }
             match message {
@@ -294,26 +309,11 @@ impl HubLink {
                 FromScreen::Unknown => {}
             }
         }
-        let left = {
-            let mut state = self.state();
-            state
-                .current
-                .take_if(|current| Arc::ptr_eq(current, &screen))
-        };
+        self.take_screen(&mut self.state(), |current| Arc::ptr_eq(current, &screen));
         screen.detach(None);
-        if left.is_some() {
-            self.published.screen_left();
-        }
         if let Ok(writing) = writing {
             let _ = writing.join();
         }
-    }
-
-    fn is_current(&self, screen: &Arc<Screen>) -> bool {
-        self.state()
-            .current
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, screen))
     }
 
     /// The screen to ask now, and a name for the question.
@@ -330,7 +330,8 @@ impl HubLink {
     /// and a detach end everything that is expected; one that came before this
     /// question was did not end it.
     fn still_asks(&self, screen: &Arc<Screen>) -> bool {
-        self.state().held == 0 && self.is_current(screen)
+        let state = self.state();
+        state.held == 0 && state.is_current(screen)
     }
 
     /// Ask the screen for a stream that answers `serves`, to be used until
@@ -424,6 +425,13 @@ pub(super) enum Unanswered {
 /// needs to pass the answer on.
 fn screens_share_ms(left: Duration) -> u64 {
     u64::try_from(left.saturating_sub(ANSWER_MARGIN).as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Tell a screen the hub took out of `current` why it goes.
+fn let_go(gone: Option<Arc<Screen>>) {
+    if let Some(screen) = gone {
+        screen.detach(Some(Detached::Closing));
+    }
 }
 
 fn refuse(mut stream: UntilStream, code: Refusal) {

@@ -54,15 +54,55 @@ impl ScreenKind for Probe {
 
 /// What the hub's host was given, in order.
 #[derive(Default)]
-struct Recorded(Mutex<Vec<String>>);
+struct Recorded {
+    told: Mutex<Vec<String>>,
+    paused: Mutex<Option<Pause>>,
+}
+
+/// The host waits, while it is told something, before it records it.
+struct Pause {
+    on: String,
+    reached: Sender<()>,
+    resume: Receiver<()>,
+}
+
+/// How long a paused host waits for a test that cannot resume it.
+const PAUSE: Duration = Duration::from_millis(300);
 
 impl Recorded {
     fn add(&self, what: String) {
-        self.0.lock().unwrap().push(what);
+        let paused = self
+            .paused
+            .lock()
+            .unwrap()
+            .take_if(|pause| what.starts_with(pause.on.as_str()));
+        if let Some(pause) = paused {
+            pause.reached.send(()).unwrap();
+            let _ = pause.resume.recv_timeout(PAUSE);
+        }
+        self.told.lock().unwrap().push(what);
+    }
+
+    fn told(&self) -> Vec<String> {
+        self.told.lock().unwrap().clone()
     }
 
     fn take(&self) -> Vec<String> {
-        std::mem::take(&mut self.0.lock().unwrap())
+        std::mem::take(&mut self.told.lock().unwrap())
+    }
+
+    /// The next time the host is told something that starts with `on`, it
+    /// waits before recording it: until the sender resumes it, or for
+    /// [`PAUSE`]. The receiver hears when it starts to wait.
+    fn pause(&self, on: &str) -> (Receiver<()>, Sender<()>) {
+        let (reached, reaching) = channel();
+        let (resume, resumed) = channel();
+        *self.paused.lock().unwrap() = Some(Pause {
+            on: on.into(),
+            reached,
+            resume: resumed,
+        });
+        (reaching, resume)
     }
 }
 
@@ -137,7 +177,10 @@ impl Hub {
             "stable",
             "g-1",
             answers,
-            move |how| ended.send(how).unwrap(),
+            // Most tests do not watch how it ended.
+            move |how| {
+                let _ = ended.send(how);
+            },
         )
         .expect("the hub takes its owner's screen");
         (attachment, end)
@@ -320,9 +363,7 @@ fn another_channels_layout_is_never_kept() {
     let _ = stream.write_all(&frame::encode(&message, wire::MAX_CONTROL_BYTES).unwrap());
     let (screen, _) = hub.attach(echoing());
     screen.publish_layout(layout("Ours"));
-    until("the owner's layout", || {
-        !hub.recorded.0.lock().unwrap().is_empty()
-    });
+    until("the owner's layout", || !hub.recorded.told().is_empty());
     assert_eq!(hub.recorded.take(), ["layout Ours"]);
 }
 
@@ -337,16 +378,14 @@ fn a_screen_publishes_only_what_it_is_told_to() {
 
     screen.publish_launch_offer(HubLaunchOffer::unpublished());
     screen.publish_layout(layout("Workspace"));
-    until("both", || hub.recorded.0.lock().unwrap().len() == 2);
+    until("both", || hub.recorded.told().len() == 2);
     let mut both = hub.recorded.take();
     both.sort();
     assert_eq!(both, ["layout Workspace", "offer false"]);
 
     drop(screen);
     until("the screen left", || !hub.link.attached());
-    until("the host was told", || {
-        *hub.recorded.0.lock().unwrap() == ["left"]
-    });
+    assert_eq!(hub.recorded.take(), ["left"], "told as it left");
 }
 
 /// The main window publishes when something changes, and the app may attach
@@ -364,9 +403,7 @@ fn each_attachment_is_told_what_the_main_window_published_so_far() {
         attachment
     };
     let told = |what: &[&str]| {
-        until(&format!("{what:?}"), || {
-            *hub.recorded.0.lock().unwrap() == what
-        });
+        until(&format!("{what:?}"), || hub.recorded.told() == what);
         hub.recorded.take();
     };
 
@@ -403,7 +440,7 @@ fn a_hub_is_told_a_remote_box_by_its_id_and_name_only() {
         attachment
     };
     let told = |what: &str| {
-        until(what, || *hub.recorded.0.lock().unwrap() == [what]);
+        until(what, || hub.recorded.told() == [what]);
         hub.recorded.take();
     };
     let mut published = layout("Work");
@@ -725,9 +762,7 @@ fn a_screen_that_stops_reading_is_let_go() {
     assert!(hub.link.attached());
     widths_are(&hub, 50, 1);
     until("the silent screen is let go", || !hub.link.attached());
-    until("the host was told", || {
-        *hub.recorded.0.lock().unwrap() == ["left"]
-    });
+    assert_eq!(hub.recorded.take(), ["left"], "told as it was let go");
 }
 
 /// The older screen may still publish before it has read that it was replaced.
@@ -763,6 +798,51 @@ fn a_replaced_screen_that_still_publishes_is_told_why() {
         }
     }
     assert!(hub.recorded.take().is_empty(), "the stale layout was kept");
+}
+
+/// A screen let go while the host is handed its layout: the host hears that
+/// it left after the layout, so it keeps nothing the screen observed live.
+#[test]
+fn a_layout_handed_on_as_the_screen_is_let_go_comes_before_its_leaving() {
+    let hub = Hub::hosting();
+    let (screen, _) = hub.attach(echoing());
+    let (handing_on, resume) = hub.recorded.pause("layout");
+    screen.publish_layout(layout("Workspace"));
+    handing_on
+        .recv_timeout(SOON)
+        .expect("the layout is handed on");
+    hub.link.set_owner(None);
+    let _ = resume.send(());
+    until("both", || hub.recorded.told().len() == 2);
+    assert_eq!(hub.recorded.take(), ["layout Workspace", "left"]);
+}
+
+/// The next owner's screen may publish as soon as the last one is let go.
+/// What it publishes comes after the host hears that the last one left, so
+/// none of it is dropped for the screen that left.
+#[test]
+fn the_next_screens_layout_comes_after_the_last_ones_leaving() {
+    let hub = Hub::hosting();
+    let (_last, _) = hub.attach(echoing());
+    let (leaving, resume) = hub.recorded.pause("left");
+    let _next = std::thread::scope(|scope| {
+        scope.spawn(|| hub.link.set_owner(Some("dev".into())));
+        leaving.recv_timeout(SOON).expect("the host is told");
+        let (mut next, greeting) = hub.control("dev", "g-1");
+        assert!(matches!(greeting, Greeting::Welcome { .. }), "{greeting:?}");
+        let published = wire::FromScreen::Layout {
+            layout: layout("Dev"),
+        };
+        next.write_all(&frame::encode(&published, wire::MAX_CONTROL_BYTES).unwrap())
+            .unwrap();
+        until("the next screen's layout", || {
+            hub.recorded.told().iter().any(|told| told == "layout Dev")
+        });
+        let _ = resume.send(());
+        // Kept open: its own leaving is not this test's.
+        next
+    });
+    assert_eq!(hub.recorded.take(), ["left", "layout Dev"]);
 }
 
 /// A refusal and an answer are often the last thing before the stream closes.

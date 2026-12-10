@@ -869,8 +869,6 @@ async fn the_screens_layout_is_kept_once_it_leaves() {
     .await;
 
     drop(screen);
-    // The hub tells its host last: the status already reads detached while
-    // the layout still has what the screen observed live.
     until(
         "the hub keeps the layout without its live state",
         async || kept.layout().get() == published.kept(),
