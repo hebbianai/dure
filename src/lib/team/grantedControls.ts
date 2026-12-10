@@ -14,7 +14,7 @@ const ACTION = {
 	createChannel: "conversation.create",
 	openDirectMessage: "dm.open",
 	invite: "member.invite",
-	moderate: "message.moderate",
+	moderates: "conversation.moderate",
 	manage: "organization.manage",
 } as const;
 
@@ -58,13 +58,18 @@ export function messageControls(
 			granted.includes(ACTION.reply),
 		edit: own && !message.question,
 		remove: own,
-		// Owners manage the organization; the host grants them the message's
-		// moderation where they are members. One's own goes by delete.
+		// As the host decides it (policy v1): an owner moderates through the
+		// organization's role (conversation.moderate) in a channel they are a
+		// member of (conversation.moderator requires conversation.member,
+		// the one person role that posts). The message's moderation itself is
+		// granted on the message, which a channel's grants never list. One's
+		// own goes by delete. The host judges the take-down again.
 		takeDown:
 			live &&
 			message.author !== viewer &&
 			place.channel &&
-			granted.includes(ACTION.moderate) &&
+			granted.includes(ACTION.post) &&
+			place.organizationGranted.includes(ACTION.moderates) &&
 			place.organizationGranted.includes(ACTION.manage),
 	};
 }
