@@ -15,6 +15,7 @@ fn signed_messages(checked: &Checked) -> Vec<Message> {
         .map(|shown| match shown {
             Shown::Signed { message, .. } => message.clone(),
             Shown::Agent { .. } => panic!("an agent's message where a person's was signed"),
+            Shown::Removed { .. } => panic!("a removed message where a person's was signed"),
         })
         .collect()
 }
@@ -684,9 +685,24 @@ fn a_reply_is_signed_only_under_a_root_that_shows() {
     assert_eq!(signed_messages(&checked), [hosted]);
 
     // Its text changed: the person did not see that, and it does not show.
-    let mut changed = root;
+    let mut changed = root.clone();
     changed.body = "another q".into();
     host.then(opens(4, messages_page(vec![changed])));
+    assert!(refused_to_sign(client.sign_as_found(
+        kept,
+        post_command("a", Some(4)),
+        None,
+        Some(&theos(4)),
+        5
+    )));
+
+    // Taken down, as the host says: it shows as removed, and nothing of it
+    // is there to answer.
+    let mut taken = root;
+    taken.empty(1_700_000_000_000, None);
+    host.then(opens(5, messages_page(vec![taken])));
+    // It claims no signature: the log is read on first.
+    host.then(opens(6, page(&[])));
     assert!(refused_to_sign(client.sign_as_found(
         kept,
         post_command("a", Some(4)),
@@ -1259,4 +1275,72 @@ fn in_conversation(mut post: Command, conversation: &Conversation) -> Command {
         *id = conversation.id.clone();
     }
     post
+}
+
+/// A message an owner took down is left by the host deleted, empty and
+/// unsigned: shown as removed, the host's word, with nothing of it but where
+/// it was. One unsigned that still says something, or that the host gives
+/// in another place, is not shown.
+#[test]
+fn a_message_taken_down_is_shown_as_removed_and_nothing_else_unsigned_is() {
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    // A message claims no signature: the log is read on first.
+    host.then(opens(2, page(&[])));
+    let channel = conversation(ConversationKind::Channel);
+    let head = organization.head();
+    let mut taken = signed(&organization, &channel, head, 1, "spam", None);
+    taken.empty(1_700_000_000_000, None);
+    // Unsigned, and still saying something.
+    let mut saying = signed(&organization, &channel, head, 2, "mine", None);
+    saying.deleted_at_ms = Some(1_700_000_000_000);
+    saying.signed = None;
+    // Removed, as the host gives it, in another conversation.
+    let mut elsewhere = taken.clone();
+    elsewhere.seq = 3;
+    elsewhere.conversation = ResourceId::new("cnv-elsewhere").unwrap();
+
+    let checked = client
+        .check_messages(
+            &organization.member.kept,
+            &channel,
+            vec![taken.clone(), saying, elsewhere],
+            None,
+        )
+        .unwrap();
+    let Shown::Removed { message } = &checked.shown[0] else {
+        panic!("{:?}", checked.shown);
+    };
+    assert_eq!(checked.shown.len(), 1);
+    assert_eq!(checked.dropped, 2);
+    assert_eq!(message.seq, 1);
+    assert_eq!(message.author, taken.author);
+    assert_eq!(message.deleted_at_ms, Some(1_700_000_000_000));
+    assert_eq!(message.body, "");
+    assert_eq!(message.signed, None);
+    // Kept for the memory to tell which message it is; no window gets it.
+    assert_eq!(message.device, taken.device);
+}
+
+/// Retention leaves a mark of a thread's first message that looks as a
+/// take-down does, and a direct conversation has no take-down: neither is
+/// shown as removed.
+#[test]
+fn a_mark_retention_left_and_an_empty_message_in_a_direct_conversation_are_no_removal() {
+    let organization = Organization::new();
+    let head = organization.head();
+    let mut swept = conversation(ConversationKind::Channel);
+    swept.purged_through = 1;
+    let direct = conversation(ConversationKind::Dm);
+    for place in [swept, direct] {
+        let (host, client) = following(&organization);
+        host.then(opens(2, page(&[])));
+        let mut empty = signed(&organization, &place, head, 1, "x", None);
+        empty.mark(1_700_000_000_000);
+        let checked = client
+            .check_messages(&organization.member.kept, &place, vec![empty], None)
+            .unwrap();
+        assert_eq!(checked.shown, [], "{:?}", place.kind);
+        assert_eq!(checked.dropped, 1, "{:?}", place.kind);
+    }
 }

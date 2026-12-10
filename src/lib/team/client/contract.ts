@@ -369,11 +369,15 @@ function readChecked(doc: Document): TeamChecked | undefined {
 	return Object.keys(checked).length ? checked : undefined;
 }
 
-/** A checked message: the core's form with how this app checked it. */
+/** A checked message: the core's form with how this app checked it. One
+ * the host says was removed keeps nothing of what it said. */
 function readShownMessage(value: unknown): TeamMessage | undefined {
 	const message = readMessage(value);
 	const shownAs = record(value)?.shownAs;
-	return message && (shownAs === "signed" || shownAs === "agent") ? { ...message, shownAs } : undefined;
+	if (!message) return undefined;
+	if (shownAs === "removed")
+		return { ...message, body: "", mentions: [], reactions: [], attachments: [], shownAs };
+	return shownAs === "signed" || shownAs === "agent" ? { ...message, shownAs } : undefined;
 }
 
 /** A device client's read (`{ read: { answer, with }, keyUse }`). */
