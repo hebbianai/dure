@@ -264,28 +264,35 @@ use super::messages::{Shown, Target};
 use super::pending::fresh_client_id;
 use super::record::{Kept, Organizations};
 
-/// The backend's team operations, as the owner's app asks them.
-struct Hosting(Transport);
+/// The backend's team operations, asked as the app's `BackendHosting` asks
+/// them, through the same `BackendHub` calls; over this test's transport,
+/// since the app's own needs a running app.
+struct Hosting(BackendHub<Transport>);
 
 impl Hosting {
-    fn call(&self, operation: &'static str, body: Value) -> Result<Value, HostingError> {
-        tauri::async_runtime::block_on(self.0.request(operation, body))
-            .map_err(|error| HostingError::Hub(format!("{error:?}")))
+    fn ask(&self, operation: &'static str, request: Value) -> Result<Value, HostingError> {
+        tauri::async_runtime::block_on(self.0.team(operation, request))
+            .map_err(|error| HostingError::Hub(error.wire_code().to_owned()))
     }
 }
 
 impl HostingHub for Hosting {
     fn team_create(&self, request: &Value) -> Result<Value, HostingError> {
-        self.call("phone_hub.team_create", request.clone())
+        self.ask("phone_hub.team_create", request.clone())
     }
 
     fn team_seal(&self, request: &Value) -> Result<Value, HostingError> {
-        self.call("phone_hub.team_seal", request.clone())
+        self.ask("phone_hub.team_seal", request.clone())
     }
 
     fn team_delete(&self, organization: &OrgId) -> Result<(), HostingError> {
         let body = json!({ "schemaVersion": 1, "organizationId": organization });
-        self.call("phone_hub.team_delete", body).map(|_| ())
+        self.ask("phone_hub.team_delete", body).map(drop)
+    }
+
+    fn team_list(&self) -> Result<Vec<Value>, HostingError> {
+        tauri::async_runtime::block_on(self.0.team_list())
+            .map_err(|error| HostingError::Hub(error.wire_code().to_owned()))
     }
 }
 
@@ -448,7 +455,7 @@ fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
         device_kind: DeviceKind::new("desktop").unwrap(),
         client_id: fresh_client_id().unwrap(),
     };
-    let hosting = Hosting(Transport(DureBackendTransportState::default()));
+    let hosting = Hosting(hub());
     let kept = hosting::found(&owner, &hosting, &founding, hosting::seal_window()).unwrap();
     let organization = kept.joined().organization.clone();
     eprintln!("qa: Harbor is {organization}");

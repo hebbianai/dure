@@ -17,5 +17,6 @@ mod linked;
 mod phones;
 mod screen;
 mod screen_answers;
+pub mod team_commands;
 #[cfg(test)]
 mod session_file_tests;

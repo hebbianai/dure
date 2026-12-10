@@ -1,29 +1,32 @@
 // The team organizations this computer's backend hosts, as their owner on
 // this device founds them (team contract D0, section 6). The hub founds one
 // unsealed; this app keeps its record and keys, signs its seal at the
-// system's prompt, and the hub seals it. A seal that does not land, or not
-// in time, takes the organization back out with nothing of it left open.
+// system's prompt, and the hub seals it. A founding that does not end
+// sealed is taken back out, here and at the hub; one a stop cut short is
+// finished or undone later, by the note it keeps from before the hub is
+// asked (`settle_foundings`).
 
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use dure_team::host::SEAL_WITHIN_MS;
-use dure_team::id::{ClientId, DeviceId, DeviceKind, Handle, OrgId, PrincipalId};
-use dure_team::identity::{MembershipLog, Seen};
-use serde::Deserialize;
+use dure_team::id::{ClientId, DeviceId, DeviceKind, Handle, KeystoreClass, OrgId, PrincipalId};
+use dure_team::identity::{MembershipLog, PublicKey, Seen};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::client::{ClientError, DeviceClient};
 use super::join_record::Invites;
-use super::keys::OrganizationKeys;
 use super::management::{Management, SealedState};
-use super::record::{Host, Joined, Kept, Progress};
+use super::record::{Host, Joined, Kept, Note, Organizations, Progress, RecordError};
 
 /// The hub's team operations, which only the app's native side may ask. The
-/// app asks them of its backend; a test, of a control plane it runs.
+/// app asks them of its backend; a test, of a hub it scripts.
 pub(crate) trait HostingHub {
     fn team_create(&self, request: &Value) -> Result<Value, HostingError>;
     fn team_seal(&self, request: &Value) -> Result<Value, HostingError>;
     fn team_delete(&self, organization: &OrgId) -> Result<(), HostingError>;
+    fn team_list(&self) -> Result<Vec<Value>, HostingError>;
 }
 
 /// Why the hub did not do what it was asked.
@@ -34,6 +37,9 @@ pub(crate) enum HostingError {
     /// It refused, with the core's refusal.
     Refused(Value),
 }
+
+/// The hub's code for an organization it does not host.
+const UNKNOWN: &str = "team_organization_unknown";
 
 /// What founding an organization needs from the person.
 #[derive(Clone, Debug)]
@@ -47,14 +53,16 @@ pub(crate) struct Founding {
     pub client_id: ClientId,
 }
 
-/// Why an organization was not founded. Nothing of it is left open.
+/// Why an organization was not founded. What it began is taken back out,
+/// or left to `settle_foundings` by its note where that could not finish.
 #[derive(Debug)]
 pub(crate) enum NotFounded {
     Hub(HostingError),
-    /// Its seal was not signed, or not sent within the hub's window.
+    /// Its seal was not signed.
     Seal(ClientError),
+    /// Its seal was not signed within the hub's window.
     Late,
-    /// This app could not keep its record or keys.
+    /// This app could not keep its note, record or keys.
     Kept,
     /// The hub's answer could not be read.
     Answer,
@@ -78,17 +86,78 @@ struct CreatedHost {
     relay: String,
 }
 
+/// What a founding this device began leaves to finish or undo: kept as a
+/// note before the hub is asked, with the organization's id once the hub
+/// names it, and dropped once it is sealed or undone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FoundingNote {
+    client_id: ClientId,
+    keystore_class: KeystoreClass,
+    person_key: PublicKey,
+    device_key: PublicKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    organization: Option<OrgId>,
+}
+
+/// The foundings running in this process, by their notes' ids: settling
+/// leaves them to the founding itself.
+static RUNNING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn running() -> std::sync::MutexGuard<'static, Vec<String>> {
+    RUNNING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A founding under way, with its note.
+struct Begun<'a> {
+    client: &'a DeviceClient,
+    hub: &'a dyn HostingHub,
+    id: String,
+    note: FoundingNote,
+}
+
+impl Begun<'_> {
+    fn keep(&self) -> Result<(), RecordError> {
+        let body =
+            serde_json::to_vec(&self.note).map_err(|error| RecordError::Io(error.to_string()))?;
+        self.client
+            .organizations
+            .note(Note::Founding, &self.id, &body)
+    }
+
+    /// It ended sealed: nothing is left to finish.
+    fn finished(&self) {
+        let _ = self.client.organizations.unnote(Note::Founding, &self.id);
+    }
+
+    /// Takes it back out. Its note stays unless that went all the way.
+    fn undo(&self) {
+        if undo_founding(self.client, self.hub, &self.note) {
+            let _ = self.client.organizations.unnote(Note::Founding, &self.id);
+        }
+    }
+}
+
+impl Drop for Begun<'_> {
+    fn drop(&mut self) {
+        running().retain(|id| id != &self.id);
+    }
+}
+
 /// The hub's window for a seal after its founding.
 pub(crate) fn seal_window() -> Duration {
     Duration::from_millis(u64::try_from(SEAL_WITHIN_MS).unwrap_or(0))
 }
 
 /// Founds an organization this computer's backend hosts, with this device's
-/// person as its first owner: new keys, the hub's founding, this app's
-/// record, the seal signed at the system's prompt, and the hub's seal, all
-/// within `window` of the founding. When any step after the founding fails,
-/// the organization is deleted again and this app forgets its record and
-/// keys.
+/// person as its first owner: new keys, a note of the founding, the hub's
+/// founding, this app's record, the seal signed at the system's prompt, and
+/// the hub's seal, all within `window` of the founding. When it does not
+/// end sealed, the organization is deleted at the hub and this app forgets
+/// its record and keys; what could not be undone stays noted for
+/// `settle_foundings`.
 pub(crate) fn found(
     client: &DeviceClient,
     hub: &dyn HostingHub,
@@ -100,6 +169,27 @@ pub(crate) fn found(
         .new_keys()
         .map_err(|_| NotFounded::Kept)?;
     let started = Instant::now();
+    let Ok(id) = Organizations::new_note_id() else {
+        let _ = keys.forget();
+        return Err(NotFounded::Kept);
+    };
+    running().push(id.clone());
+    let mut begun = Begun {
+        client,
+        hub,
+        id,
+        note: FoundingNote {
+            client_id: founding.client_id.clone(),
+            keystore_class: keys.class(),
+            person_key: *keys.person(),
+            device_key: *keys.device(),
+            organization: None,
+        },
+    };
+    if begun.keep().is_err() {
+        let _ = keys.forget();
+        return Err(NotFounded::Kept);
+    }
     let created = hub.team_create(&json!({
         "schemaVersion": 1,
         "clientId": founding.client_id,
@@ -110,27 +200,35 @@ pub(crate) fn found(
         "deviceKind": founding.device_kind,
         "keystoreClass": keys.class(),
     }));
-    let created = match created.and_then(refused_or) {
+    // Refused, nothing was founded. Unanswered, the hub may have founded one
+    // this app never learns the id of: it deletes an unsealed organization
+    // once its window passes. Either way only the keys are this app's to drop.
+    let answer = match created.and_then(refused_or) {
         Ok(answer) => answer,
         Err(error) => {
-            let _ = keys.forget();
+            begun.undo();
             return Err(NotFounded::Hub(error));
         }
     };
-    let Ok(created) = serde_json::from_value::<Created>(created) else {
-        let _ = keys.forget();
+    // The organization's id first, so that whatever fails next takes it out.
+    let organization = answer
+        .get("organizationId")
+        .and_then(Value::as_str)
+        .and_then(|id| OrgId::new(id).ok());
+    let Some(organization) = organization else {
+        begun.undo();
         return Err(NotFounded::Answer);
     };
-    let organization = created.organization_id.clone();
-    let undo = |kept: Option<&Kept>, keys: OrganizationKeys| {
-        let _ = hub.team_delete(&organization);
-        match kept {
-            Some(kept) => {
-                let _ = client.organizations.forget(kept);
-            }
-            None => {
-                let _ = keys.forget();
-            }
+    begun.note.organization = Some(organization.clone());
+    if begun.keep().is_err() {
+        begun.undo();
+        return Err(NotFounded::Kept);
+    }
+    let created = match serde_json::from_value::<Created>(answer) {
+        Ok(created) if created.organization_id == organization => created,
+        _ => {
+            begun.undo();
+            return Err(NotFounded::Answer);
         }
     };
     let joined = Joined {
@@ -150,12 +248,9 @@ pub(crate) fn found(
         invites: Invites::default(),
         progress: Progress::default(),
     };
-    let kept = match client.organizations.add(joined) {
-        Ok(kept) => kept,
-        Err(_) => {
-            undo(None, keys);
-            return Err(NotFounded::Kept);
-        }
+    let Ok(kept) = client.organizations.add(joined) else {
+        begun.undo();
+        return Err(NotFounded::Kept);
     };
     // The one judgment on no followed log: an organization not sealed yet has
     // none, and its seal is the log's first entry. It is judged against the
@@ -179,16 +274,16 @@ pub(crate) fn found(
     let attested = match attested {
         Ok(attested) => attested,
         Err(error) => {
-            undo(Some(&kept), keys);
+            begun.undo();
             return Err(NotFounded::Seal(error));
         }
     };
     if started.elapsed() > window {
-        undo(Some(&kept), keys);
+        begun.undo();
         return Err(NotFounded::Late);
     }
     let Ok(command) = String::from_utf8(attested.frame.clone()) else {
-        undo(Some(&kept), keys);
+        begun.undo();
         return Err(NotFounded::Answer);
     };
     let sealed = hub.team_seal(&json!({
@@ -199,11 +294,130 @@ pub(crate) fn found(
         "attestation": attested.attestation,
     }));
     match sealed.and_then(refused_or) {
-        Ok(_) => Ok(kept),
-        Err(error) => {
-            undo(Some(&kept), keys);
+        Ok(answer) if answer["reply"]["reply"] == "done" => {
+            begun.finished();
+            Ok(kept)
+        }
+        Ok(_) => {
+            begun.undo();
+            Err(NotFounded::Answer)
+        }
+        Err(error @ HostingError::Refused(_)) => {
+            begun.undo();
             Err(NotFounded::Hub(error))
         }
+        // Unanswered, it may be sealed: the hub's list says. Where that can't
+        // be told now, the note stays for a later settling.
+        Err(error) => match listed_state(hub, &organization) {
+            Listed::Sealed => {
+                begun.finished();
+                Ok(kept)
+            }
+            Listed::NotSealed => {
+                begun.undo();
+                Err(NotFounded::Hub(error))
+            }
+            Listed::Unknown => Err(NotFounded::Hub(error)),
+        },
+    }
+}
+
+/// Finishes or undoes what a founding this device began and did not end
+/// left noted, as the hub says it stands: sealed, its note goes; not sealed,
+/// or gone from the hub, it is taken back out; not known (the hub can't be
+/// reached, or can't open it), it stays noted. A note without the
+/// organization's id leaves only its keys, which go unless a record names
+/// them. Foundings running in this process are theirs to finish.
+pub(crate) fn settle_foundings(client: &DeviceClient, hub: &dyn HostingHub) {
+    let notes: Vec<_> = client
+        .organizations
+        .notes(Note::Founding)
+        .into_iter()
+        .filter(|(id, _)| !running().contains(id))
+        .collect();
+    let mut listed: Option<Option<Vec<Value>>> = None;
+    for (id, body) in notes {
+        // One no build of this app wrote acts on nothing.
+        let Ok(note) = serde_json::from_slice::<FoundingNote>(&body) else {
+            let _ = client.organizations.unnote(Note::Founding, &id);
+            continue;
+        };
+        let settled = match &note.organization {
+            None => undo_founding(client, hub, &note),
+            Some(organization) => {
+                let listed = listed.get_or_insert_with(|| hub.team_list().ok());
+                match listed
+                    .as_deref()
+                    .map(|listed| state_in(listed, organization))
+                {
+                    Some(Listed::Sealed) => true,
+                    Some(Listed::NotSealed) => undo_founding(client, hub, &note),
+                    Some(Listed::Unknown) | None => false,
+                }
+            }
+        };
+        if settled {
+            let _ = client.organizations.unnote(Note::Founding, &id);
+        }
+    }
+}
+
+/// How the hub lists an organization.
+#[derive(Debug, PartialEq)]
+enum Listed {
+    Sealed,
+    /// Being founded still, or gone.
+    NotSealed,
+    /// The hub can't be reached, or can't open it.
+    Unknown,
+}
+
+fn listed_state(hub: &dyn HostingHub, organization: &OrgId) -> Listed {
+    hub.team_list()
+        .map_or(Listed::Unknown, |listed| state_in(&listed, organization))
+}
+
+fn state_in(listed: &[Value], organization: &OrgId) -> Listed {
+    let entry = listed
+        .iter()
+        .find(|entry| entry["organizationId"] == organization.as_str());
+    match entry.and_then(|entry| entry["state"].as_str()) {
+        Some("active" | "frozen") => Listed::Sealed,
+        Some("unavailable") => Listed::Unknown,
+        _ => Listed::NotSealed,
+    }
+}
+
+/// Takes a founding back out: the organization at the hub, then this app's
+/// record of it when it is the founding's, else the keys it made, unless a
+/// record names them. True once nothing of it is left to undo.
+fn undo_founding(client: &DeviceClient, hub: &dyn HostingHub, note: &FoundingNote) -> bool {
+    if let Some(organization) = &note.organization {
+        match hub.team_delete(organization) {
+            Ok(()) => {}
+            Err(HostingError::Hub(code)) if code == UNKNOWN => {}
+            Err(_) => return false,
+        }
+        match client.organizations.find(organization) {
+            Ok(Some(kept))
+                if kept.joined().founded_here() && kept.joined().person_key == note.person_key =>
+            {
+                return client.gone(&kept).is_ok();
+            }
+            // Another record by that id is not this founding's: the one it
+            // would have kept was refused, and its keys are not named there.
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    match client.organizations.forget_unnamed_keys(
+        &note.keystore_class,
+        note.person_key,
+        note.device_key,
+    ) {
+        // Named by a record, they are that record's, and stay.
+        Ok(()) | Err(RecordError::Exists) => true,
+        Err(_) => false,
     }
 }
 
