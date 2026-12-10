@@ -308,11 +308,16 @@ impl<R: PhoneHubRequests> BackendHub<R> {
     /// This hub's certificate fingerprint, which the organizations it hosts
     /// name it by. None while it has no identity.
     pub async fn fingerprint(&self) -> Result<Option<String>, BackendHubError> {
+        Ok(self.identities().await?.current)
+    }
+
+    /// This hub's identity now, and those Start over set aside in its home.
+    /// A backend from before it kept them gives none.
+    pub async fn identities(
+        &self,
+    ) -> Result<crate::team::commands::HubIdentities, BackendHubError> {
         let status: serde_json::Value = self.call("phone_hub.status", json!({})).await?;
-        Ok(status
-            .get("fingerprint")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned))
+        Ok(identities_of(&status))
     }
 
     /// A team operation of the hub's (`phone_hub.team_*`), as the hub answers
@@ -354,6 +359,28 @@ impl<R: PhoneHubRequests> BackendHub<R> {
             Err(error) if error.code() != Some(IDENTITY_ABSENT) => Err(error),
             _ => Ok(()),
         }
+    }
+}
+
+/// The identities a hub's status names: its fingerprint, and the
+/// fingerprints it set aside, each kept only as text.
+pub(crate) fn identities_of(status: &serde_json::Value) -> crate::team::commands::HubIdentities {
+    crate::team::commands::HubIdentities {
+        current: status
+            .get("fingerprint")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        retired: status
+            .get("retiredFingerprints")
+            .and_then(serde_json::Value::as_array)
+            .map(|retired| {
+                retired
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -430,6 +457,26 @@ mod tests {
 
     fn hub(script: &ScriptedBackend) -> BackendHub<&ScriptedBackend> {
         BackendHub::new(script, "stable".to_string())
+    }
+
+    /// A hub's identities as its status names them; a backend from before it
+    /// kept those it set aside has none, which proves nothing.
+    #[test]
+    fn a_hub_s_identities_come_from_its_status() {
+        use crate::team::commands::HubIdentities;
+        let told = json!({
+            "fingerprint": "SHA256:now",
+            "retiredFingerprints": ["SHA256:before", 7, null],
+        });
+        assert_eq!(
+            identities_of(&told),
+            HubIdentities {
+                current: Some("SHA256:now".into()),
+                retired: vec!["SHA256:before".into()],
+            }
+        );
+        let older = json!({ "fingerprint": null, "home": "absent" });
+        assert_eq!(identities_of(&older), HubIdentities::default());
     }
 
     #[tokio::test]

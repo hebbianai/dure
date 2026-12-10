@@ -1606,32 +1606,42 @@ const STILL_SILENT_MS: u64 = 60 * 60 * 1000;
     rename_all_fields = "camelCase"
 )]
 pub enum Stranded {
-    /// This device founded it at a hub identity this computer no longer has.
+    /// This device founded it at a hub identity this home had before Start
+    /// over set it aside.
     HostedElsewhere,
     /// Its host has not answered since `since_ms`, for `FORGET_AFTER_MS` or
     /// longer, and was silent lately too.
     Silent { since_ms: u64 },
 }
 
+/// This computer's hub as it says of itself: the identity it runs now, and
+/// those Start over set aside in its home. Nothing when it can't say.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HubIdentities {
+    pub current: Option<String>,
+    pub retired: Vec<String>,
+}
+
 /// Why this device may forget its record of `joined` on its own, if it may.
 /// Then it can't manage it any more, and the person must never be stuck
 /// with it.
 ///
-/// One it founded goes by where: at another hub identity (this hub's
-/// fingerprint is `hub`), at once; at this hub, or where this hub can't say
-/// what it is, never on its own, silent or not, since Delete is the way out
-/// there and its keys are the owners'. One it joined, once its host has not
-/// answered for `FORGET_AFTER_MS` and was silent within `STILL_SILENT_MS`,
-/// at a call in this run.
+/// One it founded goes by where: at once only at an identity this home
+/// hosted and Start over set aside (`hub.retired`), the proof that this
+/// computer hosted it; never on its own otherwise, silent or not. At this
+/// hub, Delete is the way out; one founded at another channel's hub, or on
+/// another device, is not this computer's to forget. One it joined, once
+/// its host has not answered for `FORGET_AFTER_MS` and was silent within
+/// `STILL_SILENT_MS`, at a call in this run.
 fn stranded(
     joined: &super::record::Joined,
     silence: Silence,
-    hub: Option<&str>,
+    hub: &HubIdentities,
     now: u64,
 ) -> Option<Stranded> {
     if joined.founded_here() {
-        return hub
-            .is_some_and(|hub| hub != joined.host.fingerprint)
+        let founded_at = &joined.host.fingerprint;
+        return (hub.current.as_ref() != Some(founded_at) && hub.retired.contains(founded_at))
             .then_some(Stranded::HostedElsewhere);
     }
     let since_ms = silence.since_ms?;
@@ -1654,10 +1664,13 @@ pub struct Forgettable {
 /// id order.
 pub(crate) fn forgettable_here<R: Runtime>(
     app: &AppHandle<R>,
-    hub: Option<&str>,
+    hub: &HubIdentities,
 ) -> Result<Vec<Forgettable>, TeamError> {
-    let state = app.state::<TeamState>();
-    let device = state.device()?;
+    forgettable_in(&*app.state::<TeamState>().device()?, hub)
+}
+
+/// `forgettable_here` on `device`.
+fn forgettable_in(device: &Device, hub: &HubIdentities) -> Result<Vec<Forgettable>, TeamError> {
     let listed = device
         .organizations
         .list()
@@ -1686,7 +1699,7 @@ pub(crate) fn forgettable_here<R: Runtime>(
 pub(crate) fn forget_stranded<R: Runtime>(
     app: &AppHandle<R>,
     organization: &OrgId,
-    hub: Option<&str>,
+    hub: &HubIdentities,
 ) -> Result<(), TeamError> {
     let state = app.state::<TeamState>();
     let _flight = state.take_off(organization)?;
@@ -1701,7 +1714,7 @@ pub(crate) fn forget_stranded<R: Runtime>(
 fn forget_kept(
     device: &Device,
     kept: &Kept,
-    hub: Option<&str>,
+    hub: &HubIdentities,
     approve: impl FnOnce(Class, &Request<'_>) -> Result<(), PresenceError>,
 ) -> Result<(), TeamError> {
     let may = || stranded(kept.joined(), device.client.silence(kept), hub, now_ms()).is_some();

@@ -330,3 +330,37 @@ fn starting_over_takes_the_team_name_away_with_the_certificate() {
     let aside = dure_home.path().join(format!("{DIRECTORY}.broken-1"));
     assert_eq!(identity::load_team_server_id(&aside).unwrap(), team);
 }
+
+/// Starting over remembers the identity it set aside, by its certificate
+/// alone, and nothing when that can't be read: only these prove that this
+/// home once hosted a team organization founded at them.
+#[test]
+fn starting_over_remembers_the_identity_it_set_aside() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+    home.create(&lock, "stable").unwrap();
+    assert!(home.retired(&lock).is_empty());
+    let first = identity::load_certificate(&home.directory())
+        .unwrap()
+        .fingerprint();
+    // Broken by its key: the certificate still says which it was.
+    fs::remove_file(home.directory().join(KEY)).unwrap();
+    home.start_over(&lock, "stable").unwrap();
+    let second = identity::load_certificate(&home.directory())
+        .unwrap()
+        .fingerprint();
+    assert_ne!(first, second);
+    assert_eq!(home.retired(&lock), [first.as_str()]);
+    // Broken by its certificate: nothing says which it was.
+    fs::remove_file(home.directory().join(CERTIFICATE_FILE)).unwrap();
+    home.start_over(&lock, "stable").unwrap();
+    assert_eq!(home.retired(&lock), [first.as_str()]);
+    // Owner-only, and kept beside the home, not in it.
+    let retired = dure_home.path().join(RETIRED);
+    let mode = fs::metadata(&retired).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    // One that can't be read proves nothing.
+    fs::write(&retired, b"{").unwrap();
+    assert!(home.retired(&lock).is_empty());
+}

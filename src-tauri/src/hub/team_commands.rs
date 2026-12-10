@@ -12,7 +12,7 @@ use super::backend_hub::{BackendHosting, BackendHub, BackendHubError};
 use crate::team::commands::{
     caller, confirm_delete, forget_founded, forget_stranded, forgettable_here, found_here,
     founded_here, hosting_failed, may_delete_here, settle_here, sign_unfreeze, Forgettable,
-    TeamError, TeamFounded,
+    HubIdentities, TeamError, TeamFounded,
 };
 
 /// Founds a team organization this computer's backend hosts, with this
@@ -263,8 +263,8 @@ pub async fn hub_team_forgettable(
     webview: tauri::Webview,
 ) -> Result<Vec<Forgettable>, TeamError> {
     caller(&webview)?;
-    let fingerprint = this_hub(&app).await;
-    tauri::async_runtime::spawn_blocking(move || forgettable_here(&app, fingerprint.as_deref()))
+    let hub = this_hub(&app).await;
+    tauri::async_runtime::spawn_blocking(move || forgettable_here(&app, &hub))
         .await
         .map_err(|_| TeamError::unreachable())?
 }
@@ -281,18 +281,18 @@ pub async fn hub_team_forget(
     caller(&webview)?;
     let organization =
         dure_team::id::OrgId::new(organization).map_err(|_| TeamError::not_allowed())?;
-    let fingerprint = this_hub(&app).await;
-    tauri::async_runtime::spawn_blocking(move || {
-        forget_stranded(&app, &organization, fingerprint.as_deref())
-    })
-    .await
-    .map_err(|_| TeamError::unreachable())?
+    let hub = this_hub(&app).await;
+    tauri::async_runtime::spawn_blocking(move || forget_stranded(&app, &organization, &hub))
+        .await
+        .map_err(|_| TeamError::unreachable())?
 }
 
-/// This computer's hub's fingerprint, when it has one and answers.
-async fn this_hub(app: &tauri::AppHandle) -> Option<String> {
-    let hub = BackendHub::local(app).ok()?;
-    hub.fingerprint().await.ok().flatten()
+/// What this computer's hub says of its identities: nothing when it can't.
+async fn this_hub(app: &tauri::AppHandle) -> HubIdentities {
+    match BackendHub::local(app) {
+        Ok(hub) => hub.identities().await.unwrap_or_default(),
+        Err(_) => HubIdentities::default(),
+    }
 }
 
 #[cfg(test)]

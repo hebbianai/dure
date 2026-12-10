@@ -54,6 +54,13 @@ const KEY: &str = "hub-certificate-key.der";
 const SERVER_ID: &str = "hub-server-id";
 const DEVICES: &str = "hub-devices.json";
 const RECORD: &str = "hub-autostart.json";
+/// Beside the home: the fingerprints of the identities Start over set aside
+/// here. Only these prove that a team organization this device founded at
+/// another identity was hosted by this home once (#1422).
+const RETIRED: &str = "phone-hub-retired.json";
+const RETIRED_VERSION: u16 = 1;
+/// The most set-aside identities a home remembers, the newest.
+const MAX_RETIRED: usize = 64;
 
 /// The files an identity is made of, and the app's record of what was on.
 const IDENTITY_FILES: [&str; 4] = [CERTIFICATE_FILE, KEY, SERVER_ID, DEVICES];
@@ -95,6 +102,13 @@ pub(crate) struct HostRecord {
 pub(crate) struct HomeIdentity {
     pub(crate) device: u64,
     pub(crate) inode: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Retired {
+    retired_version: u16,
+    fingerprints: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -271,6 +285,8 @@ impl HubHome {
     /// Set a broken home aside and begin a new one. What is left of the old one
     /// stays readable beside it: nothing is deleted. Its phones have to pair
     /// again, since nothing here can prove to them that this is the same hub.
+    /// The identity set aside is remembered as retired here, when its
+    /// certificate can still be read; its key need not be.
     pub(crate) fn start_over(
         &self,
         lock: &HostLock,
@@ -282,8 +298,48 @@ impl HubHome {
             .ok_or(ControlPlaneError::Invalid(
                 "no name is left for the broken home",
             ))?;
+        let retiring = private_record::read(&self.directory().join(CERTIFICATE_FILE))
+            .ok()
+            .flatten()
+            .filter(|der| !der.is_empty())
+            .map(|der| identity::fingerprint_of_der(&der));
         fs::rename(self.directory(), aside)?;
-        self.create(lock, owner_channel)
+        // Only once it no longer runs here: a retired identity's foundings
+        // may be forgotten on this computer at once.
+        let retired = retiring.map_or(Ok(()), |fingerprint| self.retire(lock, fingerprint));
+        self.create(lock, owner_channel)?;
+        retired
+    }
+
+    /// The fingerprints of the identities Start over set aside here, oldest
+    /// first. None when they can't be read: nothing is proven then.
+    pub(crate) fn retired(&self, _lock: &HostLock) -> Vec<String> {
+        private_record::read(&self.dure_home.join(RETIRED))
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<Retired>(&bytes).ok())
+            .filter(|retired| retired.retired_version == RETIRED_VERSION)
+            .map(|retired| retired.fingerprints)
+            .unwrap_or_default()
+    }
+
+    /// Adds `fingerprint` to the identities set aside here, owner-only, as one
+    /// write: the oldest go past `MAX_RETIRED`.
+    fn retire(&self, lock: &HostLock, fingerprint: String) -> Result<(), ControlPlaneError> {
+        let mut fingerprints = self.retired(lock);
+        if fingerprints.contains(&fingerprint) {
+            return Ok(());
+        }
+        fingerprints.push(fingerprint);
+        let past = fingerprints.len().saturating_sub(MAX_RETIRED);
+        fingerprints.drain(..past);
+        private_record::write(
+            &self.dure_home.join(RETIRED),
+            &Retired {
+                retired_version: RETIRED_VERSION,
+                fingerprints,
+            },
+        )
     }
 
     /// Write an identity into a staging directory, owner-only and durable,

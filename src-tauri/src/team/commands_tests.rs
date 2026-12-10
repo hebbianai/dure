@@ -1524,8 +1524,10 @@ fn a_workspace_is_forgotten_here_only_while_it_may_be_and_once_confirmed() {
     let organization = Organization::new();
     let (host, client) = following(&organization);
     let kept = &organization.member.kept;
-    let hub = Some(kept.joined().host.fingerprint.clone());
-    let hub = hub.as_deref();
+    let hub = &HubIdentities {
+        current: Some(kept.joined().host.fingerprint.clone()),
+        retired: Vec::new(),
+    };
     let still_kept = |device: &Device| {
         device
             .organizations
@@ -1597,6 +1599,52 @@ fn a_workspace_is_forgotten_here_only_while_it_may_be_and_once_confirmed() {
     forget_kept(&device, kept, hub, |_, _| Ok(())).unwrap();
     assert!(!still_kept(&device));
     assert!(host.seen().is_empty());
+}
+
+/// A workspace this device founded at another channel's hub identity, read
+/// from this home, is never this computer's to forget: it is neither
+/// offered nor forgotten, and nobody is asked. One founded at an identity
+/// this home set aside is offered at once.
+#[test]
+fn a_founding_at_another_channel_s_hub_is_neither_offered_nor_forgotten_here() {
+    let organization = Organization::new();
+    let (_host, client) = super::super::test_host::following(&organization);
+    let device = Device {
+        client,
+        organizations: organization.member.organizations.clone(),
+    };
+    let mut founded = organization.member.kept.joined().clone();
+    founded.organization = OrgId::new("org-dock").unwrap();
+    founded.root_key = founded.person_key;
+    let other_channel = format!("SHA256:{}", "B".repeat(43));
+    founded.host.fingerprint = other_channel.clone();
+    let kept = device.organizations.add(founded).unwrap();
+    let this_hub = HubIdentities {
+        current: Some(format!("SHA256:{}", "C".repeat(43))),
+        retired: vec![format!("SHA256:{}", "D".repeat(43))],
+    };
+    let offered = |hub: &HubIdentities| {
+        forgettable_in(&device, hub)
+            .unwrap()
+            .into_iter()
+            .map(|each| each.organization)
+            .collect::<Vec<_>>()
+    };
+    assert!(offered(&this_hub).is_empty());
+    let told =
+        forget_kept(&device, &kept, &this_hub, |_, _| panic!("nobody is asked")).unwrap_err();
+    assert_eq!(told.code, NOT_ALLOWED);
+    assert!(device
+        .organizations
+        .find(&OrgId::new("org-dock").unwrap())
+        .unwrap()
+        .is_some());
+    // Had this home hosted it before it started over: offered at once.
+    let started_over = HubIdentities {
+        retired: vec![other_channel],
+        ..this_hub
+    };
+    assert_eq!(offered(&started_over), ["org-dock"]);
 }
 
 /// A window names a workspace as the person saw it when they created or
@@ -1842,7 +1890,14 @@ fn a_workspace_may_be_forgotten_here_only_once_it_can_t_be_managed() {
     let joined = organization.member.kept.joined().clone();
     let this_hub = joined.host.fingerprint.clone();
     let now = 30 * DAY;
-    let hub = Some(this_hub.as_str());
+    let identities = |current: Option<&str>, retired: &[&str]| HubIdentities {
+        current: current.map(str::to_owned),
+        retired: retired.iter().map(|each| (*each).to_owned()).collect(),
+    };
+    let here = identities(Some(&this_hub), &[]);
+    let hub = &here;
+    let elsewhere = identities(Some("SHA256:another-hub"), &[]);
+    let unknown = HubIdentities::default();
     let silent = |since: u64, latest: u64| Silence {
         since_ms: Some(since),
         latest_ms: Some(latest),
@@ -1851,10 +1906,7 @@ fn a_workspace_may_be_forgotten_here_only_once_it_can_t_be_managed() {
     // Joined, its host answering or silent for less than a week: not yet,
     // wherever it is hosted.
     assert_eq!(stranded(&joined, Silence::default(), hub, now), None);
-    assert_eq!(
-        stranded(&joined, Silence::default(), Some("SHA256:another-hub"), now),
-        None
-    );
+    assert_eq!(stranded(&joined, Silence::default(), &elsewhere, now), None);
     assert_eq!(
         stranded(&joined, silent(now - 6 * DAY, lately), hub, now),
         None
@@ -1875,28 +1927,48 @@ fn a_workspace_may_be_forgotten_here_only_once_it_can_t_be_managed() {
         latest_ms: None,
     };
     assert_eq!(stranded(&joined, unheard, hub, now), None);
-    // Founded here, at this hub or where this hub can't say what it is:
-    // never, silent or not, as Delete is the way out there; at another hub:
-    // at once, as founded elsewhere even when its host is also silent.
+    // Founded here: never on its own at this hub, where Delete is the way
+    // out, nor where this hub can't say what it is, silent or not.
     let mut founded = joined.clone();
     founded.root_key = founded.person_key;
     let week = silent(since_ms, lately);
-    assert_eq!(stranded(&founded, Silence::default(), hub, now), None);
-    assert_eq!(stranded(&founded, week, hub, now), None);
-    let elsewhere = Some("SHA256:another-hub");
+    for at in [hub, &unknown] {
+        assert_eq!(stranded(&founded, Silence::default(), at, now), None);
+        assert_eq!(stranded(&founded, week, at, now), None);
+    }
+    // At once at an identity this home hosted and Start over set aside,
+    // even when its host is also silent.
+    let started_over = identities(Some("SHA256:new-hub"), &["SHA256:older", &this_hub]);
     assert_eq!(
-        stranded(&founded, Silence::default(), elsewhere, now),
+        stranded(&founded, Silence::default(), &started_over, now),
         Some(Stranded::HostedElsewhere)
     );
     assert_eq!(
-        stranded(&founded, week, elsewhere, now),
+        stranded(&founded, week, &started_over, now),
         Some(Stranded::HostedElsewhere)
     );
-    assert_eq!(stranded(&founded, Silence::default(), None, now), None);
-    assert_eq!(stranded(&founded, week, None, now), None);
+    // Never one this home did not host: another channel's hub identity, or
+    // another device's founding, silent or not.
+    for at in [
+        &elsewhere,
+        &identities(Some("SHA256:new-hub"), &["SHA256:older"]),
+    ] {
+        assert_eq!(stranded(&founded, Silence::default(), at, now), None);
+        assert_eq!(stranded(&founded, week, at, now), None);
+    }
+    // Nor one it says it runs now, whatever else it says.
+    assert_eq!(
+        stranded(
+            &founded,
+            Silence::default(),
+            &identities(Some(&this_hub), &[&this_hub]),
+            now
+        ),
+        None
+    );
     // Where this hub can't say what it is, a joined one's silence counts.
     assert_eq!(
-        stranded(&joined, week, None, now),
+        stranded(&joined, week, &unknown, now),
         Some(Stranded::Silent { since_ms })
     );
     // A silence kept from a time still to come is no week.
