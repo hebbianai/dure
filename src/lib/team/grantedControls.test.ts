@@ -62,22 +62,28 @@ describe("messageControls", () => {
 	});
 
 	it("offers an owner to take someone else's live message down in a channel only", () => {
-		const moderates = [...ALL, "message.moderate"];
-		const owner = { channel: true, organizationGranted: ["organization.manage"] };
+		// As a real host grants it: the organization's moderation and its
+		// management, and membership of the channel; never message.moderate
+		// on the channel itself.
+		const owner = {
+			channel: true,
+			organizationGranted: ["organization.manage", "conversation.moderate"],
+		};
 		const takesDown = (
 			granted: readonly string[],
 			viewer: string,
 			place: typeof owner,
 			extra: Partial<TeamMessage> = {},
 		) => messageControls(granted, message(extra), viewer, false, place).takeDown;
-		expect(takesDown(moderates, "ray", owner)).toBe(true);
-		// One's own goes by delete; a gone message, a direct conversation, no
-		// moderation granted here, or no owner's say: no take-down.
-		expect(takesDown(moderates, "mina", owner)).toBe(false);
-		expect(takesDown(moderates, "ray", owner, { deletedAtMs: 1, body: "" })).toBe(false);
-		expect(takesDown(moderates, "ray", { ...owner, channel: false })).toBe(false);
-		expect(takesDown(ALL, "ray", owner)).toBe(false);
-		expect(takesDown(moderates, "ray", CHANNEL)).toBe(false);
+		expect(takesDown(ALL, "ray", owner)).toBe(true);
+		// One's own goes by delete; a gone message, a direct conversation, not a
+		// member of the channel, or no owner's say: no take-down.
+		expect(takesDown(ALL, "mina", owner)).toBe(false);
+		expect(takesDown(ALL, "ray", owner, { deletedAtMs: 1, body: "" })).toBe(false);
+		expect(takesDown(ALL, "ray", { ...owner, channel: false })).toBe(false);
+		expect(takesDown(["conversation.read", "conversation.join"], "ray", owner)).toBe(false);
+		expect(takesDown(ALL, "ray", { ...owner, organizationGranted: ["organization.manage"] })).toBe(false);
+		expect(takesDown(ALL, "ray", CHANNEL)).toBe(false);
 	});
 
 	it("starts no thread inside a thread", () => {

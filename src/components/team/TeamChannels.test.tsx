@@ -265,16 +265,16 @@ describe("TeamMessageRow", () => {
 					snapshot: {
 						...viewer,
 						organizations: [
-							{ ...organization, granted: [...organization.granted, "organization.manage"] },
+							{
+								...organization,
+								granted: [...organization.granted, "organization.manage", "conversation.moderate"],
+							},
 						],
 					},
 					actions: given,
 				}}
 			>
-				{row(message({ id: "c:3", seq: 3, author: "ray", body: "spam" }), [
-					...ALL,
-					"message.moderate",
-				])}
+				{row(message({ id: "c:3", seq: 3, author: "ray", body: "spam" }), ALL)}
 			</TeamChannelsProvider>,
 		);
 		return given;
@@ -312,7 +312,8 @@ describe("TeamMessageRow", () => {
 	});
 
 	it("offers no take-down to someone who is not an owner", () => {
-		withSource(row(message({ id: "c:3", seq: 3, author: "ray" }), [...ALL, "message.moderate"]));
+		// A member of the channel, without the organization's moderation.
+		withSource(row(message({ id: "c:3", seq: 3, author: "ray" }), ALL));
 		expect(screen.queryByRole("button", { name: t("team.message.takeDown") })).toBeNull();
 	});
 
