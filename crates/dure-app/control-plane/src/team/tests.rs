@@ -1288,3 +1288,126 @@ async fn a_founder_with_keys_in_a_file_seals_only_on_a_host_that_takes_test_keys
         host.close().await;
     }
 }
+
+/// Where the key that seals `dure_home`'s watch cursors is kept.
+fn cursor_key(dure_home: &Path) -> PathBuf {
+    hosted(dure_home).join("cursor-key")
+}
+
+/// A watcher goes on from its cursor after the host restarts on the same
+/// home, with no gap: the key that seals cursors is kept there, made once,
+/// as 32 bytes only its owner reads.
+#[tokio::test]
+async fn a_watch_goes_on_from_its_cursor_after_the_host_restarts() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let first = host(dure_home.path(), fixed(NOW)).await;
+    let mut seeds = Seeds::default();
+    let founding = signing_founding(&mut seeds);
+    let created = first.create(client(), founding.clone()).await;
+    let created = created.expect("hosted").expect("founded");
+    let sealed = sealing(&created, &founding, &seeds, true);
+    let sealed = first.seal(&created.organization, sealed).await.unwrap();
+    assert_eq!(sealed, Ok(dure_team::host::Reply::Done));
+    let mina = || Proven {
+        principal: created.principal.clone(),
+        device: Some(created.device.clone()),
+    };
+    let watched = first.watch_page(&created.organization, mina(), None, &[]);
+    let watched = watched.await.unwrap().expect("watched");
+    assert!(watched.gap, "a first watch is a gap");
+    first.close().await;
+    drop(first);
+
+    let again = host(dure_home.path(), fixed(NOW)).await;
+    let cursor = Some(watched.cursor);
+    let resumed = again.watch_page(&created.organization, mina(), cursor, &[]);
+    let resumed = resumed.await.unwrap().expect("watched");
+    assert!(!resumed.gap, "the cursor opened after the restart");
+    let key = fs::symlink_metadata(cursor_key(dure_home.path())).unwrap();
+    assert!(key.is_file());
+    assert_eq!(key.len(), 32);
+    assert_eq!(key.permissions().mode() & 0o777, 0o600);
+    again.close().await;
+}
+
+/// A key file that does not read as a key is replaced, with a line in the
+/// log: the cursors sealed before no longer open, and their watchers start
+/// again with a gap. The new key is kept from then on, and a link is
+/// replaced, never written through.
+#[tokio::test]
+async fn a_cursor_key_that_does_not_read_is_replaced() {
+    type Spoil = fn(&Path, &Path);
+    let spoils: [(&str, Spoil); 6] = [
+        ("empty", |key, _| fs::write(key, b"").unwrap()),
+        ("short", |key, _| fs::write(key, [7_u8; 31]).unwrap()),
+        ("long", |key, _| fs::write(key, [7_u8; 33]).unwrap()),
+        ("open to others", |key, _| {
+            fs::set_permissions(key, fs::Permissions::from_mode(0o644)).unwrap();
+        }),
+        ("a link", |key, aside| {
+            fs::copy(key, aside).unwrap();
+            fs::remove_file(key).unwrap();
+            std::os::unix::fs::symlink(aside, key).unwrap();
+        }),
+        ("a directory", |key, _| {
+            fs::remove_file(key).unwrap();
+            fs::create_dir(key).unwrap();
+        }),
+    ];
+    for (how, spoil) in spoils {
+        let dure_home = tempfile::tempdir().unwrap();
+        let aside = dure_home.path().join("aside");
+        let first = host(dure_home.path(), fixed(NOW)).await;
+        let cursor = first.cursors().seal_for(b"mina", 7, NOW);
+        first.close().await;
+        drop(first);
+        let key = cursor_key(dure_home.path());
+        let before = fs::read(&key).unwrap();
+        spoil(&key, &aside);
+
+        let again = host(dure_home.path(), fixed(NOW)).await;
+        let opens = again.cursors().open_for(b"mina", &cursor);
+        if how == "a directory" {
+            // Not replaced, since a file cannot take a directory's place:
+            // the host seals with a key of this run's, and still serves.
+            assert_eq!(opens, None, "{how}");
+            again.close().await;
+            continue;
+        }
+        assert_eq!(
+            opens, None,
+            "{how}: the cursor sealed before no longer opens"
+        );
+        let metadata = fs::symlink_metadata(&key).unwrap();
+        assert!(metadata.is_file(), "{how}");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600, "{how}");
+        let after = fs::read(&key).unwrap();
+        assert_eq!(after.len(), 32, "{how}");
+        assert_ne!(after, before, "{how}: a new key");
+        if how == "a link" {
+            assert_eq!(fs::read(&aside).unwrap(), before, "never written through");
+        }
+        let kept = again.cursors().seal_for(b"mina", 8, NOW);
+        again.close().await;
+        drop(again);
+        let third = host(dure_home.path(), fixed(NOW)).await;
+        let opens = third.cursors().open_for(b"mina", &kept);
+        assert_eq!(opens, Some((8, NOW)), "{how}: the new key is kept");
+        third.close().await;
+    }
+}
+
+/// One home's cursors open in that home only: each keeps a key of its own.
+#[tokio::test]
+async fn a_cursor_of_another_home_does_not_open() {
+    let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let here = host(one.path(), fixed(NOW)).await;
+    let there = host(other.path(), fixed(NOW)).await;
+    let cursor = here.cursors().seal_for(b"mina", 7, NOW);
+    assert_eq!(here.cursors().open_for(b"mina", &cursor), Some((7, NOW)));
+    assert_eq!(there.cursors().open_for(b"mina", &cursor), None);
+    let keys = [one.path(), other.path()].map(|home| fs::read(cursor_key(home)).unwrap());
+    assert_ne!(keys[0], keys[1]);
+    here.close().await;
+    there.close().await;
+}

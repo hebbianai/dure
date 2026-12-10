@@ -11,6 +11,9 @@ use dure_team::id::{DeviceId, OrgId};
 use ring::aead;
 use ring::rand::{SecureRandom as _, SystemRandom};
 
+/// The bytes of the key that seals cursors.
+pub(crate) const CURSOR_KEY_BYTES: usize = 32;
+
 /// The version of a cursor's layout: the first byte of every one.
 const CURSOR_VERSION: u8 = 2;
 
@@ -24,9 +27,9 @@ const CURSOR_PLAIN: usize = 8 + 8;
 /// time with their tag. Every cursor is this long, whatever it holds.
 const CURSOR_BYTES: usize = 1 + aead::NONCE_LEN + CURSOR_PLAIN + 16;
 
-/// What seals this host's cursors: a key of its own, made when hosting
-/// begins and kept nowhere. A cursor from before a restart no longer
-/// opens, so its watcher starts again with a gap.
+/// What seals this host's cursors: a key of its own, kept in its team home
+/// ([`TeamHome::cursor_key`](super::home::TeamHome::cursor_key)), so a
+/// watcher goes on from its cursor across a restart of the host.
 ///
 /// A cursor is sealed with ChaCha20-Poly1305 under a fresh random nonce, so
 /// nothing of the position it holds shows, not even whether two cursors
@@ -38,17 +41,23 @@ pub(crate) struct CursorKey {
 }
 
 impl CursorKey {
+    /// A key of its own, kept nowhere: its cursors open only while it lasts.
     pub(crate) fn new() -> Self {
         let random = SystemRandom::new();
-        let mut bytes = [0_u8; 32];
+        let mut bytes = [0_u8; CURSOR_KEY_BYTES];
         random
             .fill(&mut bytes)
             .expect("the system gives random bytes");
-        let key = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &bytes)
+        Self::of(&bytes)
+    }
+
+    /// The key these bytes are.
+    pub(crate) fn of(bytes: &[u8; CURSOR_KEY_BYTES]) -> Self {
+        let key = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, bytes)
             .expect("32 bytes are a ChaCha20-Poly1305 key");
         Self {
             key: aead::LessSafeKey::new(key),
-            random,
+            random: SystemRandom::new(),
         }
     }
 
