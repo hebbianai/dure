@@ -410,20 +410,30 @@ fn shown_messages(
                 (name, message)
             }
             Shown::Agent { message } => ("an agent".into(), message),
+            Shown::Removed { message } => ("removed".into(), message),
         })
         .collect()
 }
 
-/// The scenario, end to end: Ada creates Harbor on this computer's backend,
-/// invites Zoe, and admits her at the code both apps compute; both chat with
-/// signed messages each app checks; Ada takes Zoe's message down, then
-/// removes her, and Zoe's app is left with nothing of Harbor.
-#[test]
-#[ignore = "needs a debug dure-control-plane, Hmux and a disposable root"]
-fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
-    let roots = Roots::checked();
+/// Ada and Zoe in Harbor on this computer's backend, mid-chat: what
+/// [`chatting`] leaves for a scenario to go on from.
+struct Chatting {
+    /// Hosts Harbor for as long as it lives.
+    backend: Backend,
+    owner: DeviceClient,
+    joiner: DeviceClient,
+    organization: OrgId,
+    plans: ResourceId,
+    /// Zoe's record of Harbor, as her app kept it on joining.
+    zoe: Kept,
+}
+
+/// Ada creates Harbor on this computer's backend and invites Zoe, Zoe
+/// joins, Ada admits her at the code both apps compute (asserted equal), and
+/// both post in plans: each app shows both messages, signed.
+fn chatting(roots: &Roots) -> Chatting {
     let relay = relay();
-    let _backend = Backend::start(&roots);
+    let backend = Backend::start(roots);
     let status = tauri::async_runtime::block_on(hub().enable(&relay.to_string())).unwrap();
     assert_eq!(
         status.relay.endpoint.as_deref(),
@@ -434,7 +444,7 @@ fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
     assert!(hosted.is_empty(), "a new backend hosts nothing: {hosted:?}");
 
     // Create: Ada's device founds Harbor, as Settings → Workspaces does.
-    let owner = device(&roots, "owner");
+    let owner = device(roots, "owner");
     let founding = Founding {
         name: "Harbor".into(),
         display_name: "Ada".into(),
@@ -480,7 +490,7 @@ fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
         .unwrap();
 
     // Join: Zoe's device runs the three frames with the host.
-    let joiner = device(&roots, "joiner");
+    let joiner = device(roots, "joiner");
     let joins = JoinState::default();
     let record = join::start(&joiner, &join::Hub, &joins, &invited.link, "Zoe", now_ms()).unwrap();
     let id = record.id().to_owned();
@@ -582,6 +592,34 @@ fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
     });
     assert_eq!(zoes, expected);
 
+    Chatting {
+        backend,
+        owner,
+        joiner,
+        organization,
+        plans,
+        zoe,
+    }
+}
+
+/// The scenario, end to end: Ada creates Harbor on this computer's backend,
+/// invites Zoe, and admits her at the code both apps compute; both chat with
+/// signed messages each app checks; Ada takes Zoe's message down, then
+/// removes her, and Zoe's app is left with nothing of Harbor.
+#[test]
+#[ignore = "needs a debug dure-control-plane, Hmux and a disposable root"]
+fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
+    let roots = Roots::checked();
+    let Chatting {
+        backend: _backend,
+        owner,
+        joiner,
+        organization,
+        plans,
+        zoe,
+        ..
+    } = chatting(&roots);
+
     // Take down: Ada, an owner, takes Zoe's message down, named as her app
     // shows it. Neither app shows its words any more.
     let kept = current(&owner, &organization);
@@ -604,6 +642,7 @@ fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
             .iter()
             .any(|(name, body)| name == "Ada" && body == "hello from Ada")
             && !shown.iter().any(|(_, body)| body == "hello from Zoe")
+            && shown.iter().any(|(name, _)| name == "removed")
     };
     let adas = until("Ada's app no longer shows Zoe's words", || {
         let kept = current(&owner, &organization);
@@ -617,10 +656,14 @@ fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
         without_zoes_words(&shown).then_some(shown)
     });
     eprintln!("qa: after the take-down Ada's app shows {adas:?}, Zoe's {zoes:?}");
-    // Taken down, a message is no longer shown at all, in either app.
-    let only_adas = [("Ada".to_owned(), "hello from Ada".to_owned())];
-    assert_eq!(adas, only_adas);
-    assert_eq!(zoes, only_adas);
+    // Taken down, a message shows in its place as removed, with nothing of
+    // what it said, in either app.
+    let removed_line = [
+        ("Ada".to_owned(), "hello from Ada".to_owned()),
+        ("removed".to_owned(), String::new()),
+    ];
+    assert_eq!(adas, removed_line);
+    assert_eq!(zoes, removed_line);
 
     // Remove: Ada removes Zoe. Zoe's app, reading its log, finds her
     // removed and drops Harbor: its record, its keys and what it held.
