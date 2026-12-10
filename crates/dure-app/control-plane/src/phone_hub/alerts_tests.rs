@@ -662,6 +662,10 @@ async fn the_first_look_follows_how_current_the_record_is() {
         .await;
     assert_eq!(first.first_look(&agent("session-b")), FirstLook::Seed);
     assert_eq!(first.first_look(&agent("session-c")), FirstLook::Record);
+    // b closed before its Host answered: no agent is owed its first look.
+    first
+        .end_pass(true, pass(keys(&["session-a"]), BTreeSet::new()))
+        .await;
     first.close(true);
 
     // Closed just now, with the watch's last complete pass: a handover.
@@ -683,6 +687,7 @@ async fn the_first_look_follows_how_current_the_record_is() {
     // A clean close more than a minute before the watch starts.
     let clean = hub.owner();
     clean.watch_starts();
+    clean.hear("session-a", &agent("session-a"), heard("e1", 2, &[]));
     clean
         .end_pass(true, pass(keys(&["session-a"]), BTreeSet::new()))
         .await;
@@ -701,6 +706,76 @@ async fn the_first_look_follows_how_current_the_record_is() {
     // A new home has none.
     owner.home_is_new();
     assert_eq!(owner.first_look(&agent("session-a")), FirstLook::Seed);
+}
+
+/// An agent still owed its first look keeps it when the watch starts again
+/// here, however current the record is then. A host that closes while one is
+/// owed does not hand the next a current record.
+#[tokio::test]
+async fn an_agent_owed_its_first_look_keeps_it_when_the_watch_starts_again() {
+    let hub = Hub::new();
+    let owner = hub.owner();
+    owner.watch_starts();
+    owner.hear("session-a", &agent("session-a"), heard("e1", 1, &[]));
+    owner
+        .end_pass(
+            true,
+            pass(
+                keys(&["session-a", "session-b", "session-c"]),
+                BTreeSet::new(),
+            ),
+        )
+        .await;
+    owner.watch_stops();
+    owner.watch_starts();
+    assert_eq!(owner.first_look(&agent("session-b")), FirstLook::Seed);
+    assert_eq!(owner.first_look(&agent("session-d")), FirstLook::Record);
+    owner.hear("session-b", &agent("session-b"), heard("e1", 4, &[]));
+    owner.close(true);
+
+    let next = hub.owner();
+    next.watch_starts();
+    assert_eq!(next.first_look(&agent("session-c")), FirstLook::WaitsOnly);
+    next.close(true);
+
+    // Owed as the record was then, it stays so when the watch starts again
+    // with a record current now.
+    let after = hub.owner();
+    after.watch_starts();
+    after
+        .end_pass(true, pass(keys(&["session-c"]), BTreeSet::new()))
+        .await;
+    after.watch_stops();
+    after.watch_starts();
+    assert_eq!(after.first_look(&agent("session-c")), FirstLook::WaitsOnly);
+    assert_eq!(after.first_look(&agent("session-d")), FirstLook::Record);
+}
+
+/// The watch seeds a record it never ended a complete pass on, as one a
+/// build before it wrote. A record nobody could read is compared, by this
+/// host and by the next, even when this one writes nothing else (change 5).
+#[tokio::test]
+async fn only_a_record_the_watch_never_compared_with_is_seeded() {
+    let hub = Hub::new();
+    hub.write_record(r#"{ "alerts_version": 1, "sent": ["hmux:s:e1:turn:1"] }"#);
+    let owner = hub.owner();
+    owner.watch_starts();
+    assert_eq!(owner.first_look(&agent("session-a")), FirstLook::Seed);
+    owner.hear("session-a", &agent("session-a"), heard("e1", 1, &[]));
+    owner
+        .end_pass(true, pass(keys(&["session-a"]), BTreeSet::new()))
+        .await;
+    owner.close(true);
+    let next = hub.owner();
+    next.watch_starts();
+    assert_eq!(next.first_look(&agent("session-b")), FirstLook::Record);
+
+    let unreadable = Hub::new();
+    unreadable.write_record("{ not json");
+    unreadable.owner().close(true);
+    let next = unreadable.owner();
+    next.watch_starts();
+    assert_eq!(next.first_look(&agent("session-a")), FirstLook::WaitsOnly);
 }
 
 /// While the watch runs, the screen's alert about an agent it decides for is

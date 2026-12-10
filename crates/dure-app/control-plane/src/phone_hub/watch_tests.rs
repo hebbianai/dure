@@ -531,6 +531,52 @@ async fn an_agent_whose_binding_cannot_be_read_keeps_what_was_heard() {
     );
 }
 
+/// An agent whose Host was silent in the first complete pass keeps its first
+/// look when the watch starts again: after the only phone stopped taking
+/// alerts for a moment, and in the backend that replaces this one. Its old
+/// turns are not told as new (design 7.2).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_agent_keeps_its_first_look_when_the_watch_starts_again() {
+    let mut watched = Watched::hosting().await;
+    let registry = watched.alerting().registry;
+    let device = registry.register("phone".into()).unwrap();
+    let subscription = || PushSubscription {
+        token: "aa".repeat(32).try_into().unwrap(),
+        environment: ApnsEnvironment::Sandbox,
+        preference: PushPreference::All,
+        language: PushLanguage::En,
+    };
+    registry
+        .set_push(&device.token, Some(subscription()))
+        .unwrap();
+    for name in ["a", "b", "c"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    watched.hosts.show("a", state("e1", 2, None));
+    assert_eq!(watched.pass().await, []);
+
+    registry.set_push(&device.token, None).unwrap();
+    assert_eq!(watched.pass().await, []);
+    registry
+        .set_push(&device.token, Some(subscription()))
+        .unwrap();
+    watched.hosts.show("b", state("e1", 5, None));
+    assert_eq!(watched.pass().await, []);
+
+    watched.restart().await;
+    watched.hosts.show("c", state("e1", 7, None));
+    assert_eq!(watched.pass().await, []);
+    watched.hosts.show("b", state("e1", 6, None));
+    watched.hosts.show("c", state("e1", 8, None));
+    assert_eq!(
+        watched.pass().await,
+        [
+            alert("done", "b", "e1:turn:6"),
+            alert("done", "c", "e1:turn:8")
+        ]
+    );
+}
+
 /// While its task still raises what one pass read, the watch sits the next
 /// pass out: what it is handed never piles up behind a slow push service.
 #[tokio::test(flavor = "multi_thread")]
