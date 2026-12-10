@@ -788,3 +788,53 @@ fn a_connection_that_says_nothing_is_closed() {
     assert_eq!(mute.read(&mut [0]).unwrap(), 0);
     assert!(connected.elapsed() >= Duration::from_millis(1_900));
 }
+
+/// What the hub's own watch read of an approval is served only while no
+/// screen is attached: an attached screen's own presentation stands (#1246
+/// S3 design 5.5).
+#[test]
+fn the_watchs_approvals_are_served_only_while_no_screen_is_attached() {
+    use crate::watched_approvals::{WatchedApproval, WatchedApprovals};
+    use dure_hub_protocol::catalog::{SessionApproval, SessionApprovalRequest};
+
+    let hub = Hub::hosting();
+    let watched = WatchedApprovals::new(Arc::clone(&hub.link));
+    let session = crate::test_hub::descriptor();
+    let request = SessionApprovalRequest {
+        tool_name: "Bash".into(),
+        summary: None,
+        choices: vec!["approve".into(), "deny".into()],
+    };
+    watched.read(
+        &session.session_id,
+        Some(WatchedApproval {
+            workspace_id: session.workspace_id.clone(),
+            terminal_epoch: session.terminal_epoch.clone(),
+            approval: SessionApproval {
+                attention_id: "attention-1".into(),
+                request,
+            },
+        }),
+    );
+    let served = || {
+        let mut rows = [crate::catalog::entry_from(
+            &session,
+            "this-laptop",
+            "Laptop",
+        )];
+        watched.serve(&mut rows);
+        let [row] = rows;
+        row.presentation
+            .and_then(|presentation| presentation.approval)
+            .map(|approval| approval.attention_id)
+    };
+    assert_eq!(served().as_deref(), Some("attention-1"));
+
+    let (screen, _) = hub.attach(echoing());
+    assert!(hub.link.attached());
+    assert_eq!(served(), None);
+
+    drop(screen);
+    until("the screen left", || !hub.link.attached());
+    assert_eq!(served().as_deref(), Some("attention-1"));
+}
