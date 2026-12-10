@@ -194,6 +194,15 @@ impl TeamHost {
     pub(crate) fn open(home: TeamHome, _lock: &HostLock, clock: Clock) -> Self {
         home.sweep_tombstones();
         let test_keys = home.takes_test_keys();
+        // A key that cannot be kept still seals: its cursors last as long as
+        // this host does.
+        let cursors = home.cursor_key().map_or_else(
+            |error| {
+                eprintln!("[team-host] Could not keep the watch cursor key: {error}");
+                CursorKey::new()
+            },
+            |key| CursorKey::of(&key),
+        );
         Self {
             home,
             clock,
@@ -202,7 +211,7 @@ impl TeamHost {
             changing: tokio::sync::Mutex::new(()),
             wakes: Mutex::new(BTreeMap::new()),
             closer: Arc::new(Mutex::new(None)),
-            cursors: Arc::new(CursorKey::new()),
+            cursors: Arc::new(cursors),
             features: FEATURES,
             test_keys,
         }
