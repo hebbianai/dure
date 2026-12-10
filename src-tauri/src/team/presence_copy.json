@@ -17,8 +17,10 @@
     "keep_join": "join “{workspace}” only if “{inviter}” told you that {code} matched",
     "delete": "delete “{workspace}” and its history for everyone",
     "native_confirm": "Dure is asking you to confirm: {reason}",
-    "native_ok": "Confirm",
-    "native_cancel": "Cancel"
+    "native_cancel": "Cancel",
+    "native_leave": "Leave “{workspace}”",
+    "native_delete": "Delete “{workspace}”",
+    "native_reset": "Reset"
   },
   "ko": {
     "create": "“{workspace}” 만들기",
@@ -38,8 +40,10 @@
     "keep_join": "초대한 “{inviter}”에게서 코드({code})가 맞다는 말을 들은 경우에만 “{workspace}”에 참여하기",
     "delete": "“{workspace}”와 그 기록을 모두에게서 삭제하기",
     "native_confirm": "Dure에서 확인을 요청합니다: {reason}",
-    "native_ok": "확인",
-    "native_cancel": "취소"
+    "native_cancel": "취소",
+    "native_leave": "“{workspace}”에서 나가기",
+    "native_delete": "“{workspace}” 삭제",
+    "native_reset": "초기화"
   },
   "ja": {
     "create": "「{workspace}」を作成",
@@ -59,8 +63,10 @@
     "keep_join": "招待した「{inviter}」からコード（{code}）が一致したと聞いた場合だけ「{workspace}」に参加",
     "delete": "「{workspace}」とその履歴を全員から削除",
     "native_confirm": "Dure が確認を求めています: {reason}",
-    "native_ok": "確認",
-    "native_cancel": "キャンセル"
+    "native_cancel": "キャンセル",
+    "native_leave": "「{workspace}」から退出",
+    "native_delete": "「{workspace}」を削除",
+    "native_reset": "リセット"
   },
   "zh": {
     "create": "创建“{workspace}”",
@@ -80,8 +86,10 @@
     "keep_join": "仅在邀请人“{inviter}”告诉你代码 {code} 一致时才加入“{workspace}”",
     "delete": "为所有人删除“{workspace}”及其历史",
     "native_confirm": "Dure 请你确认：{reason}",
-    "native_ok": "确认",
-    "native_cancel": "取消"
+    "native_cancel": "取消",
+    "native_leave": "退出“{workspace}”",
+    "native_delete": "删除“{workspace}”",
+    "native_reset": "重置"
   },
   "es": {
     "create": "crear “{workspace}”",
@@ -101,8 +109,10 @@
     "keep_join": "unirte a “{workspace}” solo si “{inviter}” te dijo que {code} coincidía",
     "delete": "eliminar “{workspace}” y su historial para todos",
     "native_confirm": "Dure te pide que confirmes: {reason}",
-    "native_ok": "Confirmar",
-    "native_cancel": "Cancelar"
+    "native_cancel": "Cancelar",
+    "native_leave": "Salir de “{workspace}”",
+    "native_delete": "Eliminar “{workspace}”",
+    "native_reset": "Restablecer"
   },
   "fr": {
     "create": "créer « {workspace} »",
@@ -122,8 +132,10 @@
     "keep_join": "rejoindre « {workspace} » uniquement si « {inviter} » vous a dit que {code} correspondait",
     "delete": "supprimer « {workspace} » et son historique pour tout le monde",
     "native_confirm": "Dure vous demande de confirmer : {reason}",
-    "native_ok": "Confirmer",
-    "native_cancel": "Annuler"
+    "native_cancel": "Annuler",
+    "native_leave": "Quitter « {workspace} »",
+    "native_delete": "Supprimer « {workspace} »",
+    "native_reset": "Réinitialiser"
   },
   "pt": {
     "create": "criar “{workspace}”",
@@ -143,7 +155,9 @@
     "keep_join": "entrar em “{workspace}” somente se “{inviter}” disse a você que {code} conferia",
     "delete": "excluir “{workspace}” e seu histórico para todos",
     "native_confirm": "O Dure pede que você confirme: {reason}",
-    "native_ok": "Confirmar",
-    "native_cancel": "Cancelar"
+    "native_cancel": "Cancelar",
+    "native_leave": "Sair de “{workspace}”",
+    "native_delete": "Excluir “{workspace}”",
+    "native_reset": "Redefinir"
   }
 }

@@ -2147,6 +2147,14 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
                 .spawn(move || {
                     if let Ok(device) = app.state::<TeamState>().device() {
                         let _ = device.organizations.tidy_at_start();
+                        // Joins that waited when the app last ran go on.
+                        if device
+                            .organizations
+                            .joinings()
+                            .is_ok_and(|joins| !joins.is_empty())
+                        {
+                            joiner_commands::run_joins(&app);
+                        }
                         // A leave the host took, or did not answer, before a
                         // stop is finished, or sent again as it went.
                         device.client.settle_leaves();

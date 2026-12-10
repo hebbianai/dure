@@ -230,7 +230,7 @@ export const team: Record<string, string> = {
 	"team.flows.menu.settings": "ワークスペースの設定…",
 	"team.flows.settings.title": "ワークスペース",
 	"team.flows.settings.description": "このアプリが参加しているチームワークスペースと、このコンピュータがホストするワークスペースです。",
-	"team.flows.settings.empty": "まだワークスペースに参加していません。チャンネルから作成するか参加してください。",
+	"team.flows.settings.empty": "まだワークスペースに参加していません。",
 	"team.flows.settings.hostedHere": "このコンピュータでホスト",
 	"team.flows.settings.frozen": "凍結中",
 	"team.flows.settings.unavailable": "開けません",

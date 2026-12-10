@@ -25,6 +25,7 @@ import { momentLabel } from "@/lib/team/teamTime";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
 import { MENU_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
+import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 
 /** The reactions a hover offers. */
 const QUICK_REACTIONS = ["👍", "✅", "👀", "🎉", "❤️", "🙏"] as const;
@@ -67,7 +68,10 @@ export function MessageActions({
 							<SmilePlus aria-hidden="true" />
 						</IconButton>
 					</DropdownMenuTrigger>
-					<DropdownMenuContent align="end" className="flex min-w-0 gap-0.5 p-1">
+					<DropdownMenuContent
+						align="end"
+						className={cn(OPAQUE_SURFACE_CLASS, "flex min-w-0 gap-0.5 p-1")}
+					>
 						{QUICK_REACTIONS.map((emoji) => (
 							<DropdownMenuItem
 								key={emoji}

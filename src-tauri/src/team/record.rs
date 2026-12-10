@@ -980,7 +980,7 @@ impl Organizations {
         }
         let _lock = self.lock(Lock::Read)?;
         for id in self.ids()? {
-            // A join this device runs names its keys too.
+            // A join's keys are this device's too.
             let opened = self.read(&id)?;
             let [named_person, named_device] = opened.record.body.keys();
             if *named_person == person || *named_device == device {
@@ -1024,7 +1024,7 @@ impl Organizations {
     ) -> Result<(), RecordError> {
         let _lock = self.lock(Lock::Write)?;
         for id in self.ids()? {
-            // A join this device runs names its keys too.
+            // A join's keys are this device's too.
             let opened = self.read(&id)?;
             let [named_person, named_device] = opened.record.body.keys();
             if *named_person == person || *named_device == device {

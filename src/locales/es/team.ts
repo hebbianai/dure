@@ -230,7 +230,7 @@ export const team: Record<string, string> = {
 	"team.flows.menu.settings": "Ajustes del espacio de trabajo…",
 	"team.flows.settings.title": "Espacios de trabajo",
 	"team.flows.settings.description": "Los espacios de trabajo de equipo en los que está esta app y los que aloja este ordenador.",
-	"team.flows.settings.empty": "Aún no estás en ningún espacio de trabajo. Crea uno o únete desde Canales.",
+	"team.flows.settings.empty": "Aún no estás en ningún espacio de trabajo.",
 	"team.flows.settings.hostedHere": "Alojado en este ordenador",
 	"team.flows.settings.frozen": "Congelado",
 	"team.flows.settings.unavailable": "No se puede abrir",

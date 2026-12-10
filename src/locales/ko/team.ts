@@ -230,7 +230,7 @@ export const team: Record<string, string> = {
 	"team.flows.menu.settings": "워크스페이스 설정…",
 	"team.flows.settings.title": "워크스페이스",
 	"team.flows.settings.description": "이 앱이 참여한 팀 워크스페이스와 이 컴퓨터가 호스팅하는 워크스페이스입니다.",
-	"team.flows.settings.empty": "아직 참여한 워크스페이스가 없습니다. 채널에서 만들거나 참여하세요.",
+	"team.flows.settings.empty": "아직 참여한 워크스페이스가 없습니다.",
 	"team.flows.settings.hostedHere": "이 컴퓨터에서 호스팅",
 	"team.flows.settings.frozen": "동결됨",
 	"team.flows.settings.unavailable": "열 수 없음",
