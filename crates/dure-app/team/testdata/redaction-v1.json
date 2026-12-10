@@ -254,6 +254,34 @@
       "found": []
     },
     {
+      "name": "a credential after any scheme in an Authorization header",
+      "text": "Authorization: Token 9f8e7d6c5b4a39281706aa",
+      "redacted": "Authorization: Token [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "an Authorization header's credential with no scheme, in any case",
+      "text": "authorization: 9f8e7d6c5b4a39281706aaBB",
+      "redacted": "authorization: [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "a proxy's Basic credential in a quoted header",
+      "text": "{\"Proxy-Authorization\": \"Basic dXNlcjpwYXNzd29yZA==\"}",
+      "redacted": "{\"Proxy-Authorization\": \"Basic [redacted]\"}",
+      "found": ["token"]
+    },
+    {
+      "name": "the word Basic in prose is no scheme",
+      "text": "Basic usage: start from the basic src/lib/router2.ts example, a basic getElementById call and the basic e2e-tests-v2 suite.",
+      "found": []
+    },
+    {
+      "name": "Authorization in prose names no credential",
+      "text": "The Authorization: header must carry a token. Authorization: Token-based auth. Authorization: required.",
+      "found": []
+    },
+    {
       "name": "a key of capitals alone",
       "text": "AKIAIOSFODNNEXAMPLEX",
       "redacted": "[redacted]",
