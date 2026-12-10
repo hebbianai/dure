@@ -1147,13 +1147,15 @@ pub fn probe_local_process_generation(
 /// its POSIX session id. A Host keeps its exited provider unreaped on purpose
 /// until the rest of the provider's session is gone, so a caller that
 /// terminates a generation's session must still do so while this holds.
+/// macOS hides a zombie from the process-info calls, so there an exited
+/// generation is not retained. Like the probe, `Err` proves nothing.
 pub fn local_process_generation_retained(process: &ProcessDescriptor) -> Result<bool, ClientError> {
     if !process_generation_is_absent(process)? {
         return Ok(true);
     }
-    Ok(observe_process(process.process_id)
-        .and_then(|observed| verify_process(process, observed))
-        .is_ok_and(|observed| observed.exited))
+    Ok(observe_process_if_present(process)?
+        .and_then(|observed| verify_process(process, observed).ok())
+        .is_some_and(|observed| observed.exited))
 }
 
 /// Whether the process now holding this numeric id finished exiting: it can
@@ -1264,18 +1266,25 @@ fn probe_local_process_generation_with(
         }
         Err(error) => return Err(verification_refused("process", error)),
     }
+    Ok(match observe_process_if_present(process)? {
+        Some(observed) => observed_generation_status(process, observed),
+        None => LocalProcessGenerationStatus::Absent,
+    })
+}
+
+/// Observes the process holding the numeric id, or `None` once no process
+/// holds it. An observation that fails while a process still holds the id
+/// proves nothing and refuses.
+fn observe_process_if_present(
+    process: &ProcessDescriptor,
+) -> Result<Option<ProcessObservation>, ClientError> {
     match observe_process(process.process_id) {
-        Ok(observed) => Ok(observed_generation_status(process, observed)),
-        Err(observe_error) => {
-            let process_id = checked_process_id(process.process_id)?;
-            match process_session(process_id) {
-                Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
-                    Ok(LocalProcessGenerationStatus::Absent)
-                }
-                Err(error) => Err(verification_refused("process", error)),
-                Ok(_) => Err(verification_refused("process", observe_error)),
-            }
-        }
+        Ok(observed) => Ok(Some(observed)),
+        Err(observe_error) => match process_session(checked_process_id(process.process_id)?) {
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+            Err(error) => Err(verification_refused("process", error)),
+            Ok(_) => Err(verification_refused("process", observe_error)),
+        },
     }
 }
 
