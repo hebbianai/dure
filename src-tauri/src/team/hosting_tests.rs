@@ -447,12 +447,12 @@ fn settling_leaves_a_founding_still_running_alone() {
     // Held, as a founding running here or in another process holds it.
     let held = client
         .organizations
-        .hold_note(Note::Founding, keys.person())
+        .hold_note(Note::Founding, &[*keys.person(), *keys.device()])
         .unwrap();
     // Once only.
     assert!(client
         .organizations
-        .hold_note(Note::Founding, keys.person())
+        .hold_note(Note::Founding, &[*keys.person(), *keys.device()])
         .is_none());
     settle_foundings(&client, &hub);
     assert_eq!(noted(&client).len(), 2);
@@ -573,4 +573,102 @@ fn a_founding_answered_as_another_hub_s_is_taken_back_out() {
 fn a_record_this_device_joined_is_never_one_it_founded() {
     let organization = super::super::test_host::Organization::new();
     assert!(!organization.member.kept.joined().founded_here());
+}
+
+/// A planted note that swaps a record's keys names them still: nothing of
+/// the record is forgotten, and the hub is asked nothing.
+#[test]
+fn a_note_swapping_a_record_s_keys_forgets_nothing_of_it() {
+    let organization = super::super::test_host::Organization::new();
+    let member = &organization.member;
+    let client = DeviceClient::new(member.organizations.clone());
+    let joined = member.kept.joined();
+    for named in [None, Some(joined.organization.clone())] {
+        let planted = FoundingNote {
+            hub: hub_a(),
+            client_id: ClientId::new("planted").unwrap(),
+            keystore_class: joined.keystore_class.clone(),
+            person_key: joined.device_key,
+            device_key: joined.person_key,
+            organization: named,
+        };
+        client
+            .organizations
+            .note(
+                Note::Founding,
+                &Organizations::new_note_id().unwrap(),
+                &serde_json::to_vec(&planted).unwrap(),
+            )
+            .unwrap();
+        let hub = Scripted::sealing(done());
+        *hub.list.borrow_mut() = Ok(Vec::new());
+        settle_foundings(&client, &hub);
+        assert!(!hub.asked().contains(&"delete".to_owned()));
+        assert!(client
+            .organizations
+            .find(&joined.organization)
+            .unwrap()
+            .is_some());
+        assert!(has_key(&client, &joined.person_key));
+        assert!(has_key(&client, &joined.device_key));
+    }
+}
+
+/// A founding still running holds both its keys: a note naming either, in
+/// either place, under any id, is left to it.
+#[test]
+fn a_note_naming_a_running_founding_s_key_in_either_place_is_left() {
+    let (_home, client) = device();
+    let keys = client.organizations.new_keys().unwrap();
+    let other = super::super::keys::test_key(9);
+    let held = client
+        .organizations
+        .hold_note(Note::Founding, &[*keys.person(), *keys.device()])
+        .unwrap();
+    for (person_key, device_key) in [
+        (*keys.device(), *keys.person()),
+        (*keys.device(), other),
+        (other, *keys.person()),
+    ] {
+        let planted = FoundingNote {
+            hub: hub_a(),
+            client_id: ClientId::new("planted").unwrap(),
+            keystore_class: keys.class(),
+            person_key,
+            device_key,
+            organization: Some(OrgId::new(ORGANIZATION).unwrap()),
+        };
+        client
+            .organizations
+            .note(
+                Note::Founding,
+                &Organizations::new_note_id().unwrap(),
+                &serde_json::to_vec(&planted).unwrap(),
+            )
+            .unwrap();
+    }
+    let hub = Scripted::sealing(done());
+    *hub.list.borrow_mut() = listed("unsealed");
+    settle_foundings(&client, &hub);
+    assert!(hub.asked().is_empty(), "{:?}", hub.asked());
+    assert_eq!(noted(&client).len(), 3);
+    assert!(has_key(&client, keys.person()));
+    assert!(has_key(&client, keys.device()));
+    drop(held);
+}
+
+/// A note this build can't read, another channel's build's maybe, acts on
+/// nothing and stays.
+#[test]
+fn a_note_this_build_can_t_read_stays() {
+    let (_home, client) = device();
+    let id = Organizations::new_note_id().unwrap();
+    client
+        .organizations
+        .note(Note::Founding, &id, br#"{"hub":"SHA256:x","newer":true}"#)
+        .unwrap();
+    let hub = Scripted::sealing(done());
+    settle_foundings(&client, &hub);
+    assert!(hub.asked().is_empty());
+    assert_eq!(client.organizations.notes(Note::Founding).len(), 1);
 }

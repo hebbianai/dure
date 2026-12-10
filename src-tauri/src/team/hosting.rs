@@ -173,7 +173,7 @@ pub(crate) fn found(
         Some((
             client
                 .organizations
-                .hold_note(Note::Founding, keys.person())?,
+                .hold_note(Note::Founding, &[*keys.person(), *keys.device()])?,
             id,
         ))
     });
@@ -357,9 +357,9 @@ pub(crate) fn settle_foundings(client: &DeviceClient, hub: &dyn HostingHub) {
     };
     let mut listed: Option<Option<Vec<Value>>> = None;
     for (id, body) in notes {
-        // One no build of this app wrote acts on nothing.
+        // One this build can't read acts on nothing, and stays: another
+        // channel's build, older or newer, may have written it.
         let Ok(note) = serde_json::from_slice::<FoundingNote>(&body) else {
-            let _ = client.organizations.unnote(Note::Founding, &id);
             continue;
         };
         if note.hub != here {
@@ -367,7 +367,7 @@ pub(crate) fn settle_foundings(client: &DeviceClient, hub: &dyn HostingHub) {
         }
         let Some(_held) = client
             .organizations
-            .hold_note(Note::Founding, &note.person_key)
+            .hold_note(Note::Founding, &[note.person_key, note.device_key])
         else {
             continue;
         };
@@ -378,8 +378,11 @@ pub(crate) fn settle_foundings(client: &DeviceClient, hub: &dyn HostingHub) {
             .into_iter()
             .find(|(noted, _)| noted == &id)
             .and_then(|(_, body)| serde_json::from_slice::<FoundingNote>(&body).ok());
-        let Some(note) = now.filter(|now| now.person_key == note.person_key && now.hub == here)
-        else {
+        let Some(note) = now.filter(|now| {
+            now.person_key == note.person_key
+                && now.device_key == note.device_key
+                && now.hub == here
+        }) else {
             continue;
         };
         let settled = match &note.organization {
@@ -456,7 +459,9 @@ fn undo_founding(
         .map(|organization| client.organizations.find(organization))
     {
         Some(Ok(Some(kept)))
-            if kept.joined().founded_here() && kept.joined().person_key == note.person_key =>
+            if kept.joined().founded_here()
+                && kept.joined().person_key == note.person_key
+                && kept.joined().device_key == note.device_key =>
         {
             // Founded at another hub after all: it stays, and so does the note.
             if !kept.joined().founded_at(here) {

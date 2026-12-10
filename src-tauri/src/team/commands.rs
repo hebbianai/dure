@@ -1312,15 +1312,14 @@ fn confirm_delete_with(
 }
 
 /// Shows `asked` in the system's own dialog, which no page can click, and
-/// says whether the person confirmed: with the confirm button only. Cancel
-/// goes first, so that it is the default (Return); closing (Escape, the
-/// close button) cancels too. Where this app has no dialogs, nobody can
-/// confirm.
+/// says whether the person confirmed: with the confirm button only. Its
+/// buttons go as `native_buttons` orders them, Cancel the default (Return);
+/// closing (Escape, the close button) cancels too. Shown from the main
+/// thread, never holding it up, and waited on here: call it off the main
+/// thread. Where this app has no dialogs, nobody can confirm.
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 fn native_confirm<R: Runtime>(app: &AppHandle<R>, asked: &presence::NativeConfirm) -> bool {
-    let buttons = rfd::MessageButtons::OkCancelCustom(asked.cancel.clone(), asked.confirm.clone());
-    native_answer(app, asked.message.clone(), buttons)
-        .is_some_and(|answer| native_confirmed(&answer, &asked.confirm))
+    native_answer(app, asked).unwrap_or(false)
 }
 
 #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
@@ -1328,47 +1327,104 @@ fn native_confirm<R: Runtime>(_app: &AppHandle<R>, _asked: &presence::NativeConf
     false
 }
 
-/// The native confirm's answer, by the label of the button pressed (rfd
-/// 0.17, which tauri-plugin-dialog wraps; its own answers turn closing into
-/// the second button). GTK and the Windows task dialog, asked blocking:
-/// the first button has the focus or is the default, each button answers
-/// its label, and closing answers `Cancel`; GTK's async answers lose the
-/// labels. Blocks: call it off the main thread.
-#[cfg(any(windows, target_os = "linux"))]
-fn native_answer<R: Runtime>(
-    _app: &AppHandle<R>,
-    message: String,
-    buttons: rfd::MessageButtons,
-) -> Option<rfd::MessageDialogResult> {
-    Some(
-        rfd::MessageDialog::new()
-            .set_title("Dure")
-            .set_description(message)
-            .set_level(rfd::MessageLevel::Warning)
-            .set_buttons(buttons)
-            .show(),
-    )
+/// The native confirm's buttons, in order, each with whether it confirms:
+/// Cancel first, which every system's dialog makes its default (GTK by the
+/// default response given it, NSAlert and the Windows task dialog by
+/// place), then the confirm.
+fn native_buttons(asked: &presence::NativeConfirm) -> [(&str, bool); 2] {
+    [(&asked.cancel, false), (&asked.confirm, true)]
 }
 
-/// On macOS, an alert (NSAlert) on the app's window: its first button is
-/// the default (Return), only a button titled "Cancel" takes Escape, each
-/// button answers its label, and an alert ended any other way answers
-/// `Cancel`. Shown from the main thread and waited on here, as the dialog
-/// plugin shows its own. None without a window to show it on.
-#[cfg(target_os = "macos")]
-fn native_answer<R: Runtime>(
-    app: &AppHandle<R>,
-    message: String,
-    buttons: rfd::MessageButtons,
-) -> Option<rfd::MessageDialogResult> {
+/// GTK: a dialog of the app's own, on its main loop, which it never holds
+/// up as a blocking one would. Cancel is its default response, and only
+/// the confirm's (`Accept`) confirms: closing answers `DeleteEvent`. On
+/// the focused window, when there is one. None when it was never answered.
+#[cfg(target_os = "linux")]
+fn native_answer<R: Runtime>(app: &AppHandle<R>, asked: &presence::NativeConfirm) -> Option<bool> {
+    use gtk::prelude::*;
     let (answered, answer) = std::sync::mpsc::channel();
+    let (message, buttons) = (
+        asked.message.clone(),
+        native_buttons(asked).map(|(label, confirms)| (label.to_owned(), confirms)),
+    );
     let windows = app.clone();
     app.run_on_main_thread(move || {
-        let windows = windows.webview_windows();
-        let Some(window) = windows
-            .values()
+        let parent = windows
+            .webview_windows()
+            .into_values()
             .find(|window| window.is_focused().unwrap_or(false))
-            .or_else(|| windows.values().next())
+            .and_then(|window| window.gtk_window().ok());
+        let dialog = gtk::MessageDialog::new(
+            parent.as_ref(),
+            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            gtk::MessageType::Warning,
+            gtk::ButtonsType::None,
+            &message,
+        );
+        dialog.set_title("Dure");
+        for (label, confirms) in &buttons {
+            let response = if *confirms {
+                gtk::ResponseType::Accept
+            } else {
+                gtk::ResponseType::Cancel
+            };
+            dialog.add_button(label, response);
+        }
+        dialog.set_default_response(gtk::ResponseType::Cancel);
+        let answered = std::cell::Cell::new(Some(answered));
+        dialog.connect_response(move |dialog, response| {
+            if let Some(answered) = answered.take() {
+                let _ = answered.send(response == gtk::ResponseType::Accept);
+            }
+            // SAFETY: the dialog is this closure's alone; nothing uses it
+            // after it is destroyed.
+            unsafe { dialog.destroy() };
+        });
+        dialog.show_all();
+        if let Some(cancel) = dialog.widget_for_response(gtk::ResponseType::Cancel) {
+            cancel.grab_focus();
+        }
+    })
+    .ok()?;
+    answer.recv().ok()
+}
+
+/// Windows: the task dialog (rfd 0.17, which tauri-plugin-dialog wraps),
+/// asked blocking on this thread, which it runs its own loop on. Its first
+/// button is its default; each button answers its label, and closing
+/// answers `Cancel`. The plugin's own answers turn closing into its second
+/// button, so it is asked directly.
+#[cfg(windows)]
+fn native_answer<R: Runtime>(_app: &AppHandle<R>, asked: &presence::NativeConfirm) -> Option<bool> {
+    let [(first, _), (second, _)] = native_buttons(asked);
+    let answer = rfd::MessageDialog::new()
+        .set_title("Dure")
+        .set_description(asked.message.clone())
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            first.to_owned(),
+            second.to_owned(),
+        ))
+        .show();
+    Some(native_confirmed(&answer, asked))
+}
+
+/// macOS: an alert (NSAlert, through rfd) on the focused window: its first
+/// button is the default (Return), only a button titled "Cancel" takes
+/// Escape, each button answers its label, and an alert ended any other way
+/// answers `Cancel`. Shown from the main thread, never holding it up. None
+/// without a focused window, where the alert could go unseen.
+#[cfg(target_os = "macos")]
+fn native_answer<R: Runtime>(app: &AppHandle<R>, asked: &presence::NativeConfirm) -> Option<bool> {
+    let (answered, answer) = std::sync::mpsc::channel();
+    let [(first, _), (second, _)] = native_buttons(asked);
+    let buttons = rfd::MessageButtons::OkCancelCustom(first.to_owned(), second.to_owned());
+    let (message, windows) = (asked.message.clone(), app.clone());
+    app.run_on_main_thread(move || {
+        let Some(window) = windows
+            .webview_windows()
+            .into_values()
+            .find(|window| window.is_focused().unwrap_or(false))
         else {
             return;
         };
@@ -1377,21 +1433,22 @@ fn native_answer<R: Runtime>(
             .set_description(message)
             .set_level(rfd::MessageLevel::Warning)
             .set_buttons(buttons)
-            .set_parent(window)
+            .set_parent(&window)
             .show();
         std::thread::spawn(move || {
             let _ = answered.send(tauri::async_runtime::block_on(dialog));
         });
     })
     .ok()?;
-    answer.recv().ok()
+    let answer = answer.recv().ok()?;
+    Some(native_confirmed(&answer, asked))
 }
 
-/// Whether the native confirm's `answer` is its confirm button, labelled
-/// `confirm`. Anything else, closing included, cancels.
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-fn native_confirmed(answer: &rfd::MessageDialogResult, confirm: &str) -> bool {
-    matches!(answer, rfd::MessageDialogResult::Custom(label) if label == confirm)
+/// Whether rfd's `answer` is the confirm button: its label, and nothing
+/// else, closing included.
+#[cfg(any(target_os = "macos", windows))]
+fn native_confirmed(answer: &rfd::MessageDialogResult, asked: &presence::NativeConfirm) -> bool {
+    matches!(answer, rfd::MessageDialogResult::Custom(label) if *label == asked.confirm)
 }
 
 /// Whether this device founded the organization `joined` names at the hub

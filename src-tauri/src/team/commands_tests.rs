@@ -1614,26 +1614,44 @@ fn a_delete_here_forgets_only_what_this_device_founded_at_this_hub() {
     assert!(!founded_at(&joined, None));
 }
 
-/// The native confirm confirms by its confirm button only: its default
-/// (Return, the first button: Cancel) and its closing (Escape, the close
-/// button: `Cancel`) cancel, as GTK, the Windows task dialog and NSAlert
-/// answer them asked as `native_answer` asks.
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+/// The native confirm puts Cancel first, which every system's dialog makes
+/// its default (Return), and confirms by the confirm button alone.
+#[test]
+fn the_native_confirm_s_default_is_cancel() {
+    let asked = presence::NativeConfirm {
+        message: "Leave “Harbor”?".into(),
+        confirm: "Leave “Harbor”".into(),
+        cancel: "Cancel".into(),
+    };
+    assert_eq!(
+        native_buttons(&asked),
+        [("Cancel", false), ("Leave “Harbor”", true)]
+    );
+}
+
+/// On macOS and Windows, rfd answers each button by its label and closing
+/// by `Cancel`: only the confirm's label confirms.
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn the_native_confirm_confirms_by_its_confirm_button_only() {
     use rfd::MessageDialogResult as Answer;
-    let confirm = "Leave “Harbor”";
-    assert!(native_confirmed(&Answer::Custom(confirm.into()), confirm));
+    let asked = presence::NativeConfirm {
+        message: "Leave “Harbor”?".into(),
+        confirm: "Leave “Harbor”".into(),
+        cancel: "Cancel".into(),
+    };
+    assert!(native_confirmed(
+        &Answer::Custom(asked.confirm.clone()),
+        &asked
+    ));
     for answer in [
-        // The default, and closing.
         Answer::Custom("Cancel".into()),
         Answer::Cancel,
-        // Answers no custom button gives.
         Answer::Ok,
         Answer::Yes,
         Answer::No,
         Answer::Custom("Leave".into()),
     ] {
-        assert!(!native_confirmed(&answer, confirm), "{answer:?}");
+        assert!(!native_confirmed(&answer, &asked), "{answer:?}");
     }
 }
