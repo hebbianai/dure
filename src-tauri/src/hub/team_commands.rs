@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 
 use super::backend_hub::{BackendHosting, BackendHub, BackendHubError};
 use crate::team::commands::{
-    caller, confirm_delete, forget_founded, found_here, founded_here, hosting_failed,
-    may_delete_here, settle_here, TeamError, TeamFounded,
+    caller, confirm_delete, forget_founded, forget_stranded, forgettable_here, found_here,
+    founded_here, hosting_failed, may_delete_here, settle_here, TeamError, TeamFounded,
 };
 
 /// Founds a team organization this computer's backend hosts, with this
@@ -173,6 +173,52 @@ pub async fn hub_team_delete(
     })
     .await
     .map_err(|_| TeamError::unreachable())?
+}
+
+/// The workspaces this device may forget on its own now: founded at
+/// another hub identity, or whose host has not answered for a week. Settings
+/// offers "Forget on this computer" for these only.
+#[tauri::command]
+pub async fn hub_team_forgettable(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+) -> Result<Vec<String>, TeamError> {
+    caller(&webview)?;
+    let fingerprint = this_hub(&app).await;
+    let forgettable = tauri::async_runtime::spawn_blocking(move || {
+        forgettable_here(&app, fingerprint.as_deref())
+    })
+    .await
+    .map_err(|_| TeamError::unreachable())??;
+    let mut ids: Vec<String> = forgettable.into_iter().collect();
+    ids.sort();
+    Ok(ids)
+}
+
+/// Forgets a workspace this device can't manage any more on this computer
+/// only, once the person confirmed it where no page can answer. Nothing is
+/// sent anywhere: it may still exist for the others in it.
+#[tauri::command]
+pub async fn hub_team_forget(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    organization: String,
+) -> Result<(), TeamError> {
+    caller(&webview)?;
+    let organization =
+        dure_team::id::OrgId::new(organization).map_err(|_| TeamError::not_allowed())?;
+    let fingerprint = this_hub(&app).await;
+    tauri::async_runtime::spawn_blocking(move || {
+        forget_stranded(&app, &organization, fingerprint.as_deref())
+    })
+    .await
+    .map_err(|_| TeamError::unreachable())?
+}
+
+/// This computer's hub's fingerprint, when it has one and answers.
+async fn this_hub(app: &tauri::AppHandle) -> Option<String> {
+    let hub = BackendHub::local(app).ok()?;
+    hub.fingerprint().await.ok().flatten()
 }
 
 #[cfg(test)]

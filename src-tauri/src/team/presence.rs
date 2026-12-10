@@ -129,6 +129,9 @@ pub(super) enum Action<'a> {
     ResetMemory,
     /// A workspace this computer hosts, deleted for everyone in it.
     Delete,
+    /// A workspace this device can't manage any more, forgotten here only:
+    /// it may still exist for the others in it.
+    Forget,
 }
 
 /// Who wrote a message that is taken down.
@@ -217,6 +220,7 @@ fn confirm_natively_in(
         Action::Leave => "native_leave",
         Action::Delete => "native_delete",
         Action::ResetMemory => "native_reset",
+        Action::Forget => "native_forget",
         _ => return Err(PresenceError::Unnamed),
     };
     let workspace = shown(request.workspace, request.organization.as_str());
@@ -318,6 +322,7 @@ impl Request<'_> {
             Action::Leave => "leave",
             Action::ResetMemory => "reset_memory",
             Action::Delete => "delete",
+            Action::Forget => "forget",
             Action::TakeDown {
                 author,
                 channel,

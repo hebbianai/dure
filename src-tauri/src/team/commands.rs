@@ -39,6 +39,7 @@ use super::lock;
 use super::management::NotManaged;
 use super::membership::{revocation, Reading};
 use super::messages::{Shown, Target};
+use super::now_ms;
 use super::pending::{command_of, fresh_client_id, Unsent};
 use super::presence::{self, PresenceError, Request};
 use super::reading::{
@@ -1399,6 +1400,80 @@ pub(crate) fn forget_founded<R: Runtime>(
     }
 }
 
+/// How long a host stays silent before this device may forget what it
+/// keeps of the workspace: a host briefly down invites no wipe.
+const FORGET_AFTER_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Whether this device may forget its record of `joined` on its own: one
+/// it founded at another hub identity (this hub's fingerprint is `hub`), at
+/// once; any other once its host has not answered since `silent_since` for
+/// `FORGET_AFTER_MS`. Then it can't manage it any more, and the person must
+/// never be stuck with it.
+fn may_forget(
+    joined: &super::record::Joined,
+    silent_since: Option<u64>,
+    hub: Option<&str>,
+    now: u64,
+) -> bool {
+    let founded_elsewhere =
+        joined.founded_here() && hub.is_some_and(|hub| hub != joined.host.fingerprint);
+    let silent = silent_since.is_some_and(|since| now.saturating_sub(since) >= FORGET_AFTER_MS);
+    founded_elsewhere || silent
+}
+
+/// The organizations this device may forget on its own now (`may_forget`).
+pub(crate) fn forgettable_here<R: Runtime>(
+    app: &AppHandle<R>,
+    hub: Option<&str>,
+) -> Result<HashSet<String>, TeamError> {
+    let state = app.state::<TeamState>();
+    let device = state.device()?;
+    let listed = device
+        .organizations
+        .list()
+        .map_err(|_| TeamError::code(UNAVAILABLE))?;
+    let now = now_ms();
+    Ok(listed
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|kept| may_forget(kept.joined(), device.client.silent_since(kept), hub, now))
+        .map(|kept| kept.joined().organization.as_str().to_owned())
+        .collect())
+}
+
+/// Forgets this device's record of `organization`, its keys and what this
+/// app held of it, when it may (`may_forget`) and the person confirmed it
+/// where no page can answer: the system's prompt, or a native dialog that
+/// says the workspace may still exist for the others in it. Nothing is
+/// sent anywhere. Blocks while they are asked: call it off the runtime.
+pub(crate) fn forget_stranded<R: Runtime>(
+    app: &AppHandle<R>,
+    organization: &OrgId,
+    hub: Option<&str>,
+) -> Result<(), TeamError> {
+    let state = app.state::<TeamState>();
+    let _flight = state.take_off(organization)?;
+    let device = state.device()?;
+    let kept = device.kept(organization.as_str())?;
+    if !may_forget(
+        kept.joined(),
+        device.client.silent_since(&kept),
+        hub,
+        now_ms(),
+    ) {
+        return Err(TeamError::code(NOT_ALLOWED));
+    }
+    let joined = kept.joined();
+    let class = Class::named(&joined.keystore_class).ok_or(TeamError::code(UNAVAILABLE))?;
+    let request = Request {
+        organization: &joined.organization,
+        workspace: &joined.name,
+        action: presence::Action::Forget,
+    };
+    presence::confirm(class, &request, &*device.client.native).map_err(not_confirmed)?;
+    device.client.forget(&kept).map_err(TeamError::from)
+}
+
 /// A hosting request this computer's hub did not do, by why.
 const HOSTING_FAILED: &str = "team_hosting_failed";
 
@@ -2062,15 +2137,6 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         | Command::Unsupported => false,
     };
     persons.then(|| command.requires())
-}
-
-/// The time now, as the person's clock says it.
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| {
-            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-        })
 }
 
 /// The generation of the page a window has now, from the app's one page

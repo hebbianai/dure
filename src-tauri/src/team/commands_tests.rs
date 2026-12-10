@@ -1613,3 +1613,38 @@ fn a_delete_here_forgets_only_what_this_device_founded_at_this_hub() {
     assert!(!founded_at(&joined, Some("SHA256:another-hub")));
     assert!(!founded_at(&joined, None));
 }
+
+/// A workspace this device can't manage any more may be forgotten here:
+/// one founded at another hub identity at once, any other only after its
+/// host has not answered for a week, so a host briefly down invites no
+/// wipe.
+#[test]
+fn a_workspace_may_be_forgotten_here_only_once_it_can_t_be_managed() {
+    const DAY: u64 = 24 * 60 * 60 * 1000;
+    let organization = Organization::new();
+    let joined = organization.member.kept.joined().clone();
+    let this_hub = joined.host.fingerprint.clone();
+    let now = 30 * DAY;
+    // Joined, its host answering or silent for less than a week: not yet.
+    assert!(!may_forget(&joined, None, Some(&this_hub), now));
+    assert!(!may_forget(
+        &joined,
+        Some(now - 6 * DAY),
+        Some(&this_hub),
+        now
+    ));
+    // Silent for a week: yes.
+    assert!(may_forget(
+        &joined,
+        Some(now - 7 * DAY),
+        Some(&this_hub),
+        now
+    ));
+    // Founded here, at this hub: not on its own; at another hub: at once.
+    let mut founded = joined.clone();
+    founded.root_key = founded.person_key;
+    assert!(!may_forget(&founded, None, Some(&this_hub), now));
+    assert!(may_forget(&founded, None, Some("SHA256:another-hub"), now));
+    // Where this hub can't say what it is, only the silence counts.
+    assert!(!may_forget(&founded, None, None, now));
+}

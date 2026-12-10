@@ -64,6 +64,9 @@ pub(super) enum Note {
     /// A leave this device signed, under the record's id, until the host
     /// took it and the organization is gone here.
     Leaving,
+    /// Since when the host has not answered, under the record's id: noted
+    /// at the first silence after an answer, and dropped at the next answer.
+    Silent,
 }
 
 /// A note held by the work it notes: while held, nothing settles it, in
@@ -85,6 +88,7 @@ impl Note {
         match self {
             Self::Founding => "founding",
             Self::Leaving => "leaving",
+            Self::Silent => "silent",
         }
     }
 }

@@ -28,7 +28,8 @@ use super::command::{Attested, Sender};
 use super::keys::{KeysError, OrganizationKeys};
 use super::management::{Management, NotManaged, SealedState, Workspace};
 use super::membership::Followed;
-use super::record::{Joined, Kept, Organizations, Progress, RecordError};
+use super::now_ms;
+use super::record::{Joined, Kept, Note, Organizations, Progress, RecordError};
 
 /// Signs the hello of one call over the session's exported value. The hub
 /// client calls it last, just before the hello goes out.
@@ -535,22 +536,51 @@ impl DeviceClient {
         // Without a signed hello nothing went out, and there is nothing to
         // count.
         let Some(hello) = sent else {
+            // Nothing went out: the host could not be reached to ask.
+            if called.ended.is_err() {
+                self.heard(kept, false);
+            }
             let error = called
                 .ended
                 .map_or_else(ClientError::Hub, |_| ClientError::Frame);
             return Err(error.into());
         };
         let Some(count) = called.opened.as_deref().and_then(open_count) else {
+            self.heard(kept, false);
             self.counts().entry(kept).uses.unanswered(hello);
             let error = called.ended.map_or_else(ended_by, |_| ClientError::Frame);
             return Err(error.into());
         };
         let key_use = self.opened(kept, hello, count);
+        self.heard(kept, true);
         let ended = called.ended.map_err(|error| Failed {
             error: ended_by(error),
             key_use: Some(key_use),
         })?;
         Ok((ended, key_use))
+    }
+
+    /// Whether the host answered this call. The first silence after an
+    /// answer is noted with when it began, and an answer drops the note:
+    /// written only when that changes. It only says since when the host has
+    /// not answered; it decides nothing by itself.
+    fn heard(&self, kept: &Kept, answered: bool) {
+        let noted = self.organizations.noted(Note::Silent, kept.id());
+        if answered && noted {
+            let _ = self.organizations.unnote(Note::Silent, kept.id());
+        } else if !answered && !noted {
+            let now = now_ms().to_string();
+            let _ = self
+                .organizations
+                .note(Note::Silent, kept.id(), now.as_bytes());
+        }
+    }
+
+    /// Since when, in ms, the host of `kept` has not answered, as noted.
+    pub(super) fn silent_since(&self, kept: &Kept) -> Option<u64> {
+        let notes = self.organizations.notes(Note::Silent);
+        let (_, body) = notes.into_iter().find(|(id, _)| id == kept.id())?;
+        std::str::from_utf8(&body).ok()?.trim().parse().ok()
     }
 
     /// A hello is about to go out: counted, and saved before it does. One

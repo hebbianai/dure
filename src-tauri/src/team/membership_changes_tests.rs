@@ -312,3 +312,40 @@ fn a_device_the_log_removed_signs_no_change() {
     // The log was read on, and nothing was asked of the host after it.
     assert_eq!(sent(&host).len(), 1);
 }
+
+/// A host that does not answer is noted silent from the first time, and
+/// its next answer drops the note: what says since when it has been.
+#[test]
+fn a_silent_host_is_noted_from_its_first_silence_until_it_answers() {
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    assert_eq!(client.silent_since(kept), None);
+    host.then(unreachable());
+    client.follow(kept).unwrap_err();
+    let since = client.silent_since(kept).unwrap();
+    // Silent again: still since the first time.
+    host.then(unreachable());
+    client.follow(kept).unwrap_err();
+    assert_eq!(client.silent_since(kept), Some(since));
+    host.then(opens(2, page(&[])));
+    client.follow(kept).unwrap();
+    assert_eq!(client.silent_since(kept), None);
+}
+
+/// Forgetting drops this device's record, keys and memory of the
+/// organization, and what was noted of it, sending nothing.
+#[test]
+fn a_forgotten_workspace_leaves_nothing_here_and_sends_nothing() {
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    host.seen();
+    let kept = &organization.member.kept;
+    host.then(unreachable());
+    client.follow(kept).unwrap_err();
+    host.seen();
+    client.forget(kept).unwrap();
+    assert!(kept_now(&client, &organization).is_none());
+    assert_eq!(client.silent_since(kept), None);
+    assert!(host.seen().is_empty());
+}

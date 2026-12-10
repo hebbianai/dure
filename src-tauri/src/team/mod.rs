@@ -32,9 +32,9 @@ mod watch;
 
 pub use client::{Answered, ClientError, DeviceClient};
 pub use command::Attested;
+pub use join_record::AnsweredJoin;
 pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
-pub use join_record::AnsweredJoin;
 pub use management::{Management, ModeratedMessage, NotManaged, SealedState};
 pub use membership::{Person, Reading, Why};
 pub use messages::{Checked, Shown, Target};
@@ -45,6 +45,15 @@ pub use watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
 
 /// A lock, also after a thread that held it panicked: what it guards is
 /// kept whole by each writer.
+/// The time now, as the person's clock says it.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()

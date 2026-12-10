@@ -2231,6 +2231,8 @@ pub fn run() {
             hub::team_commands::hub_team_create,
             hub::team_commands::hub_team_delete,
             hub::team_commands::hub_team_list,
+            hub::team_commands::hub_team_forgettable,
+            hub::team_commands::hub_team_forget,
             hub::commands::hub_device_revoke,
             hub::commands::hub_push_agent_notification,
             hub::commands::hub_pairing_offer,
