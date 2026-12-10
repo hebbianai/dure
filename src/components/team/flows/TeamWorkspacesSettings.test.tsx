@@ -457,6 +457,17 @@ describe("Settings → Mobile's Start over", () => {
 		);
 	});
 
+	it("offers to create or join a workspace where there is none yet, the only way in", () => {
+		show(snapshot({ workspaces: [], hosted: [] }));
+		expect(screen.getByText(t("team.flows.settings.empty"))).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("team.flows.start.create") }));
+		// Settings closes first: the flow is a dialog of its own.
+		expect(onClose).toHaveBeenCalled();
+		expect(useTeamFlowsView.getState().dialog).toMatchObject({ kind: "create" });
+		fireEvent.click(screen.getByRole("button", { name: t("team.flows.start.join") }));
+		expect(useTeamFlowsView.getState().dialog).toMatchObject({ kind: "join" });
+	});
+
 	it("says nothing more where no team source is mounted or nothing is hosted", () => {
 		render(<PhoneConnectionNotice notice={broken} />);
 		fireEvent.click(

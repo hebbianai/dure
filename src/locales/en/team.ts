@@ -231,7 +231,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.flows.menu.settings": "Workspace settings…",
 	"team.flows.settings.title": "Workspaces",
 	"team.flows.settings.description": "Team workspaces this app is in, and the ones this computer hosts.",
-	"team.flows.settings.empty": "You aren't in a workspace yet. Create or join one from Channels.",
+	"team.flows.settings.empty": "You aren't in a workspace yet.",
 	"team.flows.settings.hostedHere": "Hosted on this computer",
 	"team.flows.settings.frozen": "Frozen",
 	"team.flows.settings.unavailable": "Can't be opened",

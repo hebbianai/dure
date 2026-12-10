@@ -230,7 +230,7 @@ export const team: Record<string, string> = {
 	"team.flows.menu.settings": "工作区设置…",
 	"team.flows.settings.title": "工作区",
 	"team.flows.settings.description": "此应用加入的团队工作区，以及这台电脑托管的工作区。",
-	"team.flows.settings.empty": "你还没有加入任何工作区。可以在频道中创建或加入。",
+	"team.flows.settings.empty": "你还没有加入任何工作区。",
 	"team.flows.settings.hostedHere": "托管在这台电脑上",
 	"team.flows.settings.frozen": "已冻结",
 	"team.flows.settings.unavailable": "无法打开",
