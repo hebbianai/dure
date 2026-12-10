@@ -12,6 +12,8 @@ mod client;
 mod command;
 pub(crate) mod commands;
 mod held;
+#[cfg(all(test, unix))]
+mod e2e_tests;
 pub(crate) mod hosting;
 mod join;
 mod join_record;

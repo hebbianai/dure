@@ -1425,6 +1425,7 @@ dependencies = [
  "dure-phone-hub",
  "dure-provider-adapter",
  "dure-provider-profile",
+ "dure-relay",
  "dure-session-runtime",
  "dure-source-control",
  "dure-team",
@@ -1643,6 +1644,17 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "dure-relay"
+version = "0.1.0"
+dependencies = [
+ "dure-hub-protocol",
+ "ring",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "serde",
 ]
 
 [[package]]

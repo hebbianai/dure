@@ -466,11 +466,12 @@ function scopesForKnownPath(path) {
     return ["team-qa"];
   }
   // The relay is a separately deployed service and no shipped product code
-  // links it. The phone hub, the hub client and the team scenarios do take it
-  // as a *dev*-dependency: they dial a real relay in their tests rather than
-  // a stand-in, so a change here can break any of those suites on its own.
+  // links it. The phone hub, the hub client, the team scenarios and the
+  // desktop's team end-to-end test do take it as a *dev*-dependency: they
+  // dial a real relay in their tests rather than a stand-in, so a change here
+  // can break any of those suites on its own.
   if (path.startsWith("crates/dure-relay/")) {
-    return ["app-core", "hub-client", "relay", "team-qa"];
+    return ["app-core", "desktop", "hub-client", "relay", "team-qa"];
   }
   // The feedback intake is a separately deployed service too, and unlike the
   // relay no crate takes it even as a dev-dependency — nothing in this
