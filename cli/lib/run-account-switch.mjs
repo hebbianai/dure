@@ -7,7 +7,8 @@ import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccoun
   selectRegisteredAccount } from "./registered-account-profiles.mjs";
 import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
 import { runRecoverySteps } from "./run-recovery.mjs";
-import { agentRuntimeRestartableClosedSource, agentRuntimeSourceUnavailableReason } from "./contracts/agent-runtime.mjs";
+import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSourceUnavailableReason,
+  sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { isSourceBusyRefusal, refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 /** Prepare an exact invocation of the existing UI/backend transition for the
@@ -54,6 +55,14 @@ export async function collectRunAccountSwitch({
   }
   const account = profile?.referenceId ?? requested;
   const credentialGeneration = profile?.credentialGeneration;
+  // A running source already on this login is kept as it is: the backend
+  // neither switches nor restarts it, so there is nothing to apply.
+  const unchanged = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ok: true,
+    state: "unchanged", execution: "not_needed", continuation: { resume: resumeCommand(run.agentId, backend),
+      status: statusCommand(run.agentId, backend) } };
+  if (!closed && sameAgentExecutionProfile(source.executionProfile, agentExecutionProfile(account, credentialGeneration))) {
+    return unchanged;
+  }
   // Read before the switch, which makes it a login an Agent ran on.
   const accountAgentRan = profile?.agentRan;
   const requestId = randomUUID();
@@ -66,7 +75,7 @@ export async function collectRunAccountSwitch({
     "--backend", backend.profile.id, "--json"];
   const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, ok: true, state: "preview", continuation: {
     requestId, start, retry: [...start],
-    status: ["runtime", "get", run.agentId, "--backend", backend.profile.id, "--json"],
+    status: statusCommand(run.agentId, backend),
   } };
   if (!confirmRestart) return prepared;
   const report = await collectAgentRuntimeCommand({
@@ -98,6 +107,9 @@ export async function collectRunAccountSwitch({
     return { ...prepared, ok: false, state: "unconfirmed", execution: "unconfirmed",
       error: { code: "account_switch_receipt_mismatch", message: "Inspect the retained status command; the requested conversation was not confirmed." } };
   }
+  // Every switch selects a new revision; the same one is the source the
+  // backend kept because it already used this login.
+  if (!closed && receipt.selectionRevision === sourceRevision) return { ...unchanged, result: report.result };
   const completed = { ...prepared, state: "completed", execution: "completed",
     conversationId: receipt.providerConversationRef ?? null, result: report.result };
   // The backend commits a Terminal target whose provider exited as it started,
@@ -125,6 +137,7 @@ export async function collectRunAccountSwitch({
 
 const resumeCommand = (agentId, backend) =>
   ["runs", "resume", agentId, "--confirm-restart", "--backend", backend.profile.id, "--json"];
+const statusCommand = (agentId, backend) => ["runtime", "get", agentId, "--backend", backend.profile.id, "--json"];
 
 /** Said when the selected account is one no Agent ran on through Dure yet:
  * its provider may open on a one-time notice that waits for a person. */
@@ -157,6 +170,10 @@ const NEXT_STEPS = {
   ],
   completed: (report) => report.restart
     ? ["The provider exited as it started on the new account; restarted the same conversation."] : [],
+  unchanged: (_report, reference) => [
+    "This Agent already uses this account, so nothing was switched or restarted.",
+    `To restart its provider on the same conversation: ${runCommandLine(reference, "resume", "--confirm-restart")}`,
+  ],
 };
 
 const switchCommandLine = (reference, account) =>

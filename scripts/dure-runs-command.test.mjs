@@ -740,8 +740,48 @@ describe("Run account switching", () => {
     expect(text).not.toContain("After an uncertain response");
   });
 
+  it.each([
+    ["a registered account", "work", { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" }],
+    ["the provider default", "default", { kind: "provider_default" }],
+  ])("says a switch to %s the Agent already uses changes nothing, and names resume", async (_label, account, profile) => {
+    for (const mode of ["native_cli", "structured_protocol"]) {
+      const f = accountFixture("claude", "local", mode);
+      f.runtime.receipt.executionProfile = profile;
+      for (const confirmRestart of [false, true]) {
+        const report = await collectRunsCommand({ ...f, opts: { ...f.opts, account, confirmRestart } });
+        expect(report).toMatchObject({ ok: true, accountSwitch: { state: "unchanged", execution: "not_needed",
+          continuation: { resume: ["runs", "resume", f.entry.agentId, "--confirm-restart", "--backend", "local", "--json"] } } });
+        expect(report.accountSwitch.continuation).not.toHaveProperty("start");
+        expect(runsCommandExitCode(report)).toBe(0);
+        const text = formatRunsCommand(report);
+        expect(text).toContain("This Agent already uses this account, so nothing was switched or restarted.");
+        expect(text).toContain(`To restart its provider on the same conversation: dure runs resume ${f.entry.name} --confirm-restart`);
+        expect(text).not.toContain("Apply");
+      }
+      expect(f.requestBackend.mock.calls.map((c) => c[1].operation)).not.toContain("agent_runtime.transition");
+    }
+  });
+
+  it("reports a switch the backend kept as it was as unchanged, never completed", async () => {
+    // The observation named another login, but by the time the backend
+    // admitted the switch the Agent already used this one: it kept the same
+    // selection, so nothing restarted.
+    const f = accountFixture("claude", "local", "structured_protocol");
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => request.operation === "agent_runtime.transition"
+      ? { result: { schemaVersion: 1, receipt: { ...f.runtime.receipt, selectionRevision: 1,
+        executionProfile: request.body.targetExecutionProfile } } }
+      : answer(profile, request));
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "unchanged", execution: "not_needed",
+      result: { receipt: { selectionRevision: 1 } } } });
+    expect(formatRunsCommand(report)).not.toContain("(completed)");
+  });
+
   it("switches explicitly to provider default without looking up another personal account", async () => {
     const f = accountFixture();
+    f.runtime.receipt.executionProfile = { kind: "credential_reference", reference_id: "work",
+      credential_generation: "generation-2" };
     const report = await collectRunsCommand({ ...f, opts: { ...f.opts, account: "default", confirmRestart: true } });
     expect(report.ok).toBe(true);
     expect(f.requestBackend).toHaveBeenCalledTimes(3);

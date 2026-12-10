@@ -176,7 +176,9 @@ by name, `project/name`, Session ID or Agent ID from `dure ls`. A Session ID als
 through the backend after the app lost its Agent list: `dure ls --alive`, then
 `dure runs open <session-id> --space ID` reattaches that live Session to a pane
 without restarting it. A closed, stopped Agent
-restarts with the selected account and its retained conversation. An ambiguous
+restarts with the selected account and its retained conversation. A switch to
+the account the Agent already uses changes nothing (`unchanged`); restart its
+provider with `dure runs resume NAME --confirm-restart` instead. An ambiguous
 name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
