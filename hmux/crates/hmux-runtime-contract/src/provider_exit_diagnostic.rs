@@ -3,10 +3,12 @@
 //! The Host names one private file per provider launch in
 //! [`HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV`]. A provider that runs another
 //! program, such as Dure's Claude relay, leaves one JSON
-//! [`ProviderExitDiagnostic`] there with [`leave_provider_exit_diagnostic`]
-//! before it exits. The Host reads it once after the provider has exited and
-//! keeps it only with the session's recorded failure.
+//! [`ProviderExitDiagnostic`](hmux_session_protocol::exit::ProviderExitDiagnostic)
+//! there with `leave_provider_exit_diagnostic` before it exits. The Host reads
+//! it once after the provider has exited and keeps it only with the session's
+//! recorded failure.
 
+#[cfg(unix)]
 use hmux_session_protocol::exit::ProviderExitDiagnostic;
 
 /// The path of a managed provider's private file for its exit diagnostic.
