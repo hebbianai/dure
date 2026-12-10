@@ -390,12 +390,14 @@ impl PhoneHubService {
     /// its session now: the agent is then the hub's own, and the watch decides
     /// (design 4.1). The pass is waited for no longer than its probe's budget,
     /// and on any failure the screen's alert goes on: a missed hold costs at
-    /// most a duplicate, while a lost alert costs the person.
+    /// most a duplicate, while a lost alert costs the person. So it does
+    /// while the watch owes some agent a first look that would record the
+    /// alert's wait without telling it.
     async fn found_here(&self, owner: &AlertOwner, alert: &Alert) -> bool {
         let Some(subject) = &alert.about else {
             return false;
         };
-        if !owner.watch_runs() || owner.decides_for(alert) {
+        if !owner.watch_runs() || owner.decides_for(alert) || owner.owes_first_looks() {
             return false;
         }
         self.nudges.here(subject.key.as_str()).await == Some(true)

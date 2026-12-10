@@ -118,6 +118,13 @@ pub(crate) trait HostReader: Send {
     fn reads_between(&mut self, _state: &ServiceState, _between: Between) -> bool {
         false
     }
+
+    /// Whether this reader may read again, between two passes, the Agents
+    /// it read working. The pass keeps them for the quick pace only for
+    /// such a reader, so with none it never wakes for one.
+    fn reads_working(&self) -> bool {
+        false
+    }
 }
 
 /// Asks the pass to read Agents between two passes, by the Hmux session
@@ -466,7 +473,8 @@ impl HostPass {
 
     /// Probes `targets` in batches and hands each reading to the readers that
     /// asked for its Agent. Keeps the Agents read working for the quick pace,
-    /// and returns the sessions a Host answered for.
+    /// for the readers that read them so, and returns the sessions a Host
+    /// answered for.
     async fn read_targets(
         &mut self,
         state: &ServiceState,
@@ -487,8 +495,18 @@ impl HostPass {
                 }
                 self.working
                     .retain(|working| working.agent_id != target.agent_id);
-                if reading.working() {
-                    self.working.push(target.clone());
+                let pacing = target
+                    .readers
+                    .iter()
+                    .copied()
+                    .filter(|&index| readers[index].reads_working())
+                    .collect::<Vec<_>>();
+                if reading.working() && !pacing.is_empty() {
+                    self.working.push(Target {
+                        agent_id: target.agent_id.clone(),
+                        authority: target.authority.clone(),
+                        readers: pacing,
+                    });
                 }
                 answered.insert(target.authority.binding.session_id.clone());
             }

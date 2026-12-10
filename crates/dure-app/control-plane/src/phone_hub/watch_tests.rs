@@ -1150,6 +1150,27 @@ async fn the_screens_alert_about_a_new_agent_here_is_held_and_the_watch_raises()
     assert_eq!(watched.hosts.probes(), [["a"]]);
 }
 
+/// While the watch owes an agent its first look on a new home, which records
+/// what it reads without telling it, the screen's alert about that agent goes
+/// out unread: held, it would be lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screens_alert_goes_out_while_the_watch_owes_its_agent_a_first_look() {
+    let mut watched = Watched::hosting().await;
+    watched.phone("aa", PushPreference::All);
+    watched.hosts.add("a", OTHER).await;
+    // The first pass on a new home finds a's Host silent: a is owed it.
+    assert_eq!(watched.pass().await, []);
+    watched.hosts.probes();
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    watched
+        .alert_as_the_loop_reads(screen_alert("a-session", "desktop:a:attention-1"))
+        .await;
+    assert_eq!(watched.pushes.take(), [screens("desktop:a:attention-1")]);
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+    // The first look records the wait the screen told: nothing twice.
+    assert_eq!(watched.pass().await, []);
+}
+
 /// The screen's alert about a session no Host of this computer answers for
 /// goes out: an agent of this backend whose Host is silent, and a session
 /// that is no agent of this backend at all, which costs no probe. A "not

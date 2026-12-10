@@ -258,6 +258,10 @@ impl HostReader for AlertWatch {
         self.behind.store(true, Ordering::Release);
         true
     }
+
+    fn reads_working(&self) -> bool {
+        self.runs
+    }
 }
 
 /// The watch's task.

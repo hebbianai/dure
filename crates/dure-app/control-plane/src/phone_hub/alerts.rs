@@ -583,6 +583,13 @@ impl AlertOwner {
         self.state().watched.is_some()
     }
 
+    /// Whether the watch still owes some agent a first look that is not
+    /// compared with the record: one that records a wait, or a turn, without
+    /// telling it.
+    pub(crate) fn owes_first_looks(&self) -> bool {
+        !self.state().look.owes_nothing()
+    }
+
     /// The watch stopped: the screen's alerts go out again.
     pub(crate) fn watch_stops(&self) {
         self.state().watched = None;

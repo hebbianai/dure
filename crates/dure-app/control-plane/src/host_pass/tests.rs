@@ -365,6 +365,10 @@ impl HostReader for Recorder {
     fn reads_between(&mut self, _: &ServiceState, _: Between) -> bool {
         self.between
     }
+
+    fn reads_working(&self) -> bool {
+        self.between
+    }
 }
 
 fn names(names: &[&str]) -> Vec<String> {
@@ -682,4 +686,22 @@ async fn the_loop_reads_a_nudged_agent_at_once_and_the_working_ones_at_the_quick
         hosts.probes(),
         vec![names(&["a", "b"]), names(&["b"]), names(&["a"])]
     );
+}
+
+/// A working Agent is kept for the quick pace only for a reader that reads
+/// between passes: with none, as while the watch does not run, the loop
+/// never wakes for it.
+#[tokio::test]
+async fn no_working_agent_is_kept_without_a_reader_that_reads_it_between() {
+    let mut hosts = FakeHosts::new().await;
+    hosts.add("a", OTHER).await;
+    hosts.show("a", working());
+    let mut recovery = Recorder::widening();
+    let mut pass = HostPass::default();
+    pass.read(&hosts.state, &mut [&mut recovery as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    assert_eq!(recovery.last(), (true, names(&["a"])));
+    assert!(pass.working.is_empty());
 }
