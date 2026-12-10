@@ -196,7 +196,9 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 		tryAllAgain: (organization) => store.tryAllAgain(organization),
 		openDirectMessage: async (organization, principal) => {
 			const via = await store.sharedConversation(organization, principal);
-			if (!via) return { taken: false, notice: { reason: "not_shared" } };
+			if (via === undefined) return { taken: false, notice: { reason: "not_shared" } };
+			// A members read was refused: that is why, not that none is shared.
+			if (typeof via !== "string") return { taken: false, notice: via.refused };
 			const outcome = await store.send(organization, { do: "open_dm", with: principal, via });
 			return outcome.taken && outcome.conversation
 				? { taken: true, conversation: outcome.conversation }
