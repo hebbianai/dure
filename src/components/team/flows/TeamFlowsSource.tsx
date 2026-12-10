@@ -97,8 +97,11 @@ export function TeamFlowsSource({
 		[joined, hosting, workspaces],
 	);
 	const source = useMemo(
-		() => (snapshot && actions ? { snapshot, actions } : undefined),
-		[snapshot, actions],
+		() =>
+			snapshot && actions && join
+				? { snapshot, actions, followWaiting: join.followWaiting }
+				: undefined,
+		[snapshot, actions, join],
 	);
 	if (!source) return children;
 	return <TeamFlowsProvider source={source}>{children}</TeamFlowsProvider>;

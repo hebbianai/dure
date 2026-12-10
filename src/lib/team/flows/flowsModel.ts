@@ -238,4 +238,8 @@ export interface TeamFlowsActions {
 export interface TeamFlowsSource {
 	snapshot: TeamFlowsSnapshot;
 	actions: TeamFlowsActions;
+	/** Reads who waits under this person's invites in `organization` again
+	 * and again, while a screen shows them; the returned function stops it.
+	 * A source with no host to ask has none. */
+	followWaiting?(organization: OrganizationId): () => void;
 }

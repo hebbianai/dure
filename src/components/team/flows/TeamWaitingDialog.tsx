@@ -6,6 +6,7 @@ import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { TeamFlowDialog } from "@/components/team/flows/TeamFlowDialog";
 import {
 	useFlowRequest,
+	useFollowWaiting,
 	useTeamFlows,
 } from "@/components/team/flows/TeamFlowsContext";
 import { Button, ConfirmationButton } from "@/components/ui/button";
@@ -137,6 +138,7 @@ export function TeamWaitingDialog({
 }) {
 	const channels = useTeamChannels().snapshot;
 	const { snapshot } = useTeamFlows();
+	useFollowWaiting(organization);
 	const close = useTeamFlowsView((view) => view.close);
 	const [admitted, setAdmitted] = useState<Admitted>();
 	const waiting = waitingInOrder(snapshot.waiting.get(organization) ?? []);

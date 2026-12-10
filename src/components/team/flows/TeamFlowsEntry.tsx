@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
-import { useTeamFlows } from "@/components/team/flows/TeamFlowsContext";
+import { useFollowWaiting, useTeamFlows } from "@/components/team/flows/TeamFlowsContext";
 import { TeamCreateDialog } from "@/components/team/flows/TeamCreateDialog";
 import { TeamInviteDialog } from "@/components/team/flows/TeamInviteDialog";
 import { TeamJoinDialog } from "@/components/team/flows/TeamJoinDialog";
@@ -101,6 +101,12 @@ export function TeamFlowsRows() {
 	const { snapshot } = useTeamFlows();
 	const { organization } = useChannelsSelection();
 	const open = useTeamFlowsView((view) => view.open);
+	// Only an owner who manages it has anyone waiting on them there.
+	const owns = snapshot.workspaces.some(
+		(workspace) =>
+			workspace.id === organization?.id && workspace.role === "owner" && workspace.manages,
+	);
+	useFollowWaiting(owns ? organization?.id : undefined);
 	const waiting = organization
 		? (snapshot.waiting.get(organization.id) ?? [])
 		: [];
