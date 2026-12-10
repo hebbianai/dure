@@ -487,6 +487,17 @@ impl TeamError {
         Self::code(UNREACHABLE)
     }
 
+    /// The hub refused, with the core's refusal it answered (shown as any
+    /// refusal is), when it reads as one.
+    pub(crate) fn refused_by_hub(refusal: &Value) -> Self {
+        Self {
+            refusal: serde_json::from_value::<Refusal>(refusal.clone())
+                .ok()
+                .map(|refusal| shown(&refusal)),
+            ..Self::code(REFUSED)
+        }
+    }
+
     fn code(code: &'static str) -> Self {
         Self {
             code,
@@ -1222,17 +1233,36 @@ pub(crate) fn found_here<R: Runtime>(
         }),
         // At the system's prompt, as any change the person confirms.
         Err(NotFounded::Seal(error)) => Err(TeamError::from(Failed::from(error))),
-        Err(NotFounded::Hub(HostingError::Refused(refusal))) => Err(TeamError {
-            refusal: serde_json::from_value::<Refusal>(refusal)
-                .ok()
-                .map(|refusal| shown(&refusal)),
-            ..TeamError::code(REFUSED)
-        }),
+        Err(NotFounded::Hub(HostingError::Refused(refusal))) => {
+            Err(TeamError::refused_by_hub(&refusal))
+        }
         Err(NotFounded::Hub(HostingError::Hub(_))) => Err(TeamError::code(UNREACHABLE)),
         Err(NotFounded::Late | NotFounded::Kept | NotFounded::Answer) => {
             Err(TeamError::code(NOT_FOUNDED))
         }
     }
+}
+
+/// Forgets this device's record of `organization` and its keys, when it
+/// keeps one: what deleting an organization this computer hosted leaves
+/// behind here. Nothing kept: nothing to forget.
+pub(crate) fn forget_here<R: Runtime>(
+    app: &AppHandle<R>,
+    organization: &OrgId,
+) -> Result<(), TeamError> {
+    let state = app.state::<TeamState>();
+    let device = state.device()?;
+    let kept = device
+        .organizations
+        .find(organization)
+        .map_err(|_| TeamError::code(UNAVAILABLE))?;
+    if let Some(kept) = kept {
+        device
+            .organizations
+            .forget(&kept)
+            .map_err(|_| TeamError::code(UNAVAILABLE))?;
+    }
+    Ok(())
 }
 
 /// Resets this app's memory of `organization`, while it does not hold, once
