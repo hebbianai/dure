@@ -158,6 +158,8 @@ objc2-user-notifications = "0.3.2"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+# The team space's end-to-end test runs a relay of its own (team/e2e_tests.rs).
+dure-relay = { path = "../crates/dure-relay" }
 
 [target.'cfg(unix)'.dev-dependencies]
 hmux-host = { path = "../hmux/crates/hmux-host", default-features = false }
