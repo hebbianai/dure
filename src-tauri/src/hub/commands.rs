@@ -352,9 +352,22 @@ pub async fn hub_team_create(
     .map_err(|_| crate::team::commands::TeamError::unreachable())?
 }
 
+/// Whether the hub's answer to a delete leaves nothing of the organization
+/// hosted there. One it hosts no more counts, so that what this device
+/// keeps of it can always go; anything else keeps it here.
+fn deleted_there(answer: &Result<serde_json::Value, super::backend_hub::BackendHubError>) -> bool {
+    match answer {
+        Ok(_) => true,
+        Err(super::backend_hub::BackendHubError::Failed { code, .. }) => {
+            code == "team_organization_unknown"
+        }
+        Err(_) => false,
+    }
+}
+
 /// Deletes a team organization this computer's backend hosts, once the
-/// person confirmed it in the window, and forgets this device's record and
-/// keys for it.
+/// person confirmed it in the window, and then forgets this device's
+/// record and keys for it: also when the hub no longer hosts it.
 #[tauri::command]
 pub async fn hub_team_delete(
     app: tauri::AppHandle,
@@ -366,16 +379,14 @@ pub async fn hub_team_delete(
     let organization =
         dure_team::id::OrgId::new(organization).map_err(|_| TeamError::unreachable())?;
     let hub = super::backend_hub::BackendHub::local(&app).map_err(|_| TeamError::unreachable())?;
-    let answer = hub
+    let deleted = hub
         .team(
             "phone_hub.team_delete",
             serde_json::json!({ "schemaVersion": 1, "organizationId": organization }),
         )
-        .await
-        .map_err(|_| TeamError::unreachable())?;
-    // Refused: still hosted, so this device keeps what it has of it.
-    if let Some(refusal) = answer.get("refused") {
-        return Err(TeamError::refused_by_hub(refusal));
+        .await;
+    if !deleted_there(&deleted) {
+        return Err(TeamError::unreachable());
     }
     tauri::async_runtime::spawn_blocking(move || {
         crate::team::commands::forget_here(&app, &organization)
@@ -571,6 +582,27 @@ mod tests {
 
     /// The screen's reply crosses the window boundary as the TypeScript bridge
     /// writes it, and a reading outside 0–100 is clamped rather than wrapped.
+    #[test]
+    fn a_delete_leaves_this_device_s_copy_only_once_nothing_is_hosted() {
+        use super::super::backend_hub::BackendHubError;
+        let failed = |code: &str| {
+            Err(BackendHubError::Failed {
+                code: code.into(),
+                message: String::new(),
+            })
+        };
+        assert!(deleted_there(&Ok(
+            serde_json::json!({ "schemaVersion": 1 })
+        )));
+        assert!(deleted_there(&failed("team_organization_unknown")));
+        assert!(!deleted_there(&failed(
+            "team_organization_unavailable: store"
+        )));
+        assert!(!deleted_there(&failed("phone_hub_failed")));
+        assert!(!deleted_there(&Err(BackendHubError::NotHosted)));
+        assert!(!deleted_there(&Err(BackendHubError::Unsupported)));
+    }
+
     #[test]
     fn the_account_reply_survives_the_window_boundary() {
         let reply: HubSessionAccountReply = serde_json::from_value(serde_json::json!({

@@ -491,7 +491,7 @@ impl TeamError {
 
     /// The hub refused, with the core's refusal it answered (shown as any
     /// refusal is), when it reads as one.
-    pub(crate) fn refused_by_hub(refusal: &Value) -> Self {
+    fn refused_by_hub(refusal: &Value) -> Self {
         Self {
             refusal: serde_json::from_value::<Refusal>(refusal.clone())
                 .ok()
