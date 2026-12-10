@@ -534,8 +534,13 @@ describe("the store's reads and the watch together", () => {
 		host.restartLog("org-studio");
 		// The gap's re-read asks for its own list, held too.
 		await vi.waitFor(() => expect(held).toHaveLength(2));
+		// A post after the gap, before either list landed: kept over the
+		// older list, which it came after.
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "since", mentions: [], clientId: "s" });
+		await new Promise((resume) => setTimeout(resume, 10));
 		held[0]();
 		await vi.waitFor(() => expect(workspace()?.listed.has("cnv-design")).toBe(true));
+		expect(workspace()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(3);
 		held[1]();
 		await started;
 		await vi.waitFor(() => expect(workspace()?.stale).toBe(false));
@@ -562,6 +567,23 @@ describe("the store's reads and the watch together", () => {
 		await new Promise((resume) => setTimeout(resume, 50));
 		expect(timelines).toBe(1);
 		store.stop();
+	});
+
+	it("shows the conversations a host listed even when it does not page through to the end", async () => {
+		const host = createFakeTeamHost(seed());
+		const looping: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				const answer = await host.client.query(organization, query);
+				// Always the same next page.
+				return query.read === "conversations" && "answer" in answer && answer.answer === "conversations"
+					? { ...answer, next: "cnv-design" }
+					: answer;
+			},
+		};
+		const store = createTeamClientStore(looping, { visibility: windowShown().visibility });
+		await store.start();
+		expect(store.getState().workspaces.get("org-studio")?.listed.has("cnv-design")).toBe(true);
 	});
 
 	it("asks a read the device client was too busy for again, a moment later", async () => {

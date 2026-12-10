@@ -219,12 +219,15 @@ export function createTeamClientStore(
 		if ("refused" in answer && answer.refused.reason === "removed") void store.refresh();
 		if (!("refused" in answer)) {
 			const watch = watching.get(organization);
-			// After a gap what is shown is read again: the re-read that the
-			// gap started follows this one.
-			const since =
-				watch && watch.epoch === epoch
-					? watch.recent.filter((entry) => entry.at > at).map((entry) => entry.event)
-					: [];
+			// What came after it was asked; for a read asked before the latest
+			// gap, everything since that gap (all the watch keeps), so it
+			// never undoes what came since. The re-read the gap started
+			// follows it all the same.
+			const since = !watch
+				? []
+				: (watch.epoch === epoch ? watch.recent.filter((entry) => entry.at > at) : watch.recent).map(
+						(entry) => entry.event,
+					);
 			let due: ReturnType<typeof followUps> | undefined;
 			update(organization, (held) => {
 				const taken = withAnswer(held, answer, asked);
@@ -277,7 +280,12 @@ export function createTeamClientStore(
 			if (answer.next === after) break;
 			after = answer.next;
 		}
-		return { refused: { reason: "unreadable" } };
+		// Cut off before its end (past the pages read, or a host that does
+		// not go on): what was read is added, and nothing known is dropped.
+		const read: TeamAnswer = { answer: "conversations", items };
+		if (mine < order.applied) return read;
+		order.applied = mine;
+		return answered(organization, read, { read: "conversations", replace: false }, when);
 	};
 	const readGrants = (organization: OrganizationId, conversation: ConversationId) =>
 		read(
@@ -379,7 +387,8 @@ export function createTeamClientStore(
 					return;
 				}
 				if (!reached) {
-					await new Promise((resume) => setTimeout(resume, spread(Math.max(wait, waitMs))));
+					const pause = Math.min(MAX_BUSY_MS, spread(Math.max(wait, waitMs)));
+					await new Promise((resume) => setTimeout(resume, pause));
 					wait = Math.min(wait * 2, MAX_RETRY_MS);
 				}
 			}
@@ -749,7 +758,7 @@ export function createTeamClientStore(
 					after = answer.next;
 				}
 			}
-			return refused;
+			return known() ?? refused;
 		},
 		/** Reads the messages before the oldest one held. */
 		async older(organization: OrganizationId, conversation: ConversationId) {
