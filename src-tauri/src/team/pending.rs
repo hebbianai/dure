@@ -275,7 +275,7 @@ pub(super) fn revision_of(command: &Command) -> u64 {
 
 /// How a refusal bears on a change kept.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Refused {
+pub(super) enum Refused {
     /// It says nothing of the change: busy, limited, frozen, low on disk.
     /// The change stays kept.
     Unjudged,
@@ -285,7 +285,7 @@ enum Refused {
     Judged,
 }
 
-fn bearing(document: &Value) -> Refused {
+pub(super) fn bearing(document: &Value) -> Refused {
     match document.get("refused").and_then(Value::as_str) {
         Some("busy" | "limited" | "frozen" | "disk_low") => Refused::Unjudged,
         Some("revoked") => Refused::Revoked,

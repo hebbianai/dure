@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 
 use dure_team::host::{Answer, Hello, Query, Refusal};
 use dure_team::identity::{
-    Broken, DeviceCertificate, LogEntry, LogHead, Membership, MembershipLog, PersonRef, PublicKey,
-    Seen, Trust, Use,
+    Broken, DeviceCertificate, Gone, LogEntry, LogHead, Membership, MembershipLog, PersonRef,
+    PublicKey, Seen, Trust, Use,
 };
 use serde_json::Value;
 
@@ -28,7 +28,7 @@ use super::keys::OrganizationKeys;
 use super::lock;
 use super::management::SealedState;
 use super::reading::heard;
-use super::record::{Joined, Kept};
+use super::record::{Joined, Kept, Note};
 
 /// The most entries asked for at a time (D0 9.5 bounds the page).
 const PAGE: usize = 50;
@@ -228,7 +228,7 @@ impl DeviceClient {
             log: &followed.log,
             keys: &keys,
         };
-        let mut removed = trust.was_removed(&me);
+        let mut removed = trust.was_removed(&me) || self.left_in(kept, &followed.log, &me);
         let mut conflict = false;
         if let Some(proof) = read.proof.as_ref().filter(|_| !removed) {
             let in_log = proof
@@ -299,7 +299,8 @@ impl DeviceClient {
                 log: &log,
                 keys: &keys,
             }
-            .was_removed(&me);
+            .was_removed(&me)
+                || self.left_in(kept, &log, &me);
             followed.log = log;
             if removed {
                 let seen = followed.log.seen().clone();
@@ -567,6 +568,16 @@ impl DeviceClient {
         }));
         logs.insert(kept.id().to_owned(), Arc::clone(&followed));
         Ok(followed)
+    }
+
+    /// Whether `log` shows this person's own leave while this device keeps
+    /// the leave it signed noted: the host took it, and it ends here as a
+    /// removal does. Only then: a leave it once signed and no longer keeps
+    /// is no reason to drop anything (`Trust::was_removed`).
+    fn left_in(&self, kept: &Kept, log: &MembershipLog, me: &PersonRef) -> bool {
+        log.person(&me.principal).is_some_and(|logged| {
+            &logged.member.person() == me && matches!(logged.gone, Some(Gone::Left { .. }))
+        }) && self.organizations.noted(Note::Leaving, kept.id())
     }
 
     /// The organization is gone for this device by the person's own doing:

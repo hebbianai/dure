@@ -61,12 +61,16 @@ const MAX_NOTE_BYTES: u64 = 64 * 1024;
 pub(super) enum Note {
     /// A founding this device began and has not finished or undone.
     Founding,
+    /// A leave this device signed, under the record's id, until the host
+    /// took it and the organization is gone here.
+    Leaving,
 }
 
 impl Note {
     fn extension(self) -> &'static str {
         match self {
             Self::Founding => "founding",
+            Self::Leaving => "leaving",
         }
     }
 }
@@ -530,6 +534,18 @@ impl Organizations {
                 Some((id, body))
             })
             .collect()
+    }
+
+    /// Whether a record with the id `id` has a file, read or not. True where
+    /// that can't be told.
+    pub(super) fn has_record(&self, id: &str) -> bool {
+        self.ids()
+            .map_or(true, |ids| ids.iter().any(|kept| kept == id))
+    }
+
+    /// Whether a note of `kind` is kept under `id`.
+    pub(super) fn noted(&self, kind: Note, id: &str) -> bool {
+        is_id(id) && !absent(&self.note_path(kind, id)).unwrap_or(true)
     }
 
     /// Drops the note of `kind` under `id`, once what it was about is done.

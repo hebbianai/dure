@@ -2007,6 +2007,9 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
                 .spawn(move || {
                     if let Ok(device) = app.state::<TeamState>().device() {
                         let _ = device.organizations.tidy_at_start();
+                        // A leave the host took, or did not answer, before a
+                        // stop is finished, or sent again as it went.
+                        device.client.settle_leaves();
                     }
                 });
             Ok(())
