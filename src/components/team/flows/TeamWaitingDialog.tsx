@@ -60,11 +60,12 @@ function WaitingRow({
 			/>
 			<div className="grid min-w-0 flex-1 gap-1">
 				<div className="flex min-w-0 items-center gap-2">
+					{/* Whole, however long: the owner admits by them. */}
 					<div className="min-w-0 flex-1">
-						<p className="m-0 truncate text-sm font-medium text-sidebar-foreground">
+						<p className="m-0 break-words text-sm font-medium text-sidebar-foreground">
 							{join.displayName}
 						</p>
-						<p className="m-0 truncate text-meta text-muted-foreground">
+						<p className="m-0 break-words text-meta text-muted-foreground">
 							@{join.handle} · {t(inviteRoleLabel(join.role))}
 						</p>
 					</div>

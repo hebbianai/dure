@@ -671,6 +671,9 @@ describe("joining", () => {
 			});
 		});
 		expect(within(dialog()).getByText(t("team.notice.linkHeld"))).toBeTruthy();
+		// One paragraph, announced once: never inside the field's error line.
+		expect(dialog().querySelector("p p")).toBeNull();
+		expect(within(dialog()).queryByRole("alert")).toBeNull();
 		expect(
 			(
 				within(dialog()).getByRole("button", {

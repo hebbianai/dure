@@ -281,6 +281,32 @@ describe("the join half of the workspace flows", () => {
 		expect(calls.waiting).toHaveBeenCalledTimes(3);
 	});
 
+	it("keeps one reader when a window stops and follows again while a reading is out", async () => {
+		let release: (value: unknown) => void = () => {};
+		const answers: Array<Promise<unknown>> = [
+			new Promise((resolve) => {
+				release = resolve;
+			}),
+		];
+		const calls = scripted({
+			waiting: vi.fn(() => answers.shift() ?? Promise.resolve([])),
+		});
+		const clock = manualTimers();
+		const flows = createJoinFlows(calls, clock.timers);
+		// As a remount does: the first reading is still out when the next
+		// window follows.
+		const stop = flows.followWaiting("o-1");
+		stop();
+		flows.followWaiting("o-1");
+		await settle();
+		release([]);
+		await settle();
+		expect(clock.due.size).toBe(1);
+		await clock.tick();
+		expect(clock.due.size).toBe(1);
+		expect(calls.waiting).toHaveBeenCalledTimes(3);
+	});
+
 	it("lets only the newest reading land, and reads nothing more once disposed", async () => {
 		let release: (value: unknown) => void = () => {};
 		const slow = new Promise((resolve) => {
