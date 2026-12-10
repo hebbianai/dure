@@ -5,7 +5,9 @@
 //! every open terminal agent and raises, through the alert owner, what each
 //! reading is due to tell (`dure_phone_hub::attention`), under the person's
 //! rules. What it heard of each agent is kept in the owner's record, not
-//! here: a restart reads again and compares again.
+//! here: a restart reads again and compares again. The approval each
+//! reading holds is kept in memory alone, for the hub's catalog to serve
+//! while no screen is attached (`dure_phone_hub::watched_approvals`).
 //!
 //! The pass reads without waiting and raising waits for the push service, so
 //! the reader hands what it is given, in order, to a task of its own. While
@@ -36,6 +38,7 @@ use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Producer, Raised, Subj
 use dure_phone_hub::attention::{self, Episode, EpisodeKind, Heard, Reading};
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
 use dure_phone_hub::seats;
+use dure_phone_hub::watched_approvals::{self, WatchedApproval};
 use hmux_session_protocol::{AgentApprovalRequest, AgentRuntimeAttention, AgentRuntimeLifecycle};
 use serde::Deserialize as _;
 use tokio::sync::mpsc;
@@ -80,6 +83,9 @@ enum Told {
     /// The pass listed `agent` and could not read its binding.
     Unread(AgentIdV1),
     Read(Box<Shown>),
+    /// A reading whose state the watch cannot read, of the agent bound to
+    /// this session.
+    Unshown(String),
     End {
         complete: bool,
     },
@@ -98,6 +104,8 @@ struct Shown {
     /// The request Allow once and Deny answer, when the Host holds one that
     /// offers both.
     answer: Option<PushApproval>,
+    /// What that request asks, as the hub's catalog serves it.
+    asks: Option<WatchedApproval>,
     /// Where a reply goes, while the agent is idle with nothing raised.
     reply: Option<PushReply>,
 }
@@ -107,7 +115,7 @@ impl Shown {
         let reading = Reading::deserialize(&host.reported).ok()?;
         let running = reading.lifecycle == AgentRuntimeLifecycle::Running;
         let epoch = || PushId::try_from(reading.terminal_epoch.clone()).ok();
-        let answer = host
+        let (answer, asks) = host
             .reported
             .get("approval_request")
             .and_then(|request| AgentApprovalRequest::deserialize(request).ok())
@@ -116,12 +124,20 @@ impl Shown {
                     && reading.attention == AgentRuntimeAttention::ApprovalRequired
                     && request.is_valid()
             })
-            .and_then(|_| {
-                Some(PushApproval {
-                    attention_id: PushId::try_from(reading.attention_id.clone()?).ok()?,
+            .and_then(|request| {
+                let attention_id = reading.attention_id.as_deref()?;
+                let answer = PushApproval {
+                    attention_id: PushId::try_from(attention_id.to_owned()).ok()?,
                     terminal_epoch: epoch()?,
-                })
-            });
+                };
+                let asks = WatchedApproval {
+                    workspace_id: host.authority.runtime_workspace_id.clone(),
+                    terminal_epoch: host.terminal_epoch().to_owned(),
+                    approval: watched_approvals::approval(attention_id, &request),
+                };
+                Some((answer, asks))
+            })
+            .unzip();
         let idle = running
             && reading.attention == AgentRuntimeAttention::None
             && host.runtime.activity == AgentRuntimeActivity::Waiting;
@@ -135,6 +151,7 @@ impl Shown {
             workspace_id: host.authority.runtime_workspace_id.clone(),
             reading,
             answer,
+            asks,
             reply,
         })
     }
@@ -229,9 +246,11 @@ impl HostReader for AlertWatch {
     }
 
     fn read(&mut self, _: &ServiceState, reading: &HostReading) {
-        if let Some(shown) = Shown::of(reading) {
-            let _ = self.told.send(Told::Read(Box::new(shown)));
-        }
+        let told = match Shown::of(reading) {
+            Some(shown) => Told::Read(Box::new(shown)),
+            None => Told::Unshown(reading.authority.binding.session_id.clone()),
+        };
+        let _ = self.told.send(told);
     }
 
     fn finish(&mut self, complete: bool) {
@@ -302,6 +321,12 @@ impl Watch {
                     self.pass.binding_unread = true;
                 }
                 Told::Read(shown) => self.look(*shown).await,
+                // It shows no approval the watch can read.
+                Told::Unshown(key) => {
+                    if let Some(alerting) = &self.alerting {
+                        alerting.approvals.read(&key, None);
+                    }
+                }
                 Told::End { complete } => {
                     self.end(complete).await;
                     self.behind.store(false, Ordering::Release);
@@ -328,6 +353,7 @@ impl Watch {
         if !same {
             if let Some(before) = before {
                 before.owner.watch_stops();
+                before.approvals.clear();
             }
             if let Some(now) = &alerting {
                 now.owner.watch_starts();
@@ -346,6 +372,7 @@ impl Watch {
         };
         if complete && !pass.binding_unread {
             self.signing_out.retain(|key, _| pass.bound.contains(key));
+            alerting.approvals.keep_only(&pass.bound);
         }
         alerting.owner.end_pass(complete, pass).await;
     }
@@ -357,6 +384,8 @@ impl Watch {
         let Some(alerting) = self.alerting.clone() else {
             return;
         };
+        // Before the alert goes: a phone reads what it asks as it arrives.
+        alerting.approvals.read(&shown.key, shown.asks.clone());
         let owner = &alerting.owner;
         let known = owner.heard(&shown.key);
         let first = owner.first_look(&shown.agent_id);
