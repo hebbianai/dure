@@ -1488,6 +1488,78 @@ async fn the_screens_sign_in_alert_goes_out_while_the_watch_still_waits() {
     assert_eq!(watched.pass().await, []);
 }
 
+/// What the loop did with the watch it reads for.
+#[derive(Debug, PartialEq)]
+enum Did {
+    /// It ended a pass, or a read between two passes the watch took.
+    Finished,
+    /// It offered the watch a read between two passes, and the watch sat it
+    /// out.
+    SatOut(Between),
+}
+
+/// The watch, telling a test what the loop does with it, so the test waits
+/// for that rather than for time.
+struct Observed<'a> {
+    watch: &'a mut AlertWatch,
+    did: tokio::sync::mpsc::UnboundedSender<Did>,
+}
+
+impl Observed<'_> {
+    /// What the loop does next. Long enough for any load: it only ends a
+    /// test that would otherwise hang.
+    async fn next(did: &mut tokio::sync::mpsc::UnboundedReceiver<Did>) -> Did {
+        tokio::time::timeout(Duration::from_secs(60), did.recv())
+            .await
+            .expect("the loop did nothing")
+            .unwrap()
+    }
+}
+
+impl HostReader for Observed<'_> {
+    fn widens(&mut self, state: &ServiceState) -> bool {
+        self.watch.widens(state)
+    }
+
+    fn wants(
+        &mut self,
+        state: &ServiceState,
+        agent: &NativeTerminalAgentV1,
+        authority: Option<&AgentCheckpointBindingAuthorityV1>,
+    ) -> bool {
+        self.watch.wants(state, agent, authority)
+    }
+
+    fn unread(&mut self, state: &ServiceState, agent: &NativeTerminalAgentV1) {
+        self.watch.unread(state, agent);
+    }
+
+    fn read(&mut self, state: &ServiceState, reading: &HostReading) {
+        self.watch.read(state, reading);
+    }
+
+    fn finish(&mut self, complete: bool) {
+        self.watch.finish(complete);
+        let _ = self.did.send(Did::Finished);
+    }
+
+    fn reads_between(&mut self, state: &ServiceState, between: Between) -> bool {
+        let reads = self.watch.reads_between(state, between);
+        if !reads {
+            let _ = self.did.send(Did::SatOut(between));
+        }
+        reads
+    }
+
+    fn acts_on(&self, reading: &HostReading) -> bool {
+        self.watch.acts_on(reading)
+    }
+
+    fn reads_working(&self) -> bool {
+        self.watch.reads_working()
+    }
+}
+
 /// A nudge that comes while the watch still raises what the loop's last pass
 /// read waits, and the loop reads it as soon as the watch caught up, not with
 /// the next pass.
@@ -1510,30 +1582,23 @@ async fn a_nudge_that_waited_for_the_watch_is_read_once_it_caught_up() {
         pass,
         ..
     } = &mut watched;
-    let mut readers = [watch as &mut dyn HostReader];
+    let (did, mut done) = tokio::sync::mpsc::unbounded_channel();
+    let mut observed = Observed { watch, did };
+    let mut readers = [&mut observed as &mut dyn HostReader];
     let reading = pass.keep_reading(&hosts.state, &mut readers, &nudges);
-    let probed = async || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        loop {
-            let probes = hosts.probes();
-            if !probes.is_empty() {
-                return probes;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "nothing was read in time"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    };
     let checks = async {
         // The loop's first pass reads both, and a's alert waits to be sent.
-        assert_eq!(probed().await, [["a", "b"]]);
+        assert_eq!(Observed::next(&mut done).await, Did::Finished);
+        assert_eq!(hosts.probes(), [["a", "b"]]);
         nudges.nudge("b-session");
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            Observed::next(&mut done).await,
+            Did::SatOut(Between::Nudged)
+        );
         assert_eq!(hosts.probes(), Vec::<Vec<String>>::new());
         open.send(()).unwrap();
-        assert_eq!(probed().await, [["b"]]);
+        assert_eq!(Observed::next(&mut done).await, Did::Finished);
+        assert_eq!(hosts.probes(), [["b"]]);
     };
     tokio::select! {
         () = reading => unreachable!("the loop reads until it is dropped"),

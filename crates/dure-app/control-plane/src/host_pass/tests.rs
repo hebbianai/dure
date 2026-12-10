@@ -243,6 +243,8 @@ impl FakeHosts {
     }
 
     /// The Agents each probe batch since the last call asked for, in order.
+    /// Only while no read runs: a batch that starts between the read and the
+    /// removal of its file is lost.
     pub(crate) fn probes(&self) -> Vec<Vec<String>> {
         let calls = fs::read_to_string(&self.calls).unwrap_or_default();
         let _ = fs::remove_file(&self.calls);
