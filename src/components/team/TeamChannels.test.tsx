@@ -383,6 +383,19 @@ describe("TeamMessageRow", () => {
 		withSource(row(message({ body: "", deletedAtMs: 1 })));
 		expect(screen.getByText(t("team.message.deleted"))).toBeTruthy();
 	});
+
+	it("shows a message the host says was removed as one line naming no one, with nothing to do", () => {
+		withSource(
+			row(message({ id: "c:3", seq: 3, author: "ray", body: "", deletedAtMs: 1, shownAs: "removed" }), [
+				...ALL,
+				"message.moderate",
+			]),
+		);
+		expect(screen.getByText(t("team.message.removed"))).toBeTruthy();
+		expect(screen.queryByText("Ray")).toBeNull();
+		expect(screen.queryByText(t("team.message.deleted"))).toBeNull();
+		expect(screen.queryAllByRole("button")).toEqual([]);
+	});
 });
 
 describe("the Channels view", () => {

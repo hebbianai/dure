@@ -1535,3 +1535,22 @@ fn a_change_not_managed_is_told_by_its_reason() {
     let last = NotManaged::Log(InvalidEntry::NoAuthority(NoAuthority::LastOwner));
     assert_eq!(told(last), (NOT_ALLOWED, Some("invalid_entry.last_owner")));
 }
+
+/// A window gets a removed message as removed, with nothing of what it
+/// said, its signature or its device.
+#[test]
+fn a_window_gets_a_removed_message_as_removed() {
+    use dure_team::conversation::Message;
+    let message: Message = serde_json::from_value(json!({
+        "id": "msg-6", "conversation": "general", "seq": 6, "author": "prn-zoe",
+        "onBehalfOf": [], "body": "", "mentions": [], "clientId": "c-6",
+        "createdAtMs": 1, "deletedAtMs": 2, "replies": 0, "notDelivered": [],
+        "reactions": [], "attachments": [],
+    }))
+    .unwrap();
+    let written = shown_message(super::super::messages::Shown::Removed { message });
+    assert_eq!(written["shownAs"], "removed");
+    assert_eq!(written["body"], "");
+    assert_eq!(written["deletedAtMs"], 2);
+    assert!(written.get("device").is_none() && written.get("signature").is_none());
+}

@@ -84,8 +84,9 @@ function mergeMessages(held: readonly TeamMessage[], incoming: readonly TeamMess
 export function withPage(
 	window: MessageWindow | undefined,
 	range: TeamRange,
-	page: TeamMessagePage,
+	answered: TeamMessagePage,
 ): MessageWindow {
+	const page = { ...answered, messages: heldRemovals(window, answered.messages) };
 	if (range === "latest" || !window) {
 		return { messages: [...page.messages].sort(bySeq), older: range === "latest" ? page.more : true, atLatest: true };
 	}
@@ -93,6 +94,14 @@ export function withPage(
 	return "before" in range
 		? { ...window, messages, older: page.more }
 		: { ...window, messages, atLatest: !page.more };
+}
+
+/** A page's messages, with one the host says was removed kept only where
+ * the window holds a copy it replaces: the host's word, unverified, takes
+ * the place of a message the view showed and adds none. */
+function heldRemovals(window: MessageWindow | undefined, messages: readonly TeamMessage[]): TeamMessage[] {
+	const held = new Set(window?.messages.map((message) => message.seq));
+	return messages.filter((message) => message.shownAs !== "removed" || held.has(message.seq));
 }
 
 const withEntry = <K, V>(map: ReadonlyMap<K, V>, key: K, value: V): ReadonlyMap<K, V> =>

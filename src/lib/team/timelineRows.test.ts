@@ -126,6 +126,21 @@ describe("timelineRows", () => {
 	});
 });
 
+describe("timelineRows and a message the host says was removed", () => {
+	it("joins no author's run, and the next message starts its own", () => {
+		const rows = timelineRows(
+			[
+				message(1, "mina", DAY),
+				message(2, "mina", DAY + MINUTE, { body: "", deletedAtMs: DAY, shownAs: "removed" }),
+				message(3, "mina", DAY + 2 * MINUTE),
+			],
+			[],
+			{ kind: "conversation", lastReadSeq: 3, viewer: "mina" },
+		);
+		expect(shape(rows)).toEqual(["day", "1", "2", "3"]);
+	});
+});
+
 describe("timelineRows in a thread", () => {
 	it("marks a day only for a reply on a later day than its root", () => {
 		const rows = timelineRows(

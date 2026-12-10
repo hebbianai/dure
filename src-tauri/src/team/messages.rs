@@ -83,6 +83,37 @@ pub enum Shown {
     Signed { message: Message, author: PersonRef },
     /// An agent's, as the host vouches for it. Nobody signed it.
     Agent { message: Message },
+    /// Removed, as the host says: in its place, deleted, with nothing of it
+    /// left and no signature, as an owner's take-down leaves a message. This
+    /// is the host's word, unverified: a take-down keeps no proof today (an
+    /// owner's signed `Moderate` served as one is a possible later addition),
+    /// and a host can withhold any message anyway. It names no one, shows
+    /// nothing of what was said, and nothing is done to it. An author's own
+    /// deletion, which they sign, is `Signed`.
+    Removed { message: Message },
+}
+
+/// Whether `message` is left as the host leaves one it took away: deleted,
+/// with no text, mentions, files or signature.
+fn removed(message: &Message) -> bool {
+    message.deleted_at_ms.is_some()
+        && message.body.is_empty()
+        && message.mentions.is_empty()
+        && message.attachments.is_empty()
+        && message.signed.is_none()
+}
+
+/// What a removed message shows: where it was, and when it went.
+fn removed_form(message: Message) -> Message {
+    Message {
+        on_behalf_of: Vec::new(),
+        edited_at_ms: None,
+        not_delivered: Vec::new(),
+        reactions: Vec::new(),
+        device: None,
+        sent_at_ms: None,
+        ..message
+    }
 }
 
 impl DeviceClient {
@@ -293,6 +324,9 @@ impl DeviceClient {
                     author,
                 }),
                 None if agents => Some(Shown::Agent { message }),
+                None if in_place && removed(&message) => Some(Shown::Removed {
+                    message: removed_form(message),
+                }),
                 None => None,
             });
         }
@@ -644,7 +678,7 @@ impl DeviceClient {
                 document: message,
                 key_use,
             }),
-            Shown::Agent { .. } => Err(Failed {
+            Shown::Agent { .. } | Shown::Removed { .. } => Err(Failed {
                 error: ClientError::Unsignable,
                 key_use: Some(key_use),
             }),

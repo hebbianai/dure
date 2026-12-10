@@ -15,6 +15,7 @@ fn signed_messages(checked: &Checked) -> Vec<Message> {
         .map(|shown| match shown {
             Shown::Signed { message, .. } => message.clone(),
             Shown::Agent { .. } => panic!("an agent's message where a person's was signed"),
+            Shown::Removed { .. } => panic!("a removed message where a person's was signed"),
         })
         .collect()
 }
@@ -1259,4 +1260,50 @@ fn in_conversation(mut post: Command, conversation: &Conversation) -> Command {
         *id = conversation.id.clone();
     }
     post
+}
+
+/// A message an owner took down is left by the host deleted, empty and
+/// unsigned: shown as removed, the host's word, with nothing of it but where
+/// it was. One unsigned that still says something, or that the host gives
+/// in another place, is not shown.
+#[test]
+fn a_message_taken_down_is_shown_as_removed_and_nothing_else_unsigned_is() {
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    // A message claims no signature: the log is read on first.
+    host.then(opens(2, page(&[])));
+    let channel = conversation(ConversationKind::Channel);
+    let head = organization.head();
+    let mut taken = signed(&organization, &channel, head, 1, "spam", None);
+    taken.empty(1_700_000_000_000, None);
+    // Unsigned, and still saying something.
+    let mut saying = signed(&organization, &channel, head, 2, "mine", None);
+    saying.deleted_at_ms = Some(1_700_000_000_000);
+    saying.signed = None;
+    // Removed, as the host gives it, in another conversation.
+    let mut elsewhere = taken.clone();
+    elsewhere.seq = 3;
+    elsewhere.conversation = ResourceId::new("cnv-elsewhere").unwrap();
+
+    let checked = client
+        .check_messages(
+            &organization.member.kept,
+            &channel,
+            vec![taken.clone(), saying, elsewhere],
+            None,
+        )
+        .unwrap();
+    let Shown::Removed { message } = &checked.shown[0] else {
+        panic!("{:?}", checked.shown);
+    };
+    assert_eq!(checked.shown.len(), 1);
+    assert_eq!(checked.dropped, 2);
+    assert_eq!(message.seq, 1);
+    assert_eq!(message.author, taken.author);
+    assert_eq!(message.deleted_at_ms, Some(1_700_000_000_000));
+    assert_eq!(message.body, "");
+    assert_eq!(
+        (message.device.clone(), message.signed.clone()),
+        (None, None)
+    );
 }

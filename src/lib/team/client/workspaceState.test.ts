@@ -56,6 +56,32 @@ describe("withPage", () => {
 	});
 });
 
+describe("a message the host says was removed", () => {
+	const removed = (seq: number): TeamMessage => ({
+		...message(seq, { body: "", deletedAtMs: 9 }),
+		shownAs: "removed",
+	});
+
+	it("takes the place only of a copy the window holds, and adds none", () => {
+		let window = withPage(undefined, "latest", { messages: [message(5), message(6)], more: false });
+		window = withPage(window, "latest", { messages: [removed(5), message(6), removed(7)], more: false });
+		expect(window.messages.map((each) => [each.seq, each.shownAs ?? "copy"])).toEqual([
+			[5, "removed"],
+			[6, "copy"],
+		]);
+		// Read afresh, with nothing held: nothing of it is shown.
+		expect(withPage(undefined, "latest", { messages: [removed(5)], more: false }).messages).toEqual([]);
+	});
+
+	it("replaces a held copy when the watch tells of it", () => {
+		const state = applyWatched(workspace(), watched([{ event: "deleted", message: removed(2) }]));
+		expect(state.timelines.get("c")?.messages.map((each) => [each.seq, each.shownAs ?? "copy"])).toEqual([
+			[1, "copy"],
+			[2, "removed"],
+		]);
+	});
+});
+
 describe("applyWatched", () => {
 	it("joins a posted message to the newest window and counts it unread and mentioned", () => {
 		const state = applyWatched(workspace(), watched([{ event: "posted", message: message(3, { mentions: ["mina"] }) }]));

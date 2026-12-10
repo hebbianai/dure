@@ -121,6 +121,8 @@ impl ModeratedMessage {
         let (message, signed_by) = match shown {
             Shown::Signed { message, author } => (message, Some(author.clone())),
             Shown::Agent { message } => (message, None),
+            // Gone already, as the host says.
+            Shown::Removed { .. } => return None,
         };
         // A channel without a name a person can read is given by its id in
         // the prompt: no name keeps an owner from taking a message down.
