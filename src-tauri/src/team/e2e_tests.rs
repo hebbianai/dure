@@ -205,6 +205,12 @@ impl Drop for Backend {
     /// Stops the backend as a person's computer would, so that whatever it
     /// started stops with it, and kills it only if it is still there after.
     fn drop(&mut self) {
+        // A child already reaped is gone, and its pid may name another
+        // process by now: nothing is sent. One not reaped keeps its pid,
+        // even once it exits, until it is waited for.
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return;
+        }
         if let Ok(pid) = libc::pid_t::try_from(self.child.id()) {
             // SAFETY: the pid is this test's own child, not reaped yet, so
             // it names no other process.
