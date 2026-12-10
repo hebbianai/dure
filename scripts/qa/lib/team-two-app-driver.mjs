@@ -298,6 +298,8 @@ try {
   await owner.waitFor(containing("Harbor is ready"), "Harbor is ready");
   await both("created", windows);
   await owner.click(button("Not now"), "Not now");
+  // With a workspace hosted here, the Channels tab shows.
+  await owner.click(button("Channels"), "the Channels tab");
 
   // A channel the invite takes Zoe into.
   await owner.click(button("Create a channel"), "Create a channel");
@@ -341,6 +343,7 @@ try {
   await joiner.waitFor(containing("You're in Harbor"), "You're in Harbor");
   await both("joined", windows);
   await joiner.click(button("Open Harbor"), "Open Harbor");
+  await joiner.click(button("Channels"), "the Channels tab");
 
   // Chat: both post in plans and each app shows both.
   for (const [window, words] of [[owner, "hello from Ada"], [joiner, "hello from Zoe"]]) {
