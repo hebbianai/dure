@@ -76,7 +76,7 @@ mod workflow_effect_bindings;
 mod workflow_graph;
 mod workspace_catalog;
 
-pub use agent_recovery::NativeRecoveryCandidateV1;
+pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
 pub use agent_spawn::AgentSpawnListing;
 pub use session_checkout::SessionCheckoutAdmission;
 

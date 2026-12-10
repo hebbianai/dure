@@ -14,7 +14,7 @@ use tokio::task::{Id, JoinSet};
 use crate::agent_conversation::AgentConversationNotificationKindV1;
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_recovery::AgentRecoveryHoldV1;
-use crate::{ServiceState, agent_goal, agent_recovery, agent_runtime_recovery, now_ms};
+use crate::{ServiceState, agent_goal, agent_recovery, agent_runtime_recovery, host_pass, now_ms};
 
 /// The wait before the first retry of owed work; each further failure in a
 /// row doubles it, up to `RETRY_MAX_MS`.
@@ -265,13 +265,14 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
     state.wait_for_mutation_authority().await;
     let mut notifications = state.agent_conversations.notifications();
     // Native terminal failures live in their Hosts, not in conversation
-    // notifications; the scanner wakes the same owner for them.
+    // notifications; recovery's reader of the Host pass wakes the same owner
+    // for them.
     let (native_wake, mut native_failures) = mpsc::unbounded_channel();
-    let scanner = tokio::spawn(agent_recovery::scan_native_failures(
+    let pass = tokio::spawn(host_pass::run(
         Arc::clone(&state),
-        native_wake,
+        vec![Box::new(agent_recovery::NativeFailures::new(native_wake))],
     ));
-    let _scanner = scanner_guard(scanner);
+    let _pass = pass_guard(pass);
     let mut pending = BTreeSet::new();
     let mut running: HashMap<Id, (AgentIdV1, Option<u64>)> = HashMap::new();
     let mut wakes = Wakes::default();
@@ -356,8 +357,8 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
     }
 }
 
-/// Stops the scanner when the loop that consumes its wakes ends.
-fn scanner_guard(task: tokio::task::JoinHandle<()>) -> impl Drop {
+/// Stops the Host pass when the loop that consumes its wakes ends.
+fn pass_guard(task: tokio::task::JoinHandle<()>) -> impl Drop {
     struct Abort(tokio::task::JoinHandle<()>);
     impl Drop for Abort {
         fn drop(&mut self) {
