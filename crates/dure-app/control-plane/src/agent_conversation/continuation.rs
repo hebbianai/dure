@@ -268,7 +268,8 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
     let mut notifications = state.agent_conversations.notifications();
     // Native terminal failures live in their Hosts, not in conversation
     // notifications; recovery's reader of the Host pass wakes the same owner
-    // for them. The phone hub's watch reads the same pass for its alerts.
+    // for them. The phone hub's watch reads the same pass for its alerts,
+    // and nudges it through the hub.
     let (native_wake, mut native_failures) = mpsc::unbounded_channel();
     let pass = tokio::spawn(host_pass::run(
         Arc::clone(&state),
@@ -276,6 +277,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
             Box::new(agent_recovery::NativeFailures::new(native_wake)),
             Box::new(phone_hub::AlertWatch::new(&state)),
         ],
+        state.phone_hub.nudges(),
     ));
     let _pass = pass_guard(pass);
     let mut pending = BTreeSet::new();

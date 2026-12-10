@@ -1,4 +1,4 @@
-use super::test_support::{Phone, operation, relay, turn_on, wait_registered};
+use super::test_support::{Phone, Socket, attach_as, operation, relay, turn_on, wait_registered};
 use super::*;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::push::{
@@ -711,15 +711,6 @@ async fn a_copied_home_sends_no_alerts() {
     service.shutdown().await;
 }
 
-/// The path of a screen's socket, for `screen::attach`.
-struct Socket(PathBuf);
-
-impl screen_link::screen::Dial for Socket {
-    fn dial(&self) -> std::io::Result<std::os::unix::net::UnixStream> {
-        std::os::unix::net::UnixStream::connect(&self.0)
-    }
-}
-
 /// A screen that answers nothing and hands on the widths it is told.
 struct Watching(std::sync::Mutex<mpsc::Sender<Snapshot>>);
 
@@ -751,28 +742,6 @@ async fn attach(
     let watching = Arc::new(Watching(std::sync::Mutex::new(told)));
     let attachment = attach_as(service, channel, watching).await?;
     Ok((attachment, widths))
-}
-
-async fn attach_as(
-    service: &PhoneHubService,
-    channel: &str,
-    answers: Arc<dyn screen_link::screen::Answers>,
-) -> Result<Attachment, AttachError> {
-    let status = operation(service, STATUS, json!({ "schemaVersion": 1 })).await;
-    let socket = PathBuf::from(status["screen"]["socket"].as_str().expect("a socket"));
-    let generation = status["screen"]["generation"].as_str().unwrap().to_string();
-    let channel = channel.to_string();
-    tokio::task::spawn_blocking(move || {
-        screen_link::screen::attach(
-            Arc::new(Socket(socket)),
-            &channel,
-            &generation,
-            answers,
-            |_| {},
-        )
-    })
-    .await
-    .unwrap()
 }
 
 async fn attached(service: &PhoneHubService) -> Value {
@@ -869,11 +838,14 @@ async fn the_screens_layout_is_kept_once_it_leaves() {
     .await;
 
     drop(screen);
-    until("the screen left", async || {
-        attached(&service).await == false
-    })
+    // The hub tells its host last: the status already reads detached while
+    // the layout still has what the screen observed live.
+    until(
+        "the hub keeps the layout without its live state",
+        async || kept.layout().get() == published.kept(),
+    )
     .await;
-    assert_eq!(kept.layout().get(), published.kept());
+    assert_eq!(attached(&service).await, false);
     service.shutdown().await;
 
     let next = hosting(dure_home.path()).await;
