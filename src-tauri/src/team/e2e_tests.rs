@@ -617,6 +617,10 @@ fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
         without_zoes_words(&shown).then_some(shown)
     });
     eprintln!("qa: after the take-down Ada's app shows {adas:?}, Zoe's {zoes:?}");
+    // Taken down, a message is no longer shown at all, in either app.
+    let only_adas = [("Ada".to_owned(), "hello from Ada".to_owned())];
+    assert_eq!(adas, only_adas);
+    assert_eq!(zoes, only_adas);
 
     // Remove: Ada removes Zoe. Zoe's app, reading its log, finds her
     // removed and drops Harbor: its record, its keys and what it held.
