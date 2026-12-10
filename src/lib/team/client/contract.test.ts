@@ -147,6 +147,8 @@ describe("readTeamError", () => {
 		[{ refused: "limited", why: { limit: "member.mentions", digest: false, untilMs: 600000 } }, { reason: "member.mentions", untilMs: 600000 }],
 		[{ refused: "limited", why: { limit: "member.storage", digest: false, untilMs: null } }, { reason: "member.storage" }],
 		[{ refused: "unknown_message" }, { reason: "unknown_message" }],
+		[{ refused: "busy", why: { retryAfterMs: 2000 } }, { reason: "busy", retryAfterMs: 2000 }],
+		[{ refused: "busy" }, { reason: "busy" }],
 	])("a host's refusal %j is said as %j", (refusal, notice) => {
 		expect(readTeamError({ code: "team_refused", refusal })).toEqual({ refused: notice });
 	});

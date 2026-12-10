@@ -332,6 +332,8 @@ function readRefusal(value: unknown): TeamRefused | undefined {
 	}
 	if (text(why) && doc.refused.startsWith("invalid_"))
 		return { refused: { reason: `${doc.refused}.${why}` } };
+	const retryAfterMs = record(why)?.retryAfterMs;
+	if (doc.refused === "busy" && count(retryAfterMs)) return { refused: { reason: "busy", retryAfterMs } };
 	return { refused: { reason: doc.refused } };
 }
 

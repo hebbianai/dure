@@ -461,6 +461,59 @@ describe("the store's reads and the watch together", () => {
 		expect(timelines).toBeGreaterThan(before);
 	});
 
+	it("asks the device client a few times at most, and never a host that said how long to wait", async () => {
+		for (const [refusal, calls] of [
+			[{ reason: "busy" }, 4],
+			[{ reason: "busy", retryAfterMs: 2000 }, 1],
+		] as const) {
+			const host = createFakeTeamHost(seed());
+			const crowded: TeamClient = {
+				...host.client,
+				query: (organization, query) =>
+					query.read === "timeline"
+						? Promise.resolve({ refused: refusal })
+						: host.client.query(organization, query),
+			};
+			const query = vi.spyOn(crowded, "query");
+			const store = createTeamClientStore(crowded, { busyMs: 1 });
+			await store.start();
+			await store.show("org-studio", "cnv-design");
+			expect(query.mock.calls.filter(([, asked]) => asked.read === "timeline")).toHaveLength(calls);
+			store.stop();
+		}
+	});
+
+	it("applies no list of conversations read across a gap over the one read after it", async () => {
+		const host = createFakeTeamHost(seed());
+		let release: () => void = () => {};
+		const held = new Promise<void>((resume) => {
+			release = resume;
+		});
+		let first = true;
+		const slow: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				if (query.read !== "conversations" || !first) return host.client.query(organization, query);
+				first = false;
+				// Answered as the host was, handed over only later.
+				const answer = await host.client.query(organization, query);
+				await held;
+				return answer;
+			},
+		};
+		const store = createTeamClientStore(slow, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		const started = store.start();
+		const workspace = () => store.getState().workspaces.get("org-studio");
+		await vi.waitFor(() => expect(workspace()).toBeDefined());
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "later", mentions: [], clientId: "l" });
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(workspace()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(3));
+		release();
+		await started;
+		await vi.waitFor(() => expect(workspace()?.stale).toBe(false));
+		expect(workspace()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(3);
+	});
+
 	it("asks a read the device client was too busy for again, a moment later", async () => {
 		const host = createFakeTeamHost(seed());
 		let refusals = 2;
@@ -517,7 +570,7 @@ describe("the store's reads and the watch together", () => {
 			...host.client,
 			query: (organization, query) =>
 				query.read === "channel_members"
-					? Promise.reject(new Error("offline"))
+					? Promise.resolve({ refused: { reason: "unavailable" } })
 					: host.client.query(organization, query),
 		};
 		const store = createTeamClientStore(unreachable, { visibility: windowShown().visibility });

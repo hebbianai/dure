@@ -235,6 +235,9 @@ interface TeamDraft {
 export interface TeamNotice {
 	reason: string;
 	untilMs?: number;
+	/** For a host too busy: how long it asked to be left before the next
+	 * try. The device client's own "busy" says none. */
+	retryAfterMs?: number;
 	/** For a bound: how many it counts, such as the changes not sent yet. */
 	count?: number;
 }
