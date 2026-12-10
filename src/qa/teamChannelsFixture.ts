@@ -3,6 +3,7 @@
 // shapes are the view's own (`src/lib/team/teamModel.ts`), so the backend's
 // team contract can stand in for this file without touching the view.
 import type { ChannelsPanel } from "@/lib/team/channelsViewStore";
+import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import type {
 	PrincipalId,
 	TeamAgent,
@@ -14,7 +15,16 @@ import type {
 	TeamPrincipal,
 } from "@/lib/team/teamModel";
 
-export type TeamChannelsScenario = "empty" | "few" | "many" | "memory" | "memory-unbound";
+/** `client` is `few` read through the client state over the fake host. */
+export type TeamChannelsScenario =
+	| "empty"
+	| "few"
+	| "many"
+	| "client"
+	| "memory"
+	| "memory-unbound"
+	| "owner"
+	| "unsent";
 
 export interface TeamChannelsFixture {
 	snapshot: TeamChannelsSnapshot;
@@ -509,10 +519,44 @@ export function newFixtureDm(id: string, viewer: PrincipalId, other: PrincipalId
 export function teamChannelsScenario(value: string | null): TeamChannelsScenario {
 	return value === "empty" ||
 		value === "many" ||
+		value === "client" ||
 		value === "memory" ||
-		value === "memory-unbound"
+		value === "memory-unbound" ||
+		value === "owner" ||
+		value === "unsent"
 		? value
 		: "few";
+}
+
+/** "few", where the reader is an owner: the organization's management is
+ * theirs, and the host grants them moderation in its channels. */
+function ownerFixture(): TeamChannelsFixture {
+	const fixture = fewFixture();
+	const open = fixture.start?.organization;
+	const { snapshot } = fixture;
+	return {
+		...fixture,
+		snapshot: {
+			...snapshot,
+			organizations: snapshot.organizations.map((organization) =>
+				organization.id === open
+					? { ...organization, granted: [...organization.granted, "organization.manage"] }
+					: organization,
+			),
+			conversations: new Map(
+				[...snapshot.conversations].map(([organization, listed]) => [
+					organization,
+					organization === open
+						? listed.map((each) =>
+								each.conversation.kind === "channel"
+									? { ...each, granted: [...each.granted, "message.moderate"] }
+									: each,
+							)
+						: listed,
+				]),
+			),
+		},
+	};
 }
 
 /** "few", with this app's record of what it checked in the organization it
@@ -532,10 +576,67 @@ function memoryFixture(prompt: boolean): TeamChannelsFixture {
 	};
 }
 
+/** "few", where the host did not answer the person's last changes: an edit
+ * of their own message, and a new post, each kept to send again. */
+function unsentFixture(): TeamChannelsFixture {
+	const fixture = fewFixture();
+	const open = fixture.start?.conversation;
+	if (!open) return fixture;
+	const held = fixture.snapshot.messages.get(open) ?? [];
+	const seq = Math.max(0, ...held.map((each) => each.seq)) + 1;
+	const own = message(open, seq, VIEWER, at(11, 10), "Looks good to me, merging after lunch.");
+	return {
+		...fixture,
+		snapshot: {
+			...fixture.snapshot,
+			messages: new Map(fixture.snapshot.messages).set(open, [...held, own]),
+			unsent: new Map([
+				[
+					open,
+					[
+						{ change: "edit", message: own.clientId, body: "Looks good to me, merging after the review." },
+						{ change: "post", message: "fixture-unsent-post", body: "Can someone check the Windows build before I merge?" },
+					],
+				],
+			]),
+		},
+	};
+}
+
+/** A fixture as the fake host's seed: each organization with its people,
+ * and the conversations the viewer is in with their messages. What the
+ * contract does not carry at the people-only milestone (milestones,
+ * questions, files) is left out. */
+export function teamHostSeed(fixture: TeamChannelsFixture): FakeOrganization[] {
+	const { snapshot } = fixture;
+	return snapshot.organizations.map((organization) => ({
+		workspace: {
+			id: organization.id,
+			name: organization.name,
+			personal: organization.personal,
+			principal: snapshot.viewer,
+		},
+		granted: organization.granted,
+		people: (snapshot.organizationMembers.get(organization.id) ?? []).flatMap(
+			(id) => snapshot.directory.get(id) ?? [],
+		),
+		conversations: (snapshot.conversations.get(organization.id) ?? []).map((listed) => ({
+			conversation: listed.conversation,
+			members: [...(snapshot.members.get(listed.conversation.id) ?? [snapshot.viewer])],
+			messages: (snapshot.messages.get(listed.conversation.id) ?? []).map(
+				({ question: _question, attachments: _files, ...message }) => message,
+			),
+			lastReadSeq: listed.lastReadSeq,
+			granted: listed.granted,
+		})),
+	}));
+}
+
 export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannelsFixture {
 	switch (scenario) {
 		case "empty":
 			return emptyFixture();
+		case "client":
 		case "few":
 			return fewFixture();
 		case "many":
@@ -544,5 +645,9 @@ export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannel
 			return memoryFixture(true);
 		case "memory-unbound":
 			return memoryFixture(false);
+		case "unsent":
+			return unsentFixture();
+		case "owner":
+			return ownerFixture();
 	}
 }

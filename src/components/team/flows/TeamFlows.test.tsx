@@ -103,6 +103,7 @@ function channels(withWorkspace = true): TeamChannelsSnapshot {
 
 function channelActions(): TeamChannelsActions {
 	return {
+		show: vi.fn(),
 		post: vi.fn(async () => TAKEN),
 		edit: vi.fn(async () => TAKEN),
 		remove: vi.fn(async () => TAKEN),
@@ -120,6 +121,9 @@ function channelActions(): TeamChannelsActions {
 			conversation: "d",
 		})),
 		resetMemory: vi.fn(async () => ({ taken: true as const })),
+		tryAgain: vi.fn(async () => ({ taken: true as const })),
+		tryAllAgain: vi.fn(async () => ({ taken: true as const })),
+		takeDown: vi.fn(async () => ({ taken: true as const })),
 	};
 }
 

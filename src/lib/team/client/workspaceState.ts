@@ -1,0 +1,404 @@
+// One joined workspace as this client knows it: its conversations, the
+// windows of messages it has read, and how far it has watched the host's
+// log. Every change is a pure function of the state and what the host
+// answered, so the store only sequences requests.
+import type {
+	TeamAnswer,
+	TeamChecked,
+	TeamEvent,
+	TeamMessagePage,
+	TeamRange,
+	TeamUnsentChange,
+	TeamWatched,
+} from "@/lib/team/client/contract";
+import type { JoinedWorkspace } from "@/lib/team/client/teamClient";
+import type {
+	ConversationId,
+	PrincipalId,
+	TeamListedConversation,
+	TeamMessage,
+	TeamPrincipal,
+} from "@/lib/team/teamModel";
+
+/** Messages read from one conversation's top level or one thread, by seq. */
+export interface MessageWindow {
+	messages: readonly TeamMessage[];
+	/** Older messages lie before the first one held. */
+	older: boolean;
+	/** The window reaches the newest message, so a new one joins it. */
+	atLatest: boolean;
+}
+
+type Listed = Omit<TeamListedConversation, "granted">;
+
+export interface WorkspaceState {
+	workspace: JoinedWorkspace;
+	/** What the host grants on the organization, once asked. */
+	granted: readonly string[];
+	people: ReadonlyMap<PrincipalId, TeamPrincipal>;
+	listed: ReadonlyMap<ConversationId, Listed>;
+	/** What the host grants in each conversation shown so far. */
+	conversationGrants: ReadonlyMap<ConversationId, readonly string[]>;
+	members: ReadonlyMap<ConversationId, readonly PrincipalId[]>;
+	timelines: ReadonlyMap<ConversationId, MessageWindow>;
+	/** Keyed by `threadKey`. */
+	threads: ReadonlyMap<string, MessageWindow>;
+	/** A watch gap: what is held may be behind, so read it all again. */
+	stale: boolean;
+	/** This app's own record of what it checked here does not hold: nothing
+	 * shows as signed until the person resets it. */
+	memoryBroken: boolean;
+	/** The person's changes the host has not answered, oldest first. */
+	unsent: readonly TeamUnsentChange[];
+}
+
+export const threadKey = (conversation: ConversationId, root: number) => `${conversation}\u0000${root}`;
+
+export function emptyWorkspace(workspace: JoinedWorkspace): WorkspaceState {
+	return {
+		workspace,
+		granted: [],
+		people: new Map(),
+		listed: new Map(),
+		conversationGrants: new Map(),
+		members: new Map(),
+		timelines: new Map(),
+		threads: new Map(),
+		stale: false,
+		memoryBroken: false,
+		unsent: [],
+	};
+}
+
+const bySeq = (a: TeamMessage, b: TeamMessage) => a.seq - b.seq;
+
+/** `incoming` laid over `held`: one message per seq, the newer copy kept. */
+function mergeMessages(held: readonly TeamMessage[], incoming: readonly TeamMessage[]) {
+	const merged = new Map(held.map((message) => [message.seq, message]));
+	for (const message of incoming) merged.set(message.seq, message);
+	return [...merged.values()].sort(bySeq);
+}
+
+/** A page read into a window: the newest page replaces it (what it held
+ * may be stale), an older page extends it backwards, a newer one forwards. */
+export function withPage(
+	window: MessageWindow | undefined,
+	range: TeamRange,
+	page: TeamMessagePage,
+): MessageWindow {
+	if (range === "latest" || !window) {
+		return { messages: [...page.messages].sort(bySeq), older: range === "latest" ? page.more : true, atLatest: true };
+	}
+	const messages = mergeMessages(window.messages, page.messages);
+	return "before" in range
+		? { ...window, messages, older: page.more }
+		: { ...window, messages, atLatest: !page.more };
+}
+
+const withEntry = <K, V>(map: ReadonlyMap<K, V>, key: K, value: V): ReadonlyMap<K, V> =>
+	new Map(map).set(key, value);
+
+/** What this app's check found, kept where the view says it: a record that
+ * does not hold stays so until it is reset. */
+function noteChecked(state: WorkspaceState, checked: TeamChecked | undefined): WorkspaceState {
+	return checked?.memoryBroken && !state.memoryBroken ? { ...state, memoryBroken: true } : state;
+}
+
+/** The reset of this app's record taken: what it read is read again. */
+export function withMemoryReset(state: WorkspaceState): WorkspaceState {
+	return { ...state, memoryBroken: false, stale: true };
+}
+
+/** What a query's answer adds to the workspace, with what its check found. */
+export function withAnswer(
+	state: WorkspaceState,
+	answer: TeamAnswer,
+	asked: Parameters<typeof answerOnto>[2],
+): WorkspaceState {
+	return answerOnto(noteChecked(state, "checked" in answer ? answer.checked : undefined), answer, asked);
+}
+
+function answerOnto(
+	state: WorkspaceState,
+	answer: TeamAnswer,
+	asked:
+		| { read: "conversations"; replace: boolean }
+		| { read: "granted"; conversation?: ConversationId }
+		| { read: "people" }
+		| { read: "members"; conversation: ConversationId }
+		| { read: "timeline"; conversation: ConversationId; range: TeamRange }
+		/** One held message read again (its reply count): replaced in place,
+		 * the window's bounds untouched. */
+		| { read: "refresh"; conversation: ConversationId }
+		| { read: "thread"; conversation: ConversationId; root: number; range: TeamRange },
+): WorkspaceState {
+	switch (asked.read) {
+		case "conversations": {
+			if (answer.answer !== "conversations") return state;
+			const listed = new Map(asked.replace ? [] : state.listed);
+			for (const item of answer.items) listed.set(item.conversation.id, item);
+			return { ...state, listed };
+		}
+		case "granted":
+			if (answer.answer !== "granted") return state;
+			return asked.conversation === undefined
+				? { ...state, granted: answer.actions }
+				: { ...state, conversationGrants: withEntry(state.conversationGrants, asked.conversation, answer.actions) };
+		case "people":
+			return answer.answer === "people"
+				? { ...state, people: new Map(answer.people.map((person) => [person.id, person])) }
+				: state;
+		case "members":
+			return answer.answer === "members"
+				? { ...state, members: withEntry(state.members, asked.conversation, answer.members) }
+				: state;
+		case "timeline":
+			return answer.answer === "messages"
+				? {
+						...state,
+						timelines: withEntry(
+							state.timelines,
+							asked.conversation,
+							withPage(state.timelines.get(asked.conversation), asked.range, answer),
+						),
+					}
+				: state;
+		case "refresh": {
+			if (answer.answer !== "messages") return state;
+			return answer.messages.reduce(
+				(next, fresh) => changeMessage(next, asked.conversation, fresh.seq, () => fresh),
+				state,
+			);
+		}
+		case "thread": {
+			if (answer.answer !== "messages") return state;
+			const key = threadKey(asked.conversation, asked.root);
+			return {
+				...state,
+				threads: withEntry(state.threads, key, withPage(state.threads.get(key), asked.range, answer)),
+			};
+		}
+	}
+}
+
+/** `change` applied to every held copy of one message. */
+function changeMessage(
+	state: WorkspaceState,
+	conversation: ConversationId,
+	seq: number,
+	change: (message: TeamMessage) => TeamMessage,
+): WorkspaceState {
+	const inWindow = (window: MessageWindow): MessageWindow =>
+		window.messages.some((message) => message.seq === seq)
+			? {
+					...window,
+					messages: window.messages.map((message) => (message.seq === seq ? change(message) : message)),
+				}
+			: window;
+	const timeline = state.timelines.get(conversation);
+	const threads = new Map(state.threads);
+	for (const [key, window] of threads) {
+		if (key.startsWith(`${conversation}\u0000`)) threads.set(key, inWindow(window));
+	}
+	return {
+		...state,
+		timelines: timeline ? withEntry(state.timelines, conversation, inWindow(timeline)) : state.timelines,
+		threads,
+	};
+}
+
+/** Unread as the core counts it: what came after the read mark, or after
+ * what retention removed, whichever is later. */
+function unreadOf(listed: Listed): number {
+	const { lastSeq, purgedThrough = 0 } = listed.conversation;
+	return Math.max(0, lastSeq - Math.max(listed.lastReadSeq, purgedThrough));
+}
+
+/** A message into a window, by seq: a held copy is replaced; a newer one
+ * joins a window that reaches the newest message; any other is outside
+ * what the window holds, and a later read brings it. So an event applied
+ * twice, late or replayed, changes nothing more. */
+function intoWindow(window: MessageWindow | undefined, message: TeamMessage): MessageWindow | undefined {
+	if (!window) return undefined;
+	const held = window.messages.findIndex((each) => each.seq === message.seq);
+	if (held >= 0) {
+		const messages = [...window.messages];
+		messages[held] = { ...message, replies: Math.max(message.replies, window.messages[held].replies) };
+		return { ...window, messages };
+	}
+	const newest = window.messages[window.messages.length - 1]?.seq ?? 0;
+	if (window.atLatest && message.seq > newest) return { ...window, messages: [...window.messages, message] };
+	return window;
+}
+
+/** A posted message: into its window, and into its conversation's counts
+ * only when it is newer than the newest one the list knows of. A reply's
+ * root count is not guessed here: `followUps` asks for the root again. */
+function posted(state: WorkspaceState, message: TeamMessage): WorkspaceState {
+	const { conversation } = message;
+	let next = state;
+	if (message.threadRoot === undefined) {
+		const timeline = intoWindow(state.timelines.get(conversation), message);
+		if (timeline) next = { ...next, timelines: withEntry(next.timelines, conversation, timeline) };
+	} else {
+		const key = threadKey(conversation, message.threadRoot);
+		const thread = intoWindow(state.threads.get(key), message);
+		if (thread) next = { ...next, threads: withEntry(next.threads, key, thread) };
+	}
+	const listed = next.listed.get(conversation);
+	if (listed && message.seq > listed.conversation.lastSeq) {
+		const viewer = state.workspace.principal;
+		const own = message.author === viewer;
+		// As the core keeps an author read: one's own message is read only
+		// by someone who had read everything before it.
+		const caughtUp = listed.lastReadSeq >= listed.conversation.lastSeq;
+		const moved: Listed = {
+			...listed,
+			conversation: { ...listed.conversation, lastSeq: message.seq },
+			lastReadSeq: own && caughtUp ? message.seq : listed.lastReadSeq,
+			mentions: !own && message.mentions.includes(viewer) ? listed.mentions + 1 : listed.mentions,
+		};
+		next = { ...next, listed: withEntry(next.listed, conversation, { ...moved, unread: unreadOf(moved) }) };
+	}
+	return next;
+}
+
+function applyEvent(state: WorkspaceState, event: TeamEvent): WorkspaceState {
+	switch (event.event) {
+		case "conversation": {
+			const held = state.listed.get(event.conversation.id);
+			// Its name and visibility as they are now. Its newest message is
+			// the posts' to move: a copy written when it was sent may already
+			// count a post the same batch brings, and that post's counts would
+			// be lost. One the list did not know is read again (`followUps`).
+			const conversation = {
+				...event.conversation,
+				lastSeq: held?.conversation.lastSeq ?? 0,
+				...(held?.conversation.purgedThrough ? { purgedThrough: held.conversation.purgedThrough } : {}),
+			};
+			const listed: Listed = held
+				? { ...held, conversation }
+				: { conversation, lastReadSeq: 0, unread: 0, mentions: 0 };
+			return { ...state, listed: withEntry(state.listed, conversation.id, { ...listed, unread: unreadOf(listed) }) };
+		}
+		case "posted":
+			return posted(state, event.message);
+		case "edited":
+		case "deleted":
+			return changeMessage(state, event.message.conversation, event.message.seq, (held) => ({
+				...event.message,
+				// Edits and deletes carry the message as it is now, but its
+				// reply count is the latest read's.
+				replies: held.replies,
+			}));
+		case "reacted":
+			return changeMessage(state, event.conversation, event.seq, (held) => ({
+				...held,
+				reactions: event.reactions,
+			}));
+		case "purged": {
+			const keep = (window: MessageWindow): MessageWindow => ({
+				...window,
+				messages: window.messages.filter((message) => message.seq > event.through),
+			});
+			const timeline = state.timelines.get(event.conversation);
+			const threads = new Map(state.threads);
+			for (const [key, window] of threads) {
+				if (key.startsWith(`${event.conversation}\u0000`)) threads.set(key, keep(window));
+			}
+			const listed = state.listed.get(event.conversation);
+			const purgedListed: Listed | undefined = listed && {
+				...listed,
+				conversation: {
+					...listed.conversation,
+					purgedThrough: Math.max(listed.conversation.purgedThrough ?? 0, event.through),
+				},
+			};
+			return {
+				...state,
+				listed: purgedListed
+					? withEntry(state.listed, event.conversation, { ...purgedListed, unread: unreadOf(purgedListed) })
+					: state.listed,
+				timelines: timeline ? withEntry(state.timelines, event.conversation, keep(timeline)) : state.timelines,
+				threads,
+			};
+		}
+		case "entered":
+		case "left": {
+			// Whether the person still reads a conversation after entering or
+			// leaving it is the host's to say: `followUps` reads the list again.
+			const members = state.members.get(event.conversation);
+			if (!members) return state;
+			const next =
+				event.event === "entered"
+					? members.includes(event.principal)
+						? members
+						: [...members, event.principal]
+					: members.filter((each) => each !== event.principal);
+			return { ...state, members: withEntry(state.members, event.conversation, next) };
+		}
+		case "unknown":
+			// A newer host's event: passed over, as the core does.
+			return state;
+	}
+}
+
+/** A read mark the host took. Read state is the person's own and the
+ * watch does not carry it, so the counts move here; marks only move
+ * forward, as at the host. */
+export function withReadMark(
+	state: WorkspaceState,
+	conversation: ConversationId,
+	seq: number,
+): WorkspaceState {
+	const listed = state.listed.get(conversation);
+	if (!listed || seq <= listed.lastReadSeq) return state;
+	const lastReadSeq = Math.min(seq, listed.conversation.lastSeq);
+	const caughtUp = lastReadSeq >= listed.conversation.lastSeq;
+	const marked: Listed = {
+		...listed,
+		lastReadSeq,
+		// Which of the unread named the person is the host's to count;
+		// read through to the newest, none are left.
+		mentions: caughtUp ? 0 : listed.mentions,
+	};
+	return { ...state, listed: withEntry(state.listed, conversation, { ...marked, unread: unreadOf(marked) }) };
+}
+
+/** What the watch told, folded in. A gap means something was passed over:
+ * what is held may be behind, so it is read again (`stale`). */
+export function applyWatched(state: WorkspaceState, watched: TeamWatched): WorkspaceState {
+	const next = replayEvents(noteChecked(state, watched.checked), watched.events);
+	return { ...next, stale: next.stale || watched.gap };
+}
+
+/** Events applied in order. Each applies the same however often it is
+ * applied, so a read's answer and the events that came while it was asked
+ * for agree whichever came first. */
+export function replayEvents(state: WorkspaceState, events: readonly TeamEvent[]): WorkspaceState {
+	return events.reduce(applyEvent, state);
+}
+
+/** What a batch of events leaves for the store to read again, because no
+ * event says it exactly: a root's reply count, after a reply; and the
+ * conversation list, after the person entered or left a conversation or
+ * one it did not know appeared. `state` is what was held before them. */
+export function followUps(
+	state: WorkspaceState,
+	events: readonly TeamEvent[],
+): { conversations: boolean; roots: readonly { conversation: ConversationId; seq: number }[] } {
+	let conversations = false;
+	const roots = new Map<string, { conversation: ConversationId; seq: number }>();
+	for (const event of events) {
+		if ((event.event === "entered" || event.event === "left") && event.principal === state.workspace.principal) {
+			conversations = true;
+		}
+		if (event.event === "conversation" && !state.listed.has(event.conversation.id)) conversations = true;
+		if (event.event === "posted" && event.message.threadRoot !== undefined) {
+			const { conversation, threadRoot } = event.message;
+			const held = state.timelines.get(conversation)?.messages.some((each) => each.seq === threadRoot);
+			if (held) roots.set(threadKey(conversation, threadRoot), { conversation, seq: threadRoot });
+		}
+	}
+	return { conversations, roots: [...roots.values()] };
+}

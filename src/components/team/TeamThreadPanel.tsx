@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamSidePanel } from "@/components/team/TeamSidePanel";
@@ -23,8 +23,9 @@ export function TeamThreadPanel({
 	root: number;
 	onClose(): void;
 }) {
-	const { snapshot } = useTeamChannels();
+	const { snapshot, actions } = useTeamChannels();
 	const id = listed.conversation.id;
+	useEffect(() => actions.show(id, root), [actions, id, root]);
 	const messages = snapshot.messages.get(id);
 	const milestones = snapshot.milestones.get(id);
 	const rows = useMemo(

@@ -17,9 +17,11 @@ export type ConversationId = string;
 
 interface TeamOrganization {
 	id: OrganizationId;
-	name: string;
+	/** Its name and whether it is the person's own come from the host's
+	 * hello: unknown until then, when the view names it by its id. */
+	name?: string;
 	/** The person's own organization: only they and their agents are in it. */
-	personal: boolean;
+	personal?: boolean;
 	/** The actions the host grants the reader on the organization itself,
 	 * such as `conversation.create` and `dm.open`. */
 	granted: readonly string[];
@@ -75,6 +77,8 @@ export interface TeamConversation {
 	/** A direct conversation's two parties. */
 	parties?: readonly [PrincipalId, PrincipalId];
 	lastSeq: number;
+	/** Retention removed every message up to here. */
+	purgedThrough?: number;
 }
 
 /** A conversation as its reader lists it (`host::read::Listed`), with the
@@ -89,7 +93,7 @@ export interface TeamListedConversation {
 	granted: readonly string[];
 }
 
-interface TeamReaction {
+export interface TeamReaction {
 	emoji: string;
 	by: readonly PrincipalId[];
 }
@@ -105,7 +109,7 @@ export interface TeamAttachment {
 /** One agent a message did not reach. `reason` is the core's limit name
  * (`agent.incoming`, `conversation.agent_run`, ...) or what became of the
  * delivery (`delivery.refused`, `delivery.expired`). */
-interface TeamNotDelivered {
+export interface TeamNotDelivered {
 	agent: PrincipalId;
 	reason: string;
 	/** When the reason ends, when a time says so. */
@@ -144,6 +148,9 @@ export interface TeamMessage {
 	deletedAtMs?: number;
 	/** How many replies a top-level message has. */
 	replies: number;
+	/** How this app checked it: a person signed it, or it is an agent's,
+	 * which only the host vouches for. Absent where nothing was checked. */
+	shownAs?: "signed" | "agent";
 	reactions?: readonly TeamReaction[];
 	attachments?: readonly TeamAttachment[];
 	notDelivered?: readonly TeamNotDelivered[];
@@ -180,6 +187,20 @@ export interface TeamChannelsSnapshot {
 	/** Top-level messages and replies, in sequence order. */
 	messages: ReadonlyMap<ConversationId, readonly TeamMessage[]>;
 	milestones: ReadonlyMap<ConversationId, readonly TeamMilestone[]>;
+	/** The person's changes the host has not answered, by conversation:
+	 * each is sent again exactly as it went, never discarded. */
+	unsent?: ReadonlyMap<ConversationId, readonly TeamUnsent[]>;
+}
+
+/** A change the person made that the host has not answered yet. */
+export interface TeamUnsent {
+	change: "post" | "edit" | "delete";
+	/** The client id of the message it is a change to (a post's own). */
+	message: string;
+	/** A post's thread. */
+	thread?: number;
+	/** A post's or edit's body. */
+	body?: string;
 }
 
 /** A file the composer holds until the message is posted. */
@@ -203,6 +224,8 @@ interface TeamDraft {
 export interface TeamNotice {
 	reason: string;
 	untilMs?: number;
+	/** For a bound: how many it counts, such as the changes not sent yet. */
+	count?: number;
 }
 
 /** How the host answered a request: taken, perhaps with something to say
@@ -224,6 +247,9 @@ interface TeamChannelDraft {
 /** What the view asks of whoever holds the organization: the fixture now,
  * the backend's team contract once it is wired. */
 export interface TeamChannelsActions {
+	/** The view shows this conversation, or one thread of it: a source that
+	 * reads from a host reads it now and keeps it current. */
+	show(conversation: ConversationId, threadRoot?: number): void;
 	post(
 		conversation: ConversationId,
 		draft: TeamDraft,
@@ -243,6 +269,9 @@ export interface TeamChannelsActions {
 		value: DecisionAnswerProjection,
 	): Promise<TeamOutcome>;
 	markRead(conversation: ConversationId, seq: number): Promise<TeamOutcome>;
+	/** Takes someone else's message down, as an owner, once the person
+	 * confirmed it at the system's prompt. */
+	takeDown(conversation: ConversationId, seq: number): Promise<TeamOutcome>;
 	/** The bytes of one attachment, for an inline image. Rejects when they
 	 * cannot be read; the thumbnail says so. */
 	readAttachment(
@@ -259,6 +288,12 @@ export interface TeamChannelsActions {
 		organization: OrganizationId,
 		principal: PrincipalId,
 	): Promise<TeamOutcome<{ conversation: ConversationId }>>;
+	/** Sends the person's change to `message` (its client id) in
+	 * `conversation` again, exactly as it went. */
+	tryAgain(conversation: ConversationId, message: string): Promise<TeamOutcome>;
+	/** Sends every change the person made in `organization` that the host has
+	 * not answered again, in order. */
+	tryAllAgain(organization: OrganizationId): Promise<TeamOutcome>;
 	/** Resets this app's record of what it checked in `organization`, which
 	 * no longer holds: what it remembered goes, and it checks everything
 	 * again. Changes not sent yet stay. */

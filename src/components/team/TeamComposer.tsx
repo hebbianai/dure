@@ -1,4 +1,7 @@
 import { AtSign, Paperclip } from "lucide-react";
+import { TeamUnsentPosts } from "@/components/team/TeamUnsent";
+import { useChannelsSelection } from "@/components/team/useChannelsSelection";
+import { Button } from "@/components/ui/button";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
@@ -54,6 +57,11 @@ export function TeamComposer({
 	const [chosen, setChosen] = useState<TeamPrincipal[]>([]);
 	const [files, setFiles] = useState<TeamDraftFile[]>([]);
 	const [notice, setNotice] = useState<TeamNotice>();
+	const { organization } = useChannelsSelection();
+	// The person's posts here the host has not answered yet.
+	const keptPosts = (snapshot.unsent?.get(conversation) ?? []).filter(
+		(kept) => kept.change === "post" && kept.thread === threadRoot,
+	);
 	const [sending, setSending] = useState(false);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -126,12 +134,29 @@ export function TeamComposer({
 			onSubmit={() => void submit()}
 			notices={
 				<>
+					<TeamUnsentPosts conversation={conversation} kept={keptPosts} />
 					{notice && (
 						<ChatAlert
 							tone="warn"
 							role="status"
 							className="mb-2"
 							dismiss={{ label: t("common.close"), onClick: () => setNotice(undefined) }}
+							// Too many not sent yet: says how many, and sends them all again.
+							action={
+								notice.reason === "too_many_unsent" && organization ? (
+									<Button
+										type="button"
+										size="xs"
+										variant="attention"
+										onClick={async () => {
+											const outcome = await settle(() => actions.tryAllAgain(organization.id));
+											setNotice(outcome.taken ? undefined : outcome.notice);
+										}}
+									>
+										{t("team.unsent.tryAllAgain")}
+									</Button>
+								) : undefined
+							}
 						>
 							<TeamNoticeText notice={notice} />
 						</ChatAlert>

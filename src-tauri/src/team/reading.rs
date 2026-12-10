@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use dure_team::conversation::{Conversation, Message, Range};
+use dure_team::conversation::{check_called, Conversation, Message, Range};
 use dure_team::host::{
     Answer, ChannelMembersPage, Event, Listed, MessagePage, Query, MAX_PAGE_ITEMS,
 };
@@ -747,9 +747,9 @@ impl DeviceClient {
         lock(&self.home.conversations).get_mut(kept.id())?.get(id)
     }
 
-    /// Keeps what makes the place of each of `listed`. One this app holds
-    /// as another place is a fault: it keeps what it held. Says which ids
-    /// those were.
+    /// Keeps what makes the place of each of `listed`, and the name the host
+    /// lists it by now. One this app holds as another place is a fault: it
+    /// keeps what it held. Says which ids those were.
     pub(super) fn keep_conversations<'c>(
         &self,
         kept: &Kept,
@@ -771,14 +771,15 @@ impl DeviceClient {
             let now = known.tick();
             if let Some((held, used)) = known.places.get_mut(&conversation.id) {
                 *used = now;
-                if !same_place(held, conversation) {
+                if same_place(held, conversation) {
+                    held.name = listed_name(conversation);
+                } else {
                     conflicting.push(conversation.id.clone());
                 }
                 continue;
             }
-            // Only what makes its place: a name can be as long as a page.
             let conversation = Conversation {
-                name: None,
+                name: listed_name(conversation),
                 ..conversation.clone()
             };
             if known.len() >= MAX_CONVERSATIONS {
@@ -797,6 +798,17 @@ impl DeviceClient {
         }
         Ok(conflicting)
     }
+}
+
+/// The name the host lists `conversation` by, when it is one a person can
+/// read: what an owner's take-down quotes, as the host's word. A host can
+/// make one as long as a page, or one that hides what it holds; the app
+/// keeps neither, and the prompt gives the channel's id instead.
+fn listed_name(conversation: &Conversation) -> Option<String> {
+    conversation
+        .name
+        .clone()
+        .filter(|name| check_called(name).is_ok())
 }
 
 /// Whether two are the same place: kind, visibility and parties.

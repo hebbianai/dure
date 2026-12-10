@@ -8,7 +8,7 @@
 //!
 //! The phone hub takes one slot in the control-plane manifest, [`CAPABILITY`].
 //! What it speaks inside that is negotiated in its own contract:
-//! `phone_hub.status` lists [`FEATURES`], and a client checks a feature there
+//! `phone_hub.status` lists [`features`], and a client checks a feature there
 //! before it relies on it. A new feature adds a name to that list, not a slot
 //! to the manifest.
 //!
@@ -46,6 +46,7 @@
 //! (`unplaced.rs`), so a phone that remembers the sidebar lists an agent
 //! started while the app was closed.
 
+mod alerts;
 mod chats;
 mod home;
 mod kept_layout;
@@ -59,11 +60,14 @@ mod unplaced;
 use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::team::{self, TeamHome, TeamHost};
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
+use alerts::AlertOwner;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_phone_hub::agent_chat::BackendAgentChats;
+use dure_phone_hub::alerts::{AgentFacts, Alert, Producer, Raised};
 use dure_phone_hub::conversation::LocalConversations;
+use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::host::{THIS_BOX_ID, this_box_label};
-use dure_phone_hub::push::{self, PushEvent, PushService};
+use dure_phone_hub::push::{PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::screen_link::chats::ChatsByProfile;
@@ -98,9 +102,35 @@ fn starts_team_link() -> bool {
 pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 
 /// What this hub speaks inside [`CAPABILITY`], as `phone_hub.status` lists it.
-/// `host.v1`: it hosts the hub on the relay, with pairing, devices, phone
-/// alerts and the operations below.
-pub(crate) const FEATURES: [&str; 1] = ["host.v1"];
+/// - `host.v1`: it hosts the hub on the relay, with pairing, devices, phone
+///   alerts and the operations below.
+/// - `screen.v1`: the desktop app attaches as its screen. An app lets this
+///   backend host only when it lists both.
+pub(crate) const FEATURES: [&str; 2] = ["host.v1", "screen.v1"];
+
+/// Listed beside [`FEATURES`] while the team organizations' link may start
+/// here ([`starts_team_link`]). The app shows the team space, and the ways
+/// into it, only then: one switch, so nothing shows that cannot work yet,
+/// and turning the link on brings everything in at once.
+pub(crate) const TEAM_LINK: &str = "team_link.v1";
+
+/// Listed with [`TEAM_LINK`]: this backend hosts team organizations, with the
+/// host operations of D0 6. So a client offers to host a workspace only where
+/// its members can reach it.
+pub(crate) const TEAM_HOST: &str = "team_host.v1";
+
+/// What `phone_hub.status` lists now.
+fn features() -> Vec<&'static str> {
+    features_with(starts_team_link())
+}
+
+fn features_with(team_link: bool) -> Vec<&'static str> {
+    let mut features = FEATURES.to_vec();
+    if team_link {
+        features.extend([TEAM_LINK, TEAM_HOST]);
+    }
+    features
+}
 
 const STATUS: &str = "phone_hub.status";
 const ENABLE: &str = "phone_hub.enable";
@@ -112,7 +142,7 @@ const ALERT: &str = "phone_hub.alert";
 const START_OVER: &str = "phone_hub.start_over";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 12] = [
+pub(crate) const OPERATIONS: [&str; 14] = [
     STATUS,
     ENABLE,
     DISABLE,
@@ -124,6 +154,8 @@ pub(crate) const OPERATIONS: [&str; 12] = [
     team_ops::CREATE,
     team_ops::SEAL,
     team_ops::LIST,
+    team_ops::FREEZE,
+    team_ops::UNFREEZE,
     team_ops::DELETE,
 ];
 
@@ -170,6 +202,10 @@ struct Hosting {
     link: Arc<RelayLink>,
     /// The sidebar layout this hub keeps for its phones.
     kept: Arc<KeptLayout>,
+    /// The one way an alert leaves this backend.
+    alerts: Arc<AlertOwner>,
+    /// Whether this backend was given a push service it can use.
+    push_configured: bool,
     screen: ScreenHost,
     /// The service this hub answers for.
     backend: Weak<ServiceState>,
@@ -230,9 +266,26 @@ impl PhoneHubService {
     ) -> Result<Value, BackendDispatchError> {
         if operation == ALERT {
             let request: AlertRequest = parse(body)?;
-            self.alert(request.event, request.provider.as_deref())
-                .await?;
-            return Ok(json!({ "schemaVersion": 1 }));
+            let (registry, owner) = self.alert_owner().await?;
+            let alert = Alert::from_screen(&request.event, request.provider);
+            let raised = owner
+                .raise(
+                    registry,
+                    Arc::clone(&self.push),
+                    alert,
+                    Producer::Screen,
+                    AgentFacts::default(),
+                )
+                .await;
+            return match raised {
+                Raised::Failed(why) => Err(BackendDispatchError::from(format!(
+                    "phone_hub_alert_failed: {why}"
+                ))),
+                Raised::NotHosted => Err(not_hosted()),
+                Raised::Sent { .. } | Raised::AlreadySent | Raised::Held(_) | Raised::NoPhone => {
+                    Ok(json!({ "schemaVersion": 1 }))
+                }
+            };
         }
         let mut hosting = self.hosting.lock().await;
         let hosting = hosting.as_mut().ok_or_else(not_hosted)?;
@@ -340,6 +393,7 @@ impl PhoneHubService {
                 // it, may have gone aside before the new one could be made.
                 // Until there is a home, the write waits for the next one.
                 hosting.kept.home_is_new();
+                hosting.alerts.home_is_new();
                 begun.map_err(storage_failure)?;
                 Ok(status(hosting))
             }
@@ -381,29 +435,24 @@ impl PhoneHubService {
         }
     }
 
-    /// Send one agent's alert to the paired phones that accept its kind. The
-    /// one way an alert leaves this backend, whoever raises it.
+    /// The registry and the alert owner of the hub this backend serves.
+    /// None without a hosted home, and none for a copied home, which sends
+    /// nothing.
     ///
     /// The hub answers its other operations while the push service is slow to
     /// answer. A phone revoked meanwhile is not sent to, and a subscription
     /// the service retires is removed under the registry's own writer lock,
     /// so a send that outlives this host changes nothing the next one wrote.
-    pub(crate) async fn alert(
+    async fn alert_owner(
         &self,
-        event: PushEvent,
-        provider: Option<&str>,
-    ) -> Result<(), BackendDispatchError> {
-        let registry = {
-            let hosting = self.hosting.lock().await;
-            let identity = hosted(hosting.as_ref().ok_or_else(not_hosted)?)?;
-            if identity.copied {
-                return Err(BackendDispatchError::from("phone_hub_home_copied"));
-            }
-            Arc::clone(&identity.registry)
-        };
-        push::send_agent_notification(registry, Arc::clone(&self.push), event, provider)
-            .await
-            .map_err(|error| BackendDispatchError::from(format!("phone_hub_alert_failed: {error}")))
+    ) -> Result<(Arc<DeviceRegistry>, Arc<AlertOwner>), BackendDispatchError> {
+        let hosting = self.hosting.lock().await;
+        let hosting = hosting.as_ref().ok_or_else(not_hosted)?;
+        let identity = hosted(hosting)?;
+        if identity.copied {
+            return Err(BackendDispatchError::from("phone_hub_home_copied"));
+        }
+        Ok((Arc::clone(&identity.registry), Arc::clone(&hosting.alerts)))
     }
 
     /// Host for `backend`, trying again until it does.
@@ -430,11 +479,14 @@ impl PhoneHubService {
 
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
         let directory = self.home.directory();
-        let kept = Arc::new(
-            tokio::task::spawn_blocking(move || KeptLayout::open(&directory))
-                .await
-                .expect("opening the kept layout does not panic"),
-        );
+        let (kept, alerts) = tokio::task::spawn_blocking(move || {
+            (
+                Arc::new(KeptLayout::open(&directory)),
+                AlertOwner::open(&directory),
+            )
+        })
+        .await
+        .expect("opening the kept layout and the alert record does not panic");
         let team = Arc::new(TeamHost::open(
             self.team.clone(),
             &lock,
@@ -454,6 +506,8 @@ impl PhoneHubService {
                 Arc::clone(&kept),
             ),
             kept,
+            alerts,
+            push_configured: self.push.configured(),
             backend,
         };
         self.open_home(&mut hosting);
@@ -597,6 +651,7 @@ impl PhoneHubService {
         hosting.team.set_closer(None);
         stop_link(&hosting.team_link).await;
         hosting.team.close().await;
+        hosting.alerts.close();
         let kept = Arc::clone(&hosting.kept);
         let _ = tokio::task::spawn_blocking(move || kept.close()).await;
         drop(hosting.lock);
@@ -655,7 +710,7 @@ fn status(hosting: &Hosting) -> Value {
     };
     json!({
         "schemaVersion": 1,
-        "features": FEATURES,
+        "features": features(),
         "home": home,
         "detail": detail,
         "fingerprint": identity.map(|identity| identity.certificate.fingerprint()),
@@ -664,6 +719,7 @@ fn status(hosting: &Hosting) -> Value {
         "screen": hosting.screen.status(),
         "devices": identity.and_then(|identity| identity.registry.list().ok()).map(|devices| devices.len()),
         "relay": relay,
+        "pushService": if hosting.push_configured { "configured" } else { "none" },
     })
 }
 

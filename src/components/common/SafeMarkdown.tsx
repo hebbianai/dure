@@ -6,6 +6,7 @@ import { MarkdownCodeBlock } from "@/components/common/MarkdownCodeBlock";
 import { MarkdownList } from "@/components/common/MarkdownList";
 import { RemoteImagePlaceholder } from "@/components/common/RemoteImagePlaceholder";
 import { Button } from "@/components/ui/button";
+import { messageLang } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 function containsImageNode(value: unknown): boolean {
@@ -73,6 +74,9 @@ export const SafeMarkdown = memo(function SafeMarkdown({
 	return (
 		<div
 			data-selectable
+			// The text's own language where the window's would wrap it wrong
+			// (line-breaking.css).
+			lang={messageLang(markdown)}
 			className={cn(
 				"prose-terminal max-w-none text-sm text-foreground",
 				className,
