@@ -1465,6 +1465,35 @@ pub(crate) fn hosting_failed(code: &str) -> TeamError {
     }
 }
 
+/// Sends the change kept unsent to the person's message `message` (its
+/// client id) again, as it went: "Try again" on one message. Nothing when
+/// nothing is kept for it.
+#[tauri::command]
+async fn try_again<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    organization: String,
+    message: String,
+) -> Result<Option<TeamReplied>, TeamError> {
+    caller(&webview)?;
+    let organization = organization_id(&organization)?;
+    let client_id = ClientId::new(message).map_err(|_| TeamError::code(NOT_ALLOWED))?;
+    blocking(app, move |state| {
+        let _flight = state.take_off(&organization)?;
+        let device = state.device()?;
+        let kept = device.kept(organization.as_str())?;
+        let replied = device
+            .client
+            .try_again(&kept, &client_id)
+            .map_err(|failed| standing(&device, &kept, failed))?;
+        Ok(replied.map(|replied| TeamReplied {
+            reply: replied.document,
+            key_use: replied.key_use.into(),
+        }))
+    })
+    .await
+}
+
 /// Takes message `seq` of channel `conversation` down, a reply under
 /// `thread`'s root, as an owner of `organization`, once the person confirmed
 /// it at the system's prompt. The window names the message it shows by
@@ -2139,6 +2168,7 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             command,
             unsent,
             try_all_again,
+            try_again,
             reset_memory,
             take_down,
             people,

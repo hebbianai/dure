@@ -435,6 +435,8 @@ export function readTeamError(value: unknown): TeamRefused {
 	if (doc.code === "team_unreachable") return { refused: { reason: "unavailable" } };
 	if (doc.code === "team_not_confirmed" && text(doc.because))
 		return { refused: { reason: `presence.${doc.because}` } };
+	if (doc.code === "team_too_many_unsent" && count(doc.unsent))
+		return { refused: { reason: "too_many_unsent", count: doc.unsent } };
 	return { refused: { reason: doc.code.replace(/^team_/, "") } };
 }
 
@@ -474,4 +476,50 @@ export function readNews(value: unknown): TeamNews {
 		default:
 			return { news: "other" };
 	}
+}
+
+/** A change the person made that the host has not answered yet: the device
+ * client keeps it and sends it again exactly as it went. */
+export interface TeamUnsentChange {
+	conversation: ConversationId;
+	change: "post" | "edit" | "delete";
+	/** The client id of the message it is a change to (a post's own). */
+	message: string;
+	/** An edit's or deletion's message. */
+	seq?: number;
+	/** A post's thread. */
+	thread?: number;
+	/** A post's or edit's body. */
+	body?: string;
+}
+
+export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
+	return each(value, (item) => {
+		const doc = record(item);
+		if (!doc || !text(doc.conversation) || !text(doc.message)) return undefined;
+		if (doc.change !== "post" && doc.change !== "edit" && doc.change !== "delete") return undefined;
+		return {
+			conversation: doc.conversation,
+			change: doc.change,
+			message: doc.message,
+			...(count(doc.seq) ? { seq: doc.seq } : {}),
+			...(count(doc.thread) ? { thread: doc.thread } : {}),
+			...(text(doc.body) ? { body: doc.body } : {}),
+		};
+	});
+}
+
+/** What trying every kept change again came to. */
+export interface TeamAgain {
+	answered: number;
+	refused: number;
+	/** Those still not sent: the first got no answer, and the rest wait. */
+	unsent: number;
+}
+
+export function readAgain(value: unknown): TeamAgain | TeamRefused {
+	const doc = record(value);
+	return doc && count(doc.answered) && count(doc.refused) && count(doc.unsent)
+		? { answered: doc.answered, refused: doc.refused, unsent: doc.unsent }
+		: UNREADABLE;
 }
