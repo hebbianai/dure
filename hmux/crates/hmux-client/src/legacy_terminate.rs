@@ -24,8 +24,11 @@ const PROCESS_START_TOLERANCE: Duration = Duration::from_secs(2);
 const FREEZE_ROUNDS: usize = 4;
 const REQUIRED_STABLE_SNAPSHOTS: usize = 2;
 const PROCESS_STATE_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// Linux applies a SIGSTOP, like a SIGKILL, only when it next runs the
+/// process, so a loaded machine delays both alike: each freeze round waits as
+/// long as the kill does for its signals to take effect.
 #[cfg(not(target_os = "macos"))]
-const FREEZE_VERIFICATION_TIMEOUT: Duration = Duration::from_millis(100);
+const FREEZE_VERIFICATION_TIMEOUT: Duration = KILL_VERIFICATION_TIMEOUT;
 const THAW_VERIFICATION_TIMEOUT: Duration = Duration::from_millis(250);
 const KILL_VERIFICATION_TIMEOUT: Duration = Duration::from_secs(1);
 const REQUIRED_EMPTY_SNAPSHOTS: usize = 2;
@@ -268,72 +271,16 @@ impl VerifiedStandaloneProcesses {
         let leader = checked_process_id(self.provider.process_id)?;
         // SAFETY: getpgrp has no arguments and dereferences no memory.
         let caller_group = unsafe { libc::getpgrp() };
-        let mut groups = BTreeMap::from([(leader, leader)]);
         let mut stopped = BTreeSet::new();
-        let mut stable_snapshots = 0;
-        let mut complete = true;
-        let mut freeze_error = None;
-
-        for _ in 0..FREEZE_ROUNDS {
-            let snapshot = match provider_process_groups(leader) {
-                Ok(snapshot) => snapshot,
-                Err(error) => {
-                    freeze_error = Some(error);
-                    break;
-                }
-            };
-            let previous = groups.clone();
-            groups.extend(snapshot);
-            for (&group, &witness) in &groups {
-                if stopped.contains(&group) {
-                    continue;
-                }
-                match provider_group_is_frozen(leader, group) {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(error) => {
-                        freeze_error = Some(error);
-                        break;
-                    }
-                }
-                match signal_provider_group(leader, caller_group, group, witness, libc::SIGSTOP) {
-                    Ok(true) => {
-                        stopped.insert(group);
-                    }
-                    Ok(false) | Err(_) => complete = false,
-                }
-            }
-            let frozen = match wait_until_frozen(leader, FREEZE_VERIFICATION_TIMEOUT) {
-                Ok(frozen) => frozen,
-                Err(error) => {
-                    freeze_error = Some(error);
-                    break;
-                }
-            };
-            if !frozen {
-                complete = false;
-            }
-            if groups == previous && frozen {
-                stable_snapshots += 1;
-                if stable_snapshots >= REQUIRED_STABLE_SNAPSHOTS {
-                    break;
-                }
-            } else {
-                stable_snapshots = 0;
-            }
-        }
-
-        if freeze_error.is_some() || !complete || stable_snapshots < REQUIRED_STABLE_SNAPSHOTS {
-            resume_stopped_groups(leader, caller_group, &stopped)?;
-            if let Some(error) = freeze_error {
-                return Err(termination_failed(error));
-            }
-            return Err(ClientError::transport(
+        let killable = match freeze_provider_process_session(leader, caller_group, &mut stopped) {
+            Ok(true) => self.revalidate(),
+            Ok(false) => Err(ClientError::transport(
                 "hmux_legacy_termination_incomplete",
                 "legacy Hmux provider termination stopped before kill because a complete frozen process-session census could not be proven",
-            ));
-        }
-        if let Err(error) = self.revalidate() {
+            )),
+            Err(error) => Err(termination_failed(error)),
+        };
+        if let Err(error) = killable {
             resume_stopped_groups(leader, caller_group, &stopped)?;
             return Err(error);
         }
@@ -1617,6 +1564,50 @@ fn provider_group_is_frozen(leader: libc::pid_t, group: libc::pid_t) -> io::Resu
         }
     }
     Ok(found)
+}
+
+/// Stops every process group of the provider's POSIX session and proves the
+/// session frozen: every member stopped, with the same groups found in
+/// `REQUIRED_STABLE_SNAPSHOTS` consecutive rounds. Answers false at the first
+/// round that cannot stop a group or see every member stopped, since no later
+/// round can prove the census complete. Every group it signals is added to
+/// `stopped`, which the caller resumes whenever it does not kill.
+#[cfg(not(target_os = "macos"))]
+fn freeze_provider_process_session(
+    leader: libc::pid_t,
+    caller_group: libc::pid_t,
+    stopped: &mut BTreeSet<libc::pid_t>,
+) -> io::Result<bool> {
+    let mut groups = BTreeMap::from([(leader, leader)]);
+    let mut stable_snapshots = 0;
+    for _ in 0..FREEZE_ROUNDS {
+        let previous = groups.clone();
+        groups.extend(provider_process_groups(leader)?);
+        for (&group, &witness) in &groups {
+            if stopped.contains(&group) || provider_group_is_frozen(leader, group)? {
+                continue;
+            }
+            if !matches!(
+                signal_provider_group(leader, caller_group, group, witness, libc::SIGSTOP),
+                Ok(true)
+            ) {
+                return Ok(false);
+            }
+            stopped.insert(group);
+        }
+        if !wait_until_frozen(leader, FREEZE_VERIFICATION_TIMEOUT)? {
+            return Ok(false);
+        }
+        if groups == previous {
+            stable_snapshots += 1;
+            if stable_snapshots >= REQUIRED_STABLE_SNAPSHOTS {
+                return Ok(true);
+            }
+        } else {
+            stable_snapshots = 0;
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(not(target_os = "macos"))]
