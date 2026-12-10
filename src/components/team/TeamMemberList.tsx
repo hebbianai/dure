@@ -9,13 +9,17 @@ import { t } from "@/lib/i18n";
 import { type AgentNode, memberTree, subtreeStates } from "@/lib/team/memberTree";
 import { principalName, type TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
+import { cn } from "@/lib/utils";
 
-function Section({ label, children }: { label: string; children: React.ReactNode }) {
+/** A list of members, under its heading when there is more than one. */
+function Section({ label, children }: { label?: string; children: React.ReactNode }) {
 	return (
-		<section className="pb-2">
-			<h3 className="m-0 flex h-7 items-center px-4 text-meta font-medium text-muted-foreground">
-				{label}
-			</h3>
+		<section className={cn("pb-2", !label && "pt-1")}>
+			{label && (
+				<h3 className="m-0 flex h-7 items-center px-4 text-meta font-medium text-muted-foreground">
+					{label}
+				</h3>
+			)}
 			<ul className="m-0 list-none p-0">{children}</ul>
 		</section>
 	);
@@ -133,7 +137,8 @@ export function TeamMemberList({
 		>
 			<ScrollArea className="min-h-0 flex-1">
 				{tree.people.length > 0 && (
-					<Section label={t("team.members.people")}>
+					// People alone need no heading: it comes with an Agents one.
+					<Section label={tree.agents.length > 0 ? t("team.members.people") : undefined}>
 						{tree.people.map((person) => (
 							<li key={person.id}>
 								<MemberRow
