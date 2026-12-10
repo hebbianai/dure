@@ -12,7 +12,7 @@ mod client;
 mod command;
 pub(crate) mod commands;
 mod held;
-mod hosting;
+pub(crate) mod hosting;
 mod join_record;
 mod keys;
 mod keystore;

@@ -327,6 +327,31 @@ async fn team_space_of<F: std::future::Future<Output = usize>>(
     }
 }
 
+/// Founds a team organization this computer's backend hosts, with this
+/// device's person as its first owner, sealed at the system's prompt. Only
+/// the app's own full windows ask; the hub's operations stay on this side.
+#[tauri::command]
+pub async fn hub_team_create(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    name: String,
+    display_name: String,
+) -> Result<crate::team::commands::TeamFounded, crate::team::commands::TeamError> {
+    crate::team::commands::caller(&webview)?;
+    let hub = super::backend_hub::BackendHub::local(&app)
+        .map_err(|_| crate::team::commands::TeamError::unreachable())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::team::commands::found_here(
+            &app,
+            &super::backend_hub::BackendHosting(hub),
+            &name,
+            &display_name,
+        )
+    })
+    .await
+    .map_err(|_| crate::team::commands::TeamError::unreachable())?
+}
+
 #[tauri::command]
 pub async fn hub_devices(app: tauri::AppHandle) -> Result<Vec<PairedDevice>, String> {
     host::task(&app)?
