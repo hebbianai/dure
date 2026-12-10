@@ -3,7 +3,7 @@
 // a hundred Korean keys behind once (#1033); this stops that from piling up again.
 // The check reads source text, so it needs no render.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
@@ -189,7 +189,7 @@ function literalLookups(
 function koreanLiterals(modules: readonly ts.SourceFile[]) {
 	const found: { text: string; file: string }[] = [];
 	for (const source of modules) {
-		const file = source.fileName.slice(MOBILE_ROOT.length);
+		const file = relative(MOBILE_ROOT, source.fileName);
 		const visit = (node: ts.Node) => {
 			if (
 				(ts.isStringLiteralLike(node) ||

@@ -3216,7 +3216,7 @@ export function startApp(root: HTMLElement): () => void {
         setState({
           hubs,
           screen: waiting() ? pairScreen({ ...stage }) : state.screen,
-          banner: t("{device} 기기로 {box}에 연결했습니다 · 세션 {count}개", {
+          banner: t("{box}에 연결했습니다 · 이 기기: {device} · 세션 {count}개", {
             box: probe.box_label,
             device: probe.device_label,
             count: probe.sessions.length,
