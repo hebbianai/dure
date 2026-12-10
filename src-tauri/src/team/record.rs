@@ -980,8 +980,10 @@ impl Organizations {
         }
         let _lock = self.lock(Lock::Read)?;
         for id in self.ids()? {
-            let joined = &self.read(&id)?.kept.joined;
-            if joined.person_key == person || joined.device_key == device {
+            // A join this device runs names its keys too.
+            let opened = self.read(&id)?;
+            let [named_person, named_device] = opened.record.body.keys();
+            if *named_person == person || *named_device == device {
                 return Ok(false);
             }
         }
