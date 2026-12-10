@@ -49,6 +49,8 @@ use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
 
 #[path = "join_commands.rs"]
 mod join_commands;
+#[path = "membership_commands.rs"]
+mod membership_commands;
 
 /// The plugin's name.
 pub(crate) const NAME: &str = "team";
@@ -1243,9 +1245,9 @@ pub(crate) fn found_here<R: Runtime>(
     }
 }
 
-/// Forgets this device's record of `organization` and its keys, when it
-/// keeps one: what deleting an organization this computer hosted leaves
-/// behind here. Nothing kept: nothing to forget.
+/// Forgets this device's record of `organization`, its keys and what this
+/// app held of it, when it keeps one: what deleting an organization this
+/// computer hosted leaves behind here. Nothing kept: nothing to forget.
 pub(crate) fn forget_here<R: Runtime>(
     app: &AppHandle<R>,
     organization: &OrgId,
@@ -1256,13 +1258,10 @@ pub(crate) fn forget_here<R: Runtime>(
         .organizations
         .find(organization)
         .map_err(|_| TeamError::code(UNAVAILABLE))?;
-    if let Some(kept) = kept {
-        device
-            .organizations
-            .forget(&kept)
-            .map_err(|_| TeamError::code(UNAVAILABLE))?;
+    match kept {
+        Some(kept) => device.client.gone(&kept).map_err(TeamError::from),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Resets this app's memory of `organization`, while it does not hold, once
@@ -1912,7 +1911,9 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             join_commands::cancel_invite,
             join_commands::waiting,
             join_commands::admit,
-            join_commands::refuse
+            join_commands::refuse,
+            membership_commands::remove_member,
+            membership_commands::leave
         ])
         .setup(move |app, _api| {
             app.manage(TeamState::new(root));

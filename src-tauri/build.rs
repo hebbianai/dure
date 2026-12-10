@@ -159,6 +159,8 @@ fn main() {
             "waiting",
             "admit",
             "refuse",
+            "remove_member",
+            "leave",
         ])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
     tauri_build::try_build(
