@@ -107,6 +107,11 @@ impl TeamHome {
         }
     }
 
+    /// Whether the host of this home takes test keys, as `test_keys` rules.
+    pub(crate) fn takes_test_keys(&self) -> bool {
+        super::test_keys::taken(&self.dure_home)
+    }
+
     /// The directory that holds every organization, once each directory on
     /// the way is known to be its owner's alone and no link. `None` when
     /// none was made yet.
