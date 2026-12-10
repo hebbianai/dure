@@ -226,6 +226,19 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         self.call("phone_hub.pair", json!({ "label": label })).await
     }
 
+    /// The team organizations this backend hosts, as `phone_hub.team_list`
+    /// lists them. Only the app's native side asks it.
+    pub async fn team_list(&self) -> Result<Vec<serde_json::Value>, BackendHubError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            organizations: Vec<serde_json::Value>,
+        }
+        Ok(self
+            .call::<Listed>("phone_hub.team_list", json!({}))
+            .await?
+            .organizations)
+    }
+
     /// The paired phones. A home without an identity has none.
     pub async fn devices(&self) -> Result<Vec<PairedDevice>, BackendHubError> {
         match self.call::<Devices>("phone_hub.devices", json!({})).await {

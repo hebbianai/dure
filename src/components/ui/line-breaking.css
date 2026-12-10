@@ -1,6 +1,8 @@
 /* Line breaking by language, for the desktop (index.css) and the phone
    (mobile/src/styles.css). Both set <html lang> to the language their copy
-   is drawn in: useAppLanguage on the desktop, app.ts on the phone.
+   is drawn in (useAppLanguage on the desktop, app.ts on the phone), and a
+   message carries its own `lang` where that would wrap it wrong
+   (lib/ui/messageLanguage.ts).
 
    Korean wraps between words, not between syllables (#1521): the default
    breaks "참여합니다" after any syllable. Only Korean: Chinese and Japanese
@@ -9,12 +11,21 @@
    identifier with a particle on it) still break. `anywhere` rather than
    `break-word` keeps Korean min-content at one syllable, as it was, so no
    flex row or grid column grows; the cost is that a squeezed Latin word may
-   split where the English UI lets it overflow. The rule follows the UI
-   language, not the text: a Japanese reply in a Korean window gets keep-all
-   too. The base layer keeps every element's own wrapping class in charge. */
+   split where the English UI lets it overflow.
+
+   The rules sit on elements that declare a language — the page and the
+   messages — and everything inside inherits them, so an element's own
+   wrapping class (`break-all` on a path) still wins. A tagged message sets
+   its own breaking, so a wrapping class on its parent does not reach
+   inside it. A message in another language inside a Korean window goes
+   back to normal breaking. The base layer keeps component styles in
+   charge. */
 @layer base {
-  html:lang(ko) {
+  [lang]:lang(ko) {
     word-break: keep-all;
     overflow-wrap: anywhere;
+  }
+  [lang]:not(:lang(ko)) {
+    word-break: normal;
   }
 }
