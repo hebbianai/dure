@@ -139,16 +139,19 @@ impl Backend {
     /// This app's local profile, toward the backend just started.
     fn write_profile(&self, descriptor: &Path, dure_home: &Path) {
         let deadline = Instant::now() + Duration::from_secs(10);
+        // An earlier test's backend may have left its descriptor: only the
+        // one that names this backend's process is read.
         let served: Value = loop {
             if let Ok(text) = std::fs::read_to_string(descriptor) {
                 if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                    break value;
+                    if value["processId"] == json!(self.child.id()) {
+                        break value;
+                    }
                 }
             }
-            assert!(Instant::now() < deadline, "the backend's descriptor reads");
+            assert!(Instant::now() < deadline, "this backend's descriptor reads");
             std::thread::sleep(Duration::from_millis(50));
         };
-        assert_eq!(served["processId"], json!(self.child.id()));
         // What the backend declares, as the app's own profile would carry it.
         let capabilities = served
             .get("capabilities")
