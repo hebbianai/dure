@@ -1,20 +1,63 @@
 use std::cell::RefCell;
 
-use super::super::keystore::test_file_store;
+use super::super::keystore::{test_file_store, Item};
 use super::super::record::Organizations;
 use super::*;
 
 /// A hub that answers as scripted, and says what it was asked.
 struct Scripted {
+    create: Result<Value, HostingError>,
     seal: Result<Value, HostingError>,
+    delete: RefCell<Result<(), HostingError>>,
+    list: RefCell<Result<Vec<Value>, HostingError>>,
     asked: RefCell<Vec<(String, Value)>>,
+}
+
+const ORGANIZATION: &str = "org-harbor";
+
+fn created() -> Value {
+    json!({
+        "organizationId": ORGANIZATION,
+        "principal": "prn-ada",
+        "device": "mdev-ada1",
+        "handle": "ada",
+        "host": {
+            "serverId": "server-1",
+            "fingerprint": format!("SHA256:{}", "A".repeat(43)),
+            "relay": "relay.example:443",
+        },
+    })
+}
+
+fn done() -> Result<Value, HostingError> {
+    Ok(json!({ "schemaVersion": 1, "reply": { "reply": "done" } }))
+}
+
+fn failed() -> HostingError {
+    HostingError::Hub("phone_hub_failed".into())
+}
+
+fn listed(state: &str) -> Result<Vec<Value>, HostingError> {
+    Ok(vec![
+        json!({ "organizationId": ORGANIZATION, "name": "Harbor", "state": state }),
+    ])
 }
 
 impl Scripted {
     fn sealing(seal: Result<Value, HostingError>) -> Self {
         Self {
+            create: Ok(created()),
             seal,
+            delete: RefCell::new(Ok(())),
+            list: RefCell::new(Ok(Vec::new())),
             asked: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn creating(create: Result<Value, HostingError>) -> Self {
+        Self {
+            create,
+            ..Self::sealing(done())
         }
     }
 
@@ -25,38 +68,41 @@ impl Scripted {
             .map(|(op, _)| op.clone())
             .collect()
     }
+
+    fn ask(&self, op: &str, request: Value) {
+        self.asked.borrow_mut().push((op.into(), request));
+    }
+
+    /// The keys the founding named.
+    fn keys(&self) -> [PublicKey; 2] {
+        let asked = self.asked.borrow();
+        let create = &asked[0].1;
+        [
+            serde_json::from_value(create["personKey"].clone()).unwrap(),
+            serde_json::from_value(create["deviceKey"].clone()).unwrap(),
+        ]
+    }
 }
 
 impl HostingHub for Scripted {
     fn team_create(&self, request: &Value) -> Result<Value, HostingError> {
-        self.asked
-            .borrow_mut()
-            .push(("create".into(), request.clone()));
-        Ok(json!({
-            "organizationId": "org-harbor",
-            "principal": "prn-ada",
-            "device": "mdev-ada1",
-            "handle": "ada",
-            "host": {
-                "serverId": "server-1",
-                "fingerprint": format!("SHA256:{}", "A".repeat(43)),
-                "relay": "relay.example:443",
-            },
-        }))
+        self.ask("create", request.clone());
+        self.create.clone()
     }
 
     fn team_seal(&self, request: &Value) -> Result<Value, HostingError> {
-        self.asked
-            .borrow_mut()
-            .push(("seal".into(), request.clone()));
+        self.ask("seal", request.clone());
         self.seal.clone()
     }
 
     fn team_delete(&self, organization: &OrgId) -> Result<(), HostingError> {
-        self.asked
-            .borrow_mut()
-            .push(("delete".into(), json!(organization)));
-        Ok(())
+        self.ask("delete", json!(organization));
+        self.delete.borrow().clone()
+    }
+
+    fn team_list(&self) -> Result<Vec<Value>, HostingError> {
+        self.ask("list", Value::Null);
+        self.list.borrow().clone()
     }
 }
 
@@ -76,10 +122,39 @@ fn device() -> (tempfile::TempDir, DeviceClient) {
     (home, DeviceClient::new(organizations))
 }
 
+fn record(client: &DeviceClient) -> Option<Kept> {
+    client
+        .organizations
+        .find(&OrgId::new(ORGANIZATION).unwrap())
+        .unwrap()
+}
+
+fn has_key(client: &DeviceClient, key: &PublicKey) -> bool {
+    client.organizations.keystore().read(Item::Key(key)).is_ok()
+}
+
+fn noted(client: &DeviceClient) -> Vec<FoundingNote> {
+    client
+        .organizations
+        .notes(Note::Founding)
+        .iter()
+        .map(|(_, body)| serde_json::from_slice(body).unwrap())
+        .collect()
+}
+
+/// Nothing of the founding is left here: no record, no keys, no note.
+fn nothing_left(client: &DeviceClient, hub: &Scripted) {
+    assert!(record(client).is_none());
+    for key in hub.keys() {
+        assert!(!has_key(client, &key), "a key stayed");
+    }
+    assert!(noted(client).is_empty(), "a note stayed");
+}
+
 #[test]
 fn an_owner_founds_an_organization_and_seals_it_with_the_keys_it_made() {
     let (_home, client) = device();
-    let hub = Scripted::sealing(Ok(json!({ "reply": { "reply": "done" } })));
+    let hub = Scripted::sealing(done());
     let kept = found(&client, &hub, &founding(), seal_window()).unwrap();
     assert_eq!(hub.asked(), ["create", "seal"]);
     let asked = hub.asked.borrow();
@@ -95,17 +170,22 @@ fn an_owner_founds_an_organization_and_seals_it_with_the_keys_it_made() {
         json!(joined.device_key.to_string())
     );
     assert_eq!(joined.root_key, joined.person_key);
+    assert!(joined.founded_here());
     // The seal is the command frame as signed, with its attestation.
     let seal = &asked[1].1;
-    assert_eq!(seal["organizationId"], "org-harbor");
+    assert_eq!(seal["organizationId"], ORGANIZATION);
     let command: Value = serde_json::from_str(seal["command"].as_str().unwrap()).unwrap();
     assert_eq!(command["document"]["do"], "seal", "{command}");
     assert!(seal["attestation"].is_object());
-    assert!(client
-        .organizations
-        .find(&OrgId::new("org-harbor").unwrap())
-        .unwrap()
-        .is_some());
+    drop(asked);
+    assert!(record(&client).is_some());
+    for key in hub.keys() {
+        assert!(has_key(&client, &key));
+    }
+    assert!(
+        noted(&client).is_empty(),
+        "a finished founding keeps no note"
+    );
 }
 
 #[test]
@@ -115,23 +195,190 @@ fn a_refused_seal_takes_the_organization_back_out_and_leaves_nothing_here() {
     let failed = found(&client, &hub, &founding(), seal_window()).unwrap_err();
     assert!(matches!(failed, NotFounded::Hub(HostingError::Refused(_))));
     assert_eq!(hub.asked(), ["create", "seal", "delete"]);
-    assert!(client
-        .organizations
-        .find(&OrgId::new("org-harbor").unwrap())
-        .unwrap()
-        .is_none());
+    nothing_left(&client, &hub);
 }
 
 #[test]
 fn a_seal_past_the_hub_s_window_is_not_sent() {
     let (_home, client) = device();
-    let hub = Scripted::sealing(Ok(json!({ "reply": { "reply": "done" } })));
+    let hub = Scripted::sealing(done());
     let failed = found(&client, &hub, &founding(), Duration::ZERO).unwrap_err();
     assert!(matches!(failed, NotFounded::Late));
     assert_eq!(hub.asked(), ["create", "delete"]);
+    nothing_left(&client, &hub);
+}
+
+#[test]
+fn a_seal_answered_with_anything_but_done_is_taken_back_out() {
+    let (_home, client) = device();
+    let hub = Scripted::sealing(Ok(json!({ "reply": { "reply": "posted", "seq": 1 } })));
+    let failed = found(&client, &hub, &founding(), seal_window()).unwrap_err();
+    assert!(matches!(failed, NotFounded::Answer));
+    assert_eq!(hub.asked(), ["create", "seal", "delete"]);
+    nothing_left(&client, &hub);
+}
+
+/// A refused or unanswered founding leaves only the keys this app made: an
+/// organization the hub may have founded unsealed is its to delete.
+#[test]
+fn a_founding_the_hub_refused_or_did_not_answer_leaves_no_keys() {
+    for create in [
+        Err(HostingError::Refused(json!({ "refused": "name_taken" }))),
+        Err(failed()),
+        // No id to take out: the hub's own sweep does.
+        Ok(json!({ "organizationId": 7 })),
+    ] {
+        let (_home, client) = device();
+        let hub = Scripted::creating(create);
+        found(&client, &hub, &founding(), seal_window()).unwrap_err();
+        assert_eq!(hub.asked(), ["create"]);
+        nothing_left(&client, &hub);
+    }
+}
+
+#[test]
+fn an_answer_that_names_the_organization_and_no_more_takes_it_back_out() {
+    let (_home, client) = device();
+    let hub = Scripted::creating(Ok(json!({ "organizationId": ORGANIZATION })));
+    let failed = found(&client, &hub, &founding(), seal_window()).unwrap_err();
+    assert!(matches!(failed, NotFounded::Answer));
+    assert_eq!(hub.asked(), ["create", "delete"]);
+    nothing_left(&client, &hub);
+}
+
+/// An undo the hub can't take keeps the founding noted, record and keys and
+/// all; settling later finishes it once the hub answers.
+#[test]
+fn an_undo_the_hub_did_not_take_stays_noted_until_settled() {
+    let (_home, client) = device();
+    let hub = Scripted::sealing(Ok(json!({ "refused": { "refused": "seal_late" } })));
+    *hub.delete.borrow_mut() = Err(failed());
+    found(&client, &hub, &founding(), seal_window()).unwrap_err();
+    assert_eq!(hub.asked(), ["create", "seal", "delete"]);
+    let notes = noted(&client);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].organization,
+        Some(OrgId::new(ORGANIZATION).unwrap())
+    );
+    assert!(record(&client).is_some());
+
+    *hub.delete.borrow_mut() = Ok(());
+    *hub.list.borrow_mut() = listed("unsealed");
+    settle_foundings(&client, &hub);
+    assert_eq!(hub.asked(), ["create", "seal", "delete", "list", "delete"]);
+    nothing_left(&client, &hub);
+}
+
+#[test]
+fn an_unanswered_seal_counts_once_the_hub_lists_it_sealed() {
+    let (_home, client) = device();
+    let hub = Scripted::sealing(Err(failed()));
+    *hub.list.borrow_mut() = listed("active");
+    let kept = found(&client, &hub, &founding(), seal_window()).unwrap();
+    assert_eq!(hub.asked(), ["create", "seal", "list"]);
+    assert!(kept.joined().founded_here());
+    assert!(noted(&client).is_empty());
+}
+
+#[test]
+fn an_unanswered_seal_the_hub_lists_unsealed_is_taken_back_out() {
+    let (_home, client) = device();
+    let hub = Scripted::sealing(Err(failed()));
+    *hub.list.borrow_mut() = listed("unsealed");
+    found(&client, &hub, &founding(), seal_window()).unwrap_err();
+    assert_eq!(hub.asked(), ["create", "seal", "list", "delete"]);
+    nothing_left(&client, &hub);
+}
+
+#[test]
+fn an_unanswered_seal_the_hub_can_t_say_of_stays_noted_until_it_can() {
+    let (_home, client) = device();
+    let hub = Scripted::sealing(Err(failed()));
+    *hub.list.borrow_mut() = Err(failed());
+    found(&client, &hub, &founding(), seal_window()).unwrap_err();
+    assert_eq!(noted(&client).len(), 1);
+    assert!(record(&client).is_some());
+
+    // Still not known: it stays.
+    settle_foundings(&client, &hub);
+    assert_eq!(noted(&client).len(), 1);
+
+    // Sealed after all: the note goes, and the organization stays.
+    *hub.list.borrow_mut() = listed("active");
+    settle_foundings(&client, &hub);
+    assert!(noted(&client).is_empty());
+    assert!(record(&client).is_some());
+    for key in hub.keys() {
+        assert!(has_key(&client, &key));
+    }
+}
+
+/// A note is not sealed, so one another program wrote must not take away a
+/// membership: one naming a record this device joined drops nothing of it.
+#[test]
+fn a_note_naming_a_joined_record_forgets_nothing_of_it() {
+    let organization = super::super::test_host::Organization::new();
+    let member = &organization.member;
+    let client = DeviceClient::new(member.organizations.clone());
+    let joined = member.kept.joined();
+    let note = FoundingNote {
+        client_id: ClientId::new("planted").unwrap(),
+        keystore_class: joined.keystore_class.clone(),
+        person_key: joined.person_key,
+        device_key: joined.device_key,
+        organization: Some(joined.organization.clone()),
+    };
+    let id = Organizations::new_note_id().unwrap();
+    client
+        .organizations
+        .note(Note::Founding, &id, &serde_json::to_vec(&note).unwrap())
+        .unwrap();
+    let hub = Scripted::sealing(done());
+    settle_foundings(&client, &hub);
     assert!(client
         .organizations
-        .find(&OrgId::new("org-harbor").unwrap())
+        .find(&joined.organization)
         .unwrap()
-        .is_none());
+        .is_some());
+    assert!(has_key(&client, &joined.person_key));
+    assert!(has_key(&client, &joined.device_key));
+    assert!(noted(&client).is_empty());
+}
+
+#[test]
+fn settling_leaves_a_founding_running_in_this_process_alone() {
+    let (_home, client) = device();
+    let keys = client.organizations.new_keys().unwrap();
+    let id = Organizations::new_note_id().unwrap();
+    let note = FoundingNote {
+        client_id: ClientId::new("found-2").unwrap(),
+        keystore_class: keys.class(),
+        person_key: *keys.person(),
+        device_key: *keys.device(),
+        organization: None,
+    };
+    client
+        .organizations
+        .note(Note::Founding, &id, &serde_json::to_vec(&note).unwrap())
+        .unwrap();
+    let hub = Scripted::sealing(done());
+    running().push(id.clone());
+    settle_foundings(&client, &hub);
+    running().retain(|running| running != &id);
+    assert_eq!(noted(&client).len(), 1);
+    assert!(has_key(&client, keys.person()));
+
+    // Not running, and never named by the hub: its keys go.
+    settle_foundings(&client, &hub);
+    assert!(noted(&client).is_empty());
+    assert!(!has_key(&client, keys.person()));
+}
+
+/// Deleting at this computer's hub forgets only what this device founded:
+/// a membership it joined is rooted in its founder's key, never its own.
+#[test]
+fn a_record_this_device_joined_is_never_one_it_founded() {
+    let organization = super::super::test_host::Organization::new();
+    assert!(!organization.member.kept.joined().founded_here());
 }

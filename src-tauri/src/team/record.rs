@@ -53,6 +53,28 @@ pub(super) use held_files::{MAX_BASE_BYTES, MAX_LESSON_BYTES};
 /// The most a sweep mark is read for: a generation's digits.
 const MAX_MARK_BYTES: u64 = 32;
 
+/// The most a note is read for: a founding's keys, or a signed leave.
+const MAX_NOTE_BYTES: u64 = 64 * 1024;
+
+/// What a note beside the records is about, by its file's extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Note {
+    /// A founding this device began and has not finished or undone.
+    Founding,
+    /// A leave this device signed, under the record's id, until the host
+    /// took it and the organization is gone here.
+    Leaving,
+}
+
+impl Note {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Founding => "founding",
+            Self::Leaving => "leaving",
+        }
+    }
+}
+
 /// One organization this device belongs to.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +177,18 @@ impl Progress {
 }
 
 impl Joined {
+    /// Whether this device founded the organization: its own person key is
+    /// the organization's root. Only `hosting::found` makes such a record,
+    /// and a joined record's root is its founder's key, never its own.
+    ///
+    /// Once a founder can add a second device (device-add), that device's
+    /// record will be one too without hosting here: what deletes on this
+    /// computer must then also require the record's host to be this hub, by
+    /// its server id and fingerprint (#1422).
+    pub fn founded_here(&self) -> bool {
+        self.root_key == self.person_key
+    }
+
     /// A record this keystore can keep: its keys are kept here, and it
     /// names a host and two different keys.
     fn check(&self, keystore: &Keystore) -> Result<(), RecordError> {
@@ -470,15 +504,105 @@ impl Organizations {
         Ok((next, changed))
     }
 
-    /// Forgets the record and deletes what is left of it, its keys first.
-    /// Only a record whose seal holds is forgotten: trusted state that fails
-    /// its check drops nothing. A record that is not there is `Missing`.
+    /// Keeps a note of `kind` under `id` until what it is about is done, so
+    /// that a stop in between leaves the next start what to finish or undo.
+    /// Written beside its place and renamed over it. A note is not sealed:
+    /// what reads one acts only where the sealed records agree with it.
+    pub(super) fn note(&self, kind: Note, id: &str, body: &[u8]) -> Result<(), RecordError> {
+        if !is_id(id) {
+            return Err(RecordError::Invalid("note"));
+        }
+        let _lock = self.lock(Lock::Write)?;
+        let mut file = tempfile::Builder::new()
+            .prefix(".note.")
+            .suffix(".tmp")
+            .tempfile_in(&self.directory)
+            .map_err(io)?;
+        file.write_all(body).map_err(io)?;
+        file.persist(self.note_path(kind, id))
+            .map_err(|error| io(error.error))?;
+        sync_directory(&self.directory)
+    }
+
+    /// The notes of `kind`, by id. One that can't be read is left out.
+    pub(super) fn notes(&self, kind: Note) -> Vec<(String, Vec<u8>)> {
+        self.names_with(&[kind.extension()])
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|id| {
+                let body = read_bounded(&self.note_path(kind, &id), MAX_NOTE_BYTES).ok()?;
+                Some((id, body))
+            })
+            .collect()
+    }
+
+    /// Whether a record with the id `id` has a file, read or not. True where
+    /// that can't be told.
+    pub(super) fn has_record(&self, id: &str) -> bool {
+        self.ids()
+            .map_or(true, |ids| ids.iter().any(|kept| kept == id))
+    }
+
+    /// Whether a note of `kind` is kept under `id`.
+    pub(super) fn noted(&self, kind: Note, id: &str) -> bool {
+        is_id(id) && !absent(&self.note_path(kind, id)).unwrap_or(true)
+    }
+
+    /// Drops the note of `kind` under `id`, once what it was about is done.
+    pub(super) fn unnote(&self, kind: Note, id: &str) -> Result<(), RecordError> {
+        if !is_id(id) {
+            return Err(RecordError::Invalid("note"));
+        }
+        remove(&self.note_path(kind, id))?;
+        sync_directory(&self.directory)
+    }
+
+    /// The keystore class this build keeps keys under.
+    pub(super) fn class(&self) -> Class {
+        self.keystore.class()
+    }
+
+    /// A new id for a note that names no record.
+    pub(super) fn new_note_id() -> Result<String, RecordError> {
+        new_id()
+    }
+
+    fn note_path(&self, kind: Note, id: &str) -> PathBuf {
+        self.directory.join(format!("{id}.{}", kind.extension()))
+    }
+
+    /// Deletes the keys a founding made for a record it never kept, unless a
+    /// record names one of them, or one can't be read to say: those keys
+    /// then stay.
+    pub(super) fn forget_unnamed_keys(
+        &self,
+        class: &KeystoreClass,
+        person: PublicKey,
+        device: PublicKey,
+    ) -> Result<(), RecordError> {
+        let _lock = self.lock(Lock::Write)?;
+        for id in self.ids()? {
+            let opened = self.read(&id)?;
+            let joined = &opened.kept.joined;
+            if joined.person_key == person || joined.device_key == device {
+                return Err(RecordError::Exists);
+            }
+        }
+        OrganizationKeys::open(&self.keystore, class, person, device)
+            .map_err(|_| RecordError::OtherBuild)?
+            .forget()
+            .map_err(RecordError::Keystore)
+    }
+
     /// New keys for an organization this device founds, kept in this
     /// store's keystore until a record names them or they are forgotten.
     pub(super) fn new_keys(&self) -> Result<OrganizationKeys, KeysError> {
         OrganizationKeys::generate(&self.keystore)
     }
 
+    /// Forgets the record and deletes what is left of it, its keys first.
+    /// Only a record whose seal holds is forgotten: trusted state that fails
+    /// its check drops nothing. A record that is not there is `Missing`.
     pub fn forget(&self, kept: &Kept) -> Result<(), RecordError> {
         self.forget_with(kept, |_| {})
     }

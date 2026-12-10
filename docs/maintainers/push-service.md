@@ -64,8 +64,10 @@ Keyed by the client address (`Fly-Client-IP`; an IPv6 address by its /64), befor
 All challenges together: 1,200 an hour. After verification: 10 registers a
 minute per computer; per token 3 challenges an hour and 10 a day, and 300
 alerts a day of which the last 50 are kept for approvals; per binding and
-computer a burst of 10 alerts refilling one a minute. The numbers live in
-[`limits.mjs`](../../mobile/push-service/limits.mjs).
+computer a burst of 10 alerts refilling one a minute, plus 5 kept for
+approvals. Other alerts never spend what is kept for approvals, so a burst of
+them cannot hold an approval back, and a refill restores that reserve first.
+The numbers live in [`limits.mjs`](../../mobile/push-service/limits.mjs).
 
 ## Configuration
 

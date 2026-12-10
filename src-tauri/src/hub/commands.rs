@@ -302,7 +302,17 @@ pub async fn hub_team_space(app: tauri::AppHandle) -> Result<Option<HubTeamSpace
     };
     Ok(Some(
         team_space_of(&status.hub.features, || async {
-            hub.team_list().await.map_or(0, |listed| listed.len())
+            // Where the link may start, what a founding cut short left is
+            // finished or undone as the app comes up.
+            let settling = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                super::team_commands::settle(&settling);
+            })
+            .await;
+            // Sealed ones only: one being founded is no workspace yet.
+            hub.team_list().await.map_or(0, |listed| {
+                super::team_commands::hosted_of(&listed, &Default::default()).len()
+            })
         })
         .await,
     ))
@@ -325,143 +335,6 @@ async fn team_space_of<F: std::future::Future<Output = usize>>(
             hosted: 0,
         }
     }
-}
-
-/// Founds a team organization this computer's backend hosts, with this
-/// device's person as its first owner, sealed at the system's prompt. Only
-/// the app's own full windows ask; the hub's operations stay on this side.
-#[tauri::command]
-pub async fn hub_team_create(
-    app: tauri::AppHandle,
-    webview: tauri::Webview,
-    name: String,
-    display_name: String,
-) -> Result<crate::team::commands::TeamFounded, crate::team::commands::TeamError> {
-    crate::team::commands::caller(&webview)?;
-    let hub = super::backend_hub::BackendHub::local(&app)
-        .map_err(|_| crate::team::commands::TeamError::unreachable())?;
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::team::commands::found_here(
-            &app,
-            &super::backend_hub::BackendHosting(hub),
-            &name,
-            &display_name,
-        )
-    })
-    .await
-    .map_err(|_| crate::team::commands::TeamError::unreachable())?
-}
-
-/// A team organization this computer's backend hosts, as Settings shows it.
-#[derive(Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HubHostedWorkspace {
-    pub organization: String,
-    /// Its name, when it reads as one the core takes; else empty, and the
-    /// window shows its id.
-    pub name: String,
-    /// `active`, `frozen` or `unavailable`.
-    pub state: &'static str,
-    /// This device keeps a record of it: this app founded or joined it.
-    pub kept: bool,
-}
-
-/// The team organizations this computer's backend hosts, for the app's own
-/// full windows: each sealed one, also one it cannot open, so it can always
-/// be deleted. One still being founded is not listed.
-#[tauri::command]
-pub async fn hub_team_list(
-    app: tauri::AppHandle,
-    webview: tauri::Webview,
-) -> Result<Vec<HubHostedWorkspace>, crate::team::commands::TeamError> {
-    use crate::team::commands::TeamError;
-    crate::team::commands::caller(&webview)?;
-    let hub = super::backend_hub::BackendHub::local(&app).map_err(|_| TeamError::unreachable())?;
-    let listed = hub
-        .team_list()
-        .await
-        .map_err(|_| TeamError::unreachable())?;
-    let kept = tauri::async_runtime::spawn_blocking(move || crate::team::commands::kept_here(&app))
-        .await
-        .map_err(|_| TeamError::unreachable())??;
-    Ok(hosted_of(&listed, &kept))
-}
-
-/// The hub's list as Settings shows it, by what this device keeps.
-fn hosted_of(
-    listed: &[serde_json::Value],
-    kept: &std::collections::HashSet<String>,
-) -> Vec<HubHostedWorkspace> {
-    listed
-        .iter()
-        .filter_map(|entry| {
-            let organization = dure_team::id::OrgId::new(entry.get("organizationId")?.as_str()?)
-                .ok()?
-                .as_str()
-                .to_owned();
-            let state = match entry.get("state")?.as_str()? {
-                "active" => "active",
-                "frozen" => "frozen",
-                "unavailable" => "unavailable",
-                _ => return None,
-            };
-            let name = entry
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .filter(|name| dure_team::conversation::check_called(name).is_ok())
-                .unwrap_or_default()
-                .to_owned();
-            Some(HubHostedWorkspace {
-                kept: kept.contains(&organization),
-                organization,
-                name,
-                state,
-            })
-        })
-        .collect()
-}
-
-/// Whether the hub's answer to a delete leaves nothing of the organization
-/// hosted there. One it hosts no more counts, so that what this device
-/// keeps of it can always go; anything else keeps it here.
-fn deleted_there(answer: &Result<serde_json::Value, super::backend_hub::BackendHubError>) -> bool {
-    match answer {
-        Ok(_) => true,
-        Err(super::backend_hub::BackendHubError::Failed { code, .. }) => {
-            code == "team_organization_unknown"
-        }
-        Err(_) => false,
-    }
-}
-
-/// Deletes a team organization this computer's backend hosts, once the
-/// person confirmed it in the window, and then forgets this device's
-/// record and keys for it: also when the hub no longer hosts it.
-#[tauri::command]
-pub async fn hub_team_delete(
-    app: tauri::AppHandle,
-    webview: tauri::Webview,
-    organization: String,
-) -> Result<(), crate::team::commands::TeamError> {
-    use crate::team::commands::TeamError;
-    crate::team::commands::caller(&webview)?;
-    let organization =
-        dure_team::id::OrgId::new(organization).map_err(|_| TeamError::unreachable())?;
-    let hub = super::backend_hub::BackendHub::local(&app).map_err(|_| TeamError::unreachable())?;
-    let deleted = hub
-        .team(
-            "phone_hub.team_delete",
-            serde_json::json!({ "schemaVersion": 1, "organizationId": organization }),
-        )
-        .await;
-    if !deleted_there(&deleted) {
-        return Err(TeamError::unreachable());
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::team::commands::forget_here(&app, &organization)
-    })
-    .await
-    .map_err(|_| TeamError::unreachable())?
 }
 
 #[tauri::command]
@@ -651,64 +524,6 @@ mod tests {
 
     /// The screen's reply crosses the window boundary as the TypeScript bridge
     /// writes it, and a reading outside 0–100 is clamped rather than wrapped.
-    #[test]
-    fn settings_lists_each_sealed_organization_by_what_this_device_keeps() {
-        let listed = [
-            serde_json::json!({ "organizationId": "org-a", "name": "Harbor", "state": "active" }),
-            serde_json::json!({ "organizationId": "org-b", "name": "Dock", "state": "frozen", "freeze": 2 }),
-            serde_json::json!({ "organizationId": "org-c", "name": "Pier", "state": "unavailable", "detail": "store" }),
-            // Still being founded: not listed.
-            serde_json::json!({ "organizationId": "org-d", "name": "Quay", "state": "unsealed" }),
-            // A name the core would not take shows as the id.
-            serde_json::json!({ "organizationId": "org-e", "name": "a\u{202e}b", "state": "active" }),
-            serde_json::json!({ "organizationId": "not an id!", "name": "Bad", "state": "active" }),
-            serde_json::json!({ "name": "No id", "state": "active" }),
-        ];
-        let kept = ["org-a".to_owned()].into_iter().collect();
-        let shown = hosted_of(&listed, &kept);
-        let rows: Vec<_> = shown
-            .iter()
-            .map(|row| {
-                (
-                    row.organization.as_str(),
-                    row.name.as_str(),
-                    row.state,
-                    row.kept,
-                )
-            })
-            .collect();
-        assert_eq!(
-            rows,
-            [
-                ("org-a", "Harbor", "active", true),
-                ("org-b", "Dock", "frozen", false),
-                ("org-c", "Pier", "unavailable", false),
-                ("org-e", "", "active", false),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_delete_leaves_this_device_s_copy_only_once_nothing_is_hosted() {
-        use super::super::backend_hub::BackendHubError;
-        let failed = |code: &str| {
-            Err(BackendHubError::Failed {
-                code: code.into(),
-                message: String::new(),
-            })
-        };
-        assert!(deleted_there(&Ok(
-            serde_json::json!({ "schemaVersion": 1 })
-        )));
-        assert!(deleted_there(&failed("team_organization_unknown")));
-        assert!(!deleted_there(&failed(
-            "team_organization_unavailable: store"
-        )));
-        assert!(!deleted_there(&failed("phone_hub_failed")));
-        assert!(!deleted_there(&Err(BackendHubError::NotHosted)));
-        assert!(!deleted_there(&Err(BackendHubError::Unsupported)));
-    }
-
     #[test]
     fn the_account_reply_survives_the_window_boundary() {
         let reply: HubSessionAccountReply = serde_json::from_value(serde_json::json!({

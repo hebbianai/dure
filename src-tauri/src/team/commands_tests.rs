@@ -396,7 +396,7 @@ fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
     let listed: String = build.split_whitespace().collect();
     assert!(listed.contains(
-        r#".commands(&["workspaces","query","command","unsent","try_all_again","reset_memory","people","told","watch","watch_stop","hello","invite","invites","cancel_invite","waiting","admit","refuse","remove_member","leave",])"#
+        r#".commands(&["workspaces","query","command","unsent","try_all_again","reset_memory","take_down","people","told","watch","watch_stop","hello","invite","invites","cancel_invite","waiting","admit","refuse","remove_member","leave",])"#
     ));
 
     let team: serde_json::Value =
@@ -1124,7 +1124,7 @@ fn a_watch_page_that_could_not_be_checked_is_an_empty_gap_and_the_watch_goes_on(
 /// A team state whose records are in a directory of its own.
 fn state() -> (tempfile::TempDir, TeamState) {
     let home = tempfile::tempdir().unwrap();
-    let state = TeamState::new(Root::At(home.path().to_path_buf()));
+    let state = TeamState::new(Root::At(home.path().to_path_buf()), Arc::new(|_| false));
     (home, state)
 }
 
@@ -1416,6 +1416,22 @@ fn a_watch_page_that_could_not_be_checked_makes_the_next_one_start_a_new_run() {
 }
 
 #[test]
+fn a_window_is_told_why_a_change_it_manages_was_not_made() {
+    use dure_team::identity::{InvalidEntry, NoAuthority};
+    let told = |error| TeamError::from(Failed::from(ClientError::Management(error)));
+    let cancelled = told(NotManaged::Presence(PresenceError::Cancelled));
+    assert_eq!(
+        (cancelled.code, cancelled.because),
+        (NOT_CONFIRMED, Some("cancelled"))
+    );
+    let not_an_owner = told(NotManaged::Log(InvalidEntry::NoAuthority(
+        NoAuthority::NotAnOwner,
+    )));
+    assert_eq!(not_an_owner.code, NOT_AN_OWNER);
+    assert_eq!(told(NotManaged::UnknownAuthor).code, NOT_SIGNED);
+}
+
+#[test]
 fn a_window_is_shown_a_person_by_a_name_it_can_read_or_by_their_handle() {
     use dure_team::id::{Handle, RoleName};
     let person = |name: &str| super::super::membership::Person {
@@ -1518,4 +1534,67 @@ fn a_change_not_managed_is_told_by_its_reason() {
     );
     let last = NotManaged::Log(InvalidEntry::NoAuthority(NoAuthority::LastOwner));
     assert_eq!(told(last), (NOT_ALLOWED, Some("invalid_entry.last_owner")));
+}
+
+/// The hub's codes reach the window as why a hosting request was not done,
+/// and one this app does not know as a hub it could not reach.
+#[test]
+fn a_hub_s_failure_reaches_the_window_as_why() {
+    let because = |code: &str| {
+        let error = hosting_failed(code);
+        (error.code, error.because)
+    };
+    assert_eq!(
+        because("team_route_unavailable"),
+        (HOSTING_FAILED, Some("route"))
+    );
+    assert_eq!(because("team_host_full"), (HOSTING_FAILED, Some("full")));
+    assert_eq!(
+        because("phone_hub_home_copied"),
+        (HOSTING_FAILED, Some("copied"))
+    );
+    assert_eq!(
+        because("phone_hub_not_hosted"),
+        (HOSTING_FAILED, Some("not_hosted"))
+    );
+    assert_eq!(
+        because("phone_hub_unsupported"),
+        (HOSTING_FAILED, Some("not_hosted"))
+    );
+    assert_eq!(
+        because("team_storage_failed"),
+        (HOSTING_FAILED, Some("storage"))
+    );
+    assert_eq!(
+        because("phone_hub_operation_unknown"),
+        (HOSTING_FAILED, Some("update"))
+    );
+    assert_eq!(because("phone_hub_failed"), (UNREACHABLE, None));
+}
+
+/// A delete is confirmed where no page can answer for it, and named as this
+/// device founded it, or by its id: declined, the window is told so, and
+/// the command goes no further.
+#[test]
+fn a_delete_is_asked_about_by_the_name_this_device_founded_it_under() {
+    use super::super::presence::Action;
+    let organization = Organization::new();
+    let device = Device {
+        client: DeviceClient::new(organization.member.organizations.clone()),
+        organizations: organization.member.organizations.clone(),
+    };
+    // Joined, not founded: its name is not this device's to give.
+    let mut asked = None;
+    let told = confirm_delete_with(&device, organization.id(), |request| {
+        assert!(matches!(request.action, Action::Delete));
+        asked = Some(request.workspace.to_owned());
+        Err(PresenceError::Cancelled)
+    })
+    .unwrap_err();
+    assert_eq!(
+        (told.code, told.because),
+        (NOT_CONFIRMED, Some("cancelled"))
+    );
+    assert_eq!(asked.as_deref(), Some(""));
+    confirm_delete_with(&device, organization.id(), |_| Ok(())).unwrap();
 }

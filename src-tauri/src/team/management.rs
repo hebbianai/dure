@@ -22,7 +22,7 @@ use super::command::{Attested, Sender};
 use super::join_record::AnsweredJoin;
 use super::keystore::Class;
 use super::messages::Shown;
-use super::presence::{self, Action, Author, Presence, PresenceError, Request};
+use super::presence::{self, Action, Author, NativeConfirm, Presence, PresenceError, Request};
 
 /// What the app's sealed record of an organization says beside its pins: what
 /// it is called, and the membership log with everything the app has seen.
@@ -115,18 +115,17 @@ pub struct ModeratedMessage {
 impl ModeratedMessage {
     /// A message that the check showed, in the channel the host listed it in.
     /// Nothing for a direct conversation, a message of another conversation,
-    /// or one that is already gone.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "#1422's owner moderation route calls it")
-    )]
+    /// or one that is already gone. A channel the host listed by no name a
+    /// person can read is named by its id in the prompt.
     pub(super) fn of(conversation: &Conversation, shown: &Shown) -> Option<Self> {
         let (message, signed_by) = match shown {
             Shown::Signed { message, author } => (message, Some(author.clone())),
             Shown::Agent { message } => (message, None),
         };
+        // A channel without a name a person can read is given by its id in
+        // the prompt: no name keeps an owner from taking a message down.
         let channel = match conversation.kind {
-            ConversationKind::Channel => conversation.name.clone()?,
+            ConversationKind::Channel => conversation.name.clone().unwrap_or_default(),
             ConversationKind::Dm | ConversationKind::Unknown => return None,
         };
         let live = message.deleted_at_ms.is_none();
@@ -250,12 +249,17 @@ impl Workspace<'_> {
         management: Management,
         requires: &[&str],
         client_id: &ClientId,
+        native: &dyn Fn(&NativeConfirm) -> bool,
     ) -> Result<Attested, ClientError> {
         let class = Class::named(&self.sender.keys.class());
         let class = class.ok_or(NotManaged::Presence(PresenceError::Unbound))?;
-        self.sign_through(management, requires, client_id, |request| {
-            presence::approve(class, request)
-        })
+        self.sign_through(
+            management,
+            requires,
+            client_id,
+            |request| presence::approve(class, request),
+            |request| presence::confirm_natively(request, native),
+        )
     }
 
     fn sign_through(
@@ -264,12 +268,21 @@ impl Workspace<'_> {
         requires: &[&str],
         client_id: &ClientId,
         approve: impl FnOnce(&Request<'_>) -> Result<Presence, PresenceError>,
+        confirm: impl FnOnce(&Request<'_>) -> Result<(), PresenceError>,
     ) -> Result<Attested, ClientError> {
         let unsigned = self.unsigned(management)?;
-        let approved = match approve(&self.request(&unsigned)) {
-            // Whoever can't manage can still go, and nobody is asked there.
-            Err(PresenceError::Unbound) if matches!(unsigned, Unsigned::Leave(_)) => None,
-            answer => Some(answer.map_err(NotManaged::Presence)?),
+        let approved = {
+            let request = self.request(&unsigned);
+            match approve(&request) {
+                // Whoever can't manage can still go. Where the system can't
+                // ask, a native dialog with the same words does, which no
+                // page can answer: no page can make the person leave.
+                Err(PresenceError::Unbound) if matches!(unsigned, Unsigned::Leave(_)) => {
+                    confirm(&request).map_err(NotManaged::Presence)?;
+                    None
+                }
+                answer => Some(answer.map_err(NotManaged::Presence)?),
+            }
         };
         let command = self.signed(unsigned)?;
         self.sender.attest(requires, &command, client_id, approved)
@@ -585,6 +598,8 @@ mod tests {
         entries: Vec<LogEntry>,
         /// What the person was asked about, in order.
         asked: RefCell<Vec<String>>,
+        /// What native dialogs were asked, in English.
+        confirmed: RefCell<Vec<String>>,
     }
 
     /// What kept a command from being made.
@@ -727,6 +742,7 @@ mod tests {
                 keys,
                 entries: Vec::new(),
                 asked: RefCell::default(),
+                confirmed: RefCell::default(),
             }
         }
 
@@ -793,12 +809,31 @@ mod tests {
         }
 
         fn sign_as(&self, class: Class, management: Management) -> Result<Attested, ClientError> {
-            self.workspace()
-                .sign_through(management, &REQUIRES, &client(), |request| {
+            self.sign_confirming(class, management, Ok(()))
+        }
+
+        /// As `sign_as`, where a native dialog answers `confirmed`.
+        fn sign_confirming(
+            &self,
+            class: Class,
+            management: Management,
+            confirmed: Result<(), PresenceError>,
+        ) -> Result<Attested, ClientError> {
+            self.workspace().sign_through(
+                management,
+                &REQUIRES,
+                &client(),
+                |request| {
                     let words = request.in_english()?;
                     self.asked.borrow_mut().push(words);
                     presence::approve(class, request)
-                })
+                },
+                |request| {
+                    let words = request.in_english()?;
+                    self.confirmed.borrow_mut().push(words);
+                    confirmed
+                },
+            )
         }
 
         fn refused(&self, management: Management) -> NotManaged {
@@ -981,8 +1016,13 @@ mod tests {
         ] {
             for (app, management) in everything() {
                 let workspace = app.workspace();
-                let answer =
-                    workspace.sign_through(management, &REQUIRES, &client(), |_| Err(error));
+                let answer = workspace.sign_through(
+                    management,
+                    &REQUIRES,
+                    &client(),
+                    |_| Err(error),
+                    |_| Ok(()),
+                );
                 assert_eq!(why(answer), NotManaged::Presence(error));
             }
         }
@@ -1022,11 +1062,39 @@ mod tests {
         assert!(unsealed.is_err());
     }
 
+    /// No system prompt can ask an unbound device, so a native dialog with
+    /// the same words does before it leaves: no page can make it leave.
+    /// Declined there, nothing is signed.
+    #[test]
+    fn an_unbound_device_leaves_only_once_confirmed_where_no_page_can_answer() {
+        let (_mina, theo) = App::member(role::ORGANIZATION_OWNER);
+        let declined = theo.sign_confirming(
+            Class::OsUnbound,
+            Management::Leave { at_ms: 20 },
+            Err(PresenceError::Cancelled),
+        );
+        assert_eq!(
+            why(declined),
+            NotManaged::Presence(PresenceError::Cancelled)
+        );
+        let words = theo.confirmed.borrow().clone();
+        assert_eq!(words.len(), 1);
+        assert!(words[0].starts_with("leave “"), "{}", words[0]);
+
+        let left = theo
+            .sign_as(Class::OsUnbound, Management::Leave { at_ms: 20 })
+            .unwrap();
+        assert!(!left.attestation.presence);
+        assert_eq!(theo.confirmed.borrow().len(), 2);
+    }
+
     /// The class is that of the keys themselves. Nothing here reads them.
     #[test]
     fn the_public_way_in_asks_the_keys_for_their_class() {
         let app = App::with_theo().with_system_keys();
-        let answer = app.workspace().sign(remove("theo"), &REQUIRES, &client());
+        let answer = app
+            .workspace()
+            .sign(remove("theo"), &REQUIRES, &client(), &|_| false);
         let unbound = NotManaged::Presence(PresenceError::Unbound);
         assert_eq!(why(answer), unbound);
     }
@@ -1125,7 +1193,9 @@ mod tests {
             let mut workspace = app.workspace();
             workspace.state.log = &older;
             let unasked = |_: &Request<'_>| panic!("nobody is asked");
-            let answer = workspace.sign_through(management, &REQUIRES, &client(), unasked);
+            let answer = workspace.sign_through(management, &REQUIRES, &client(), unasked, |_| {
+                panic!("nobody is asked")
+            });
             assert_eq!(why(answer), NotManaged::Log(error.into()));
         }
     }
@@ -1178,7 +1248,9 @@ mod tests {
             (Management::Leave { at_ms: 20 }, NoAuthority::NotIn),
         ] {
             let unasked = |_: &Request<'_>| panic!("nobody is asked");
-            let answer = workspace.sign_through(management, &REQUIRES, &client(), unasked);
+            let answer = workspace.sign_through(management, &REQUIRES, &client(), unasked, |_| {
+                panic!("nobody is asked")
+            });
             assert_eq!(why(answer), NotManaged::Log(error.into()));
         }
     }
@@ -1190,10 +1262,16 @@ mod tests {
         let mut workspace = app.workspace();
         workspace.state.name = "Lighthouse";
         let mut asked = None;
-        let answer = workspace.sign_through(remove("theo"), &REQUIRES, &client(), |request| {
-            asked = request.in_english().ok();
-            Err(PresenceError::Cancelled)
-        });
+        let answer = workspace.sign_through(
+            remove("theo"),
+            &REQUIRES,
+            &client(),
+            |request| {
+                asked = request.in_english().ok();
+                Err(PresenceError::Cancelled)
+            },
+            |_| panic!("nobody is asked"),
+        );
         assert!(answer.is_err());
         let expected = "remove @theo from “Lighthouse” (“theo”)";
         assert_eq!(asked.as_deref(), Some(expected));
