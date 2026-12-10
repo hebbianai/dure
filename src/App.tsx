@@ -9,7 +9,10 @@ import { Sidebar } from "@/components/sidebar/Sidebar";
 import { BriefToasts, Toaster } from "@/components/Toaster";
 import { WorkspaceTitleBar } from "@/components/workspace/WindowTitleBar";
 import { WorkspaceDeck } from "@/components/workspace/WorkspaceDeck";
-import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
+import {
+  TeamChannelsMainArea,
+  TeamFlowsDialogsHost,
+} from "@/components/team/flows/TeamFlowsEntry";
 import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
 import { WorkMain } from "@/components/work/WorkMain";
 import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
@@ -465,7 +468,7 @@ export default function App() {
                 occluded={mainView === "work" || mainView === "channels"}
               />
               {mainView === "work" && <WorkMain />}
-              {mainView === "channels" && <TeamChannelsMain />}
+              {mainView === "channels" && <TeamChannelsMainArea />}
               {/* Brief toasts centre on the workspace, not the window. */}
               <BriefToasts className="absolute inset-x-0 bottom-4" />
             </main>
@@ -473,6 +476,7 @@ export default function App() {
         </div>
       </div>
       <AgentRemovalDialogHost />
+      <TeamFlowsDialogsHost />
       <SshRegistrationDialog />
       <LazyNativeSearchDialog />
       <LazyQuickDispatchOverlay />

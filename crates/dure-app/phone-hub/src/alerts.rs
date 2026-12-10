@@ -74,9 +74,6 @@ pub enum Held {
     ManagedAgent,
     /// A dispatched worker: its lead follows its turns and questions.
     DispatchedWorker,
-    /// The screen's alert about an agent the hub's own watch reads: the
-    /// watch decides for it.
-    TheHubsOwn,
 }
 
 /// What became of an alert.

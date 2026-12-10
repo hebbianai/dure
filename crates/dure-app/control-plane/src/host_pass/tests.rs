@@ -243,6 +243,8 @@ impl FakeHosts {
     }
 
     /// The Agents each probe batch since the last call asked for, in order.
+    /// Only while no read runs: a batch that starts between the read and the
+    /// removal of its file is lost.
     pub(crate) fn probes(&self) -> Vec<Vec<String>> {
         let calls = fs::read_to_string(&self.calls).unwrap_or_default();
         let _ = fs::remove_file(&self.calls);
@@ -277,6 +279,13 @@ pub(crate) fn resting(revision: u32) -> Value {
     })
 }
 
+/// An agent state at work.
+fn working() -> Value {
+    let mut state = resting(2);
+    state["activity"] = "working".into();
+    state
+}
+
 /// A turn that settled on a usage limit, as episode `attention`.
 pub(crate) fn usage_limit(attention: &str) -> Value {
     json!({
@@ -297,9 +306,13 @@ pub(crate) fn usage_limit(attention: &str) -> Value {
 #[derive(Default)]
 struct Recorder {
     widens: bool,
+    /// It reads between two passes.
+    between: bool,
     reading: Vec<String>,
     /// Each ended pass: whether it was complete, and the Agents it read.
     passes: Vec<(bool, Vec<String>)>,
+    /// Told each ended pass too.
+    ended: Option<tokio::sync::mpsc::UnboundedSender<(bool, Vec<String>)>>,
     /// The Agents the pass skipped for an unreadable authority.
     unread: Vec<String>,
 }
@@ -345,7 +358,18 @@ impl HostReader for Recorder {
 
     fn finish(&mut self, complete: bool) {
         let read = std::mem::take(&mut self.reading);
+        if let Some(ended) = &self.ended {
+            let _ = ended.send((complete, read.clone()));
+        }
         self.passes.push((complete, read));
+    }
+
+    fn reads_between(&mut self, _: &ServiceState, _: Between) -> bool {
+        self.between
+    }
+
+    fn reads_working(&self) -> bool {
+        self.between
     }
 }
 
@@ -543,4 +567,143 @@ async fn a_host_that_does_not_answer_gives_no_reading() {
         Err("hmux_session_payload_invalid")
     );
     assert_eq!(recorder.last(), (false, Vec::new()));
+}
+
+/// Between two passes, the quick pace reads again only the Agents whose last
+/// reading showed them working, for the readers that read between: a reader
+/// that does not, as recovery, sees nothing of it. A wait is not work. It
+/// moves no rotation, and with nobody working it asks nobody and probes
+/// nothing.
+#[tokio::test]
+async fn the_quick_pace_reads_only_the_working_agents_for_the_readers_that_read_between() {
+    let mut hosts = FakeHosts::new().await;
+    for name in ["a", "b", "c"] {
+        hosts.add(name, OTHER).await;
+    }
+    hosts.show("a", resting(1));
+    hosts.show("b", working());
+    let mut waiting = working();
+    waiting["attention"] = "approval_required".into();
+    waiting["attention_id"] = "attention-1".into();
+    hosts.show("c", waiting);
+    let mut quick = Recorder {
+        between: true,
+        ..Recorder::widening()
+    };
+    let mut recovery = Recorder::default();
+    let mut pass = HostPass::default();
+    pass.read(
+        &hosts.state,
+        &mut [
+            &mut quick as &mut dyn HostReader,
+            &mut recovery as &mut dyn HostReader,
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a", "b", "c"])]);
+
+    let mut quick_read =
+        async |hosts: &FakeHosts, quick: &mut Recorder, recovery: &mut Recorder| {
+            pass.read_working(
+                &hosts.state,
+                &mut [
+                    quick as &mut dyn HostReader,
+                    recovery as &mut dyn HostReader,
+                ],
+            )
+            .await
+            .unwrap();
+            hosts.probes()
+        };
+    assert_eq!(
+        quick_read(&hosts, &mut quick, &mut recovery).await,
+        vec![names(&["b"])]
+    );
+    assert_eq!(quick.last(), (false, names(&["b"])));
+    // b rests: its last reading showed it working, so it is read once more.
+    hosts.show("b", resting(3));
+    assert_eq!(
+        quick_read(&hosts, &mut quick, &mut recovery).await,
+        vec![names(&["b"])]
+    );
+    assert_eq!(
+        quick_read(&hosts, &mut quick, &mut recovery).await,
+        Vec::<Vec<String>>::new()
+    );
+    assert_eq!(quick.passes.len(), 3, "nobody works: nobody is asked");
+    assert_eq!(recovery.passes.len(), 1);
+
+    // The next pass begins one Agent further, as without the quick reads.
+    pass.read(
+        &hosts.state,
+        &mut [
+            &mut quick as &mut dyn HostReader,
+            &mut recovery as &mut dyn HostReader,
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["b", "c", "a"])]);
+}
+
+/// The loop, as the backend runs it: a pass at once, the Agent it is nudged
+/// to read at once, and the Agents the pass read working at the quick pace,
+/// all before the next pass. Nudges for one session that come before the
+/// loop takes them are one read.
+#[tokio::test]
+async fn the_loop_reads_a_nudged_agent_at_once_and_the_working_ones_at_the_quick_pace() {
+    let mut hosts = FakeHosts::new().await;
+    for name in ["a", "b"] {
+        hosts.add(name, OTHER).await;
+    }
+    hosts.show("a", working());
+    hosts.show("b", resting(1));
+    let (ended, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    let mut reader = Recorder {
+        between: true,
+        ended: Some(ended),
+        ..Recorder::widening()
+    };
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    let mut readers = [&mut reader as &mut dyn HostReader];
+    let reading = pass.keep_reading(&hosts.state, &mut readers, &nudges);
+    let checks = async {
+        assert_eq!(reads.recv().await.unwrap(), (true, names(&["a", "b"])));
+        let passed = Instant::now();
+        for _ in 0..3 {
+            nudges.nudge("b-session");
+        }
+        assert_eq!(reads.recv().await.unwrap(), (false, names(&["b"])));
+        assert!(passed.elapsed() < QUICK_INTERVAL);
+        assert_eq!(reads.recv().await.unwrap(), (false, names(&["a"])));
+        assert!(passed.elapsed() >= QUICK_INTERVAL - Duration::from_secs(1));
+    };
+    tokio::select! {
+        () = reading => unreachable!("the loop reads until it is dropped"),
+        () = checks => {}
+    }
+    assert_eq!(
+        hosts.probes(),
+        vec![names(&["a", "b"]), names(&["b"]), names(&["a"])]
+    );
+}
+
+/// A working Agent is kept for the quick pace only for a reader that reads
+/// between passes: with none, as while the watch does not run, the loop
+/// never wakes for it.
+#[tokio::test]
+async fn no_working_agent_is_kept_without_a_reader_that_reads_it_between() {
+    let mut hosts = FakeHosts::new().await;
+    hosts.add("a", OTHER).await;
+    hosts.show("a", working());
+    let mut recovery = Recorder::widening();
+    let mut pass = HostPass::default();
+    pass.read(&hosts.state, &mut [&mut recovery as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    assert_eq!(recovery.last(), (true, names(&["a"])));
+    assert!(pass.working.is_empty());
 }

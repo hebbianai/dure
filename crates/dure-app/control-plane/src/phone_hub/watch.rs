@@ -5,13 +5,22 @@
 //! every open terminal agent and raises, through the alert owner, what each
 //! reading is due to tell (`dure_phone_hub::attention`), under the person's
 //! rules. What it heard of each agent is kept in the owner's record, not
-//! here: a restart reads again and compares again.
+//! here: a restart reads again and compares again. The approval each
+//! reading holds is kept in memory alone, for the hub's catalog to serve
+//! while no screen is attached (`dure_phone_hub::watched_approvals`).
 //!
 //! The pass reads without waiting and raising waits for the push service, so
 //! the reader hands what it is given, in order, to a task of its own. While
 //! that task is still on one pass, the watch sits the next out: what it is
 //! handed never piles up behind a slow push service, and is never older than
-//! a pass.
+//! a pass. So it does with each read between two passes, where a nudge waits
+//! for it.
+//!
+//! Between two passes it reads the agents last read working every 5 s, while
+//! no screen is attached, and an agent it is nudged to read at once: one the
+//! screen alerted about, or one a phone wrote to through this hub (#1246 S3
+//! design 6.3). With a screen attached it keeps the resting pace: the
+//! screen's alerts nudge it for the agents the screen shows (question 2).
 //!
 //! Dark until the switch: it runs only in a debug build whose runner asked for
 //! it (`raises_alerts`).
@@ -29,6 +38,7 @@ use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Producer, Raised, Subj
 use dure_phone_hub::attention::{self, Episode, EpisodeKind, Heard, Reading};
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
 use dure_phone_hub::seats;
+use dure_phone_hub::watched_approvals::{self, WatchedApproval};
 use hmux_session_protocol::{AgentApprovalRequest, AgentRuntimeAttention, AgentRuntimeLifecycle};
 use serde::Deserialize as _;
 use tokio::sync::mpsc;
@@ -38,7 +48,7 @@ use super::{Alerting, raises_alerts};
 use crate::agent_manager::{self, RowManager};
 use crate::agent_spawn_parents::{self, RunParent};
 use crate::hmux_session_inspection::AgentRuntimeActivity;
-use crate::host_pass::{HostReader, HostReading};
+use crate::host_pass::{Between, HostReader, HostReading, Nudges};
 use crate::{HmuxToolchainIdentity, ServiceState, query_hmux_sessions};
 
 /// How long a sign-in that account recovery lists but has not taken waits
@@ -73,6 +83,9 @@ enum Told {
     /// The pass listed `agent` and could not read its binding.
     Unread(AgentIdV1),
     Read(Box<Shown>),
+    /// A reading whose state the watch cannot read, of the agent bound to
+    /// this session.
+    Unshown(String),
     End {
         complete: bool,
     },
@@ -91,6 +104,8 @@ struct Shown {
     /// The request Allow once and Deny answer, when the Host holds one that
     /// offers both.
     answer: Option<PushApproval>,
+    /// What that request asks, as the hub's catalog serves it.
+    asks: Option<WatchedApproval>,
     /// Where a reply goes, while the agent is idle with nothing raised.
     reply: Option<PushReply>,
 }
@@ -100,7 +115,7 @@ impl Shown {
         let reading = Reading::deserialize(&host.reported).ok()?;
         let running = reading.lifecycle == AgentRuntimeLifecycle::Running;
         let epoch = || PushId::try_from(reading.terminal_epoch.clone()).ok();
-        let answer = host
+        let (answer, asks) = host
             .reported
             .get("approval_request")
             .and_then(|request| AgentApprovalRequest::deserialize(request).ok())
@@ -109,12 +124,20 @@ impl Shown {
                     && reading.attention == AgentRuntimeAttention::ApprovalRequired
                     && request.is_valid()
             })
-            .and_then(|_| {
-                Some(PushApproval {
-                    attention_id: PushId::try_from(reading.attention_id.clone()?).ok()?,
+            .and_then(|request| {
+                let attention_id = reading.attention_id.as_deref()?;
+                let answer = PushApproval {
+                    attention_id: PushId::try_from(attention_id.to_owned()).ok()?,
                     terminal_epoch: epoch()?,
-                })
-            });
+                };
+                let asks = WatchedApproval {
+                    workspace_id: host.authority.runtime_workspace_id.clone(),
+                    terminal_epoch: host.terminal_epoch().to_owned(),
+                    approval: watched_approvals::approval(attention_id, &request),
+                };
+                Some((answer, asks))
+            })
+            .unzip();
         let idle = running
             && reading.attention == AgentRuntimeAttention::None
             && host.runtime.activity == AgentRuntimeActivity::Waiting;
@@ -128,6 +151,7 @@ impl Shown {
             workspace_id: host.authority.runtime_workspace_id.clone(),
             reading,
             answer,
+            asks,
             reply,
         })
     }
@@ -159,6 +183,7 @@ impl AlertWatch {
             pass: WatchPass::default(),
             signing_out: HashMap::new(),
             behind: Arc::clone(&behind),
+            nudges: state.phone_hub.nudges(),
         };
         tokio::spawn(watch.run(heard));
         Self {
@@ -221,15 +246,46 @@ impl HostReader for AlertWatch {
     }
 
     fn read(&mut self, _: &ServiceState, reading: &HostReading) {
-        if let Some(shown) = Shown::of(reading) {
-            let _ = self.told.send(Told::Read(Box::new(shown)));
-        }
+        let told = match Shown::of(reading) {
+            Some(shown) => Told::Read(Box::new(shown)),
+            None => Told::Unshown(reading.authority.binding.session_id.clone()),
+        };
+        let _ = self.told.send(told);
     }
 
     fn finish(&mut self, complete: bool) {
         if self.runs {
             let _ = self.told.send(Told::End { complete });
         }
+    }
+
+    /// Between two passes it reads while it ran in the last one and its
+    /// task has dealt with what it was told: the working agents only while
+    /// no screen is attached, and what it is nudged to read.
+    fn reads_between(&mut self, state: &ServiceState, between: Between) -> bool {
+        if !self.runs || self.behind.load(Ordering::Acquire) {
+            return false;
+        }
+        if between == Between::Quick
+            && state
+                .phone_hub
+                .alerting()
+                .is_none_or(|alerting| alerting.screen.attached())
+        {
+            return false;
+        }
+        self.behind.store(true, Ordering::Release);
+        true
+    }
+
+    /// On every reading it understands: its task looks at each, and tells
+    /// whoever awaits that look (`AlertOwner::looked`).
+    fn acts_on(&self, reading: &HostReading) -> bool {
+        Shown::of(reading).is_some()
+    }
+
+    fn reads_working(&self) -> bool {
+        self.runs
     }
 }
 
@@ -247,6 +303,8 @@ struct Watch {
     signing_out: HashMap<String, (String, u64)>,
     /// Cleared as each pass ends here.
     behind: Arc<AtomicBool>,
+    /// The pass's, woken once this caught up, for a nudge that waits.
+    nudges: Nudges,
 }
 
 impl Watch {
@@ -263,9 +321,16 @@ impl Watch {
                     self.pass.binding_unread = true;
                 }
                 Told::Read(shown) => self.look(*shown).await,
+                // It shows no approval the watch can read.
+                Told::Unshown(key) => {
+                    if let Some(alerting) = &self.alerting {
+                        alerting.approvals.read(&key, None);
+                    }
+                }
                 Told::End { complete } => {
                     self.end(complete).await;
                     self.behind.store(false, Ordering::Release);
+                    self.nudges.wake();
                 }
                 #[cfg(test)]
                 Told::Settled(settled) => {
@@ -288,6 +353,7 @@ impl Watch {
         if !same {
             if let Some(before) = before {
                 before.owner.watch_stops();
+                before.approvals.clear();
             }
             if let Some(now) = &alerting {
                 now.owner.watch_starts();
@@ -297,6 +363,8 @@ impl Watch {
         self.pass = WatchPass::default();
     }
 
+    /// A pass ended, or a read between two passes, which is never complete:
+    /// it drops nothing and ends no first look (`AlertOwner::end_pass`).
     async fn end(&mut self, complete: bool) {
         let pass = std::mem::take(&mut self.pass);
         let Some(alerting) = &self.alerting else {
@@ -304,6 +372,7 @@ impl Watch {
         };
         if complete && !pass.binding_unread {
             self.signing_out.retain(|key, _| pass.bound.contains(key));
+            alerting.approvals.keep_only(&pass.bound);
         }
         alerting.owner.end_pass(complete, pass).await;
     }
@@ -315,8 +384,9 @@ impl Watch {
         let Some(alerting) = self.alerting.clone() else {
             return;
         };
+        // Before the alert goes: a phone reads what it asks as it arrives.
+        alerting.approvals.read(&shown.key, shown.asks.clone());
         let owner = &alerting.owner;
-        self.pass.read.insert(shown.key.clone());
         let known = owner.heard(&shown.key);
         let first = owner.first_look(&shown.agent_id);
         let (mut due, mut heard) = compare(&shown.reading, known.as_ref(), first);
@@ -333,6 +403,7 @@ impl Watch {
         }
         let Some(episode) = due else {
             owner.hear(&shown.key, &shown.agent_id, heard);
+            owner.looked(&shown.key);
             return;
         };
         let event_id = episode.event_id(
@@ -342,6 +413,7 @@ impl Watch {
         // The screen told it first.
         if owner.was_sent(&event_id) {
             owner.hear(&shown.key, &shown.agent_id, heard);
+            owner.looked(&shown.key);
             return;
         }
         let occasion = match episode.kind {
@@ -388,6 +460,10 @@ impl Watch {
         if dealt_with {
             owner.hear(&shown.key, &shown.agent_id, heard);
         }
+        if matches!(raised, Raised::Held(_)) {
+            owner.keep_heard().await;
+        }
+        owner.looked(&shown.key);
     }
 
     /// What the person's rules read of the agent: only what can hold

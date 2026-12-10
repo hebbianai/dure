@@ -16,15 +16,16 @@ use crate::private_record;
 use dure_app::AgentIdV1;
 use dure_hub_protocol::push::PushKind;
 use dure_phone_hub::alerts::{
-    AgentFacts, Alert, AlertRules, Held, MAX_EVENT_ID_BYTES, Producer, Raised, held_by_rules,
+    AgentFacts, Alert, AlertRules, MAX_EVENT_ID_BYTES, Producer, Raised, held_by_rules,
 };
 use dure_phone_hub::attention::{HEARD_WAITS, Heard};
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::push::{self, Delivery, PushService};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::oneshot;
 
 /// The record, in the hub's home.
 pub(crate) const FILE: &str = "alerts.json";
@@ -171,8 +172,11 @@ struct State {
     /// each complete pass.
     current_at_ms: Option<u64>,
     look: Look,
-    /// While the watch runs: the agents it read in its last complete pass.
-    watched: Option<BTreeSet<String>>,
+    /// The watch ended a complete pass here and has not stopped since.
+    watching: bool,
+    /// Who waits for the watch's next look at a phone key
+    /// (`PhoneHubService::let_the_watch_look`).
+    awaiting: HashMap<String, Vec<oneshot::Sender<()>>>,
 }
 
 /// How the watch compares an agent the first time it reads it after it
@@ -217,8 +221,6 @@ pub(crate) struct WatchPass {
     /// Some listed agent's binding could not be read, so which sessions are
     /// bound now is not known in full.
     pub(crate) binding_unread: bool,
-    /// The phone keys of the agents it read.
-    pub(crate) read: BTreeSet<String>,
 }
 
 impl Look {
@@ -327,7 +329,8 @@ impl AlertOwner {
                 seed,
                 current_at_ms,
                 look: Look::default(),
-                watched: None,
+                watching: false,
+                awaiting: HashMap::new(),
             }),
             now_ms,
         })
@@ -340,8 +343,10 @@ impl AlertOwner {
     /// Send `alert` to the paired phones that take its kind, once each.
     ///
     /// An alert of the hub's own watch is held when the person's rules hold
-    /// it, given what the watch knows of the agent (`facts`). The screen
-    /// applied the rules before it asked.
+    /// it, given what the watch knows of the agent (`facts`). It is not
+    /// recorded as sent: the watch hears it, so it does not raise it again,
+    /// while the screen, which applied the person's rules before it asked,
+    /// may still send it.
     pub(crate) async fn raise(
         self: &Arc<Self>,
         registry: Arc<DeviceRegistry>,
@@ -359,13 +364,9 @@ impl AlertOwner {
         if from == Producer::Watch && self.state().closed {
             return Raised::NotHosted;
         }
-        if from == Producer::Screen && self.decides_for(&alert) {
-            return Raised::Held(Held::TheHubsOwn);
-        }
         if from == Producer::Watch {
             let rules = self.state().rules;
             if let Some(held) = held_by_rules(&alert.occasion, facts, rules) {
-                self.settle(&event_id).await;
                 return Raised::Held(held);
             }
         }
@@ -544,20 +545,6 @@ impl AlertOwner {
         state.closed = true;
     }
 
-    /// Whether the watch runs and decides for the agent `alert` is about:
-    /// one it read in its last complete pass, or one the record holds.
-    fn decides_for(&self, alert: &Alert) -> bool {
-        let Some(subject) = &alert.about else {
-            return false;
-        };
-        let key = subject.key.as_str();
-        let state = self.state();
-        state
-            .watched
-            .as_ref()
-            .is_some_and(|watched| watched.contains(key) || state.record.agents.contains_key(key))
-    }
-
     /// The watch starts reading here: each agent it has not heard is owed a
     /// first look, by how current the record is now. One still owed it from
     /// an earlier start keeps the lesser.
@@ -577,9 +564,56 @@ impl AlertOwner {
         state.look.start(kind);
     }
 
+    /// Whether the watch runs here: it ended a complete pass and has not
+    /// stopped since. Only then may the hub hold the screen's alerts for it.
+    pub(crate) fn watch_runs(&self) -> bool {
+        self.state().watching
+    }
+
+    /// Learn when the watch next looked at `key`. Asked before that look can
+    /// happen, and given up with [`AlertOwner::stop_awaiting`].
+    pub(crate) fn await_look(&self, key: &str) -> oneshot::Receiver<()> {
+        let (sender, receiver) = oneshot::channel();
+        self.state()
+            .awaiting
+            .entry(key.to_owned())
+            .or_default()
+            .push(sender);
+        receiver
+    }
+
+    /// Forgets those no longer waiting for a look at `key`.
+    pub(crate) fn stop_awaiting(&self, key: &str) {
+        let mut state = self.state();
+        if let Some(waiting) = state.awaiting.get_mut(key) {
+            waiting.retain(|sender| !sender.is_closed());
+            if waiting.is_empty() {
+                state.awaiting.remove(key);
+            }
+        }
+    }
+
+    /// The watch looked at `key`: it raised what was due, or found nothing
+    /// to raise.
+    pub(crate) fn looked(&self, key: &str) {
+        let waiting = self.state().awaiting.remove(key);
+        for sender in waiting.into_iter().flatten() {
+            let _ = sender.send(());
+        }
+    }
+
+    /// Writes what the watch heard now. An episode the person's rules held
+    /// back is not recorded as sent, so what keeps it from being raised again
+    /// after a crash is the record of what was heard.
+    pub(crate) async fn keep_heard(self: &Arc<Self>) {
+        if self.state().unwritten {
+            self.record(|_| {}).await;
+        }
+    }
+
     /// The watch stopped: the screen's alerts go out again.
     pub(crate) fn watch_stops(&self) {
-        self.state().watched = None;
+        self.state().watching = false;
     }
 
     /// How the watch compares `agent` now.
@@ -630,8 +664,8 @@ impl AlertOwner {
         self.state().record.sent.iter().any(|sent| sent == event_id)
     }
 
-    /// The watch ended `pass`. A complete one names the agents the watch
-    /// decides for, drops what was heard of a session no listed agent is
+    /// The watch ended `pass`. A complete one says the watch runs, drops
+    /// what was heard of a session no listed agent is
     /// bound to now, and ends the first look of every agent it listed. A
     /// Host that did not answer keeps what was heard of its agent, and a
     /// binding that could not be read keeps everything.
@@ -657,7 +691,7 @@ impl AlertOwner {
                 }
                 state.seed = false;
                 state.current_at_ms = Some(now);
-                state.watched = Some(pass.read);
+                state.watching = true;
             }
             state.record = std::mem::take(&mut state.record).capped();
             if !state.unwritten {

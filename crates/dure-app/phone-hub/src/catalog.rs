@@ -242,6 +242,7 @@ mod tests {
             exit_code: Some(0),
             occurred_unix_ms: "1700000000000".into(),
             retry_posture: "manual".into(),
+            provider_diagnostic: None,
         });
         let entry = entry_from(&exited, "this-laptop", "이 노트북");
         assert_eq!(
