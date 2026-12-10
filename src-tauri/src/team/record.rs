@@ -196,9 +196,9 @@ impl Joined {
     /// and a joined record's root is its founder's key, never its own.
     ///
     /// Once a founder can add a second device (device-add), that device's
-    /// record will be one too without hosting here: what deletes on this
-    /// computer must then also require the record's host to be this hub, by
-    /// its server id and fingerprint (#1422).
+    /// record will be one too without hosting here. What deletes on this
+    /// computer already requires the record's host to be this hub, by its
+    /// fingerprint (`team::commands::founded_at`); keep that so (#1422).
     pub fn founded_here(&self) -> bool {
         self.root_key == self.person_key
     }

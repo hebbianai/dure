@@ -1325,8 +1325,20 @@ fn native_confirm<R: Runtime>(app: &AppHandle<R>, asked: &presence::NativeConfir
         .blocking_show()
 }
 
-/// The organizations this device founded, as their records say.
-pub(crate) fn founded_here<R: Runtime>(app: &AppHandle<R>) -> Result<HashSet<String>, TeamError> {
+/// Whether this device founded the organization `joined` names at the hub
+/// whose fingerprint is `hub`: what deleting there may forget here. A
+/// record founded at another hub (another channel's backend, or this one
+/// before it started over) is that hub's.
+fn founded_at(joined: &super::record::Joined, hub: Option<&str>) -> bool {
+    joined.founded_here() && hub.is_some_and(|hub| hub == joined.host.fingerprint)
+}
+
+/// The organizations this device founded at the hub whose fingerprint is
+/// `hub`, as their records say.
+pub(crate) fn founded_here<R: Runtime>(
+    app: &AppHandle<R>,
+    hub: Option<&str>,
+) -> Result<HashSet<String>, TeamError> {
     let state = app.state::<TeamState>();
     let device = state.device()?;
     let listed = device
@@ -1336,18 +1348,20 @@ pub(crate) fn founded_here<R: Runtime>(app: &AppHandle<R>) -> Result<HashSet<Str
     Ok(listed
         .into_iter()
         .filter_map(Result::ok)
-        .filter(|kept| kept.joined().founded_here())
+        .filter(|kept| founded_at(kept.joined(), hub))
         .map(|kept| kept.joined().organization.as_str().to_owned())
         .collect())
 }
 
-/// Whether deleting `organization` at this computer's hub may go on: not
-/// while this device holds a membership there it did not found. Deleting
-/// must never take that away with no prompt and nothing sent to its host;
-/// the person leaves it instead.
+/// Whether deleting `organization` at this computer's hub, whose
+/// fingerprint is `hub`, may go on: not while this device holds a record of
+/// it that it did not found there. Deleting must never take a membership
+/// away with no prompt and nothing sent to its host; the person leaves it
+/// instead.
 pub(crate) fn may_delete_here<R: Runtime>(
     app: &AppHandle<R>,
     organization: &OrgId,
+    hub: Option<&str>,
 ) -> Result<(), TeamError> {
     let state = app.state::<TeamState>();
     let device = state.device()?;
@@ -1356,17 +1370,19 @@ pub(crate) fn may_delete_here<R: Runtime>(
         .find(organization)
         .map_err(|_| TeamError::code(UNAVAILABLE))?;
     match kept {
-        Some(kept) if !kept.joined().founded_here() => Err(TeamError::code(NOT_ALLOWED)),
+        Some(kept) if !founded_at(kept.joined(), hub) => Err(TeamError::code(NOT_ALLOWED)),
         _ => Ok(()),
     }
 }
 
 /// Forgets this device's record of `organization`, its keys and what this
-/// app held of it, once the hub hosts it no more, when this device founded
-/// it. A record it joined stays (`may_delete_here` let none through).
+/// app held of it, once the hub whose fingerprint is `hub` hosts it no
+/// more, when this device founded it there. Any other record stays
+/// (`may_delete_here` let none through).
 pub(crate) fn forget_founded<R: Runtime>(
     app: &AppHandle<R>,
     organization: &OrgId,
+    hub: Option<&str>,
 ) -> Result<(), TeamError> {
     let state = app.state::<TeamState>();
     let device = state.device()?;
@@ -1375,7 +1391,7 @@ pub(crate) fn forget_founded<R: Runtime>(
         .find(organization)
         .map_err(|_| TeamError::code(UNAVAILABLE))?;
     match kept {
-        Some(kept) if kept.joined().founded_here() => {
+        Some(kept) if founded_at(kept.joined(), hub) => {
             device.client.gone(&kept).map_err(TeamError::from)
         }
         Some(_) => Err(TeamError::code(NOT_ALLOWED)),

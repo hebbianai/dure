@@ -1598,3 +1598,18 @@ fn a_delete_is_asked_about_by_the_name_this_device_founded_it_under() {
     assert_eq!(asked.as_deref(), Some(""));
     confirm_delete_with(&device, organization.id(), |_| Ok(())).unwrap();
 }
+
+/// Deleting at this computer's hub forgets a record only when this device
+/// founded it there: never one it joined, nor one founded at another hub
+/// (another channel's backend, or this one before it started over).
+#[test]
+fn a_delete_here_forgets_only_what_this_device_founded_at_this_hub() {
+    let organization = Organization::new();
+    let mut joined = organization.member.kept.joined().clone();
+    let this_hub = joined.host.fingerprint.clone();
+    assert!(!founded_at(&joined, Some(&this_hub)));
+    joined.root_key = joined.person_key;
+    assert!(founded_at(&joined, Some(&this_hub)));
+    assert!(!founded_at(&joined, Some("SHA256:another-hub")));
+    assert!(!founded_at(&joined, None));
+}

@@ -295,6 +295,16 @@ impl<R: PhoneHubRequests> BackendHub<R> {
             .organizations)
     }
 
+    /// This hub's certificate fingerprint, which the organizations it hosts
+    /// name it by. None while it has no identity.
+    pub async fn fingerprint(&self) -> Result<Option<String>, BackendHubError> {
+        let status: serde_json::Value = self.call("phone_hub.status", json!({})).await?;
+        Ok(status
+            .get("fingerprint")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned))
+    }
+
     /// A team operation of the hub's (`phone_hub.team_*`), as the hub answers
     /// it: the answer, or the core's refusal inside it.
     pub async fn team(
