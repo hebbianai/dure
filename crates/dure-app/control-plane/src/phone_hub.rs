@@ -98,9 +98,11 @@ fn starts_team_link() -> bool {
 pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 
 /// What this hub speaks inside [`CAPABILITY`], as `phone_hub.status` lists it.
-/// `host.v1`: it hosts the hub on the relay, with pairing, devices, phone
-/// alerts and the operations below.
-pub(crate) const FEATURES: [&str; 1] = ["host.v1"];
+/// - `host.v1`: it hosts the hub on the relay, with pairing, devices, phone
+///   alerts and the operations below.
+/// - `screen.v1`: the desktop app attaches as its screen. An app lets this
+///   backend host only when it lists both.
+pub(crate) const FEATURES: [&str; 2] = ["host.v1", "screen.v1"];
 
 const STATUS: &str = "phone_hub.status";
 const ENABLE: &str = "phone_hub.enable";

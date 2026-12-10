@@ -47,6 +47,7 @@
 				"dpkg-deb",
 				"readelf",
 				"wmctrl",
+				"xdotool",
 				"import"
 			]
 		},
