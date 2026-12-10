@@ -41,8 +41,14 @@ impl ImpostorEndpoint {
                             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                                 thread::sleep(Duration::from_millis(5));
                             }
+                            Err(error) if error.kind() == ErrorKind::ConnectionAborted => {}
                             Err(error) => panic!("impostor accept failed: {error}"),
                         }
+                    }
+                    // Read every dial the stop left queued, its fallback's
+                    // closed one included, so none goes unaccounted.
+                    while let Ok((mut transport, _)) = listener.accept() {
+                        hellos += usize::from(read_hello(&mut transport));
                     }
                     hellos
                 })
@@ -57,17 +63,24 @@ impl ImpostorEndpoint {
     }
 
     /// Ends the impostor and returns how many protocol handshakes it closed.
-    fn close(self) -> usize {
+    /// The caller unwraps only after its own cleanup, so an impostor failure
+    /// never leaves the exact Host and provider running.
+    fn close(self) -> thread::Result<usize> {
         self.stop.store(true, Ordering::Release);
-        self.serving.join().unwrap()
+        self.serving.join()
     }
 }
 
+/// Reads one frame and reports whether it was a Hello. The stop's fallback
+/// closes its dial at once, and macOS then refuses a read timeout with
+/// `EINVAL`; with the peer gone no read can block, so read without one.
 fn read_hello(transport: &mut std::os::unix::net::UnixStream) -> bool {
     transport.set_nonblocking(false).unwrap();
-    transport
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    match transport.set_read_timeout(Some(Duration::from_secs(5))) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::InvalidInput => {}
+        Err(error) => panic!("impostor read timeout failed: {error}"),
+    }
     FrameCodec::new(FrameLimits::default())
         .read_from(transport)
         .is_ok_and(|frame| matches!(frame.body, HostFrameBody::Hello(_)))
@@ -137,6 +150,7 @@ fn managed_stop_keeps_a_live_generation_on_socket_replacement() {
         wait_for_process_absent(&descriptor.provider_process);
         wait_for_process_absent(&descriptor.host_process);
 
+        let handshakes = handshakes.expect("the impostor failed");
         assert!(
             handshakes >= 1,
             "{impostor:?}: the stop never met the impostor"

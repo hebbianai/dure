@@ -344,32 +344,80 @@ mod tests {
         assert_eq!(accepted_credential.identity(), &current_user_identity());
     }
 
-    /// The kernel names the listener before it accepts, which is what lets a
-    /// caller identify a listener that will never reply.
+    const LISTENER_FIXTURE_PATH_ENV: &str = "HMUX_TEST_PEER_LISTENER_PATH";
+
+    /// Listens without ever accepting, like a Host that cannot reply.
     #[test]
-    fn a_dialed_socket_names_its_listener_before_accept() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("listener.sock");
-        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let dialed = UnixStream::connect(&path).unwrap();
-
-        let credential = verify_pathname_socket_listener(&dialed, std::process::id()).unwrap();
-
-        assert_eq!(credential.identity(), &current_user_identity());
+    #[ignore = "launched as a separate listener process by a_dialed_socket_names_its_listener_process"]
+    fn listener_process_fixture() {
+        let Some(path) = std::env::var_os(LISTENER_FIXTURE_PATH_ENV) else {
+            return;
+        };
+        let _listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+        loop {
+            std::thread::park();
+        }
     }
 
+    /// A child this test spawned; dropping it kills and reaps that exact pid.
+    struct OwnedChild(std::process::Child);
+
+    impl Drop for OwnedChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn connect_when_listening(path: &std::path::Path) -> UnixStream {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match UnixStream::connect(path) {
+                Ok(stream) => return stream,
+                Err(error)
+                    if std::time::Instant::now() < deadline
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                        ) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("the listener fixture never listened: {error}"),
+            }
+        }
+    }
+
+    /// The kernel names the listening process, not the dialer, before the
+    /// listener accepts or replies.
     #[test]
-    fn a_listener_that_is_another_process_is_refused() {
+    fn a_dialed_socket_names_its_listener_process() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("listener.sock");
-        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let dialed = UnixStream::connect(&path).unwrap();
-        let expected = std::process::id() + 1;
+        let listener = OwnedChild(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "local_peer_identity::unix::tests::listener_process_fixture",
+                    "--ignored",
+                ])
+                .env(LISTENER_FIXTURE_PATH_ENV, &path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let dialed = connect_when_listening(&path);
+        let listener_process_id = listener.0.id();
 
+        let credential = verify_pathname_socket_listener(&dialed, listener_process_id).unwrap();
+        let dialer = verify_pathname_socket_listener(&dialed, std::process::id());
+
+        assert_eq!(credential.identity(), &current_user_identity());
         assert!(matches!(
-            verify_pathname_socket_listener(&dialed, expected),
-            Err(PeerIdentityError::PeerProcessMismatch { expected: refused, actual })
-                if refused == expected && actual == std::process::id()
+            dialer,
+            Err(PeerIdentityError::PeerProcessMismatch { expected, actual })
+                if expected == std::process::id() && actual == listener_process_id
         ));
     }
 
