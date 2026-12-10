@@ -221,8 +221,8 @@ fn hub() -> BackendHub<Transport> {
     )
 }
 
-/// Step 1: the backend turns its hub on toward this test's relay, and offers
-/// the team link only because the debug build was asked to.
+/// Step 1: the backend turns its hub on toward this test's relay, and
+/// answers the team operations an owner's app creates with.
 #[test]
 #[ignore = "needs a debug dure-control-plane, Hmux and a disposable root"]
 fn the_backend_hosts_toward_a_relay_this_test_runs() {
@@ -235,10 +235,12 @@ fn the_backend_hosts_toward_a_relay_this_test_runs() {
         status.relay.endpoint.as_deref(),
         Some(relay.to_string().as_str())
     );
-    assert!(status
-        .hub
-        .features
-        .iter()
-        .any(|feature| feature == "team_link.v1"));
+    let transport = Transport(DureBackendTransportState::default());
+    let listed = tauri::async_runtime::block_on(
+        transport.request("phone_hub.team_list", json!({ "schemaVersion": 1 })),
+    )
+    .unwrap();
+    eprintln!("qa: team_list answered {listed}");
+    assert!(listed.is_object(), "{listed}");
     let _ = roots.device("owner");
 }
