@@ -2229,6 +2229,7 @@ pub fn run() {
             hub::commands::hub_devices,
             hub::commands::hub_team_space,
             hub::commands::hub_team_create,
+            hub::commands::hub_team_delete,
             hub::commands::hub_device_revoke,
             hub::commands::hub_push_agent_notification,
             hub::commands::hub_pairing_offer,
