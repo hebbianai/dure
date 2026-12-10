@@ -77,35 +77,122 @@ const marksSent = (command: { mock: { calls: unknown[][] } }) =>
 	});
 
 describe("the team client store over a fake host", () => {
-	it("lets a workspace go once a read or its watch finds this device's person removed", async () => {
+	it("keeps another workspace's state and watch when a read or a watch finds one removed", async () => {
 		for (const how of ["read", "watch"] as const) {
-			const host = createFakeTeamHost(seed());
+			const [studio] = seed();
+			const other = { ...studio, workspace: { ...studio.workspace, id: "org-other", name: "Other" } };
+			const host = createFakeTeamHost([studio, other]);
 			let removed = false;
-			let tell: ((watched: TeamWatched) => void) | undefined;
+			const stops = new Map<string, ReturnType<typeof vi.fn>>();
+			const tells = new Map<string, (watched: TeamWatched) => void>();
 			const client: TeamClient = {
 				...host.client,
-				workspaces: async () => (removed ? [] : host.client.workspaces()),
-				query: async (organization, query) => {
-					if (how === "read" && query.read === "people") {
-						removed = true;
-						return { refused: { reason: "removed" } };
-					}
-					return host.client.query(organization, query);
-				},
+				workspaces: async () =>
+					(await host.client.workspaces()).filter((each) => !removed || each.id !== "org-studio"),
+				query: async (organization, query) =>
+					removed && organization === "org-studio"
+						? { refused: { reason: "removed" } }
+						: host.client.query(organization, query),
 				watch: (organization, onWatched) => {
-					tell = onWatched;
-					return host.client.watch(organization, onWatched);
+					tells.set(organization, onWatched);
+					const stop = vi.fn(host.client.watch(organization, onWatched));
+					stops.set(organization, stop);
+					return stop;
 				},
 			};
 			const store = createTeamClientStore(client, { visibility: windowShown().visibility });
 			await store.start();
-			if (how === "watch") {
-				removed = true;
-				tell?.({ gap: true, events: [], removed: true });
-			}
-			await vi.waitFor(() => expect(store.getState().workspaces.size).toBe(0));
+			await store.show("org-other", "cnv-design");
+			const kept = store.getState().workspaces.get("org-other");
+			const listing = vi.spyOn(client, "workspaces");
+			removed = true;
+			if (how === "watch") tells.get("org-studio")?.({ gap: true, events: [], removed: true });
+			else void store.show("org-studio", "cnv-design");
+			await vi.waitFor(() => expect(store.getState().workspaces.has("org-studio"), how).toBe(false));
+			expect(stops.get("org-studio"), how).toHaveBeenCalledTimes(1);
+			expect(stops.get("org-other"), how).not.toHaveBeenCalled();
+			expect(store.getState().workspaces.get("org-other")?.timelines, how).toBe(kept?.timelines);
+			// Listed again once for each refusal on its way, and then no more.
+			const lists = listing.mock.calls.length;
+			await new Promise((resume) => setTimeout(resume, 30));
+			expect(listing.mock.calls.length, how).toBe(lists);
 			store.stop();
 		}
+	});
+
+	it("reads a workspace found removed no more, though a re-read after a gap was under way", async () => {
+		const host = createFakeTeamHost(seed());
+		let reachable = true;
+		let removed = false;
+		let tell: ((watched: TeamWatched) => void) | undefined;
+		const query = vi.fn((organization: string, asked: Parameters<TeamClient["query"]>[1]) =>
+			reachable ? host.client.query(organization, asked) : Promise.reject(new Error("offline")),
+		);
+		const client: TeamClient = {
+			...host.client,
+			workspaces: async () => (removed ? [] : host.client.workspaces()),
+			query,
+			watch: (organization, onWatched) => {
+				tell = onWatched;
+				return host.client.watch(organization, onWatched);
+			},
+		};
+		const store = createTeamClientStore(client, { retryMs: 5, visibility: windowShown().visibility });
+		await store.start();
+		reachable = false;
+		tell?.({ gap: true, events: [] });
+		await vi.waitFor(() => expect(store.getState().workspaces.get("org-studio")?.stale).toBe(true));
+		removed = true;
+		tell?.({ gap: true, events: [], removed: true });
+		await vi.waitFor(() => expect(store.getState().workspaces.size).toBe(0));
+		// Reads already on their way end; none starts after.
+		await new Promise((resume) => setTimeout(resume, 40));
+		const asked = query.mock.calls.length;
+		await new Promise((resume) => setTimeout(resume, 80));
+		expect(query.mock.calls.length).toBe(asked);
+		store.stop();
+	});
+
+	it("leaves one watch a workspace when a start and a refresh cross", async () => {
+		const host = createFakeTeamHost(seed());
+		let listFirst: (() => void) | undefined;
+		let calls = 0;
+		const stops: ReturnType<typeof vi.fn>[] = [];
+		const client: TeamClient = {
+			...host.client,
+			workspaces: async () => {
+				calls += 1;
+				// The start's list comes after the refresh's.
+				if (calls === 1) await new Promise<void>((resume) => (listFirst = resume));
+				return host.client.workspaces();
+			},
+			watch: (organization, onWatched) => {
+				const stop = vi.fn(host.client.watch(organization, onWatched));
+				stops.push(stop);
+				return stop;
+			},
+		};
+		const store = createTeamClientStore(client, { visibility: windowShown().visibility });
+		const starting = store.start();
+		await store.refresh();
+		expect(stops).toHaveLength(1);
+		listFirst?.();
+		await starting;
+		expect(stops).toHaveLength(2);
+		expect(stops[0]).toHaveBeenCalledTimes(1);
+		expect(stops[1]).not.toHaveBeenCalled();
+		store.stop();
+		expect(stops[1]).toHaveBeenCalledTimes(1);
+	});
+
+	it("lists nothing again once stopped", async () => {
+		const { host, store } = await started();
+		const listing = vi.spyOn(host.client, "workspaces");
+		const watch = vi.spyOn(host.client, "watch");
+		store.stop();
+		await store.refresh();
+		expect(listing).not.toHaveBeenCalled();
+		expect(watch).not.toHaveBeenCalled();
 	});
 
 	it("reads every joined workspace: conversations, people and grants", async () => {
@@ -462,6 +549,23 @@ describe("a workspace's name and record", () => {
 	});
 });
 
+
+describe("reading the workspaces again", () => {
+	it("keeps what is held of a workspace still listed, and reads its people again", async () => {
+		const host = createFakeTeamHost(seed());
+		const store = createTeamClientStore(host.client, { visibility: windowShown().visibility });
+		await store.start();
+		await store.show("org-studio", "cnv-design");
+		const before = store.getState().workspaces.get("org-studio");
+		expect(before?.timelines.size).toBeGreaterThan(0);
+		await store.refresh("org-studio");
+		const after = store.getState().workspaces.get("org-studio");
+		// Nothing shown went blank: the conversation's messages stay.
+		expect(after?.timelines.get("cnv-design")).toEqual(before?.timelines.get("cnv-design"));
+		expect(after?.people.size).toBe(before?.people.size);
+		expect(store.getState().read).toBe(true);
+	});
+});
 
 describe("what a change names", () => {
 	it("names the message the view shows, a reply's thread, and a reply's root", async () => {

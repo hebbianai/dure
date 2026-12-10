@@ -1506,6 +1506,8 @@ fn a_window_is_told_whether_the_system_will_ask_the_person() {
     assert!(!shown.prompts);
     let told = serde_json::to_value(&shown).unwrap();
     assert_eq!(told["prompts"], json!(false));
+    // Yet it manages: a test root's keys sign as a bound device's would.
+    assert_eq!(told["manages"], json!(true));
     assert_eq!(told["untoldUses"], json!(0));
 }
 

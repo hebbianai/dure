@@ -39,4 +39,45 @@ describe("the team space root", () => {
 		// The stored tab goes back to the deck, for everything that follows it.
 		expect(useWindowSidebarStore.getState().tab).toBe("spaces");
 	});
+
+	it("asks the hub again soon while it can't say yet, as a backend still coming up", async () => {
+		vi.resetModules();
+		vi.useFakeTimers();
+		try {
+			const { TeamSpaceRoot: Fresh, useChannelsTabShown: shown } = await import(
+				"@/components/team/TeamSpaceRoot"
+			);
+			let up = false;
+			mocks.invoke.mockReset();
+			mocks.invoke.mockImplementation(async (command: string) => {
+				if (command === "hub_team_space") {
+					if (!up) throw new Error("the backend is coming up");
+					return { link: false, hosted: 0 };
+				}
+				return undefined;
+			});
+			function Probe() {
+				return <p>{shown() ? "channels shown" : "no channels"}</p>;
+			}
+			render(
+				<Fresh>
+					<Probe />
+				</Fresh>,
+			);
+			await vi.advanceTimersByTimeAsync(0);
+			const asked = () => mocks.invoke.mock.calls.filter(([command]) => command === "hub_team_space").length;
+			expect(asked()).toBe(1);
+			// No focus: the root asks again by itself, sooner each time it can.
+			await vi.advanceTimersByTimeAsync(3_000);
+			expect(asked()).toBe(2);
+			up = true;
+			await vi.advanceTimersByTimeAsync(6_000);
+			expect(asked()).toBe(3);
+			// It said: no more asking.
+			await vi.advanceTimersByTimeAsync(120_000);
+			expect(asked()).toBe(3);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

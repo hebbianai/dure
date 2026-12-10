@@ -6,6 +6,7 @@ import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { TeamFlowDialog } from "@/components/team/flows/TeamFlowDialog";
 import {
 	useFlowRequest,
+	useFollowWaiting,
 	useTeamFlows,
 } from "@/components/team/flows/TeamFlowsContext";
 import { Button, ConfirmationButton } from "@/components/ui/button";
@@ -59,11 +60,12 @@ function WaitingRow({
 			/>
 			<div className="grid min-w-0 flex-1 gap-1">
 				<div className="flex min-w-0 items-center gap-2">
+					{/* Whole, however long: the owner admits by them. */}
 					<div className="min-w-0 flex-1">
-						<p className="m-0 truncate text-sm font-medium text-sidebar-foreground">
+						<p className="m-0 break-words text-sm font-medium text-sidebar-foreground">
 							{join.displayName}
 						</p>
-						<p className="m-0 truncate text-meta text-muted-foreground">
+						<p className="m-0 break-words text-meta text-muted-foreground">
 							@{join.handle} · {t(inviteRoleLabel(join.role))}
 						</p>
 					</div>
@@ -137,6 +139,7 @@ export function TeamWaitingDialog({
 }) {
 	const channels = useTeamChannels().snapshot;
 	const { snapshot } = useTeamFlows();
+	useFollowWaiting(organization);
 	const close = useTeamFlowsView((view) => view.close);
 	const [admitted, setAdmitted] = useState<Admitted>();
 	const waiting = waitingInOrder(snapshot.waiting.get(organization) ?? []);
