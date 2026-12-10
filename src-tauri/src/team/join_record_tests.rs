@@ -887,3 +887,59 @@ fn a_record_that_can_t_keep_an_answer_is_told() {
     ));
     assert!(host.seen().is_empty());
 }
+
+/// A test device, which keeps its keys in a plain file and has no system
+/// prompt, shows in the window the number its prompt would show, once her
+/// random opened her commitment; never before, and never for a random that
+/// opens nothing.
+#[test]
+fn a_test_device_shows_the_number_its_prompt_would_once_her_random_opens_the_join() {
+    let member = member();
+    let kept = with_invite(&member);
+    let (kept, answered) = member
+        .organizations
+        .update_invites(&kept, |invites| {
+            invites.answer(&waiting(zoe("Zoe"), INVITE, None), Random::new([5; 32]))
+        })
+        .unwrap();
+    answered.unwrap();
+    let principal = zoe("Zoe").principal;
+    let answered = super::answered(&kept, &invite_id(), &principal, NOW).unwrap();
+    let before = waiting(zoe("Zoe"), INVITE, None);
+    assert_eq!(test_code(&kept, &answered, &before), None);
+    let wrong = waiting(zoe("Zoe"), INVITE, Some(Random::new([8; 32])));
+    assert_eq!(test_code(&kept, &answered, &wrong), None);
+    // Nor for a join the host lists as another than the one answered, even
+    // with her random: under another invite, or with another commitment.
+    let mut elsewhere = waiting(zoe("Zoe"), INVITE, Some(zoes_random()));
+    elsewhere.invite = InviteId::new("inv-2").unwrap();
+    let mut recommitted = waiting(zoe("Zoe"), INVITE, Some(zoes_random()));
+    recommitted.commitment = Commitment::new([1; 32]);
+    for other in [elsewhere, recommitted] {
+        assert_eq!(test_code(&kept, &answered, &other), None);
+    }
+    let shown = waiting(zoe("Zoe"), INVITE, Some(zoes_random()));
+    let code = test_code(&kept, &answered, &shown).expect("a test device shows it");
+    // The number the admission's prompt is made with, from the same keys.
+    let joined = kept.joined();
+    let host = host_fingerprint(&joined.host.fingerprint).unwrap();
+    let prompt = answered.admitted(zoes_random()).unwrap().code(
+        zoes_random(),
+        &host,
+        &joined.organization,
+        &joined.root_key,
+    );
+    assert_eq!(Some(code), prompt);
+}
+
+/// Only a test device's keystore shows a join's number in a window: a device
+/// the system binds its keys to shows it in its prompt alone, and one that
+/// cannot be asked, or that names a class this build does not know, nowhere.
+#[test]
+fn only_a_test_device_shows_a_join_s_number_in_a_window() {
+    let class = |name: &str| KeystoreClass::new(name).unwrap();
+    assert!(shows_numbers(&class("file")));
+    for other in ["os_bound", "os_unbound", "smart_card"] {
+        assert!(!shows_numbers(&class(other)), "{other}");
+    }
+}
