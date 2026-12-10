@@ -957,9 +957,10 @@ impl Organizations {
     ) -> Result<(), RecordError> {
         let _lock = self.lock(Lock::Write)?;
         for id in self.ids()? {
+            // A join this device runs names its keys too.
             let opened = self.read(&id)?;
-            let joined = &opened.kept.joined;
-            if joined.person_key == person || joined.device_key == device {
+            let [named_person, named_device] = opened.record.body.keys();
+            if *named_person == person || *named_device == device {
                 return Err(RecordError::Exists);
             }
         }
@@ -978,12 +979,6 @@ impl Organizations {
     /// Forgets the record and deletes what is left of it, its keys first.
     /// Only a record whose seal holds is forgotten: trusted state that fails
     /// its check drops nothing. A record that is not there is `Missing`.
-    /// New keys for an organization this device founds, kept in this
-    /// store's keystore until a record names them or they are forgotten.
-    pub(super) fn new_keys(&self) -> Result<OrganizationKeys, KeysError> {
-        OrganizationKeys::generate(&self.keystore)
-    }
-
     pub fn forget(&self, kept: &Kept) -> Result<(), RecordError> {
         self.forget_with(kept, |_| {})
     }
