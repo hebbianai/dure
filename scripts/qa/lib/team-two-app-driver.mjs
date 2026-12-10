@@ -15,8 +15,10 @@ if (!appTree || !relayBinary || !evidence) {
 }
 const application = path.resolve(appTree, "bin/dure-desktop");
 const STEP_MS = Number(process.env.DURE_QA_STEP_MS || 90_000);
-// Kept with the evidence, so the apps' and backends' own logs stay. The keys
-// in it are test files of this run and nothing else.
+// Under the evidence directory. A run that fails keeps it, so the apps' and
+// backends' own logs stay; the keys in it are test files of this run and
+// nothing else. A run that passes removes it: the two apps' data is over a
+// gigabyte.
 fs.mkdirSync(evidence, { recursive: true });
 const runRoot = fs.mkdtempSync(path.join(path.resolve(evidence), "run-"));
 const log = (line) => {
@@ -246,8 +248,10 @@ class Window {
 
 /** Whatever of this run is still running once its apps and backends are
  * stopped: processes whose environment names this run's root, a path no
- * other run has. They are named in the log and asked to stop. */
+ * other run has. They are named in the log and asked to stop, and their
+ * number is returned. */
 function stopLeftovers() {
+  let found = 0;
   for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
     if (Number(pid) === process.pid) continue;
     let environment;
@@ -259,6 +263,7 @@ function stopLeftovers() {
       continue;
     }
     if (!command || !environment.includes(runRoot)) continue;
+    found += 1;
     log(`left running: ${pid} ${command.slice(0, 160)}; stopping it`);
     try {
       process.kill(Number(pid), "SIGTERM");
@@ -266,6 +271,7 @@ function stopLeftovers() {
       if (error.code !== "ESRCH") throw error;
     }
   }
+  return found;
 }
 
 /** Every file under `directory`, by its path below it. */
@@ -777,6 +783,15 @@ try {
   for (const window of windows) await window.close();
   for (const who of [ada, zoe]) await stopBackend(who).catch((error) => log(`${who.name}: ${error.message}`));
   relay.stop();
-  stopLeftovers();
+  // Anything still running may still write there, so its root stays too.
+  if (stopLeftovers() > 0 || failed) {
+    log(`kept this run's root: ${runRoot}`);
+  } else {
+    try {
+      fs.rmSync(runRoot, { recursive: true, force: true });
+    } catch (error) {
+      log(`could not remove this run's root ${runRoot}: ${error.message}`);
+    }
+  }
 }
 if (failed) process.exit(1);
