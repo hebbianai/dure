@@ -8,7 +8,7 @@
 //!
 //! The phone hub takes one slot in the control-plane manifest, [`CAPABILITY`].
 //! What it speaks inside that is negotiated in its own contract:
-//! `phone_hub.status` lists [`FEATURES`], and a client checks a feature there
+//! `phone_hub.status` lists [`features`], and a client checks a feature there
 //! before it relies on it. A new feature adds a name to that list, not a slot
 //! to the manifest.
 //!
@@ -114,6 +114,11 @@ pub(crate) const FEATURES: [&str; 2] = ["host.v1", "screen.v1"];
 /// and turning the link on brings everything in at once.
 pub(crate) const TEAM_LINK: &str = "team_link.v1";
 
+/// Listed with [`TEAM_LINK`]: this backend hosts team organizations, with the
+/// host operations of D0 6. So a client offers to host a workspace only where
+/// its members can reach it.
+pub(crate) const TEAM_HOST: &str = "team_host.v1";
+
 /// What `phone_hub.status` lists now.
 fn features() -> Vec<&'static str> {
     features_with(starts_team_link())
@@ -122,7 +127,7 @@ fn features() -> Vec<&'static str> {
 fn features_with(team_link: bool) -> Vec<&'static str> {
     let mut features = FEATURES.to_vec();
     if team_link {
-        features.push(TEAM_LINK);
+        features.extend([TEAM_LINK, TEAM_HOST]);
     }
     features
 }
@@ -137,7 +142,7 @@ const ALERT: &str = "phone_hub.alert";
 const START_OVER: &str = "phone_hub.start_over";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 12] = [
+pub(crate) const OPERATIONS: [&str; 14] = [
     STATUS,
     ENABLE,
     DISABLE,
@@ -149,6 +154,8 @@ pub(crate) const OPERATIONS: [&str; 12] = [
     team_ops::CREATE,
     team_ops::SEAL,
     team_ops::LIST,
+    team_ops::FREEZE,
+    team_ops::UNFREEZE,
     team_ops::DELETE,
 ];
 

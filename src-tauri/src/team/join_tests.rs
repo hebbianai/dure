@@ -383,6 +383,7 @@ fn hello_via(
             id: organization.id().clone(),
             name: "Harbor".into(),
             frozen: false,
+            freeze: None,
         },
         host: Route {
             server_id: "server-1".into(),

@@ -23,7 +23,8 @@ export type TeamChannelsScenario =
 	| "client"
 	| "memory"
 	| "memory-unbound"
-	| "owner";
+	| "owner"
+	| "unsent";
 
 export interface TeamChannelsFixture {
 	snapshot: TeamChannelsSnapshot;
@@ -521,7 +522,8 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 		value === "client" ||
 		value === "memory" ||
 		value === "memory-unbound" ||
-		value === "owner"
+		value === "owner" ||
+		value === "unsent"
 		? value
 		: "few";
 }
@@ -574,6 +576,33 @@ function memoryFixture(prompt: boolean): TeamChannelsFixture {
 	};
 }
 
+/** "few", where the host did not answer the person's last changes: an edit
+ * of their own message, and a new post, each kept to send again. */
+function unsentFixture(): TeamChannelsFixture {
+	const fixture = fewFixture();
+	const open = fixture.start?.conversation;
+	if (!open) return fixture;
+	const held = fixture.snapshot.messages.get(open) ?? [];
+	const seq = Math.max(0, ...held.map((each) => each.seq)) + 1;
+	const own = message(open, seq, VIEWER, at(11, 10), "Looks good to me, merging after lunch.");
+	return {
+		...fixture,
+		snapshot: {
+			...fixture.snapshot,
+			messages: new Map(fixture.snapshot.messages).set(open, [...held, own]),
+			unsent: new Map([
+				[
+					open,
+					[
+						{ change: "edit", message: own.clientId, body: "Looks good to me, merging after the review." },
+						{ change: "post", message: "fixture-unsent-post", body: "Can someone check the Windows build before I merge?" },
+					],
+				],
+			]),
+		},
+	};
+}
+
 /** A fixture as the fake host's seed: each organization with its people,
  * and the conversations the viewer is in with their messages. What the
  * contract does not carry at the people-only milestone (milestones,
@@ -616,6 +645,8 @@ export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannel
 			return memoryFixture(true);
 		case "memory-unbound":
 			return memoryFixture(false);
+		case "unsent":
+			return unsentFixture();
 		case "owner":
 			return ownerFixture();
 	}

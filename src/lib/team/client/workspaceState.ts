@@ -8,6 +8,7 @@ import type {
 	TeamEvent,
 	TeamMessagePage,
 	TeamRange,
+	TeamUnsentChange,
 	TeamWatched,
 } from "@/lib/team/client/contract";
 import type { JoinedWorkspace } from "@/lib/team/client/teamClient";
@@ -47,6 +48,8 @@ export interface WorkspaceState {
 	/** This app's own record of what it checked here does not hold: nothing
 	 * shows as signed until the person resets it. */
 	memoryBroken: boolean;
+	/** The person's changes the host has not answered, oldest first. */
+	unsent: readonly TeamUnsentChange[];
 }
 
 export const threadKey = (conversation: ConversationId, root: number) => `${conversation}\u0000${root}`;
@@ -63,6 +66,7 @@ export function emptyWorkspace(workspace: JoinedWorkspace): WorkspaceState {
 		threads: new Map(),
 		stale: false,
 		memoryBroken: false,
+		unsent: [],
 	};
 }
 

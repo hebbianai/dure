@@ -187,6 +187,20 @@ export interface TeamChannelsSnapshot {
 	/** Top-level messages and replies, in sequence order. */
 	messages: ReadonlyMap<ConversationId, readonly TeamMessage[]>;
 	milestones: ReadonlyMap<ConversationId, readonly TeamMilestone[]>;
+	/** The person's changes the host has not answered, by conversation:
+	 * each is sent again exactly as it went, never discarded. */
+	unsent?: ReadonlyMap<ConversationId, readonly TeamUnsent[]>;
+}
+
+/** A change the person made that the host has not answered yet. */
+export interface TeamUnsent {
+	change: "post" | "edit" | "delete";
+	/** The client id of the message it is a change to (a post's own). */
+	message: string;
+	/** A post's thread. */
+	thread?: number;
+	/** A post's or edit's body. */
+	body?: string;
 }
 
 /** A file the composer holds until the message is posted. */
@@ -210,6 +224,8 @@ interface TeamDraft {
 export interface TeamNotice {
 	reason: string;
 	untilMs?: number;
+	/** For a bound: how many it counts, such as the changes not sent yet. */
+	count?: number;
 }
 
 /** How the host answered a request: taken, perhaps with something to say
@@ -272,6 +288,12 @@ export interface TeamChannelsActions {
 		organization: OrganizationId,
 		principal: PrincipalId,
 	): Promise<TeamOutcome<{ conversation: ConversationId }>>;
+	/** Sends the person's change to `message` (its client id) in
+	 * `conversation` again, exactly as it went. */
+	tryAgain(conversation: ConversationId, message: string): Promise<TeamOutcome>;
+	/** Sends every change the person made in `organization` that the host has
+	 * not answered again, in order. */
+	tryAllAgain(organization: OrganizationId): Promise<TeamOutcome>;
 	/** Resets this app's record of what it checked in `organization`, which
 	 * no longer holds: what it remembered goes, and it checks everything
 	 * again. Changes not sent yet stay. */
