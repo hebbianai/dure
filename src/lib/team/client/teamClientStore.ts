@@ -228,10 +228,14 @@ export function createTeamClientStore(
 				: (watch.epoch === epoch ? watch.recent.filter((entry) => entry.at > at) : watch.recent).map(
 						(entry) => entry.event,
 					);
+			// The watch asked for the list when those events came; a read from
+			// before the gap asks for it only if it is the list.
+			const acrossGap = !!watch && watch.epoch !== epoch;
 			let due: ReturnType<typeof followUps> | undefined;
 			update(organization, (held) => {
 				const taken = withAnswer(held, answer, asked);
-				due = followUps(taken, since);
+				const owed = followUps(taken, since);
+				due = acrossGap && asked.read !== "conversations" ? { ...owed, conversations: false } : owed;
 				// A place read here that the answer has not caught up with stays.
 				return marks
 					.shown(organization)
@@ -282,10 +286,14 @@ export function createTeamClientStore(
 		}
 		// Cut off before its end (past the pages read, or a host that does
 		// not go on): what was read is added, and nothing known is dropped.
-		const read: TeamAnswer = { answer: "conversations", items };
-		if (mine < order.applied) return read;
+		const partial: TeamAnswer = {
+			answer: "conversations",
+			items,
+			...(memoryBroken ? { checked: { memoryBroken: true } } : {}),
+		};
+		if (mine < order.applied) return partial;
 		order.applied = mine;
-		return answered(organization, read, { read: "conversations", replace: false }, when);
+		return answered(organization, partial, { read: "conversations", replace: false }, when);
 	};
 	const readGrants = (organization: OrganizationId, conversation: ConversationId) =>
 		read(
@@ -387,7 +395,8 @@ export function createTeamClientStore(
 					return;
 				}
 				if (!reached) {
-					const pause = Math.min(MAX_BUSY_MS, spread(Math.max(wait, waitMs)));
+					// Spread below the hour, so it is never the same for two windows.
+					const pause = spread(Math.min(Math.max(wait, waitMs), MAX_BUSY_MS / 1.5));
 					await new Promise((resume) => setTimeout(resume, pause));
 					wait = Math.min(wait * 2, MAX_RETRY_MS);
 				}

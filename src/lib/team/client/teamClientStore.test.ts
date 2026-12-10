@@ -586,6 +586,30 @@ describe("the store's reads and the watch together", () => {
 		expect(store.getState().workspaces.get("org-studio")?.listed.has("cnv-design")).toBe(true);
 	});
 
+	it("keeps what a list cut off before its end did not read, and says the record does not hold when a page did", async () => {
+		const host = createFakeTeamHost(seed());
+		let loop = false;
+		const looping: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				const answer = await host.client.query(organization, query);
+				if (!loop || query.read !== "conversations" || !("answer" in answer) || answer.answer !== "conversations")
+					return answer;
+				// Lists nothing, says the record does not hold, and never ends.
+				return { ...answer, items: [], next: "cnv-a", checked: { memoryBroken: true } };
+			},
+		};
+		const store = createTeamClientStore(looping, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		await store.start();
+		const held = () => store.getState().workspaces.get("org-studio");
+		expect(held()?.listed.has("cnv-design")).toBe(true);
+		loop = true;
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(held()?.memoryBroken).toBe(true));
+		expect(held()?.listed.has("cnv-design")).toBe(true);
+		store.stop();
+	});
+
 	it("asks a read the device client was too busy for again, a moment later", async () => {
 		const host = createFakeTeamHost(seed());
 		let refusals = 2;
