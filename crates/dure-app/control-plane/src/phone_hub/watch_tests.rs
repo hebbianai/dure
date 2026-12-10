@@ -697,7 +697,7 @@ async fn the_watch_tells_first_and_the_screen_tells_the_rest() {
     assert_eq!(watched.pushes.take(), []);
     assert_eq!(watched.pass().await, []);
 
-    watched.watch.opted_in = false;
+    watched.watch.on = false;
     assert_eq!(watched.pass().await, []);
     let hub = &watched.hosts.state.phone_hub;
     let started = std::time::Instant::now();
@@ -1232,13 +1232,10 @@ async fn an_approvals_ids_go_only_with_its_request() {
     );
 }
 
-/// The watch reads, and widens the pass, only in a build that opted in and
-/// while a paired phone takes alerts.
+/// The watch reads, and widens the pass, only while it is on and a paired
+/// phone takes alerts.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_watch_runs_only_with_the_opt_in_and_a_phone_that_takes_alerts() {
-    if !cfg!(debug_assertions) {
-        assert!(!raises_alerts());
-    }
+async fn the_watch_runs_only_while_on_and_a_phone_takes_alerts() {
     let mut watched = Watched::hosting().await;
     watched.hosts.add("a", OTHER).await;
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
@@ -1256,11 +1253,11 @@ async fn the_watch_runs_only_with_the_opt_in_and_a_phone_that_takes_alerts() {
     registry
         .set_push(&device.token, Some(subscription))
         .unwrap();
-    watched.watch.opted_in = false;
+    watched.watch.on = false;
     assert_eq!(watched.pass().await, []);
     assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
 
-    watched.watch.opted_in = true;
+    watched.watch.on = true;
     assert_eq!(watched.pass().await, [], "what is pending is recorded");
     assert_eq!(watched.hosts.probes(), [["a"]]);
     watched.hosts.show("a", approval("e1", 0, "attention-2"));
@@ -2043,11 +2040,11 @@ async fn with_the_watch_off_no_approval_is_shown() {
     assert_eq!(watched.pass().await.len(), 1);
     assert_eq!(watched.approvals(&["a"]).await.len(), 1);
 
-    watched.watch.opted_in = false;
+    watched.watch.on = false;
     assert_eq!(watched.pass().await, []);
     assert_eq!(watched.approvals(&["a"]).await, []);
 
-    watched.watch.opted_in = true;
+    watched.watch.on = true;
     assert_eq!(watched.pass().await, []);
     assert_eq!(watched.approvals(&["a"]).await.len(), 1);
 }

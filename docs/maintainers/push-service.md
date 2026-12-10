@@ -6,6 +6,15 @@ alert with fixed text and identifiers only. Its source is
 the Fly app `dure-push` in `nrt`, reached at `https://push.dureai.dev/` (a
 CNAME to `dure-push.fly.dev`). It runs as exactly one machine with one volume.
 
+On the computer, whatever hosts the phone hub signs and sends. A backend that
+lists `alerts.v1` in `phone_hub.status` raises alerts itself for the agents in
+terminal sessions there, so those go out with the app closed, and it passes on
+the app's own alerts. Either way an event id goes out once. An app whose
+backend does not host the hub hosts it itself and sends only while it is open.
+Each reads the service's base URL from `DURE_PUSH_ENDPOINT` in its own
+environment. A backend without it reports `"pushService": "none"` and sends
+nothing.
+
 ## Who may send
 
 Every request is signed by the computer's Hub certificate (P-256).

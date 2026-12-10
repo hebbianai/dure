@@ -42,12 +42,12 @@ Choose the app language in **General**: English, Korean, Chinese, Japanese, Span
 
 Pair a phone under **Settings → Mobile**. The Dure backend keeps the phone's connection, so quitting Dure does not disconnect it.
 
-While Dure is closed, the phone still lists the agents on this computer, also ones you start meanwhile with `dure run --account default`. You can open their terminals and conversations, reply, and answer approvals. These need Dure open:
+While Dure is closed, the phone still lists the agents on this computer, also ones you start meanwhile with `dure run --account default`. You can open their terminals and conversations, reply, and answer approvals. When an agent in a terminal session asks for approval, asks a question, or finishes or fails a turn, the phone still gets an alert. With Dure closed it can come up to about 15 seconds later. These need Dure open:
 
 - changed files, commits and pull requests
 - starting an agent from the phone, sending it a file, switching its account or changing its settings
 - agents on SSH servers
-- alerts on the phone, and whether an agent is working or waiting in the phone's list
+- alerts from agents on the chat runtime, and whether an agent is working or waiting in the phone's list
 
 The phone can list agents that your sidebar does not show, such as one started from a terminal while Dure was closed.
 

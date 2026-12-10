@@ -110,16 +110,6 @@ fn starts_team_link() -> bool {
     cfg!(debug_assertions) && std::env::var_os(TEAM_LINK_OPT_IN).is_some_and(|set| set == "1")
 }
 
-/// What turns the hub's own alert watch on, in a debug build only.
-const ALERTS_OPT_IN: &str = "DURE_QA_PHONE_ALERTS";
-
-/// Whether the hub's own watch raises alerts for this computer's terminal
-/// agents. Not until the switch turns alerts on (#1246 S3, PR 6), except in a
-/// debug build whose runner asked for it.
-fn raises_alerts() -> bool {
-    cfg!(debug_assertions) && std::env::var_os(ALERTS_OPT_IN).is_some_and(|set| set == "1")
-}
-
 /// The phone hub's one control-plane capability, advertised when this backend
 /// hosts the phone hub.
 pub(crate) const CAPABILITY: &str = "phone_hub.v1";
@@ -129,7 +119,12 @@ pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 ///   alerts and the operations below.
 /// - `screen.v1`: the desktop app attaches as its screen. An app lets this
 ///   backend host only when it lists both.
-pub(crate) const FEATURES: [&str; 2] = ["host.v1", "screen.v1"];
+/// - `alerts.v1`: the hub raises phone alerts itself for this computer's
+///   terminal agents, with the app open or closed (`watch.rs`). A screen's
+///   alert about one of them waits for the watch to look and goes out once
+///   by its event id, and the hub takes the person's rule in `alert_rules`
+///   (#1246 S3).
+pub(crate) const FEATURES: [&str; 3] = ["host.v1", "screen.v1", "alerts.v1"];
 
 /// Listed beside [`FEATURES`] while the team organizations' link may start
 /// here ([`starts_team_link`]). The app shows the team space, and the ways

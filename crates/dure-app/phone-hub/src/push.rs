@@ -21,6 +21,15 @@ use url::Url;
 /// Names the push service's base URL in a host's environment.
 pub const ENDPOINT_ENV: &str = "DURE_PUSH_ENDPOINT";
 
+/// Names, in a debug build only, a file that takes each signed request in
+/// place of the push service, answered as taken. Native QA reads it where a
+/// test service's certificate cannot be trusted without changing the
+/// computer's own trust store (#1246 S3 design 11).
+pub const RECORD_ENV: &str = "DURE_QA_PUSH_RECORD";
+
+/// The endpoint a recording service is reached at: never dialed.
+const RECORDED_ENDPOINT: &str = "https://push.qa.invalid/";
+
 const SIGNING_CONTEXT: &[u8] = b"dure-push-request-v1\0";
 static SEND_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
@@ -240,6 +249,21 @@ impl PushService {
     /// The service at `endpoint`, through a given client.
     pub fn reached_through(endpoint: Option<String>, http: Arc<dyn PushHttp>) -> Self {
         Self { endpoint, http }
+    }
+
+    /// The service this host's environment names ([`ENDPOINT_ENV`]), or in a
+    /// debug build the file [`RECORD_ENV`] names.
+    #[must_use]
+    pub fn from_environment() -> Self {
+        if cfg!(debug_assertions)
+            && let Some(path) = std::env::var_os(RECORD_ENV)
+        {
+            return Self::reached_through(
+                Some(RECORDED_ENDPOINT.to_owned()),
+                Arc::new(Recorded { path: path.into() }),
+            );
+        }
+        Self::new(std::env::var(ENDPOINT_ENV).ok())
     }
 
     /// Whether this host was given a service it can send to. A backend reads
@@ -470,6 +494,27 @@ fn deliver(
     Ok(outcome)
 }
 
+/// Signed requests appended to a file, one JSON line each, with the path
+/// they were posted to ([`RECORD_ENV`]).
+struct Recorded {
+    path: std::path::PathBuf,
+}
+
+impl PushHttp for Recorded {
+    fn post(&self, url: &Url, request: &SignedRequest) -> Result<Answer, Unreachable> {
+        use std::io::Write as _;
+        let mut line = serde_json::json!({ "path": url.path(), "request": request }).to_string();
+        line.push('\n');
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .and_then(|mut file| file.write_all(line.as_bytes()))
+            .map_err(|_| Unreachable)?;
+        Ok(Answer::from(200))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,6 +579,38 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("APNs alert: passed"));
+    }
+
+    /// In place of the service, each signed request is one line of the file,
+    /// with the path it was posted to, answered as taken (`RECORD_ENV`).
+    #[test]
+    fn a_recording_service_appends_each_signed_request_as_taken() {
+        let root = tempfile::tempdir().unwrap();
+        let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+        let request = sign_request(&certificate, &subscription(&"ab".repeat(32)), None, 1).unwrap();
+        let path = root.path().join("pushes.jsonl");
+        let recorded = Recorded { path: path.clone() };
+        let url = Url::parse(RECORDED_ENDPOINT)
+            .unwrap()
+            .join("v1/send")
+            .unwrap();
+        assert_eq!(recorded.post(&url, &request), Ok(Answer::from(200)));
+        assert_eq!(recorded.post(&url, &request), Ok(Answer::from(200)));
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let line = serde_json::json!({
+            "path": "/v1/send",
+            "request": serde_json::to_value(&request).unwrap(),
+        });
+        assert_eq!(lines, [line.clone(), line]);
+        let service = PushService::reached_through(
+            Some(RECORDED_ENDPOINT.to_owned()),
+            Arc::new(Recorded { path }),
+        );
+        assert!(service.configured());
     }
 
     #[test]
