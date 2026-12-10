@@ -89,6 +89,7 @@ function actions(): TeamFlowsActions {
 		freeze: vi.fn(async () => TAKEN),
 		unfreeze: vi.fn(async () => TAKEN),
 		deleteHosted: vi.fn(async () => TAKEN),
+		forget: vi.fn(async () => TAKEN),
 	};
 }
 
@@ -170,6 +171,34 @@ describe("Settings → Workspaces", () => {
 			);
 		});
 		expect(acts.deleteHosted).toHaveBeenCalledWith("o-harbor");
+	});
+
+	it("offers to forget a workspace here only once this device can't manage it, after asking in place", async () => {
+		show();
+		expect(
+			within(section("Harbor")).queryByRole("button", {
+				name: t("team.flows.settings.forget"),
+			}),
+		).toBeNull();
+		cleanup();
+		const acts = show(snapshot({ workspaces: [{ ...HARBOR, forgettable: true }] }));
+		fireEvent.click(
+			within(section("Harbor")).getByRole("button", {
+				name: t("team.flows.settings.forget"),
+			}),
+		);
+		const asked = screen.getByRole("alertdialog", {
+			name: t("team.flows.settings.forgetQuestion", { name: "Harbor" }),
+		});
+		await act(async () => {
+			fireEvent.click(
+				within(asked).getByRole("button", {
+					name: t("team.flows.settings.forget"),
+				}),
+			);
+		});
+		expect(acts.forget).toHaveBeenCalledWith("o-harbor");
+		expect(acts.deleteHosted).not.toHaveBeenCalled();
 	});
 
 	it("unfreezes at once for an owner who can manage, and not for anyone else", async () => {

@@ -167,6 +167,7 @@ function flowActions(extra: Partial<TeamFlowsActions> = {}): TeamFlowsActions {
 		freeze: vi.fn(async () => TAKEN),
 		unfreeze: vi.fn(async () => TAKEN),
 		deleteHosted: vi.fn(async () => TAKEN),
+		forget: vi.fn(async () => TAKEN),
 		...extra,
 	};
 }

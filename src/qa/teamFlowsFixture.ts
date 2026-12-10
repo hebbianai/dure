@@ -632,6 +632,12 @@ export function createFakeTeamFlows(
 			gone(organization, true);
 			return { taken: true };
 		},
+		// Here only: a hosted workspace stays hosted.
+		forget: async (organization) => {
+			await pause(PROMPT_MS);
+			gone(organization, false);
+			return { taken: true };
+		},
 	};
 	return {
 		subscribe(listener: () => void) {

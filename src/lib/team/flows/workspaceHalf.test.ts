@@ -25,6 +25,8 @@ function calls(
 		})),
 		leave: vi.fn(async () => null),
 		phones: vi.fn(async () => []),
+		forgettable: vi.fn(async () => []),
+		forget: vi.fn(async () => null),
 		...overrides,
 	};
 }
@@ -168,6 +170,7 @@ describe("createWorkspaceHalf", () => {
 				hosted: [
 					{ id: "org-new", name: "Harbor", state: "active", created: true },
 				],
+				forgettable: [],
 			}),
 		);
 	});
@@ -212,6 +215,17 @@ describe("createWorkspaceHalf", () => {
 			taken: false,
 			notice: { reason: "presence.cancelled" },
 		});
+	});
+
+	it("reads which workspaces this device may forget, and forgets one natively", async () => {
+		const made = calls({ forgettable: vi.fn(async () => ["org-old", 7]) });
+		const changed = vi.fn();
+		const half = createWorkspaceHalf(made, changed);
+		await half.refresh();
+		expect(half.getSnapshot().forgettable).toEqual(["org-old"]);
+		expect(await half.actions.forget("org-old")).toEqual({ taken: true });
+		expect(made.forget).toHaveBeenCalledWith("org-old");
+		expect(changed).toHaveBeenCalledOnce();
 	});
 
 	it("has no freeze to ask until the hub has one", async () => {

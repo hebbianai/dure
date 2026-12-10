@@ -248,6 +248,8 @@ export const team: Record<string, string> = {
 	"team.flows.settings.unfreeze": "凍結を解除",
 	"team.flows.settings.delete": "削除",
 	"team.flows.settings.deleteQuestion": "{name} とそのすべての履歴を全員から削除しますか？元に戻せません。",
+	"team.flows.settings.forget": "このコンピュータで忘れる",
+	"team.flows.settings.forgetQuestion": "このコンピュータで {name} を忘れますか？このアプリはそのキーとメッセージを削除します。ほかのメンバーにはまだ残っている可能性があります。",
 	"team.flows.hosting.startOver": "{names} のチームメイトはこのコンピュータに接続できなくなり、招待し直されるまで戻れません。",
 	"team.notice.lastOwner": "ワークスペースにはオーナーが必要です。このオーナーが抜ける前に、別のオーナーを招待してください。",
 	"team.flows.settings.soleOwner": "あなたが唯一のオーナーです。退出するには、先に別のオーナーを招待してください。",

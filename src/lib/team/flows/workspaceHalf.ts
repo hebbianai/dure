@@ -36,16 +36,27 @@ export interface TeamWorkspaceCalls {
 	leave(organization: OrganizationId): Promise<unknown>;
 	/** The phones paired with this computer's hub. */
 	phones(): Promise<unknown>;
+	/** The workspaces this device may forget here now. */
+	forgettable(): Promise<unknown>;
+	forget(organization: OrganizationId): Promise<unknown>;
 }
 
 interface WorkspaceHalfSnapshot {
 	hosting: TeamFlowsSnapshot["hosting"];
 	hosted: readonly TeamHostedWorkspace[];
+	/** The workspaces this device may forget here now. */
+	forgettable: readonly OrganizationId[];
 }
 
 type WorkspaceHalfActions = Pick<
 	TeamFlowsActions,
-	"create" | "removeMember" | "leave" | "freeze" | "unfreeze" | "deleteHosted"
+	| "create"
+	| "removeMember"
+	| "leave"
+	| "freeze"
+	| "unfreeze"
+	| "deleteHosted"
+	| "forget"
 >;
 
 export interface WorkspaceHalf {
@@ -102,6 +113,11 @@ export function readPhones(value: unknown): TeamPairedPhone[] {
 	});
 }
 
+/** Organization ids, as the native side lists them. */
+function readIds(value: unknown): OrganizationId[] {
+	return each(value, (item) => (text(item) ? item : undefined));
+}
+
 const readFounded = (value: unknown) => {
 	const doc = record(value);
 	return doc && text(doc.organization)
@@ -152,6 +168,7 @@ export function createWorkspaceHalf(
 	let snapshot: WorkspaceHalfSnapshot = {
 		hosting: { available: true, phones: [] },
 		hosted: [],
+		forgettable: [],
 	};
 	const listeners = new Set<() => void>();
 	const set = (change: Partial<WorkspaceHalfSnapshot>) => {
@@ -163,14 +180,16 @@ export function createWorkspaceHalf(
 	let reading = 0;
 	const refresh = async () => {
 		const mine = ++reading;
-		const [hosted, phones] = await Promise.all([
+		const [hosted, phones, forgettable] = await Promise.all([
 			calls.hosted().then(readHosted, () => undefined),
 			calls.phones().then(readPhones, () => []),
+			calls.forgettable().then(readIds, () => undefined),
 		]);
 		if (mine !== reading) return;
 		set({
 			hosting: { available: true, phones },
 			...(hosted ? { hosted } : {}),
+			...(forgettable ? { forgettable } : {}),
 		});
 	};
 	/** A request's outcome; once taken, what it changed is read again. */
@@ -222,6 +241,11 @@ export function createWorkspaceHalf(
 			deleteHosted: (organization) =>
 				changing(
 					outcome(() => calls.deleteHosted(organization), done),
+					true,
+				),
+			forget: (organization) =>
+				changing(
+					outcome(() => calls.forget(organization), done),
 					true,
 				),
 		},

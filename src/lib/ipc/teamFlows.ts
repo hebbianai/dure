@@ -45,5 +45,7 @@ export function createTauriWorkspaceCalls(): TeamWorkspaceCalls {
 			call("remove_member", { organization, principal }),
 		leave: (organization) => call("leave", { organization }),
 		phones: () => hubDevices(),
+		forgettable: () => invoke<unknown>("hub_team_forgettable"),
+		forget: (organization) => invoke<unknown>("hub_team_forget", { organization }),
 	};
 }

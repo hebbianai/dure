@@ -188,6 +188,9 @@ export function workspaceControls(row: WorkspaceSettingsRow) {
 		freeze: hosted?.state === "active",
 		unfreeze: frozen && manages,
 		delete: hosted !== undefined,
+		/** This device can't manage it any more (founded at another hub
+		 * identity, or its host silent for a week): it may be forgotten here. */
+		forget: joined?.forgettable === true,
 		/** A workspace this computer hosts that this app did not make. */
 		stranger: hosted !== undefined && !hosted.created,
 	};
@@ -230,6 +233,12 @@ export const WORKSPACE_ACTIONS = [
 		label: "team.flows.settings.delete",
 		question: "team.flows.settings.deleteQuestion",
 		method: "deleteHosted",
+	},
+	{
+		control: "forget",
+		label: "team.flows.settings.forget",
+		question: "team.flows.settings.forgetQuestion",
+		method: "forget",
 	},
 ] as const;
 

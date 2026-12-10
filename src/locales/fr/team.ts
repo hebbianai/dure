@@ -248,6 +248,8 @@ export const team: Record<string, string> = {
 	"team.flows.settings.unfreeze": "Dégeler",
 	"team.flows.settings.delete": "Supprimer",
 	"team.flows.settings.deleteQuestion": "Supprimer {name} et tout son historique, pour tout le monde ? C’est définitif.",
+	"team.flows.settings.forget": "Oublier sur cet ordinateur",
+	"team.flows.settings.forgetQuestion": "Oublier {name} sur cet ordinateur ? Cette app efface ses clés et ses messages. Il peut encore exister pour les autres personnes qui en font partie.",
 	"team.flows.hosting.startOver": "Les coéquipiers de {names} perdent l’accès à cet ordinateur et ne peuvent revenir qu’après une nouvelle invitation.",
 	"team.notice.lastOwner": "Un espace de travail a besoin d’un propriétaire. Invitez un autre propriétaire avant que celui-ci ne parte.",
 	"team.flows.settings.soleOwner": "Vous êtes le seul propriétaire. Pour partir, invitez d’abord un autre propriétaire.",

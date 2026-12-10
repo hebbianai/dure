@@ -138,6 +138,9 @@ export interface TeamWorkspace {
 	 * and posts only, owner or not. */
 	manages: boolean;
 	members: readonly TeamMember[];
+	/** This device can't manage it any more: founded at another hub
+	 * identity, or its host silent for a week. It may be forgotten here. */
+	forgettable?: boolean;
 }
 
 /** A workspace this computer's backend hosts, as `team_list` answers
@@ -233,6 +236,9 @@ export interface TeamFlowsActions {
 	/** On the host computer, without a key: the workspace and its history
 	 * are gone for everyone. */
 	deleteHosted(organization: OrganizationId): Promise<TeamOutcome>;
+	/** Forgets a workspace this device can't manage any more, here only:
+	 * it may still exist for the others in it. */
+	forget(organization: OrganizationId): Promise<TeamOutcome>;
 }
 
 export interface TeamFlowsSource {

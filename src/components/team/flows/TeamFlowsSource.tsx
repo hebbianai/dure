@@ -72,8 +72,12 @@ export function TeamFlowsSource({
 	const hosting = useSyncExternalStore(half.subscribe, half.getSnapshot);
 	const state = useSyncExternalStore(store.subscribe, store.getState);
 	const workspaces = useMemo(
-		() => flowsWorkspaces(state.workspaces),
-		[state.workspaces],
+		() =>
+			flowsWorkspaces(state.workspaces).map((workspace) => ({
+				...workspace,
+				forgettable: hosting.forgettable.includes(workspace.id),
+			})),
+		[state.workspaces, hosting.forgettable],
 	);
 
 	// The invites and waiting joins of each workspace this person owns and

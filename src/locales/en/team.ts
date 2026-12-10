@@ -249,6 +249,8 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.flows.settings.unfreeze": "Unfreeze",
 	"team.flows.settings.delete": "Delete",
 	"team.flows.settings.deleteQuestion": "Delete {name} and all its history, for everyone? This can't be undone.",
+	"team.flows.settings.forget": "Forget on this computer",
+	"team.flows.settings.forgetQuestion": "Forget {name} on this computer? This app drops its keys and messages for it. It may still exist for the others in it.",
 	"team.flows.hosting.startOver": "Teammates in {names} lose their way to this computer, and can't come back until they're invited again.",
 	"team.notice.lastOwner": "A workspace needs an owner. Invite another owner before this one goes.",
 	"team.flows.settings.soleOwner": "You're the only owner. To leave, invite another owner first.",
