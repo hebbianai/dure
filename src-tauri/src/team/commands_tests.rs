@@ -1698,6 +1698,7 @@ fn the_native_confirm_confirms_by_its_confirm_button_only() {
     ] {
         assert!(!native_confirmed(&answer, &asked), "{answer:?}");
     }
+}
 
 /// A window gets a removed message as removed, with nothing of what it
 /// said, its signature or its device.
