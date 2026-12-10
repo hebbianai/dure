@@ -11,7 +11,7 @@ import type {
 	TeamReply,
 	TeamWatched,
 } from "@/lib/team/client/contract";
-import type { OrganizationId, PrincipalId } from "@/lib/team/teamModel";
+import type { ConversationId, OrganizationId, PrincipalId } from "@/lib/team/teamModel";
 
 /** An organization this app has joined, as the device keeps its record. */
 export interface JoinedWorkspace {
@@ -26,6 +26,15 @@ export interface JoinedWorkspace {
 	/** Whether the system asks the person to confirm it's them before what
 	 * needs their presence, such as a reset of this app's record. */
 	prompts?: boolean;
+}
+
+/** A message as the view shows it, by what names it to the host. */
+export interface TeamShownMessage {
+	conversation: ConversationId;
+	seq: number;
+	/** The root of the thread it is a reply in. */
+	thread?: number;
+	target: { author: PrincipalId; clientId: string };
 }
 
 export interface TeamClient {
@@ -43,4 +52,8 @@ export interface TeamClient {
 	resetMemory(organization: OrganizationId): Promise<TeamReply | TeamRefused>;
 	/** What the host's hello says of the organization: its name. */
 	hello(organization: OrganizationId): Promise<{ name: string } | TeamRefused>;
+	/** Takes someone else's message down, as an owner, once the person
+	 * confirmed it at the system's prompt: the one the view shows, named by
+	 * its author and client id, in the thread it shows it in. */
+	takeDown(organization: OrganizationId, message: TeamShownMessage): Promise<TeamReply | TeamRefused>;
 }
