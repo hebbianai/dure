@@ -216,6 +216,12 @@ impl Host<'_> {
                 Query::PendingJoins { .. } => {
                     (action::MEMBER_CONFIRM, organization(), Kept::Denied)
                 }
+                // Who is in a conversation shows nothing said there.
+                Query::ChannelMembers { conversation, .. } => (
+                    action::CONVERSATION_READ,
+                    within(conversation),
+                    Kept::Denied,
+                ),
                 Query::Conversations { .. } | Query::Granted { .. } | Query::Unsupported => {
                     return None;
                 }

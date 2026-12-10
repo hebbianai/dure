@@ -83,6 +83,11 @@ pub struct TeamWaitingJoin {
     /// People in whose name reads the same (4.7 rule 2).
     looks_like: Vec<TeamLookAlike>,
     expires_at_ms: u64,
+    /// The number this app computes, for the window to show: on a test
+    /// device only, which has no system prompt to show it in
+    /// (`join_record::test_code`). Never on any other device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    test_code: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -313,6 +318,8 @@ fn shown(
                     })
                     .collect(),
                 expires_at_ms: answered.invite().expires_at_ms,
+                test_code: join_record::test_code(kept, &answered, join)
+                    .map(|code| code.to_string()),
             })
         })
         .collect()

@@ -14,7 +14,9 @@ use tokio::task::{Id, JoinSet};
 use crate::agent_conversation::AgentConversationNotificationKindV1;
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_recovery::AgentRecoveryHoldV1;
-use crate::{ServiceState, agent_goal, agent_recovery, agent_runtime_recovery, host_pass, now_ms};
+use crate::{
+    ServiceState, agent_goal, agent_recovery, agent_runtime_recovery, host_pass, now_ms, phone_hub,
+};
 
 /// The wait before the first retry of owed work; each further failure in a
 /// row doubles it, up to `RETRY_MAX_MS`.
@@ -266,11 +268,14 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
     let mut notifications = state.agent_conversations.notifications();
     // Native terminal failures live in their Hosts, not in conversation
     // notifications; recovery's reader of the Host pass wakes the same owner
-    // for them.
+    // for them. The phone hub's watch reads the same pass for its alerts.
     let (native_wake, mut native_failures) = mpsc::unbounded_channel();
     let pass = tokio::spawn(host_pass::run(
         Arc::clone(&state),
-        vec![Box::new(agent_recovery::NativeFailures::new(native_wake))],
+        vec![
+            Box::new(agent_recovery::NativeFailures::new(native_wake)),
+            Box::new(phone_hub::AlertWatch::new(&state)),
+        ],
     ));
     let _pass = pass_guard(pass);
     let mut pending = BTreeSet::new();

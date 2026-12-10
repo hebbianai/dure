@@ -272,6 +272,11 @@ fn queries() -> Vec<Query> {
             range: Range::Latest,
             limit: 20,
         },
+        Query::ChannelMembers {
+            conversation: general(),
+            after: None,
+            limit: 20,
+        },
         Query::Thread {
             conversation: general(),
             root: 1,

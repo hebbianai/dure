@@ -6,11 +6,13 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { pageGeneration } from "@/lib/ipc/conversations";
 import {
+	readAgain,
 	readNews,
 	readPeople,
 	readReplied,
 	readShown,
 	readTeamError,
+	readUnsent,
 	type TeamCommand,
 	type TeamRefused,
 } from "@/lib/team/client/contract";
@@ -100,7 +102,9 @@ export function createTauriTeamClient(): TeamClient {
 			};
 			/** Watched anew after a while, longer each time until a batch comes. */
 			const later = () => {
-				if (stopped) return;
+				// One try at a time: a start that both ends on its channel and
+				// is refused asks again once.
+				if (stopped || timer !== undefined) return;
 				timer = setTimeout(() => {
 					timer = undefined;
 					void start();
@@ -121,8 +125,11 @@ export function createTauriTeamClient(): TeamClient {
 					// again, and watch anew unless this device was removed.
 					if (news.news === "ended") {
 						token = undefined;
-						onWatched({ gap: true, events: [] });
-						if (news.code !== "team_removed") later();
+						if (news.code === "team_removed") onWatched({ gap: true, events: [], removed: true });
+						else {
+							onWatched({ gap: true, events: [] });
+							later();
+						}
 					}
 				};
 				try {
@@ -142,6 +149,12 @@ export function createTauriTeamClient(): TeamClient {
 				stop(token);
 			};
 		},
+		unsent: (organization) => settled(call<unknown>("unsent", { organization }), readUnsent),
+		tryAgain: (organization, message) =>
+			settled(call<unknown>("try_again", { organization, message }), (value) =>
+				value === null ? null : readReplied(value),
+			),
+		tryAllAgain: (organization) => settled(call<unknown>("try_all_again", { organization }), readAgain),
 		resetMemory: (organization) =>
 			settled(call<unknown>("reset_memory", { organization }), () => ({ reply: "done" as const })),
 		takeDown: (organization, { conversation, seq, thread, target }) =>

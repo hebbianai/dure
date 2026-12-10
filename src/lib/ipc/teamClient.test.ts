@@ -182,14 +182,40 @@ describe("the TeamClient over the device client", () => {
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(watches()).toBe(3);
 
-		// Removed: no watch after it.
+		// Removed: told so, and no watch after it.
 		refuse = false;
-		const removed = client.watch("org-2", () => {});
+		const told: unknown[] = [];
+		const removed = client.watch("org-2", (watched) => told.push(watched));
 		await vi.waitFor(() => expect(watches()).toBe(4));
 		mocks.channels[mocks.channels.length - 1].onmessage?.({ news: "ended", code: "team_removed" });
+		expect(told).toEqual([{ gap: true, events: [], removed: true }]);
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(watches()).toBe(4);
 		removed();
+	});
+
+	it("tries a start that both ended on its channel and was refused again once", async () => {
+		vi.useFakeTimers();
+		mocks.invoke.mockImplementation(async (command: string) => {
+			if (command === "transcript_follow_page") return 7;
+			if (command === "plugin:team|watch") {
+				// As the bridge does for a workspace it no longer holds.
+				mocks.channels[mocks.channels.length - 1].onmessage?.({ news: "ended", code: "team_unavailable" });
+				throw { code: "team_unavailable" };
+			}
+			return undefined;
+		});
+		const watches = () => mocks.invoke.mock.calls.filter(([command]) => command === "plugin:team|watch").length;
+		const stop = createTauriTeamClient().watch("org-1", () => {});
+		await vi.waitFor(() => expect(watches()).toBe(1));
+		await vi.advanceTimersByTimeAsync(1_000);
+		await vi.waitFor(() => expect(watches()).toBe(2));
+		// One try waiting, not two: the next comes two seconds on, alone.
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(watches()).toBe(2);
+		await vi.advanceTimersByTimeAsync(1_000);
+		await vi.waitFor(() => expect(watches()).toBe(3));
+		stop();
 	});
 
 	it("sends a plain post with nothing apart from it", async () => {

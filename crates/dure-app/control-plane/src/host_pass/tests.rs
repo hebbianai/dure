@@ -185,20 +185,7 @@ impl FakeHosts {
     /// The checkpoint authority of `name` can no longer be read: its runner
     /// principal is no identifier.
     pub(crate) async fn corrupt_authority(&self, name: &str) {
-        let pool = sqlx::SqlitePool::connect_with(
-            sqlx::sqlite::SqliteConnectOptions::new().filename(self.state.store.database_path()),
-        )
-        .await
-        .unwrap();
-        sqlx::query(
-            "UPDATE agent_checkpoint_binding_authorities SET runner_principal = '' \
-             WHERE agent_id = ?1",
-        )
-        .bind(name)
-        .execute(&pool)
-        .await
-        .unwrap();
-        pool.close().await;
+        self.set_runner_principal(name, "").await;
         let agent_id = AgentIdV1::new(name).unwrap();
         assert!(
             self.state
@@ -207,6 +194,39 @@ impl FakeHosts {
                 .await
                 .is_err()
         );
+    }
+
+    /// The checkpoint authority of `name` can be read again.
+    pub(crate) async fn mend_authority(&self, name: &str) {
+        self.set_runner_principal(name, &format!("{name}-runner"))
+            .await;
+        let agent_id = AgentIdV1::new(name).unwrap();
+        assert!(
+            self.state
+                .store
+                .agent_checkpoint_binding_authority(&agent_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    async fn set_runner_principal(&self, name: &str, principal: &str) {
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(self.state.store.database_path()),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE agent_checkpoint_binding_authorities SET runner_principal = ?2 \
+             WHERE agent_id = ?1",
+        )
+        .bind(name)
+        .bind(principal)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
     }
 
     /// `hmux` prints `payload` in place of a receipt, or fails when `None`.
@@ -280,6 +300,8 @@ struct Recorder {
     reading: Vec<String>,
     /// Each ended pass: whether it was complete, and the Agents it read.
     passes: Vec<(bool, Vec<String>)>,
+    /// The Agents the pass skipped for an unreadable authority.
+    unread: Vec<String>,
 }
 
 impl Recorder {
@@ -296,7 +318,7 @@ impl Recorder {
 }
 
 impl HostReader for Recorder {
-    fn widens(&self) -> bool {
+    fn widens(&mut self, _: &ServiceState) -> bool {
         self.widens
     }
 
@@ -307,6 +329,10 @@ impl HostReader for Recorder {
         _: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool {
         true
+    }
+
+    fn unread(&mut self, _: &ServiceState, agent: &NativeTerminalAgentV1) {
+        self.unread.push(agent.agent_id.as_str().into());
     }
 
     fn read(&mut self, _: &ServiceState, reading: &HostReading) {
@@ -399,6 +425,7 @@ async fn an_unreadable_authority_of_an_agent_only_the_widening_lists_skips_only_
     .unwrap();
     assert_eq!(hosts.probes(), vec![names(&["a"])]);
     assert_eq!(recorder.last(), (true, names(&["a"])));
+    assert_eq!(recorder.unread, names(&["b"]));
     assert_eq!(woken(&mut wakes), names(&["a"]));
 
     // A candidate's unreadable authority still ends the pass, as it does

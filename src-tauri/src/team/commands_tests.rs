@@ -6,7 +6,7 @@ use super::super::keys::KeysError;
 use super::super::keystore::KeystoreError;
 use super::super::record::RecordError;
 use super::super::test_host::{
-    client, opens, page, refused, revoked, Organization, TestHost, THEO,
+    client, opens, page, refused, revoked, Organization, TestHost, OWNER, THEO,
 };
 use super::*;
 use std::sync::{Arc, Mutex};
@@ -396,7 +396,7 @@ fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
     let listed: String = build.split_whitespace().collect();
     assert!(listed.contains(
-        r#".commands(&["workspaces","query","command","unsent","try_all_again","reset_memory","take_down","people","told","watch","watch_stop","hello","invite","invites","cancel_invite","waiting","admit","refuse","read_link","join","joins","confirm_match","cancel_join","dismiss_join","remove_member","leave",])"#
+        r#".commands(&["workspaces","query","command","unsent","try_all_again","try_again","reset_memory","take_down","people","told","watch","watch_stop","hello","invite","invites","cancel_invite","waiting","admit","refuse","read_link","join","joins","confirm_match","cancel_join","dismiss_join","remove_member","leave",])"#
     ));
 
     let team: serde_json::Value =
@@ -530,6 +530,44 @@ fn device(organization: &Organization, host: &TestHost) -> Device {
         client: client(&organization.member, host),
         organizations: organization.member.organizations.clone(),
     }
+}
+
+/// A window asks who is in as soon as it opens, before this process read
+/// the log: it is read to the host's end then, once, rather than showing
+/// nobody. Then it is not asked again.
+#[test]
+fn who_is_in_is_read_from_the_log_the_first_time_a_window_asks() {
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    let device = device(&organization, &host);
+    let kept = &organization.member.kept;
+    let people = people_now(&device, kept).unwrap();
+    let mut principals: Vec<_> = people
+        .iter()
+        .map(|person| (person.principal.as_str(), person.role.as_str()))
+        .collect();
+    principals.sort();
+    assert_eq!(
+        principals,
+        [(OWNER, "organization.owner"), (THEO, "organization.member")]
+    );
+    // Read through: the host, which has nothing more scripted, is not
+    // asked again.
+    assert_eq!(people_now(&device, kept).unwrap(), people);
+}
+
+/// Read then, the log may show the window's person removed: it is told so.
+#[test]
+fn who_is_in_read_the_first_time_may_show_its_person_removed() {
+    let organization = Organization::new();
+    let mut log = organization.log.clone();
+    log.push(organization.next(organization.removal_of(THEO, organization.theo())));
+    let host = TestHost::new(&organization.member.organizations, [opens(1, page(&log))]);
+    let told = people_now(&device(&organization, &host), &organization.member.kept);
+    assert_eq!(told, Err(TeamError::code(REMOVED)));
 }
 
 fn revoked_call(device: &Device, organization: &Organization) -> TeamError {
@@ -804,6 +842,12 @@ fn a_window_reads_conversations_their_messages_and_what_it_may_do_and_nothing_el
             "read": "granted",
             "resource": { "scope": { "in": "organization", "id": "org-harbor" },
                           "kind": "organization", "id": "org-harbor" }
+        })),
+        Ok(true)
+    );
+    assert_eq!(
+        read(json!({
+            "read": "channel_members", "conversation": "general", "after": "prn-mina", "limit": 50
         })),
         Ok(true)
     );
@@ -1614,4 +1658,46 @@ fn a_delete_here_forgets_only_what_this_device_founded_at_this_hub() {
     assert!(founded_at(&joined, Some(&this_hub)));
     assert!(!founded_at(&joined, Some("SHA256:another-hub")));
     assert!(!founded_at(&joined, None));
+}
+
+/// The native confirm puts Cancel first, which every system's dialog makes
+/// its default (Return), and confirms by the confirm button alone.
+#[test]
+fn the_native_confirm_s_default_is_cancel() {
+    let asked = presence::NativeConfirm {
+        message: "Leave “Harbor”?".into(),
+        confirm: "Leave “Harbor”".into(),
+        cancel: "Cancel".into(),
+    };
+    assert_eq!(
+        native_buttons(&asked),
+        [("Cancel", false), ("Leave “Harbor”", true)]
+    );
+}
+
+/// On macOS and Windows, rfd answers each button by its label and closing
+/// by `Cancel`: only the confirm's label confirms.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn the_native_confirm_confirms_by_its_confirm_button_only() {
+    use rfd::MessageDialogResult as Answer;
+    let asked = presence::NativeConfirm {
+        message: "Leave “Harbor”?".into(),
+        confirm: "Leave “Harbor”".into(),
+        cancel: "Cancel".into(),
+    };
+    assert!(native_confirmed(
+        &Answer::Custom(asked.confirm.clone()),
+        &asked
+    ));
+    for answer in [
+        Answer::Custom("Cancel".into()),
+        Answer::Cancel,
+        Answer::Ok,
+        Answer::Yes,
+        Answer::No,
+        Answer::Custom("Leave".into()),
+    ] {
+        assert!(!native_confirmed(&answer, &asked), "{answer:?}");
+    }
 }

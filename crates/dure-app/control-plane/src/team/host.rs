@@ -57,6 +57,9 @@ pub(crate) struct TeamHost {
     /// (D0 10). Each store is given it, and a frame that relies on anything
     /// else is refused before its request is decided.
     features: &'static [&'static str],
+    /// Whether a device with keys in a plain file counts as one the system
+    /// binds its keys to, decided once as the host starts.
+    test_keys: bool,
 }
 
 /// How many organizations one host keeps at most, unsealed ones included.
@@ -190,6 +193,7 @@ impl TeamHost {
     /// once it has a route.
     pub(crate) fn open(home: TeamHome, _lock: &HostLock, clock: Clock) -> Self {
         home.sweep_tombstones();
+        let test_keys = home.takes_test_keys();
         Self {
             home,
             clock,
@@ -200,6 +204,7 @@ impl TeamHost {
             closer: Arc::new(Mutex::new(None)),
             cursors: Arc::new(CursorKey::new()),
             features: FEATURES,
+            test_keys,
         }
     }
 
@@ -207,6 +212,14 @@ impl TeamHost {
     #[cfg(test)]
     pub(crate) fn offering(mut self, features: &'static [&'static str]) -> Self {
         self.features = features;
+        self
+    }
+
+    /// The same host, taking test keys or not whatever this process was
+    /// started with.
+    #[cfg(test)]
+    pub(crate) fn with_test_keys(mut self, test_keys: bool) -> Self {
+        self.test_keys = test_keys;
         self
     }
 
@@ -277,6 +290,7 @@ impl TeamHost {
             cursors: Box::new(SealedCursors(Arc::clone(&self.cursors))),
             route,
             features: self.features,
+            test_keys: self.test_keys,
         }
     }
 

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use dure_team::conversation::{check_called, ConversationKind, Message, Range, Visibility};
-use dure_team::host::{Command, Event, Listed, Query, Refusal, Reply};
+use dure_team::host::{ChannelMembersPage, Command, Event, Listed, Query, Refusal, Reply};
 use dure_team::id::{Action, ClientId, OrgId, ResourceId};
 use dure_team::identity::Use;
 use dure_team::principal::Standing;
@@ -241,6 +241,8 @@ pub enum ShownAnswer {
     },
     Messages(ShownPage),
     Granted(Vec<Action>),
+    /// Who is in a conversation: the host's word.
+    ChannelMembers(ChannelMembersPage),
 }
 
 /// The messages of a page that may be shown, oldest first.
@@ -1034,13 +1036,14 @@ fn only_here(query: &Query, organization: &OrgId) -> bool {
 }
 
 /// Whether a window may read `query` for its person: the conversations, a
-/// conversation's or a thread's messages, and what the person may do. A
+/// conversation's or a thread's messages, who is in a conversation, and what
+/// the person may do. A
 /// search mixes conversations, and stays unread until its messages can be
 /// checked each in its own.
 fn person_reads(query: &Query) -> bool {
     let known = |range: &Range| !matches!(range, Range::Unknown);
     match query {
-        Query::Conversations { .. } | Query::Granted { .. } => true,
+        Query::Conversations { .. } | Query::Granted { .. } | Query::ChannelMembers { .. } => true,
         Query::Timeline { range, .. } | Query::Thread { range, .. } => known(range),
         Query::Hello
         | Query::Members { .. }
@@ -1120,8 +1123,8 @@ impl TeamPerson {
     }
 }
 
-/// Who is in `organization` and who has gone, as this app followed its log.
-/// None before a reading in this process reached the host's end.
+/// Who is in `organization` and who has gone, as this app followed its log
+/// (`people_now`).
 #[tauri::command]
 async fn people<R: Runtime>(
     app: AppHandle<R>,
@@ -1133,10 +1136,27 @@ async fn people<R: Runtime>(
     blocking(app, move |state| {
         let device = state.device()?;
         let kept = device.kept(organization.as_str())?;
-        let people = device.client.people(&kept).map_err(TeamError::from)?;
-        Ok(people.into_iter().map(TeamPerson::of).collect())
+        people_now(&device, &kept)
     })
     .await
+}
+
+/// Who is in `kept`'s organization, as this app followed its log, which is
+/// read to the host's end first when no reading in this process has been:
+/// the device client shows nobody before, and a window asks as soon as it
+/// opens. An organization always has its reader in it, so nobody means not
+/// read yet. A reading that stops short still shows nobody.
+fn people_now(device: &Device, kept: &Kept) -> Result<Vec<TeamPerson>, TeamError> {
+    let mut people = device.client.people(kept).map_err(TeamError::from)?;
+    if people.is_empty() {
+        match device.client.follow(kept) {
+            Ok(Reading::Removed) => return Err(TeamError::code(REMOVED)),
+            Ok(_) => {}
+            Err(failed) => return Err(failed.into()),
+        }
+        people = device.client.people(kept).map_err(TeamError::from)?;
+    }
+    Ok(people.into_iter().map(TeamPerson::of).collect())
 }
 
 /// The organizations this device belongs to. A record that fails its check
@@ -1318,30 +1338,149 @@ fn confirm_delete_with(
 }
 
 /// Shows `asked` in the system's own dialog, which no page can click, and
-/// says whether the person confirmed. Where this app has no dialogs, nobody
-/// can confirm.
+/// says whether the person confirmed: with the confirm button only. Its
+/// buttons go as `native_buttons` orders them, Cancel the default (Return);
+/// closing (Escape, the close button) cancels too. Shown from the main
+/// thread, never holding it up, and waited on here: call it off the main
+/// thread. Where this app has no dialogs, nobody can confirm.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 fn native_confirm<R: Runtime>(app: &AppHandle<R>, asked: &presence::NativeConfirm) -> bool {
-    use tauri_plugin_dialog::{Dialog, MessageDialogButtons, MessageDialogKind};
-    let Some(dialog) = app.try_state::<Dialog<R>>() else {
-        return false;
-    };
-    dialog
-        .message(asked.message.clone())
-        .title("Dure")
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            asked.confirm.clone(),
-            asked.cancel.clone(),
+    native_answer(app, asked).unwrap_or(false)
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+fn native_confirm<R: Runtime>(_app: &AppHandle<R>, _asked: &presence::NativeConfirm) -> bool {
+    false
+}
+
+/// The native confirm's buttons, in order, each with whether it confirms:
+/// Cancel first, which every system's dialog makes its default (GTK by the
+/// default response given it, NSAlert and the Windows task dialog by
+/// place), then the confirm.
+fn native_buttons(asked: &presence::NativeConfirm) -> [(&str, bool); 2] {
+    [(&asked.cancel, false), (&asked.confirm, true)]
+}
+
+/// GTK: a dialog of the app's own, on its main loop, which it never holds
+/// up as a blocking one would. Cancel is its default response, and only
+/// the confirm's (`Accept`) confirms: closing answers `DeleteEvent`. On
+/// the focused window, when there is one. None when it was never answered.
+#[cfg(target_os = "linux")]
+fn native_answer<R: Runtime>(app: &AppHandle<R>, asked: &presence::NativeConfirm) -> Option<bool> {
+    use gtk::prelude::*;
+    let (answered, answer) = std::sync::mpsc::channel();
+    let (message, buttons) = (
+        asked.message.clone(),
+        native_buttons(asked).map(|(label, confirms)| (label.to_owned(), confirms)),
+    );
+    let windows = app.clone();
+    app.run_on_main_thread(move || {
+        let parent = windows
+            .webview_windows()
+            .into_values()
+            .find(|window| window.is_focused().unwrap_or(false))
+            .and_then(|window| window.gtk_window().ok());
+        let dialog = gtk::MessageDialog::new(
+            parent.as_ref(),
+            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            gtk::MessageType::Warning,
+            gtk::ButtonsType::None,
+            &message,
+        );
+        dialog.set_title("Dure");
+        for (label, confirms) in &buttons {
+            let response = if *confirms {
+                gtk::ResponseType::Accept
+            } else {
+                gtk::ResponseType::Cancel
+            };
+            dialog.add_button(label, response);
+        }
+        dialog.set_default_response(gtk::ResponseType::Cancel);
+        let answered = std::cell::Cell::new(Some(answered));
+        dialog.connect_response(move |dialog, response| {
+            if let Some(answered) = answered.take() {
+                let _ = answered.send(response == gtk::ResponseType::Accept);
+            }
+            // SAFETY: the dialog is this closure's alone; nothing uses it
+            // after it is destroyed.
+            unsafe { dialog.destroy() };
+        });
+        dialog.show_all();
+        if let Some(cancel) = dialog.widget_for_response(gtk::ResponseType::Cancel) {
+            cancel.grab_focus();
+        }
+    })
+    .ok()?;
+    answer.recv().ok()
+}
+
+/// Windows: the task dialog (rfd 0.17, which tauri-plugin-dialog wraps),
+/// asked blocking on this thread, which it runs its own loop on. Its first
+/// button is its default; each button answers its label, and closing
+/// answers `Cancel`. The plugin's own answers turn closing into its second
+/// button, so it is asked directly.
+#[cfg(windows)]
+fn native_answer<R: Runtime>(_app: &AppHandle<R>, asked: &presence::NativeConfirm) -> Option<bool> {
+    let [(first, _), (second, _)] = native_buttons(asked);
+    let answer = rfd::MessageDialog::new()
+        .set_title("Dure")
+        .set_description(asked.message.clone())
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            first.to_owned(),
+            second.to_owned(),
         ))
-        .blocking_show()
+        .show();
+    Some(native_confirmed(&answer, asked))
+}
+
+/// macOS: an alert (NSAlert, through rfd) on the focused window: its first
+/// button is the default (Return), only a button titled "Cancel" takes
+/// Escape, each button answers its label, and an alert ended any other way
+/// answers `Cancel`. Shown from the main thread, never holding it up. None
+/// without a focused window, where the alert could go unseen.
+#[cfg(target_os = "macos")]
+fn native_answer<R: Runtime>(app: &AppHandle<R>, asked: &presence::NativeConfirm) -> Option<bool> {
+    let (answered, answer) = std::sync::mpsc::channel();
+    let [(first, _), (second, _)] = native_buttons(asked);
+    let buttons = rfd::MessageButtons::OkCancelCustom(first.to_owned(), second.to_owned());
+    let (message, windows) = (asked.message.clone(), app.clone());
+    app.run_on_main_thread(move || {
+        let Some(window) = windows
+            .webview_windows()
+            .into_values()
+            .find(|window| window.is_focused().unwrap_or(false))
+        else {
+            return;
+        };
+        let dialog = rfd::AsyncMessageDialog::new()
+            .set_title("Dure")
+            .set_description(message)
+            .set_level(rfd::MessageLevel::Warning)
+            .set_buttons(buttons)
+            .set_parent(&window)
+            .show();
+        std::thread::spawn(move || {
+            let _ = answered.send(tauri::async_runtime::block_on(dialog));
+        });
+    })
+    .ok()?;
+    let answer = answer.recv().ok()?;
+    Some(native_confirmed(&answer, asked))
+}
+
+/// Whether rfd's `answer` is the confirm button: its label, and nothing
+/// else, closing included.
+#[cfg(any(target_os = "macos", windows))]
+fn native_confirmed(answer: &rfd::MessageDialogResult, asked: &presence::NativeConfirm) -> bool {
+    matches!(answer, rfd::MessageDialogResult::Custom(label) if *label == asked.confirm)
 }
 
 /// Whether this device founded the organization `joined` names at the hub
-/// whose fingerprint is `hub`: what deleting there may forget here. A
-/// record founded at another hub (another channel's backend, or this one
-/// before it started over) is that hub's.
+/// whose fingerprint is `hub` (`Joined::founded_at`), when that is known.
 fn founded_at(joined: &super::record::Joined, hub: Option<&str>) -> bool {
-    joined.founded_here() && hub.is_some_and(|hub| hub == joined.host.fingerprint)
+    hub.is_some_and(|hub| joined.founded_at(hub))
 }
 
 /// The organizations this device founded at the hub whose fingerprint is
@@ -1469,6 +1608,35 @@ pub(crate) fn hosting_failed(code: &str) -> TeamError {
         because: Some(because),
         ..TeamError::code(HOSTING_FAILED)
     }
+}
+
+/// Sends the change kept unsent to the person's message `message` (its
+/// client id) again, as it went: "Try again" on one message. Nothing when
+/// nothing is kept for it.
+#[tauri::command]
+async fn try_again<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    organization: String,
+    message: String,
+) -> Result<Option<TeamReplied>, TeamError> {
+    caller(&webview)?;
+    let organization = organization_id(&organization)?;
+    let client_id = ClientId::new(message).map_err(|_| TeamError::code(NOT_ALLOWED))?;
+    blocking(app, move |state| {
+        let _flight = state.take_off(&organization)?;
+        let device = state.device()?;
+        let kept = device.kept(organization.as_str())?;
+        let replied = device
+            .client
+            .try_again(&kept, &client_id)
+            .map_err(|failed| standing(&device, &kept, failed))?;
+        Ok(replied.map(|replied| TeamReplied {
+            reply: replied.document,
+            key_use: replied.key_use.into(),
+        }))
+    })
+    .await
 }
 
 /// Takes message `seq` of channel `conversation` down, a reply under
@@ -1738,6 +1906,16 @@ async fn query<R: Runtime>(
             Query::Granted { resource } => {
                 let read = client.granted(&kept, resource).map_err(failed)?;
                 (ShownAnswer::Granted(read.document), read.key_use)
+            }
+            Query::ChannelMembers {
+                conversation,
+                after,
+                limit,
+            } => {
+                let read = client
+                    .channel_members(&kept, &conversation, after, limit)
+                    .map_err(failed)?;
+                (ShownAnswer::ChannelMembers(read.document), read.key_use)
             }
             _ => return Err(TeamError::code(NOT_ALLOWED)),
         };
@@ -2145,6 +2323,7 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             command,
             unsent,
             try_all_again,
+            try_again,
             reset_memory,
             take_down,
             people,

@@ -166,6 +166,16 @@ impl BackendHosting {
 }
 
 impl crate::team::hosting::HostingHub for BackendHosting {
+    fn fingerprint(&self) -> Result<String, crate::team::hosting::HostingError> {
+        use crate::team::hosting::HostingError;
+        match tauri::async_runtime::block_on(self.0.fingerprint()) {
+            Ok(Some(fingerprint)) => Ok(fingerprint),
+            // No identity yet: it hosts nothing.
+            Ok(None) => Err(HostingError::Hub("phone_hub_identity_absent".to_owned())),
+            Err(error) => Err(HostingError::Hub(error.wire_code().to_owned())),
+        }
+    }
+
     fn team_create(
         &self,
         request: &serde_json::Value,

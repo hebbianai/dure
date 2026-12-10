@@ -24,6 +24,7 @@ mod gate;
 mod home;
 mod host;
 mod ports;
+mod test_keys;
 #[cfg(test)]
 mod tests;
 mod watch;

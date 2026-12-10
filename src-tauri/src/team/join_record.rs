@@ -12,7 +12,9 @@ use dure_team::host::feature::JOIN;
 use dure_team::host::{
     Answer, Command, PendingJoin, Query, Reply, MAX_INVITE_CONVERSATIONS, MAX_PAGE_ITEMS,
 };
-use dure_team::id::{DeviceKind, InviteId, OrgId, PrincipalId, ResourceId, RoleName};
+use dure_team::id::{
+    DeviceKind, InviteId, KeystoreClass, OrgId, PrincipalId, ResourceId, RoleName,
+};
 use dure_team::identity::{
     Commitment, CommittedJoin, DeviceCertificate, HostFingerprint, IdentityKeys, JoinAnswer,
     JoinCode, Joiner, MemberDevice, Membership, MembershipLog, PersonRef, PublicKey, Random,
@@ -24,7 +26,8 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::client::{ClientError, DeviceClient, Failed};
+use super::client::{host_fingerprint, ClientError, DeviceClient, Failed};
+use super::keystore::Class;
 use super::lock;
 use super::management::{Management, SealedState};
 use super::pending::fresh_client_id;
@@ -769,6 +772,34 @@ pub(super) fn answer_all(
         }
     }
     Ok(())
+}
+
+/// The number this device would show only in the system's prompt (5.4), for
+/// the window to show instead: on a test device alone, which keeps its keys
+/// in a plain file and has no prompt to show it in (D0 section 7: "a QA
+/// build under the `file` class has no OS prompt and shows both in the
+/// app"). Only once the joiner's random opened what they committed to.
+pub(super) fn test_code(
+    kept: &Kept,
+    answered: &Answered<'_>,
+    join: &PendingJoin,
+) -> Option<JoinCode> {
+    let joined = kept.joined();
+    // Only for the join the record answered, exactly as it kept it.
+    if !shows_numbers(&joined.keystore_class) || !is_the_join(answered, join) {
+        return None;
+    }
+    let revealed = join.random?;
+    let admitted = answered.admitted(revealed)?;
+    let host = host_fingerprint(&joined.host.fingerprint).ok()?;
+    admitted.code(revealed, &host, &joined.organization, &joined.root_key)
+}
+
+/// Whether a device that keeps its keys under `class` may show a join's
+/// number in a window: only a test device, whose keys are a plain file, and
+/// only in a development build, the one build that can keep keys so.
+pub(super) fn shows_numbers(class: &KeystoreClass) -> bool {
+    cfg!(debug_assertions) && Class::named(class) == Some(Class::File)
 }
 
 /// Whether the host lists exactly the join this record answered: its

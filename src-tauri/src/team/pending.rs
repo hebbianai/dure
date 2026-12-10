@@ -702,6 +702,27 @@ impl DeviceClient {
     /// first. The first with no answer, or a refusal that says nothing of
     /// it, stops the rest: the host is not taking them now. Being no longer
     /// in the workspace stops it with that.
+    /// Sends the change kept unsent to the person's message `client_id`
+    /// again, as it went, and settles it: "Try again" on one message.
+    /// Nothing kept for it: nothing is sent.
+    pub fn try_again(
+        &self,
+        kept: &Kept,
+        client_id: &ClientId,
+    ) -> Result<Option<Answered<Reply>>, Failed> {
+        let joined = kept.joined();
+        let message = Mine {
+            principal: &joined.principal,
+            client_id,
+        };
+        let turn = self.changing(kept, client_id);
+        let _turn = lock(&turn);
+        let Some(now) = self.unsent(kept, &message)? else {
+            return Ok(None);
+        };
+        self.send_again(kept, &message, &now).map(Some)
+    }
+
     pub(super) fn send_all_again(&self, kept: &Kept) -> Result<Again, Failed> {
         let joined = kept.joined();
         let all = self.all_unsent(kept)?;

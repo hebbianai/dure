@@ -130,6 +130,9 @@ export function createTeamClientStore(
 		const at = watching.get(organization)?.received ?? 0;
 		const epoch = watching.get(organization)?.epoch;
 		const answer = await ask(organization, query);
+		// This device's person was found removed: the workspace is gone here,
+		// and the workspaces are listed and read again without it.
+		if ("refused" in answer && answer.refused.reason === "removed") void store.start();
 		if (!("refused" in answer)) {
 			const watch = watching.get(organization);
 			// After a gap what is shown is read again: the re-read that the
@@ -196,6 +199,7 @@ export function createTeamClientStore(
 	const readAll = async (organization: OrganizationId): Promise<boolean> => {
 		const first = await Promise.all([
 			readConversations(organization),
+			readUnsent(organization),
 			read(organization, { read: "people" }, { read: "people" }),
 			read(
 				organization,
@@ -292,6 +296,12 @@ export function createTeamClientStore(
 		watching.set(organization, watch);
 		watch.stop = client.watch(organization, (watched) => {
 			if (mine !== generation) return;
+			// Its person removed, the workspace is gone here: listed again, it
+			// goes, and its watch with it.
+			if (watched.removed) {
+				void store.start();
+				return;
+			}
 			if (watched.gap) {
 				watch.epoch += 1;
 				watch.recent = [];
@@ -335,11 +345,28 @@ export function createTeamClientStore(
 	};
 	/** A command's outcome, as the view takes it. Read marks go through
 	 * `markRead`, gathered. */
+	/** The person's changes the host has not answered, as the device keeps
+	 * them now. */
+	const readUnsent = async (organization: OrganizationId) => {
+		let unsent: Awaited<ReturnType<TeamClient["unsent"]>>;
+		try {
+			unsent = await client.unsent(organization);
+		} catch {
+			return;
+		}
+		if (!("refused" in unsent)) update(organization, (held) => ({ ...held, unsent }));
+	};
 	const send = async (
 		organization: OrganizationId,
 		change: Exclude<TeamCommand, { do: "mark_read" }>,
-	): Promise<TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }>> =>
-		outcomeOf(await command(organization, change));
+	): Promise<TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }>> => {
+		const reply = await command(organization, change);
+		// A change not taken may be kept to send again, and one taken may
+		// have settled one kept: what is kept is read again.
+		if (reply === undefined || "refused" in reply || state.workspaces.get(organization)?.unsent.length)
+			void readUnsent(organization);
+		return outcomeOf(reply);
+	};
 	/** A take-down's outcome, as the view takes it. */
 	const takeDown = async (organization: OrganizationId, message: TeamShownMessage): Promise<TeamOutcome> => {
 		try {
@@ -370,7 +397,7 @@ export function createTeamClientStore(
 		maxRetryMs: MAX_RETRY_MS,
 	});
 
-	return {
+	const store = {
 		getState: () => state,
 		subscribe(listener: () => void) {
 			listeners.add(listener);
@@ -500,6 +527,33 @@ export function createTeamClientStore(
 			return { taken: true };
 		},
 
+		/** Sends the change kept for the person's message `message` again. */
+		async tryAgain(organization: OrganizationId, message: string): Promise<TeamOutcome> {
+			let reply: Awaited<ReturnType<TeamClient["tryAgain"]>>;
+			try {
+				reply = await client.tryAgain(organization, message);
+			} catch {
+				reply = UNREACHABLE;
+			}
+			await readUnsent(organization);
+			return reply !== null && "refused" in reply ? { taken: false, notice: reply.refused } : { taken: true };
+		},
+		/** Sends every kept change again, in order, until one gets no answer:
+		 * the ones left say how many. */
+		async tryAllAgain(organization: OrganizationId): Promise<TeamOutcome> {
+			let again: Awaited<ReturnType<TeamClient["tryAllAgain"]>>;
+			try {
+				again = await client.tryAllAgain(organization);
+			} catch {
+				again = UNREACHABLE;
+			}
+			await readUnsent(organization);
+			// A result counts its refusals too: an answer is what has `answered`.
+			if (!("answered" in again)) return { taken: false, notice: again.refused };
+			return again.unsent > 0
+				? { taken: false, notice: { reason: "not_sent", count: again.unsent } }
+				: { taken: true };
+		},
 		async sharedConversation(organization: OrganizationId, principal: string) {
 			const held = () => state.workspaces.get(organization);
 			const shares = (conversation: ConversationId) =>
@@ -532,6 +586,7 @@ export function createTeamClientStore(
 		markRead: (organization: OrganizationId, conversation: ConversationId, seq: number) =>
 			marks.mark(organization, conversation, seq),
 	};
+	return store;
 }
 
 export type TeamClientStore = ReturnType<typeof createTeamClientStore>;

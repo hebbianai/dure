@@ -957,6 +957,33 @@ fn what_a_person_says_of_themselves_is_recorded_only_when_it_is_denied() {
     assert!(recorded(&world, &mut from).is_empty());
 }
 
+/// Who is in a conversation shows nothing said there: asking it is recorded
+/// only when it is denied, and then as reading the conversation, once a
+/// window.
+#[test]
+fn asking_who_is_in_a_conversation_is_recorded_only_when_it_is_denied() {
+    let world = general();
+    let mut from = world.host.audit().len();
+    let members = |id: &str| Query::ChannelMembers {
+        conversation: conversation(id),
+        after: None,
+        limit: 10,
+    };
+    world.ask("prn-theo", members("general")).expect("answered");
+    world.ask("prn-mina", members("plans")).expect("answered");
+    assert!(recorded(&world, &mut from).is_empty());
+    for _ in 0..2 {
+        assert_eq!(
+            world.ask("prn-zoe", members("plans")),
+            Err(Refusal::Denied(DenyReason::NoGrant))
+        );
+    }
+    assert_eq!(
+        recorded(&world, &mut from),
+        ["prn-zoe conversation.read plans denied NoGrant"]
+    );
+}
+
 #[test]
 fn one_person_changes_who_is_where_only_so_often() {
     let mut world = general();
