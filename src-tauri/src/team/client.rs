@@ -408,9 +408,10 @@ impl DeviceClient {
     /// Asks this person to approve one change at the system's prompt, and
     /// signs it. The app's own log decides first whether it may be made.
     ///
-    /// Nothing calls this before the record of contract D0, 4.7 exists: it is
-    /// what makes `state` and the join an admission is about. The app's
-    /// windows never supply either, since another program can drive them.
+    /// `state` comes only from [`DeviceClient::with_sealed_state`], and the
+    /// join an admission is about only from the sealed record of contract D0,
+    /// 4.7: the app's windows never supply either, since another program can
+    /// drive them. Until that record exists nothing asks for an admission.
     ///
     /// Blocks while they are asked, so never call it on the main thread.
     pub(crate) fn approve(
