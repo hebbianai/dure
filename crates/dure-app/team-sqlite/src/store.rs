@@ -45,7 +45,8 @@ pub struct Ports {
     pub features: &'static [&'static str],
     /// Whether a device that keeps its keys in a plain file, in a disposable
     /// test root, counts as one the system binds its keys to (D0 section 7,
-    /// ruling 12). Only a host started for such a test says so.
+    /// ruling 12). Only a host started for such a test says so, and only a
+    /// development build of this store listens.
     pub test_keys: bool,
 }
 
@@ -53,7 +54,7 @@ impl Ports {
     /// The rules this host decides by.
     fn policy(&self) -> Policy {
         let policy = Policy::v1();
-        if !self.test_keys {
+        if !(cfg!(debug_assertions) && self.test_keys) {
             return policy;
         }
         policy

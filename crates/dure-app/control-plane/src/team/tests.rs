@@ -1085,7 +1085,15 @@ async fn a_founder_with_keys_in_a_file_seals_only_on_a_host_that_takes_test_keys
         let dure_home = tempfile::tempdir().unwrap();
         let lock = host_lock(dure_home.path());
         let home = TeamHome::in_dure_home(dure_home.path());
-        let host = TeamHost::open(home, &lock, fixed(NOW)).with_test_keys(test_keys);
+        // Without them, the host is the one `open` makes: this test process
+        // was not started for a test of keys in a file.
+        assert!(std::env::var_os("DURE_TEAM_QA_KEYS").is_none());
+        let host = TeamHost::open(home, &lock, fixed(NOW));
+        let host = if test_keys {
+            host.with_test_keys(true)
+        } else {
+            host
+        };
         host.set_route(Some(route())).await;
         let mut seeds = Seeds::default();
         let mut founding = signing_founding(&mut seeds);
