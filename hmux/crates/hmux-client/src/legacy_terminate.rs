@@ -13,9 +13,9 @@ use platform::process_group;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use platform::signal_process_generation;
 use platform::{
-    observe_process, parse_platform_start_marker, preflight_process_generation, process_ids,
-    process_is_stopped, process_is_stopped_or_zombie, process_is_zombie, process_session,
-    verify_host_executable,
+    observe_process, parse_platform_start_marker, preflight_process_generation,
+    process_exit_finished, process_ids, process_is_stopped, process_is_stopped_or_zombie,
+    process_session, verify_host_executable,
 };
 #[cfg(target_os = "macos")]
 use platform::{process_unique_generation_is_current, process_unique_identity};
@@ -38,6 +38,12 @@ struct ProcessObservation {
     process_session_id: u32,
     start_unix_ms: u64,
     platform_start_identity: PlatformStartIdentity,
+    /// The whole process finished exiting: it can no longer run, and the
+    /// kernel already closed its files and with them their `flock`s. Only its
+    /// process-table entry is left until it is reaped. Read from the same
+    /// kernel snapshot as the identity above, so it never describes a process
+    /// that reused the id.
+    exited: bool,
 }
 
 /// Empty on a platform with no process adapter, and deliberately so. The only
@@ -142,7 +148,7 @@ pub(crate) fn terminate_verified_process_session(
     _colocation: &ColocatedSameUserPeer,
     descriptor: &SessionDescriptor,
 ) -> Result<(), ClientError> {
-    if process_generation_is_absent(&descriptor.provider_process)? {
+    if !local_process_generation_retained(&descriptor.provider_process)? {
         return Ok(());
     }
     VerifiedStandaloneProcesses::inspect(descriptor)?.terminate()
@@ -639,7 +645,7 @@ fn macos_provider_generations(
         }
         let process = libc::pid_t::try_from(lineage.generation.process_id)
             .map_err(|_| io::Error::other("provider member process id is out of range"))?;
-        match process_is_zombie(process) {
+        match process_exit_finished(process) {
             Ok(true) => continue,
             Ok(false) => {}
             Err(error) if error.raw_os_error() == Some(libc::ESRCH) => continue,
@@ -964,7 +970,7 @@ fn wait_for_macos_generations_gone(
             }
             let process = libc::pid_t::try_from(generation.process_id)
                 .map_err(|_| io::Error::other("provider member process id is out of range"))?;
-            if !process_is_zombie(process).unwrap_or(false) {
+            if !process_exit_finished(process).unwrap_or(false) {
                 all_gone = false;
                 break;
             }
@@ -1074,20 +1080,43 @@ fn termination_failed(reason: io::Error) -> ClientError {
 
 fn require_provider_terminated(provider: &ProcessDescriptor) -> Result<(), ClientError> {
     validate_process_marker(provider)?;
-    let observed = match observe_process(provider.process_id) {
-        Ok(observed) => observed,
-        Err(_reason) if process_generation_is_absent(provider)? => return Ok(()),
-        Err(reason) => return Err(verification_refused("provider", reason)),
-    };
-    match verify_process(provider, observed) {
-        Ok(_) if process_is_zombie(checked_process_id(provider.process_id)?).unwrap_or(false) => {
-            Ok(())
-        }
-        Ok(_) => Err(verification_refused(
+    if exact_generation_exited(provider, "provider")? {
+        Ok(())
+    } else {
+        Err(verification_refused(
             "provider",
             io::Error::other("provider is still running"),
-        )),
-        Err(_) => Ok(()),
+        ))
+    }
+}
+
+/// Whether the exact generation is gone or finished exiting. Unlike
+/// [`probe_local_process_generation`], a macOS generation that only began its
+/// exit is not exited yet: the callers here go on to signal its Host or take
+/// a lock it holds until the exit finishes.
+fn exact_generation_exited(
+    expected: &ProcessDescriptor,
+    subject: &str,
+) -> Result<bool, ClientError> {
+    match observe_process(expected.process_id) {
+        Ok(observed) => {
+            Ok(observed_generation_status(expected, observed)
+                == LocalProcessGenerationStatus::Absent)
+        }
+        Err(_) if process_generation_is_absent(expected)? => Ok(true),
+        Err(reason) => Err(verification_refused(subject, reason)),
+    }
+}
+
+/// A different generation, or the exact one after its exit finished, is
+/// `Absent`. The exit state comes from the same observation as the identity.
+fn observed_generation_status(
+    expected: &ProcessDescriptor,
+    observed: ProcessObservation,
+) -> LocalProcessGenerationStatus {
+    match verify_process(expected, observed) {
+        Ok(observed) if !observed.exited => LocalProcessGenerationStatus::Live,
+        _ => LocalProcessGenerationStatus::Absent,
     }
 }
 
@@ -1112,11 +1141,40 @@ pub fn probe_local_process_generation(
     probe_local_process_generation_with(process, preflight_process_generation)
 }
 
+/// Whether the exact generation still holds its process-table entry: it runs,
+/// or it finished exiting and is not reaped yet. The probe reports the latter
+/// `Absent`, since it can no longer act, but until it is reaped it still pins
+/// its POSIX session id. A Host keeps its exited provider unreaped on purpose
+/// until the rest of the provider's session is gone, so a caller that
+/// terminates a generation's session must still do so while this holds.
+/// macOS hides a zombie from the process-info calls, so there an exited
+/// generation is not retained. Like the probe, `Err` proves nothing.
+pub fn local_process_generation_retained(process: &ProcessDescriptor) -> Result<bool, ClientError> {
+    if !process_generation_is_absent(process)? {
+        return Ok(true);
+    }
+    Ok(observe_process_if_present(process)?
+        .and_then(|observed| verify_process(process, observed).ok())
+        .is_some_and(|observed| observed.exited))
+}
+
+/// Whether the process now holding this numeric id finished exiting: it can
+/// no longer run, and its files, with their `flock`s, are closed. Only its
+/// process-table entry is left until it is reaped. A census that found the id
+/// by its POSIX session uses this to skip such a member; it names no process
+/// generation and never authorizes signaling the id.
+pub fn local_process_exit_finished(process_id: u32) -> io::Result<bool> {
+    let process = libc::pid_t::try_from(process_id)
+        .map_err(|_| io::Error::other("process id is out of range"))?;
+    process_exit_finished(process)
+}
+
 /// Proves that the exact provider generation is gone and its entire POSIX
 /// session is empty across two complete process-table snapshots.
 ///
 /// This is the read-only counterpart to the census used by legacy
-/// termination. A surviving member or an incomplete census is not absence.
+/// termination. A member that has not finished its exit, including one whose
+/// state cannot be read, or an incomplete census is not absence.
 pub(crate) fn provider_process_session_is_stably_empty(
     provider: &ProcessDescriptor,
 ) -> Result<bool, ClientError> {
@@ -1127,7 +1185,10 @@ pub(crate) fn provider_process_session_is_stably_empty(
         }
         let members = session_members(leader)
             .map_err(|error| verification_refused("provider process session", error))?;
-        if !members.is_empty() {
+        if members
+            .into_iter()
+            .any(|member| !process_exit_finished(member).unwrap_or(false))
+        {
             return Ok(false);
         }
         if snapshot + 1 < REQUIRED_EMPTY_SNAPSHOTS {
@@ -1205,21 +1266,25 @@ fn probe_local_process_generation_with(
         }
         Err(error) => return Err(verification_refused("process", error)),
     }
+    Ok(match observe_process_if_present(process)? {
+        Some(observed) => observed_generation_status(process, observed),
+        None => LocalProcessGenerationStatus::Absent,
+    })
+}
+
+/// Observes the process holding the numeric id, or `None` once no process
+/// holds it. An observation that fails while a process still holds the id
+/// proves nothing and refuses.
+fn observe_process_if_present(
+    process: &ProcessDescriptor,
+) -> Result<Option<ProcessObservation>, ClientError> {
     match observe_process(process.process_id) {
-        Ok(observed) => match verify_process(process, observed) {
-            Ok(_) => Ok(LocalProcessGenerationStatus::Live),
-            Err(_) => Ok(LocalProcessGenerationStatus::Absent),
+        Ok(observed) => Ok(Some(observed)),
+        Err(observe_error) => match process_session(checked_process_id(process.process_id)?) {
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+            Err(error) => Err(verification_refused("process", error)),
+            Ok(_) => Err(verification_refused("process", observe_error)),
         },
-        Err(observe_error) => {
-            let process_id = checked_process_id(process.process_id)?;
-            match process_session(process_id) {
-                Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
-                    Ok(LocalProcessGenerationStatus::Absent)
-                }
-                Err(error) => Err(verification_refused("process", error)),
-                Ok(_) => Err(verification_refused("process", observe_error)),
-            }
-        }
     }
 }
 
@@ -1303,18 +1368,8 @@ fn wait_until_process_exited(
 ) -> Result<bool, ClientError> {
     let deadline = Instant::now() + timeout;
     loop {
-        match observe_process(expected.process_id) {
-            Err(_) if process_generation_is_absent(expected)? => return Ok(true),
-            Err(reason) => return Err(verification_refused("Host", reason)),
-            Ok(observed) => match verify_process(expected, observed) {
-                Err(_) => return Ok(true),
-                Ok(_) => {
-                    let process = checked_process_id(expected.process_id)?;
-                    if process_is_zombie(process).unwrap_or(false) {
-                        return Ok(true);
-                    }
-                }
-            },
+        if exact_generation_exited(expected, "Host")? {
+            return Ok(true);
         }
         if Instant::now() >= deadline {
             return Ok(false);
@@ -1606,7 +1661,8 @@ fn kill_provider_process_session(
 
         let members = session_members(leader)?;
         let descendants_exited = members.iter().all(|process| *process == leader);
-        let leader_terminated = !members.contains(&leader) || process_is_zombie_or_absent(leader)?;
+        let leader_terminated =
+            !members.contains(&leader) || process_exit_finished_or_absent(leader)?;
         if descendants_exited && leader_terminated {
             empty_snapshots += 1;
             if empty_snapshots >= REQUIRED_EMPTY_SNAPSHOTS {
@@ -1626,9 +1682,9 @@ fn kill_provider_process_session(
 }
 
 #[cfg(not(target_os = "macos"))]
-fn process_is_zombie_or_absent(process: libc::pid_t) -> io::Result<bool> {
-    match process_is_zombie(process) {
-        Ok(zombie) => Ok(zombie),
+fn process_exit_finished_or_absent(process: libc::pid_t) -> io::Result<bool> {
+    match process_exit_finished(process) {
+        Ok(exited) => Ok(exited),
         Err(observe_error) => match process_session(process) {
             Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(true),
             Err(error) => Err(error),
@@ -1678,6 +1734,7 @@ mod tests {
             process_session_id: 42,
             start_unix_ms,
             platform_start_identity: platform_identity(1_700_000_000, 123_000),
+            exited: false,
         }
     }
 
@@ -2127,6 +2184,93 @@ mod tests {
             .unwrap(),
             LocalProcessGenerationStatus::Absent
         );
+    }
+
+    /// Kills a direct child and waits for its exit without reaping it, so it
+    /// stays in the process table as a zombie until the caller waits.
+    fn hold_exit_unreaped(child: &mut std::process::Child) {
+        child.kill().unwrap();
+        // SAFETY: siginfo_t is plain C data that waitid fills in; WNOWAIT
+        // waits for this child's exit and leaves it unreaped.
+        let mut exit = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    child.id(),
+                    &mut exit,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            },
+            0
+        );
+    }
+
+    /// Nothing reaps a killed child until its parent waits for it, so its
+    /// exact generation stays in the process table as a zombie. That is an
+    /// exit already finished, not a process that can still act (#1556).
+    #[test]
+    fn an_exact_generation_that_exited_but_was_not_reaped_is_absent() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let exact = exact_local_process_generation(child.id()).unwrap();
+        assert_eq!(
+            probe_local_process_generation(&exact).unwrap(),
+            LocalProcessGenerationStatus::Live
+        );
+        assert!(!wait_until_process_exited(&exact, Duration::ZERO).unwrap());
+        assert!(local_process_generation_retained(&exact).unwrap());
+
+        hold_exit_unreaped(&mut child);
+        let held = probe_local_process_generation(&exact).unwrap();
+        let exited = wait_until_process_exited(&exact, Duration::ZERO).unwrap();
+        let provider_terminated = require_provider_terminated(&exact);
+        let retained = local_process_generation_retained(&exact);
+        child.wait().unwrap();
+
+        assert_eq!(held, LocalProcessGenerationStatus::Absent);
+        assert!(exited);
+        assert!(provider_terminated.is_ok(), "{provider_terminated:?}");
+        // Unreaped, it still pins its session for a caller that terminates
+        // it. macOS hides a zombie from the process-info calls, so there an
+        // exited generation can no longer be told from a reaped one.
+        assert_eq!(retained.unwrap(), cfg!(target_os = "linux"));
+        assert_eq!(
+            probe_local_process_generation(&exact).unwrap(),
+            LocalProcessGenerationStatus::Absent
+        );
+        assert!(!local_process_generation_retained(&exact).unwrap());
+    }
+
+    /// A session leader that exited unreaped is still a member of its
+    /// session, but it can no longer act, so the session is empty (#1556).
+    #[test]
+    fn a_session_whose_only_member_exited_unreaped_is_stably_empty() {
+        use std::os::unix::process::CommandExt;
+        let mut command = std::process::Command::new("/bin/sleep");
+        command.arg("30");
+        // SAFETY: pre_exec runs only the async-signal-safe setsid syscall.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        let exact = exact_local_process_generation(child.id()).unwrap();
+        let running = local_process_session_is_stably_empty(&exact);
+
+        hold_exit_unreaped(&mut child);
+        let held = local_process_session_is_stably_empty(&exact);
+        child.wait().unwrap();
+
+        assert!(!running.unwrap());
+        assert!(held.unwrap());
     }
 
     #[test]
