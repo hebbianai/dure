@@ -8,13 +8,16 @@
 //!
 //! What it dealt with is recorded in the hub's home ([`FILE`]), written only
 //! while this backend holds the host lock, so a backend that starts again, or
-//! replaces this one, does not send it again.
+//! replaces this one, does not send it again. So is what the hub's own watch
+//! heard of each agent it reads (`watch.rs`): how the record was found decides
+//! how the watch first compares an agent ([`FirstLook`]).
 
 use crate::private_record;
 use dure_hub_protocol::push::PushKind;
 use dure_phone_hub::alerts::{
-    AgentFacts, Alert, AlertRules, MAX_EVENT_ID_BYTES, Producer, Raised, held_by_rules,
+    AgentFacts, Alert, AlertRules, Held, MAX_EVENT_ID_BYTES, Producer, Raised, held_by_rules,
 };
+use dure_phone_hub::attention::{HEARD_WAITS, Heard};
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::push::{self, Delivery, PushService};
 use serde::{Deserialize, Serialize};
@@ -29,6 +32,12 @@ const VERSION: u32 = 1;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// How many settled episodes the record keeps, the newest.
 const MAX_SENT: usize = 512;
+/// How many agents the record keeps what the watch heard of, the newest by
+/// their last change.
+const MAX_AGENTS: usize = 512;
+/// How long after the last host closed the record a new host still compares
+/// everything with it: a backend replacing another.
+const HANDOVER_MS: u64 = 60_000;
 /// How many episodes may wait for a phone at once, the newest.
 const MAX_PENDING: usize = 64;
 /// A finished turn is news only while it is fresh: its push expires then.
@@ -38,16 +47,38 @@ const TURN_FINISHED_LIFETIME_MS: u64 = 5 * 60 * 1000;
 const FIRST_RETRY_MS: u64 = 5_000;
 const LONGEST_RETRY_MS: u64 = 5 * 60 * 1000;
 
-/// What is on disk.
+/// What is on disk. A field added later has a default, so a build that
+/// predates it reads the record under the same version.
 #[derive(Default, Deserialize, Serialize)]
 struct Record {
     alerts_version: u32,
+    /// Written as the last host let the lock go: when the record last held
+    /// everything its watch heard, in Unix milliseconds. A host that writes
+    /// the record drops it, so one that stops without closing leaves none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    closed_at_ms: Option<u64>,
     /// The episodes every phone has dealt with, the oldest first.
     #[serde(default)]
     sent: VecDeque<String>,
     /// The episodes some phone is still to be sent.
     #[serde(default)]
     pending: BTreeMap<String, Waiting>,
+    /// What the watch heard of each agent it reads, by the agent's phone key.
+    #[serde(default)]
+    agents: BTreeMap<String, AgentHeard>,
+}
+
+/// What the watch heard of one agent, in one epoch.
+#[derive(Clone, Deserialize, Serialize)]
+struct AgentHeard {
+    epoch: String,
+    turns: u64,
+    /// The newest waits, the newest last.
+    #[serde(default)]
+    waits: Vec<String>,
+    /// When it last changed, in Unix milliseconds.
+    #[serde(default)]
+    changed_ms: u64,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -75,6 +106,21 @@ impl Record {
     fn capped(mut self) -> Self {
         while self.sent.len() > MAX_SENT {
             self.sent.pop_front();
+        }
+        for heard in self.agents.values_mut() {
+            let extra = heard.waits.len().saturating_sub(HEARD_WAITS);
+            heard.waits.drain(..extra);
+        }
+        if self.agents.len() > MAX_AGENTS {
+            let mut newest: Vec<(u64, String)> = self
+                .agents
+                .iter()
+                .map(|(key, heard)| (heard.changed_ms, key.clone()))
+                .collect();
+            newest.sort_unstable_by(|left, right| right.cmp(left));
+            for (_, key) in newest.split_off(MAX_AGENTS) {
+                self.agents.remove(&key);
+            }
         }
         while self.pending.len() > MAX_PENDING {
             let oldest = self
@@ -107,6 +153,64 @@ struct State {
     /// The episodes being sent now.
     in_flight: HashSet<String>,
     rules: AlertRules,
+    /// The record is on disk: it was read there, or written since.
+    on_disk: bool,
+    /// What the watch heard changed since the record was last written.
+    unwritten: bool,
+    /// No record was found, or the home is new, and the watch has not ended
+    /// a complete pass since: what is pending was told before, by the app.
+    seed: bool,
+    /// When the record last held everything the watch heard, in Unix
+    /// milliseconds: as the last host closed it, then as the watch here ends
+    /// each complete pass.
+    current_at_ms: Option<u64>,
+    look: Look,
+    /// While the watch runs: the agents it read in its last complete pass.
+    watched: Option<BTreeSet<String>>,
+}
+
+/// How the watch compares an agent the first time it reads it after it
+/// started reading here, by how current the record is (#1246 S3 design 7.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FirstLook {
+    /// With what the record holds of it, if anything: the last host closed
+    /// the record just now, or the agent is new.
+    Record,
+    /// What it shows is heard and nothing is told: there was no record.
+    Seed,
+    /// A wait the record does not hold is told, however late, and the turn
+    /// count is taken as it is, since a finished turn is news only while
+    /// fresh: the record is older, or could not be read.
+    WaitsOnly,
+}
+
+/// The watch's first look at each agent since it started reading here.
+struct Look {
+    kind: FirstLook,
+    /// `None` until the watch's first complete pass ends. Then the agents
+    /// that pass listed and the watch did not hear, still owed a first look.
+    owed: Option<BTreeSet<String>>,
+    /// Until then, the agents the watch heard.
+    heard: BTreeSet<String>,
+}
+
+impl Look {
+    /// Nothing owed: every agent is compared with the record.
+    fn done() -> Self {
+        Self {
+            kind: FirstLook::Record,
+            owed: Some(BTreeSet::new()),
+            heard: BTreeSet::new(),
+        }
+    }
+}
+
+/// How the record was found when this host opened it.
+#[derive(PartialEq, Eq)]
+enum Found {
+    Absent,
+    SetAside,
+    Read,
 }
 
 /// The owner, for as long as this backend holds the host lock.
@@ -134,7 +238,8 @@ impl AlertOwner {
 
     fn with_clock(home: &Path, now_ms: Box<dyn Fn() -> u64 + Send + Sync>) -> Arc<Self> {
         let path = home.join(FILE);
-        let record = read(&path);
+        let (mut record, found) = read(&path);
+        let current_at_ms = record.closed_at_ms.take();
         Arc::new(Self {
             path,
             state: Mutex::new(State {
@@ -142,6 +247,12 @@ impl AlertOwner {
                 closed: false,
                 in_flight: HashSet::new(),
                 rules: AlertRules::default(),
+                on_disk: found == Found::Read,
+                unwritten: false,
+                seed: found == Found::Absent,
+                current_at_ms,
+                look: Look::done(),
+                watched: None,
             }),
             now_ms,
         })
@@ -167,6 +278,14 @@ impl AlertOwner {
         let event_id = alert.event_id.clone();
         if event_id.is_empty() || event_id.len() > MAX_EVENT_ID_BYTES {
             return Raised::Failed("Invalid notification event identity".into());
+        }
+        // Only the holder of the host lock raises on its own; the next host
+        // reads the agents again.
+        if from == Producer::Watch && self.state().closed {
+            return Raised::NotHosted;
+        }
+        if from == Producer::Screen && self.decides_for(&alert) {
+            return Raised::Held(Held::TheHubsOwn);
         }
         if from == Producer::Watch {
             let rules = self.state().rules;
@@ -305,8 +424,12 @@ impl AlertOwner {
             if state.closed {
                 return;
             }
-            if let Err(error) = private_record::write(&owner.path, &state.record) {
-                eprintln!("[phone-hub] Could not record the phone alerts: {error}");
+            match private_record::write(&owner.path, &state.record) {
+                Ok(()) => {
+                    state.on_disk = true;
+                    state.unwritten = false;
+                }
+                Err(error) => eprintln!("[phone-hub] Could not record the phone alerts: {error}"),
             }
         })
         .await;
@@ -315,17 +438,183 @@ impl AlertOwner {
         }
     }
 
-    /// The hub's home is a new one: nothing was sent from it.
+    /// The hub's home is a new one: nothing was sent from it, and the watch
+    /// seeds it.
     pub(crate) fn home_is_new(&self) {
         let mut state = self.state();
         state.record = Record::empty();
+        state.on_disk = false;
+        state.seed = true;
+        state.current_at_ms = None;
+        state.look = Look {
+            kind: FirstLook::Seed,
+            owed: None,
+            heard: BTreeSet::new(),
+        };
     }
 
     /// The host lock goes: nothing more is written, whatever is still being
     /// sent. A send that ends later is sent again by the next host, under the
     /// same event id, which the service answers as a duplicate.
-    pub(crate) fn close(&self) {
-        self.state().closed = true;
+    ///
+    /// In the hub's own home (`keep`), a record on disk is written first with
+    /// what the watch heard and when the record last held all of it, so the
+    /// next host can tell a handover from a crash.
+    pub(crate) fn close(&self, keep: bool) {
+        let mut state = self.state();
+        if keep && state.on_disk && !state.closed {
+            state.record.closed_at_ms = state.current_at_ms;
+            if let Err(error) = private_record::write(&self.path, &state.record) {
+                eprintln!("[phone-hub] Could not record the phone alerts: {error}");
+            }
+        }
+        state.closed = true;
+    }
+
+    /// Whether the watch runs and decides for the agent `alert` is about:
+    /// one it read in its last complete pass, or one the record holds.
+    fn decides_for(&self, alert: &Alert) -> bool {
+        let Some(subject) = &alert.about else {
+            return false;
+        };
+        let key = subject.key.as_str();
+        let state = self.state();
+        state
+            .watched
+            .as_ref()
+            .is_some_and(|watched| watched.contains(key) || state.record.agents.contains_key(key))
+    }
+
+    /// The watch starts reading here: each agent is owed a first look, by
+    /// how current the record is now.
+    pub(crate) fn watch_starts(&self) {
+        let now = (self.now_ms)();
+        let mut state = self.state();
+        let kind = if state.seed {
+            FirstLook::Seed
+        } else if state
+            .current_at_ms
+            .is_some_and(|at| now.saturating_sub(at) <= HANDOVER_MS)
+        {
+            FirstLook::Record
+        } else {
+            FirstLook::WaitsOnly
+        };
+        state.look = Look {
+            kind,
+            owed: None,
+            heard: BTreeSet::new(),
+        };
+    }
+
+    /// The watch stopped: the screen's alerts go out again.
+    pub(crate) fn watch_stops(&self) {
+        self.state().watched = None;
+    }
+
+    /// How the watch compares the agent `key` now.
+    pub(crate) fn first_look(&self, key: &str) -> FirstLook {
+        let state = self.state();
+        let owed = match &state.look.owed {
+            None => !state.look.heard.contains(key),
+            Some(owed) => owed.contains(key),
+        };
+        if owed {
+            state.look.kind
+        } else {
+            FirstLook::Record
+        }
+    }
+
+    /// What the watch heard of the agent `key`.
+    pub(crate) fn heard(&self, key: &str) -> Option<Heard> {
+        self.state().record.agents.get(key).map(|heard| Heard {
+            epoch: heard.epoch.clone(),
+            turns: heard.turns,
+            waits: heard.waits.clone(),
+        })
+    }
+
+    /// The watch heard `heard` of the agent `key`. It is written with the
+    /// record's next change, or as the pass ends.
+    pub(crate) fn hear(&self, key: &str, heard: Heard) {
+        let now = (self.now_ms)();
+        let mut state = self.state();
+        let look = &mut state.look;
+        match &mut look.owed {
+            None => {
+                look.heard.insert(key.to_string());
+            }
+            Some(owed) => {
+                owed.remove(key);
+            }
+        }
+        let same = state.record.agents.get(key).is_some_and(|known| {
+            known.epoch == heard.epoch && known.turns == heard.turns && known.waits == heard.waits
+        });
+        if same {
+            return;
+        }
+        let Heard {
+            epoch,
+            turns,
+            waits,
+        } = heard;
+        state.record.agents.insert(
+            key.to_string(),
+            AgentHeard {
+                epoch,
+                turns,
+                waits,
+                changed_ms: now,
+            },
+        );
+        state.unwritten = true;
+    }
+
+    /// Whether every phone has dealt with `event_id`.
+    pub(crate) fn was_sent(&self, event_id: &str) -> bool {
+        self.state().record.sent.iter().any(|sent| sent == event_id)
+    }
+
+    /// The watch ended a pass that listed the agents `listed` and read
+    /// `read`. A complete one names the agents the watch decides for, drops
+    /// what was heard of a session no listed agent is bound to now, and ends
+    /// the first look of every agent it listed. A Host that did not answer
+    /// keeps what was heard of its agent.
+    pub(crate) async fn end_pass(
+        self: &Arc<Self>,
+        complete: bool,
+        listed: BTreeSet<String>,
+        read: BTreeSet<String>,
+    ) {
+        {
+            let now = (self.now_ms)();
+            let mut state = self.state();
+            if complete {
+                let before = state.record.agents.len();
+                state.record.agents.retain(|key, _| listed.contains(key));
+                if state.record.agents.len() != before {
+                    state.unwritten = true;
+                }
+                let look = &mut state.look;
+                match &mut look.owed {
+                    None => {
+                        let heard = std::mem::take(&mut look.heard);
+                        look.owed = Some(listed.difference(&heard).cloned().collect());
+                    }
+                    Some(owed) => owed.retain(|key| listed.contains(key)),
+                }
+                state.seed = false;
+                state.current_at_ms = Some(now);
+                state.watched = Some(read);
+            }
+            state.record = std::mem::take(&mut state.record).capped();
+            if !state.unwritten {
+                return;
+            }
+        }
+        self.record(|_| {}).await;
     }
 }
 
@@ -341,13 +630,16 @@ impl Drop for Flight {
     }
 }
 
-/// The record in `path`. One that cannot be read is moved aside, so it is
-/// never taken for no record at all, and the owner starts with an empty one.
-fn read(path: &Path) -> Record {
+/// The record in `path`, and how it was found. One that cannot be read is
+/// moved aside, so it is never taken for no record at all, and the owner
+/// starts with an empty one.
+fn read(path: &Path) -> (Record, Found) {
     let unreadable = match private_record::read_bounded(path, MAX_FILE_BYTES) {
-        Ok(None) => return Record::empty(),
+        Ok(None) => return (Record::empty(), Found::Absent),
         Ok(Some(bytes)) => match serde_json::from_slice::<Record>(&bytes) {
-            Ok(record) if record.alerts_version == VERSION => return record.capped(),
+            Ok(record) if record.alerts_version == VERSION => {
+                return (record.capped(), Found::Read);
+            }
             Ok(_) => "it has another version".to_string(),
             Err(error) => error.to_string(),
         },
@@ -355,7 +647,7 @@ fn read(path: &Path) -> Record {
     };
     eprintln!("[phone-hub] The phone alert record is not readable ({unreadable}): set aside");
     set_aside(path);
-    Record::empty()
+    (Record::empty(), Found::SetAside)
 }
 
 fn set_aside(path: &Path) {
@@ -368,7 +660,7 @@ fn set_aside(path: &Path) {
     }
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {

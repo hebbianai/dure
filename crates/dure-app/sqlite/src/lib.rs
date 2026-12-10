@@ -143,6 +143,17 @@ impl SqliteDomainStore {
         Ok(store)
     }
 
+    /// Whether a delegate-once Dispatch launched its worker in this runtime
+    /// Session: that worker's lead follows its turns and questions, so the
+    /// person is not alerted to them.
+    pub async fn delegate_once_worker_session(
+        &self,
+        session_id: &str,
+        workspace_id: &str,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        workflow::launched_worker_in(&self.pool, session_id, workspace_id).await
+    }
+
     /// Current native binding authorities that name one runtime Session,
     /// optionally narrowed to its runtime workspace, at most `limit` rows.
     pub async fn session_binding_authorities(

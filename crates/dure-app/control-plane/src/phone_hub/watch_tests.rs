@@ -1,0 +1,817 @@
+//! The watch over a real store, a scripted pass and a recorded push service.
+
+use super::*;
+use crate::host_pass::HostPass;
+use crate::host_pass::tests::{FakeHosts, OTHER, RECOVERING};
+use crate::phone_hub::test_support::{operation, relay, turn_on};
+use crate::phone_hub::{ALERT, PhoneHubService};
+use base64::Engine as _;
+use dure_app::{
+    AgentManagerChoiceRecordV1, AgentManagerChoiceV1, AgentNativeTurnFailureV1,
+    AgentRecoveryStopV1, AgentTurnFailureReasonV1, ContributionIdV2,
+    DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceRequestV1, DelegateOnceSessionBindingRequestV1,
+    DelegateOnceTaskSpecV1, ProviderIdV1, RuntimeKindIdV1, WorkflowCoordinatorBindingV1,
+    WorkflowSessionGenerationV1, WorkflowStore as _,
+};
+use dure_hub_protocol::catalog::SessionPresentation;
+use dure_hub_protocol::push::{ApnsEnvironment, PushLanguage, PushPreference, PushSubscription};
+use dure_phone_hub::layout::SessionPlacement;
+use dure_phone_hub::push::{Answer, PushHttp, PushService, SignedRequest, Unreachable};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::Weak;
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::time::Duration;
+
+/// A push service that keeps each alert it is sent, by the phone's token's
+/// first two letters, and answers it with `status`.
+struct Pushes {
+    sent: Mutex<Vec<(String, Value)>>,
+    status: AtomicU16,
+}
+
+impl Pushes {
+    /// What was sent since the last time this was asked: each alert's phone,
+    /// kind and event id.
+    fn take(&self) -> Vec<(String, String, String)> {
+        let mut sent: Vec<_> = self
+            .take_events()
+            .into_iter()
+            .map(|(to, event)| {
+                let field = |name: &str| event[name].as_str().unwrap().to_owned();
+                (to, field("kind"), field("eventId"))
+            })
+            .collect();
+        sent.sort();
+        sent
+    }
+
+    fn take_events(&self) -> Vec<(String, Value)> {
+        std::mem::take(&mut *self.sent.lock().unwrap())
+    }
+}
+
+impl PushHttp for Pushes {
+    fn post(&self, _: &reqwest::Url, request: &SignedRequest) -> Result<Answer, Unreachable> {
+        let request = serde_json::to_value(request).unwrap();
+        let message = base64::engine::general_purpose::STANDARD
+            .decode(request["message"].as_str().unwrap())
+            .unwrap();
+        let message: Value = serde_json::from_slice(&message).unwrap();
+        if message["event"].is_null() {
+            return Ok(Answer::from(200));
+        }
+        let token = message["subscription"]["token"].as_str().unwrap();
+        self.sent
+            .lock()
+            .unwrap()
+            .push((token[..2].to_owned(), message["event"].clone()));
+        Ok(Answer::from(self.status.load(Ordering::SeqCst)))
+    }
+}
+
+/// This backend hosting a hub in a home of its own, the hub's watch, the
+/// pass it reads and what the push service was sent. The Agent named `a`
+/// runs in session `a-session` (`FakeHosts`).
+struct Watched {
+    hosts: FakeHosts,
+    home: tempfile::TempDir,
+    pushes: Arc<Pushes>,
+    watch: AlertWatch,
+    pass: HostPass,
+    /// The watch's clock.
+    clock: Arc<AtomicU64>,
+}
+
+impl Watched {
+    /// With a phone that takes every alert, past the watch's first look: an
+    /// agent added now is new.
+    async fn new() -> Self {
+        let mut watched = Self::hosting().await;
+        watched.phone("aa", PushPreference::All);
+        assert_eq!(watched.pass().await, []);
+        watched
+    }
+
+    /// With no phone, and no record of alerts in the home.
+    async fn hosting() -> Self {
+        let mut hosts = FakeHosts::new().await;
+        let home = tempfile::tempdir().unwrap();
+        let pushes = Arc::new(Pushes {
+            sent: Mutex::default(),
+            status: AtomicU16::new(202),
+        });
+        let push =
+            PushService::reached_through(Some("https://push.invalid/v1/".into()), pushes.clone());
+        hosts.state.phone_hub = PhoneHubService::new(
+            home.path(),
+            hosts.state.hmux_identity.clone(),
+            dure_agent_transcripts::TranscriptLocations {
+                roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+                    std::path::Path::new("/nonexistent-home"),
+                    None,
+                    None,
+                ),
+                home: None,
+            },
+            push,
+            crate::ensure_backend_root(home.path()).unwrap(),
+            "generation-1",
+        );
+        hosts.state.phone_hub.host(Weak::new()).await.unwrap();
+        turn_on(&hosts.state.phone_hub, &relay()).await;
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let watch = AlertWatch::start(&hosts.state, true, {
+            let clock = Arc::clone(&clock);
+            Arc::new(move || clock.load(Ordering::SeqCst))
+        });
+        Self {
+            hosts,
+            home,
+            pushes,
+            watch,
+            pass: HostPass::default(),
+            clock,
+        }
+    }
+
+    fn alerting(&self) -> Alerting {
+        self.hosts
+            .state
+            .phone_hub
+            .alerting()
+            .expect("the hub hosts")
+    }
+
+    /// Pair a phone whose alerts go to `to`, repeated. Its device id.
+    fn phone(&self, to: &str, preference: PushPreference) -> String {
+        let registry = self.alerting().registry;
+        let device = registry.register("phone".into()).unwrap();
+        let subscription = PushSubscription {
+            token: to.repeat(32).try_into().unwrap(),
+            environment: ApnsEnvironment::Sandbox,
+            preference,
+            language: PushLanguage::En,
+        };
+        registry
+            .set_push(&device.token, Some(subscription))
+            .unwrap();
+        device.device_id
+    }
+
+    /// One pass, once the watch dealt with it: what the push service was
+    /// sent meanwhile.
+    async fn pass(&mut self) -> Vec<(String, String, String)> {
+        self.read().await;
+        self.pushes.take()
+    }
+
+    /// One pass, once the watch dealt with it.
+    async fn read(&mut self) {
+        self.pass
+            .read(
+                &self.hosts.state,
+                &mut [&mut self.watch as &mut dyn HostReader],
+            )
+            .await
+            .unwrap();
+        self.watch.settled().await;
+    }
+
+    /// The backend is replaced: its hub closes, and hosts again from its home.
+    async fn restart(&self) {
+        self.hosts.state.phone_hub.shutdown().await;
+        self.hosts.state.phone_hub.host(Weak::new()).await.unwrap();
+    }
+
+    /// The backend stops without closing, and starts again: the record is
+    /// as it was last written, and `damage` changes it meanwhile.
+    async fn crash(&self, damage: impl FnOnce(&std::path::Path)) {
+        let written = std::fs::read(self.record()).unwrap();
+        self.hosts.state.phone_hub.shutdown().await;
+        std::fs::write(self.record(), written).unwrap();
+        damage(&self.record());
+        self.hosts.state.phone_hub.host(Weak::new()).await.unwrap();
+    }
+
+    fn record(&self) -> PathBuf {
+        self.home.path().join("phone-hub").join("alerts.json")
+    }
+
+    fn later(&self, by: Duration) {
+        self.clock
+            .fetch_add(u64::try_from(by.as_millis()).unwrap(), Ordering::SeqCst);
+    }
+}
+
+/// An agent's running state, as its Host reports it, in `epoch` with `turns`
+/// finished: idle, or waiting on `attention` as `id`.
+fn state(epoch: &str, turns: u64, wait: Option<(&str, &str)>) -> Value {
+    let mut state = json!({
+        "terminal_epoch": epoch,
+        "revision": "1",
+        "observed_through_output_seq": "0",
+        "lifecycle": "running",
+        "activity": "waiting",
+        "attention": "none",
+        "source": "provider_event",
+        "turn_completed_count": turns.to_string(),
+    });
+    if let Some((attention, id)) = wait {
+        state["attention"] = attention.into();
+        state["attention_id"] = id.into();
+    }
+    state
+}
+
+fn approval(epoch: &str, turns: u64, id: &str) -> Value {
+    state(epoch, turns, Some(("approval_required", id)))
+}
+
+/// Stopped at the provider's sign-in, in the Host of the Agent `r`.
+fn signed_out(id: &str) -> Value {
+    let mut state = state("r-terminal", 0, Some(("input_required", id)));
+    state["startup_gate"] = "login".into();
+    state
+}
+
+/// The alert of `kind` to the phone `aa` about `agent`'s `episode`.
+fn alert(kind: &str, agent: &str, episode: &str) -> (String, String, String) {
+    (
+        "aa".to_owned(),
+        kind.to_owned(),
+        format!("hmux:{agent}-session:{episode}"),
+    )
+}
+
+/// Every case of the shared table, one pass a step, through the real watch:
+/// each episode the rule tells reaches the phone once, as its push kind.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shared_table_through_the_watch() {
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../phone-hub/testdata/alert-episodes-v1.json"
+    ))
+    .unwrap();
+    let mut watched = Watched::new().await;
+    for (number, case) in vectors["cases"].as_array().unwrap().iter().enumerate() {
+        let name = format!("case-{number}");
+        watched.hosts.add(&name, OTHER).await;
+        for (step, expected) in case["steps"].as_array().unwrap().iter().enumerate() {
+            let reading = &expected["reading"];
+            watched.hosts.show(&name, reading.clone());
+            let told: Vec<_> = expected["due"]
+                .as_object()
+                .map(|due| {
+                    let kind = match due["kind"].as_str().unwrap() {
+                        "approval" => "approval",
+                        "question" | "signIn" => "input",
+                        "turnFinished" => "done",
+                        other => panic!("{other}"),
+                    };
+                    let epoch = reading["terminal_epoch"].as_str().unwrap();
+                    let id = due["id"].as_str().unwrap();
+                    alert(kind, &name, &format!("{epoch}:{id}"))
+                })
+                .into_iter()
+                .collect();
+            assert_eq!(
+                watched.pass().await,
+                told,
+                "{}, step {step}",
+                case["name"].as_str().unwrap()
+            );
+        }
+    }
+}
+
+/// No record, as on the first start after the update or in a new home: the
+/// first complete pass records what it reads and tells nothing, a Host
+/// silent in it keeps that look, and what comes after is told. An agent new
+/// after that pass is told its first finished turn (design 7.2).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_start_records_what_it_reads_and_tells_what_comes_after() {
+    let mut watched = Watched::hosting().await;
+    watched.phone("aa", PushPreference::All);
+    for name in ["a", "b", "c"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    watched.hosts.show("a", approval("e1", 3, "attention-1"));
+    watched.hosts.show("b", state("e1", 2, None));
+    assert_eq!(watched.pass().await, []);
+    // The Host that did not answer then.
+    watched.hosts.show("c", state("e1", 5, None));
+    assert_eq!(watched.pass().await, []);
+
+    watched.hosts.show("a", approval("e1", 3, "attention-2"));
+    watched.hosts.show("b", state("e1", 3, None));
+    watched.hosts.show("c", state("e1", 6, None));
+    watched.hosts.add("d", OTHER).await;
+    watched.hosts.show("d", state("e1", 1, None));
+    assert_eq!(
+        watched.pass().await,
+        [
+            alert("approval", "a", "e1:attention:attention-2"),
+            alert("done", "b", "e1:turn:3"),
+            alert("done", "c", "e1:turn:6"),
+            alert("done", "d", "e1:turn:1"),
+        ]
+    );
+    assert_eq!(watched.pass().await, []);
+}
+
+/// A backend replaced by one that took the record within the minute: what
+/// happened between the two is told once, and nothing told before is told
+/// again (design 7.2).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_tells_what_happened_between_once() {
+    let mut watched = Watched::new().await;
+    for name in ["a", "b", "c"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    watched.hosts.show("b", state("e1", 1, None));
+    watched.hosts.show("c", approval("e1", 0, "attention-1"));
+    assert_eq!(watched.pass().await.len(), 3);
+
+    watched.restart().await;
+    watched.hosts.show("a", approval("e1", 0, "attention-2"));
+    watched.hosts.show("b", state("e1", 2, None));
+    assert_eq!(
+        watched.pass().await,
+        [
+            alert("approval", "a", "e1:attention:attention-2"),
+            alert("done", "b", "e1:turn:2"),
+        ]
+    );
+    assert_eq!(watched.pass().await, []);
+}
+
+/// After a crash, or with a record that cannot be read: a wait that stands
+/// and was never told is told however late, and the turns that finished
+/// meanwhile are taken as they are. Once looked at, the agent is followed as
+/// before (design 7.2, change 5).
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_crash_a_standing_wait_is_told_and_old_turns_are_not() {
+    let mut watched = Watched::new().await;
+    for name in ["a", "b"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    watched.hosts.show("a", state("e1", 1, None));
+    watched.hosts.show("b", state("e1", 0, None));
+    assert_eq!(watched.pass().await, [alert("done", "a", "e1:turn:1")]);
+
+    watched.crash(|_| {}).await;
+    watched.hosts.show("a", state("e1", 3, None));
+    watched.hosts.show("b", approval("e1", 0, "attention-1"));
+    assert_eq!(
+        watched.pass().await,
+        [alert("approval", "b", "e1:attention:attention-1")]
+    );
+    watched.hosts.show("a", state("e1", 4, None));
+    assert_eq!(watched.pass().await, [alert("done", "a", "e1:turn:4")]);
+
+    watched
+        .crash(|record| std::fs::write(record, "{ not json").unwrap())
+        .await;
+    watched.hosts.show("a", state("e1", 6, None));
+    watched.hosts.show("b", approval("e1", 0, "attention-2"));
+    assert_eq!(
+        watched.pass().await,
+        [alert("approval", "b", "e1:attention:attention-2")]
+    );
+}
+
+/// The screen's alert about an agent the watch reads is answered and not
+/// sent: the watch tells it, once. One about an agent the watch does not
+/// read goes out, and so does every alert of the screen once the watch
+/// stopped (design 4.1, 4.3).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screens_alert_about_a_watched_agent_is_held_and_one_about_another_is_sent() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", state("e1", 0, None));
+    assert_eq!(watched.pass().await, []);
+    let from_screen = |session: &str, id: &str| {
+        json!({
+            "schemaVersion": 1,
+            "event": {
+                "kind": "approval",
+                "eventId": format!("hmux:{session}:e1:attention:{id}"),
+                "sessionId": session,
+            },
+        })
+    };
+    let hub = &watched.hosts.state.phone_hub;
+    operation(hub, ALERT, from_screen("a-session", "attention-1")).await;
+    operation(hub, ALERT, from_screen("remote-session", "attention-1")).await;
+    assert_eq!(
+        watched.pushes.take(),
+        [(
+            "aa".to_owned(),
+            "approval".to_owned(),
+            "hmux:remote-session:e1:attention:attention-1".to_owned()
+        )]
+    );
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    assert_eq!(
+        watched.pass().await,
+        [alert("approval", "a", "e1:attention:attention-1")]
+    );
+
+    watched.watch.opted_in = false;
+    assert_eq!(watched.pass().await, []);
+    let hub = &watched.hosts.state.phone_hub;
+    operation(hub, ALERT, from_screen("a-session", "attention-2")).await;
+    assert_eq!(
+        watched.pushes.take(),
+        [alert("approval", "a", "e1:attention:attention-2")]
+    );
+}
+
+/// What the screen told first, the watch does not tell again.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_screen_told_first_is_not_told_again() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("a", OTHER).await;
+    let event = json!({
+        "schemaVersion": 1,
+        "event": {
+            "kind": "approval",
+            "eventId": "hmux:a-session:e1:attention:attention-1",
+            "sessionId": "a-session",
+        },
+    });
+    operation(&watched.hosts.state.phone_hub, ALERT, event).await;
+    assert_eq!(watched.pushes.take().len(), 1);
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    assert_eq!(watched.pass().await, []);
+}
+
+/// A Host that does not answer removes nothing: its agent's wait is not told
+/// again when it answers. An agent bound to another session since is heard
+/// of under that one alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_does_not_answer_removes_nothing() {
+    let mut watched = Watched::new().await;
+    let agent_id = watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    assert_eq!(watched.pass().await.len(), 1);
+    watched.hosts.silence("a");
+    assert_eq!(watched.pass().await, []);
+    let owner = watched.alerting().owner;
+    assert!(owner.heard("a-session").is_some());
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    assert_eq!(watched.pass().await, []);
+
+    let mut moved = watched
+        .hosts
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    moved.binding.session_id = "a-moved-session".into();
+    moved.binding.binding_generation += 1;
+    moved.updated_at_ms += 1;
+    watched
+        .hosts
+        .state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&moved)
+        .await
+        .unwrap();
+    assert_eq!(watched.pass().await, []);
+    assert_eq!(owner.heard("a-session"), None);
+}
+
+/// A wait the agent was answered on between two passes was never read, and
+/// alerts nobody, then or later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_answered_between_two_passes_alerts_nobody() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", state("e1", 0, None));
+    assert_eq!(watched.pass().await, []);
+    // attention-1 came and went: the agent works on.
+    let mut working = state("e1", 0, None);
+    working["activity"] = "working".into();
+    watched.hosts.show("a", working);
+    assert_eq!(watched.pass().await, []);
+    watched.hosts.show("a", approval("e1", 0, "attention-2"));
+    assert_eq!(
+        watched.pass().await,
+        [alert("approval", "a", "e1:attention:attention-2")]
+    );
+}
+
+/// A delegate-once Dispatch launched its worker in `session`.
+async fn launch_worker_in(store: &SqliteDomainStore, session: &str, workspace: &str) {
+    let request = DelegateOnceRequestV1 {
+        schema_version: DELEGATE_ONCE_SCHEMA_VERSION_V1,
+        contribution_id: ContributionIdV2::new("dure.core.delegate-once").unwrap(),
+        coordinator: WorkflowCoordinatorBindingV1 {
+            agent_id: AgentIdV1::new("lead").unwrap(),
+            session_id: "lead-session".into(),
+            binding_generation: 1,
+        },
+        task: DelegateOnceTaskSpecV1 {
+            summary: "Review the change".into(),
+            instructions: "Review the change and report.".into(),
+        },
+        provider_id: ProviderIdV1::new(OTHER).unwrap(),
+        runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+        target_reference: "backend-profile:local".into(),
+        idempotency_key: "delegate-once-watch".into(),
+        created_at_ms: 1_000,
+    };
+    let created = store.create_delegate_once(&request).await.unwrap();
+    let binding = DelegateOnceSessionBindingRequestV1 {
+        schema_version: DELEGATE_ONCE_SCHEMA_VERSION_V1,
+        task_id: created.task_id.clone(),
+        dispatch_id: created.dispatch_id.clone(),
+        generation: created.generation,
+        launch_idempotency_key: created.launch_idempotency_key.clone(),
+        effective_launch_idempotency_key: "workflow:effective-watch".into(),
+        session: WorkflowSessionGenerationV1 {
+            session_id: session.into(),
+            workspace_id: workspace.into(),
+            provider_id: ProviderIdV1::new(OTHER).unwrap(),
+            runner_principal: "worker-runner".into(),
+            runner_instance: "worker-instance".into(),
+            channel_epoch: "1".into(),
+            host_instance_id: "worker-host".into(),
+            terminal_epoch: "worker-terminal".into(),
+        },
+        bound_at_ms: 1_500,
+    };
+    store.bind_delegate_once_session(&binding).await.unwrap();
+}
+
+/// The person's rules hold back what the desktop holds back from the phone:
+/// everything of a muted agent, the finished turns and questions of a
+/// dispatched worker, and the finished turns of an agent another agent
+/// manages. A held episode is heard: unmuting does not tell it later
+/// (design 3.2, 7.3).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_persons_rules_hold_back_what_the_desktop_holds_back() {
+    let mut watched = Watched::new().await;
+    for name in ["lead", "muted", "managed", "worker", "plain"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    let store = &watched.hosts.state.store;
+    store
+        .put_agent_manager_choices(&[AgentManagerChoiceRecordV1 {
+            schema_version: 1,
+            agent_id: AgentIdV1::new("managed").unwrap(),
+            manager_choice: AgentManagerChoiceV1::Agent(AgentIdV1::new("lead").unwrap()),
+            updated_at_ms: 4,
+        }])
+        .await
+        .unwrap();
+    launch_worker_in(store, "worker-session", "worker-workspace").await;
+    // The muted agent's seat names it under the session it ran in before.
+    let sidebar = |muted: bool| SidebarLayout {
+        placements: [(
+            "muted-before-session".to_owned(),
+            SessionPlacement {
+                desktop: "Workspace".into(),
+                project: "dure".into(),
+                title: "Muted".into(),
+                order: 0,
+                branch: None,
+                presentation: Some(SessionPresentation {
+                    agent_id: Some("muted".into()),
+                    notifications_muted: Some(muted),
+                    ..SessionPresentation::default()
+                }),
+            },
+        )]
+        .into(),
+        desktop_order: vec!["Workspace".into()],
+        ..SidebarLayout::default()
+    };
+    let kept = watched.hosts.state.phone_hub.kept_layout().await.unwrap();
+    kept.publish(sidebar(true));
+    kept.screen_left();
+    let ruled = ["muted", "managed", "worker", "plain"];
+
+    for name in ruled {
+        watched.hosts.show(name, state("e1", 1, None));
+    }
+    assert_eq!(watched.pass().await, [alert("done", "plain", "e1:turn:1")]);
+    for name in ruled {
+        watched.hosts.show(
+            name,
+            state("e1", 1, Some(("input_required", "attention-1"))),
+        );
+    }
+    assert_eq!(
+        watched.pass().await,
+        [
+            alert("input", "managed", "e1:attention:attention-1"),
+            alert("input", "plain", "e1:attention:attention-1"),
+        ]
+    );
+    for name in ruled {
+        watched.hosts.show(name, approval("e1", 1, "attention-2"));
+    }
+    assert_eq!(
+        watched.pass().await,
+        [
+            alert("approval", "managed", "e1:attention:attention-2"),
+            alert("approval", "plain", "e1:attention:attention-2"),
+            alert("approval", "worker", "e1:attention:attention-2"),
+        ]
+    );
+    kept.publish(sidebar(false));
+    assert_eq!(watched.pass().await, []);
+}
+
+/// An approval's ids ride its alert only when the Host holds its request
+/// with both Allow once and Deny; a reply rides a finished turn only while
+/// the agent is idle with nothing raised.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approvals_ids_go_only_with_its_request() {
+    let mut watched = Watched::new().await;
+    let request =
+        |choices: &[&str]| json!({ "tool_name": "Bash", "summary": "ls", "choices": choices });
+    let mut answerable = approval("e1", 0, "attention-1");
+    answerable["approval_request"] = request(&["approve", "approve_always", "deny"]);
+    let mut without_deny = approval("e1", 0, "attention-1");
+    without_deny["approval_request"] = request(&["approve", "approve_always"]);
+    let mut failed = state("e1", 0, Some(("error", "attention-1")));
+    failed["approval_request"] = request(&["approve", "deny"]);
+    let mut working = state("e1", 1, None);
+    working["activity"] = "working".into();
+    let shows = [
+        ("answerable", answerable),
+        ("unknown", approval("e1", 0, "attention-1")),
+        ("without-deny", without_deny),
+        ("failed", failed),
+        ("idle", state("e1", 1, None)),
+        ("working", working),
+    ];
+    for (name, shown) in shows {
+        watched.hosts.add(name, OTHER).await;
+        watched.hosts.show(name, shown);
+    }
+    watched.read().await;
+    let mut carried: Vec<(String, Value, Value)> = watched
+        .pushes
+        .take_events()
+        .into_iter()
+        .map(|(_, event)| {
+            let session = event["sessionId"].as_str().unwrap();
+            let name = session.strip_suffix("-session").unwrap().to_owned();
+            (name, event["approval"].clone(), event["reply"].clone())
+        })
+        .collect();
+    carried.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(
+        carried,
+        [
+            (
+                "answerable".to_owned(),
+                json!({ "attentionId": "attention-1", "terminalEpoch": "e1" }),
+                Value::Null
+            ),
+            ("failed".to_owned(), Value::Null, Value::Null),
+            (
+                "idle".to_owned(),
+                Value::Null,
+                json!({ "terminalEpoch": "e1" })
+            ),
+            ("unknown".to_owned(), Value::Null, Value::Null),
+            ("without-deny".to_owned(), Value::Null, Value::Null),
+            ("working".to_owned(), Value::Null, Value::Null),
+        ]
+    );
+}
+
+/// The watch reads, and widens the pass, only in a build that opted in and
+/// while a paired phone takes alerts.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_watch_runs_only_with_the_opt_in_and_a_phone_that_takes_alerts() {
+    if !cfg!(debug_assertions) {
+        assert!(!raises_alerts());
+    }
+    let mut watched = Watched::hosting().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    let registry = watched.alerting().registry;
+    let device = registry.register("phone".into()).unwrap();
+    assert_eq!(watched.pass().await, []);
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+
+    let subscription = PushSubscription {
+        token: "aa".repeat(32).try_into().unwrap(),
+        environment: ApnsEnvironment::Sandbox,
+        preference: PushPreference::All,
+        language: PushLanguage::En,
+    };
+    registry
+        .set_push(&device.token, Some(subscription))
+        .unwrap();
+    watched.watch.opted_in = false;
+    assert_eq!(watched.pass().await, []);
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+
+    watched.watch.opted_in = true;
+    assert_eq!(watched.pass().await, [], "what is pending is recorded");
+    assert_eq!(watched.hosts.probes(), [["a"]]);
+    watched.hosts.show("a", approval("e1", 0, "attention-2"));
+    assert_eq!(
+        watched.pass().await,
+        [alert("approval", "a", "e1:attention:attention-2")]
+    );
+}
+
+/// A sign-in account recovery moves is no wait. One it lists and has not
+/// taken waits 45 s from the watch's first sight, and one it stopped on is a
+/// wait at once (design 5.4).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_recovery_takes_is_no_wait_until_it_gives_up() {
+    let mut watched = Watched::new().await;
+    let agent_id = watched.hosts.add("r", RECOVERING).await;
+    watched.hosts.show("r", signed_out("attention-1"));
+    assert_eq!(watched.pass().await, []);
+    watched.later(Duration::from_secs(44));
+    assert_eq!(watched.pass().await, []);
+    watched.later(Duration::from_secs(1));
+    assert_eq!(
+        watched.pass().await,
+        [alert("input", "r", "r-terminal:attention:attention-1")]
+    );
+
+    let failure = AgentNativeTurnFailureV1 {
+        terminal_epoch: "r-terminal".into(),
+        attention_id: "attention-2".into(),
+        reason: AgentTurnFailureReasonV1::AuthenticationFailed,
+        observed_at_ms: 200,
+        turn_completed_count: Some(0),
+        limit_resets_at_ms: None,
+    };
+    let store = &watched.hosts.state.store;
+    let attempt_id = store
+        .prepare_agent_recovery(&agent_id, 300, Some(&failure))
+        .await
+        .unwrap()
+        .unwrap()
+        .attempt_id()
+        .to_owned();
+    watched.hosts.show("r", signed_out("attention-2"));
+    assert_eq!(watched.pass().await, []);
+    watched.later(Duration::from_secs(60));
+    assert_eq!(watched.pass().await, [], "recovery is moving it");
+
+    watched
+        .hosts
+        .state
+        .store
+        .stop_agent_recovery(&attempt_id, &AgentRecoveryStopV1::Superseded)
+        .await
+        .unwrap();
+    assert_eq!(
+        watched.pass().await,
+        [alert("input", "r", "r-terminal:attention:attention-2")]
+    );
+}
+
+/// What did not reach a phone is raised again on a later pass, and to that
+/// phone alone. A phone that takes approvals only hears no finished turn,
+/// and a removed phone hears nothing (design 3.2, 7.3).
+#[tokio::test(flavor = "multi_thread")]
+async fn what_did_not_reach_a_phone_is_raised_again() {
+    let mut watched = Watched::hosting().await;
+    let first = watched.phone("aa", PushPreference::All);
+    watched.phone("bb", PushPreference::Approvals);
+    assert_eq!(watched.pass().await, []);
+    watched.hosts.add("a", OTHER).await;
+    watched.pushes.status.store(500, Ordering::SeqCst);
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    assert_eq!(watched.pass().await.len(), 2);
+    let owner = watched.alerting().owner;
+    assert_eq!(owner.heard("a-session"), None, "not heard while it failed");
+    assert_eq!(watched.pass().await, [], "not before its wait");
+
+    watched.pushes.status.store(202, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(5_100)).await;
+    assert_eq!(watched.pass().await.len(), 2);
+    assert!(owner.heard("a-session").is_some());
+    assert_eq!(watched.pass().await, []);
+
+    watched.hosts.show("a", state("e1", 1, None));
+    assert_eq!(watched.pass().await, [alert("done", "a", "e1:turn:1")]);
+    watched.alerting().registry.revoke(&first).unwrap();
+    watched.hosts.show("a", approval("e1", 1, "attention-2"));
+    assert_eq!(
+        watched.pass().await,
+        [(
+            "bb".to_owned(),
+            "approval".to_owned(),
+            "hmux:a-session:e1:attention:attention-2".to_owned()
+        )]
+    );
+}

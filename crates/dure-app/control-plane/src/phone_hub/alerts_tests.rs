@@ -209,7 +209,7 @@ async fn an_episode_goes_to_each_phone_once_also_after_a_restart() {
         [sent("aa", &finished("1")), sent("bb", &finished("1"))]
     );
     assert_eq!(hub.raise(&owner, finished("1")).await, Raised::AlreadySent);
-    owner.close();
+    owner.close(true);
 
     let next = hub.owner();
     assert_eq!(hub.raise(&next, finished("1")).await, Raised::AlreadySent);
@@ -380,8 +380,8 @@ async fn nothing_is_written_once_the_lock_goes() {
     hub.phone("aa");
     let owner = hub.owner();
     hub.raise(&owner, finished("1")).await;
+    owner.close(true);
     let before = std::fs::read(hub.file()).unwrap();
-    owner.close();
     assert_eq!(
         hub.raise(&owner, finished("2")).await,
         Raised::Sent { phones: 1 }
@@ -485,4 +485,245 @@ async fn no_push_service_is_final() {
     ));
     assert_eq!(hub.raise(&owner, finished("1")).await, Raised::AlreadySent);
     assert_eq!(hub.service.take(), []);
+}
+
+fn heard(epoch: &str, turns: u64, waits: &[&str]) -> Heard {
+    Heard {
+        epoch: epoch.to_string(),
+        turns,
+        waits: waits.iter().map(|wait| (*wait).to_string()).collect(),
+    }
+}
+
+fn keys(keys: &[&str]) -> BTreeSet<String> {
+    keys.iter().map(|key| (*key).to_string()).collect()
+}
+
+/// What the watch heard is kept for the newest agents by their last change,
+/// each with its newest waits, also by the next host (change 5).
+#[tokio::test]
+async fn the_record_keeps_what_was_heard_of_the_newest_agents() {
+    let hub = Hub::new();
+    let owner = hub.owner();
+    owner.watch_starts();
+    let every: Vec<String> = (0..MAX_AGENTS + 2)
+        .map(|number| format!("session-{number:03}"))
+        .collect();
+    for key in &every {
+        hub.later(Duration::from_millis(1));
+        owner.hear(key, heard("e1", 1, &[]));
+    }
+    // Hearing the same again is no change; a new turn is.
+    hub.later(Duration::from_millis(1));
+    owner.hear("session-001", heard("e1", 1, &[]));
+    owner.hear("session-000", heard("e1", 2, &[]));
+    let listed = every.iter().cloned().collect();
+    owner.end_pass(true, listed, BTreeSet::new()).await;
+    owner.close(true);
+
+    let next = hub.owner();
+    assert_eq!(next.heard("session-000"), Some(heard("e1", 2, &[])));
+    for dropped in ["session-001", "session-002"] {
+        assert_eq!(next.heard(dropped), None, "{dropped}");
+    }
+    assert_eq!(next.heard("session-003"), Some(heard("e1", 1, &[])));
+    let waits: Vec<String> = (0..HEARD_WAITS + 2)
+        .map(|wait| format!("attention-{wait}"))
+        .collect();
+    let record = serde_json::json!({
+        "alerts_version": 1,
+        "agents": { "session-a": { "epoch": "e1", "turns": 0, "waits": waits } },
+    });
+    let later = Hub::new();
+    later.write_record(&record.to_string());
+    let newest: Vec<&str> = waits[2..].iter().map(String::as_str).collect();
+    assert_eq!(
+        later.owner().heard("session-a"),
+        Some(heard("e1", 0, &newest))
+    );
+}
+
+/// A complete pass forgets the agents it did not list: their session is no
+/// longer the binding of an open agent. A pass cut short forgets nothing
+/// (change 5).
+#[tokio::test]
+async fn a_complete_pass_forgets_the_sessions_it_did_not_list() {
+    let hub = Hub::new();
+    let owner = hub.owner();
+    owner.watch_starts();
+    owner.hear("session-a", heard("e1", 1, &[]));
+    owner.hear("session-b", heard("e1", 1, &[]));
+    owner
+        .end_pass(false, keys(&["session-a"]), BTreeSet::new())
+        .await;
+    assert!(owner.heard("session-b").is_some());
+    owner
+        .end_pass(true, keys(&["session-a"]), BTreeSet::new())
+        .await;
+    assert!(owner.heard("session-a").is_some());
+    assert_eq!(owner.heard("session-b"), None);
+}
+
+/// A build before the watch reads the record this one writes: what the watch
+/// adds has a default, under the same version.
+#[tokio::test]
+async fn a_build_before_the_watch_reads_its_record() {
+    #[derive(Deserialize)]
+    struct Before {
+        alerts_version: u32,
+        #[serde(default)]
+        sent: VecDeque<String>,
+        #[serde(default)]
+        pending: BTreeMap<String, serde_json::Value>,
+    }
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    owner.watch_starts();
+    hub.raise(&owner, finished("1")).await;
+    owner.hear("session-a", heard("e1", 1, &["attention-1"]));
+    owner
+        .end_pass(true, keys(&["session-a"]), keys(&["session-a"]))
+        .await;
+    owner.close(true);
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(hub.file()).unwrap()).unwrap();
+    assert!(written["agents"]["session-a"].is_object());
+    assert!(written["closed_at_ms"].is_u64());
+    let before: Before = serde_json::from_value(written).unwrap();
+    assert_eq!(before.alerts_version, VERSION);
+    assert_eq!(before.sent, [finished("1").event_id]);
+    assert!(before.pending.is_empty());
+}
+
+/// How the watch first looks at an agent follows how current the record is
+/// (design 7.2, change 5).
+#[tokio::test]
+async fn the_first_look_follows_how_current_the_record_is() {
+    let hub = Hub::new();
+    // No record: what is pending was told before. An agent that pass listed
+    // and did not hear is still owed that look; one listed later is new.
+    let first = hub.owner();
+    first.watch_starts();
+    assert_eq!(first.first_look("session-a"), FirstLook::Seed);
+    first.hear("session-a", heard("e1", 1, &[]));
+    assert_eq!(first.first_look("session-a"), FirstLook::Record);
+    first
+        .end_pass(true, keys(&["session-a", "session-b"]), BTreeSet::new())
+        .await;
+    assert_eq!(first.first_look("session-b"), FirstLook::Seed);
+    assert_eq!(first.first_look("session-c"), FirstLook::Record);
+    first.close(true);
+
+    // Closed just now, with the watch's last complete pass: a handover.
+    let next = hub.owner();
+    next.watch_starts();
+    assert_eq!(next.first_look("session-c"), FirstLook::Record);
+    // It writes, and stops without closing.
+    next.hear("session-a", heard("e1", 2, &[]));
+    next.end_pass(true, keys(&["session-a"]), BTreeSet::new())
+        .await;
+    drop(next);
+    let after_crash = hub.owner();
+    after_crash.watch_starts();
+    assert_eq!(after_crash.first_look("session-c"), FirstLook::WaitsOnly);
+
+    // A clean close more than a minute before the watch starts.
+    let clean = hub.owner();
+    clean.watch_starts();
+    clean
+        .end_pass(true, keys(&["session-a"]), BTreeSet::new())
+        .await;
+    clean.close(true);
+    hub.later(Duration::from_secs(61));
+    let late = hub.owner();
+    late.watch_starts();
+    assert_eq!(late.first_look("session-c"), FirstLook::WaitsOnly);
+
+    // A record that cannot be read is not no record.
+    let unreadable = Hub::new();
+    unreadable.write_record("{ not json");
+    let owner = unreadable.owner();
+    owner.watch_starts();
+    assert_eq!(owner.first_look("session-a"), FirstLook::WaitsOnly);
+    // A new home has none.
+    owner.home_is_new();
+    assert_eq!(owner.first_look("session-a"), FirstLook::Seed);
+}
+
+/// While the watch runs, the screen's alert about an agent it decides for is
+/// answered and not sent, and the watch still tells it; about any other
+/// agent, or once the watch stopped, it goes out (design 4.1).
+#[tokio::test]
+async fn the_screens_alert_is_held_for_the_agents_the_watch_decides_for() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    owner.watch_starts();
+    assert_eq!(
+        hub.raise(&owner, finished("1")).await,
+        Raised::Sent { phones: 1 },
+        "before its first complete pass"
+    );
+    owner
+        .end_pass(true, keys(&["managed_1"]), keys(&["managed_1"]))
+        .await;
+    assert_eq!(
+        hub.raise(&owner, finished("2")).await,
+        Raised::Held(Held::TheHubsOwn)
+    );
+    let other = Alert {
+        about: Some(Subject {
+            key: PushId::try_from("remote_1".to_string()).unwrap(),
+            provider: None,
+        }),
+        ..finished("3")
+    };
+    assert_eq!(
+        hub.raise(&owner, other.clone()).await,
+        Raised::Sent { phones: 1 }
+    );
+    assert_eq!(
+        hub.service.take(),
+        [sent("aa", &finished("1")), sent("aa", &other)]
+    );
+    assert_eq!(
+        hub.raise_as(
+            &owner,
+            finished("2"),
+            Producer::Watch,
+            AgentFacts::default()
+        )
+        .await,
+        Raised::Sent { phones: 1 },
+        "the held alert was not recorded"
+    );
+
+    // An agent the record holds, which the last pass could not read.
+    owner.hear("managed_1", heard("7", 2, &[]));
+    owner
+        .end_pass(true, keys(&["managed_1"]), BTreeSet::new())
+        .await;
+    assert_eq!(
+        hub.raise(&owner, finished("4")).await,
+        Raised::Held(Held::TheHubsOwn)
+    );
+    owner.watch_stops();
+    assert_eq!(
+        hub.raise(&owner, finished("4")).await,
+        Raised::Sent { phones: 1 }
+    );
+
+    // Once the lock went, the watch raises nothing more.
+    owner.close(true);
+    assert_eq!(
+        hub.raise_as(
+            &owner,
+            finished("5"),
+            Producer::Watch,
+            AgentFacts::default()
+        )
+        .await,
+        Raised::NotHosted
+    );
 }
