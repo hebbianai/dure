@@ -3,12 +3,13 @@ import {
 	type ReactNode,
 	useCallback,
 	useContext,
+	useEffect,
 	useRef,
 	useState,
 } from "react";
 import type { TeamFlowsSource } from "@/lib/team/flows/flowsModel";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
-import type { TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
+import type { OrganizationId, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 
 const TeamFlowsContext = createContext<TeamFlowsSource | null>(null);
@@ -35,6 +36,17 @@ export function TeamFlowsProvider({
  * Channels view (Settings) show their team parts only when it is. */
 export function useOptionalTeamFlows(): TeamFlowsSource | null {
 	return useContext(TeamFlowsContext);
+}
+
+/** Keeps who waits in `organization` read while the calling screen shows
+ * it: from when it shows until it hides, or shows another. Nothing for no
+ * organization, or where the source has no host to ask. */
+export function useFollowWaiting(organization: OrganizationId | undefined) {
+	const follow = useContext(TeamFlowsContext)?.followWaiting;
+	useEffect(
+		() => (organization && follow ? follow(organization) : undefined),
+		[follow, organization],
+	);
 }
 
 export function useTeamFlows(): TeamFlowsSource {

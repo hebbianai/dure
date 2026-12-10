@@ -2,6 +2,7 @@ import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, 
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
 import { createTauriTeamClient } from "@/lib/ipc/teamClient";
+import { createTauriJoinCalls, createTauriWorkspaceCalls } from "@/lib/ipc/teamFlows";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { channelsTabShown, readTeamSpace, type TeamSpaceStatus } from "@/lib/team/teamSpace";
 
@@ -68,9 +69,14 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 		};
 	}, []);
 	const client = useMemo(() => (space?.link ? createTauriTeamClient() : undefined), [space?.link]);
+	const flows = useMemo(
+		() =>
+			space?.link ? { join: createTauriJoinCalls(), workspace: createTauriWorkspaceCalls() } : undefined,
+		[space?.link],
+	);
 	if (!space?.link || !client) return children;
 	return (
-		<TeamClientSource client={client}>
+		<TeamClientSource client={client} flows={flows}>
 			<Shown hosted={space.hosted}>{children}</Shown>
 		</TeamClientSource>
 	);

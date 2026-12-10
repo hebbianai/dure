@@ -133,6 +133,10 @@ pub struct TeamWorkspace {
     /// needs their presence, such as a reset of the memory. Elsewhere the
     /// window's own confirm is all there is.
     pub prompts: bool,
+    /// Whether this device can sign management there: its keys are bound to
+    /// this app, or a disposable test root's. Elsewhere it reads, posts and
+    /// leaves only, owner or not (D0 section 7).
+    pub manages: bool,
 }
 
 impl TeamWorkspace {
@@ -144,6 +148,8 @@ impl TeamWorkspace {
             noticed: joined.progress.noticed,
             untold_uses: joined.progress.untold(),
             prompts: Class::named(&joined.keystore_class).is_some_and(Class::asks),
+            manages: Class::named(&joined.keystore_class)
+                .is_some_and(|class| class != Class::OsUnbound),
         }
     }
 }

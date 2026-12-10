@@ -25,6 +25,7 @@ import { teamPrincipalLine } from "@/lib/team/principalLine";
 import { settle } from "@/lib/team/teamNotices";
 import { workspaceLabel } from "@/lib/team/workspaceLabel";
 import { cn } from "@/lib/utils";
+import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 
 /** The host counts mentions up to 100; more reads as "99+". */
 const countText = (count: number) => (count > 99 ? "99+" : String(count));
@@ -53,7 +54,7 @@ function WorkspaceSwitcher({ menu }: { menu?: ReactNode }) {
 					<ChevronsUpDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 				</button>
 			</DropdownMenuTrigger>
-			<DropdownMenuContent align="start" className="min-w-56">
+			<DropdownMenuContent align="start" className={cn(OPAQUE_SURFACE_CLASS, "min-w-56")}>
 				{snapshot.organizations.map((each) => {
 					const mentions = mentionsIn(each.id);
 					return (
@@ -149,7 +150,10 @@ function StartDirectMessage({
 					<Plus aria-hidden="true" />
 				</IconButton>
 			</DropdownMenuTrigger>
-			<DropdownMenuContent align="start" className="max-h-80 min-w-56 overflow-y-auto">
+			<DropdownMenuContent
+				align="start"
+				className={cn(OPAQUE_SURFACE_CLASS, "max-h-80 min-w-56 overflow-y-auto")}
+			>
 				{candidates.map((principal) => (
 					<DropdownMenuItem
 						key={principal.id}

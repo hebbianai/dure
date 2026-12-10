@@ -16,6 +16,7 @@ import type {
 	TeamNotDelivered,
 	TeamNotice,
 	TeamPrincipal,
+	TeamRole,
 	TeamReaction,
 } from "@/lib/team/teamModel";
 
@@ -411,7 +412,14 @@ export function readReplied(value: unknown): TeamReply | TeamRefused {
 	return readReply(record(value)?.reply);
 }
 
-/** People as the device client reads them from the log it followed. */
+const ROLES: Readonly<Record<string, TeamRole>> = {
+	"organization.owner": "owner",
+	"organization.member": "member",
+	"organization.viewer": "viewer",
+};
+
+/** People as the device client reads them from the log it followed, with
+ * their roles there. */
 export function readPeople(value: unknown): readonly TeamPrincipal[] {
 	return each(value, (item) => {
 		const doc = record(item);
@@ -421,13 +429,15 @@ export function readPeople(value: unknown): readonly TeamPrincipal[] {
 			id: doc.principal,
 			name: text(doc.name) ? doc.name : doc.handle,
 			handle: doc.handle,
+			role: (text(doc.role) && ROLES[doc.role]) || "member",
 		};
 	});
 }
 
 /** A device client's error, as the view's notice: the host's refusal by
- * its own reason, a refusal at the system's prompt by why, and anything
- * else by its code. */
+ * its own reason, a refusal at the system's prompt by why, what this app's
+ * own record or rules do not allow by why (`link.spent`, `display_name.digits`,
+ * `another_join`, ...), and anything else by its code. */
 export function readTeamError(value: unknown): TeamRefused {
 	const doc = record(value);
 	if (!doc || !text(doc.code)) return UNREADABLE;
@@ -435,6 +445,9 @@ export function readTeamError(value: unknown): TeamRefused {
 	if (doc.code === "team_unreachable") return { refused: { reason: "unavailable" } };
 	if (doc.code === "team_not_confirmed" && text(doc.because))
 		return { refused: { reason: `presence.${doc.because}` } };
+	if (doc.code === "team_not_allowed" && text(doc.because)) return { refused: { reason: doc.because } };
+	if (doc.code === "team_hosting_failed" && text(doc.because))
+		return { refused: { reason: `hosting.${doc.because}` } };
 	return { refused: { reason: doc.code.replace(/^team_/, "") } };
 }
 

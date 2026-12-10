@@ -6,8 +6,13 @@ import { LogIn, UserPlus } from "lucide-react";
 import type { ReactNode } from "react";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
+import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
-import { useTeamFlows } from "@/components/team/flows/TeamFlowsContext";
+import {
+	useFollowWaiting,
+	useOptionalTeamFlows,
+	useTeamFlows,
+} from "@/components/team/flows/TeamFlowsContext";
 import { TeamCreateDialog } from "@/components/team/flows/TeamCreateDialog";
 import { TeamInviteDialog } from "@/components/team/flows/TeamInviteDialog";
 import { TeamJoinDialog } from "@/components/team/flows/TeamJoinDialog";
@@ -101,6 +106,12 @@ export function TeamFlowsRows() {
 	const { snapshot } = useTeamFlows();
 	const { organization } = useChannelsSelection();
 	const open = useTeamFlowsView((view) => view.open);
+	// Only an owner who manages it has anyone waiting on them there.
+	const owns = snapshot.workspaces.some(
+		(workspace) =>
+			workspace.id === organization?.id && workspace.role === "owner" && workspace.manages,
+	);
+	useFollowWaiting(owns ? organization?.id : undefined);
 	const waiting = organization
 		? (snapshot.waiting.get(organization.id) ?? [])
 		: [];
@@ -191,4 +202,28 @@ export function TeamFlowsDialogs() {
 		default:
 			return null;
 	}
+}
+
+/** The Channels sidebar as the app shows it: with the flows' menu items and
+ * rows once their source is mounted (the team link on, the device client
+ * read), and the pane alone until then. */
+export function TeamChannelsSidebar() {
+	const flows = useOptionalTeamFlows();
+	return flows ? (
+		<TeamChannelsPane menu={<TeamFlowsMenuItems />} rows={<TeamFlowsRows />} />
+	) : (
+		<TeamChannelsPane />
+	);
+}
+
+/** The Channels main area as the app shows it: the workspace start screen
+ * where the flows' source is mounted and no workspace is chosen. */
+export function TeamChannelsMainArea() {
+	return useOptionalTeamFlows() ? <TeamWorkspaceMain /> : <TeamChannelsMain />;
+}
+
+/** The flow dialogs, where the flows' source is mounted: what the Channels
+ * menu and Settings → Workspaces open. */
+export function TeamFlowsDialogsHost() {
+	return useOptionalTeamFlows() ? <TeamFlowsDialogs /> : null;
 }
