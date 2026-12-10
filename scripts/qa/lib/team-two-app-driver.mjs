@@ -271,13 +271,41 @@ function backendSwitches() {
   return found;
 }
 
+/** Opens Settings from the rail's gear, and checks its dialog came. */
+async function openSettings(window) {
+  const gear = `//button[starts-with(@aria-label, 'Settings')]`;
+  await window.click(gear, "Settings");
+  const dialog = "//*[@role='dialog']";
+  const came = await window.waitFor(dialog, "the Settings dialog", 5_000).catch(() => undefined);
+  if (came) return;
+  const focused = await window
+    .call("POST", "/execute/sync", { script: "return document.activeElement && document.activeElement.outerHTML.slice(0, 300)", args: [] })
+    .catch((error) => error.message);
+  log(`${window.who.name}: no Settings dialog after the click; focused: ${focused}`);
+  await window.shot("settings-missing");
+  await window.clickUnhovered(gear, "Settings, by script");
+  await window.waitFor(dialog, "the Settings dialog");
+}
+
 /** Opens a flow from where a fresh app offers it: the Channels tab once it
  * shows, else Settings → Workspaces. */
 async function start(window, words) {
   if (await window.find(button("Channels")).catch(() => undefined)) {
     await window.click(button("Channels"), "the Channels tab");
   } else {
-    await window.click(`//button[starts-with(@aria-label, 'Settings')]`, "Settings");
+    // The team space comes once the app's backend answers, which the app
+    // asks again by itself; until then Settings has no Workspaces page.
+    const deadline = Date.now() + STEP_MS;
+    for (;;) {
+      await openSettings(window);
+      if (await window.waitFor(button("Workspaces"), "Workspaces", 3_000).catch(() => undefined)) break;
+      if (Date.now() > deadline) throw new Error(`${window.who.name}: Settings never offered Workspaces`);
+      await window.call("POST", "/actions", {
+        actions: [{ type: "key", id: "keyboard", actions: [{ type: "keyDown", value: "\uE00C" }, { type: "keyUp", value: "\uE00C" }] }],
+      });
+      log(`${window.who.name}: no team space yet; closed Settings to look again`);
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
     await window.click(button("Workspaces"), "Settings → Workspaces");
   }
   await window.click(buttonContaining(words), words);
@@ -328,18 +356,21 @@ try {
 
   // A channel the invite takes Zoe into.
   await owner.click(button("Create a channel"), "Create a channel");
-  await owner.type(`(//input[@type='text' or not(@type)])[last()]`, "plans", "the channel name");
-  await both("channel-filled", windows);
-  await owner.click(button("Create"), "Create the channel");
-  await owner.waitFor(containing("plans"), "the plans channel");
+  // Named inline in the sidebar, and made on Enter.
+  await owner.type(`(//input[@type='text' or not(@type)])[last()]`, "plans\uE007", "the channel name, then Enter");
+  await owner.waitFor(`//*[not(self::input)][normalize-space(.)='plans' or normalize-space(.)='# plans' or normalize-space(.)='#plans']`, "the plans channel");
 
   // Invite: a member link that takes Zoe into plans.
-  await owner.click(button("Harbor"), "the workspace menu");
-  await owner.click(button("Invite people to Harbor…"), "Invite people");
-  await owner.click(`//label[contains(normalize-space(.), 'plans')]`, "plans in the invite");
+  await owner.click(buttonContaining("Switch workspace"), "the workspace menu");
+  // A menu item counts as shown to WebDriver only once the menu settles:
+  // its words are on the screen, and it is clicked as a script does.
+  await owner.clickUnhovered(`//*[@role='menuitem'][contains(normalize-space(.), 'Invite people to Harbor')]`, "Invite people");
+  const plansChoice = `//*[@role='checkbox'][contains(normalize-space(.), 'plans')]`;
+  await owner.click(plansChoice, "plans in the invite");
+  await owner.waitFor(`${plansChoice}[@aria-checked='true']`, "plans chosen");
   await both("invite-filled", windows);
   await owner.click(button("Make link"), "Make link");
-  const link = await owner.value(field("Invite link"), "the invite link");
+  const link = await owner.value(`//*[@role='dialog']//input[starts-with(@value, 'dure-team:') or @readonly]`, "the invite link");
   if (!link.startsWith("dure-team:")) throw new Error(`not an invite link: ${link}`);
   log(`Ada's app made an invite link of ${link.length} characters`);
   await both("invite-link", windows);
@@ -357,7 +388,11 @@ try {
   await owner.click(buttonContaining("Waiting to join"), "the waiting row");
   await owner.waitFor(containing("Test build · number"), "the owner's test number");
   const ownersNumber = (await owner.text(containing("Test build · number"))).replace(/\D/g, "");
-  const joinersNumber = (await joiner.text(containing("Code "), "the joiner's code")).replace(/\D/g, "");
+  await joiner.waitFor(containing("Read this number to Ada"), "the joiner's number");
+  const joinersScreen = String(await joiner.shown());
+  const joinersNumber = (joinersScreen.match(/Read this number to Ada[\s\S]*?(\d{3}) ?(\d{3})/) ?? [])
+    .slice(1)
+    .join("");
   log(`numbers: Ada's app ${ownersNumber}, Zoe's app ${joinersNumber}`);
   await both("numbers", windows);
   if (!ownersNumber || ownersNumber !== joinersNumber) throw new Error("the two apps show different numbers");
@@ -399,7 +434,7 @@ try {
   // Remove: Ada removes Zoe in Settings → Workspaces.
   const zoesTeam = path.join(zoe.env.DURE_HOME, "team");
   log(`Zoe's team files before the removal: ${JSON.stringify(filesUnder(zoesTeam))}`);
-  await owner.click(`//button[starts-with(@aria-label, 'Settings')]`, "Settings");
+  await openSettings(owner);
   await owner.click(button("Workspaces"), "Workspaces");
   await both("settings", windows);
   await owner.click(`(${containing("Zoe")}/following::button[normalize-space(.)='Remove'])[1]`, "Remove Zoe");
