@@ -512,6 +512,10 @@ impl Organizations {
         if !is_id(id) {
             return Err(RecordError::Invalid("note"));
         }
+        // Never more than is read back.
+        if u64::try_from(body.len()).map_or(true, |len| len > MAX_NOTE_BYTES) {
+            return Err(RecordError::Invalid("note"));
+        }
         let _lock = self.lock(Lock::Write)?;
         let mut file = tempfile::Builder::new()
             .prefix(".note.")
