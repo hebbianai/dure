@@ -1415,16 +1415,16 @@ pub(crate) fn hosting_failed(code: &str) -> TeamError {
         "team_route_unavailable" => "route",
         "team_host_full" => "full",
         "phone_hub_home_copied" => "copied",
-        "phone_hub_not_hosted" | "phone_hub_identity_absent" | "phone_hub_unsupported" => {
-            "not_hosted"
-        }
+        "phone_hub_not_hosted" | "phone_hub_identity_absent" => "not_hosted",
         "phone_hub_identity_broken" => "broken",
         "team_storage_failed" | "phone_hub_storage_failed" | "team_organization_unavailable" => {
             "storage"
         }
         "team_organization_unknown" => "unknown",
         // A backend from before the operation, or one that reads it otherwise.
-        "phone_hub_operation_unknown" | "phone_hub_request_invalid" => "update",
+        "phone_hub_operation_unknown" | "phone_hub_request_invalid" | "phone_hub_unsupported" => {
+            "update"
+        }
         _ => return TeamError::code(UNREACHABLE),
     };
     TeamError {
