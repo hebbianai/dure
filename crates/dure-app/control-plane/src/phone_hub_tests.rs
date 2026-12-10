@@ -98,7 +98,7 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     let relay = relay();
     let service = hosting(dure_home.path()).await;
     let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
-    assert_eq!(status["features"], json!(["host.v1"]));
+    assert_eq!(status["features"], json!(["host.v1", "screen.v1"]));
     assert_eq!(status["home"], "absent");
     assert_eq!(status["ownerChannel"], Value::Null);
 

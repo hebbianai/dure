@@ -10,7 +10,7 @@ import {
 	heldSendersBadge,
 	heldSendersLine,
 } from "@/lib/agents/heldPrompts";
-import { t } from "@/lib/i18n";
+import { messageLang, t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
@@ -168,6 +168,7 @@ function HeldDraftDecision({
 			{draft ? (
 				<blockquote
 					data-slot="held-draft-preview"
+					lang={messageLang(draft.preview)}
 					aria-label={t("agents.heldPrompts.draftLabel")}
 					className="max-h-28 overflow-y-auto rounded-md bg-muted px-2.5 py-2 text-[13px] leading-[18px] whitespace-pre-wrap break-words text-foreground"
 				>

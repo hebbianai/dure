@@ -6,6 +6,7 @@ import {
 	type ContentInline,
 	parseMessageContent,
 } from "@/lib/team/messageContent";
+import { messageLang } from "@/lib/i18n";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { cn } from "@/lib/utils";
 
@@ -124,6 +125,7 @@ export const TeamMessageContent = memo(function TeamMessageContent({
 	return (
 		<div
 			data-selectable
+			lang={messageLang(body)}
 			className={cn(
 				"prose-terminal prose-flush max-w-none min-w-0 break-words text-foreground",
 				className,
