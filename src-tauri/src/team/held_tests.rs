@@ -461,7 +461,7 @@ fn what_a_page_teaches_is_kept_once_before_it_is_shown() {
 #[test]
 fn a_conversation_whose_place_changed_shows_nothing_signed_and_says_why() {
     let organization = Organization::new();
-    let (_host, client) = following(&organization);
+    let (host, client) = following(&organization);
     let kept = &organization.member.kept;
     let general = conversation(ConversationKind::Channel);
     let posted = signed(&organization, &general, organization.head(), 1, "hi", None);
@@ -479,6 +479,24 @@ fn a_conversation_whose_place_changed_shows_nothing_signed_and_says_why() {
     assert!(!checked.conflict && !checked.memory_broken);
     // Nor is anything signed there.
     assert!(client.place_is_held_otherwise(kept, &private).unwrap());
+    // Nor that a message there was removed: a word about a person's message
+    // the memory cannot weigh where it holds the place otherwise.
+    let mut taken = signed(
+        &organization,
+        &private,
+        organization.head(),
+        3,
+        "spam",
+        None,
+    );
+    taken.empty(9, None);
+    // It claims no signature: the log is read on first.
+    host.then(opens(2, super::super::test_host::page(&[])));
+    let checked = client
+        .check_messages(kept, &private, vec![taken], None)
+        .unwrap();
+    assert_eq!(checked.shown, []);
+    assert!(checked.place_conflict);
 }
 
 #[test]
@@ -1601,9 +1619,9 @@ fn a_watch_page_of_top_level_and_thread_messages_keeps_each_in_its_place() {
         .map(|event| match event {
             super::super::reading::ShownEvent::Message { shown, root, .. } => {
                 let body = |shown: &Shown| match shown {
-                    Shown::Signed { message, .. } | Shown::Agent { message } => {
-                        message.body.clone()
-                    }
+                    Shown::Signed { message, .. }
+                    | Shown::Agent { message }
+                    | Shown::Removed { message } => message.body.clone(),
                 };
                 let root = root.as_deref().map(|root| match root {
                     super::super::reading::RootShown::Checked(shown) => body(shown),
@@ -1736,6 +1754,68 @@ fn a_full_memory_with_the_longest_ids_fits_its_base() {
         + gone_bytes * gone_most
         + 4 * 1024;
     assert!(worst < MAX_BASE_BYTES, "{worst} bytes");
+}
+
+/// `shown` as the host leaves it once an owner took it down.
+fn removal(shown: Shown) -> Shown {
+    match shown {
+        Shown::Signed { mut message, .. } => {
+            message.empty(9, None);
+            Shown::Removed { message }
+        }
+        other => other,
+    }
+}
+
+/// The host's word that a message was removed stands over the message held
+/// live there, or where none is held; never over a deletion its author
+/// signed, of a message held at another number or thread, or at a number
+/// another message holds. It teaches the memory nothing.
+#[test]
+fn a_removal_stands_only_over_the_message_held_there_or_where_none_is() {
+    let organization = Organization::new();
+    let key = key_of(&organization);
+    let general = conversation(ConversationKind::Channel);
+    let mut held = Held::default();
+    let of = |seq, client: &str| shown(&organization, &general, seq, client, 0, "x");
+    assert!(admits(&mut held, &key, of(5, "c-live")));
+    assert!(admits(&mut held, &key, of(3, "c-gone")));
+    assert!(admits(
+        &mut held,
+        &key,
+        deleted(shown(&organization, &general, 3, "c-gone", 1, ""))
+    ));
+    let reply = |seq| map(of(seq, "c-reply"), |message| message.thread_root = Some(5));
+    assert!(admits(&mut held, &key, reply(9)));
+    let learned = (held.messages.len(), held.deleted.len());
+
+    // The message held live there, a reply in its thread, and one where
+    // nothing is held.
+    assert!(admits(&mut held, &key, removal(of(5, "c-live"))));
+    assert!(admits(&mut held, &key, removal(reply(9))));
+    assert!(admits(&mut held, &key, removal(of(7, "c-new"))));
+    // Over its author's own deletion; at another number; in a thread; at a
+    // number another message holds; at a number no host gives.
+    assert!(!admits(&mut held, &key, removal(of(3, "c-gone"))));
+    assert!(!admits(&mut held, &key, removal(of(6, "c-live"))));
+    let Shown::Removed { mut message } = removal(of(5, "c-live")) else {
+        panic!("a removal");
+    };
+    message.thread_root = Some(2);
+    assert!(!admits(&mut held, &key, Shown::Removed { message }));
+    assert!(!admits(&mut held, &key, removal(of(5, "c-other"))));
+    assert!(!admits(&mut held, &key, removal(of(0, "c-zero"))));
+    // Naming no device, it can be none held: only where none is.
+    let nameless = |seq| match removal(of(seq, "c-live")) {
+        Shown::Removed { mut message } => {
+            message.device = None;
+            Shown::Removed { message }
+        }
+        other => other,
+    };
+    assert!(!admits(&mut held, &key, nameless(5)));
+    assert!(admits(&mut held, &key, nameless(8)));
+    assert_eq!((held.messages.len(), held.deleted.len()), learned);
 }
 
 #[test]

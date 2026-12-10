@@ -149,8 +149,10 @@ export interface TeamMessage {
 	/** How many replies a top-level message has. */
 	replies: number;
 	/** How this app checked it: a person signed it, or it is an agent's,
-	 * which only the host vouches for. Absent where nothing was checked. */
-	shownAs?: "signed" | "agent";
+	 * which only the host vouches for, or the host says it was removed (an
+	 * owner's take-down), its word unverified: nothing of it is shown, no one
+	 * is named, and nothing is done to it. Absent where nothing was checked. */
+	shownAs?: "signed" | "agent" | "removed";
 	reactions?: readonly TeamReaction[];
 	attachments?: readonly TeamAttachment[];
 	notDelivered?: readonly TeamNotDelivered[];

@@ -140,7 +140,9 @@ impl Change {
 /// The message a verdict shows.
 fn shown_message(shown: &Shown) -> &Message {
     match shown {
-        Shown::Signed { message, .. } | Shown::Agent { message } => message,
+        Shown::Signed { message, .. } | Shown::Agent { message } | Shown::Removed { message } => {
+            message
+        }
     }
 }
 
@@ -162,11 +164,12 @@ pub struct MessagesRead {
 /// The message a thread's replies were checked under.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RootShown {
-    /// Checked as a message of the timeline: a person's signed, or an
-    /// agent's.
+    /// Checked as a message of the timeline: a person's signed, an agent's,
+    /// or one the host says was removed, which names no one.
     Checked(Box<Shown>),
-    /// It does not verify, or is deleted: its replies are its authors', and
-    /// it shows only as whose message it was, and where.
+    /// It does not verify, or the memory does not let it show: its replies
+    /// are their authors', and it shows only as whose message it was, and
+    /// where.
     Unverified { seq: u64, author: PrincipalId },
 }
 
@@ -779,6 +782,9 @@ impl DeviceClient {
                 *used = now;
                 if same_place(held, conversation) {
                     held.name = listed_name(conversation);
+                    // What retention took only grows: below it, a thread's
+                    // first message left empty is its mark, not a take-down.
+                    held.purged_through = held.purged_through.max(conversation.purged_through);
                 } else {
                     conflicting.push(conversation.id.clone());
                 }
