@@ -364,3 +364,45 @@ fn starting_over_remembers_the_identity_it_set_aside() {
     fs::write(&retired, b"{").unwrap();
     assert!(home.retired(&lock).is_empty());
 }
+
+/// Starting over a home that is a link to another channel's home, or a copy
+/// of one, sets it aside and remembers nothing of its identity: this home
+/// never hosted it. The other home is left as it is.
+#[test]
+fn starting_over_remembers_nothing_of_a_home_it_did_not_install() {
+    let other = tempfile::tempdir().unwrap();
+    let theirs = HubHome::in_dure_home(other.path());
+    let their_lock = theirs.lock_host().unwrap();
+    theirs.create(&their_lock, "beta").unwrap();
+    let their_certificate = fs::read(theirs.directory().join(CERTIFICATE_FILE)).unwrap();
+
+    // A link to it: not a home of its own.
+    let linked = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(linked.path());
+    let lock = home.lock_host().unwrap();
+    std::os::unix::fs::symlink(theirs.directory(), home.directory()).unwrap();
+    assert!(matches!(home.state(&lock), HomeState::Broken(_)));
+    home.start_over(&lock, "stable").unwrap();
+    assert!(home.retired(&lock).is_empty());
+    assert!(matches!(home.state(&lock), HomeState::Hosted(_)));
+    assert_eq!(
+        fs::read(theirs.directory().join(CERTIFICATE_FILE)).unwrap(),
+        their_certificate
+    );
+    assert!(matches!(theirs.state(&their_lock), HomeState::Hosted(_)));
+
+    // A copy of it without its key: its record names the home it came from.
+    let copied = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(copied.path());
+    let lock = home.lock_host().unwrap();
+    fs::create_dir(home.directory()).unwrap();
+    fs::set_permissions(home.directory(), fs::Permissions::from_mode(0o700)).unwrap();
+    for file in [CERTIFICATE_FILE, SERVER_ID, DEVICES, RECORD] {
+        let to = home.directory().join(file);
+        fs::copy(theirs.directory().join(file), &to).unwrap();
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(matches!(home.state(&lock), HomeState::Broken(_)));
+    home.start_over(&lock, "stable").unwrap();
+    assert!(home.retired(&lock).is_empty());
+}

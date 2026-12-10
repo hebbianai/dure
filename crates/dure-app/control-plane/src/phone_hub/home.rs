@@ -285,8 +285,10 @@ impl HubHome {
     /// Set a broken home aside and begin a new one. What is left of the old one
     /// stays readable beside it: nothing is deleted. Its phones have to pair
     /// again, since nothing here can prove to them that this is the same hub.
-    /// The identity set aside is remembered as retired here, when its
-    /// certificate can still be read; its key need not be.
+    /// The identity set aside is remembered as retired here when this home
+    /// installed it there (`installed_fingerprint`); its key need not be
+    /// readable. A home that is a link to another, or a copy of one, proves
+    /// nothing, and nothing is remembered of it.
     pub(crate) fn start_over(
         &self,
         lock: &HostLock,
@@ -298,17 +300,17 @@ impl HubHome {
             .ok_or(ControlPlaneError::Invalid(
                 "no name is left for the broken home",
             ))?;
-        let retiring = private_record::read(&self.directory().join(CERTIFICATE_FILE))
-            .ok()
-            .flatten()
-            .filter(|der| !der.is_empty())
-            .map(|der| identity::fingerprint_of_der(&der));
+        let retiring = installed_fingerprint(&self.directory());
         fs::rename(self.directory(), aside)?;
         // Only once it no longer runs here: a retired identity's foundings
-        // may be forgotten on this computer at once.
-        let retired = retiring.map_or(Ok(()), |fingerprint| self.retire(lock, fingerprint));
-        self.create(lock, owner_channel)?;
-        retired
+        // may be forgotten on this computer at once. One not remembered is
+        // only not proven, and the new home is made all the same.
+        if let Some(fingerprint) = retiring
+            && let Err(error) = self.retire(lock, fingerprint)
+        {
+            eprintln!("[phone-hub] Could not remember the identity set aside: {error}");
+        }
+        self.create(lock, owner_channel)
     }
 
     /// The fingerprints of the identities Start over set aside here, oldest
@@ -441,6 +443,27 @@ fn open(directory: &Path) -> Result<HostedIdentity, String> {
         record: record.filter(|_| !copied),
         copied,
     })
+}
+
+/// The fingerprint of the identity in `directory` when this home installed
+/// it there: a real owner-only directory, not a link, whose record names
+/// this very directory, and a certificate that can be read; its key need
+/// not be. Nothing otherwise: a link to another home, or a copy of one,
+/// proves nothing.
+fn installed_fingerprint(directory: &Path) -> Option<String> {
+    crate::assert_owner_directory(directory).ok()?;
+    let record = private_record::read(&directory.join(RECORD))
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<HostRecord>(&bytes).ok())
+        .filter(|record| record.hub_autostart_version == HOST_RECORD_VERSION)?;
+    let der = private_record::read(&directory.join(CERTIFICATE_FILE))
+        .ok()
+        .flatten()
+        .filter(|der| !der.is_empty())?;
+    // Still the same directory, and still not a link, after the reads.
+    crate::assert_owner_directory(directory).ok()?;
+    (record.home == home_identity(directory).ok()?).then(|| identity::fingerprint_of_der(&der))
 }
 
 fn home_identity(directory: &Path) -> Result<HomeIdentity, ControlPlaneError> {
