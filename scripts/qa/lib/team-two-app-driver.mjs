@@ -179,6 +179,31 @@ class Window {
     log(`${this.who.name}: typed into ${what ?? xpath}`);
   }
 
+  /** Clicks what shows only on hover, as a person's pointer would reach it:
+   * the first match, shown or not, clicked by script. */
+  async clickUnhovered(xpath, what) {
+    const deadline = Date.now() + STEP_MS;
+    for (;;) {
+      const found = await this.call("POST", "/elements", { using: "xpath", value: xpath }).catch(() => []);
+      if (found.length > 0) {
+        await this.call("POST", "/execute/sync", { script: "arguments[0].click()", args: [found[0]] });
+        log(`${this.who.name}: clicked ${what} (shown on hover)`);
+        return;
+      }
+      if (Date.now() > deadline) throw new Error(`${this.who.name}: timed out waiting for ${what}`);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+
+  async gone(xpath, what) {
+    const deadline = Date.now() + STEP_MS;
+    while (await this.find(xpath).catch(() => undefined)) {
+      if (Date.now() > deadline) throw new Error(`${this.who.name}: ${what} still shows`);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    log(`${this.who.name}: ${what} no longer shows`);
+  }
+
   async value(xpath, what) {
     const element = await this.waitFor(xpath, what);
     return this.call("GET", `/element/${element}/property/value`);
@@ -355,6 +380,21 @@ try {
     await window.waitFor(containing("hello from Zoe"), "Zoe's message");
   }
   await both("chat", windows);
+
+  // Take down: Ada takes Zoe's message down from its actions, and neither
+  // app shows its words any more; Ada's own stays.
+  const takeDown = "@title='Take down…' or @aria-label='Take down…'";
+  await owner.clickUnhovered(
+    `(${containing("hello from Zoe")}/ancestor::*[.//button[${takeDown}]][1]//button[${takeDown}])[1]`,
+    "Take down… on Zoe's message",
+  );
+  await both("take-down-question", windows);
+  await owner.click(button("Take down"), "Take down");
+  for (const window of windows) {
+    await window.gone(containing("hello from Zoe"), "Zoe's message");
+    await window.waitFor(containing("hello from Ada"), "Ada's message");
+  }
+  await both("taken-down", windows);
 
   // Remove: Ada removes Zoe in Settings → Workspaces.
   const zoesTeam = path.join(zoe.env.DURE_HOME, "team");
