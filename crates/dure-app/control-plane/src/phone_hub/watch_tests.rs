@@ -21,6 +21,7 @@ use dure_hub_protocol::conversation::{
     HubConversationTranscriptResult,
 };
 use dure_hub_protocol::push::{ApnsEnvironment, PushLanguage, PushPreference, PushSubscription};
+use dure_phone_hub::alerts::AlertRules;
 use dure_phone_hub::catalog::{HubCatalog, HubCatalogEntry};
 use dure_phone_hub::conversation::{
     ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
@@ -228,6 +229,23 @@ impl Watched {
 
     fn record(&self) -> PathBuf {
         self.home.path().join("phone-hub").join("alerts.json")
+    }
+
+    /// Once the record says whether the person wants the finished turns of
+    /// managed agents.
+    async fn rule_recorded(&self, managed_agent_done: bool) {
+        for _ in 0..200 {
+            let record = std::fs::read(self.record())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            if record
+                .is_some_and(|record| record["rules"]["managed_agent_done"] == managed_agent_done)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the record never had the rule {managed_agent_done}");
     }
 
     fn later(&self, by: Duration) {
@@ -1066,6 +1084,93 @@ async fn what_the_rules_held_back_is_not_announced_after_a_crash() {
     );
 }
 
+/// The person's rule for the finished turns of managed agents is the
+/// screen's to tell (design 7.4). Until a screen does, it is off: a managed
+/// agent's finished turn is held and heard, not sent. Once the screen turns
+/// it on, the next one is sent, also after the screen left. A muted agent
+/// and a dispatched worker stay held either way.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screen_tells_the_hub_the_persons_rule_for_managed_agents() {
+    let mut watched = Watched::new().await;
+    for name in ["lead", "managed", "muted", "worker"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    let store = &watched.hosts.state.store;
+    store
+        .put_agent_manager_choices(&[AgentManagerChoiceRecordV1 {
+            schema_version: 1,
+            agent_id: AgentIdV1::new("managed").unwrap(),
+            manager_choice: AgentManagerChoiceV1::Agent(AgentIdV1::new("lead").unwrap()),
+            updated_at_ms: 4,
+        }])
+        .await
+        .unwrap();
+    launch_worker_in(store, "worker-session", "worker-workspace").await;
+    let kept = watched.hosts.state.phone_hub.kept_layout().await.unwrap();
+    kept.publish(SidebarLayout {
+        placements: [(
+            "muted-session".to_owned(),
+            SessionPlacement {
+                desktop: "Workspace".into(),
+                project: "dure".into(),
+                title: "Muted".into(),
+                order: 0,
+                branch: None,
+                presentation: Some(SessionPresentation {
+                    agent_id: Some("muted".into()),
+                    notifications_muted: Some(true),
+                    ..SessionPresentation::default()
+                }),
+            },
+        )]
+        .into(),
+        desktop_order: vec!["Workspace".into()],
+        ..SidebarLayout::default()
+    });
+    kept.screen_left();
+    let ruled = ["managed", "muted", "worker"];
+    let owner = watched.alerting().owner;
+
+    for name in ruled {
+        watched.hosts.show(name, state("e1", 1, None));
+    }
+    assert_eq!(watched.pass().await, []);
+    assert_eq!(
+        owner.heard("managed-session").map(|heard| heard.turns),
+        Some(1)
+    );
+    assert!(!owner.was_sent("hmux:managed-session:e1:turn:1"));
+
+    let screen = watched.attach_screen().await;
+    screen.publish_alert_rules(AlertRules {
+        managed_agent_done: true,
+    });
+    watched.rule_recorded(true).await;
+    for name in ruled {
+        watched.hosts.show(name, state("e1", 2, None));
+    }
+    assert_eq!(
+        watched.pass().await,
+        [alert("done", "managed", "e1:turn:2")]
+    );
+
+    drop(screen);
+    for _ in 0..200 {
+        if !watched.alerting().screen.attached() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!watched.alerting().screen.attached());
+    for name in ruled {
+        watched.hosts.show(name, state("e1", 3, None));
+    }
+    assert_eq!(
+        watched.pass().await,
+        [alert("done", "managed", "e1:turn:3")]
+    );
+}
+
 /// An approval's ids ride its alert only when the Host holds its request
 /// with both Allow once and Deny; a reply rides a finished turn only while
 /// the agent is idle with nothing raised.
@@ -1488,6 +1593,78 @@ async fn the_screens_sign_in_alert_goes_out_while_the_watch_still_waits() {
     assert_eq!(watched.pass().await, []);
 }
 
+/// What the loop did with the watch it reads for.
+#[derive(Debug, PartialEq)]
+enum Did {
+    /// It ended a pass, or a read between two passes the watch took.
+    Finished,
+    /// It offered the watch a read between two passes, and the watch sat it
+    /// out.
+    SatOut(Between),
+}
+
+/// The watch, telling a test what the loop does with it, so the test waits
+/// for that rather than for time.
+struct Observed<'a> {
+    watch: &'a mut AlertWatch,
+    did: tokio::sync::mpsc::UnboundedSender<Did>,
+}
+
+impl Observed<'_> {
+    /// What the loop does next. Long enough for any load: it only ends a
+    /// test that would otherwise hang.
+    async fn next(did: &mut tokio::sync::mpsc::UnboundedReceiver<Did>) -> Did {
+        tokio::time::timeout(Duration::from_secs(60), did.recv())
+            .await
+            .expect("the loop did nothing")
+            .unwrap()
+    }
+}
+
+impl HostReader for Observed<'_> {
+    fn widens(&mut self, state: &ServiceState) -> bool {
+        self.watch.widens(state)
+    }
+
+    fn wants(
+        &mut self,
+        state: &ServiceState,
+        agent: &NativeTerminalAgentV1,
+        authority: Option<&AgentCheckpointBindingAuthorityV1>,
+    ) -> bool {
+        self.watch.wants(state, agent, authority)
+    }
+
+    fn unread(&mut self, state: &ServiceState, agent: &NativeTerminalAgentV1) {
+        self.watch.unread(state, agent);
+    }
+
+    fn read(&mut self, state: &ServiceState, reading: &HostReading) {
+        self.watch.read(state, reading);
+    }
+
+    fn finish(&mut self, complete: bool) {
+        self.watch.finish(complete);
+        let _ = self.did.send(Did::Finished);
+    }
+
+    fn reads_between(&mut self, state: &ServiceState, between: Between) -> bool {
+        let reads = self.watch.reads_between(state, between);
+        if !reads {
+            let _ = self.did.send(Did::SatOut(between));
+        }
+        reads
+    }
+
+    fn acts_on(&self, reading: &HostReading) -> bool {
+        self.watch.acts_on(reading)
+    }
+
+    fn reads_working(&self) -> bool {
+        self.watch.reads_working()
+    }
+}
+
 /// A nudge that comes while the watch still raises what the loop's last pass
 /// read waits, and the loop reads it as soon as the watch caught up, not with
 /// the next pass.
@@ -1510,30 +1687,23 @@ async fn a_nudge_that_waited_for_the_watch_is_read_once_it_caught_up() {
         pass,
         ..
     } = &mut watched;
-    let mut readers = [watch as &mut dyn HostReader];
+    let (did, mut done) = tokio::sync::mpsc::unbounded_channel();
+    let mut observed = Observed { watch, did };
+    let mut readers = [&mut observed as &mut dyn HostReader];
     let reading = pass.keep_reading(&hosts.state, &mut readers, &nudges);
-    let probed = async || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        loop {
-            let probes = hosts.probes();
-            if !probes.is_empty() {
-                return probes;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "nothing was read in time"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    };
     let checks = async {
         // The loop's first pass reads both, and a's alert waits to be sent.
-        assert_eq!(probed().await, [["a", "b"]]);
+        assert_eq!(Observed::next(&mut done).await, Did::Finished);
+        assert_eq!(hosts.probes(), [["a", "b"]]);
         nudges.nudge("b-session");
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            Observed::next(&mut done).await,
+            Did::SatOut(Between::Nudged)
+        );
         assert_eq!(hosts.probes(), Vec::<Vec<String>>::new());
         open.send(()).unwrap();
-        assert_eq!(probed().await, [["b"]]);
+        assert_eq!(Observed::next(&mut done).await, Did::Finished);
+        assert_eq!(hosts.probes(), [["b"]]);
     };
     tokio::select! {
         () = reading => unreachable!("the loop reads until it is dropped"),

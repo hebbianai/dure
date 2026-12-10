@@ -2326,6 +2326,7 @@ pub fn run() {
             remote_hmux::remote_hmux_initial_agent_prompt,
             hub::commands::hub_remote_git_status,
             hub::commands::hub_publish_launch_offer,
+            hub::commands::hub_publish_alert_rules,
             hub::commands::hub_start_agent_result,
             hub::commands::hub_session_account_result,
             hub::commands::hub_agent_setting_result,
