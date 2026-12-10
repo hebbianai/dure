@@ -9,7 +9,7 @@ use dure_phone_hub::catalog::HubCatalogEntry;
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::identity;
 use dure_phone_hub::layout::SidebarLayout;
-use dure_phone_hub::push::{PushHttp, SignedRequest, Unreachable};
+use dure_phone_hub::push::{Answer, PushHttp, SignedRequest, Unreachable};
 use dure_phone_hub::screen_link::{
     self,
     screen::{AttachError, Attachment},
@@ -101,6 +101,8 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     assert_eq!(status["features"], json!(["host.v1", "screen.v1"]));
     assert_eq!(status["home"], "absent");
     assert_eq!(status["ownerChannel"], Value::Null);
+    // A backend the CLI started reads no push service from its environment.
+    assert_eq!(status["pushService"], "none");
 
     let status = turn_on(&service, &relay).await;
     assert_eq!(status["home"], "hosted");
@@ -318,7 +320,7 @@ impl RecordedPush {
 }
 
 impl PushHttp for RecordedPush {
-    fn post(&self, _: &reqwest::Url, request: &SignedRequest) -> Result<u16, Unreachable> {
+    fn post(&self, _: &reqwest::Url, request: &SignedRequest) -> Result<Answer, Unreachable> {
         use base64::Engine as _;
         let request = serde_json::to_value(request).unwrap();
         let message = base64::engine::general_purpose::STANDARD
@@ -331,7 +333,11 @@ impl PushHttp for RecordedPush {
             to: message["subscription"]["token"].as_str().unwrap().into(),
             event,
         });
-        if registering { Ok(200) } else { (self.send)() }
+        if registering {
+            Ok(Answer::from(200))
+        } else {
+            (self.send)().map(Answer::from)
+        }
     }
 }
 
@@ -401,8 +407,16 @@ async fn alerts_reach_the_phones_that_accept_them_until_they_are_revoked() {
     });
     assert_eq!(push.take(), registered, "each phone was registered once");
 
+    let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(status["pushService"], "configured");
     operation(&service, ALERT, done("1")).await;
     assert_eq!(push.take(), [alerted("aa", "1")]);
+    operation(&service, ALERT, done("1")).await;
+    assert_eq!(
+        push.take(),
+        [],
+        "an episode the app sends twice goes out once"
+    );
 
     operation(
         &service,
@@ -444,20 +458,96 @@ async fn a_push_service_that_fails_keeps_every_subscription() {
     phone_with_alerts(&service, "aa", PushPreference::All).await;
     push.take();
 
-    for failing in [Ok(429), Ok(403), Ok(500), Ok(503), Err(Unreachable)] {
+    for (episode, failing) in [Ok(429), Ok(403), Ok(500), Ok(503), Err(Unreachable)]
+        .into_iter()
+        .enumerate()
+    {
+        let (failed_episode, next_episode) = (format!("{episode}-a"), format!("{episode}-b"));
         *answer.lock().unwrap() = failing;
-        let failed = service.dispatch(ALERT, &done("1")).await.unwrap_err();
+        let failed = service
+            .dispatch(ALERT, &done(&failed_episode))
+            .await
+            .unwrap_err();
         assert!(
             failed.code.starts_with("phone_hub_alert_failed"),
             "{failing:?}: {}",
             failed.code
         );
-        assert_eq!(push.take(), [alerted("aa", "1")], "{failing:?}");
+        assert_eq!(push.take(), [alerted("aa", &failed_episode)], "{failing:?}");
         *answer.lock().unwrap() = Ok(202);
-        operation(&service, ALERT, done("2")).await;
-        assert_eq!(push.take(), [alerted("aa", "2")], "after {failing:?}");
+        operation(&service, ALERT, done(&next_episode)).await;
+        assert_eq!(
+            push.take(),
+            [alerted("aa", &next_episode)],
+            "after {failing:?}"
+        );
     }
     service.shutdown().await;
+}
+
+/// What a home sent stays with that home: after starting over, an episode
+/// goes out again, from the new identity to the phones paired with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_over_begins_with_nothing_sent() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let (push, service) = RecordedPush::answering(|| Ok(202));
+    let service = hosting_on_relay(dure_home.path(), service).await;
+    phone_with_alerts(&service, "aa", PushPreference::All).await;
+    operation(&service, ALERT, done("1")).await;
+    assert_eq!(push.take().len(), 2, "registered, then alerted");
+
+    std::fs::remove_file(dure_home.path().join("phone-hub/hub-certificate-key.der")).unwrap();
+    operation(
+        &service,
+        START_OVER,
+        json!({ "schemaVersion": 1, "ownerChannel": "stable" }),
+    )
+    .await;
+    turn_on(&service, &relay()).await;
+    phone_with_alerts(&service, "bb", PushPreference::All).await;
+    push.take();
+    operation(&service, ALERT, done("1")).await;
+    assert_eq!(push.take(), [alerted("bb", "1")]);
+    service.shutdown().await;
+}
+
+/// The alert record is the lock holder's. A send the old backend was still
+/// making when it let the lock go writes nothing over what the next backend
+/// recorded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_that_outlives_its_host_writes_nothing() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let (reached, sending) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    let (_, first_push) = RecordedPush::answering(move || {
+        let _ = reached.send(());
+        let _ = released
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10));
+        Ok(202)
+    });
+    let first = Arc::new(hosting_on_relay(dure_home.path(), first_push).await);
+    phone_with_alerts(&first, "aa", PushPreference::All).await;
+    let late = tokio::spawn({
+        let first = Arc::clone(&first);
+        async move { first.dispatch(ALERT, &done("1")).await }
+    });
+    tokio::task::spawn_blocking(move || sending.recv_timeout(Duration::from_secs(10)))
+        .await
+        .unwrap()
+        .expect("the old backend's alert reached the service");
+    first.shutdown().await;
+
+    let (_, next_push) = RecordedPush::answering(|| Ok(202));
+    let next = hosting_on_relay(dure_home.path(), next_push).await;
+    operation(&next, ALERT, done("2")).await;
+    release.send(()).unwrap();
+    late.await.unwrap().unwrap();
+    let record = std::fs::read_to_string(dure_home.path().join("phone-hub/alerts.json")).unwrap();
+    assert!(record.contains("turn:2"), "{record}");
+    next.shutdown().await;
 }
 
 /// The hub's state is not held while an alert goes out, so a phone can be
