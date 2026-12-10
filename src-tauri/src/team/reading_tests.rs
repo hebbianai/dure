@@ -884,3 +884,60 @@ fn who_is_in_a_conversation_is_asked_with_its_feature_and_cut_to_the_limit() {
     assert_eq!(read.members, [member("prn-mina"), member("prn-theo")]);
     assert_eq!(read.next, Some(PrincipalId::new("prn-theo").unwrap()));
 }
+
+/// A host's page of who is in a conversation that does not go on from where
+/// it was asked is no answer: a window that pages on would ask for ever, or
+/// list someone twice.
+#[test]
+fn a_page_of_members_that_does_not_go_on_is_no_answer() {
+    use dure_team::host::{ChannelMember, ChannelMembersPage};
+    use dure_team::id::RoleName;
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let id = |id: &str| PrincipalId::new(id).unwrap();
+    let member = |principal: &str| ChannelMember {
+        principal: id(principal),
+        roles: vec![RoleName::new("conversation.member").unwrap()],
+    };
+    let page = |members: &[&str], next: Option<&str>| ChannelMembersPage {
+        members: members.iter().map(|principal| member(principal)).collect(),
+        next: next.map(id),
+    };
+    let mina = Some(id("prn-mina"));
+    for (after, served) in [
+        // Its next is where it was asked from.
+        (mina.clone(), page(&[], Some("prn-mina"))),
+        // Out of order.
+        (None, page(&["prn-theo", "prn-mina"], None)),
+        // Twice.
+        (None, page(&["prn-mina", "prn-mina"], None)),
+        // At or before where it was asked from.
+        (mina.clone(), page(&["prn-mina"], None)),
+        (Some(id("prn-theo")), page(&["prn-mina"], None)),
+        // Its next before its last member.
+        (None, page(&["prn-mina", "prn-theo"], Some("prn-mina"))),
+    ] {
+        host.then(opens(3, answered(Answer::ChannelMembers(served.clone()))));
+        let read = client.channel_members(kept, &general.id, after.clone(), 50);
+        assert_eq!(
+            read.map(|read| read.document).unwrap_err().error,
+            ClientError::Frame,
+            "{after:?} {served:?}"
+        );
+    }
+    // A page that goes on, with or without members, is one.
+    for (after, served) in [
+        (mina.clone(), page(&["prn-theo"], Some("prn-zoe"))),
+        (mina.clone(), page(&[], Some("prn-theo"))),
+        (None, page(&["prn-mina", "prn-theo"], Some("prn-theo"))),
+        (None, page(&[], None)),
+    ] {
+        host.then(opens(3, answered(Answer::ChannelMembers(served.clone()))));
+        let read = client
+            .channel_members(kept, &general.id, after, 50)
+            .unwrap();
+        assert_eq!(read.document, served);
+    }
+}

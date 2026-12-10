@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use dure_team::conversation::{check_called, Conversation, Message, Range};
 use dure_team::host::{
-    Answer, ChannelMembersPage, Event, Listed, MessagePage, Query, MAX_PAGE_ITEMS,
+    Answer, ChannelMember, ChannelMembersPage, Event, Listed, MessagePage, Query, MAX_PAGE_ITEMS,
 };
 use dure_team::id::{Action, PrincipalId, ResourceId};
 use dure_team::resource::ResourceRef;
@@ -241,11 +241,17 @@ impl DeviceClient {
         self.conversation(kept, conversation)?;
         let query = Query::ChannelMembers {
             conversation: conversation.clone(),
-            after,
+            after: after.clone(),
             limit: most(limit),
         };
         let answered = self.query::<Answer>(kept, &[MEMBERS], &query)?;
         match answered.document {
+            // A page that does not go on from where it was asked is no
+            // answer: a window that pages while `next` is set would ask for
+            // ever, or list someone twice.
+            Answer::ChannelMembers(page) if !goes_on(after.as_ref(), &page) => {
+                Err(not_an_answer(answered.key_use))
+            }
             Answer::ChannelMembers(ChannelMembersPage { mut members, next }) => {
                 // After a cut, the next page starts after the last one kept.
                 let next = match cut(&mut members, limit, Keep::Oldest) {
@@ -910,6 +916,24 @@ pub(super) fn told_too(failed: Failed, said: Use) -> Failed {
 }
 
 /// An answer of another kind than the one asked for.
+/// Whether a page of who is in a conversation goes on from `after`: each
+/// member after the one before and after `after`, and its `next`, when it has
+/// one, past `after` and not before its last member.
+fn goes_on(after: Option<&PrincipalId>, page: &ChannelMembersPage) -> bool {
+    let mut last = after;
+    for ChannelMember { principal, .. } in &page.members {
+        if last.is_some_and(|last| principal <= last) {
+            return false;
+        }
+        last = Some(principal);
+    }
+    page.next.as_ref().is_none_or(|next| {
+        let past = |earlier: Option<&PrincipalId>| earlier.is_none_or(|earlier| next > earlier);
+        let last = page.members.last().map(|member| &member.principal);
+        past(after) && last.is_none_or(|last| next >= last)
+    })
+}
+
 fn not_an_answer(key_use: Use) -> Failed {
     Failed {
         error: ClientError::Frame,
