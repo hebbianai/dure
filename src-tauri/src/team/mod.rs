@@ -14,13 +14,14 @@ pub(crate) mod commands;
 mod held;
 #[cfg(test)]
 mod e2e_tests;
-mod hosting;
+pub(crate) mod hosting;
 mod join;
 mod join_record;
 mod keys;
 mod keystore;
 mod management;
 mod membership;
+mod membership_changes;
 mod messages;
 mod pending;
 mod presence;

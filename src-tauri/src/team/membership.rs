@@ -569,6 +569,18 @@ impl DeviceClient {
         Ok(followed)
     }
 
+    /// The organization is gone for this device by the person's own doing:
+    /// they left it, or deleted the one this computer hosted. It goes as a
+    /// removal the log shows goes, with what the log this app followed saw.
+    pub(super) fn gone(&self, kept: &Kept) -> Result<(), Failed> {
+        let followed = lock(&self.home.logs).get(kept.id()).cloned();
+        let seen = match followed {
+            Some(followed) => lock(&followed).log.seen().clone(),
+            None => kept.joined().progress.seen.clone(),
+        };
+        self.drop_organization(kept, seen)
+    }
+
     /// The organization is gone for this device. The decision and what the
     /// reading that made it saw are sealed in one write, before anything is
     /// dropped; then the record drops its keys and itself.

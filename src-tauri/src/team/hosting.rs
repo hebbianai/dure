@@ -55,7 +55,7 @@ pub(crate) enum NotFounded {
     Seal(ClientError),
     Late,
     /// This app could not keep its record or keys.
-    Kept(ClientError),
+    Kept,
     /// The hub's answer could not be read.
     Answer,
 }
@@ -98,7 +98,7 @@ pub(crate) fn found(
     let keys = client
         .organizations
         .new_keys()
-        .map_err(|error| NotFounded::Kept(error.into()))?;
+        .map_err(|_| NotFounded::Kept)?;
     let started = Instant::now();
     let created = hub.team_create(&json!({
         "schemaVersion": 1,
@@ -110,7 +110,7 @@ pub(crate) fn found(
         "deviceKind": founding.device_kind,
         "keystoreClass": keys.class(),
     }));
-    let created = match created.and_then(|answer| refused_or(answer)) {
+    let created = match created.and_then(refused_or) {
         Ok(answer) => answer,
         Err(error) => {
             let _ = keys.forget();
@@ -152,9 +152,9 @@ pub(crate) fn found(
     };
     let kept = match client.organizations.add(joined) {
         Ok(kept) => kept,
-        Err(error) => {
+        Err(_) => {
             undo(None, keys);
-            return Err(NotFounded::Kept(error.into()));
+            return Err(NotFounded::Kept);
         }
     };
     // The one judgment on no followed log: an organization not sealed yet has
@@ -198,7 +198,7 @@ pub(crate) fn found(
         "command": command,
         "attestation": attested.attestation,
     }));
-    match sealed.and_then(|answer| refused_or(answer)) {
+    match sealed.and_then(refused_or) {
         Ok(_) => Ok(kept),
         Err(error) => {
             undo(Some(&kept), keys);

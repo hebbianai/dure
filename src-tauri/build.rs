@@ -165,6 +165,8 @@ fn main() {
             "confirm_match",
             "cancel_join",
             "dismiss_join",
+            "remove_member",
+            "leave",
         ])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
     tauri_build::try_build(

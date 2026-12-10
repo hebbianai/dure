@@ -141,6 +141,51 @@ struct Revoked {
     revoked: bool,
 }
 
+/// The hub's team operations as the team space founds and seals through
+/// them: each blocks on the hub, so call it off the async runtime.
+pub(crate) struct BackendHosting(pub BackendHub);
+
+impl BackendHosting {
+    fn ask(
+        &self,
+        operation: &'static str,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value, crate::team::hosting::HostingError> {
+        tauri::async_runtime::block_on(self.0.team(operation, request)).map_err(|error| {
+            crate::team::hosting::HostingError::Hub(
+                error.code().unwrap_or("phone_hub_failed").to_string(),
+            )
+        })
+    }
+}
+
+impl crate::team::hosting::HostingHub for BackendHosting {
+    fn team_create(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<serde_json::Value, crate::team::hosting::HostingError> {
+        self.ask("phone_hub.team_create", request.clone())
+    }
+
+    fn team_seal(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<serde_json::Value, crate::team::hosting::HostingError> {
+        self.ask("phone_hub.team_seal", request.clone())
+    }
+
+    fn team_delete(
+        &self,
+        organization: &dure_team::id::OrgId,
+    ) -> Result<(), crate::team::hosting::HostingError> {
+        self.ask(
+            "phone_hub.team_delete",
+            json!({ "schemaVersion": 1, "organizationId": organization }),
+        )
+        .map(drop)
+    }
+}
+
 /// The phone hub of this computer's Dure backend.
 pub struct BackendHub<R = LocalBackend> {
     requests: R,
@@ -237,6 +282,16 @@ impl<R: PhoneHubRequests> BackendHub<R> {
             .call::<Listed>("phone_hub.team_list", json!({}))
             .await?
             .organizations)
+    }
+
+    /// A team operation of the hub's (`phone_hub.team_*`), as the hub answers
+    /// it: the answer, or the core's refusal inside it.
+    pub async fn team(
+        &self,
+        operation: &'static str,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value, BackendHubError> {
+        self.call(operation, request).await
     }
 
     /// The paired phones. A home without an identity has none.

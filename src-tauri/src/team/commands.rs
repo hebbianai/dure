@@ -39,7 +39,7 @@ use super::lock;
 use super::management::NotManaged;
 use super::membership::{revocation, Reading};
 use super::messages::{Shown, Target};
-use super::pending::{command_of, Unsent};
+use super::pending::{command_of, fresh_client_id, Unsent};
 use super::presence::{self, PresenceError, Request};
 use super::reading::{
     most_telling, Change, ConversationsRead, MessagesRead, RootShown, ShownEvent,
@@ -51,6 +51,8 @@ use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
 mod join_commands;
 #[path = "joiner_commands.rs"]
 mod joiner_commands;
+#[path = "membership_commands.rs"]
+mod membership_commands;
 
 /// The plugin's name.
 pub(crate) const NAME: &str = "team";
@@ -484,6 +486,22 @@ pub struct TeamError {
 }
 
 impl TeamError {
+    /// The host, or this computer's hub, could not be reached.
+    pub(crate) fn unreachable() -> Self {
+        Self::code(UNREACHABLE)
+    }
+
+    /// The hub refused, with the core's refusal it answered (shown as any
+    /// refusal is), when it reads as one.
+    pub(crate) fn refused_by_hub(refusal: &Value) -> Self {
+        Self {
+            refusal: serde_json::from_value::<Refusal>(refusal.clone())
+                .ok()
+                .map(|refusal| shown(&refusal)),
+            ..Self::code(REFUSED)
+        }
+    }
+
     fn code(code: &'static str) -> Self {
         Self {
             code,
@@ -1183,6 +1201,74 @@ async fn unsent<R: Runtime>(
     .await
 }
 
+/// The window's name for an organization founded here, once sealed.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFounded {
+    pub organization: String,
+}
+
+/// A founding that did not go through, as a window is told it.
+const NOT_FOUNDED: &str = "team_not_founded";
+
+/// Founds an organization this computer's backend hosts, through `hub`, with
+/// this device's person as its first owner (`hosting::found`). The names are
+/// the person's, checked as the core takes names; everything signed is made
+/// here. Blocks while the system asks the person: call it off the runtime.
+pub(crate) fn found_here<R: Runtime>(
+    app: &AppHandle<R>,
+    hub: &dyn super::hosting::HostingHub,
+    name: &str,
+    display_name: &str,
+) -> Result<TeamFounded, TeamError> {
+    use super::hosting::{found, seal_window, Founding, HostingError, NotFounded};
+    if check_called(name).is_err() || check_called(display_name).is_err() {
+        return Err(TeamError::code(NOT_ALLOWED));
+    }
+    let state = app.state::<TeamState>();
+    let device = state.device()?;
+    let founding = Founding {
+        name: name.to_owned(),
+        display_name: display_name.to_owned(),
+        device_kind: dure_team::id::DeviceKind::new(dure_team::id::DeviceKind::DESKTOP)
+            .map_err(|_| TeamError::code(UNAVAILABLE))?,
+        client_id: fresh_client_id().map_err(|error| TeamError::from(Failed::from(error)))?,
+    };
+    match found(&device.client, hub, &founding, seal_window()) {
+        Ok(kept) => Ok(TeamFounded {
+            organization: kept.joined().organization.as_str().to_owned(),
+        }),
+        // At the system's prompt, as any change the person confirms.
+        Err(NotFounded::Seal(error)) => Err(TeamError::from(Failed::from(error))),
+        Err(NotFounded::Hub(HostingError::Refused(refusal))) => {
+            Err(TeamError::refused_by_hub(&refusal))
+        }
+        Err(NotFounded::Hub(HostingError::Hub(_))) => Err(TeamError::code(UNREACHABLE)),
+        Err(NotFounded::Late | NotFounded::Kept | NotFounded::Answer) => {
+            Err(TeamError::code(NOT_FOUNDED))
+        }
+    }
+}
+
+/// Forgets this device's record of `organization`, its keys and what this
+/// app held of it, when it keeps one: what deleting an organization this
+/// computer hosted leaves behind here. Nothing kept: nothing to forget.
+pub(crate) fn forget_here<R: Runtime>(
+    app: &AppHandle<R>,
+    organization: &OrgId,
+) -> Result<(), TeamError> {
+    let state = app.state::<TeamState>();
+    let device = state.device()?;
+    let kept = device
+        .organizations
+        .find(organization)
+        .map_err(|_| TeamError::code(UNAVAILABLE))?;
+    match kept {
+        Some(kept) => device.client.gone(&kept).map_err(TeamError::from),
+        None => Ok(()),
+    }
+}
+
 /// Resets this app's memory of `organization`, while it does not hold, once
 /// the person confirmed it: at the system's prompt where the device can ask,
 /// and in the window alone where it cannot.
@@ -1836,7 +1922,9 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             joiner_commands::joins,
             joiner_commands::confirm_match,
             joiner_commands::cancel_join,
-            joiner_commands::dismiss_join
+            joiner_commands::dismiss_join,
+            membership_commands::remove_member,
+            membership_commands::leave
         ])
         .setup(move |app, _api| {
             app.manage(TeamState::new(root));
