@@ -471,17 +471,25 @@ try {
   const afterTakeDown = String(await owner.shown());
   const around = afterTakeDown.indexOf("hello from Zoe");
   log(`ada's screen after Take down: ${JSON.stringify(afterTakeDown.slice(Math.max(0, around - 200), around + 400))}`);
+  // Both windows replace it with one line, as the watch tells them, with no
+  // fresh read.
   for (const window of windows) {
-    const dropped = await window
-      .gone(containing("hello from Zoe"), "Zoe's message", 15_000)
+    const shown = await window
+      .waitFor(containing("This message was removed."), "the removed line", 30_000)
       .then(() => true, () => false);
-    if (!dropped) {
-      // Read the channel afresh: away to Work and back.
-      log(`${window.who.name}: Zoe's message still shows; reading the channel again`);
+    const dropped = await window
+      .gone(containing("hello from Zoe"), "Zoe's words", 5_000)
+      .then(() => true, () => false);
+    if (!shown || !dropped) {
+      log(`${window.who.name}: no removed line or Zoe's words still there; reading the channel again`);
       await window.click(button("Work"), "the Work tab");
       await window.click(button("Channels"), "the Channels tab");
-      await window.gone(containing("hello from Zoe"), "Zoe's message after a fresh read");
+      const afterRead = await window
+        .waitFor(containing("This message was removed."), "the removed line after a fresh read", 15_000)
+        .then(() => "shows", () => "does not show");
+      throw new Error(`${window.who.name}: the removed line did not come by itself (after a fresh read it ${afterRead})`);
     }
+    log(`${window.who.name}: shows "This message was removed." in place of Zoe's words`);
     await window.waitFor(containing("hello from Ada"), "Ada's message");
   }
   await both("taken-down", windows);
