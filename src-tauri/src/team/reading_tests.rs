@@ -723,7 +723,9 @@ fn numbers(read: &MessagesRead) -> Vec<u64> {
         .shown
         .iter()
         .map(|shown| match shown {
-            Shown::Signed { message, .. } | Shown::Agent { message } => message.seq,
+            Shown::Signed { message, .. }
+            | Shown::Agent { message }
+            | Shown::Removed { message } => message.seq,
         })
         .collect()
 }
@@ -844,6 +846,29 @@ fn a_conversation_keeps_the_name_the_host_lists_it_by_now_when_a_person_can_read
     );
 }
 
+/// What retention took away is kept as the newest listing says, and only
+/// rises: below it, a thread's first message left empty is retention's
+/// mark, never shown as removed.
+#[test]
+fn a_conversation_keeps_what_retention_took_as_far_as_any_listing_said() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let swept = |through: u64| Conversation {
+        purged_through: through,
+        ..general.clone()
+    };
+    host.then(opens(3, listing(&[&swept(5)])));
+    client.conversations(kept, None, 50).unwrap();
+    let held = || client.kept_conversation(kept, &general.id).unwrap();
+    assert_eq!(held().purged_through, 5);
+    // An older listing takes nothing back.
+    host.then(opens(4, listing(&[&swept(2)])));
+    client.conversations(kept, None, 50).unwrap();
+    assert_eq!(held().purged_through, 5);
+}
+
 /// Who is in a conversation, as the host says, asked of a host that says
 /// it, with no more than a page and the window's limit: a cut page goes on
 /// after the last one kept.
@@ -940,4 +965,38 @@ fn a_page_of_members_that_does_not_go_on_is_no_answer() {
             .unwrap();
         assert_eq!(read.document, served);
     }
+}
+
+/// An owner's take-down told by the watch: the host's deleted, empty and
+/// unsigned message is shown as removed, a deletion the window replaces its
+/// copy with.
+#[test]
+fn a_take_down_told_by_the_watch_is_shown_as_removed() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let mut taken = signed(
+        &organization,
+        &general,
+        organization.head(),
+        6,
+        "spam",
+        None,
+    );
+    taken.empty(1_700_000_000_000, None);
+    // It claims no signature: the log is read on first.
+    host.then(opens(3, page(&[])));
+    let shown = client
+        .check_events(kept, vec![Event::Deleted(taken)], &WatchStop::default())
+        .unwrap();
+    assert_eq!(shown.dropped, 0);
+    assert!(matches!(
+        shown.events.as_slice(),
+        [ShownEvent::Message {
+            change: Change::Deleted,
+            shown: Shown::Removed { message },
+            ..
+        }] if message.seq == 6 && message.body.is_empty()
+    ));
 }

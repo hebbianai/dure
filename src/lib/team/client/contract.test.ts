@@ -89,6 +89,21 @@ describe("readShown", () => {
 		});
 	});
 
+	it("reads a message the host says was removed as removed, keeping nothing it said", () => {
+		const removed = {
+			...GOLDEN.messages.with.messages[0],
+			body: "said",
+			mentions: ["prn-ray"],
+			reactions: [{ emoji: "👍", by: ["prn-ray"] }],
+			deletedAtMs: 9,
+			shownAs: "removed",
+		};
+		const answer = readShown(read({ answer: "messages", with: { more: false, dropped: 0, messages: [removed] } }));
+		expect(answer).toMatchObject({
+			messages: [{ id: "msg-2", shownAs: "removed", body: "", mentions: [], reactions: [], attachments: [] }],
+		});
+	});
+
 	it("shows no message that did not come checked, nor a field it cannot trust", () => {
 		const unchecked = { ...GOLDEN.messages.with.messages[0], shownAs: undefined };
 		const lots = { ...GOLDEN.messages.with.messages[0], reactions: "lots" };

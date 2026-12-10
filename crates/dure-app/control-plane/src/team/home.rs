@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use dure_team::id::{ClientId, DeviceId, OrgId, PrincipalId};
 use serde::{Deserialize, Serialize};
 
+use super::cursor::CURSOR_KEY_BYTES;
 use crate::{ControlPlaneError, assert_owner_directory, ensure_owner_subdirectory, private_record};
 
 /// Beside an organization's store: which request of the home owner's app
@@ -29,6 +30,10 @@ const CREATED: &str = "created.json";
 /// What the home owner's host operations did, one JSON object a line, beside
 /// the hosted organizations.
 const HOME_AUDIT: &str = "home-audit.jsonl";
+
+/// The key this home's host seals its watch cursors with, beside the
+/// organizations: no id is named so.
+const CURSOR_KEY: &str = "cursor-key";
 
 /// How an organization was asked for.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -299,6 +304,46 @@ impl TeamHome {
                 eprintln!("[team-host] Could not remove {}: {error}", path.display());
             }
         }
+    }
+
+    /// The key this home's host seals its watch cursors with, made once and
+    /// kept, so that a watcher's cursor opens again after a restart. One home
+    /// has one key, shared with no other home. Asked under the host lock.
+    ///
+    /// Whoever reads this home's files reads its stores too, so a key kept
+    /// beside them gives nobody more: a cursor made with it moves a watcher
+    /// only within what that watcher may see. A key that does not read, as
+    /// exactly its bytes in an owner-only file and no link, is replaced, and
+    /// the cursors made with it no longer open: their watchers start again
+    /// with a gap.
+    pub(crate) fn cursor_key(&self) -> Result<[u8; CURSOR_KEY_BYTES], ControlPlaneError> {
+        let mut parent = self.dure_home.clone();
+        for name in DIRECTORIES {
+            parent = ensure_owner_subdirectory(&parent, name)?;
+        }
+        let path = parent.join(CURSOR_KEY);
+        let bound = CURSOR_KEY_BYTES as u64;
+        match private_record::read_bounded(&path, bound) {
+            Ok(Some(bytes)) => match <[u8; CURSOR_KEY_BYTES]>::try_from(bytes.as_slice()) {
+                Ok(key) => return Ok(key),
+                Err(_) => eprintln!(
+                    "[team-host] The watch cursor key is {} bytes, not {CURSOR_KEY_BYTES}; a new one replaces it",
+                    bytes.len()
+                ),
+            },
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!(
+                    "[team-host] The watch cursor key does not read ({error}); a new one replaces it"
+                );
+            }
+        }
+        let mut key = [0_u8; CURSOR_KEY_BYTES];
+        getrandom::fill(&mut key).map_err(|error| {
+            ControlPlaneError::Message(format!("random generation failed: {error}"))
+        })?;
+        private_record::write_bytes(&path, &key)?;
+        Ok(key)
     }
 
     /// Adds a row to the home audit. Each row is written whole and synced

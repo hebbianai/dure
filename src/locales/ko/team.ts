@@ -25,6 +25,7 @@ export const team: Record<string, string> = {
 	"team.message.forPeople": "{names} 대신",
 	"team.message.edited": "수정됨",
 	"team.message.deleted": "삭제된 메시지입니다.",
+	"team.message.removed": "내려진 메시지입니다.",
 	"team.message.react": "반응 추가",
 	"team.message.reply": "스레드에 답장",
 	"team.message.edit": "수정",
