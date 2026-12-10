@@ -40,7 +40,10 @@ function ConversationHeader({
 	const { snapshot } = useTeamChannels();
 	const { conversation } = listed;
 	const partner = dmPartner(snapshot, conversation);
-	const members = snapshot.members.get(conversation.id)?.length ?? 0;
+	// While the host has more to list than its page held: "50+".
+	const members = `${snapshot.members.get(conversation.id)?.length ?? 0}${
+		snapshot.moreMembers?.has(conversation.id) ? "+" : ""
+	}`;
 	const Glyph = conversation.visibility === "private" ? Lock : Hash;
 	const detail =
 		partner?.kind === "agent"

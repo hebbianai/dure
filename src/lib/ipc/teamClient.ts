@@ -80,14 +80,13 @@ export function createTauriTeamClient(): TeamClient {
 			return (Array.isArray(listed) ? listed : []).flatMap((each) => readWorkspace(each) ?? []);
 		},
 		query: (organization, query) => {
-			// Who is in comes from the log the device client followed, never
-			// from the host's list; a channel's members wait for the core's read.
+			// Who is in the organization comes from the log the device client
+			// followed, never from the host's list.
 			if (query.read === "people")
 				return settled(call<unknown>("people", { organization }), (value) => ({
 					answer: "people" as const,
 					people: readPeople(value),
 				}));
-			if (query.read === "members") return Promise.resolve({ answer: "members", members: [] });
 			return settled(call<unknown>("query", { organization, query }), readShown);
 		},
 		command: (organization, command) =>

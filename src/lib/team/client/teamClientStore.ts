@@ -35,6 +35,9 @@ import type {
 const PAGE = 50;
 /** How many conversations one list page asks for. */
 const LIST_PAGE = 100;
+/** How many members one read asks for: the most a host lists on a page
+ * (`MAX_PAGE_ITEMS`). Past them the view says more follow. */
+const MEMBERS_PAGE = 50;
 /** How many recent events are kept to replay after a read: the core's own
  * bound on how far behind a watcher may be (`watch::MAX_BEHIND`). */
 const RECENT = 1_000;
@@ -196,6 +199,12 @@ export function createTeamClientStore(
 			{ read: "thread", conversation, root, range: "latest", limit: PAGE },
 			{ read: "thread", conversation, root, range: "latest" },
 		);
+	const readMembers = (organization: OrganizationId, conversation: ConversationId) =>
+		read(
+			organization,
+			{ read: "channel_members", conversation, limit: MEMBERS_PAGE },
+			{ read: "channel_members", conversation },
+		);
 
 	/** Everything the workspace shows, read from the start: on joining it,
 	 * and after a watch gap. False when the host could not be reached for
@@ -218,9 +227,7 @@ export function createTeamClientStore(
 		const view = shownIn(organization);
 		const second = await Promise.all([
 			...[...(held?.listed.keys() ?? [])].map((conversation) => readGrants(organization, conversation)),
-			...[...(held?.members.keys() ?? [])].map((conversation) =>
-				read(organization, { read: "members", conversation }, { read: "members", conversation }),
-			),
+			...[...(held?.members.keys() ?? [])].map((conversation) => readMembers(organization, conversation)),
 			...[...view.conversations].map((conversation) => readTimeline(organization, conversation)),
 			...[...view.threads].map((key) => {
 				const [conversation, root] = key.split("\u0000");
@@ -519,8 +526,7 @@ export function createTeamClientStore(
 				view.conversations.add(conversation);
 				const reads: Promise<unknown>[] = [];
 				if (!held?.timelines.has(conversation)) reads.push(readTimeline(organization, conversation));
-				if (!held?.members.has(conversation))
-					reads.push(read(organization, { read: "members", conversation }, { read: "members", conversation }));
+				if (!held?.members.has(conversation)) reads.push(readMembers(organization, conversation));
 				if (!held?.conversationGrants.has(conversation)) reads.push(readGrants(organization, conversation));
 				await Promise.all(reads);
 			} else {
@@ -528,9 +534,6 @@ export function createTeamClientStore(
 				if (!held?.threads.has(threadKey(conversation, root))) await readThread(organization, conversation, root);
 			}
 		},
-		/** A conversation both the person and `principal` read, for opening
-		 * a direct conversation (`open_dm` names one): the members already
-		 * read, else those of each channel in turn. */
 		/** Resets this app's record of what it checked in `organization`, which
 		 * does not hold. Once taken, everything shown is read again through
 		 * what this app checks. */
@@ -575,6 +578,9 @@ export function createTeamClientStore(
 				? { taken: false, notice: { reason: "not_sent", count: again.unsent } }
 				: { taken: true };
 		},
+		/** A conversation both the person and `principal` read, for opening
+		 * a direct conversation (`open_dm` names one): the members already
+		 * read, else those of each channel in turn. */
 		async sharedConversation(organization: OrganizationId, principal: string) {
 			const held = () => state.workspaces.get(organization);
 			const shares = (conversation: ConversationId) =>
@@ -583,7 +589,7 @@ export function createTeamClientStore(
 			if (known) return known;
 			for (const conversation of held()?.listed.keys() ?? []) {
 				if (held()?.members.has(conversation)) continue;
-				await read(organization, { read: "members", conversation }, { read: "members", conversation });
+				await readMembers(organization, conversation);
 				if (shares(conversation)) return conversation;
 			}
 			return undefined;

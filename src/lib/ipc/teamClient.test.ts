@@ -73,6 +73,24 @@ describe("the TeamClient over the device client", () => {
 		expect(mocks.invoke).toHaveBeenLastCalledWith("plugin:team|people", { organization: "org-1" });
 	});
 
+	it("asks the host who is in a conversation, as the core's read", async () => {
+		const client = createTauriTeamClient();
+		mocks.invoke.mockResolvedValueOnce({
+			read: {
+				answer: "channel_members",
+				with: { members: [{ principal: "prn-ray", roles: ["conversation.member"] }], next: "prn-ray" },
+			},
+			keyUse: "own",
+		});
+		const query = { read: "channel_members", conversation: "cnv-1", limit: 50 } as const;
+		expect(await client.query("org-1", query)).toEqual({
+			answer: "channel_members",
+			members: ["prn-ray"],
+			next: "prn-ray",
+		});
+		expect(mocks.invoke).toHaveBeenLastCalledWith("plugin:team|query", { organization: "org-1", query });
+	});
+
 	it("takes a message down by the one the view shows, in its thread", async () => {
 		mocks.invoke.mockResolvedValueOnce({ reply: { reply: "done" }, keyUse: "own" });
 		const target = { author: "prn-ray", clientId: "c-2" };

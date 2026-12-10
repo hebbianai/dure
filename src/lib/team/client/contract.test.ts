@@ -112,6 +112,28 @@ describe("readShown", () => {
 		expect("refused" in answer || answer.answer !== "messages" ? null : answer.messages[0].reactions).toBeUndefined();
 	});
 
+	it("reads who is in a conversation by their principals, and where the next page goes on", () => {
+		// As `ShownAnswer::ChannelMembers` writes the core's page.
+		const page = {
+			members: [
+				{ principal: "prn-mina", roles: ["conversation.member"] },
+				{ principal: 7, roles: [] },
+				{ principal: "prn-ray", roles: ["conversation.viewer"] },
+			],
+			next: "prn-ray",
+		};
+		expect(readShown(read({ answer: "channel_members", with: page }))).toEqual({
+			answer: "channel_members",
+			members: ["prn-mina", "prn-ray"],
+			next: "prn-ray",
+		});
+		expect(readShown(read({ answer: "channel_members", with: { members: [] } }))).toEqual({
+			answer: "channel_members",
+			members: [],
+		});
+		expect(readShown(read({ answer: "channel_members" }))).toEqual({ refused: { reason: "unreadable" } });
+	});
+
 	it("reads what it does not know as unreadable", () => {
 		expect(readShown(read({ answer: "something_new", with: { x: 1 } }))).toEqual({ refused: { reason: "unreadable" } });
 		expect(readShown("not a document")).toEqual({ refused: { reason: "unreadable" } });

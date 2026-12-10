@@ -151,6 +151,9 @@ export function TeamMemberList({
 						))}
 					</Section>
 				)}
+				{snapshot.moreMembers?.has(conversation) && (
+					<p className="m-0 px-4 pb-3 text-meta text-muted-foreground">{t("team.members.more")}</p>
+				)}
 			</ScrollArea>
 		</TeamSidePanel>
 	);

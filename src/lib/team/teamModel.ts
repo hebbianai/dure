@@ -192,6 +192,9 @@ export interface TeamChannelsSnapshot {
 	directory: ReadonlyMap<PrincipalId, TeamPrincipal>;
 	conversations: ReadonlyMap<OrganizationId, readonly TeamListedConversation[]>;
 	members: ReadonlyMap<ConversationId, readonly PrincipalId[]>;
+	/** Conversations with more members than `members` lists: the host
+	 * lists them a page at a time. */
+	moreMembers?: ReadonlySet<ConversationId>;
 	/** Top-level messages and replies, in sequence order. */
 	messages: ReadonlyMap<ConversationId, readonly TeamMessage[]>;
 	milestones: ReadonlyMap<ConversationId, readonly TeamMilestone[]>;

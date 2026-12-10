@@ -75,6 +75,7 @@ export const team: Record<string, string> = {
 	"team.members.show": "멤버: {count}",
 	"team.members.people": "사람",
 	"team.members.agents": "에이전트",
+	"team.members.more": "여기에 나오지 않은 멤버가 더 있습니다.",
 	"team.members.you": "나",
 	"team.members.outside": "{manager}이(가) 관리, 이 트리 밖",
 	"team.members.expand": "{name}이(가) 관리하는 에이전트 보기",

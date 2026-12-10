@@ -39,7 +39,11 @@ export interface WorkspaceState {
 	listed: ReadonlyMap<ConversationId, Listed>;
 	/** What the host grants in each conversation shown so far. */
 	conversationGrants: ReadonlyMap<ConversationId, readonly string[]>;
+	/** Who is in each conversation shown so far: the first page the host
+	 * lists. */
 	members: ReadonlyMap<ConversationId, readonly PrincipalId[]>;
+	/** Conversations with more members than their page lists. */
+	moreMembers: ReadonlySet<ConversationId>;
 	timelines: ReadonlyMap<ConversationId, MessageWindow>;
 	/** Keyed by `threadKey`. */
 	threads: ReadonlyMap<string, MessageWindow>;
@@ -62,6 +66,7 @@ export function emptyWorkspace(workspace: JoinedWorkspace): WorkspaceState {
 		listed: new Map(),
 		conversationGrants: new Map(),
 		members: new Map(),
+		moreMembers: new Set(),
 		timelines: new Map(),
 		threads: new Map(),
 		stale: false,
@@ -158,7 +163,7 @@ function answerOnto(
 		| { read: "conversations"; replace: boolean }
 		| { read: "granted"; conversation?: ConversationId }
 		| { read: "people" }
-		| { read: "members"; conversation: ConversationId }
+		| { read: "channel_members"; conversation: ConversationId }
 		| { read: "timeline"; conversation: ConversationId; range: TeamRange }
 		/** One held message read again (its reply count): replaced in place,
 		 * the window's bounds untouched. */
@@ -181,10 +186,13 @@ function answerOnto(
 			return answer.answer === "people"
 				? { ...state, people: new Map(answer.people.map((person) => [person.id, person])) }
 				: state;
-		case "members":
-			return answer.answer === "members"
-				? { ...state, members: withEntry(state.members, asked.conversation, answer.members) }
-				: state;
+		case "channel_members": {
+			if (answer.answer !== "channel_members") return state;
+			const moreMembers = new Set(state.moreMembers);
+			if (answer.next === undefined) moreMembers.delete(asked.conversation);
+			else moreMembers.add(asked.conversation);
+			return { ...state, members: withEntry(state.members, asked.conversation, answer.members), moreMembers };
+		}
 		case "timeline":
 			return answer.answer === "messages"
 				? {

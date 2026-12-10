@@ -339,13 +339,29 @@ describe("the store's reads and the watch together", () => {
 		expect(held()?.listed.get("cnv-design")).toMatchObject({ unread: 1, conversation: { lastSeq: 3 } });
 	});
 
+	it("reads one page of a conversation's members, and keeps that the host has more", async () => {
+		const [studio] = seed();
+		// 51 in all: one more than a page holds.
+		for (let index = 0; index < 49; index += 1)
+			studio.conversations[0].members.push(`prn-x${String(index).padStart(2, "0")}`);
+		const host = createFakeTeamHost([studio]);
+		const store = createTeamClientStore(host.client, { visibility: windowShown().visibility });
+		await store.start();
+		const held = () => store.getState().workspaces.get("org-studio");
+		const query = vi.spyOn(host.client, "query");
+		await store.show("org-studio", "cnv-design");
+		expect(query).toHaveBeenCalledWith("org-studio", { read: "channel_members", conversation: "cnv-design", limit: 50 });
+		expect(held()?.members.get("cnv-design")).toHaveLength(50);
+		expect(held()?.moreMembers.has("cnv-design")).toBe(true);
+	});
+
 	it("reads members again after a gap, since an entry it passed over may have changed them", async () => {
 		const { host, store, held } = await started();
 		await store.show("org-studio", "cnv-design");
 		const query = vi.spyOn(host.client, "query");
 		host.restartLog("org-studio");
 		await vi.waitFor(() =>
-			expect(query).toHaveBeenCalledWith("org-studio", { read: "members", conversation: "cnv-design" }),
+			expect(query).toHaveBeenCalledWith("org-studio", { read: "channel_members", conversation: "cnv-design", limit: 50 }),
 		);
 		await vi.waitFor(() => expect(held()?.stale).toBe(false));
 	});
