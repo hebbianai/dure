@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 use super::backend_hub::{BackendHosting, BackendHub, BackendHubError};
 use crate::team::commands::{
     caller, confirm_delete, forget_founded, forget_stranded, forgettable_here, found_here,
-    founded_here, hosting_failed, may_delete_here, settle_here, TeamError, TeamFounded,
+    founded_here, hosting_failed, may_delete_here, settle_here, sign_unfreeze, TeamError,
+    TeamFounded,
 };
 
 /// Founds a team organization this computer's backend hosts, with this
@@ -175,6 +176,84 @@ pub async fn hub_team_delete(
     .map_err(|_| TeamError::unreachable())?
 }
 
+/// The freeze an organization this hub hosts is under, as the hub lists it:
+/// none when it is not frozen.
+fn freeze_of(listed: &[Value], organization: &dure_team::id::OrgId) -> Option<u64> {
+    let entry = listed
+        .iter()
+        .find(|entry| entry["organizationId"] == organization.as_str())?;
+    if entry["state"] != "frozen" {
+        return None;
+    }
+    entry["freeze"].as_u64()
+}
+
+/// Freezes a workspace this computer's backend hosts: read-only for
+/// everyone in it until an owner who is there opens it again. It only takes
+/// away, so it needs no key; the window confirms it in place first.
+#[tauri::command]
+pub async fn hub_team_freeze(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    organization: String,
+) -> Result<(), TeamError> {
+    caller(&webview)?;
+    let organization =
+        dure_team::id::OrgId::new(organization).map_err(|_| TeamError::not_allowed())?;
+    let hub = BackendHub::local(&app).map_err(|_| TeamError::unreachable())?;
+    hub.team(
+        "phone_hub.team_freeze",
+        json!({ "schemaVersion": 1, "organizationId": organization }),
+    )
+    .await
+    .map_err(|error| hosting_failed(error.wire_code()))?;
+    Ok(())
+}
+
+/// Opens a frozen workspace this computer's backend hosts again, as an owner
+/// of it on this device, once the person confirmed it at the system's
+/// prompt: the unfreeze answers the newest freeze the hub lists, and the hub
+/// refuses one signed for another (freeze_mismatch).
+#[tauri::command]
+pub async fn hub_team_unfreeze(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    organization: String,
+) -> Result<(), TeamError> {
+    caller(&webview)?;
+    let organization =
+        dure_team::id::OrgId::new(organization).map_err(|_| TeamError::not_allowed())?;
+    let hub = BackendHub::local(&app).map_err(|_| TeamError::unreachable())?;
+    let listed = hub
+        .team_list()
+        .await
+        .map_err(|error| hosting_failed(error.wire_code()))?;
+    let freeze = freeze_of(&listed, &organization).ok_or_else(TeamError::not_allowed)?;
+    let signing = app.clone();
+    let asked = organization.clone();
+    let signed =
+        tauri::async_runtime::spawn_blocking(move || sign_unfreeze(&signing, &asked, freeze))
+            .await
+            .map_err(|_| TeamError::unreachable())??;
+    let answer = hub
+        .team(
+            "phone_hub.team_unfreeze",
+            json!({
+                "schemaVersion": 1,
+                "organizationId": organization,
+                "clientId": signed.client_id,
+                "command": signed.command,
+                "attestation": signed.attestation,
+            }),
+        )
+        .await
+        .map_err(|error| hosting_failed(error.wire_code()))?;
+    match answer.get("refused") {
+        Some(refusal) => Err(TeamError::refused_by_hub(refusal)),
+        None => Ok(()),
+    }
+}
+
 /// The workspaces this device may forget on its own now: founded at
 /// another hub identity, or whose host has not answered for a week. Settings
 /// offers "Forget on this computer" for these only.
@@ -262,6 +341,22 @@ mod tests {
                 ("org-e", "", "active", false),
             ]
         );
+    }
+
+    /// An unfreeze answers the newest freeze the hub lists, and only a frozen
+    /// organization has one.
+    #[test]
+    fn an_unfreeze_answers_the_freeze_the_hub_lists() {
+        let harbor = dure_team::id::OrgId::new("org-a").unwrap();
+        let listed = [
+            json!({ "organizationId": "org-a", "name": "Harbor", "state": "frozen", "freeze": 4 }),
+            json!({ "organizationId": "org-b", "name": "Dock", "state": "active" }),
+        ];
+        assert_eq!(freeze_of(&listed, &harbor), Some(4));
+        let dock = dure_team::id::OrgId::new("org-b").unwrap();
+        assert_eq!(freeze_of(&listed, &dock), None);
+        let gone = dure_team::id::OrgId::new("org-c").unwrap();
+        assert_eq!(freeze_of(&listed, &gone), None);
     }
 
     #[test]

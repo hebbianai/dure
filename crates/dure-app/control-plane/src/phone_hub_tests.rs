@@ -95,8 +95,9 @@ async fn a_backend_that_does_not_host_answers_nothing() {
 #[test]
 fn the_team_link_is_listed_only_while_it_may_start() {
     assert_eq!(features_with(false), FEATURES);
-    assert_eq!(features_with(true), [&FEATURES[..], &[TEAM_LINK]].concat());
-    assert!(!FEATURES.contains(&TEAM_LINK));
+    let both = [TEAM_LINK, TEAM_HOST];
+    assert_eq!(features_with(true), [&FEATURES[..], &both].concat());
+    assert!(both.iter().all(|feature| !FEATURES.contains(feature)));
     if !cfg!(debug_assertions) {
         assert!(!starts_team_link());
     }
@@ -251,6 +252,7 @@ async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
                 relay: relay.clone(),
             },
             features: FEATURES,
+            test_keys: false,
         };
         TeamStore::open(&directory, organization.clone(), ports)
     };
@@ -1401,11 +1403,11 @@ async fn the_phone_asks_the_owners_screen_what_only_it_answers() {
     service.shutdown().await;
 }
 
-/// The home owner's app founds, lists and deletes a team organization over
-/// the backend transport. Its members reach it under the team's own name at
+/// The home owner's app founds, lists, freezes and deletes a team
+/// organization over the backend transport. Its members reach it under the team's own name at
 /// the relay, never the phones', and only once the hub's relay is on.
 #[tokio::test]
-async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
+async fn the_home_owner_founds_lists_freezes_and_deletes_a_team_organization() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
     let refused = service
@@ -1449,6 +1451,31 @@ async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
             "storeFailed": false,
         }])
     );
+    // The home owner freezes it with no key, and the list says so. Opening it
+    // again takes a command an owner's device signed: without one there is
+    // nothing to open it with.
+    let named = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });
+    operation(&service, team_ops::FREEZE, named.clone()).await;
+    let listed = operation(&service, team_ops::LIST, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(listed["organizations"][0]["state"], "frozen");
+    assert_eq!(
+        listed["organizations"][0]["freeze"], 1,
+        "the freeze to answer"
+    );
+    let unsigned = service
+        .dispatch(team_ops::UNFREEZE, &named)
+        .await
+        .unwrap_err();
+    assert_eq!(unsigned.code, "phone_hub_request_invalid");
+    let unknown = json!({
+        "schemaVersion": 1,
+        "organizationId": format!("org-{}", "0".repeat(32)),
+    });
+    let nowhere = service
+        .dispatch(team_ops::FREEZE, &unknown)
+        .await
+        .unwrap_err();
+    assert_eq!(nowhere.code, "team_organization_unknown");
     let deleted = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });
     operation(&service, team_ops::DELETE, deleted.clone()).await;
     let gone = service
@@ -1466,5 +1493,37 @@ async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
         .unwrap_err();
     assert_eq!(off.code, "team_route_unavailable");
     assert_eq!(route().await, None, "a hub that is off still gives a route");
+    service.shutdown().await;
+}
+
+/// A client offers to host a workspace only where its members can reach it:
+/// `team_host.v1` is listed where the team link may start, and only there.
+#[test]
+fn team_hosting_is_offered_only_where_the_team_link_may_start() {
+    assert!(!super::features_with(false).contains(&"team_host.v1"));
+    assert!(super::features_with(true).contains(&"team_host.v1"));
+    for operation in [team_ops::FREEZE, team_ops::UNFREEZE] {
+        assert!(super::OPERATIONS.contains(&operation), "{operation}");
+    }
+}
+
+/// An incident is answered with the hub off: the home owner freezes an
+/// organization hosted here all the same, and it is frozen once the hub is
+/// on again (lead review of #1514).
+#[tokio::test]
+async fn the_home_owner_freezes_with_the_hub_off() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    let relay = relay();
+    turn_on(&service, &relay).await;
+    let created = operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+    operation(&service, DISABLE, json!({ "schemaVersion": 1 })).await;
+    let named = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });
+    operation(&service, team_ops::FREEZE, named).await;
+
+    turn_on(&service, &relay).await;
+    let listed = operation(&service, team_ops::LIST, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(listed["organizations"][0]["state"], "frozen");
+    assert_eq!(listed["organizations"][0]["freeze"], 1);
     service.shutdown().await;
 }

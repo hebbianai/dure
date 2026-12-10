@@ -59,7 +59,10 @@ impl DeviceClient {
             .shown_at(kept, &place, root.as_ref(), seq)
             .map_err(|failed| told(failed, said))?;
         let said = heard(said, Some(shown.key_use));
-        let (Shown::Signed { message, .. } | Shown::Agent { message }) = &shown.document;
+        let (Shown::Signed { message, .. } | Shown::Agent { message }) = &shown.document else {
+            // Removed already, as the host says.
+            return Err(told(unsignable(), said));
+        };
         if !target.names(message) {
             return Err(told(unsignable(), said));
         }

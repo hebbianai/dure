@@ -20,6 +20,7 @@ pub mod agent_setting;
 pub mod alerts;
 pub mod app_host;
 mod attach;
+pub mod attention;
 pub mod catalog;
 pub mod conversation;
 pub mod conversation_watch;

@@ -8,6 +8,7 @@ import type {
 	TeamEvent,
 	TeamMessagePage,
 	TeamRange,
+	TeamUnsentChange,
 	TeamWatched,
 } from "@/lib/team/client/contract";
 import type { JoinedWorkspace } from "@/lib/team/client/teamClient";
@@ -47,6 +48,8 @@ export interface WorkspaceState {
 	/** This app's own record of what it checked here does not hold: nothing
 	 * shows as signed until the person resets it. */
 	memoryBroken: boolean;
+	/** The person's changes the host has not answered, oldest first. */
+	unsent: readonly TeamUnsentChange[];
 }
 
 export const threadKey = (conversation: ConversationId, root: number) => `${conversation}\u0000${root}`;
@@ -63,6 +66,7 @@ export function emptyWorkspace(workspace: JoinedWorkspace): WorkspaceState {
 		threads: new Map(),
 		stale: false,
 		memoryBroken: false,
+		unsent: [],
 	};
 }
 
@@ -80,8 +84,9 @@ function mergeMessages(held: readonly TeamMessage[], incoming: readonly TeamMess
 export function withPage(
 	window: MessageWindow | undefined,
 	range: TeamRange,
-	page: TeamMessagePage,
+	answered: TeamMessagePage,
 ): MessageWindow {
+	const page = { ...answered, messages: heldRemovals(window, answered.messages) };
 	if (range === "latest" || !window) {
 		return { messages: [...page.messages].sort(bySeq), older: range === "latest" ? page.more : true, atLatest: true };
 	}
@@ -89,6 +94,38 @@ export function withPage(
 	return "before" in range
 		? { ...window, messages, older: page.more }
 		: { ...window, messages, atLatest: !page.more };
+}
+
+/** A page's messages, with one the host says was removed kept only where
+ * the window holds the copy it replaces: the host's word, unverified, takes
+ * the place of a message the view showed and adds none. */
+function heldRemovals(window: MessageWindow | undefined, messages: readonly TeamMessage[]): TeamMessage[] {
+	const held = new Map(window?.messages.map((message) => [message.seq, message]));
+	return messages.flatMap((message) => {
+		if (message.shownAs !== "removed") return [message];
+		const copy = held.get(message.seq);
+		return copy ? (removedOver(copy, message) ?? []) : [];
+	});
+}
+
+/** `held` as the host says it was removed, when `removed` names it: the
+ * same author's message by its client id, in the same thread, and not one
+ * its author deleted, which they signed. It keeps its place and time, and
+ * nothing of what it said. */
+function removedOver(held: TeamMessage, removed: TeamMessage): TeamMessage | undefined {
+	const same =
+		held.author === removed.author && held.clientId === removed.clientId && held.threadRoot === removed.threadRoot;
+	const deletedBySigner = held.deletedAtMs !== undefined && held.shownAs !== "removed";
+	if (!same || deletedBySigner) return undefined;
+	return {
+		...removed,
+		createdAtMs: held.createdAtMs,
+		replies: held.replies,
+		body: "",
+		mentions: [],
+		reactions: [],
+		attachments: [],
+	};
 }
 
 const withEntry = <K, V>(map: ReadonlyMap<K, V>, key: K, value: V): ReadonlyMap<K, V> =>
@@ -162,7 +199,14 @@ function answerOnto(
 		case "refresh": {
 			if (answer.answer !== "messages") return state;
 			return answer.messages.reduce(
-				(next, fresh) => changeMessage(next, asked.conversation, fresh.seq, () => fresh),
+				(next, fresh) =>
+					changeMessage(next, asked.conversation, fresh.seq, (held) => {
+						if (fresh.shownAs !== "removed") return fresh;
+						// A removal only where it names the copy, then with its
+						// reply count, which the refresh is for.
+						const removed = removedOver(held, fresh);
+						return removed ? { ...removed, replies: fresh.replies } : held;
+					}),
 				state,
 			);
 		}
@@ -281,17 +325,21 @@ function applyEvent(state: WorkspaceState, event: TeamEvent): WorkspaceState {
 			return posted(state, event.message);
 		case "edited":
 		case "deleted":
-			return changeMessage(state, event.message.conversation, event.message.seq, (held) => ({
-				...event.message,
-				// Edits and deletes carry the message as it is now, but its
-				// reply count is the latest read's.
-				replies: held.replies,
-			}));
+			return changeMessage(state, event.message.conversation, event.message.seq, (held) =>
+				event.message.shownAs === "removed"
+					? (removedOver(held, event.message) ?? held)
+					: {
+							...event.message,
+							// Edits and deletes carry the message as it is now, but
+							// its reply count is the latest read's.
+							replies: held.replies,
+						},
+			);
 		case "reacted":
-			return changeMessage(state, event.conversation, event.seq, (held) => ({
-				...held,
-				reactions: event.reactions,
-			}));
+			// Nothing is done to a removed message, reactions included.
+			return changeMessage(state, event.conversation, event.seq, (held) =>
+				held.shownAs === "removed" ? held : { ...held, reactions: event.reactions },
+			);
 		case "purged": {
 			const keep = (window: MessageWindow): MessageWindow => ({
 				...window,

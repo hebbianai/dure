@@ -4,11 +4,13 @@
 // only what Rust verified, read at the boundary by `contract.ts`, and never
 // a raw host document. `fakeTeamClient.ts` implements it in memory.
 import type {
+	TeamAgain,
 	TeamAnswer,
 	TeamCommand,
 	TeamQuery,
 	TeamRefused,
 	TeamReply,
+	TeamUnsentChange,
 	TeamWatched,
 } from "@/lib/team/client/contract";
 import type { ConversationId, OrganizationId, PrincipalId } from "@/lib/team/teamModel";
@@ -55,6 +57,14 @@ export interface TeamClient {
 	resetMemory(organization: OrganizationId): Promise<TeamReply | TeamRefused>;
 	/** What the host's hello says of the organization: its name. */
 	hello(organization: OrganizationId): Promise<{ name: string } | TeamRefused>;
+	/** The changes the person made there that the host has not answered,
+	 * the one made first first. */
+	unsent(organization: OrganizationId): Promise<readonly TeamUnsentChange[] | TeamRefused>;
+	/** Sends the change kept for the person's message `message` (its client
+	 * id) again, as it went; `null` when none is kept. */
+	tryAgain(organization: OrganizationId, message: string): Promise<TeamReply | TeamRefused | null>;
+	/** Sends every kept change again, in order, until one gets no answer. */
+	tryAllAgain(organization: OrganizationId): Promise<TeamAgain | TeamRefused>;
 	/** Takes someone else's message down, as an owner, once the person
 	 * confirmed it at the system's prompt: the one the view shows, named by
 	 * its author and client id, in the thread it shows it in. */

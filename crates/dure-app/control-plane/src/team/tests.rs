@@ -136,6 +136,7 @@ fn quiet_ports() -> Ports {
         cursors: Box::new(PlainCursors),
         route: route(),
         features: FEATURES,
+        test_keys: false,
     }
 }
 
@@ -1046,8 +1047,183 @@ async fn only_a_seal_is_carried_as_one() {
     );
     assert!(matches!(
         host.seal(&created.organization, other).await,
-        Err(TeamHostError::NotASeal)
+        Err(TeamHostError::NotThe("seal"))
     ));
+    host.close().await;
+}
+
+/// The home owner freezes Harbor with no key, as often as they like, and the
+/// home audit says so each time. While it is frozen a command its owner's
+/// device signed is refused `frozen` and a question is answered. Only an
+/// unfreeze is carried as one, and only with Mina there does it open Harbor
+/// again (D0 6).
+#[tokio::test]
+async fn the_home_owner_freezes_and_an_owner_who_is_there_unfreezes() {
+    use super::host::State;
+    use dure_team::host::Reply;
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let mut seeds = Seeds::default();
+    let founding = signing_founding(&mut seeds);
+    let created = host.create(client(), founding.clone()).await;
+    let created = created.expect("hosted").expect("founded");
+    let sealed = sealing(&created, &founding, &seeds, true);
+    let sealed = host.seal(&created.organization, sealed).await.unwrap();
+    assert_eq!(sealed, Ok(Reply::Done));
+    let organization = &created.organization;
+    let key = &founding.root.device_key;
+    let mina = || Proven {
+        principal: created.principal.clone(),
+        device: Some(created.device.clone()),
+    };
+
+    host.freeze(organization).await.unwrap();
+    host.freeze(organization).await.unwrap();
+    let frozen = || vec![State::Frozen { freeze: 1 }];
+    assert_eq!(states(&host.list().await.unwrap()), frozen());
+    let leave = Command::Leave {
+        conversation: dure_team::id::ResourceId::new("cnv-general").unwrap(),
+    };
+    let signed = signed_command(&created, leave.clone(), &seeds, key, true);
+    let refused = host.run_signed(organization, signed).await.unwrap();
+    assert_eq!(refused, Err(Refusal::Frozen));
+    let asked = host.ask(organization, mina(), &[], conversations()).await;
+    assert!(matches!(asked, Ok(Ok(_))), "{asked:?}");
+
+    let other = signed_command(&created, leave.clone(), &seeds, key, true);
+    assert!(matches!(
+        host.unfreeze(organization, other).await,
+        Err(TeamHostError::NotThe("unfreeze"))
+    ));
+    let unfreeze = Command::Unfreeze { freeze: 1 };
+    let without_her = signed_command(&created, unfreeze.clone(), &seeds, key, false);
+    let refused = host.unfreeze(organization, without_her).await.unwrap();
+    assert!(matches!(refused, Err(Refusal::Denied(_))), "{refused:?}");
+    assert_eq!(states(&host.list().await.unwrap()), frozen());
+
+    let with_her = signed_command(&created, unfreeze, &seeds, key, true);
+    let unfrozen = host.unfreeze(organization, with_her).await.unwrap();
+    assert_eq!(unfrozen, Ok(Reply::Done));
+    assert_eq!(states(&host.list().await.unwrap()), vec![State::Active]);
+
+    let audit = fs::read_to_string(dure_home.path().join("team/home-audit.jsonl")).unwrap();
+    let rows: Vec<serde_json::Value> = audit
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let operations: Vec<&str> = rows
+        .iter()
+        .map(|row| row["operation"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        operations,
+        ["create", "seal", "freeze", "freeze", "unfreeze"],
+        "{audit}"
+    );
+    // What her device signed names it, and her, as the store has them.
+    let by = serde_json::json!({ "device": created.device, "principal": created.principal });
+    for row in [&rows[1], &rows[4]] {
+        assert_eq!(row["by"], by, "{row}");
+    }
+    for row in [&rows[0], &rows[2], &rows[3]] {
+        assert!(row.get("by").is_none(), "{row}");
+    }
+    let unknown = OrgId::new(format!("org-{}", "0".repeat(32))).unwrap();
+    assert!(matches!(
+        host.freeze(&unknown).await,
+        Err(TeamHostError::Unknown)
+    ));
+    host.close().await;
+}
+
+/// An unfreeze answers one freeze. Mina's unfreeze of the first, sent again
+/// after the home owner froze Harbor a second time, opens nothing: Harbor
+/// stays frozen, and only an unfreeze of the second opens it (lead review
+/// of #1514).
+#[tokio::test]
+async fn an_unfreeze_sent_again_opens_no_later_freeze() {
+    use super::host::State;
+    use dure_team::host::Reply;
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let mut seeds = Seeds::default();
+    let founding = signing_founding(&mut seeds);
+    let created = host.create(client(), founding.clone()).await;
+    let created = created.expect("hosted").expect("founded");
+    let sealed = sealing(&created, &founding, &seeds, true);
+    host.seal(&created.organization, sealed)
+        .await
+        .unwrap()
+        .unwrap();
+    let organization = &created.organization;
+    let key = &founding.root.device_key;
+    let signed = |freeze| {
+        let unfreeze = Command::Unfreeze { freeze };
+        signed_command(&created, unfreeze, &seeds, key, true)
+    };
+
+    host.freeze(organization).await.unwrap();
+    let first = signed(1);
+    // The same bytes and the same attestation, as whoever kept them sends them.
+    let again = super::attested::SignedCommand::read(
+        first.client_id.clone(),
+        first.bytes.clone(),
+        first.attestation.clone(),
+    )
+    .expect("a command");
+    let opened = host.unfreeze(organization, first).await.unwrap();
+    assert_eq!(opened, Ok(Reply::Done));
+    host.freeze(organization).await.unwrap();
+    let replayed = host.unfreeze(organization, again).await.unwrap();
+    assert_eq!(replayed, Err(Refusal::FreezeMismatch { freeze: 2 }));
+    let listed = states(&host.list().await.unwrap());
+    assert_eq!(listed, vec![State::Frozen { freeze: 2 }]);
+
+    let second = host.unfreeze(organization, signed(2)).await.unwrap();
+    assert_eq!(second, Ok(Reply::Done));
+    assert_eq!(states(&host.list().await.unwrap()), vec![State::Active]);
+    host.close().await;
+}
+
+/// An unfreeze that names no freeze is no command: it does not read.
+#[test]
+fn an_unfreeze_that_names_no_freeze_does_not_read() {
+    use dure_team::identity::{Attestation, SentCommand};
+    let mut seeds = Seeds::default();
+    let key = seeds.make(12);
+    let organization = OrgId::new(format!("org-{}", "1".repeat(32))).unwrap();
+    let frame = serde_json::to_vec(&serde_json::json!({
+        "frame": "command",
+        "requires": [],
+        "document": { "do": "unfreeze" },
+    }))
+    .unwrap();
+    let client_id = client();
+    let sent = SentCommand {
+        organization: &organization,
+        client_id: &client_id,
+        bytes: &frame,
+    };
+    let device = dure_team::id::DeviceId::new("mdev-mina").unwrap();
+    let attestation = Attestation::sign(&sent, device, true, &seeds, &key).expect("signed");
+    let read = super::attested::SignedCommand::read(client_id, frame, attestation);
+    assert!(read.is_err());
+}
+
+/// A freeze is never kept from an incident: with no route, as when the hub
+/// is off or its home a copy, the home owner still freezes Harbor, and it is
+/// frozen once it is hosted again (lead review of #1514).
+#[tokio::test]
+async fn a_freeze_needs_no_route() {
+    use super::host::State;
+    let dure_home = tempfile::tempdir().unwrap();
+    let host = host(dure_home.path(), fixed(NOW)).await;
+    let organization = organization(&host).await;
+    host.set_route(None).await;
+    host.freeze(&organization).await.unwrap();
+    host.set_route(Some(route())).await;
+    let listed = states(&host.list().await.unwrap());
+    assert_eq!(listed, vec![State::Frozen { freeze: 1 }]);
     host.close().await;
 }
 
@@ -1072,4 +1248,166 @@ async fn a_creation_made_again_takes_the_place_it_held() {
     host.create(asked, founding()).await.unwrap().unwrap();
     assert_eq!(host.list().await.unwrap().len(), super::host::MAX_HOSTED);
     host.close().await;
+}
+
+/// A founder whose keys are in a plain file seals Harbor only on a host
+/// started for a test (D0 section 7, ruling 12). On any other host what her
+/// device signs proves nothing, and the seal, which needs her presence, is
+/// refused.
+#[tokio::test]
+async fn a_founder_with_keys_in_a_file_seals_only_on_a_host_that_takes_test_keys() {
+    for test_keys in [false, true] {
+        let dure_home = tempfile::tempdir().unwrap();
+        let lock = host_lock(dure_home.path());
+        let home = TeamHome::in_dure_home(dure_home.path());
+        // Without them, the host is the one `open` makes: this test process
+        // was not started for a test of keys in a file.
+        assert!(std::env::var_os("DURE_TEAM_QA_KEYS").is_none());
+        let host = TeamHost::open(home, &lock, fixed(NOW));
+        let host = if test_keys {
+            host.with_test_keys(true)
+        } else {
+            host
+        };
+        host.set_route(Some(route())).await;
+        let mut seeds = Seeds::default();
+        let mut founding = signing_founding(&mut seeds);
+        founding.root.keystore_class = KeystoreClass::new(KeystoreClass::FILE).expect("a class");
+        let created = host.create(client(), founding.clone()).await;
+        let created = created.expect("hosted").expect("founded");
+        let sealed = sealing(&created, &founding, &seeds, true);
+        let sealed = host.seal(&created.organization, sealed).await.unwrap();
+        let expected = if test_keys {
+            Ok(dure_team::host::Reply::Done)
+        } else {
+            Err(Refusal::from(
+                dure_team::policy::DenyReason::NeedsAttestation,
+            ))
+        };
+        assert_eq!(sealed, expected, "test keys {test_keys}");
+        host.close().await;
+    }
+}
+
+/// Where the key that seals `dure_home`'s watch cursors is kept.
+fn cursor_key(dure_home: &Path) -> PathBuf {
+    hosted(dure_home).join("cursor-key")
+}
+
+/// A watcher goes on from its cursor after the host restarts on the same
+/// home, with no gap: the key that seals cursors is kept there, made once,
+/// as 32 bytes only its owner reads.
+#[tokio::test]
+async fn a_watch_goes_on_from_its_cursor_after_the_host_restarts() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let first = host(dure_home.path(), fixed(NOW)).await;
+    let mut seeds = Seeds::default();
+    let founding = signing_founding(&mut seeds);
+    let created = first.create(client(), founding.clone()).await;
+    let created = created.expect("hosted").expect("founded");
+    let sealed = sealing(&created, &founding, &seeds, true);
+    let sealed = first.seal(&created.organization, sealed).await.unwrap();
+    assert_eq!(sealed, Ok(dure_team::host::Reply::Done));
+    let mina = || Proven {
+        principal: created.principal.clone(),
+        device: Some(created.device.clone()),
+    };
+    let watched = first.watch_page(&created.organization, mina(), None, &[]);
+    let watched = watched.await.unwrap().expect("watched");
+    assert!(watched.gap, "a first watch is a gap");
+    first.close().await;
+    drop(first);
+
+    let again = host(dure_home.path(), fixed(NOW)).await;
+    let cursor = Some(watched.cursor);
+    let resumed = again.watch_page(&created.organization, mina(), cursor, &[]);
+    let resumed = resumed.await.unwrap().expect("watched");
+    assert!(!resumed.gap, "the cursor opened after the restart");
+    let key = fs::symlink_metadata(cursor_key(dure_home.path())).unwrap();
+    assert!(key.is_file());
+    assert_eq!(key.len(), 32);
+    assert_eq!(key.permissions().mode() & 0o777, 0o600);
+    again.close().await;
+}
+
+/// A key file that does not read as a key is replaced, with a line in the
+/// log: the cursors sealed before no longer open, and their watchers start
+/// again with a gap. The new key is kept from then on, and a link is
+/// replaced, never written through.
+#[tokio::test]
+async fn a_cursor_key_that_does_not_read_is_replaced() {
+    type Spoil = fn(&Path, &Path);
+    let spoils: [(&str, Spoil); 6] = [
+        ("empty", |key, _| fs::write(key, b"").unwrap()),
+        ("short", |key, _| fs::write(key, [7_u8; 31]).unwrap()),
+        ("long", |key, _| fs::write(key, [7_u8; 33]).unwrap()),
+        ("open to others", |key, _| {
+            fs::set_permissions(key, fs::Permissions::from_mode(0o644)).unwrap();
+        }),
+        ("a link", |key, aside| {
+            fs::copy(key, aside).unwrap();
+            fs::remove_file(key).unwrap();
+            std::os::unix::fs::symlink(aside, key).unwrap();
+        }),
+        ("a directory", |key, _| {
+            fs::remove_file(key).unwrap();
+            fs::create_dir(key).unwrap();
+        }),
+    ];
+    for (how, spoil) in spoils {
+        let dure_home = tempfile::tempdir().unwrap();
+        let aside = dure_home.path().join("aside");
+        let first = host(dure_home.path(), fixed(NOW)).await;
+        let cursor = first.cursors().seal_for(b"mina", 7, NOW);
+        first.close().await;
+        drop(first);
+        let key = cursor_key(dure_home.path());
+        let before = fs::read(&key).unwrap();
+        spoil(&key, &aside);
+
+        let again = host(dure_home.path(), fixed(NOW)).await;
+        let opens = again.cursors().open_for(b"mina", &cursor);
+        if how == "a directory" {
+            // Not replaced, since a file cannot take a directory's place:
+            // the host seals with a key of this run's, and still serves.
+            assert_eq!(opens, None, "{how}");
+            again.close().await;
+            continue;
+        }
+        assert_eq!(
+            opens, None,
+            "{how}: the cursor sealed before no longer opens"
+        );
+        let metadata = fs::symlink_metadata(&key).unwrap();
+        assert!(metadata.is_file(), "{how}");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600, "{how}");
+        let after = fs::read(&key).unwrap();
+        assert_eq!(after.len(), 32, "{how}");
+        assert_ne!(after, before, "{how}: a new key");
+        if how == "a link" {
+            assert_eq!(fs::read(&aside).unwrap(), before, "never written through");
+        }
+        let kept = again.cursors().seal_for(b"mina", 8, NOW);
+        again.close().await;
+        drop(again);
+        let third = host(dure_home.path(), fixed(NOW)).await;
+        let opens = third.cursors().open_for(b"mina", &kept);
+        assert_eq!(opens, Some((8, NOW)), "{how}: the new key is kept");
+        third.close().await;
+    }
+}
+
+/// One home's cursors open in that home only: each keeps a key of its own.
+#[tokio::test]
+async fn a_cursor_of_another_home_does_not_open() {
+    let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let here = host(one.path(), fixed(NOW)).await;
+    let there = host(other.path(), fixed(NOW)).await;
+    let cursor = here.cursors().seal_for(b"mina", 7, NOW);
+    assert_eq!(here.cursors().open_for(b"mina", &cursor), Some((7, NOW)));
+    assert_eq!(there.cursors().open_for(b"mina", &cursor), None);
+    let keys = [one.path(), other.path()].map(|home| fs::read(cursor_key(home)).unwrap());
+    assert_ne!(keys[0], keys[1]);
+    here.close().await;
+    there.close().await;
 }

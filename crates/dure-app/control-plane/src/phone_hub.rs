@@ -8,7 +8,7 @@
 //!
 //! The phone hub takes one slot in the control-plane manifest, [`CAPABILITY`].
 //! What it speaks inside that is negotiated in its own contract:
-//! `phone_hub.status` lists [`FEATURES`], and a client checks a feature there
+//! `phone_hub.status` lists [`features`], and a client checks a feature there
 //! before it relies on it. A new feature adds a name to that list, not a slot
 //! to the manifest.
 //!
@@ -28,7 +28,9 @@
 //! It reaches phones through the relay only: shipped phones never dial a
 //! listener. It serves this box's sessions and their conversations, read with
 //! the toolchain this backend validated, and this backend's own chat agents
-//! (`chats.rs`), and it sends phone alerts ([`PhoneHubService::alert`]).
+//! (`chats.rs`), and it sends phone alerts (`alerts.rs`): the screen's, and
+//! those its own watch raises for this computer's terminal agents
+//! (`watch.rs`).
 //!
 //! # The screen
 //!
@@ -56,6 +58,7 @@ mod team_ops;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod unplaced;
+mod watch;
 
 use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::team::{self, TeamHome, TeamHost};
@@ -67,6 +70,7 @@ use dure_phone_hub::alerts::{AgentFacts, Alert, Producer, Raised};
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::host::{THIS_BOX_ID, this_box_label};
+use dure_phone_hub::layout::LayoutState;
 use dure_phone_hub::push::{PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
@@ -81,9 +85,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::Digest as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 use tokio::sync::Mutex;
+pub(crate) use watch::AlertWatch;
+#[cfg(test)]
+pub(crate) use watch::managed_by_an_agent;
 
 /// What turns the team organizations' link on, in a debug build only.
 const TEAM_LINK_OPT_IN: &str = "DURE_QA_TEAM_LINK";
@@ -95,6 +102,16 @@ const TEAM_LINK_OPT_IN: &str = "DURE_QA_TEAM_LINK";
 /// lead ruling on #1452).
 fn starts_team_link() -> bool {
     cfg!(debug_assertions) && std::env::var_os(TEAM_LINK_OPT_IN).is_some_and(|set| set == "1")
+}
+
+/// What turns the hub's own alert watch on, in a debug build only.
+const ALERTS_OPT_IN: &str = "DURE_QA_PHONE_ALERTS";
+
+/// Whether the hub's own watch raises alerts for this computer's terminal
+/// agents. Not until the switch turns alerts on (#1246 S3, PR 6), except in a
+/// debug build whose runner asked for it.
+fn raises_alerts() -> bool {
+    cfg!(debug_assertions) && std::env::var_os(ALERTS_OPT_IN).is_some_and(|set| set == "1")
 }
 
 /// The phone hub's one control-plane capability, advertised when this backend
@@ -114,6 +131,11 @@ pub(crate) const FEATURES: [&str; 2] = ["host.v1", "screen.v1"];
 /// and turning the link on brings everything in at once.
 pub(crate) const TEAM_LINK: &str = "team_link.v1";
 
+/// Listed with [`TEAM_LINK`]: this backend hosts team organizations, with the
+/// host operations of D0 6. So a client offers to host a workspace only where
+/// its members can reach it.
+pub(crate) const TEAM_HOST: &str = "team_host.v1";
+
 /// What `phone_hub.status` lists now.
 fn features() -> Vec<&'static str> {
     features_with(starts_team_link())
@@ -122,7 +144,7 @@ fn features() -> Vec<&'static str> {
 fn features_with(team_link: bool) -> Vec<&'static str> {
     let mut features = FEATURES.to_vec();
     if team_link {
-        features.push(TEAM_LINK);
+        features.extend([TEAM_LINK, TEAM_HOST]);
     }
     features
 }
@@ -137,7 +159,7 @@ const ALERT: &str = "phone_hub.alert";
 const START_OVER: &str = "phone_hub.start_over";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 12] = [
+pub(crate) const OPERATIONS: [&str; 14] = [
     STATUS,
     ENABLE,
     DISABLE,
@@ -149,6 +171,8 @@ pub(crate) const OPERATIONS: [&str; 12] = [
     team_ops::CREATE,
     team_ops::SEAL,
     team_ops::LIST,
+    team_ops::FREEZE,
+    team_ops::UNFREEZE,
     team_ops::DELETE,
 ];
 
@@ -176,6 +200,20 @@ pub(crate) struct PhoneHubService {
     /// This backend's generation, which a screen must name.
     generation: String,
     hosting: Mutex<Option<Hosting>>,
+    /// What the watch raises through, kept beside `hosting` for a reader
+    /// that cannot wait for it.
+    alerting: std::sync::Mutex<Option<Alerting>>,
+}
+
+/// What the hub's own watch raises alerts through, while this backend hosts
+/// a home of its own.
+#[derive(Clone)]
+struct Alerting {
+    owner: Arc<AlertOwner>,
+    registry: Arc<DeviceRegistry>,
+    push: Arc<PushService>,
+    /// The sidebar, with each agent's mute.
+    layout: Arc<LayoutState>,
 }
 
 /// While this backend holds the host lock.
@@ -249,7 +287,31 @@ impl PhoneHubService {
             runtime_root,
             generation: generation.to_string(),
             hosting: Mutex::new(None),
+            alerting: std::sync::Mutex::new(None),
         }
+    }
+
+    /// What the watch raises through now: none without a home, or with a
+    /// copied one, which sends nothing.
+    fn alerting(&self) -> Option<Alerting> {
+        self.alerting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Keep what the watch raises through as `hosting` now has it.
+    fn hold_alerting(&self, hosting: Option<&Hosting>) {
+        let alerting = hosting.and_then(|hosting| match &hosting.state {
+            HomeState::Hosted(identity) if !identity.copied => Some(Alerting {
+                owner: Arc::clone(&hosting.alerts),
+                registry: Arc::clone(&identity.registry),
+                push: Arc::clone(&self.push),
+                layout: hosting.kept.layout(),
+            }),
+            _ => None,
+        });
+        *self.alerting.lock().unwrap_or_else(PoisonError::into_inner) = alerting;
     }
 
     pub(crate) async fn dispatch(
@@ -289,6 +351,7 @@ impl PhoneHubService {
         };
         // What changed the hub changes how members reach this host.
         self.refresh_team(hosting).await;
+        self.hold_alerting(Some(hosting));
         answer
     }
 
@@ -506,7 +569,9 @@ impl PhoneHubService {
         self.open_home(&mut hosting);
         hosting.screen.listen();
         self.refresh_team(&mut hosting).await;
-        *self.hosting.lock().await = Some(hosting);
+        let mut hosted = self.hosting.lock().await;
+        self.hold_alerting(Some(&hosting));
+        *hosted = Some(hosting);
     }
 
     /// Read the home, and dial the relay it records if nothing does. The person
@@ -630,21 +695,25 @@ impl PhoneHubService {
         }
     }
 
-    /// Stop hosting. The screen goes first, which answers every phone that
-    /// waits for it. The relay link then stops and is joined before the lock
-    /// goes, so the next host's registration is the relay's route, the team
-    /// organizations are closed, so the next host can open them, and the kept
-    /// layout is written, so the next host reads it.
+    /// Stop hosting. The watch raises nothing more here, and the screen goes
+    /// first, which answers every phone that waits for it. The relay link then
+    /// stops and is joined before the lock goes, so the next host's
+    /// registration is the relay's route, the team organizations are closed,
+    /// so the next host can open them, and the alert record and the kept
+    /// layout are written, so the next host reads them.
     pub(crate) async fn shutdown(&self) {
         let Some(mut hosting) = self.hosting.lock().await.take() else {
             return;
         };
+        self.hold_alerting(None);
         hosting.screen.close();
         stop_link(&hosting.link).await;
         hosting.team.set_closer(None);
         stop_link(&hosting.team_link).await;
         hosting.team.close().await;
-        hosting.alerts.close();
+        let own_home = matches!(&hosting.state, HomeState::Hosted(identity) if !identity.copied);
+        let alerts = Arc::clone(&hosting.alerts);
+        let _ = tokio::task::spawn_blocking(move || alerts.close(own_home)).await;
         let kept = Arc::clone(&hosting.kept);
         let _ = tokio::task::spawn_blocking(move || kept.close()).await;
         drop(hosting.lock);

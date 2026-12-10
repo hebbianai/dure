@@ -91,7 +91,7 @@ impl Host<'_> {
                     within(conversation),
                     Kept::Change,
                 ),
-                Command::Seal { .. } | Command::Unfreeze => {
+                Command::Seal { .. } | Command::Unfreeze { .. } => {
                     (action::ORGANIZATION_MANAGE, organization(), Kept::Each)
                 }
                 Command::Invite { .. } => (action::MEMBER_INVITE, organization(), Kept::Change),
@@ -216,6 +216,12 @@ impl Host<'_> {
                 Query::PendingJoins { .. } => {
                     (action::MEMBER_CONFIRM, organization(), Kept::Denied)
                 }
+                // Who is in a conversation shows nothing said there.
+                Query::ChannelMembers { conversation, .. } => (
+                    action::CONVERSATION_READ,
+                    within(conversation),
+                    Kept::Denied,
+                ),
                 Query::Conversations { .. } | Query::Granted { .. } | Query::Unsupported => {
                     return None;
                 }

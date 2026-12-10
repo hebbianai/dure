@@ -129,6 +129,8 @@ pub(super) enum Action<'a> {
     ResetMemory,
     /// A workspace this computer hosts, deleted for everyone in it.
     Delete,
+    /// A workspace its host froze, opened again for everyone in it.
+    Unfreeze,
     /// A workspace this device can't manage any more, forgotten here only:
     /// it may still exist for the others in it.
     Forget,
@@ -341,6 +343,7 @@ impl Request<'_> {
             Action::Leave => "leave",
             Action::ResetMemory => "reset_memory",
             Action::Delete => "delete",
+            Action::Unfreeze => "unfreeze",
             Action::Forget => "forget",
             Action::TakeDown {
                 author,

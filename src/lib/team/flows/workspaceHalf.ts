@@ -29,6 +29,10 @@ export interface TeamWorkspaceCalls {
 	/** The workspaces this computer's hub hosts. */
 	hosted(): Promise<unknown>;
 	deleteHosted(organization: OrganizationId): Promise<unknown>;
+	/** Freezes a workspace this computer's hub hosts; no key. */
+	freeze(organization: OrganizationId): Promise<unknown>;
+	/** Opens it again, as an owner on this device, at the system's prompt. */
+	unfreeze(organization: OrganizationId): Promise<unknown>;
 	removeMember(
 		organization: OrganizationId,
 		principal: PrincipalId,
@@ -212,12 +216,6 @@ export function createWorkspaceHalf(
 		}
 		return answered;
 	};
-	// Freezing comes with the hub's freeze (#1514): until then, the hub this
-	// app reaches has none to ask.
-	const notYet = async (): Promise<TeamOutcome> => ({
-		taken: false,
-		notice: { reason: "hosting.update" },
-	});
 	return {
 		subscribe(listener) {
 			listeners.add(listener);
@@ -252,8 +250,11 @@ export function createWorkspaceHalf(
 					outcome(() => calls.leave(organization), done),
 					true,
 				),
-			freeze: notYet,
-			unfreeze: notYet,
+			// The workspace stays as it is here; the hub's list says frozen.
+			freeze: (organization) =>
+				changing(outcome(() => calls.freeze(organization), done), true),
+			unfreeze: (organization) =>
+				changing(outcome(() => calls.unfreeze(organization), done), true),
 			deleteHosted: (organization) =>
 				changing(
 					outcome(() => calls.deleteHosted(organization), done),

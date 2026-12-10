@@ -101,6 +101,8 @@ fn a_conversation_the_app_was_not_listed_is_not_read_or_looked_for() {
     ] {
         assert_eq!(read.unwrap_err().error, ClientError::UnknownConversation);
     }
+    let members = client.channel_members(&organization.member.kept, &general.id, None, 50);
+    assert_eq!(members.unwrap_err().error, ClientError::UnknownConversation);
     // Nothing was asked of the host: no read, and no search of its list.
     assert_eq!(asked(&host).len(), 1);
 }
@@ -721,7 +723,9 @@ fn numbers(read: &MessagesRead) -> Vec<u64> {
         .shown
         .iter()
         .map(|shown| match shown {
-            Shown::Signed { message, .. } | Shown::Agent { message } => message.seq,
+            Shown::Signed { message, .. }
+            | Shown::Agent { message }
+            | Shown::Removed { message } => message.seq,
         })
         .collect()
 }
@@ -840,4 +844,159 @@ fn a_conversation_keeps_the_name_the_host_lists_it_by_now_when_a_person_can_read
         client.kept_conversation(kept, &general.id).unwrap().name,
         None
     );
+}
+
+/// What retention took away is kept as the newest listing says, and only
+/// rises: below it, a thread's first message left empty is retention's
+/// mark, never shown as removed.
+#[test]
+fn a_conversation_keeps_what_retention_took_as_far_as_any_listing_said() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let swept = |through: u64| Conversation {
+        purged_through: through,
+        ..general.clone()
+    };
+    host.then(opens(3, listing(&[&swept(5)])));
+    client.conversations(kept, None, 50).unwrap();
+    let held = || client.kept_conversation(kept, &general.id).unwrap();
+    assert_eq!(held().purged_through, 5);
+    // An older listing takes nothing back.
+    host.then(opens(4, listing(&[&swept(2)])));
+    client.conversations(kept, None, 50).unwrap();
+    assert_eq!(held().purged_through, 5);
+}
+
+/// Who is in a conversation, as the host says, asked of a host that says
+/// it, with no more than a page and the window's limit: a cut page goes on
+/// after the last one kept.
+#[test]
+fn who_is_in_a_conversation_is_asked_with_its_feature_and_cut_to_the_limit() {
+    use dure_team::host::{ChannelMember, ChannelMembersPage};
+    use dure_team::id::RoleName;
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    host.seen();
+    let member = |id: &str| ChannelMember {
+        principal: PrincipalId::new(id).unwrap(),
+        roles: vec![RoleName::new("conversation.member").unwrap()],
+    };
+    let served = ChannelMembersPage {
+        members: vec![member("prn-mina"), member("prn-theo"), member("prn-zoe")],
+        next: Some(PrincipalId::new("prn-zoe").unwrap()),
+    };
+    host.then(opens(3, answered(Answer::ChannelMembers(served.clone()))));
+    let read = client
+        .channel_members(kept, &general.id, None, 200)
+        .unwrap()
+        .document;
+    assert_eq!(read, served);
+    let seen = host.seen();
+    let frame: Value = serde_json::from_slice(&seen.last().unwrap().frames[0]).unwrap();
+    assert_eq!(frame["document"]["read"], json!("channel_members"));
+    assert_eq!(frame["document"]["limit"], json!(MAX_PAGE_ITEMS));
+    assert_eq!(frame["requires"], json!(["conversations.members.v1"]));
+
+    host.then(opens(3, answered(Answer::ChannelMembers(served))));
+    let read = client
+        .channel_members(kept, &general.id, None, 2)
+        .unwrap()
+        .document;
+    assert_eq!(read.members, [member("prn-mina"), member("prn-theo")]);
+    assert_eq!(read.next, Some(PrincipalId::new("prn-theo").unwrap()));
+}
+
+/// A host's page of who is in a conversation that does not go on from where
+/// it was asked is no answer: a window that pages on would ask for ever, or
+/// list someone twice.
+#[test]
+fn a_page_of_members_that_does_not_go_on_is_no_answer() {
+    use dure_team::host::{ChannelMember, ChannelMembersPage};
+    use dure_team::id::RoleName;
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let id = |id: &str| PrincipalId::new(id).unwrap();
+    let member = |principal: &str| ChannelMember {
+        principal: id(principal),
+        roles: vec![RoleName::new("conversation.member").unwrap()],
+    };
+    let page = |members: &[&str], next: Option<&str>| ChannelMembersPage {
+        members: members.iter().map(|principal| member(principal)).collect(),
+        next: next.map(id),
+    };
+    let mina = Some(id("prn-mina"));
+    for (after, served) in [
+        // Its next is where it was asked from.
+        (mina.clone(), page(&[], Some("prn-mina"))),
+        // Out of order.
+        (None, page(&["prn-theo", "prn-mina"], None)),
+        // Twice.
+        (None, page(&["prn-mina", "prn-mina"], None)),
+        // At or before where it was asked from.
+        (mina.clone(), page(&["prn-mina"], None)),
+        (Some(id("prn-theo")), page(&["prn-mina"], None)),
+        // Its next before its last member.
+        (None, page(&["prn-mina", "prn-theo"], Some("prn-mina"))),
+    ] {
+        host.then(opens(3, answered(Answer::ChannelMembers(served.clone()))));
+        let read = client.channel_members(kept, &general.id, after.clone(), 50);
+        assert_eq!(
+            read.map(|read| read.document).unwrap_err().error,
+            ClientError::Frame,
+            "{after:?} {served:?}"
+        );
+    }
+    // A page that goes on, with or without members, is one.
+    for (after, served) in [
+        (mina.clone(), page(&["prn-theo"], Some("prn-zoe"))),
+        (mina.clone(), page(&[], Some("prn-theo"))),
+        (None, page(&["prn-mina", "prn-theo"], Some("prn-theo"))),
+        (None, page(&[], None)),
+    ] {
+        host.then(opens(3, answered(Answer::ChannelMembers(served.clone()))));
+        let read = client
+            .channel_members(kept, &general.id, after, 50)
+            .unwrap();
+        assert_eq!(read.document, served);
+    }
+}
+
+/// An owner's take-down told by the watch: the host's deleted, empty and
+/// unsigned message is shown as removed, a deletion the window replaces its
+/// copy with.
+#[test]
+fn a_take_down_told_by_the_watch_is_shown_as_removed() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let mut taken = signed(
+        &organization,
+        &general,
+        organization.head(),
+        6,
+        "spam",
+        None,
+    );
+    taken.empty(1_700_000_000_000, None);
+    // It claims no signature: the log is read on first.
+    host.then(opens(3, page(&[])));
+    let shown = client
+        .check_events(kept, vec![Event::Deleted(taken)], &WatchStop::default())
+        .unwrap();
+    assert_eq!(shown.dropped, 0);
+    assert!(matches!(
+        shown.events.as_slice(),
+        [ShownEvent::Message {
+            change: Change::Deleted,
+            shown: Shown::Removed { message },
+            ..
+        }] if message.seq == 6 && message.body.is_empty()
+    ));
 }

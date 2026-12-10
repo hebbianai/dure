@@ -8,7 +8,7 @@ use dure_phone_hub::team_gate::{
 };
 use dure_team::frame::{FromHost, ToHost};
 use dure_team::host::{Founding, HostFrame, JoinerFrame, Reply, RequestFrame};
-use dure_team::id::{DeviceId, InviteId, RoleName};
+use dure_team::id::{DeviceId, InviteId, ResourceId, RoleName};
 use dure_team::identity::{
     Attestation, Change as LogChange, CommittedJoin, Credential, Departed, Entry, HostFingerprint,
     Invitation, JoinAnswer, Joiner, JoinerKeys, LogEntry, Member, MemberDevice, Opener, Random,
@@ -434,6 +434,30 @@ async fn a_member_asks_and_commands_through_the_gate() {
         ),
         "{replied:?}"
     );
+    // Who is in what she made: she is.
+    let FromHost::Reply { document } = read(&replied) else {
+        panic!("a reply: {replied:?}");
+    };
+    let general = ResourceId::new(document["id"].as_str().expect("its id")).unwrap();
+    let in_general = serde_json::to_vec(&ToHost::Query {
+        requires: vec!["conversations.members.v1".to_string()],
+        document: Query::ChannelMembers {
+            conversation: general,
+            after: None,
+            limit: 50,
+        },
+    })
+    .unwrap();
+    let answered;
+    (caller, answered) = call(caller, move |caller| caller.query(&in_general)).await;
+    let FromHost::Answer { document } = read(&answered) else {
+        panic!("an answer: {answered:?}");
+    };
+    assert_eq!(document["answer"], "channel_members", "{document}");
+    let members = &document["with"]["members"];
+    let creator = harbor.created.principal.as_str();
+    assert_eq!(members[0]["principal"], creator, "{document}");
+    assert_eq!(members.as_array().map(Vec::len), Some(1), "{document}");
 
     let refused = [
         // Named under another request than the one it makes.
@@ -522,6 +546,7 @@ const SHORT_OF_SOME: &[&str] = &[
     "signatures.v1",
     "limits.v1",
     "moderation.v1",
+    "conversations.members.v1",
 ];
 
 /// A frame that relies on what this host does not offer is refused before
@@ -638,6 +663,63 @@ async fn an_invite_opens_a_join_and_nothing_else() {
     .unwrap();
     let (_, answered) = call(caller, move |caller| caller.query(&asked)).await;
     assert!(matches!(refusal(&answered), Refusal::InvalidBody(_)));
+    harbor.host.close().await;
+}
+
+/// A frozen organization through the gate (D0 6): what a member asks is
+/// answered and a watch goes on, a command is refused `frozen`, and nobody
+/// joins by an invite made before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frozen_organization_answers_and_takes_nothing_new_through_the_gate() {
+    let mut harbor = harbor().await;
+    let organization = harbor.created.organization.clone();
+    let device = harbor.created.device.clone();
+    let watching = watch_from(&harbor, &harbor.credential(60), 60, None).await;
+    let (watching, _) = begun(watching.expect("watching")).await;
+    let (invite, invite_key) = harbor.invite().await;
+    harbor.host.freeze(&organization).await.unwrap();
+
+    let token = harbor.credential(61);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Query, &token, 61).await;
+    let (caller, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
+    assert!(uses(&opened).is_some(), "{opened:?}");
+    let asking = serde_json::to_vec(&ToHost::Query {
+        requires: Vec::new(),
+        document: conversations(),
+    })
+    .unwrap();
+    let (_, answered) = call(caller, move |caller| caller.query(&asking)).await;
+    assert!(
+        matches!(
+            (&answered, read(&answered)),
+            (Frame::Frame(_), FromHost::Answer { .. })
+        ),
+        "{answered:?}"
+    );
+
+    let channel = create_channel();
+    let (frame, attestation) = harbor.command(&channel, &[], "c-general", &device, false);
+    let token = harbor.credential(62);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Command, &token, 62).await;
+    let (caller, opened) = call(caller.expect("admitted"), |caller| caller.open()).await;
+    assert!(uses(&opened).is_some(), "{opened:?}");
+    let (_, replied) = call(caller, move |caller| {
+        caller.command("c-general", &frame, &attestation)
+    })
+    .await;
+    assert_eq!(refusal(&replied), Refusal::Frozen);
+
+    let (_, told) = next(watching, NO_WAIT).await;
+    assert!(
+        matches!(told, Frame::Frame(_)),
+        "the watch goes on: {told:?}"
+    );
+
+    let opener = Opener::Invite(invite);
+    let token = harbor.token(opener, &organization, &invite_key, 63);
+    let caller = admit(&harbor.gate, &organization, TeamKind::Join, &token, 63).await;
+    let (_, opened) = call(caller.expect("admitted to join"), |caller| caller.open()).await;
+    assert_eq!(refusal(&opened), Refusal::Frozen);
     harbor.host.close().await;
 }
 

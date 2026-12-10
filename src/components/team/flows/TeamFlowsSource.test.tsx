@@ -46,6 +46,8 @@ function calls(joins: unknown[] = []): TeamFlowsCalls {
 			leave: vi.fn(),
 			phones: vi.fn(async () => []),
 			space: vi.fn(async () => ({})),
+			freeze: vi.fn(),
+			unfreeze: vi.fn(),
 			forgettable: vi.fn(async () => []),
 			forget: vi.fn(),
 		},
