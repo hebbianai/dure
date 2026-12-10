@@ -2,6 +2,7 @@ import {
 	CircleSlash,
 	MessageSquareReply,
 	Pencil,
+	ShieldX,
 	SmilePlus,
 	Trash2,
 } from "lucide-react";
@@ -23,9 +24,8 @@ import { type PrincipalId, principalName, type TeamMessage } from "@/lib/team/te
 import { notDeliveredKey } from "@/lib/team/teamNotices";
 import { momentLabel } from "@/lib/team/teamTime";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
-import { MENU_SURFACE_CLASS } from "@/lib/ui/menuSurface";
+import { MENU_SURFACE_CLASS, OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
-import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 
 /** The reactions a hover offers. */
 const QUICK_REACTIONS = ["👍", "✅", "👀", "🎉", "❤️", "🙏"] as const;
@@ -37,21 +37,31 @@ export function MessageActions({
 	controls,
 	editRef,
 	deleteRef,
+	takeDownRef,
 	onReact,
 	onReply,
 	onEdit,
 	onRemove,
+	onTakeDown,
 }: {
 	controls: MessageControls;
 	editRef: Ref<HTMLButtonElement>;
 	deleteRef: Ref<HTMLButtonElement>;
+	takeDownRef: Ref<HTMLButtonElement>;
 	onReact(emoji: string): void;
 	onReply(opener: HTMLElement): void;
 	onEdit(): void;
 	onRemove(): void;
+	onTakeDown(): void;
 }) {
 	const [menuOpen, setMenuOpen] = useState(false);
-	if (!controls.react && !controls.reply && !controls.edit && !controls.remove)
+	if (
+		!controls.react &&
+		!controls.reply &&
+		!controls.edit &&
+		!controls.remove &&
+		!controls.takeDown
+	)
 		return null;
 	return (
 		<div
@@ -106,6 +116,16 @@ export function MessageActions({
 					onClick={onRemove}
 				>
 					<Trash2 aria-hidden="true" />
+				</IconButton>
+			)}
+			{controls.takeDown && (
+				<IconButton
+					ref={takeDownRef}
+					title={t("team.message.takeDown")}
+					className="size-6"
+					onClick={onTakeDown}
+				>
+					<ShieldX aria-hidden="true" />
 				</IconButton>
 			)}
 		</div>

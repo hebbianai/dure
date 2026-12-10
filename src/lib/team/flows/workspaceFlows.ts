@@ -178,13 +178,16 @@ export function workspaceControls(row: WorkspaceSettingsRow) {
 	const owners =
 		joined?.members.filter((member) => member.role === "owner").length ?? 0;
 	const soleOwner = joined?.role === "owner" && owners < 2;
+	// Its people not read yet, nobody is known to be its only owner: neither
+	// Leave nor what stands in for it shows until they are.
+	const read = (joined?.members.length ?? 0) > 0;
 	return {
 		removeMembers: manages && !frozen,
-		leave: joined !== undefined && !soleOwner && !frozen,
+		leave: joined !== undefined && read && !soleOwner && !frozen,
 		/** Why Leave is not offered to this person: no other owner remains. */
-		soleOwner: soleOwner && !frozen,
+		soleOwner: read && soleOwner && !frozen,
 		/** The remedy beside it, where this app can sign an invite. */
-		inviteOwner: soleOwner && !frozen && manages,
+		inviteOwner: read && soleOwner && !frozen && manages,
 		freeze: hosted?.state === "active",
 		unfreeze: frozen && manages,
 		delete: hosted !== undefined,

@@ -492,6 +492,7 @@ impl DeviceClient {
         kept: &Kept,
         then: impl FnOnce(SealedState<'_>) -> T,
     ) -> Result<T, Failed> {
+        debug_assert!(!kept.is_joining(), "a join manages nothing");
         let current = self.current_record(kept)?;
         let log = self
             .read_through(kept, &current, MembershipLog::clone)?
@@ -525,9 +526,8 @@ impl DeviceClient {
     fn current_record(&self, kept: &Kept) -> Result<Kept, Failed> {
         Ok(self
             .organizations
-            .find(&kept.joined().organization)
-            .map_err(ClientError::from)?
-            .ok_or(ClientError::Record(super::record::RecordError::Missing))?)
+            .current(kept)
+            .map_err(ClientError::from)?)
     }
 
     /// `then` over the log this app followed, once a reading in this process
@@ -553,12 +553,12 @@ impl DeviceClient {
         if let Some(followed) = logs.get(kept.id()) {
             return Ok(Arc::clone(followed));
         }
-        // What the record holds now, not what an older copy of it said.
+        // What the record holds now, not what an older copy of it said: an
+        // organization's, or a join's that reads the log before it is one.
         let current = self
             .organizations
-            .find(&kept.joined().organization)
-            .map_err(ClientError::from)?
-            .ok_or(ClientError::Record(super::record::RecordError::Missing))?;
+            .current(kept)
+            .map_err(ClientError::from)?;
         let joined = current.joined();
         let followed = Arc::new(Mutex::new(Followed {
             log: MembershipLog::read_by(joined.person_key, joined.progress.seen.clone()),
@@ -607,6 +607,20 @@ impl DeviceClient {
     /// reading that made it saw are sealed in one write, before anything is
     /// dropped; then the record drops its keys and itself.
     fn drop_organization(&self, kept: &Kept, seen: Seen) -> Result<(), Failed> {
+        // A join that sees itself removed ends, and stays the link's: its
+        // record is kept until the link could open nothing (D0 5.2).
+        if kept.is_joining() {
+            self.organizations
+                .end_joining(
+                    kept.id(),
+                    "removed",
+                    |joining| !matches!(joining.stage, super::join::Stage::Ended { .. }),
+                    |progress| progress.seen = seen,
+                )
+                .map_err(ClientError::from)?;
+            lock(&self.home.logs).remove(kept.id());
+            return Ok(());
+        }
         // What the reading saw is kept beside the decision, unless the
         // record cannot hold it: then the record forgets with what it held.
         // A forgotten record's progress is never read again.

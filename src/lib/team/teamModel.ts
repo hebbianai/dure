@@ -259,6 +259,9 @@ export interface TeamChannelsActions {
 		value: DecisionAnswerProjection,
 	): Promise<TeamOutcome>;
 	markRead(conversation: ConversationId, seq: number): Promise<TeamOutcome>;
+	/** Takes someone else's message down, as an owner, once the person
+	 * confirmed it at the system's prompt. */
+	takeDown(conversation: ConversationId, seq: number): Promise<TeamOutcome>;
 	/** The bytes of one attachment, for an inline image. Rejects when they
 	 * cannot be read; the thumbnail says so. */
 	readAttachment(

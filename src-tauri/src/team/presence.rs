@@ -132,6 +132,14 @@ pub(super) enum Action<'a> {
     /// A workspace this device can't manage any more, forgotten here only:
     /// it may still exist for the others in it.
     Forget,
+    /// The joiner's own confirmation (D0 5.4, 5.5): only if the inviter said
+    /// that the number they heard was this one. The inviter is named as the
+    /// owners' certificates name them, quoted, before the code, and brings no
+    /// number of their own.
+    KeepJoin {
+        code: &'a JoinCode,
+        inviter: &'a str,
+    },
 }
 
 /// Who wrote a message that is taken down.
@@ -318,6 +326,17 @@ impl Request<'_> {
                 values.push(("person", shown(person, handle.as_str())));
                 values.push(("handle", apart(handle.as_str())));
                 "remove"
+            }
+            Action::KeepJoin { code, inviter } => {
+                check_called(inviter).map_err(|_| PresenceError::Unnamed)?;
+                let [workspace, inviter] =
+                    without_a_number([values[0].1.clone(), shown(inviter, "")]);
+                values = vec![
+                    ("workspace", workspace),
+                    ("code", compared(code)),
+                    ("inviter", inviter),
+                ];
+                "keep_join"
             }
             Action::Leave => "leave",
             Action::ResetMemory => "reset_memory",
@@ -573,6 +592,34 @@ mod tests {
 
     fn asked(action: Action<'_>) -> Result<String, PresenceError> {
         asked_in("Harbor", action)
+    }
+
+    /// The joiner keeps a workspace only if the inviter said that the number
+    /// they heard was this one (D0 5.4). The inviter's name is the link's: it
+    /// is quoted after the code and brings no number of its own.
+    #[test]
+    fn the_joiner_keeps_a_join_only_for_the_number_the_inviter_heard() {
+        let code = code();
+        let digits = code.to_string();
+        let compared = format!("{}\u{00A0}{}", &digits[..3], &digits[3..]);
+        let kept = |workspace: &str, inviter: &str| {
+            asked_in(
+                workspace,
+                Action::KeepJoin {
+                    code: &code,
+                    inviter,
+                },
+            )
+        };
+        assert_eq!(
+            kept("Harbor", "Ada").unwrap(),
+            format!("join “Harbor” only if “Ada” told you that {compared} matched")
+        );
+        assert_eq!(
+            kept("Harbor 19", "Ada 51").unwrap(),
+            format!("join “Harbor ••” only if “Ada ••” told you that {compared} matched")
+        );
+        assert_eq!(kept("Harbor", "A\u{202e}da"), Err(PresenceError::Unnamed));
     }
 
     #[test]

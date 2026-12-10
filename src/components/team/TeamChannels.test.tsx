@@ -109,6 +109,7 @@ function actions(): TeamChannelsActions {
 		createChannel: vi.fn(async () => ({ taken: true as const, conversation: "c-new" })),
 		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: "d" })),
 		resetMemory: vi.fn(async () => TAKEN),
+		takeDown: vi.fn(async () => TAKEN),
 	};
 }
 
@@ -230,6 +231,67 @@ describe("TeamMessageRow", () => {
 			onOpenThread={vi.fn()}
 		/>
 	);
+
+	/** A row of Ray's channel message, read by an owner. */
+	function ownersRow(given = actions()) {
+		const viewer = snapshot();
+		const organization = viewer.organizations[0];
+		render(
+			<TeamChannelsProvider
+				source={{
+					snapshot: {
+						...viewer,
+						organizations: [
+							{ ...organization, granted: [...organization.granted, "organization.manage"] },
+						],
+					},
+					actions: given,
+				}}
+			>
+				{row(message({ id: "c:3", seq: 3, author: "ray", body: "spam" }), [
+					...ALL,
+					"message.moderate",
+				])}
+			</TeamChannelsProvider>,
+		);
+		return given;
+	}
+
+	it("lets an owner take someone else's message down, named as the system's prompt will", async () => {
+		const given = ownersRow();
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDown") }));
+		const question = t("team.message.takeDownPerson", {
+			person: "Ray",
+			handle: "ray",
+			channel: "design",
+			workspace: "Studio",
+		});
+		expect(screen.getByText(question)).toBeTruthy();
+		expect(given.takeDown).not.toHaveBeenCalled();
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDownConfirm") }));
+		});
+		expect(given.takeDown).toHaveBeenCalledWith("c", 3);
+		expect(screen.queryByText(question)).toBeNull();
+	});
+
+	it("reads a take-down that finds the message already gone as done, not as a failure", async () => {
+		const given = actions();
+		given.takeDown = vi.fn(
+			async (): Promise<TeamOutcome> => ({ taken: false, notice: { reason: "not_signed" } }),
+		);
+		ownersRow(given);
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDown") }));
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDownConfirm") }));
+		});
+		expect(screen.getByText(t("team.notice.alreadyTakenDown"))).toBeTruthy();
+	});
+
+	it("offers no take-down to someone who is not an owner", () => {
+		withSource(row(message({ id: "c:3", seq: 3, author: "ray" }), [...ALL, "message.moderate"]));
+		expect(screen.queryByRole("button", { name: t("team.message.takeDown") })).toBeNull();
+	});
 
 	it("keeps a refused edit's text, says why, and returns focus to Edit when done", async () => {
 		const given = actions();

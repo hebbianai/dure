@@ -144,6 +144,8 @@ export function createTauriTeamClient(): TeamClient {
 		},
 		resetMemory: (organization) =>
 			settled(call<unknown>("reset_memory", { organization }), () => ({ reply: "done" as const })),
+		takeDown: (organization, { conversation, seq, thread, target }) =>
+			settled(call<unknown>("take_down", { organization, conversation, seq, thread, target }), readReplied),
 		hello: (organization) =>
 			settled(call<unknown>("hello", { organization }), (value) => {
 				const name = record(value)?.name;
@@ -156,12 +158,18 @@ export function createTauriTeamClient(): TeamClient {
  * link may start, and how many organizations the backend hosts. The hub's
  * operations are the app's native side's only (`hub_team_space`).
  * `undefined` when the hub could not say. */
-export async function hubTeamSpace(): Promise<{ link: boolean; hosted: number } | undefined> {
+export async function hubTeamSpace(): Promise<
+	{ link: boolean; hosted: number; hosting?: string } | undefined
+> {
 	try {
 		const read = await invoke<unknown>("hub_team_space");
 		const doc = record(read);
 		return doc && typeof doc.link === "boolean" && typeof doc.hosted === "number"
-			? { link: doc.link, hosted: doc.hosted }
+			? {
+					link: doc.link,
+					hosted: doc.hosted,
+					...(typeof doc.hosting === "string" && doc.hosting ? { hosting: doc.hosting } : {}),
+				}
 			: undefined;
 	} catch {
 		return undefined;

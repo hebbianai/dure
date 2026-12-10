@@ -132,10 +132,20 @@ describe("the team client store over a fake host", () => {
 			hello: async () => {
 				throw new Error("offline");
 			},
+			takeDown: async () => {
+				throw new Error("offline");
+			},
 			watch: () => () => {},
 		};
 		const cut = createTeamClientStore(offline);
 		await cut.start();
+		expect(
+			await cut.takeDown("org-studio", {
+				conversation: "cnv-design",
+				seq: 1,
+				target: { author: "prn-ray", clientId: "c-1" },
+			}),
+		).toEqual({ taken: false, notice: { reason: "unavailable" } });
 		expect(await cut.send("org-studio", { do: "react", conversation: "cnv-design", seq: 1, emoji: "👍", on: true })).toEqual({
 			taken: false,
 			notice: { reason: "unavailable" },
@@ -413,6 +423,23 @@ describe("a workspace's name and record", () => {
 });
 
 
+describe("reading the workspaces again", () => {
+	it("keeps what is held of a workspace still listed, and reads its people again", async () => {
+		const host = createFakeTeamHost(seed());
+		const store = createTeamClientStore(host.client, { visibility: windowShown().visibility });
+		await store.start();
+		await store.show("org-studio", "cnv-design");
+		const before = store.getState().workspaces.get("org-studio");
+		expect(before?.timelines.size).toBeGreaterThan(0);
+		await store.refresh("org-studio");
+		const after = store.getState().workspaces.get("org-studio");
+		// Nothing shown went blank: the conversation's messages stay.
+		expect(after?.timelines.get("cnv-design")).toEqual(before?.timelines.get("cnv-design"));
+		expect(after?.people.size).toBe(before?.people.size);
+		expect(store.getState().read).toBe(true);
+	});
+});
+
 describe("what a change names", () => {
 	it("names the message the view shows, a reply's thread, and a reply's root", async () => {
 		const host = createFakeTeamHost(seed());
@@ -443,6 +470,36 @@ describe("what a change names", () => {
 		// One the view does not show is not sent at all.
 		expect(await actions.remove("cnv-design", 99)).toEqual({ taken: false, notice: { reason: "unknown_message" } });
 		expect(sent).toHaveLength(3);
+	});
+
+	it("takes down the message the view shows, by its author and client id, in its thread", async () => {
+		const host = createFakeTeamHost(seed());
+		const taken: unknown[] = [];
+		const recording: TeamClient = {
+			...host.client,
+			takeDown: async (organization, message) => {
+				taken.push([organization, message]);
+				return host.client.takeDown(organization, message);
+			},
+		};
+		const store = createTeamClientStore(recording, { visibility: windowShown().visibility });
+		await store.start();
+		await store.show("org-studio", "cnv-design");
+		await store.show("org-studio", "cnv-design", 1);
+		const actions = channelsActions(store);
+		expect(await actions.takeDown("cnv-design", 2)).toEqual({ taken: true });
+		expect(taken).toEqual([
+			[
+				"org-studio",
+				{ conversation: "cnv-design", seq: 2, thread: 1, target: { author: "prn-ray", clientId: "c-2" } },
+			],
+		]);
+		// One the view does not show is not sent at all.
+		expect(await actions.takeDown("cnv-design", 99)).toEqual({
+			taken: false,
+			notice: { reason: "unknown_message" },
+		});
+		expect(taken).toHaveLength(1);
 	});
 });
 

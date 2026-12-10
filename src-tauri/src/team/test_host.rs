@@ -118,11 +118,22 @@ impl TestHost {
                 }
             };
             let organization = OrgId::new(host.organization_id.as_str()).unwrap();
-            let kept = self.organizations.find(&organization).unwrap().unwrap();
+            // An organization's record, or a join's that its host named.
+            let progress = match self.organizations.find(&organization).unwrap() {
+                Some(kept) => kept.joined().progress.clone(),
+                None => {
+                    let joinings = self.organizations.joinings().unwrap();
+                    let joining = joinings
+                        .iter()
+                        .find(|record| record.joining().organization == organization)
+                        .expect("a record");
+                    joining.joining().progress.clone()
+                }
+            };
             self.seen.lock().unwrap().push(Seen {
                 exported,
                 token,
-                saved: serde_json::to_value(kept.joined().progress.uses).unwrap(),
+                saved: serde_json::to_value(progress.uses).unwrap(),
                 client_id: client_id.map(str::to_owned),
                 frames: frames.iter().map(|frame| frame.to_vec()).collect(),
             });

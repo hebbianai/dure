@@ -242,6 +242,15 @@ export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
 	const { snapshot } = useTeamFlows();
 	const openFlow = useTeamFlowsView((view) => view.open);
 	const rows = workspaceSettingsRows(snapshot.workspaces, snapshot.hosted);
+	// Not listed yet: nothing says there is none.
+	if (rows.length === 0 && snapshot.ready === false) {
+		return (
+			<PageTitle
+				title={t("team.flows.settings.title")}
+				desc={t("team.flows.settings.description")}
+			/>
+		);
+	}
 	return (
 		<>
 			<PageTitle
@@ -249,9 +258,37 @@ export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
 				desc={t("team.flows.settings.description")}
 			/>
 			{rows.length === 0 ? (
-				<p className="m-0 pt-2 text-sm text-muted-foreground">
-					{t("team.flows.settings.empty")}
-				</p>
+				// The only way in before there is a workspace: the Channels tab
+				// shows once there is one. Settings closes first; each flow is a
+				// dialog of its own.
+				<div className="flex flex-col items-start gap-3 pt-2">
+					<p className="m-0 text-sm text-muted-foreground">
+						{t("team.flows.settings.empty")}
+					</p>
+					<div className="flex gap-2">
+						<Button
+							type="button"
+							size="sm"
+							onClick={() => {
+								onClose();
+								openFlow({ kind: "create" });
+							}}
+						>
+							{t("team.flows.start.create")}
+						</Button>
+						<Button
+							type="button"
+							size="sm"
+							variant="outline"
+							onClick={() => {
+								onClose();
+								openFlow({ kind: "join" });
+							}}
+						>
+							{t("team.flows.start.join")}
+						</Button>
+					</div>
+				</div>
 			) : (
 				<div className="flex w-full flex-col">
 					{rows.map((row, index) => (

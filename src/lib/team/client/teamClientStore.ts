@@ -12,7 +12,7 @@ import type {
 	TeamReply,
 } from "@/lib/team/client/contract";
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
-import type { TeamClient } from "@/lib/team/client/teamClient";
+import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
 import {
 	applyWatched,
 	emptyWorkspace,
@@ -70,6 +70,8 @@ const MAX_RETRY_MS = 30_000;
 export interface TeamClientState {
 	/** Joined workspaces in the order the device lists them. */
 	workspaces: ReadonlyMap<OrganizationId, WorkspaceState>;
+	/** The device listed them: until then, none is known to be missing. */
+	read: boolean;
 }
 
 const UNREACHABLE: TeamRefused = { refused: { reason: "unavailable" } };
@@ -79,7 +81,7 @@ export function createTeamClientStore(
 	options: { retryMs?: number; readMarkMs?: number; visibility?: PageVisibility } = {},
 ) {
 	const retryMs = options.retryMs ?? RETRY_MS;
-	let state: TeamClientState = { workspaces: new Map() };
+	let state: TeamClientState = { workspaces: new Map(), read: false };
 	const listeners = new Set<() => void>();
 	const watching = new Map<OrganizationId, Watching>();
 	/** Counts starts and stops, so an answer to an older start does nothing. */
@@ -98,7 +100,7 @@ export function createTeamClientStore(
 	const update = (organization: OrganizationId, change: (held: WorkspaceState) => WorkspaceState) => {
 		const held = state.workspaces.get(organization);
 		if (!held) return;
-		set({ workspaces: new Map(state.workspaces).set(organization, change(held)) });
+		set({ ...state, workspaces: new Map(state.workspaces).set(organization, change(held)) });
 	};
 	const shownIn = (organization: OrganizationId) => {
 		let entry = shown.get(organization);
@@ -336,8 +338,20 @@ export function createTeamClientStore(
 	const send = async (
 		organization: OrganizationId,
 		change: Exclude<TeamCommand, { do: "mark_read" }>,
-	): Promise<TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }>> => {
-		const reply = await command(organization, change);
+	): Promise<TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }>> =>
+		outcomeOf(await command(organization, change));
+	/** A take-down's outcome, as the view takes it. */
+	const takeDown = async (organization: OrganizationId, message: TeamShownMessage): Promise<TeamOutcome> => {
+		try {
+			return outcomeOf(await client.takeDown(organization, message));
+		} catch {
+			return outcomeOf(undefined);
+		}
+	};
+	/** A change's outcome from its reply, its refusal, or no answer. */
+	const outcomeOf = (
+		reply: TeamReply | TeamRefused | undefined,
+	): TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }> => {
 		if (reply === undefined) return { taken: false, notice: UNREACHABLE.refused };
 		if ("refused" in reply) return { taken: false, notice: reply.refused };
 		if (reply.reply === "conversation") return { taken: true, conversation: reply.id };
@@ -376,7 +390,10 @@ export function createTeamClientStore(
 			}
 			// Stopped, or started again, while the list was on its way.
 			if (mine !== generation) return;
-			set({ workspaces: new Map(joined.map((workspace) => [workspace.id, emptyWorkspace(workspace)])) });
+			set({
+				workspaces: new Map(joined.map((workspace) => [workspace.id, emptyWorkspace(workspace)])),
+				read: true,
+			});
 			for (const workspace of joined) watch(workspace.id, mine);
 			// A name the device's record does not keep comes from the host's
 			// hello; until it does, the view shows the workspace's id.
@@ -389,6 +406,61 @@ export function createTeamClientStore(
 			generation += 1;
 			stopWatching();
 			marks.stop();
+		},
+		/** Lists the workspaces again after a change to who is in, keeping
+		 * what is held: one still listed keeps its state and its watch, one
+		 * new is read and watched, one gone goes. With `organization`, its
+		 * people and grants are read again too. Read marks are left alone. */
+		async refresh(organization?: OrganizationId) {
+			const mine = generation;
+			let joined: Awaited<ReturnType<TeamClient["workspaces"]>>;
+			try {
+				joined = await client.workspaces();
+			} catch {
+				return;
+			}
+			if (mine !== generation) return;
+			const listed = new Set(joined.map((workspace) => workspace.id));
+			const added = joined.filter((workspace) => !state.workspaces.has(workspace.id));
+			for (const gone of state.workspaces.keys()) {
+				if (listed.has(gone)) continue;
+				watching.get(gone)?.stop();
+				watching.delete(gone);
+				shown.delete(gone);
+			}
+			set({
+				workspaces: new Map(
+					joined.map((workspace) => {
+						const held = state.workspaces.get(workspace.id);
+						return [
+							workspace.id,
+							held
+								? { ...held, workspace: { ...workspace, name: workspace.name ?? held.workspace.name } }
+								: emptyWorkspace(workspace),
+						];
+					}),
+				),
+				read: true,
+			});
+			for (const workspace of added) {
+				watch(workspace.id, mine);
+				if (workspace.name === undefined) void named(workspace.id, mine);
+			}
+			const again =
+				organization && listed.has(organization) && !added.some((each) => each.id === organization)
+					? [
+							read(organization, { read: "people" }, { read: "people" }),
+							read(
+								organization,
+								{
+									read: "granted",
+									resource: { scope: { in: "organization", id: organization }, kind: "organization", id: organization },
+								},
+								{ read: "granted" },
+							),
+						]
+					: [];
+			await Promise.all([...added.map((workspace) => readAll(workspace.id)), ...again]);
 		},
 		/** The view shows this conversation, or one of its threads: read it if
 		 * it has not been, and keep it current from then on. */
@@ -453,6 +525,7 @@ export function createTeamClientStore(
 			);
 		},
 		send,
+		takeDown,
 		/** The person read the conversation up to `seq`: shown at once, and
 		 * told the host at most once per interval, never from a hidden
 		 * window. */
