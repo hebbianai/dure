@@ -340,7 +340,26 @@ async function pressConfirm(window, label, what) {
   });
   log(`${window.who.name}: ${what} confirm button: ${markup}`);
   log(`${window.who.name}: before the press: ${await confirmState(window)}`);
-  await window.call("POST", `/element/${element}/click`, {});
+  // A real click, which lands only where the button is on top. A list
+  // still scrolling to the message just sent can put a neighbour there for
+  // a moment: what is there is recorded and the click tried again, and a
+  // button that stays covered fails the step.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await window.call("POST", `/element/${element}/click`, {});
+      break;
+    } catch (error) {
+      if (!/intercepted/.test(error.message) || attempt === 3) throw error;
+      const over = await window.call("POST", "/execute/sync", {
+        script: `const box = arguments[0].getBoundingClientRect();
+          const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          return at ? at.outerHTML.slice(0, 200) : "nothing";`,
+        args: [reference],
+      });
+      log(`${window.who.name}: the ${what} click was intercepted by ${over}; trying again`);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
   log(`${window.who.name}: pressed ${label} (WebDriver element click on the row's button)`);
   log(`${window.who.name}: right after: ${await confirmState(window)}`);
   await new Promise((resolve) => setTimeout(resolve, 1_000));
