@@ -729,18 +729,21 @@ try {
   await owner.click(`//*[@data-slot='inline-confirm']//button[normalize-space(.)='Remove']`, "confirm the removal");
   await both("removed", windows);
 
-  // Zoe's app finds her removed and keeps nothing of Harbor.
+  // Zoe's app finds her removed and keeps nothing of Harbor. What stays is
+  // her home's own: the records' lock, and the watch cursor key her backend
+  // keeps for whatever it hosts, made when its team host opened.
+  const homesOwn = new Set(["organizations/.lock", "hosted/cursor-key"]);
   const deadline = Date.now() + STEP_MS;
   let left = filesUnder(zoesTeam);
   while (Date.now() < deadline) {
     left = filesUnder(zoesTeam);
-    if (!left.some((file) => file !== "organizations/.lock" && !file.endsWith(".lock"))) break;
+    if (left.every((file) => homesOwn.has(file))) break;
     await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
   log(`Zoe's team files after the removal: ${JSON.stringify(left)}`);
   await both("after-removal", windows);
   if (left.some((file) => file.startsWith("qa-keys/"))) throw new Error("a key of Zoe's is left");
-  if (left.some((file) => file !== "organizations/.lock")) throw new Error("something of Harbor is left");
+  if (!left.every((file) => homesOwn.has(file))) throw new Error("something of Harbor is left");
   if (unfinished.length > 0) throw new Error(`everything else passed; not done: ${unfinished.join("; ")}`);
   log("passed");
 } catch (error) {
