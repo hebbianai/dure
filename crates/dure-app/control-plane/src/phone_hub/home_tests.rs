@@ -406,3 +406,27 @@ fn starting_over_remembers_nothing_of_a_home_it_did_not_install() {
     home.start_over(&lock, "stable").unwrap();
     assert!(home.retired(&lock).is_empty());
 }
+
+/// A list of the identities set aside that can't be read is never written
+/// over, and Start over makes the new home all the same.
+#[test]
+fn starting_over_never_writes_over_a_list_it_cannot_read() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+    home.create(&lock, "stable").unwrap();
+    fs::remove_file(home.directory().join(KEY)).unwrap();
+    home.start_over(&lock, "stable").unwrap();
+    let first = home.retired(&lock);
+    assert_eq!(first.len(), 1);
+    let retired = dure_home.path().join(RETIRED);
+    let kept = fs::read(&retired).unwrap();
+    // Loosened by something else: unreadable as a private record.
+    fs::set_permissions(&retired, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::remove_file(home.directory().join(KEY)).unwrap();
+    home.start_over(&lock, "stable").unwrap();
+    assert!(matches!(home.state(&lock), HomeState::Hosted(_)));
+    assert_eq!(fs::read(&retired).unwrap(), kept);
+    fs::set_permissions(&retired, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(home.retired(&lock), first);
+}

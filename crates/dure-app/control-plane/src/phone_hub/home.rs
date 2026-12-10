@@ -326,9 +326,21 @@ impl HubHome {
     }
 
     /// Adds `fingerprint` to the identities set aside here, owner-only, as one
-    /// write: the oldest go past `MAX_RETIRED`.
-    fn retire(&self, lock: &HostLock, fingerprint: String) -> Result<(), ControlPlaneError> {
-        let mut fingerprints = self.retired(lock);
+    /// write: the oldest go past `MAX_RETIRED`. A list that is there but
+    /// can't be read is left as it is, never written over.
+    fn retire(&self, _lock: &HostLock, fingerprint: String) -> Result<(), ControlPlaneError> {
+        let mut fingerprints = match private_record::read(&self.dure_home.join(RETIRED))? {
+            None => Vec::new(),
+            Some(bytes) => {
+                serde_json::from_slice::<Retired>(&bytes)
+                    .ok()
+                    .filter(|retired| retired.retired_version == RETIRED_VERSION)
+                    .ok_or(ControlPlaneError::Invalid(
+                        "the identities set aside here are not a list this host reads",
+                    ))?
+                    .fingerprints
+            }
+        };
         if fingerprints.contains(&fingerprint) {
             return Ok(());
         }
@@ -451,6 +463,7 @@ fn open(directory: &Path) -> Result<HostedIdentity, String> {
 /// not be. Nothing otherwise: a link to another home, or a copy of one,
 /// proves nothing.
 fn installed_fingerprint(directory: &Path) -> Option<String> {
+    let before = fs::symlink_metadata(directory).ok()?;
     crate::assert_owner_directory(directory).ok()?;
     let record = private_record::read(&directory.join(RECORD))
         .ok()
@@ -461,9 +474,19 @@ fn installed_fingerprint(directory: &Path) -> Option<String> {
         .ok()
         .flatten()
         .filter(|der| !der.is_empty())?;
-    // Still the same directory, and still not a link, after the reads.
-    crate::assert_owner_directory(directory).ok()?;
-    (record.home == home_identity(directory).ok()?).then(|| identity::fingerprint_of_der(&der))
+    // Not a link, the same directory as before the reads, and the one its
+    // record names: one look at the name itself.
+    let after = fs::symlink_metadata(directory).ok()?;
+    let here = HomeIdentity {
+        device: after.dev(),
+        inode: after.ino(),
+    };
+    (after.is_dir()
+        && !after.file_type().is_symlink()
+        && before.dev() == after.dev()
+        && before.ino() == after.ino()
+        && record.home == here)
+        .then(|| identity::fingerprint_of_der(&der))
 }
 
 fn home_identity(directory: &Path) -> Result<HomeIdentity, ControlPlaneError> {
