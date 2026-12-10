@@ -260,7 +260,7 @@ use super::join::{self, JoinState, Stage, Stepped};
 use super::join_record::{self, InviteDraft, Sent};
 use super::keystore::{Class, Keystore};
 use super::membership::Reading;
-use super::messages::Shown;
+use super::messages::{Shown, Target};
 use super::pending::fresh_client_id;
 use super::record::{Kept, Organizations};
 
@@ -382,6 +382,18 @@ fn post(client: &DeviceClient, kept: &Kept, conversation: &ResourceId, body: &st
 /// What a window is shown of a conversation's timeline: each message checked
 /// against the log this app followed. (author's display name, body).
 fn shown(client: &DeviceClient, kept: &Kept, conversation: &ResourceId) -> Vec<(String, String)> {
+    shown_messages(client, kept, conversation)
+        .into_iter()
+        .map(|(name, message)| (name, message.body))
+        .collect()
+}
+
+/// As [`shown`], with each message as the app checked it.
+fn shown_messages(
+    client: &DeviceClient,
+    kept: &Kept,
+    conversation: &ResourceId,
+) -> Vec<(String, dure_team::conversation::Message)> {
     let listed = client.conversations(kept, None, 50).unwrap().document;
     let listed = listed
         .items
@@ -409,16 +421,17 @@ fn shown(client: &DeviceClient, kept: &Kept, conversation: &ResourceId) -> Vec<(
                     .person(&author.principal)
                     .map(|person| person.member.display_name)
                     .unwrap_or_default();
-                (name, message.body)
+                (name, message)
             }
-            Shown::Agent { message } => ("an agent".into(), message.body),
+            Shown::Agent { message } => ("an agent".into(), message),
         })
         .collect()
 }
 
 /// The scenario, end to end: Ada creates Harbor on this computer's backend,
 /// invites Zoe, and admits her at the code both apps compute; both chat with
-/// signed messages each app checks.
+/// signed messages each app checks; Ada takes Zoe's message down, then
+/// removes her, and Zoe's app is left with nothing of Harbor.
 #[test]
 #[ignore = "needs a debug dure-control-plane, Hmux and a disposable root"]
 fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
@@ -575,6 +588,42 @@ fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
         (shown.len() == 2).then_some(shown)
     });
     assert_eq!(zoes, expected);
+
+    // Take down: Ada, an owner, takes Zoe's message down, named as her app
+    // shows it. Neither app shows its words any more.
+    let kept = current(&owner, &organization);
+    let (_, zoes_message) = shown_messages(&owner, &kept, &plans)
+        .into_iter()
+        .find(|(_, message)| message.body == "hello from Zoe")
+        .expect("Ada's app shows Zoe's message");
+    let target = Target {
+        author: zoes_message.author.clone(),
+        client_id: zoes_message.client_id.clone(),
+    };
+    let client_id = fresh_client_id().unwrap();
+    let seq = zoes_message.seq;
+    let taken = owner
+        .take_down(&kept, &plans, seq, None, &target, &client_id)
+        .unwrap();
+    eprintln!("qa: the host took the take-down: {:?}", taken.document);
+    let without_zoes_words = |shown: &[(String, String)]| {
+        shown
+            .iter()
+            .any(|(name, body)| name == "Ada" && body == "hello from Ada")
+            && !shown.iter().any(|(_, body)| body == "hello from Zoe")
+    };
+    let adas = until("Ada's app no longer shows Zoe's words", || {
+        let kept = current(&owner, &organization);
+        let shown = shown(&owner, &kept, &plans);
+        without_zoes_words(&shown).then_some(shown)
+    });
+    let zoes = until("Zoe's app no longer shows her words", || {
+        let kept = current(&joiner, &organization);
+        joiner.follow(&kept).ok()?;
+        let shown = shown(&joiner, &kept, &plans);
+        without_zoes_words(&shown).then_some(shown)
+    });
+    eprintln!("qa: after the take-down Ada's app shows {adas:?}, Zoe's {zoes:?}");
 
     // Remove: Ada removes Zoe. Zoe's app, reading its log, finds her
     // removed and drops Harbor: its record, its keys and what it held.
