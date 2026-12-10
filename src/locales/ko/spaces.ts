@@ -15,7 +15,7 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.addSshHost": "SSH 호스트 추가…",
 	"spaces.managed.convertPartialFailure": "{converted}개 세션을 관리 세션으로 전환했고 {failed}개는 기존 상태로 남겼습니다. 첫 오류: {error}",
 	"spaces.worktree.resumeWith": "{label}로 이어받기",
-	"spaces.desktop.moveTo": "{name}(으)로 이동",
+	"spaces.desktop.moveTo": "{name} 스페이스로 이동",
 	"spaces.desktop.addTo": "{name}에 추가",
 	"spaces.desktop.newAgentRequest": "새 에이전트 요청…",
 	"spaces.repository.addTo": "{name}에 추가",

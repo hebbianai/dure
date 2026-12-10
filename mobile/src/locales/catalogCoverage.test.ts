@@ -6,6 +6,10 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import {
+	BRACKETED_PARTICLE_FIX,
+	hasBracketedParticle,
+} from "@/test/koreanParticles";
 import { en } from "./en";
 import { ko } from "./ko";
 
@@ -180,6 +184,28 @@ function literalLookups(
 	return lookups;
 }
 
+/** Korean the phone's modules write out: source text that is its own key, and
+ * words a module shows without a lookup (a demo answer). */
+function koreanLiterals(modules: readonly ts.SourceFile[]) {
+	const found: { text: string; file: string }[] = [];
+	for (const source of modules) {
+		const file = source.fileName.slice(MOBILE_ROOT.length);
+		const visit = (node: ts.Node) => {
+			if (
+				(ts.isStringLiteralLike(node) ||
+					ts.isTemplateHead(node) ||
+					ts.isTemplateMiddle(node) ||
+					ts.isTemplateTail(node)) &&
+				KOREAN.test(node.text)
+			)
+				found.push({ text: node.text, file });
+			ts.forEachChild(node, visit);
+		};
+		visit(source);
+	}
+	return found;
+}
+
 const MODULES = bundledModules();
 const PRODUCERS = producers(MODULES);
 const LOOKUPS = literalLookups(MODULES);
@@ -251,6 +277,16 @@ describe("mobile catalog coverage", () => {
 			identity,
 			`t() already returns the key itself; delete these:\n${listed(identity)}`,
 		).toEqual([]);
+	});
+
+	it("hedges no Korean particle in brackets", () => {
+		const hedged = [
+			...Object.entries(ko).map(([key, text]) => ({ text, file: `ko.ts ${key}` })),
+			...koreanLiterals(MODULES),
+		]
+			.filter(({ text }) => hasBracketedParticle(text))
+			.map(({ text, file }) => `${text}  ← ${file}`);
+		expect(hedged, `${BRACKETED_PARTICLE_FIX}:\n${listed(hedged)}`).toEqual([]);
 	});
 
 	it("lists only wire keys the catalog still translates", () => {
