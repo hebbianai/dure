@@ -1785,10 +1785,14 @@ fn a_removal_stands_only_over_the_message_held_there_or_where_none_is() {
         &key,
         deleted(shown(&organization, &general, 3, "c-gone", 1, ""))
     ));
+    let reply = |seq| map(of(seq, "c-reply"), |message| message.thread_root = Some(5));
+    assert!(admits(&mut held, &key, reply(9)));
     let learned = (held.messages.len(), held.deleted.len());
 
-    // The message held live there, and one where nothing is held.
+    // The message held live there, a reply in its thread, and one where
+    // nothing is held.
     assert!(admits(&mut held, &key, removal(of(5, "c-live"))));
+    assert!(admits(&mut held, &key, removal(reply(9))));
     assert!(admits(&mut held, &key, removal(of(7, "c-new"))));
     // Over its author's own deletion; at another number; in a thread; at a
     // number another message holds; at a number no host gives.

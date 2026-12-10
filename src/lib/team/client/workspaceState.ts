@@ -199,7 +199,14 @@ function answerOnto(
 		case "refresh": {
 			if (answer.answer !== "messages") return state;
 			return answer.messages.reduce(
-				(next, fresh) => changeMessage(next, asked.conversation, fresh.seq, () => fresh),
+				(next, fresh) =>
+					changeMessage(next, asked.conversation, fresh.seq, (held) => {
+						if (fresh.shownAs !== "removed") return fresh;
+						// A removal only where it names the copy, then with its
+						// reply count, which the refresh is for.
+						const removed = removedOver(held, fresh);
+						return removed ? { ...removed, replies: fresh.replies } : held;
+					}),
 				state,
 			);
 		}

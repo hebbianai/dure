@@ -457,6 +457,7 @@ describe("the Channels view", () => {
 			each.seq === 1 ? { ...each, body: "", deletedAtMs: 5, shownAs: "removed" as const } : each,
 		);
 		rerender(view({ ...live, messages: new Map([["c", messages]]) }));
+		expect(screen.getByRole("heading", { name: t("team.thread.title") })).toBeTruthy();
 		expect(reply()).toBeNull();
 	});
 

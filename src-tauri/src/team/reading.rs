@@ -782,6 +782,9 @@ impl DeviceClient {
                 *used = now;
                 if same_place(held, conversation) {
                     held.name = listed_name(conversation);
+                    // What retention took only grows: below it, a thread's
+                    // first message left empty is its mark, not a take-down.
+                    held.purged_through = held.purged_through.max(conversation.purged_through);
                 } else {
                     conflicting.push(conversation.id.clone());
                 }

@@ -87,7 +87,8 @@ describe("a message the host says was removed", () => {
 			withPage(withPage(undefined, "latest", { messages: held, more: false }), "latest", { messages: page, more: false })
 				.messages.map((each) => [each.seq, each.shownAs ?? "copy"]);
 		// Another's message at that number, one in a thread, or a deletion
-		// its author signed: the window keeps what it has.
+		// its author signed: no removal is taken, and a newest page that
+		// gives none of it shows none of it.
 		expect(shown([{ ...removed(5), author: "zed" }, message(6, held[1])])).toEqual([[6, "signed"]]);
 		expect(shown([{ ...removed(5), clientId: "other" }])).toEqual([]);
 		expect(shown([{ ...removed(5), threadRoot: 3 }])).toEqual([]);
@@ -102,6 +103,25 @@ describe("a message the host says was removed", () => {
 		expect(withPage(window, "latest", { messages: [removed(5)], more: false }).messages.map((each) => each.shownAs)).toEqual([
 			"removed",
 		]);
+	});
+
+	it("from a root's count read again, replaces only the message it names, keeping when it was", () => {
+		const refreshed = (state: WorkspaceState, fresh: TeamMessage) =>
+			withAnswer(state, { answer: "messages", messages: [fresh], more: true }, { read: "refresh", conversation: "c" })
+				.timelines.get("c")
+				?.messages.find((each) => each.seq === 1);
+		const held = workspace();
+		expect(refreshed(held, { ...removed(1), author: "zed", replies: 4 })).toMatchObject({ body: "message 1", replies: 1 });
+		const signedDeletion = applyWatched(
+			held,
+			watched([{ event: "deleted", message: message(1, { body: "", deletedAtMs: 4, shownAs: "signed" }) }]),
+		);
+		expect(refreshed(signedDeletion, removed(1))).toMatchObject({ shownAs: "signed" });
+		expect(refreshed(held, { ...removed(1), createdAtMs: 999, replies: 4 })).toMatchObject({
+			shownAs: "removed",
+			createdAtMs: 1,
+			replies: 4,
+		});
 	});
 
 	it("from the watch, replaces only the message it names, and takes no reaction after", () => {

@@ -846,6 +846,29 @@ fn a_conversation_keeps_the_name_the_host_lists_it_by_now_when_a_person_can_read
     );
 }
 
+/// What retention took away is kept as the newest listing says, and only
+/// rises: below it, a thread's first message left empty is retention's
+/// mark, never shown as removed.
+#[test]
+fn a_conversation_keeps_what_retention_took_as_far_as_any_listing_said() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let swept = |through: u64| Conversation {
+        purged_through: through,
+        ..general.clone()
+    };
+    host.then(opens(3, listing(&[&swept(5)])));
+    client.conversations(kept, None, 50).unwrap();
+    let held = || client.kept_conversation(kept, &general.id).unwrap();
+    assert_eq!(held().purged_through, 5);
+    // An older listing takes nothing back.
+    host.then(opens(4, listing(&[&swept(2)])));
+    client.conversations(kept, None, 50).unwrap();
+    assert_eq!(held().purged_through, 5);
+}
+
 /// Who is in a conversation, as the host says, asked of a host that says
 /// it, with no more than a page and the window's limit: a cut page goes on
 /// after the last one kept.
