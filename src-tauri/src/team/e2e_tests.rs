@@ -226,30 +226,6 @@ fn hub() -> BackendHub<Transport> {
     )
 }
 
-/// Step 1: the backend turns its hub on toward this test's relay, and
-/// answers the team operations an owner's app creates with.
-#[test]
-#[ignore = "needs a debug dure-control-plane, Hmux and a disposable root"]
-fn the_backend_hosts_toward_a_relay_this_test_runs() {
-    let roots = Roots::checked();
-    let relay = relay();
-    let _backend = Backend::start(&roots);
-    let hub = hub();
-    let status = tauri::async_runtime::block_on(hub.enable(&relay.to_string())).unwrap();
-    assert_eq!(
-        status.relay.endpoint.as_deref(),
-        Some(relay.to_string().as_str())
-    );
-    let transport = Transport(DureBackendTransportState::default());
-    let listed = tauri::async_runtime::block_on(
-        transport.request("phone_hub.team_list", json!({ "schemaVersion": 1 })),
-    )
-    .unwrap();
-    eprintln!("qa: team_list answered {listed}");
-    assert!(listed.is_object(), "{listed}");
-    let _ = roots.device("owner");
-}
-
 // --- the scenario ------------------------------------------------------------
 
 use dure_team::conversation::{Range, Visibility};
@@ -448,7 +424,14 @@ fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
     let roots = Roots::checked();
     let relay = relay();
     let _backend = Backend::start(&roots);
-    tauri::async_runtime::block_on(hub().enable(&relay.to_string())).unwrap();
+    let status = tauri::async_runtime::block_on(hub().enable(&relay.to_string())).unwrap();
+    assert_eq!(
+        status.relay.endpoint.as_deref(),
+        Some(relay.to_string().as_str()),
+        "the backend hosts toward this test's relay"
+    );
+    let hosted = tauri::async_runtime::block_on(hub().team_list()).unwrap();
+    assert!(hosted.is_empty(), "a new backend hosts nothing: {hosted:?}");
 
     // Create: Ada's device founds Harbor, as Settings → Workspaces does.
     let owner = device(&roots, "owner");
