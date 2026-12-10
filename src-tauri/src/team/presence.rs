@@ -129,6 +129,8 @@ pub(super) enum Action<'a> {
     ResetMemory,
     /// A workspace this computer hosts, deleted for everyone in it.
     Delete,
+    /// A workspace its host froze, opened again for everyone in it.
+    Unfreeze,
     /// The joiner's own confirmation (D0 5.4, 5.5): only if the inviter said
     /// that the number they heard was this one. The inviter is named as the
     /// owners' certificates name them, quoted, before the code, and brings no
@@ -337,6 +339,7 @@ impl Request<'_> {
             Action::Leave => "leave",
             Action::ResetMemory => "reset_memory",
             Action::Delete => "delete",
+            Action::Unfreeze => "unfreeze",
             Action::TakeDown {
                 author,
                 channel,

@@ -91,6 +91,12 @@ pub enum Management {
     TakeDown {
         message: ModeratedMessage,
     },
+    /// Opens again an organization its host froze, as an owner who is there,
+    /// answering the freeze numbered `freeze`: the newest, as the host lists
+    /// it. One signed for an earlier freeze opens no later one.
+    Unfreeze {
+        freeze: u64,
+    },
 }
 
 /// A message to take down, as this app checked it before showing it.
@@ -234,6 +240,7 @@ enum Unsigned {
     Remove(Change, Member),
     Leave(Change),
     TakeDown(ModeratedMessage, Writer),
+    Unfreeze(u64),
 }
 
 impl Workspace<'_> {
@@ -380,6 +387,7 @@ impl Workspace<'_> {
                 let writer = self.writer(&message)?;
                 Unsigned::TakeDown(message, writer)
             }
+            Management::Unfreeze { freeze } => Unsigned::Unfreeze(freeze),
             Management::Leave { at_ms } => {
                 let departed = departed(&self.own()?, at_ms);
                 Unsigned::Leave(self.allowed(Change::Leave { departed })?)
@@ -424,6 +432,7 @@ impl Workspace<'_> {
                     channel: &message.channel,
                     conversation: &message.conversation,
                 },
+                Unsigned::Unfreeze(_) => Action::Unfreeze,
             },
         }
     }
@@ -467,6 +476,7 @@ impl Workspace<'_> {
             Unsigned::Leave(change) => Command::LeaveOrganization {
                 statement: self.entry(change)?,
             },
+            Unsigned::Unfreeze(freeze) => Command::Unfreeze { freeze },
         })
     }
 
@@ -1026,6 +1036,28 @@ mod tests {
                 assert_eq!(why(answer), NotManaged::Presence(error));
             }
         }
+    }
+
+    /// An owner who is there opens a frozen organization again, answering
+    /// the freeze the host lists; nobody else does.
+    #[test]
+    fn an_owner_unfreezes_by_the_freeze_it_answers_and_a_member_does_not() {
+        let (_mina, theo) = App::member(role::ORGANIZATION_OWNER);
+        let sent = theo
+            .sign_as(Class::File, Management::Unfreeze { freeze: 3 })
+            .unwrap();
+        assert!(sent.attestation.presence);
+        assert_eq!(theo.received(&sent), Command::Unfreeze { freeze: 3 });
+        let asked = theo.asked.borrow();
+        assert!(asked.last().unwrap().starts_with("open “"), "{asked:?}");
+        drop(asked);
+
+        let (_mina, member) = App::member(role::ORGANIZATION_MEMBER);
+        let refused = member.sign_as(Class::File, Management::Unfreeze { freeze: 3 });
+        assert_eq!(
+            why(refused),
+            NotManaged::Log(InvalidEntry::NoAuthority(NoAuthority::NotAnOwner))
+        );
     }
 
     /// Someone whose keystore lets them manage nothing can still go. Nobody
