@@ -339,14 +339,10 @@ impl PhoneHubService {
             let request: AlertRequest = parse(body)?;
             let (registry, owner) = self.alert_owner().await?;
             let alert = Alert::from_screen(&request.event, request.provider);
-            let raised = if self.found_here(&owner, &alert).await {
+            let raised = if self.the_watch_tells(&owner, &alert).await {
                 Raised::Held(Held::TheHubsOwn)
             } else {
-                let key = alert
-                    .about
-                    .as_ref()
-                    .map(|subject| subject.key.as_str().to_owned());
-                let raised = owner
+                owner
                     .raise(
                         registry,
                         Arc::clone(&self.push),
@@ -354,13 +350,7 @@ impl PhoneHubService {
                         Producer::Screen,
                         AgentFacts::default(),
                     )
-                    .await;
-                // The watch decides for the agent: it reads it now, so the
-                // alert is about as fast as the screen's (design 4.1).
-                if let (Raised::Held(Held::TheHubsOwn), Some(key)) = (&raised, key) {
-                    self.nudges.nudge(&key);
-                }
-                raised
+                    .await
             };
             return match raised {
                 Raised::Failed(why) => Err(BackendDispatchError::from(format!(
@@ -385,22 +375,21 @@ impl PhoneHubService {
         answer
     }
 
-    /// Whether the screen's `alert` is about an agent the running watch does
-    /// not know yet, whose Host on this computer answers when the pass reads
-    /// its session now: the agent is then the hub's own, and the watch decides
-    /// (design 4.1). The pass is waited for no longer than its probe's budget,
-    /// and on any failure the screen's alert goes on: a missed hold costs at
-    /// most a duplicate, while a lost alert costs the person. So it does
-    /// while the watch owes some agent a first look that would record the
-    /// alert's wait without telling it.
-    async fn found_here(&self, owner: &AlertOwner, alert: &Alert) -> bool {
+    /// Whether the running watch tells what the screen's `alert` is about,
+    /// so the alert is held (design 4.1): the pass reads the agent's session
+    /// now, and the watch acts on what its Host on this computer shows. It
+    /// then tells the alert within one probe of the screen, as fast as the
+    /// screen would. The pass is waited for no longer than its probe's
+    /// budget. On any failure, or with an agent the watch would tell nothing
+    /// of (one that exited, or one owed a first look that records without
+    /// telling), the alert goes on: a missed hold costs at most a duplicate,
+    /// which the shared event id prevents, while a lost alert costs the
+    /// person.
+    async fn the_watch_tells(&self, owner: &AlertOwner, alert: &Alert) -> bool {
         let Some(subject) = &alert.about else {
             return false;
         };
-        if !owner.watch_runs() || owner.decides_for(alert) || owner.owes_first_looks() {
-            return false;
-        }
-        self.nudges.here(subject.key.as_str()).await == Some(true)
+        owner.watch_runs() && self.nudges.here(subject.key.as_str()).await == Some(true)
     }
 
     /// Hosts the team organizations by the route the hub now gives, and

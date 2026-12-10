@@ -521,8 +521,9 @@ async fn the_screens_alert_about_a_watched_agent_is_held_and_one_about_another_i
             },
         })
     };
-    let hub = &watched.hosts.state.phone_hub;
-    operation(hub, ALERT, from_screen("a-session", "attention-1")).await;
+    watched
+        .alert_as_the_loop_reads(from_screen("a-session", "attention-1"))
+        .await;
     watched
         .alert_as_the_loop_reads(from_screen("remote-session", "attention-1"))
         .await;
@@ -543,7 +544,12 @@ async fn the_screens_alert_about_a_watched_agent_is_held_and_one_about_another_i
     watched.watch.opted_in = false;
     assert_eq!(watched.pass().await, []);
     let hub = &watched.hosts.state.phone_hub;
+    let started = std::time::Instant::now();
     operation(hub, ALERT, from_screen("a-session", "attention-2")).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "with the watch off, the screen's alert waits for no read"
+    );
     assert_eq!(
         watched.pushes.take(),
         [alert("approval", "a", "e1:attention:attention-2")]
@@ -1095,9 +1101,10 @@ async fn a_quick_read_drops_nothing_and_ends_no_first_look() {
     assert_eq!(watched.hosts.probes(), [["a"]]);
 
     assert!(watched.alerting().owner.heard("c-session").is_some());
-    let hub = &watched.hosts.state.phone_hub;
     let event = "hmux:c-session:e1:attention:attention-1";
-    operation(hub, ALERT, screen_alert("c-session", event)).await;
+    watched
+        .alert_as_the_loop_reads(screen_alert("c-session", event))
+        .await;
     assert_eq!(watched.pushes.take(), []);
     assert_eq!(watched.pass().await, [], "b's old turns are not news");
 }
@@ -1116,15 +1123,11 @@ async fn the_screens_alert_about_a_watched_agent_makes_the_watch_read_it_now() {
     let _ = watched.hosts.probes();
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
     let event = "hmux:a-session:e1:attention:attention-1";
-    operation(
-        &watched.hosts.state.phone_hub,
-        ALERT,
-        screen_alert("a-session", event),
-    )
-    .await;
-    assert_eq!(watched.pushes.take(), []);
+    watched
+        .alert_as_the_loop_reads(screen_alert("a-session", event))
+        .await;
     assert_eq!(
-        watched.nudged().await,
+        watched.pushes.take(),
         [alert("approval", "a", "e1:attention:attention-1")]
     );
     assert_eq!(watched.hosts.probes(), [["a"]]);
@@ -1152,7 +1155,7 @@ async fn the_screens_alert_about_a_new_agent_here_is_held_and_the_watch_raises()
 
 /// While the watch owes an agent its first look on a new home, which records
 /// what it reads without telling it, the screen's alert about that agent goes
-/// out unread: held, it would be lost.
+/// out: held, it would be lost.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screens_alert_goes_out_while_the_watch_owes_its_agent_a_first_look() {
     let mut watched = Watched::hosting().await;
@@ -1160,15 +1163,106 @@ async fn the_screens_alert_goes_out_while_the_watch_owes_its_agent_a_first_look(
     watched.hosts.add("a", OTHER).await;
     // The first pass on a new home finds a's Host silent: a is owed it.
     assert_eq!(watched.pass().await, []);
-    watched.hosts.probes();
+    let _ = watched.hosts.probes();
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
     watched
         .alert_as_the_loop_reads(screen_alert("a-session", "desktop:a:attention-1"))
         .await;
     assert_eq!(watched.pushes.take(), [screens("desktop:a:attention-1")]);
-    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+    assert_eq!(watched.hosts.probes(), [["a"]]);
     // The first look records the wait the screen told: nothing twice.
     assert_eq!(watched.pass().await, []);
+}
+
+/// The screen's alert about an agent the watch would tell nothing of goes
+/// out: one that exited since the pass last read it, and one whose Host
+/// reports a state the watch cannot read. Held, either would be lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screens_alert_goes_out_when_the_watch_would_tell_nothing() {
+    let mut watched = Watched::new().await;
+    for name in ["a", "b"] {
+        watched.hosts.add(name, OTHER).await;
+        watched.hosts.show(name, state("e1", 0, None));
+    }
+    assert_eq!(watched.pass().await, []);
+    let _ = watched.hosts.probes();
+
+    let mut exited = state("e1", 1, None);
+    exited["lifecycle"] = "exited".into();
+    watched.hosts.show("a", exited);
+    let event = "hmux:a-session:e1:turn:1";
+    watched
+        .alert_as_the_loop_reads(screen_alert("a-session", event))
+        .await;
+    assert_eq!(watched.pushes.take(), [screens(event)]);
+
+    let mut unknown = approval("e1", 0, "attention-1");
+    unknown["startup_gate"] = "a_gate_of_a_later_build".into();
+    watched.hosts.show("b", unknown);
+    let event = "hmux:b-session:e1:attention:attention-1";
+    watched
+        .alert_as_the_loop_reads(screen_alert("b-session", event))
+        .await;
+    assert_eq!(watched.pushes.take(), [screens(event)]);
+    assert_eq!(watched.hosts.probes(), [["a"], ["b"]]);
+}
+
+/// A nudge that comes while the watch still raises what the loop's last pass
+/// read waits, and the loop reads it as soon as the watch caught up, not with
+/// the next pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nudge_that_waited_for_the_watch_is_read_once_it_caught_up() {
+    let mut watched = Watched::new().await;
+    for name in ["a", "b"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    watched.hosts.show("b", state("e1", 0, None));
+    let _ = watched.hosts.probes();
+    let (open, gate) = std::sync::mpsc::channel();
+    *watched.pushes.gate.lock().unwrap() = Some(gate);
+    let nudges = watched.hosts.state.phone_hub.nudges();
+    let Watched {
+        hosts,
+        pushes,
+        watch,
+        pass,
+        ..
+    } = &mut watched;
+    let mut readers = [watch as &mut dyn HostReader];
+    let reading = pass.keep_reading(&hosts.state, &mut readers, &nudges);
+    let probed = async || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let probes = hosts.probes();
+            if !probes.is_empty() {
+                return probes;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "nothing was read in time"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let checks = async {
+        // The loop's first pass reads both, and a's alert waits to be sent.
+        assert_eq!(probed().await, [["a", "b"]]);
+        nudges.nudge("b-session");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(hosts.probes(), Vec::<Vec<String>>::new());
+        open.send(()).unwrap();
+        assert_eq!(probed().await, [["b"]]);
+    };
+    tokio::select! {
+        () = reading => unreachable!("the loop reads until it is dropped"),
+        () = checks => {}
+    }
+    *pushes.gate.lock().unwrap() = None;
+    assert_eq!(
+        pushes.take(),
+        [alert("approval", "a", "e1:attention:attention-1")]
+    );
 }
 
 /// The screen's alert about a session no Host of this computer answers for

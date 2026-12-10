@@ -119,6 +119,13 @@ pub(crate) trait HostReader: Send {
         false
     }
 
+    /// Whether this reader acts on `reading` as it is handed it now. A
+    /// nudged read answers that a session is here only with such a reading
+    /// ([`Nudges::here`]).
+    fn acts_on(&self, _reading: &HostReading) -> bool {
+        false
+    }
+
     /// Whether this reader may read again, between two passes, the Agents
     /// it read working. The pass keeps them for the quick pace only for
     /// such a reader, so with none it never wakes for one.
@@ -177,8 +184,9 @@ impl Nudges {
     }
 
     /// Read the Agent bound to `session` now, and say whether a Host of this
-    /// computer answered for an Agent of this backend bound to it. A session
-    /// none answered for is answered so for [`NOT_HERE_FOR`] without a read.
+    /// computer answered for an Agent of this backend bound to it with a
+    /// reading a reader acts on ([`HostReader::acts_on`]). A session with no
+    /// such reading is answered so for [`NOT_HERE_FOR`] without a read.
     /// `None` when it was not read within [`PROBE_BUDGET`], or could not be.
     pub(crate) async fn here(&self, session: &str) -> Option<bool> {
         let mut answer = {
@@ -224,7 +232,7 @@ impl Nudges {
         std::mem::take(&mut self.waiting().sessions)
     }
 
-    /// A Host answered for `session` now, or none did.
+    /// A reader acted on a reading of `session` now, or none did.
     fn heard(&self, session: &str, here: bool) {
         let mut waiting = self.waiting();
         waiting
@@ -473,8 +481,9 @@ impl HostPass {
 
     /// Probes `targets` in batches and hands each reading to the readers that
     /// asked for its Agent. Keeps the Agents read working for the quick pace,
-    /// for the readers that read them so, and returns the sessions a Host
-    /// answered for.
+    /// for the readers that read them so, and returns the sessions with a
+    /// reading one of its readers acts on. Each batch's readers are asked
+    /// that before they are handed any of its readings.
     async fn read_targets(
         &mut self,
         state: &ServiceState,
@@ -483,13 +492,24 @@ impl HostPass {
     ) -> Result<BTreeSet<String>, &'static str> {
         let mut answered = BTreeSet::new();
         for batch in targets.chunks(BATCH as usize) {
-            for (target, runtime, reported) in probe(state, batch).await? {
-                let reading = HostReading {
-                    agent_id: target.agent_id.clone(),
-                    authority: target.authority.clone(),
-                    runtime,
-                    reported,
-                };
+            let readings = probe(state, batch)
+                .await?
+                .into_iter()
+                .map(|(target, runtime, reported)| {
+                    let reading = HostReading {
+                        agent_id: target.agent_id.clone(),
+                        authority: target.authority.clone(),
+                        runtime,
+                        reported,
+                    };
+                    let acted_on = target
+                        .readers
+                        .iter()
+                        .any(|&index| readers[index].acts_on(&reading));
+                    (target, reading, acted_on)
+                })
+                .collect::<Vec<_>>();
+            for (target, reading, acted_on) in readings {
                 for &index in &target.readers {
                     readers[index].read(state, &reading);
                 }
@@ -508,7 +528,9 @@ impl HostPass {
                         readers: pacing,
                     });
                 }
-                answered.insert(target.authority.binding.session_id.clone());
+                if acted_on {
+                    answered.insert(target.authority.binding.session_id.clone());
+                }
             }
         }
         Ok(answered)

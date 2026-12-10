@@ -506,12 +506,11 @@ fn agent(key: &str) -> AgentIdV1 {
 
 /// A pass that listed the agents bound to the sessions `bound` and read
 /// those of `read`.
-fn pass(bound: BTreeSet<String>, read: BTreeSet<String>) -> WatchPass {
+fn pass(bound: BTreeSet<String>) -> WatchPass {
     WatchPass {
         agents: bound.iter().map(|key| agent(key)).collect(),
         bound,
         binding_unread: false,
-        read,
     }
 }
 
@@ -534,7 +533,7 @@ async fn the_record_keeps_what_was_heard_of_the_newest_agents() {
     owner.hear("session-001", &agent("session-001"), heard("e1", 1, &[]));
     owner.hear("session-000", &agent("session-000"), heard("e1", 2, &[]));
     let listed = every.iter().cloned().collect();
-    owner.end_pass(true, pass(listed, BTreeSet::new())).await;
+    owner.end_pass(true, pass(listed)).await;
     owner.close(true);
 
     let next = hub.owner();
@@ -569,13 +568,9 @@ async fn a_complete_pass_forgets_the_sessions_it_did_not_list() {
     owner.watch_starts();
     owner.hear("session-a", &agent("session-a"), heard("e1", 1, &[]));
     owner.hear("session-b", &agent("session-b"), heard("e1", 1, &[]));
-    owner
-        .end_pass(false, pass(keys(&["session-a"]), BTreeSet::new()))
-        .await;
+    owner.end_pass(false, pass(keys(&["session-a"]))).await;
     assert!(owner.heard("session-b").is_some());
-    owner
-        .end_pass(true, pass(keys(&["session-a"]), BTreeSet::new()))
-        .await;
+    owner.end_pass(true, pass(keys(&["session-a"]))).await;
     assert!(owner.heard("session-a").is_some());
     assert_eq!(owner.heard("session-b"), None);
 }
@@ -591,7 +586,7 @@ async fn a_binding_that_cannot_be_read_keeps_what_was_heard_and_the_first_look()
     for key in ["session-a", "session-b"] {
         owner.hear(key, &agent(key), heard("e1", 1, &[]));
     }
-    let mut unread = pass(keys(&["session-a"]), BTreeSet::new());
+    let mut unread = pass(keys(&["session-a"]));
     unread
         .agents
         .extend([agent("session-b"), agent("session-c")]);
@@ -600,9 +595,7 @@ async fn a_binding_that_cannot_be_read_keeps_what_was_heard_and_the_first_look()
     assert!(owner.heard("session-b").is_some());
     assert_eq!(owner.first_look(&agent("session-c")), FirstLook::Seed);
     assert_eq!(owner.first_look(&agent("session-d")), FirstLook::Record);
-    owner
-        .end_pass(true, pass(keys(&["session-a"]), BTreeSet::new()))
-        .await;
+    owner.end_pass(true, pass(keys(&["session-a"]))).await;
     assert_eq!(owner.heard("session-b"), None);
 }
 
@@ -628,9 +621,7 @@ async fn a_build_before_the_watch_reads_its_record() {
         &agent("session-a"),
         heard("e1", 1, &["attention-1"]),
     );
-    owner
-        .end_pass(true, pass(keys(&["session-a"]), keys(&["session-a"])))
-        .await;
+    owner.end_pass(true, pass(keys(&["session-a"]))).await;
     owner.close(true);
     let written: serde_json::Value =
         serde_json::from_slice(&std::fs::read(hub.file()).unwrap()).unwrap();
@@ -655,17 +646,12 @@ async fn the_first_look_follows_how_current_the_record_is() {
     first.hear("session-a", &agent("session-a"), heard("e1", 1, &[]));
     assert_eq!(first.first_look(&agent("session-a")), FirstLook::Record);
     first
-        .end_pass(
-            true,
-            pass(keys(&["session-a", "session-b"]), BTreeSet::new()),
-        )
+        .end_pass(true, pass(keys(&["session-a", "session-b"])))
         .await;
     assert_eq!(first.first_look(&agent("session-b")), FirstLook::Seed);
     assert_eq!(first.first_look(&agent("session-c")), FirstLook::Record);
     // b closed before its Host answered: no agent is owed its first look.
-    first
-        .end_pass(true, pass(keys(&["session-a"]), BTreeSet::new()))
-        .await;
+    first.end_pass(true, pass(keys(&["session-a"]))).await;
     first.close(true);
 
     // Closed just now, with the watch's last complete pass: a handover.
@@ -674,8 +660,7 @@ async fn the_first_look_follows_how_current_the_record_is() {
     assert_eq!(next.first_look(&agent("session-c")), FirstLook::Record);
     // It writes, and stops without closing.
     next.hear("session-a", &agent("session-a"), heard("e1", 2, &[]));
-    next.end_pass(true, pass(keys(&["session-a"]), BTreeSet::new()))
-        .await;
+    next.end_pass(true, pass(keys(&["session-a"]))).await;
     drop(next);
     let after_crash = hub.owner();
     after_crash.watch_starts();
@@ -688,9 +673,7 @@ async fn the_first_look_follows_how_current_the_record_is() {
     let clean = hub.owner();
     clean.watch_starts();
     clean.hear("session-a", &agent("session-a"), heard("e1", 2, &[]));
-    clean
-        .end_pass(true, pass(keys(&["session-a"]), BTreeSet::new()))
-        .await;
+    clean.end_pass(true, pass(keys(&["session-a"]))).await;
     clean.close(true);
     hub.later(Duration::from_secs(61));
     let late = hub.owner();
@@ -718,13 +701,7 @@ async fn an_agent_owed_its_first_look_keeps_it_when_the_watch_starts_again() {
     owner.watch_starts();
     owner.hear("session-a", &agent("session-a"), heard("e1", 1, &[]));
     owner
-        .end_pass(
-            true,
-            pass(
-                keys(&["session-a", "session-b", "session-c"]),
-                BTreeSet::new(),
-            ),
-        )
+        .end_pass(true, pass(keys(&["session-a", "session-b", "session-c"])))
         .await;
     owner.watch_stops();
     owner.watch_starts();
@@ -742,9 +719,7 @@ async fn an_agent_owed_its_first_look_keeps_it_when_the_watch_starts_again() {
     // with a record current now.
     let after = hub.owner();
     after.watch_starts();
-    after
-        .end_pass(true, pass(keys(&["session-c"]), BTreeSet::new()))
-        .await;
+    after.end_pass(true, pass(keys(&["session-c"]))).await;
     after.watch_stops();
     after.watch_starts();
     assert_eq!(after.first_look(&agent("session-c")), FirstLook::WaitsOnly);
@@ -762,9 +737,7 @@ async fn only_a_record_the_watch_never_compared_with_is_seeded() {
     owner.watch_starts();
     assert_eq!(owner.first_look(&agent("session-a")), FirstLook::Seed);
     owner.hear("session-a", &agent("session-a"), heard("e1", 1, &[]));
-    owner
-        .end_pass(true, pass(keys(&["session-a"]), BTreeSet::new()))
-        .await;
+    owner.end_pass(true, pass(keys(&["session-a"]))).await;
     owner.close(true);
     let next = hub.owner();
     next.watch_starts();
@@ -778,70 +751,36 @@ async fn only_a_record_the_watch_never_compared_with_is_seeded() {
     assert_eq!(next.first_look(&agent("session-a")), FirstLook::WaitsOnly);
 }
 
-/// While the watch runs, the screen's alert about an agent it decides for is
-/// answered and not sent, and the watch still tells it; about any other
-/// agent, or once the watch stopped, it goes out (design 4.1).
+/// The owner sends the screen's alert as it comes, whether the watch runs or
+/// not: the hub holds one for the watch before it asks. What the screen sent
+/// first the watch does not send again, and once the lock went the watch
+/// raises nothing more.
 #[tokio::test]
-async fn the_screens_alert_is_held_for_the_agents_the_watch_decides_for() {
+async fn the_owner_sends_the_screens_alert_as_it_comes() {
     let hub = Hub::new();
     hub.phone("aa");
     let owner = hub.owner();
     owner.watch_starts();
+    owner.end_pass(true, pass(keys(&["managed_1"]))).await;
+    assert!(owner.watch_runs());
     assert_eq!(
         hub.raise(&owner, finished("1")).await,
-        Raised::Sent { phones: 1 },
-        "before its first complete pass"
-    );
-    owner
-        .end_pass(true, pass(keys(&["managed_1"]), keys(&["managed_1"])))
-        .await;
-    assert_eq!(
-        hub.raise(&owner, finished("2")).await,
-        Raised::Held(Held::TheHubsOwn)
-    );
-    let other = Alert {
-        about: Some(Subject {
-            key: PushId::try_from("remote_1".to_string()).unwrap(),
-            provider: None,
-        }),
-        ..finished("3")
-    };
-    assert_eq!(
-        hub.raise(&owner, other.clone()).await,
         Raised::Sent { phones: 1 }
     );
-    assert_eq!(
-        hub.service.take(),
-        [sent("aa", &finished("1")), sent("aa", &other)]
-    );
+    assert_eq!(hub.service.take(), [sent("aa", &finished("1"))]);
     assert_eq!(
         hub.raise_as(
             &owner,
-            finished("2"),
+            finished("1"),
             Producer::Watch,
             AgentFacts::default()
         )
         .await,
-        Raised::Sent { phones: 1 },
-        "the held alert was not recorded"
-    );
-
-    // An agent the record holds, which the last pass could not read.
-    owner.hear("managed_1", &agent("managed_1"), heard("7", 2, &[]));
-    owner
-        .end_pass(true, pass(keys(&["managed_1"]), BTreeSet::new()))
-        .await;
-    assert_eq!(
-        hub.raise(&owner, finished("4")).await,
-        Raised::Held(Held::TheHubsOwn)
+        Raised::AlreadySent
     );
     owner.watch_stops();
-    assert_eq!(
-        hub.raise(&owner, finished("4")).await,
-        Raised::Sent { phones: 1 }
-    );
+    assert!(!owner.watch_runs());
 
-    // Once the lock went, the watch raises nothing more.
     owner.close(true);
     assert_eq!(
         hub.raise_as(
