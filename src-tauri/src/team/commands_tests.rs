@@ -1124,7 +1124,7 @@ fn a_watch_page_that_could_not_be_checked_is_an_empty_gap_and_the_watch_goes_on(
 /// A team state whose records are in a directory of its own.
 fn state() -> (tempfile::TempDir, TeamState) {
     let home = tempfile::tempdir().unwrap();
-    let state = TeamState::new(Root::At(home.path().to_path_buf()));
+    let state = TeamState::new(Root::At(home.path().to_path_buf()), Arc::new(|_| false));
     (home, state)
 }
 
@@ -1554,4 +1554,31 @@ fn a_hub_s_failure_reaches_the_window_as_why() {
         (HOSTING_FAILED, Some("update"))
     );
     assert_eq!(because("phone_hub_failed"), (UNREACHABLE, None));
+}
+
+/// A delete is confirmed where no page can answer for it, and named as this
+/// device founded it, or by its id: declined, the window is told so, and
+/// the command goes no further.
+#[test]
+fn a_delete_is_asked_about_by_the_name_this_device_founded_it_under() {
+    use super::super::presence::Action;
+    let organization = Organization::new();
+    let device = Device {
+        client: DeviceClient::new(organization.member.organizations.clone()),
+        organizations: organization.member.organizations.clone(),
+    };
+    // Joined, not founded: its name is not this device's to give.
+    let mut asked = None;
+    let told = confirm_delete_with(&device, organization.id(), |request| {
+        assert!(matches!(request.action, Action::Delete));
+        asked = Some(request.workspace.to_owned());
+        Err(PresenceError::Cancelled)
+    })
+    .unwrap_err();
+    assert_eq!(
+        (told.code, told.because),
+        (NOT_CONFIRMED, Some("cancelled"))
+    );
+    assert_eq!(asked.as_deref(), Some(""));
+    confirm_delete_with(&device, organization.id(), |_| Ok(())).unwrap();
 }

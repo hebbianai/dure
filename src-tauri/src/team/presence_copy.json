@@ -13,7 +13,11 @@
     "take_down_person": "take down a message by “{person}” (@{handle}) in “{channel}” of “{workspace}”",
     "take_down_agent": "take down a message by an agent in “{channel}” of “{workspace}”",
     "leave": "leave “{workspace}” for good",
-    "reset_memory": "reset what it remembers of the messages in “{workspace}”"
+    "reset_memory": "reset what it remembers of the messages in “{workspace}”",
+    "delete": "delete “{workspace}” and its history for everyone",
+    "native_confirm": "Dure is asking you to confirm: {reason}",
+    "native_ok": "Confirm",
+    "native_cancel": "Cancel"
   },
   "ko": {
     "create": "“{workspace}” 만들기",
@@ -29,7 +33,11 @@
     "take_down_person": "“{person}”(@{handle}) 님이 “{workspace}”의 “{channel}”에 쓴 메시지 내리기",
     "take_down_agent": "에이전트가 “{workspace}”의 “{channel}”에 쓴 메시지 내리기",
     "leave": "“{workspace}”에서 완전히 나가기",
-    "reset_memory": "“{workspace}”의 메시지에 대해 기억한 내용 초기화하기"
+    "reset_memory": "“{workspace}”의 메시지에 대해 기억한 내용 초기화하기",
+    "delete": "“{workspace}”와 그 기록을 모두에게서 삭제하기",
+    "native_confirm": "Dure에서 확인을 요청합니다: {reason}",
+    "native_ok": "확인",
+    "native_cancel": "취소"
   },
   "ja": {
     "create": "「{workspace}」を作成",
@@ -45,7 +53,11 @@
     "take_down_person": "「{person}」さん（@{handle}）が「{workspace}」の「{channel}」に書いたメッセージを削除",
     "take_down_agent": "エージェントが「{workspace}」の「{channel}」に書いたメッセージを削除",
     "leave": "「{workspace}」から完全に退出",
-    "reset_memory": "「{workspace}」のメッセージについて記憶した内容をリセット"
+    "reset_memory": "「{workspace}」のメッセージについて記憶した内容をリセット",
+    "delete": "「{workspace}」とその履歴を全員から削除",
+    "native_confirm": "Dure が確認を求めています: {reason}",
+    "native_ok": "確認",
+    "native_cancel": "キャンセル"
   },
   "zh": {
     "create": "创建“{workspace}”",
@@ -61,7 +73,11 @@
     "take_down_person": "删除“{person}”（@{handle}）在“{workspace}”的“{channel}”中发的一条消息",
     "take_down_agent": "删除某个代理在“{workspace}”的“{channel}”中发的一条消息",
     "leave": "永久退出“{workspace}”",
-    "reset_memory": "重置对“{workspace}”中消息的记忆"
+    "reset_memory": "重置对“{workspace}”中消息的记忆",
+    "delete": "为所有人删除“{workspace}”及其历史",
+    "native_confirm": "Dure 请你确认：{reason}",
+    "native_ok": "确认",
+    "native_cancel": "取消"
   },
   "es": {
     "create": "crear “{workspace}”",
@@ -77,7 +93,11 @@
     "take_down_person": "retirar un mensaje de “{person}” (@{handle}) en “{channel}” de “{workspace}”",
     "take_down_agent": "retirar un mensaje de un agente en “{channel}” de “{workspace}”",
     "leave": "salir de “{workspace}” definitivamente",
-    "reset_memory": "restablecer lo que recuerda de los mensajes de “{workspace}”"
+    "reset_memory": "restablecer lo que recuerda de los mensajes de “{workspace}”",
+    "delete": "eliminar “{workspace}” y su historial para todos",
+    "native_confirm": "Dure te pide que confirmes: {reason}",
+    "native_ok": "Confirmar",
+    "native_cancel": "Cancelar"
   },
   "fr": {
     "create": "créer « {workspace} »",
@@ -93,7 +113,11 @@
     "take_down_person": "retirer un message de « {person} » (@{handle}) dans « {channel} » de « {workspace} »",
     "take_down_agent": "retirer un message d’un agent dans « {channel} » de « {workspace} »",
     "leave": "quitter « {workspace} » définitivement",
-    "reset_memory": "réinitialiser sa mémoire des messages de « {workspace} »"
+    "reset_memory": "réinitialiser sa mémoire des messages de « {workspace} »",
+    "delete": "supprimer « {workspace} » et son historique pour tout le monde",
+    "native_confirm": "Dure vous demande de confirmer : {reason}",
+    "native_ok": "Confirmer",
+    "native_cancel": "Annuler"
   },
   "pt": {
     "create": "criar “{workspace}”",
@@ -109,6 +133,10 @@
     "take_down_person": "remover uma mensagem de “{person}” (@{handle}) em “{channel}” de “{workspace}”",
     "take_down_agent": "remover uma mensagem de um agente em “{channel}” de “{workspace}”",
     "leave": "sair de “{workspace}” definitivamente",
-    "reset_memory": "redefinir o que lembra das mensagens de “{workspace}”"
+    "reset_memory": "redefinir o que lembra das mensagens de “{workspace}”",
+    "delete": "excluir “{workspace}” e seu histórico para todos",
+    "native_confirm": "O Dure pede que você confirme: {reason}",
+    "native_ok": "Confirmar",
+    "native_cancel": "Cancelar"
   }
 }

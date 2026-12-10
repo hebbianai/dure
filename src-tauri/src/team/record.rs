@@ -557,6 +557,11 @@ impl Organizations {
         sync_directory(&self.directory)
     }
 
+    /// The keystore class this build keeps keys under.
+    pub(super) fn class(&self) -> Class {
+        self.keystore.class()
+    }
+
     /// A new id for a note that names no record.
     pub(super) fn new_note_id() -> Result<String, RecordError> {
         new_id()

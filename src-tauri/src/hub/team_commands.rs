@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 
 use super::backend_hub::{BackendHosting, BackendHub, BackendHubError};
 use crate::team::commands::{
-    caller, forget_founded, found_here, founded_here, hosting_failed, may_delete_here, settle_here,
-    TeamError, TeamFounded,
+    caller, confirm_delete, forget_founded, found_here, founded_here, hosting_failed,
+    may_delete_here, settle_here, TeamError, TeamFounded,
 };
 
 /// Founds a team organization this computer's backend hosts, with this
@@ -124,7 +124,8 @@ fn deleted_there(answer: &Result<Value, BackendHubError>) -> bool {
 }
 
 /// Deletes a team organization this computer's backend hosts, once the
-/// person confirmed it, and then forgets this device's record and keys for
+/// person confirmed it at the system's prompt or, where the system can't
+/// ask, in a native dialog no page can answer, and then forgets this device's record and keys for
 /// it when this device founded it: also when the hub no longer hosts it, so
 /// that record is never stuck. A membership this device joined is never
 /// forgotten this way, and the hub is not asked: the person leaves it.
@@ -139,9 +140,13 @@ pub async fn hub_team_delete(
         dure_team::id::OrgId::new(organization).map_err(|_| TeamError::not_allowed())?;
     let checking = app.clone();
     let asked = organization.clone();
-    tauri::async_runtime::spawn_blocking(move || may_delete_here(&checking, &asked))
-        .await
-        .map_err(|_| TeamError::unreachable())??;
+    // Not a membership it joined, and confirmed where no page can answer.
+    tauri::async_runtime::spawn_blocking(move || {
+        may_delete_here(&checking, &asked)?;
+        confirm_delete(&checking, &asked)
+    })
+    .await
+    .map_err(|_| TeamError::unreachable())??;
     let hub = BackendHub::local(&app).map_err(|_| TeamError::unreachable())?;
     let deleted = hub
         .team(
