@@ -129,6 +129,14 @@ pub(super) enum Action<'a> {
     ResetMemory,
     /// A workspace this computer hosts, deleted for everyone in it.
     Delete,
+    /// The joiner's own confirmation (D0 5.4, 5.5): only if the inviter said
+    /// that the number they heard was this one. The inviter is named as the
+    /// owners' certificates name them, quoted, before the code, and brings no
+    /// number of their own.
+    KeepJoin {
+        code: &'a JoinCode,
+        inviter: &'a str,
+    },
 }
 
 /// Who wrote a message that is taken down.
@@ -211,9 +219,18 @@ fn confirm_natively_in(
 ) -> Result<(), PresenceError> {
     let words = request.words(languages)?;
     let copy = copy(languages.computer.as_deref());
+    // The button says what it does, never a bare OK: only these are asked
+    // about where the system can't ask.
+    let button = match request.action {
+        Action::Leave => "native_leave",
+        Action::Delete => "native_delete",
+        Action::ResetMemory => "native_reset",
+        _ => return Err(PresenceError::Unnamed),
+    };
+    let workspace = shown(request.workspace, request.organization.as_str());
     ask(&NativeConfirm {
         message: fill(&copy["native_confirm"], &[("reason", words)]),
-        confirm: copy["native_ok"].clone(),
+        confirm: fill(&copy[button], &[("workspace", workspace)]),
         cancel: copy["native_cancel"].clone(),
     })
 }
@@ -305,6 +322,17 @@ impl Request<'_> {
                 values.push(("person", shown(person, handle.as_str())));
                 values.push(("handle", apart(handle.as_str())));
                 "remove"
+            }
+            Action::KeepJoin { code, inviter } => {
+                check_called(inviter).map_err(|_| PresenceError::Unnamed)?;
+                let [workspace, inviter] =
+                    without_a_number([values[0].1.clone(), shown(inviter, "")]);
+                values = vec![
+                    ("workspace", workspace),
+                    ("code", compared(code)),
+                    ("inviter", inviter),
+                ];
+                "keep_join"
             }
             Action::Leave => "leave",
             Action::ResetMemory => "reset_memory",
@@ -559,6 +587,34 @@ mod tests {
 
     fn asked(action: Action<'_>) -> Result<String, PresenceError> {
         asked_in("Harbor", action)
+    }
+
+    /// The joiner keeps a workspace only if the inviter said that the number
+    /// they heard was this one (D0 5.4). The inviter's name is the link's: it
+    /// is quoted after the code and brings no number of its own.
+    #[test]
+    fn the_joiner_keeps_a_join_only_for_the_number_the_inviter_heard() {
+        let code = code();
+        let digits = code.to_string();
+        let compared = format!("{}\u{00A0}{}", &digits[..3], &digits[3..]);
+        let kept = |workspace: &str, inviter: &str| {
+            asked_in(
+                workspace,
+                Action::KeepJoin {
+                    code: &code,
+                    inviter,
+                },
+            )
+        };
+        assert_eq!(
+            kept("Harbor", "Ada").unwrap(),
+            format!("join “Harbor” only if “Ada” told you that {compared} matched")
+        );
+        assert_eq!(
+            kept("Harbor 19", "Ada 51").unwrap(),
+            format!("join “Harbor ••” only if “Ada ••” told you that {compared} matched")
+        );
+        assert_eq!(kept("Harbor", "A\u{202e}da"), Err(PresenceError::Unnamed));
     }
 
     #[test]
@@ -1035,11 +1091,40 @@ mod tests {
         let words = request.words(&languages).unwrap();
         assert_eq!(message, format!("Dure에서 확인을 요청합니다: {words}"));
         assert!(message.contains("for good"), "{message}");
-        assert_eq!((confirm.as_str(), cancel.as_str()), ("확인", "취소"));
+        // The button says what it does, in the computer's language.
+        assert_eq!(
+            confirm.replace(['\u{2068}', '\u{2069}'], ""),
+            "“Harbor”에서 나가기"
+        );
+        assert_eq!(cancel, "취소");
 
         assert_eq!(
             confirm_natively_in(&request, &languages, |_| Ok(())),
             Ok(())
+        );
+        // Each change asked about there has its own words; any other is not
+        // asked about at all.
+        for (action, label) in [
+            (Action::Delete, "Delete “Harbor”"),
+            (Action::ResetMemory, "Reset"),
+        ] {
+            let request = Request { action, ..request };
+            let english = Languages::default();
+            let mut shown = None;
+            confirm_natively_in(&request, &english, |asked| {
+                shown = Some(asked.confirm.replace(['\u{2068}', '\u{2069}'], ""));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(shown.as_deref(), Some(label));
+        }
+        let create = Request {
+            action: Action::Create,
+            ..request
+        };
+        assert_eq!(
+            confirm_natively_in(&create, &languages, |_| panic!("not asked")),
+            Err(PresenceError::Unnamed)
         );
         // A test root asks nobody, and shows no dialog.
         assert_eq!(

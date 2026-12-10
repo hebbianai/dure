@@ -160,6 +160,12 @@ fn main() {
             "waiting",
             "admit",
             "refuse",
+            "read_link",
+            "join",
+            "joins",
+            "confirm_match",
+            "cancel_join",
+            "dismiss_join",
             "remove_member",
             "leave",
         ])

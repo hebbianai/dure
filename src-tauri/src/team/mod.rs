@@ -13,6 +13,7 @@ mod command;
 pub(crate) mod commands;
 mod held;
 pub(crate) mod hosting;
+mod join;
 mod join_record;
 mod keys;
 mod keystore;
@@ -32,9 +33,9 @@ mod watch;
 
 pub use client::{Answered, ClientError, DeviceClient};
 pub use command::Attested;
+pub use join_record::AnsweredJoin;
 pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
-pub use join_record::AnsweredJoin;
 pub use management::{Management, ModeratedMessage, NotManaged, SealedState};
 pub use membership::{Person, Reading, Why};
 pub use messages::{Checked, Shown, Target};
