@@ -67,7 +67,7 @@ use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use alerts::AlertOwner;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_phone_hub::agent_chat::BackendAgentChats;
-use dure_phone_hub::alerts::{AgentFacts, Alert, Held, Producer, Raised};
+use dure_phone_hub::alerts::{AgentFacts, Alert, Producer, Raised};
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::host::{THIS_BOX_ID, this_box_label};
@@ -339,19 +339,16 @@ impl PhoneHubService {
             let request: AlertRequest = parse(body)?;
             let (registry, owner) = self.alert_owner().await?;
             let alert = Alert::from_screen(&request.event, request.provider);
-            let raised = if self.the_watch_tells(&owner, &alert).await {
-                Raised::Held(Held::TheHubsOwn)
-            } else {
-                owner
-                    .raise(
-                        registry,
-                        Arc::clone(&self.push),
-                        alert,
-                        Producer::Screen,
-                        AgentFacts::default(),
-                    )
-                    .await
-            };
+            self.let_the_watch_look(&owner, &alert).await;
+            let raised = owner
+                .raise(
+                    registry,
+                    Arc::clone(&self.push),
+                    alert,
+                    Producer::Screen,
+                    AgentFacts::default(),
+                )
+                .await;
             return match raised {
                 Raised::Failed(why) => Err(BackendDispatchError::from(format!(
                     "phone_hub_alert_failed: {why}"
@@ -375,33 +372,31 @@ impl PhoneHubService {
         answer
     }
 
-    /// Whether the running watch told the person what the screen's `alert`
-    /// is about, so the screen's alert is held (design 4.1): the pass reads
-    /// the agent's session now, and the watch looks at what its Host on this
-    /// computer shows. It is held only once the watch raised an episode of
-    /// that agent, or found one sent before. Otherwise the alert goes on: a
-    /// Host that is not here or does not answer, a state the watch cannot
-    /// read, an agent that exited, a wait it recorded without telling it, one
-    /// the person's rules or the sign-in grace hold back on the hub's side.
-    /// The whole wait is bounded by the probe's budget, after which the
-    /// alert goes on too: a missed hold costs at most a duplicate, which the
-    /// shared event id prevents, while a lost alert costs the person.
-    async fn the_watch_tells(&self, owner: &AlertOwner, alert: &Alert) -> bool {
+    /// While the watch runs, the screen's `alert` waits for it to look at
+    /// what the agent's Host on this computer shows now (design 4.1): the
+    /// pass reads the session at once, and what the watch tells, with an
+    /// approval's answer, goes first. The screen's alert then goes on as
+    /// always, and finds that episode sent by its shared event id. Nothing
+    /// is held back: what the watch did not tell, as a wait its first look
+    /// recorded or one the hub's own rules hold, the screen's alert tells.
+    /// The wait is bounded by the probe's budget, and ends at once when no
+    /// Host here has a state the watch can read.
+    async fn let_the_watch_look(&self, owner: &AlertOwner, alert: &Alert) {
         let Some(subject) = &alert.about else {
-            return false;
+            return;
         };
         if !owner.watch_runs() {
-            return false;
+            return;
         }
         let key = subject.key.as_str();
         let looked = owner.await_look(key);
-        let told = tokio::time::timeout(PROBE_BUDGET, async {
-            self.nudges.here(key).await == Some(true) && looked.await == Ok(true)
+        let _ = tokio::time::timeout(PROBE_BUDGET, async {
+            if self.nudges.here(key).await == Some(true) {
+                let _ = looked.await;
+            }
         })
-        .await
-            == Ok(true);
+        .await;
         owner.stop_awaiting(key);
-        told
     }
 
     /// Hosts the team organizations by the route the hub now gives, and

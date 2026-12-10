@@ -260,11 +260,19 @@ impl Watched {
     }
 
     /// The screen's `alert`, while the pass reads what it is nudged to read
-    /// as its loop does, once the watch dealt with it.
+    /// as its loop does, once the watch dealt with it. The hub answers once
+    /// the watch looked, well within the probe's budget.
     async fn alert_as_the_loop_reads(&mut self, alert: Value) {
         let nudges = self.hosts.state.phone_hub.nudges();
         let state = &self.hosts.state;
-        let dispatched = operation(&state.phone_hub, ALERT, alert);
+        let started = std::time::Instant::now();
+        let dispatched = async {
+            operation(&state.phone_hub, ALERT, alert).await;
+            assert!(
+                started.elapsed() < Duration::from_millis(1500),
+                "the hub waited out the probe's budget"
+            );
+        };
         tokio::pin!(dispatched);
         loop {
             tokio::select! {
@@ -337,9 +345,15 @@ fn working(epoch: &str, turns: u64) -> Value {
 
 /// The screen's approval alert about the session `key`, as `event_id`.
 fn screen_alert(key: &str, event_id: &str) -> Value {
+    screen_alert_as("approval", key, event_id)
+}
+
+/// The screen's alert of `kind` about the session `key`, as `event_id`. A
+/// kind other than the episode's shows which alert reached the phone.
+fn screen_alert_as(kind: &str, key: &str, event_id: &str) -> Value {
     json!({
         "schemaVersion": 1,
-        "event": { "kind": "approval", "eventId": event_id, "sessionId": key },
+        "event": { "kind": kind, "eventId": event_id, "sessionId": key },
     })
 }
 
@@ -501,28 +515,24 @@ async fn after_a_crash_a_standing_wait_is_told_and_old_turns_are_not() {
     );
 }
 
-/// While the watch runs, the screen's alert about an agent whose Host shows
-/// the wait is held, and the watch tells it. One the watch tells nothing of
-/// now, as a wait the Host does not show yet, goes out, and the watch does
-/// not tell it again; so does one about an agent the watch does not read.
-/// Once the watch stopped, every alert of the screen goes out at once (design
-/// 4.1, 4.3).
+/// While the watch runs, the screen's alert waits for the watch's look: what
+/// the watch tells goes first, as its own alert, and the screen's about the
+/// same episode is not sent again. What the watch tells nothing of now, as a
+/// wait the Host does not show yet, the screen's alert tells, and the watch
+/// does not tell it again; so it does about an agent the watch does not
+/// read. Once the watch stopped, every alert of the screen goes out at once
+/// (design 4.1, 4.3).
 #[tokio::test(flavor = "multi_thread")]
-async fn the_screens_alert_is_held_only_when_the_watch_tells_it() {
+async fn the_watch_tells_first_and_the_screen_tells_the_rest() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
     watched.hosts.show("a", state("e1", 0, None));
     assert_eq!(watched.pass().await, []);
-    let from_screen = |session: &str, id: &str| {
-        json!({
-            "schemaVersion": 1,
-            "event": {
-                "kind": "approval",
-                "eventId": format!("hmux:{session}:e1:attention:{id}"),
-                "sessionId": session,
-            },
-        })
-    };
+    let event = |session: &str, id: &str| format!("hmux:{session}:e1:attention:{id}");
+    let from_screen =
+        |session: &str, id: &str| screen_alert_as("input", session, &event(session, id));
+    let as_screened =
+        |session: &str, id: &str| ("aa".to_owned(), "input".to_owned(), event(session, id));
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
     watched
         .alert_as_the_loop_reads(from_screen("a-session", "attention-1"))
@@ -541,11 +551,15 @@ async fn the_screens_alert_is_held_only_when_the_watch_tells_it() {
     assert_eq!(
         watched.pushes.take(),
         [
-            screens("hmux:a-session:e1:attention:attention-2"),
-            screens("hmux:remote-session:e1:attention:attention-1"),
+            as_screened("a-session", "attention-2"),
+            as_screened("remote-session", "attention-1"),
         ]
     );
     watched.hosts.show("a", approval("e1", 0, "attention-2"));
+    watched
+        .alert_as_the_loop_reads(from_screen("a-session", "attention-2"))
+        .await;
+    assert_eq!(watched.pushes.take(), []);
     assert_eq!(watched.pass().await, []);
 
     watched.watch.opted_in = false;
@@ -559,7 +573,7 @@ async fn the_screens_alert_is_held_only_when_the_watch_tells_it() {
     );
     assert_eq!(
         watched.pushes.take(),
-        [alert("approval", "a", "e1:attention:attention-3")]
+        [as_screened("a-session", "attention-3")]
     );
 }
 
@@ -579,27 +593,6 @@ async fn what_the_screen_told_first_is_not_told_again() {
     watched.alert_as_the_loop_reads(event).await;
     assert_eq!(watched.pushes.take().len(), 1);
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
-    assert_eq!(watched.pass().await, []);
-}
-
-/// An episode the screen sent before under the watch's event id counts as
-/// told: the screen's alert about it under another id is held.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_screens_alert_about_an_episode_sent_before_is_held() {
-    let mut watched = Watched::new().await;
-    watched.hosts.add("a", OTHER).await;
-    watched.hosts.show("a", state("e1", 0, None));
-    assert_eq!(watched.pass().await, []);
-    let event = "hmux:a-session:e1:attention:attention-1";
-    watched
-        .alert_as_the_loop_reads(screen_alert("a-session", event))
-        .await;
-    assert_eq!(watched.pushes.take(), [screens(event)]);
-    watched.hosts.show("a", approval("e1", 0, "attention-1"));
-    watched
-        .alert_as_the_loop_reads(screen_alert("a-session", "desktop:a:attention-1"))
-        .await;
-    assert_eq!(watched.pushes.take(), []);
     assert_eq!(watched.pass().await, []);
 }
 
@@ -890,6 +883,72 @@ async fn the_persons_rules_hold_back_what_the_desktop_holds_back() {
     assert_eq!(watched.pass().await, []);
 }
 
+/// What the person's rules held back is kept as heard at once: a crash before
+/// the pass ends, and an unmute after it, do not announce it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_rules_held_back_is_not_announced_after_a_crash() {
+    let mut watched = Watched::new().await;
+    for name in ["loud", "quiet"] {
+        watched.hosts.add(name, OTHER).await;
+        watched.hosts.show(name, state("e1", 0, None));
+    }
+    let sidebar = |muted: bool| SidebarLayout {
+        placements: [(
+            "quiet-session".to_owned(),
+            SessionPlacement {
+                desktop: "Workspace".into(),
+                project: "dure".into(),
+                title: "Quiet".into(),
+                order: 0,
+                branch: None,
+                presentation: Some(SessionPresentation {
+                    agent_id: Some("quiet".into()),
+                    notifications_muted: Some(muted),
+                    ..SessionPresentation::default()
+                }),
+            },
+        )]
+        .into(),
+        desktop_order: vec!["Workspace".into()],
+        ..SidebarLayout::default()
+    };
+    let kept = watched.hosts.state.phone_hub.kept_layout().await.unwrap();
+    kept.publish(sidebar(true));
+    kept.screen_left();
+    assert_eq!(watched.pass().await, []);
+
+    // The muted agent's wait is held; the other's alert is still on its way
+    // when the backend stops. This pass reads the muted agent first.
+    let _ = watched.hosts.probes();
+    watched
+        .hosts
+        .show("quiet", approval("e1", 0, "attention-1"));
+    watched.hosts.show("loud", approval("e1", 0, "attention-1"));
+    let (open, gate) = std::sync::mpsc::channel();
+    *watched.pushes.gate.lock().unwrap() = Some(gate);
+    watched.read_on().await;
+    assert_eq!(watched.hosts.probes(), [["quiet", "loud"]]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    watched.crash(|_| {}).await;
+    open.send(()).unwrap();
+    watched.watch.settled().await;
+    *watched.pushes.gate.lock().unwrap() = None;
+    assert_eq!(
+        watched.pushes.take(),
+        [alert("approval", "loud", "e1:attention:attention-1")]
+    );
+
+    let kept = watched.hosts.state.phone_hub.kept_layout().await.unwrap();
+    kept.publish(sidebar(false));
+    kept.screen_left();
+    // After a crash a standing wait not yet heard is told again; the held
+    // one was heard.
+    assert_eq!(
+        watched.pass().await,
+        [alert("approval", "loud", "e1:attention:attention-1")]
+    );
+}
+
 /// An approval's ids ride its alert only when the Host holds its request
 /// with both Allow once and Deny; a reply rides a finished turn only while
 /// the agent is idle with nothing raised.
@@ -1132,7 +1191,7 @@ async fn a_quick_read_drops_nothing_and_ends_no_first_look() {
     watched.hosts.show("c", approval("e1", 2, "attention-1"));
     let event = "hmux:c-session:e1:attention:attention-1";
     watched
-        .alert_as_the_loop_reads(screen_alert("c-session", event))
+        .alert_as_the_loop_reads(screen_alert_as("input", "c-session", event))
         .await;
     assert_eq!(
         watched.pushes.take(),
@@ -1156,7 +1215,7 @@ async fn the_screens_alert_about_a_watched_agent_makes_the_watch_read_it_now() {
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
     let event = "hmux:a-session:e1:attention:attention-1";
     watched
-        .alert_as_the_loop_reads(screen_alert("a-session", event))
+        .alert_as_the_loop_reads(screen_alert_as("input", "a-session", event))
         .await;
     assert_eq!(
         watched.pushes.take(),
@@ -1167,16 +1226,16 @@ async fn the_screens_alert_about_a_watched_agent_makes_the_watch_read_it_now() {
 
 /// The screen's alert about a session the watch does not know yet: the pass
 /// reads it first. A Host of this computer answers for an agent of this
-/// backend, so the agent is the hub's own: the screen's alert is held, and
-/// the watch raises its own (design 4.1).
+/// backend, so the watch tells it first, as its own alert, and the screen's
+/// is not sent again (design 4.1).
 #[tokio::test(flavor = "multi_thread")]
-async fn the_screens_alert_about_a_new_agent_here_is_held_and_the_watch_raises() {
+async fn the_screens_alert_about_a_new_agent_here_waits_for_the_watch() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
-    // The desktop names the episode its own way.
+    let event = "hmux:a-session:e1:attention:attention-1";
     watched
-        .alert_as_the_loop_reads(screen_alert("a-session", "desktop:a:attention-1"))
+        .alert_as_the_loop_reads(screen_alert_as("input", "a-session", event))
         .await;
     assert_eq!(
         watched.pushes.take(),

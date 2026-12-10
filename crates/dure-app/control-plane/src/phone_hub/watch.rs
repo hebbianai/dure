@@ -260,8 +260,7 @@ impl HostReader for AlertWatch {
     }
 
     /// On every reading it understands: its task looks at each, and tells
-    /// whoever awaits that look whether the person was told
-    /// (`AlertOwner::looked`).
+    /// whoever awaits that look (`AlertOwner::looked`).
     fn acts_on(&self, reading: &HostReading) -> bool {
         Shown::of(reading).is_some()
     }
@@ -339,8 +338,7 @@ impl Watch {
     }
 
     /// A pass ended, or a read between two passes, which is never complete:
-    /// it drops nothing, ends no first look and leaves the agents the watch
-    /// decides for as they are (`AlertOwner::end_pass`).
+    /// it drops nothing and ends no first look (`AlertOwner::end_pass`).
     async fn end(&mut self, complete: bool) {
         let pass = std::mem::take(&mut self.pass);
         let Some(alerting) = &self.alerting else {
@@ -376,7 +374,7 @@ impl Watch {
         }
         let Some(episode) = due else {
             owner.hear(&shown.key, &shown.agent_id, heard);
-            owner.looked(&shown.key, false);
+            owner.looked(&shown.key);
             return;
         };
         let event_id = episode.event_id(
@@ -386,7 +384,7 @@ impl Watch {
         // The screen told it first.
         if owner.was_sent(&event_id) {
             owner.hear(&shown.key, &shown.agent_id, heard);
-            owner.looked(&shown.key, true);
+            owner.looked(&shown.key);
             return;
         }
         let occasion = match episode.kind {
@@ -433,12 +431,10 @@ impl Watch {
         if dealt_with {
             owner.hear(&shown.key, &shown.agent_id, heard);
         }
-        // Held by the person's rules, which the screen applied itself, or
-        // not sent at all: the screen's own alert goes on.
-        owner.looked(
-            &shown.key,
-            matches!(raised, Raised::Sent { .. } | Raised::AlreadySent),
-        );
+        if matches!(raised, Raised::Held(_)) {
+            owner.keep_heard().await;
+        }
+        owner.looked(&shown.key);
     }
 
     /// What the person's rules read of the agent: only what can hold

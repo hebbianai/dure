@@ -174,9 +174,9 @@ struct State {
     look: Look,
     /// The watch ended a complete pass here and has not stopped since.
     watching: bool,
-    /// Who waits to learn whether the watch's next look at a phone key
-    /// tells the person anything (`PhoneHubService::the_watch_tells`).
-    awaiting: HashMap<String, Vec<oneshot::Sender<bool>>>,
+    /// Who waits for the watch's next look at a phone key
+    /// (`PhoneHubService::let_the_watch_look`).
+    awaiting: HashMap<String, Vec<oneshot::Sender<()>>>,
 }
 
 /// How the watch compares an agent the first time it reads it after it
@@ -346,8 +346,7 @@ impl AlertOwner {
     /// it, given what the watch knows of the agent (`facts`). It is not
     /// recorded as sent: the watch hears it, so it does not raise it again,
     /// while the screen, which applied the person's rules before it asked,
-    /// may still send it. The hub holds the screen's alert for the watch
-    /// before it gets here (`PhoneHubService::dispatch`).
+    /// may still send it.
     pub(crate) async fn raise(
         self: &Arc<Self>,
         registry: Arc<DeviceRegistry>,
@@ -571,10 +570,9 @@ impl AlertOwner {
         self.state().watching
     }
 
-    /// Learn whether the watch's next look at `key` tells the person
-    /// anything. Asked before that look can happen, and given up with
-    /// [`AlertOwner::stop_awaiting`].
-    pub(crate) fn await_look(&self, key: &str) -> oneshot::Receiver<bool> {
+    /// Learn when the watch next looked at `key`. Asked before that look can
+    /// happen, and given up with [`AlertOwner::stop_awaiting`].
+    pub(crate) fn await_look(&self, key: &str) -> oneshot::Receiver<()> {
         let (sender, receiver) = oneshot::channel();
         self.state()
             .awaiting
@@ -595,12 +593,21 @@ impl AlertOwner {
         }
     }
 
-    /// The watch looked at `key`, and `told` the person of it or not: an
-    /// episode it raised, or one sent before.
-    pub(crate) fn looked(&self, key: &str, told: bool) {
+    /// The watch looked at `key`: it raised what was due, or found nothing
+    /// to raise.
+    pub(crate) fn looked(&self, key: &str) {
         let waiting = self.state().awaiting.remove(key);
         for sender in waiting.into_iter().flatten() {
-            let _ = sender.send(told);
+            let _ = sender.send(());
+        }
+    }
+
+    /// Writes what the watch heard now. An episode the person's rules held
+    /// back is not recorded as sent, so what keeps it from being raised again
+    /// after a crash is the record of what was heard.
+    pub(crate) async fn keep_heard(self: &Arc<Self>) {
+        if self.state().unwritten {
+            self.record(|_| {}).await;
         }
     }
 
@@ -657,8 +664,8 @@ impl AlertOwner {
         self.state().record.sent.iter().any(|sent| sent == event_id)
     }
 
-    /// The watch ended `pass`. A complete one names the agents the watch
-    /// decides for, drops what was heard of a session no listed agent is
+    /// The watch ended `pass`. A complete one says the watch runs, drops
+    /// what was heard of a session no listed agent is
     /// bound to now, and ends the first look of every agent it listed. A
     /// Host that did not answer keeps what was heard of its agent, and a
     /// binding that could not be read keeps everything.
