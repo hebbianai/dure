@@ -13,8 +13,9 @@ use dure_hub_protocol::push::{
     PushApproval, PushId, PushKind, PushReply, PushSubscription, PushSubscriptionResult,
 };
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
 /// Names the push service's base URL in a host's environment.
@@ -56,6 +57,48 @@ pub struct PushEvent {
 }
 
 impl PushEvent {
+    /// The alert `event_id` of `kind`, about the agent `session_id`.
+    pub(crate) fn new(
+        kind: PushKind,
+        event_id: String,
+        session_id: Option<PushId>,
+        approval: Option<PushApproval>,
+        reply: Option<PushReply>,
+    ) -> Self {
+        Self {
+            kind,
+            event_id,
+            session_id,
+            approval,
+            reply,
+        }
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> PushKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub fn event_id(&self) -> &str {
+        &self.event_id
+    }
+
+    #[must_use]
+    pub fn session_id(&self) -> Option<&PushId> {
+        self.session_id.as_ref()
+    }
+
+    #[must_use]
+    pub fn approval(&self) -> Option<&PushApproval> {
+        self.approval.as_ref()
+    }
+
+    #[must_use]
+    pub fn reply(&self) -> Option<&PushReply> {
+        self.reply.as_ref()
+    }
+
     /// Keeps each answer the alert offers only where the phone can give it:
     /// an approval on an approval event, a reply on a finished turn of an
     /// Hmux-managed agent whose prompts this desktop serves (`provider`).
@@ -107,11 +150,77 @@ pub struct SignedRequest {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Unreachable;
 
+/// What the service answered: the status, and when it asked to be tried
+/// again, if it did (`Retry-After`, in seconds).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Answer {
+    pub status: u16,
+    pub retry_after: Option<Duration>,
+}
+
+impl From<u16> for Answer {
+    fn from(status: u16) -> Self {
+        Self {
+            status,
+            retry_after: None,
+        }
+    }
+}
+
 /// The HTTP client a hub's signed requests go out through. It posts the
 /// request as JSON, follows no redirect and gives up after a timeout.
 pub trait PushHttp: Send + Sync {
-    /// Post from a thread that may block, and return the answer's status.
-    fn post(&self, url: &Url, request: &SignedRequest) -> Result<u16, Unreachable>;
+    /// Post from a thread that may block, and return the answer.
+    fn post(&self, url: &Url, request: &SignedRequest) -> Result<Answer, Unreachable>;
+}
+
+/// What became of one alert for one phone.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Delivery {
+    /// The service took it.
+    Delivered,
+    /// The service said this subscription will never deliver again, and it
+    /// was retired.
+    Retired,
+    /// Refused for good: sending the same alert again changes nothing. No
+    /// push service on this computer, or the service's 403 or 422.
+    Refused(String),
+    /// Not now. Try again, not before `retry_after` when the service said.
+    Later {
+        retry_after: Option<Duration>,
+        why: String,
+    },
+}
+
+impl Delivery {
+    /// Nothing is left to do for this phone.
+    #[must_use]
+    pub fn settled(&self) -> bool {
+        !matches!(self, Self::Later { .. })
+    }
+
+    fn of(answer: Result<Answer, Unreachable>) -> Self {
+        match answer {
+            Ok(Answer {
+                status: 200 | 202, ..
+            }) => Self::Delivered,
+            Ok(Answer { status: 410, .. }) => Self::Retired,
+            Ok(Answer {
+                status: status @ (408 | 429 | 500..),
+                retry_after,
+            }) => Self::Later {
+                retry_after,
+                why: format!("Phone notification service refused delivery ({status})"),
+            },
+            Ok(Answer { status, .. }) => Self::Refused(format!(
+                "Phone notification service refused delivery ({status})"
+            )),
+            Err(Unreachable) => Self::Later {
+                retry_after: None,
+                why: "Could not reach the phone notification service".to_string(),
+            },
+        }
+    }
 }
 
 /// The push service a hub's host configured, and the client that reaches it.
@@ -131,6 +240,13 @@ impl PushService {
     /// The service at `endpoint`, through a given client.
     pub fn reached_through(endpoint: Option<String>, http: Arc<dyn PushHttp>) -> Self {
         Self { endpoint, http }
+    }
+
+    /// Whether this host was given a service it can send to. A backend reads
+    /// it from its own environment only, so one the CLI started may have none.
+    #[must_use]
+    pub fn configured(&self) -> bool {
+        self.endpoint().is_ok()
     }
 
     fn endpoint(&self) -> Result<Url, String> {
@@ -233,31 +349,62 @@ fn check_registration(
         .as_secs();
     let request = sign_request(&certificate, subscription, None, issued_at)?;
     match push.http.post(&url, &request) {
-        Ok(200) => Ok(()),
-        Ok(status) => Err(format!("Push service refused registration ({status})")),
+        Ok(Answer { status: 200, .. }) => Ok(()),
+        Ok(Answer { status, .. }) => Err(format!("Push service refused registration ({status})")),
         Err(Unreachable) => Err("Could not reach the push service. Push is not ready.".into()),
     }
 }
 
 /// Send one agent's alert to every paired phone whose alerts accept its
 /// kind, signed by this hub's certificate, and retire a subscription the
-/// push service says will never deliver again.
+/// push service says will never deliver again. Fails when one phone was not
+/// sent it.
 pub async fn send_agent_notification(
+    registry: Arc<DeviceRegistry>,
+    push: Arc<PushService>,
+    event: PushEvent,
+    provider: Option<&str>,
+) -> Result<(), String> {
+    deliver_alert(registry, push, event, provider, None)
+        .await?
+        .into_iter()
+        .find_map(|(_, delivery)| match delivery {
+            Delivery::Refused(why) | Delivery::Later { why, .. } => Some(why),
+            Delivery::Delivered | Delivery::Retired => None,
+        })
+        .map_or(Ok(()), Err)
+}
+
+/// Send one agent's alert to the paired phones whose alerts accept its kind,
+/// only to those named in `only` when it is given, and say what became of it
+/// for each phone it was sent to, by device id.
+///
+/// A phone revoked, or whose subscription changed, before its turn is
+/// skipped. A subscription the service retires is removed.
+pub async fn deliver_alert(
     registry: Arc<DeviceRegistry>,
     push: Arc<PushService>,
     mut event: PushEvent,
     provider: Option<&str>,
-) -> Result<(), String> {
+    only: Option<HashSet<String>>,
+) -> Result<Vec<(String, Delivery)>, String> {
     if event.event_id.is_empty() || event.event_id.len() > 512 {
         return Err("Invalid notification event identity".into());
     }
     event.offer_only_answerable(provider);
-    let recipients = registry.load().map_err(|error| error.to_string())?;
-    if !recipients
-        .iter()
-        .any(|device| device.push.as_ref().is_some_and(|s| s.accepts(event.kind)))
-    {
-        return Ok(());
+    let recipients: Vec<_> = registry
+        .load()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|device| {
+            device.push.as_ref().is_some_and(|s| s.accepts(event.kind))
+                && only
+                    .as_ref()
+                    .is_none_or(|only| only.contains(&device.device_id))
+        })
+        .collect();
+    if recipients.is_empty() {
+        return Ok(Vec::new());
     }
     // Distinct simultaneous episodes wait for transport capacity; capacity
     // never acts as a time throttle that silently drops their event IDs.
@@ -279,13 +426,22 @@ fn deliver(
     push: &PushService,
     event: &PushEvent,
     recipients: Vec<identity::DeviceToken>,
-) -> Result<(), String> {
-    let url = push.endpoint()?;
+) -> Result<Vec<(String, Delivery)>, String> {
+    let url = match push.endpoint() {
+        Ok(url) => url,
+        // Nothing reaches a phone until this host is given a service.
+        Err(why) => {
+            return Ok(recipients
+                .into_iter()
+                .map(|device| (device.device_id, Delivery::Refused(why.clone())))
+                .collect());
+        }
+    };
     // A phone to send to was paired with this identity: one that is missing
     // now is reported, never replaced by a new one no phone pins.
     let certificate =
         identity::load_certificate(registry.root()).map_err(|error| error.to_string())?;
-    let mut failure = None;
+    let mut outcome = Vec::new();
     for device in recipients {
         let Some(subscription) = device.push.filter(|s| s.accepts(event.kind)) else {
             continue;
@@ -303,22 +459,15 @@ fn deliver(
             .map_err(|_| "Could not read the notification clock")?
             .as_secs();
         let request = sign_request(&certificate, &subscription, Some(event), issued_at)?;
-        match push.http.post(&url, &request) {
-            Ok(200 | 202) => (),
-            Ok(410) => registry
+        let delivery = Delivery::of(push.http.post(&url, &request));
+        if delivery == Delivery::Retired {
+            registry
                 .retire_push(&device.device_id, &subscription)
-                .map_err(|error| error.to_string())?,
-            Ok(status) => {
-                failure = Some(format!(
-                    "Phone notification service refused delivery ({status})"
-                ))
-            }
-            Err(Unreachable) => {
-                failure = Some("Could not reach the phone notification service".to_string());
-            }
+                .map_err(|error| error.to_string())?;
         }
+        outcome.push((device.device_id, delivery));
     }
-    failure.map_or(Ok(()), Err)
+    Ok(outcome)
 }
 
 #[cfg(test)]

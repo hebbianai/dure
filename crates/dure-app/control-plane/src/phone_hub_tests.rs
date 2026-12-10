@@ -9,7 +9,7 @@ use dure_phone_hub::catalog::HubCatalogEntry;
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::identity;
 use dure_phone_hub::layout::SidebarLayout;
-use dure_phone_hub::push::{PushHttp, SignedRequest, Unreachable};
+use dure_phone_hub::push::{Answer, PushHttp, SignedRequest, Unreachable};
 use dure_phone_hub::screen_link::{
     self,
     screen::{AttachError, Attachment},
@@ -94,8 +94,10 @@ async fn a_backend_that_does_not_host_answers_nothing() {
 /// link may start, and never in a release build.
 #[test]
 fn the_team_link_is_listed_only_while_it_may_start() {
-    assert_eq!(features_with(false), ["host.v1"]);
-    assert_eq!(features_with(true), ["host.v1", TEAM_LINK]);
+    assert_eq!(features_with(false), FEATURES);
+    let both = [TEAM_LINK, TEAM_HOST];
+    assert_eq!(features_with(true), [&FEATURES[..], &both].concat());
+    assert!(both.iter().all(|feature| !FEATURES.contains(feature)));
     if !cfg!(debug_assertions) {
         assert!(!starts_team_link());
     }
@@ -112,6 +114,8 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     assert_eq!(status["features"], json!(["host.v1", "screen.v1"]));
     assert_eq!(status["home"], "absent");
     assert_eq!(status["ownerChannel"], Value::Null);
+    // A backend the CLI started reads no push service from its environment.
+    assert_eq!(status["pushService"], "none");
 
     let status = turn_on(&service, &relay).await;
     assert_eq!(status["home"], "hosted");
@@ -330,7 +334,7 @@ impl RecordedPush {
 }
 
 impl PushHttp for RecordedPush {
-    fn post(&self, _: &reqwest::Url, request: &SignedRequest) -> Result<u16, Unreachable> {
+    fn post(&self, _: &reqwest::Url, request: &SignedRequest) -> Result<Answer, Unreachable> {
         use base64::Engine as _;
         let request = serde_json::to_value(request).unwrap();
         let message = base64::engine::general_purpose::STANDARD
@@ -343,7 +347,11 @@ impl PushHttp for RecordedPush {
             to: message["subscription"]["token"].as_str().unwrap().into(),
             event,
         });
-        if registering { Ok(200) } else { (self.send)() }
+        if registering {
+            Ok(Answer::from(200))
+        } else {
+            (self.send)().map(Answer::from)
+        }
     }
 }
 
@@ -413,8 +421,16 @@ async fn alerts_reach_the_phones_that_accept_them_until_they_are_revoked() {
     });
     assert_eq!(push.take(), registered, "each phone was registered once");
 
+    let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(status["pushService"], "configured");
     operation(&service, ALERT, done("1")).await;
     assert_eq!(push.take(), [alerted("aa", "1")]);
+    operation(&service, ALERT, done("1")).await;
+    assert_eq!(
+        push.take(),
+        [],
+        "an episode the app sends twice goes out once"
+    );
 
     operation(
         &service,
@@ -456,20 +472,96 @@ async fn a_push_service_that_fails_keeps_every_subscription() {
     phone_with_alerts(&service, "aa", PushPreference::All).await;
     push.take();
 
-    for failing in [Ok(429), Ok(403), Ok(500), Ok(503), Err(Unreachable)] {
+    for (episode, failing) in [Ok(429), Ok(403), Ok(500), Ok(503), Err(Unreachable)]
+        .into_iter()
+        .enumerate()
+    {
+        let (failed_episode, next_episode) = (format!("{episode}-a"), format!("{episode}-b"));
         *answer.lock().unwrap() = failing;
-        let failed = service.dispatch(ALERT, &done("1")).await.unwrap_err();
+        let failed = service
+            .dispatch(ALERT, &done(&failed_episode))
+            .await
+            .unwrap_err();
         assert!(
             failed.code.starts_with("phone_hub_alert_failed"),
             "{failing:?}: {}",
             failed.code
         );
-        assert_eq!(push.take(), [alerted("aa", "1")], "{failing:?}");
+        assert_eq!(push.take(), [alerted("aa", &failed_episode)], "{failing:?}");
         *answer.lock().unwrap() = Ok(202);
-        operation(&service, ALERT, done("2")).await;
-        assert_eq!(push.take(), [alerted("aa", "2")], "after {failing:?}");
+        operation(&service, ALERT, done(&next_episode)).await;
+        assert_eq!(
+            push.take(),
+            [alerted("aa", &next_episode)],
+            "after {failing:?}"
+        );
     }
     service.shutdown().await;
+}
+
+/// What a home sent stays with that home: after starting over, an episode
+/// goes out again, from the new identity to the phones paired with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_over_begins_with_nothing_sent() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let (push, service) = RecordedPush::answering(|| Ok(202));
+    let service = hosting_on_relay(dure_home.path(), service).await;
+    phone_with_alerts(&service, "aa", PushPreference::All).await;
+    operation(&service, ALERT, done("1")).await;
+    assert_eq!(push.take().len(), 2, "registered, then alerted");
+
+    std::fs::remove_file(dure_home.path().join("phone-hub/hub-certificate-key.der")).unwrap();
+    operation(
+        &service,
+        START_OVER,
+        json!({ "schemaVersion": 1, "ownerChannel": "stable" }),
+    )
+    .await;
+    turn_on(&service, &relay()).await;
+    phone_with_alerts(&service, "bb", PushPreference::All).await;
+    push.take();
+    operation(&service, ALERT, done("1")).await;
+    assert_eq!(push.take(), [alerted("bb", "1")]);
+    service.shutdown().await;
+}
+
+/// The alert record is the lock holder's. A send the old backend was still
+/// making when it let the lock go writes nothing over what the next backend
+/// recorded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_that_outlives_its_host_writes_nothing() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let (reached, sending) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    let (_, first_push) = RecordedPush::answering(move || {
+        let _ = reached.send(());
+        let _ = released
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10));
+        Ok(202)
+    });
+    let first = Arc::new(hosting_on_relay(dure_home.path(), first_push).await);
+    phone_with_alerts(&first, "aa", PushPreference::All).await;
+    let late = tokio::spawn({
+        let first = Arc::clone(&first);
+        async move { first.dispatch(ALERT, &done("1")).await }
+    });
+    tokio::task::spawn_blocking(move || sending.recv_timeout(Duration::from_secs(10)))
+        .await
+        .unwrap()
+        .expect("the old backend's alert reached the service");
+    first.shutdown().await;
+
+    let (_, next_push) = RecordedPush::answering(|| Ok(202));
+    let next = hosting_on_relay(dure_home.path(), next_push).await;
+    operation(&next, ALERT, done("2")).await;
+    release.send(()).unwrap();
+    late.await.unwrap().unwrap();
+    let record = std::fs::read_to_string(dure_home.path().join("phone-hub/alerts.json")).unwrap();
+    assert!(record.contains("turn:2"), "{record}");
+    next.shutdown().await;
 }
 
 /// The hub's state is not held while an alert goes out, so a phone can be
@@ -1311,11 +1403,11 @@ async fn the_phone_asks_the_owners_screen_what_only_it_answers() {
     service.shutdown().await;
 }
 
-/// The home owner's app founds, lists and deletes a team organization over
-/// the backend transport. Its members reach it under the team's own name at
+/// The home owner's app founds, lists, freezes and deletes a team
+/// organization over the backend transport. Its members reach it under the team's own name at
 /// the relay, never the phones', and only once the hub's relay is on.
 #[tokio::test]
-async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
+async fn the_home_owner_founds_lists_freezes_and_deletes_a_team_organization() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
     let refused = service
@@ -1359,6 +1451,31 @@ async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
             "storeFailed": false,
         }])
     );
+    // The home owner freezes it with no key, and the list says so. Opening it
+    // again takes a command an owner's device signed: without one there is
+    // nothing to open it with.
+    let named = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });
+    operation(&service, team_ops::FREEZE, named.clone()).await;
+    let listed = operation(&service, team_ops::LIST, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(listed["organizations"][0]["state"], "frozen");
+    assert_eq!(
+        listed["organizations"][0]["freeze"], 1,
+        "the freeze to answer"
+    );
+    let unsigned = service
+        .dispatch(team_ops::UNFREEZE, &named)
+        .await
+        .unwrap_err();
+    assert_eq!(unsigned.code, "phone_hub_request_invalid");
+    let unknown = json!({
+        "schemaVersion": 1,
+        "organizationId": format!("org-{}", "0".repeat(32)),
+    });
+    let nowhere = service
+        .dispatch(team_ops::FREEZE, &unknown)
+        .await
+        .unwrap_err();
+    assert_eq!(nowhere.code, "team_organization_unknown");
     let deleted = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });
     operation(&service, team_ops::DELETE, deleted.clone()).await;
     let gone = service
@@ -1376,5 +1493,37 @@ async fn the_home_owner_founds_lists_and_deletes_a_team_organization() {
         .unwrap_err();
     assert_eq!(off.code, "team_route_unavailable");
     assert_eq!(route().await, None, "a hub that is off still gives a route");
+    service.shutdown().await;
+}
+
+/// A client offers to host a workspace only where its members can reach it:
+/// `team_host.v1` is listed where the team link may start, and only there.
+#[test]
+fn team_hosting_is_offered_only_where_the_team_link_may_start() {
+    assert!(!super::features_with(false).contains(&"team_host.v1"));
+    assert!(super::features_with(true).contains(&"team_host.v1"));
+    for operation in [team_ops::FREEZE, team_ops::UNFREEZE] {
+        assert!(super::OPERATIONS.contains(&operation), "{operation}");
+    }
+}
+
+/// An incident is answered with the hub off: the home owner freezes an
+/// organization hosted here all the same, and it is frozen once the hub is
+/// on again (lead review of #1514).
+#[tokio::test]
+async fn the_home_owner_freezes_with_the_hub_off() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    let relay = relay();
+    turn_on(&service, &relay).await;
+    let created = operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+    operation(&service, DISABLE, json!({ "schemaVersion": 1 })).await;
+    let named = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });
+    operation(&service, team_ops::FREEZE, named).await;
+
+    turn_on(&service, &relay).await;
+    let listed = operation(&service, team_ops::LIST, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(listed["organizations"][0]["state"], "frozen");
+    assert_eq!(listed["organizations"][0]["freeze"], 1);
     service.shutdown().await;
 }

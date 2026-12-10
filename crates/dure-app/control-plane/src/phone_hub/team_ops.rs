@@ -1,7 +1,9 @@
 //! The home owner's host operations on the team organizations this backend
 //! hosts (team contract D0, section 6), inside the phone hub's one
-//! capability: create, seal, list and delete. Freezing waits for the frozen
-//! state of the membership core, and with it the feature `team_host.v1`.
+//! capability: create, seal, list, freeze, unfreeze and delete, as the
+//! feature `team_host.v1`. Freezing and deleting only take away, so they need
+//! no key; the seal and the unfreeze give, so each is a command an owner's
+//! device signed with the person there, decided by the rules.
 //!
 //! Members reach an organization through the hub, under the team's own name
 //! at the relay. So the hub decides the route: a home that is hosted here
@@ -22,10 +24,12 @@ use crate::team::{Listed, SignedCommand, State, TeamHostError};
 pub(super) const CREATE: &str = "phone_hub.team_create";
 pub(super) const SEAL: &str = "phone_hub.team_seal";
 pub(super) const LIST: &str = "phone_hub.team_list";
+pub(super) const FREEZE: &str = "phone_hub.team_freeze";
+pub(super) const UNFREEZE: &str = "phone_hub.team_unfreeze";
 pub(super) const DELETE: &str = "phone_hub.team_delete";
 
 /// The host operations on team organizations.
-pub(super) const OPERATIONS: [&str; 4] = [CREATE, SEAL, LIST, DELETE];
+pub(super) const OPERATIONS: [&str; 6] = [CREATE, SEAL, LIST, FREEZE, UNFREEZE, DELETE];
 
 /// How members reach this host, while the hub gives them a way.
 pub(super) fn route(state: &HomeState) -> Option<Route> {
@@ -48,17 +52,20 @@ pub(super) async fn dispatch(
     match operation {
         CREATE => create(hosting, parse(body)?).await,
         SEAL => {
-            let request: SealRequest = parse(body)?;
-            let command = request.command.into_bytes();
-            let signed = SignedCommand::read(request.client_id, command, request.attestation)
-                .map_err(|not| {
-                    BackendDispatchError::from(format!("phone_hub_request_invalid: {}", not.0))
-                })?;
-            let sealed = hosting.team.seal(&request.organization_id, signed).await;
-            Ok(match sealed.map_err(team_error)? {
-                Ok(reply) => json!({ "schemaVersion": 1, "reply": reply }),
-                Err(refusal) => refused(&refusal),
-            })
+            let (organization, signed) = signed(parse(body)?)?;
+            let sealed = hosting.team.seal(&organization, signed).await;
+            Ok(replied(sealed.map_err(team_error)?))
+        }
+        FREEZE => {
+            let request: FreezeRequest = parse(body)?;
+            let frozen = hosting.team.freeze(&request.organization_id).await;
+            frozen.map_err(team_error)?;
+            Ok(json!({ "schemaVersion": 1 }))
+        }
+        UNFREEZE => {
+            let (organization, signed) = signed(parse(body)?)?;
+            let unfrozen = hosting.team.unfreeze(&organization, signed).await;
+            Ok(replied(unfrozen.map_err(team_error)?))
         }
         LIST => {
             parse::<ListRequest>(body)?;
@@ -132,6 +139,24 @@ fn refused(refusal: &dure_team::host::Refusal) -> Value {
     json!({ "schemaVersion": 1, "refused": refusal })
 }
 
+/// The command a request carries, as the device that signed it sent it.
+fn signed(request: SignedRequest) -> Result<(OrgId, SignedCommand), BackendDispatchError> {
+    let command = request.command.into_bytes();
+    let signed =
+        SignedCommand::read(request.client_id, command, request.attestation).map_err(|not| {
+            BackendDispatchError::from(format!("phone_hub_request_invalid: {}", not.0))
+        })?;
+    Ok((request.organization_id, signed))
+}
+
+/// What the rules decided of a signed command: its reply, or the refusal.
+fn replied(decided: Result<dure_team::host::Reply, dure_team::host::Refusal>) -> Value {
+    match decided {
+        Ok(reply) => json!({ "schemaVersion": 1, "reply": reply }),
+        Err(refusal) => refused(&refusal),
+    }
+}
+
 /// One organization hosted here as the owner is shown it. `failed` are those
 /// whose store failed to judge a member's hello since one was last let in:
 /// to a member that is a connection that keeps getting lost.
@@ -139,15 +164,21 @@ fn listed_json(listed: &Listed, failed: &[String]) -> Value {
     let (state, detail) = match &listed.state {
         State::Unsealed => ("unsealed", None),
         State::Active => ("active", None),
+        State::Frozen { .. } => ("frozen", None),
         State::Unavailable(why) => ("unavailable", Some(why.clone())),
     };
-    json!({
+    let mut row = json!({
         "organizationId": listed.organization,
         "name": listed.name,
         "state": state,
         "detail": detail,
         "storeFailed": failed.iter().any(|id| id == listed.organization.as_str()),
-    })
+    });
+    // The freeze an owner's unfreeze answers.
+    if let State::Frozen { freeze } = listed.state {
+        row["freeze"] = json!(freeze);
+    }
+    row
 }
 
 fn team_error(error: TeamHostError) -> BackendDispatchError {
@@ -157,7 +188,9 @@ fn team_error(error: TeamHostError) -> BackendDispatchError {
         TeamHostError::Unfounded => {
             "team_organization_unavailable: no organization is stored here".to_string()
         }
-        TeamHostError::NotASeal => "phone_hub_request_invalid: the command is no seal".to_string(),
+        TeamHostError::NotThe(what) => {
+            format!("phone_hub_request_invalid: the command is no {what}")
+        }
         TeamHostError::Closed => "phone_hub_not_hosted".to_string(),
         TeamHostError::NoRoute => "team_route_unavailable".to_string(),
         TeamHostError::TooMany => "team_host_full".to_string(),
@@ -179,16 +212,24 @@ struct CreateRequest {
     keystore_class: KeystoreClass,
 }
 
+/// A command an owner's device signed, which the local socket carries: the
+/// seal and the unfreeze (D0 6).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SealRequest {
+struct SignedRequest {
     schema_version: u16,
     organization_id: OrgId,
     client_id: ClientId,
-    /// The text of a command frame, exactly as the founder's device signed
-    /// it.
+    /// The text of a command frame, exactly as the device signed it.
     command: String,
     attestation: Attestation,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FreezeRequest {
+    schema_version: u16,
+    organization_id: OrgId,
 }
 
 #[derive(Deserialize)]
@@ -210,13 +251,19 @@ impl Versioned for CreateRequest {
     }
 }
 
-impl Versioned for SealRequest {
+impl Versioned for SignedRequest {
     fn schema_version(&self) -> u16 {
         self.schema_version
     }
 }
 
 impl Versioned for ListRequest {
+    fn schema_version(&self) -> u16 {
+        self.schema_version
+    }
+}
+
+impl Versioned for FreezeRequest {
     fn schema_version(&self) -> u16 {
         self.schema_version
     }

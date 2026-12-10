@@ -311,7 +311,7 @@ pub struct Target {
 
 impl Target {
     /// Whether `message` is the one named.
-    fn names(&self, message: &Message) -> bool {
+    pub(super) fn names(&self, message: &Message) -> bool {
         message.author == self.author && message.client_id == self.client_id
     }
 }
@@ -638,6 +638,28 @@ impl DeviceClient {
         root: Option<&Message>,
         seq: u64,
     ) -> Result<Answered<Message>, Failed> {
+        let Answered { document, key_use } = self.shown_at(kept, conversation, root, seq)?;
+        match document {
+            Shown::Signed { message, .. } => Ok(Answered {
+                document: message,
+                key_use,
+            }),
+            Shown::Agent { .. } => Err(Failed {
+                error: ClientError::Unsignable,
+                key_use: Some(key_use),
+            }),
+        }
+    }
+
+    /// Message `seq` of `conversation`, under `root` for a reply, as this
+    /// app checks it now, when it shows.
+    pub(super) fn shown_at(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        root: Option<&Message>,
+        seq: u64,
+    ) -> Result<Answered<Shown>, Failed> {
         let unsignable = |key_use| Failed {
             error: ClientError::Unsignable,
             key_use,
@@ -669,11 +691,11 @@ impl DeviceClient {
             .check_messages(kept, conversation, found, root)
             .map_err(|failed| told_too(failed, key_use))?;
         match checked.shown.into_iter().next() {
-            Some(Shown::Signed { message, .. }) => Ok(Answered {
-                document: message,
+            Some(shown) => Ok(Answered {
+                document: shown,
                 key_use,
             }),
-            _ => Err(unsignable(Some(key_use))),
+            None => Err(unsignable(Some(key_use))),
         }
     }
 

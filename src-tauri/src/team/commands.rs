@@ -39,7 +39,7 @@ use super::lock;
 use super::management::NotManaged;
 use super::membership::{revocation, Reading};
 use super::messages::{Shown, Target};
-use super::pending::{command_of, Unsent};
+use super::pending::{command_of, fresh_client_id, Unsent};
 use super::presence::{self, PresenceError, Request};
 use super::reading::{
     most_telling, Change, ConversationsRead, MessagesRead, RootShown, ShownEvent,
@@ -49,6 +49,8 @@ use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
 
 #[path = "join_commands.rs"]
 mod join_commands;
+#[path = "joiner_commands.rs"]
+mod joiner_commands;
 
 /// The plugin's name.
 pub(crate) const NAME: &str = "team";
@@ -614,16 +616,7 @@ fn not_managed(why: &NotManaged) -> (&'static str, Option<&'static str>) {
     use dure_team::identity::{InvalidEntry, NoAuthority};
     let not_allowed = |because| (NOT_ALLOWED, Some(because));
     match why {
-        NotManaged::Presence(error) => (
-            NOT_CONFIRMED,
-            Some(match error {
-                PresenceError::Cancelled => "cancelled",
-                PresenceError::Failed => "failed",
-                PresenceError::Busy => "busy",
-                PresenceError::Unnamed => "unnamed",
-                PresenceError::Unavailable | PresenceError::Unbound => "unavailable",
-            }),
-        ),
+        NotManaged::Presence(error) => (NOT_CONFIRMED, Some(unconfirmed(*error))),
         NotManaged::Log(InvalidEntry::NoAuthority(NoAuthority::NotAnOwner)) => (NOT_AN_OWNER, None),
         NotManaged::UnknownAuthor => (NOT_SIGNED, None),
         NotManaged::HandleTaken => not_allowed("handle_taken"),
@@ -692,6 +685,8 @@ pub struct TeamState {
     tokens: std::sync::atomic::AtomicU64,
     /// The answers to waiting joins the host took in this process (D0 4.7).
     answers: super::join_record::Sent,
+    /// The joins this device runs as the joiner (D0 5.2-5.5).
+    joins: super::join::JoinState,
 }
 
 /// One call under way for an organization, until it is dropped.
@@ -761,6 +756,7 @@ impl TeamState {
             started: Mutex::default(),
             tokens: std::sync::atomic::AtomicU64::default(),
             answers: super::join_record::Sent::default(),
+            joins: super::join::JoinState::default(),
         }
     }
 
@@ -1178,6 +1174,43 @@ async fn unsent<R: Runtime>(
     .await
 }
 
+/// Takes message `seq` of channel `conversation` down, a reply under
+/// `thread`'s root, as an owner of `organization`, once the person confirmed
+/// it at the system's prompt. The window names the message it shows by
+/// `target`; what the prompt says of it is read from what this app checks,
+/// never from the window. An owner who gets no answer asks again: the host
+/// takes a message down once.
+#[tauri::command]
+async fn take_down<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    organization: String,
+    conversation: String,
+    seq: u64,
+    thread: Option<u64>,
+    target: Target,
+) -> Result<TeamReplied, TeamError> {
+    caller(&webview)?;
+    let organization = organization_id(&organization)?;
+    let conversation =
+        ResourceId::new(conversation).map_err(|_| TeamError::code(UNKNOWN_CONVERSATION))?;
+    blocking(app, move |state| {
+        let _flight = state.take_off(&organization)?;
+        let device = state.device()?;
+        let kept = device.kept(organization.as_str())?;
+        let client_id = fresh_client_id().map_err(|error| TeamError::from(Failed::from(error)))?;
+        let replied = device
+            .client
+            .take_down(&kept, &conversation, seq, thread, &target, &client_id)
+            .map_err(|failed| standing(&device, &kept, failed))?;
+        Ok(TeamReplied {
+            reply: replied.document,
+            key_use: replied.key_use.into(),
+        })
+    })
+    .await
+}
+
 /// Resets this app's memory of `organization`, while it does not hold, once
 /// the person confirmed it: at the system's prompt where the device can ask,
 /// and in the window alone where it cannot.
@@ -1198,6 +1231,18 @@ async fn reset_memory<R: Runtime>(
         })
     })
     .await
+}
+
+/// Why the person did not confirm at the system's prompt, as `because` says
+/// it.
+fn unconfirmed(error: PresenceError) -> &'static str {
+    match error {
+        PresenceError::Cancelled => "cancelled",
+        PresenceError::Failed => "failed",
+        PresenceError::Busy => "busy",
+        PresenceError::Unnamed => "unnamed",
+        PresenceError::Unavailable | PresenceError::Unbound => "unavailable",
+    }
 }
 
 /// The reset of a memory that does not hold, asked about with `approve`.
@@ -1227,13 +1272,7 @@ fn reset(
                 action: presence::Action::ResetMemory,
             };
             approve(class, &request).map_err(|error| TeamError {
-                because: Some(match error {
-                    PresenceError::Cancelled => "cancelled",
-                    PresenceError::Failed => "failed",
-                    PresenceError::Busy => "busy",
-                    PresenceError::Unnamed => "unnamed",
-                    PresenceError::Unavailable | PresenceError::Unbound => "unavailable",
-                }),
+                because: Some(unconfirmed(error)),
                 ..TeamError::code(NOT_CONFIRMED)
             })?;
         }
@@ -1745,7 +1784,7 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         // system's presence prompt from the sealed record (K3's approve),
         // never as a document a window sends.
         Command::Seal { .. }
-        | Command::Unfreeze
+        | Command::Unfreeze { .. }
         | Command::Invite { .. }
         | Command::CancelInvite { .. }
         | Command::AnswerJoin { .. }
@@ -1815,6 +1854,7 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             unsent,
             try_all_again,
             reset_memory,
+            take_down,
             people,
             told,
             watch,
@@ -1825,7 +1865,13 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             join_commands::cancel_invite,
             join_commands::waiting,
             join_commands::admit,
-            join_commands::refuse
+            join_commands::refuse,
+            joiner_commands::read_link,
+            joiner_commands::join,
+            joiner_commands::joins,
+            joiner_commands::confirm_match,
+            joiner_commands::cancel_join,
+            joiner_commands::dismiss_join
         ])
         .setup(move |app, _api| {
             app.manage(TeamState::new(root));
@@ -1836,6 +1882,14 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
                 .spawn(move || {
                     if let Ok(device) = app.state::<TeamState>().device() {
                         let _ = device.organizations.tidy_at_start();
+                        // Joins that waited when the app last ran go on.
+                        if device
+                            .organizations
+                            .joinings()
+                            .is_ok_and(|joins| !joins.is_empty())
+                        {
+                            joiner_commands::run_joins(&app);
+                        }
                     }
                 });
             Ok(())
