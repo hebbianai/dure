@@ -62,6 +62,8 @@ import type {
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
+import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
@@ -117,6 +119,7 @@ export function NativeAgentPanel({
     terminalTitle,
     activity,
     exitedAtSignIn,
+    conversationPeers,
     setAgentActivity,
     accounts,
     sshHosts,
@@ -375,6 +378,7 @@ export function NativeAgentPanel({
   const recoveryConversationId = (
     hmuxPaneConversationId(binding) ?? agent.conversationId
   )?.trim();
+  const continuingAgent = conversationPeers[0];
   // Attach failure and clean exit share this one action authority. The action
   // starts a new Host directly; presentation state never admits or rejects it.
   const attachRecovery: TerminalAttachRecovery = {
@@ -383,6 +387,14 @@ export function NativeAgentPanel({
     intent: recoveryConversationId ? "resume" : "start_fresh",
     worktree: managedAgentWorktreeRecovery(agent, project),
     ...(signInRecovery ? { signIn: signInRecovery } : {}),
+    ...(continuingAgent
+      ? {
+          continuation: {
+            agentName: agentDisplayName(continuingAgent),
+            show: () => void revealAgent(continuingAgent.id),
+          },
+        }
+      : {}),
     resume: async () => {
       setConversationFailure(undefined);
       setResuming(true);

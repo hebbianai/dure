@@ -64,6 +64,8 @@ const mocks = vi.hoisted(() => ({
 	resumeExactConversation: vi.fn(),
 	openRemoteLogin: vi.fn(),
 	sshHosts: [] as SshHostConfig[],
+	conversationPeers: [] as Agent[],
+	revealAgent: vi.fn(),
 	activity: "running" as "running" | "exited",
 	terminalTitle: undefined as string | undefined,
 	automaticPaneTitle: vi.fn(),
@@ -166,6 +168,7 @@ vi.mock("@/components/panels/useAgentPanelState", () => ({
 		agentCwd: agent.worktreePath,
 		terminalTitle: mocks.terminalTitle,
 		activity: mocks.activity,
+		conversationPeers: mocks.conversationPeers,
 		setAgentActivity: vi.fn(),
 		accounts: mocks.accounts,
 		activeAccounts: mocks.activeAccounts,
@@ -181,6 +184,9 @@ vi.mock("@/lib/workspace/performance/workspacePerformance", () => ({
 		cancelPaneOpen: vi.fn(),
 		markPaneReady: vi.fn(),
 	},
+}));
+vi.mock("@/lib/agents/nextUpNavigation", () => ({
+	revealAgent: mocks.revealAgent,
 }));
 vi.mock("@/lib/workspace/pane/paneTitleOverrideStore", () => ({
 	applyAutomaticPaneTitle: mocks.automaticPaneTitle,
@@ -470,6 +476,7 @@ describe("NativeAgentPanel mount", () => {
 		mocks.resumeExactConversation.mockReset().mockResolvedValue({});
 		mocks.openRemoteLogin.mockReset().mockResolvedValue(undefined);
 		mocks.sshHosts = [];
+		mocks.conversationPeers = [];
 		mocks.activity = "running";
 		mocks.terminalTitle = undefined;
 		mocks.projectOverride = null;
@@ -643,6 +650,29 @@ describe("NativeAgentPanel mount", () => {
 		// Mount and attach are projections only. A failed attach must leave the
 		// exact Resume action available without starting a replacement Host.
 		expect(mocks.terminalAttachRecovery?.automatic).not.toBe(true);
+	});
+
+	it("points an exited pane at the running Agent that continues its conversation", () => {
+		mocks.activity = "exited";
+		const agent = { ...mountedAgent(0), conversationId: "conversation-exact" };
+		const panel = () => (
+			<NativeAgentPanel
+				agent={agent}
+				backendManaged
+				panelProps={panelProps(agent.id)}
+				launchSelection={launchSelection()}
+				switchCredential={vi.fn()}
+				switchToStructuredChat={vi.fn()}
+			/>
+		);
+		const view = render(panel());
+		expect(mocks.terminalAttachRecovery?.continuation).toBeUndefined();
+
+		mocks.conversationPeers = [{ ...mountedAgent(2), displayName: "Resumed" }];
+		view.rerender(panel());
+		expect(mocks.terminalAttachRecovery?.continuation?.agentName).toBe("Resumed");
+		mocks.terminalAttachRecovery?.continuation?.show();
+		expect(mocks.revealAgent).toHaveBeenCalledWith("agent-2");
 	});
 
 	it("presents an exited Agent without an exact conversation as a fresh start", () => {
