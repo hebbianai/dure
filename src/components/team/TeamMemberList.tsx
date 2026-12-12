@@ -10,6 +10,7 @@ import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { t } from "@/lib/i18n";
 import { type AgentNode, memberTree, membersLeftOut, subtreeStates } from "@/lib/team/memberTree";
+import { nameInWords } from "@/lib/team/principalLine";
 import { principalName, type TeamChannelsActions, type TeamNotice, type TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState, settle } from "@/lib/team/teamNotices";
 import { cn } from "@/lib/utils";
@@ -65,12 +66,12 @@ function AgentBranch({ node, depth }: { node: AgentNode; depth: number }) {
 	const states = subtreeStates(node);
 	const owner =
 		depth === 0 && agent.owner !== snapshot.viewer
-			? principalName(snapshot.directory, agent.owner)
+			? nameInWords(principalName(snapshot.directory, agent.owner))
 			: undefined;
 	const outside =
 		node.outsideManager &&
 		t("team.members.outside", {
-			manager: principalName(snapshot.directory, node.outsideManager),
+			manager: nameInWords(principalName(snapshot.directory, node.outsideManager)),
 		});
 	const fold =
 		node.children.length > 0 ? (

@@ -161,7 +161,7 @@ describe("applyWatched", () => {
 		const state = applyWatched(workspace(), watched([reply]));
 		expect(seqs(state)).toEqual([1, 2]);
 		expect(state.timelines.get("c")?.messages[0].replies).toBe(1);
-		expect(followUps(state, [reply])).toEqual({ conversations: false, roots: [{ conversation: "c", seq: 1 }] });
+		expect(followUps(state, [reply])).toEqual({ conversations: false, people: false, roots: [{ conversation: "c", seq: 1 }] });
 		const thread = withAnswer(state, { answer: "messages", messages: [message(3, { threadRoot: 1 })], more: false }, { read: "thread", conversation: "c", root: 1, range: "latest" });
 		const again = applyWatched(thread, watched([reply]));
 		expect(again.threads.get(threadKey("c", 1))?.messages).toHaveLength(1);
@@ -238,6 +238,12 @@ describe("applyWatched", () => {
 		expect(withAnswer(paged, page, { ...first, after: "ray" })).toBe(paged);
 		const whole = withAnswer(workspace(), { answer: "channel_members", members: ["mina", "ray"] }, first);
 		expect(withAnswer(whole, page, { ...first, after: "mina" })).toBe(whole);
+	});
+
+	it("asks for the people again when who is in the organization changed, and changes nothing by itself", () => {
+		const held = workspace();
+		expect(replayEvents(held, [{ event: "members" }])).toBe(held);
+		expect(followUps(held, [{ event: "members" }, { event: "members" }])).toEqual({ conversations: false, people: true, roots: [] });
 	});
 
 	it("asks for the list again when the person enters or leaves, passes over what it does not know, and marks a gap stale", () => {

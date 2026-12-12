@@ -100,6 +100,9 @@ export type TeamEvent =
 	  }
 	| { event: "purged"; conversation: ConversationId; through: number }
 	| { event: "entered" | "left"; conversation: ConversationId; principal: PrincipalId }
+	/** Who is in the organization changed, not how: that is read from the
+	 * log the device client follows (the `people` query). */
+	| { event: "members" }
 	| { event: "unknown" };
 
 /** What a watch tells the view. The host's cursor stays with the device
@@ -310,6 +313,8 @@ function readEvent(value: unknown): TeamEvent {
 			return text(doc.conversation) && text(doc.principal)
 				? { event: doc.event, conversation: doc.conversation, principal: doc.principal }
 				: { event: "unknown" };
+		case "members":
+			return { event: "members" };
 		default:
 			return { event: "unknown" };
 	}

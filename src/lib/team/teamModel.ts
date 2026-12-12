@@ -322,19 +322,21 @@ export interface TeamChannelsSource {
 	actions: TeamChannelsActions;
 }
 
+/** The name of `id`; none until the people who say it are read, and never
+ * the id itself. A row shows `TeamName` then, a sentence `nameInWords`. */
 export function principalName(
 	directory: TeamChannelsSnapshot["directory"],
 	id: PrincipalId,
-): string {
-	return directory.get(id)?.name ?? id;
+): string | undefined {
+	return directory.get(id)?.name;
 }
 
 /** The conversation's title as a person reads it: a channel's name, or the
- * other party of a direct conversation. */
+ * other party of a direct conversation, once their name is known. */
 export function conversationTitle(
 	snapshot: Pick<TeamChannelsSnapshot, "directory" | "viewer">,
 	conversation: TeamConversation,
-): string {
+): string | undefined {
 	if (conversation.kind === "channel") return conversation.name ?? "";
 	const other =
 		conversation.parties?.find((party) => party !== snapshot.viewer) ??
