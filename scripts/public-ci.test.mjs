@@ -745,7 +745,9 @@ describe("public CI dependency advisories", () => {
     expect(step.run.trim().endsWith('exit "$status"')).toBe(true);
     // Every other tracked tree is named here with why it needs no audit.
     const unshipped = ["tools/media-capture/compositor/remotion"]; // renders release media
-    const lockfiles = execFileSync("git", ["ls-files", "*pnpm-lock.yaml"], {
+    const lockfiles = execFileSync("git", [
+      "ls-files", "*pnpm-lock.yaml", "*package-lock.json", "*npm-shrinkwrap.json", "*yarn.lock",
+    ], {
       cwd: repositoryRoot,
       encoding: "utf8",
       env: withoutLocalGitOverrides(),
@@ -760,16 +762,20 @@ describe("public CI dependency advisories", () => {
 
   it("finds no npm package in the CLI or the push service, which have no tree to audit", () => {
     const cli = JSON.parse(readFileSync(resolve(repositoryRoot, "cli/package.json"), "utf8"));
-    expect(cli.dependencies).toBeUndefined();
+    for (const kind of ["dependencies", "optionalDependencies", "bundledDependencies"]) {
+      expect(cli[kind], kind).toBeUndefined();
+    }
     const dockerfile = readFileSync(
       resolve(repositoryRoot, "mobile/push-service/Dockerfile"),
       "utf8",
     );
-    const sources = [...dockerfile.matchAll(/mobile\/push-service\/[\w-]+\.mjs/g)].map(String);
-    expect(sources).toContain("mobile/push-service/main.mjs");
+    const sources = [...dockerfile.matchAll(/mobile\/\S+\.(?:mjs|ts)(?=\s)/g)].map(String);
+    expect(sources).toEqual(
+      expect.arrayContaining(["mobile/push-service/main.mjs", "mobile/src/locales/en.ts"]),
+    );
     for (const source of sources) {
       const imports = readFileSync(resolve(repositoryRoot, source), "utf8").matchAll(
-        /^(?:import|export)\s(?:[^"';]*\sfrom\s)?["']([^"']+)["']/gm,
+        /(?:^(?:import|export)\s(?:[^"';]*\sfrom\s)?|\bimport\s*\(\s*)["']([^"']+)["']/gm,
       );
       for (const [, specifier] of imports) {
         expect(specifier, source).toMatch(/^(?:node:|\.{1,2}\/)/);

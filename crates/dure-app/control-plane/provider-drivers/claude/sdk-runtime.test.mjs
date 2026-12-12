@@ -59,8 +59,8 @@ test("the pinned Agent SDK module is loaded once and exposes immutable host meta
 // The driver is staged into the app and the CLI with its node_modules.
 test("the driver installs only packages that it loads", () => {
 	const lockfile = fs.readFileSync(new URL("./pnpm-lock.yaml", import.meta.url), "utf8");
-	const installed = [...lockfile.split(/^packages:$/mu)[1].split(/^snapshots:$/mu)[0]
-		.matchAll(/^ {2}'?((?:@[^/\s]+\/)?[^@\s]+)@[^\s]+:$/gmu)].map(([, name]) => name);
+	const installed = [...new Set([...lockfile.split(/^packages:$/mu)[1].split(/^snapshots:$/mu)[0]
+		.matchAll(/^ {2}'?((?:@[^/\s]+\/)?[^@\s]+)@[^\s]+:$/gmu)].map(([, name]) => name))];
 	const loaded = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "--eval", `
 		import { registerHooks } from "node:module";
 		const loaded = new Set();

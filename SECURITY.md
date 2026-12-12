@@ -39,11 +39,11 @@ answered case by case. The public CI workflow's **Dependency advisories** job
 ([`.github/workflows/public-repository.yml`](.github/workflows/public-repository.yml))
 runs `cargo audit` against the shipped Cargo lockfiles (`src-tauri`,
 `crates/dure-app`, `hmux` and `mobile/src-tauri`) on every code change. It also
-runs `pnpm audit --prod` against the npm trees that ship or build the product
-(the repository root, `mobile/` and the control-plane claude driver) and fails
-on a critical or high finding. An advisory that does not apply is ignored there
-per lockfile, by id, next to its reason. [Dependabot](.github/dependabot.yml)
-opens weekly, grouped update pull requests for npm, Cargo and GitHub Actions,
-and the repository's Dependabot alerts list any open advisory against a
-tracked lockfile. A dependency vulnerability with user impact is still
-reported through the private form above.
+runs `pnpm audit --prod` against the npm trees of the product (the repository
+root, `mobile/` and the control-plane claude driver) and fails on a critical or
+high finding in their `dependencies`. An advisory that does not apply, or that
+has no fix yet, is ignored there per lockfile, by id, next to its reason.
+[Dependabot](.github/dependabot.yml) opens weekly, grouped update pull requests
+for npm, Cargo and GitHub Actions, and the repository's Dependabot alerts list
+any open advisory against a tracked lockfile. A dependency vulnerability with
+user impact is still reported through the private form above.

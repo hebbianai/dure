@@ -1,5 +1,9 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  hidingSettings,
   judgeAdvisories,
   parseArguments,
   parseReport,
@@ -25,7 +29,7 @@ const report = {
     2: advisory(critical, "critical"),
     3: advisory(moderate, "moderate"),
   },
-  metadata: { vulnerabilities: { high: 1, critical: 1, moderate: 1 } },
+  metadata: { totalDependencies: 3 },
 };
 const ids = (advisories) => advisories.map(({ id }) => id);
 
@@ -55,8 +59,25 @@ describe("npm advisories of shipped packages", () => {
       "null",
       JSON.stringify({ error: { code: "ERR_PNPM_AUDIT_BAD_RESPONSE" } }),
       JSON.stringify({ advisories: {} }),
+      // A report about no package at all says nothing either.
+      JSON.stringify({ advisories: {}, metadata: { totalDependencies: 0 } }),
     ]) {
       expect(parseReport(output), output).toBeNull();
+    }
+  });
+
+  it.each([
+    ["pnpm-workspace.yaml", "auditConfig:\n  ignoreGhsas:\n    - GHSA-hhhh-hhhh-hhhh\n"],
+    ["package.json", '{ "pnpm": { "auditConfig": { "ignoreCves": [] } } }'],
+  ])("refuses a tree whose %s hides advisories", (name, contents) => {
+    const directory = mkdtempSync(join(tmpdir(), "dure-npm-audit-"));
+    try {
+      writeFileSync(join(directory, "package.json"), "{}");
+      expect(hidingSettings(directory)).toBeUndefined();
+      writeFileSync(join(directory, name), contents);
+      expect(hidingSettings(directory)).toBe(join(directory, name));
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 
