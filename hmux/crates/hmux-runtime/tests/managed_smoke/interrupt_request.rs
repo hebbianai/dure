@@ -61,15 +61,7 @@ fn escape_during_a_reported_working_turn_admits_the_inbox_wake() {
     assert_eq!(refused.delivery_state(), "not_written");
     agent.detach().unwrap();
 
-    let connection = fixture
-        .created
-        .session()
-        .connect_with_options(TerminalSurfaceAttachment::connection_options(
-            TerminalSurfaceAccess::Writer,
-            None,
-        ))
-        .unwrap();
-    let mut person = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+    let mut person = fixture.writer();
     let receipt = person
         .send_key_confirmed(
             "Escape".into(),

@@ -264,7 +264,7 @@ impl Play {
                     self.backend.apply(changes);
                 }
                 (Receipt::Held { changes }, "held") => self.backend.apply(changes),
-                (Receipt::Duplicate, "duplicate") => {}
+                (Receipt::Duplicate { .. }, "duplicate") => {}
                 (Receipt::Refused(reason), expected) if !["taken", "held"].contains(&expected) => {
                     assert_eq!(reason, refusal(expected), "{at}");
                 }
@@ -367,11 +367,11 @@ impl Play {
             assert_eq!(requester, entry.requester.as_deref().map(person), "{at}");
         } else if let Some(name) = &step.clear {
             match (clear_origin(&self.backend, &agent(name)), expect()) {
-                (Ok(changes), "cleared") => {
-                    assert!(!changes.is_empty(), "{at}");
-                    self.backend.apply(changes);
+                (Ok(moved), "cleared") => {
+                    assert!(!moved.changes.is_empty(), "{at}");
+                    self.backend.apply(moved.changes);
                 }
-                (Ok(changes), "unchanged") => assert!(changes.is_empty(), "{at}"),
+                (Ok(moved), "unchanged") => assert_eq!(moved, Moved::default(), "{at}"),
                 (Err(reason), expected) => assert_eq!(reason, refusal(expected), "{at}"),
                 (cleared, expected) => panic!("{at}: expected {expected}, got {cleared:?}"),
             }

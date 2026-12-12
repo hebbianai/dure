@@ -870,8 +870,8 @@ describe("public CI change planning", () => {
     ["cli/lib/control-plane-build-identity.json", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["src-tauri/src/lib.rs", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: true, runRelayChecks: false }],
     ["src-tauri/Cargo.lock", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: true, runRelayChecks: false }],
-    ["crates/dure-relay/src/lib.rs", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: false, runRelayChecks: true }],
-    ["crates/dure-relay/Cargo.lock", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: false, runRelayChecks: true }],
+    ["crates/dure-relay/src/lib.rs", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: true }],
+    ["crates/dure-relay/Cargo.lock", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: true }],
     ["src/app.ts", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: false, runRelayChecks: false }],
     ["crates/dure-hub-protocol/src/lib.rs", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: true }],
     ["mobile/src/App.tsx", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: false, runRelayChecks: false }],
@@ -1163,5 +1163,48 @@ describe("script test CI coverage", () => {
   ])("gives each %s test its own invocation", (name, paths) => {
     // These projects set separateInvocations, so each matrix item is one file.
     expect([...workflow.jobs[name].strategy.matrix.file].sort()).toEqual([...paths].sort());
+  });
+
+  it.each(["scripts-vitest", "scripts-node", "scripts-deadline", "scripts-process"])(
+    "runs %s only as the isolated user that one helper prepares",
+    (name) => {
+      const runs = workflow.jobs[name].steps.map((step) => step.run ?? "");
+      const prepare = runs.indexOf("sh scripts/ci-script-test-user.sh prepare");
+      expect(prepare, name).toBeGreaterThan(-1);
+      expect(runs.slice(0, prepare).join("\n")).not.toMatch(/ci-script-test-user|sudo --user/);
+      for (const run of runs.slice(prepare + 1)) {
+        expect(run).toMatch(/^sh scripts\/ci-script-test-user\.sh run \S/);
+      }
+    },
+  );
+
+  it.each([
+    ["scripts-vitest", "--project scripts", 15],
+    ["scripts-deadline", "${{ matrix.file }}", 5],
+  ])("bounds the %s tests by themselves, never by their setup", (name, target, minutes) => {
+    const job = workflow.jobs[name];
+    const test = job.steps.at(-1);
+    expect(test.run).toBe(
+      `sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run ${target}`,
+    );
+    // The tests keep the job's former bound. Every setup step that downloads
+    // has its own, and the job bound leaves room for all of them, so slow
+    // provisioning cannot spend the tests' time.
+    expect(test["timeout-minutes"]).toBe(minutes);
+    const downloads = job.steps.filter((step) =>
+      /apt-get|ci-script-test-user\.sh prepare/.test(step.run ?? ""),
+    );
+    expect(downloads.length).toBeGreaterThan(0);
+    for (const step of downloads) expect(step["timeout-minutes"], step.name).toBeGreaterThan(0);
+    const bounded = job.steps.reduce((total, step) => total + (step["timeout-minutes"] ?? 0), 0);
+    expect(job["timeout-minutes"]).toBeGreaterThan(bounded);
+  });
+
+  it("keeps the apt mirror out of every split script job", () => {
+    for (const name of ["scripts-node", "scripts-deadline", "scripts-process"]) {
+      expect(workflow.jobs[name].steps.map((step) => step.run ?? "").join("\n")).not.toMatch(
+        /apt-get/,
+      );
+    }
   });
 });

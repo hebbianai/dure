@@ -176,7 +176,9 @@ by name, `project/name`, Session ID or Agent ID from `dure ls`. A Session ID als
 through the backend after the app lost its Agent list: `dure ls --alive`, then
 `dure runs open <session-id> --space ID` reattaches that live Session to a pane
 without restarting it. A closed, stopped Agent
-restarts with the selected account and its retained conversation. An ambiguous
+restarts with the selected account and its retained conversation. Naming the
+account ID and sign-in a running Agent already uses changes nothing (`unchanged`);
+if its provider stopped, `dure runs resume NAME --confirm-restart` relaunches it. An ambiguous
 name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
@@ -233,8 +235,9 @@ get` on the same backend. For default credentials, pass `--account default` and
 omit `--credential-generation`.
 
 Automatic recovery is a separate opt-in backend policy. `dure recovery --help`
-describes `get`, revision-fenced `put`, and read-only `status AGENT_ID`. The policy
-uses only explicitly allowed accounts; configuring it may require Dure Pro.
+describes `get`, revision-fenced `put`, and read-only `status AGENT` (a name or
+ID, selected as `dure runs` selects it). The policy uses only explicitly allowed
+accounts; configuring it may require Dure Pro.
 Never enable it or select additional accounts without the user's authorization.
 When recovery will continue an agent by itself after its usage limit resets,
 `dure ls` shows when in `CONTINUES` (`in 2h 10m`). Input sent before then takes

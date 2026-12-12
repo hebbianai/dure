@@ -1555,6 +1555,148 @@ mod native {
         assert_eq!(candidates(&store).await, Vec::new());
     }
 
+    /// An Agent of a provider without a recovery policy, in `profile`.
+    async fn other_provider_agent(
+        store: &SqliteDomainStore,
+        name: &str,
+        profile: AgentInteractionProfileV1,
+    ) -> AgentIdV1 {
+        let agent_id = AgentIdV1::new(name).unwrap();
+        let provider_id = ProviderIdV1::new("provider.other").unwrap();
+        store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: agent_id.clone(),
+                workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                provider_id: provider_id.clone(),
+                display_name: name.into(),
+                created_at_ms: 3,
+                updated_at_ms: 3,
+            })
+            .await
+            .unwrap();
+        store
+            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                agent_id: agent_id.clone(),
+                provider_id,
+                execution_profile: AgentExecutionProfileV1::ProviderDefault,
+                ..selection(profile)
+            })
+            .await
+            .unwrap();
+        agent_id
+    }
+
+    /// The Agents the Host pass reads once a reader widens it, each with
+    /// whether recovery lists it and whether it has an unfinished attempt.
+    async fn terminal_agents(
+        store: &SqliteDomainStore,
+        after: Option<&AgentIdV1>,
+    ) -> Vec<(AgentIdV1, bool, bool)> {
+        store
+            .agent_native_terminal_agents(after, 128)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|agent| {
+                (
+                    agent.agent_id,
+                    agent.recovery_candidate,
+                    agent.unfinished_attempt,
+                )
+            })
+            .collect()
+    }
+
+    /// The wider list holds every open native terminal Agent, whatever its
+    /// provider, and marks exactly the Agents recovery lists.
+    #[tokio::test]
+    async fn every_open_native_agent_is_listed_with_recovery_candidates_marked() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("terminal-agents.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let other =
+            other_provider_agent(&store, "agent-2", AgentInteractionProfileV1::NativeCli).await;
+        // A Chat Agent has no Host to read.
+        other_provider_agent(
+            &store,
+            "agent-3",
+            AgentInteractionProfileV1::StructuredProtocol,
+        )
+        .await;
+        assert_eq!(candidates(&store).await, vec![(agent(), false)]);
+        assert_eq!(
+            terminal_agents(&store, None).await,
+            vec![(agent(), true, false), (other.clone(), false, false)]
+        );
+        assert_eq!(
+            terminal_agents(&store, Some(&agent())).await,
+            vec![(other.clone(), false, false)]
+        );
+
+        // A policy that neither switches nor continues lists its provider's
+        // Agents only in the wider list.
+        let disabled = ProviderRecoveryPolicyPutV1 {
+            expected_revision: 1,
+            idempotency_key: "disable-recovery".into(),
+            enabled: false,
+            ..policy()
+        };
+        store
+            .put_provider_recovery_policy(&disabled, 200)
+            .await
+            .unwrap();
+        assert_eq!(candidates(&store).await, Vec::new());
+        assert_eq!(
+            terminal_agents(&store, None).await,
+            vec![(agent(), false, false), (other, false, false)]
+        );
+    }
+
+    /// A closed Agent leaves the wider list as it leaves recovery's: once
+    /// recovery settled the attempt the close interrupted.
+    #[tokio::test]
+    async fn the_wider_list_leaves_out_closed_agents_as_recovery_does() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("terminal-agents-closed.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let other =
+            other_provider_agent(&store, "agent-2", AgentInteractionProfileV1::NativeCli).await;
+        let sign_out = failure(
+            AgentTurnFailureReasonV1::AuthenticationFailed,
+            "attention-3",
+        );
+        let moving = prepare_native(&store, &sign_out).await.unwrap();
+        assert_eq!(
+            terminal_agents(&store, None).await,
+            vec![(agent(), true, true), (other.clone(), false, false)]
+        );
+        let source = selection(AgentInteractionProfileV1::NativeCli);
+        let close = admit_close(&store, &source, "close").await;
+        settle_close(&store, close, AgentRuntimeCloseAdvanceV1::Stopped).await;
+        assert_eq!(
+            terminal_agents(&store, None).await,
+            vec![(agent(), true, true), (other.clone(), false, false)]
+        );
+
+        store
+            .stop_agent_recovery(&moving.attempt_id, &AgentRecoveryStopV1::Superseded)
+            .await
+            .unwrap();
+        assert_eq!(candidates(&store).await, Vec::new());
+        assert_eq!(
+            terminal_agents(&store, None).await,
+            vec![(other, false, false)]
+        );
+    }
+
     #[tokio::test]
     async fn native_failures_that_cannot_recover_write_no_attempt() {
         let root = TempDir::new().unwrap();

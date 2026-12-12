@@ -10,6 +10,10 @@ import { join, relative, sep } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { SEMANTIC_ID } from "@/lib/i18n";
+import {
+  BRACKETED_PARTICLE_FIX,
+  hasBracketedParticle,
+} from "@/test/koreanParticles";
 import { en } from "./en";
 import { ko } from "./ko";
 import { es } from "./es";
@@ -171,4 +175,16 @@ describe("catalog entries have an effect", () => {
       ).toEqual([]);
     });
   }
+});
+
+describe("Korean copy", () => {
+  it("no ko entry hedges a particle in brackets", () => {
+    const hedged = Object.entries(ko)
+      .filter(([, value]) => hasBracketedParticle(value))
+      .map(([key, value]) => `${key}: ${value}`);
+    expect(
+      hedged,
+      `${BRACKETED_PARTICLE_FIX}:\n${hedged.join("\n")}`,
+    ).toEqual([]);
+  });
 });

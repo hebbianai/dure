@@ -10,6 +10,7 @@ import { resetManagedControlPlaneObservationForTest } from "@/lib/sessions/manag
 import {
 	clearHmuxPaneHealth,
 	getHmuxPaneHealth,
+	publishHmuxPaneHealthObservation,
 } from "@/lib/terminal/hmuxPaneHealthStore";
 import {
 	hmuxManagedBinding,
@@ -265,6 +266,14 @@ describe("automatic managed shell service", () => {
 			["while the app was attached to it", { [binding.sessionId]: null }],
 		])("restarts without a click %s", async (_when, sessionAgent) => {
 			useStore.setState({ sessionAgent });
+			const paneHealthId = "desktop-1:term:managed-shell-source";
+			let duringRestart: string | undefined;
+			mocks.upgradeManagedShell.mockImplementation(
+				async (_params, claim: () => Promise<boolean>) => {
+					duringRestart = getHmuxPaneHealth(paneHealthId)?.state;
+					return (await claim()) ? { upgrade: { outcome: "rehosted" } } : null;
+				},
+			);
 
 			await runOnePass();
 
@@ -280,9 +289,26 @@ describe("automatic managed shell service", () => {
 			await expect(
 				mocks.upgradeManagedShell.mock.results[0]?.value,
 			).resolves.toEqual({ upgrade: { outcome: "rehosted" } });
-			expect(
-				getHmuxPaneHealth("desktop-1:term:managed-shell-source")?.state,
-			).toBe("recovering");
+			expect(duringRestart).toBe("recovering");
+			expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+		});
+
+		it("keeps the pane's own health when its Host turns out to be back", async () => {
+			const paneHealthId = "desktop-1:term:managed-shell-source";
+			publishHmuxPaneHealthObservation(paneHealthId, {
+				kind: "frame_presented",
+				terminalEpoch: "managed-shell-source-epoch",
+				sequence: "7",
+			});
+			mocks.upgradeManagedShell.mockResolvedValue(null);
+
+			await runOnePass();
+
+			expect(mocks.upgradeManagedShell).toHaveBeenCalledOnce();
+			expect(getHmuxPaneHealth(paneHealthId)).toMatchObject({
+				state: "live",
+				presentedSequence: "7",
+			});
 		});
 
 		it("stays as it is when a provider ran in it", async () => {
@@ -324,7 +350,9 @@ describe("automatic managed shell service", () => {
 
 		it("comes back without a click, as the pane's one replacement", async () => {
 			let replacingWhileRestoring = false;
+			let duringRestore: string | undefined;
 			mocks.restoreStandaloneShell.mockImplementation(async () => {
+				duringRestore = getHmuxPaneHealth(paneHealthId)?.state;
 				replacingWhileRestoring = paneActionPending(
 					"term:source-session",
 					"rehost",
@@ -341,7 +369,8 @@ describe("automatic managed shell service", () => {
 			// Its own fresh-shell recovery and its Rehost wait for this one.
 			expect(replacingWhileRestoring).toBe(true);
 			expect(paneActionPending("term:source-session", "rehost")).toBe(false);
-			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("recovering");
+			expect(duringRestore).toBe("recovering");
+			expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
 		});
 
 		it("stays as it is when an agent ran in it", async () => {

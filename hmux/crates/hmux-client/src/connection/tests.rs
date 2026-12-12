@@ -689,19 +689,25 @@ struct PeerNotifiedReader {
 #[cfg(feature = "terminal-state-stream")]
 impl FrameReader for PeerNotifiedReader {
     fn wait_readable(&mut self, timeout: Option<Duration>) -> Result<(), TransportError> {
-        match self.endpoint.wait_readable(timeout) {
-            Ok(()) => return Ok(()),
-            Err(TransportError::FirstByteTimeout) => {}
-            Err(error) => return Err(error),
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        loop {
+            match self.endpoint.wait_readable(None) {
+                Err(TransportError::FirstByteTimeout) => {}
+                settled => return settled,
+            }
+            // Bytes read before their notification was taken leave it behind,
+            // so a notification only says to look again.
+            let notified = match deadline {
+                Some(deadline) => self
+                    .readable
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .is_ok(),
+                None => self.readable.recv().is_ok(),
+            };
+            if !notified {
+                return Err(TransportError::FirstByteTimeout);
+            }
         }
-        let notified = match timeout {
-            Some(timeout) => self.readable.recv_timeout(timeout).is_ok(),
-            None => self.readable.recv().is_ok(),
-        };
-        if !notified {
-            return Err(TransportError::FirstByteTimeout);
-        }
-        self.endpoint.wait_readable(timeout)
     }
 
     fn read_payload(&mut self, codec: &FrameCodec) -> Result<PayloadOutcome, TransportError> {
@@ -2390,6 +2396,228 @@ fn terminal_surface_delivery_collapses_already_buffered_replaceable_viewports_to
 
     assert_eq!(latest.projection_revision, 4);
     assert_eq!(latest.title, "revision-4");
+}
+
+#[cfg(feature = "terminal-state-stream")]
+fn delivered_viewport_title(record: ConnectionRecord) -> String {
+    use terminal_state_protocol::{decode_record, terminal_state_record};
+
+    let ConnectionRecord::TerminalState(record) = record else {
+        panic!("a control record was delivered instead of a viewport");
+    };
+    let Some(terminal_state_record::Body::ViewportFrame(frame)) =
+        decode_record(&record).unwrap().record.body
+    else {
+        panic!("a non-viewport terminal record was delivered instead of a viewport");
+    };
+    frame.title
+}
+
+/// Writes one viewport frame, titled after its revision, as the Host does.
+#[cfg(feature = "terminal-state-stream")]
+fn write_viewport_revision(host: &mut impl FrameWriter, revision: u64) {
+    let record = viewport_record_at(revision, &format!("frame-{revision}"));
+    write_opaque_payload(
+        host,
+        &terminal_state_protocol::encode_record(revision, &record).unwrap(),
+    );
+}
+
+/// Writes a bell that rang at `revision`, a record no frame replaces.
+#[cfg(feature = "terminal-state-stream")]
+fn write_bell(host: &mut impl FrameWriter, record_id: u64, revision: u64) {
+    use terminal_state_protocol::{
+        BellEvent, TerminalEvent, TerminalStateRecord, encode_record, terminal_event,
+        terminal_state_record,
+    };
+
+    let bell = TerminalStateRecord {
+        schema_minor: 4,
+        terminal_epoch: fence().terminal_epoch,
+        through_output_seq: revision,
+        state_revision: revision,
+        body: Some(terminal_state_record::Body::Event(TerminalEvent {
+            event_id: 1,
+            event: Some(terminal_event::Event::Bell(BellEvent {})),
+        })),
+    };
+    write_opaque_payload(host, &encode_record(record_id, &bell).unwrap());
+}
+
+#[cfg(feature = "terminal-state-stream")]
+fn assert_delivered_event(record: ConnectionRecord) {
+    use terminal_state_protocol::{decode_record, terminal_state_record};
+
+    let ConnectionRecord::TerminalState(record) = record else {
+        panic!("the bell became a control record");
+    };
+    assert!(matches!(
+        decode_record(&record).unwrap().record.body,
+        Some(terminal_state_record::Body::Event(_))
+    ));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn held_delivery_releases_only_the_newest_frame_once_it_is_due() {
+    let (mut surface, mut host) = agent_prompt_surface();
+    write_viewport_revision(&mut host, 2);
+    let host = std::cell::RefCell::new(host);
+    let due = std::cell::Cell::new(None);
+
+    let delivered = surface
+        .read_held_delivery_record(|| {
+            // The wait for frame 2 begins here, so these arrive during it.
+            for revision in 3..=5 {
+                write_viewport_revision(&mut *host.borrow_mut(), revision);
+            }
+            let wait_ends = Instant::now() + Duration::from_millis(100);
+            assert!(
+                due.replace(Some(wait_ends)).is_none(),
+                "a newer frame restarted the wait"
+            );
+            wait_ends
+        })
+        .unwrap();
+
+    assert!(
+        Instant::now() >= due.get().unwrap(),
+        "the frame was released before it was due"
+    );
+    assert_eq!(delivered_viewport_title(delivered), "frame-5");
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn held_delivery_releases_the_newest_frame_when_the_reader_wakes_after_it_is_due() {
+    let (mut surface, mut host) = agent_prompt_surface();
+    write_viewport_revision(&mut host, 2);
+    let host = std::cell::RefCell::new(host);
+
+    let delivered = surface
+        .read_held_delivery_record(|| {
+            for revision in 3..=5 {
+                write_viewport_revision(&mut *host.borrow_mut(), revision);
+            }
+            // The wait is over before the reader gets to any of them.
+            Instant::now()
+        })
+        .unwrap();
+
+    assert_eq!(delivered_viewport_title(delivered), "frame-5");
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn held_delivery_counts_the_wait_from_the_frame_not_from_the_read() {
+    let (mut surface, mut host) = agent_prompt_surface();
+    let hold = Duration::from_millis(200);
+    let writer = std::thread::spawn(move || {
+        // The read is already waiting for longer than one hold.
+        std::thread::sleep(hold * 2);
+        let written_at = Instant::now();
+        write_viewport_revision(&mut host, 2);
+        (host, written_at)
+    });
+
+    let delivered = surface
+        .read_held_delivery_record(|| Instant::now() + hold)
+        .unwrap();
+
+    let delivered_at = Instant::now();
+    let (_host, written_at) = writer.join().unwrap();
+    assert!(delivered_at >= written_at + hold);
+    assert_eq!(delivered_viewport_title(delivered), "frame-2");
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn held_delivery_never_delays_a_record_behind_the_frame() {
+    let (mut surface, mut host) = agent_prompt_surface();
+    let far = Instant::now() + Duration::from_secs(60);
+    write_viewport_revision(&mut host, 2);
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        write_bell(&mut host, 3, 2);
+        host
+    });
+
+    let frame = surface.read_held_delivery_record(|| far).unwrap();
+    assert_eq!(delivered_viewport_title(frame), "frame-2");
+    assert_delivered_event(surface.read_held_delivery_record(|| far).unwrap());
+    assert!(Instant::now() < far);
+    drop(writer.join().unwrap());
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn held_delivery_releases_a_due_frame_before_a_record_behind_it() {
+    let (mut surface, mut host) = agent_prompt_surface();
+    write_viewport_revision(&mut host, 2);
+    let host = std::cell::RefCell::new(host);
+
+    let delivered = surface
+        .read_held_delivery_record(|| {
+            let host = &mut *host.borrow_mut();
+            write_viewport_revision(host, 3);
+            write_bell(host, 4, 3);
+            // Taking this one too would drop the due frame and wait again.
+            write_viewport_revision(host, 5);
+            Instant::now()
+        })
+        .unwrap();
+
+    assert_eq!(delivered_viewport_title(delivered), "frame-3");
+    assert_delivered_event(surface.read_held_delivery_record(Instant::now).unwrap());
+    let next = surface.read_held_delivery_record(Instant::now).unwrap();
+    assert_eq!(delivered_viewport_title(next), "frame-5");
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn held_delivery_hands_over_the_last_frame_before_the_stream_ends() {
+    use terminal_state_protocol::encode_record;
+
+    let (mut surface, mut host) = agent_prompt_surface();
+    let far = Instant::now() + Duration::from_secs(60);
+    write_opaque_payload(
+        &mut host,
+        &encode_record(2, &viewport_record_at(2, "last-screen")).unwrap(),
+    );
+    host.close_write().unwrap();
+
+    let frame = surface.read_held_delivery_record(|| far).unwrap();
+    assert_eq!(delivered_viewport_title(frame), "last-screen");
+    assert!(surface.read_held_delivery_record(|| far).is_err());
+    assert!(Instant::now() < far);
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn held_delivery_reads_nothing_behind_a_broken_record() {
+    let (mut surface, mut host) = agent_prompt_surface();
+    write_viewport_revision(&mut host, 2);
+    let host = std::cell::RefCell::new(host);
+    let far = Instant::now() + Duration::from_secs(60);
+
+    let frame = surface
+        .read_held_delivery_record(|| {
+            let host = &mut *host.borrow_mut();
+            let mut broken =
+                terminal_state_protocol::encode_record(3, &viewport_record_at(3, "broken"))
+                    .unwrap();
+            // No record kind has this number.
+            broken[6] = 1;
+            write_opaque_payload(host, &broken);
+            write_viewport_revision(host, 4);
+            far
+        })
+        .unwrap();
+
+    assert_eq!(delivered_viewport_title(frame), "frame-2");
+    let error = surface.read_held_delivery_record(|| far).unwrap_err();
+    assert_eq!(error.code(), "hmux_terminal_state_protocol_failed");
+    assert!(Instant::now() < far);
 }
 
 #[cfg(feature = "terminal-state-stream")]

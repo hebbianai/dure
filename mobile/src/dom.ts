@@ -6,7 +6,7 @@
  * 복제해서 세 벌 두면 상태 점 색 하나 고칠 때 두 곳을 놓친다.
  */
 
-import { t } from "./i18n";
+import { messageLang, t } from "./i18n";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
   AGENT_STATUS_MARK,
@@ -15,6 +15,16 @@ import {
 } from "@/lib/agents/agentStatusMark";
 import { DURE_LOADER_DOT_COUNT, dureLoaderGeometry } from "@/lib/ui/dureLoader";
 import { type AgentKind, lifecycleDisplayState } from "./sessionRows";
+
+/** Gives a node that holds a message's own words their language where the
+ * phone's would wrap them wrong (`messageLang`), and none otherwise, so a
+ * node drawn again with other words loses the old one. */
+export function withMessageLang<T extends HTMLElement>(node: T, text: string): T {
+  const lang = messageLang(text);
+  if (lang) node.lang = lang;
+  else node.removeAttribute("lang");
+  return node;
+}
 
 export function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,

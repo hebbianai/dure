@@ -96,7 +96,7 @@ it("edits the viewed server's allowed account order without selecting or copying
 		schemaVersion: 1,
 		providerId: "codex",
 		referenceId,
-		credentialGeneration: "generation-1",
+		credentialGeneration: `generation-${referenceId}`,
 	}));
 	mocks.get.mockResolvedValue({ ...snapshot("team"), profiles });
 	const view = render(<AccountRecoverySettings authority={authority} />);

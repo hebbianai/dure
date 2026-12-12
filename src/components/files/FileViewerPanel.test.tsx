@@ -55,7 +55,7 @@ vi.mock("@/components/editor/LazyCodeEditor", async () => {
 vi.mock("@/lib/workspace/performance/workspacePerformance", () => ({
   workspacePerformance: { beginPaneOpen: vi.fn(), markPaneReady: vi.fn() },
 }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn() }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn() }));
 vi.mock("@/lib/ipc/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/ipc/core")>()),
   convertFileSrc: (token: string, scheme: string) => `${scheme}://localhost/${token}`,
@@ -74,6 +74,7 @@ import { publishFileDeletion } from "@/lib/files/fileDeletionEvents";
 import { FileDocumentIOContext } from "@/components/files/fileDocumentIOContext";
 import { fileDocumentIO } from "@/lib/files/fileDocumentIO";
 import { readFileReveal, requestFileReveal } from "@/lib/files/fileReveal";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 function panelProps(params: FileViewerParams): IDockviewPanelProps<FileViewerParams> {
   return {
@@ -363,6 +364,43 @@ it("reads relative Markdown images of a remote file over the same SSH host", asy
   await waitFor(() => expect(image.getAttribute("src")).toBe("data:image/png;base64,AAAA"));
   expect(mocks.sshReadFile).toHaveBeenCalledWith({ id: undefined, connectOpts: { host: "example.com", user: "dev" }, path: "/srv/media/logo.png" });
   expect(readFile).not.toHaveBeenCalled();
+});
+
+it("shows a remote Markdown image as a placeholder that opens in the browser, never fetching it", async () => {
+  vi.mocked(readFile).mockImplementation(async (path) => ({
+    ...textFile(path, "[![Build status](https://ci.example.com/badge.svg)](https://ci.example.com)"),
+    kind: "markdown",
+  }));
+  render(<FileViewerPanel {...panelProps({ path: "/docs/README.md", source: "local" })} />);
+  const open = await screen.findByRole("button", { name: t("common.openRemoteImage") });
+  expect(screen.getByText("Build status")).toBeTruthy();
+  expect(document.querySelector('img[src^="https:"]')).toBeNull();
+  const followed = fireEvent.click(open);
+  expect(followed).toBe(false);
+  expect(openUrl).toHaveBeenCalledExactlyOnceWith("https://ci.example.com/badge.svg");
+  expect(readFile).toHaveBeenCalledTimes(1);
+});
+
+it("loads an inline PDF from a blob URL kept while it is shown, never a data: URI", async () => {
+  // jsdom has no object URLs.
+  const original = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+  const revokeObjectURL = vi.fn();
+  URL.createObjectURL = (blob: Blob) => `blob:pdf-${blob.size}-${blob.type}`;
+  URL.revokeObjectURL = revokeObjectURL;
+  try {
+    vi.mocked(readFile).mockResolvedValue({
+      path: "/work/brief.pdf", name: "brief.pdf", kind: "pdf", mime: "application/pdf",
+      content: "JVBERi0=", size: 5, truncated: false,
+    });
+    const { unmount } = render(<FileViewerPanel {...panelProps({ path: "/work/brief.pdf", source: "local" })} />);
+    await waitFor(() => expect(document.querySelector("object")?.getAttribute("data")).toBe("blob:pdf-5-application/pdf"));
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    unmount();
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:pdf-5-application/pdf");
+  } finally {
+    URL.createObjectURL = original.create;
+    URL.revokeObjectURL = original.revoke;
+  }
 });
 
 describe("HTML pages", () => {

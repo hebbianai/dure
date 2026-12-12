@@ -16,12 +16,11 @@ import {
 	Trash2,
 	TriangleAlert,
 } from "lucide-react";
-import { Fragment, type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useMemo, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingsSection } from "@/components/settings/SettingsSection";
 import { useAccountsPageState } from "@/components/settings/useAccountsPageState";
-import { useAccountsWithoutAgentRuns } from "@/components/settings/useAccountsWithoutAgentRuns";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -38,12 +37,15 @@ import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
+import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { supportsAccounts } from "@/lib/agents/providers";
+import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
+import { registryKeeps } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import { createAccountDir } from "@/lib/ipc";
 import { showToast } from "@/lib/toast";
@@ -365,7 +367,12 @@ export function AccountsPage({
 		setActiveAccount,
 	} = useAccountsPageState();
 	const { u5 } = useRecentUsage(accounts);
-	const withoutAgentRuns = useAccountsWithoutAgentRuns(accounts);
+	// Opening the page lists the logins registered from the CLI too.
+	const registry = useRegisteredAccountSync();
+	const withoutAgentRuns = useMemo(
+		() => accountsWithoutAgentRuns(registry ?? [], accounts),
+		[registry, accounts],
+	);
 	// 계정 분리를 지원하는 셋만 보여주면 설치해 둔 나머지 제공업체는 이 화면에
 	// 아예 없는 것처럼 보인다 — 어떤 로그인으로 도는지 여기서 확인할 수 없으니
 	// "인식이 안 된다"로 읽힌다. useAvailableProviders는 core 셋을 항상 포함하고
@@ -693,14 +700,20 @@ export function AccountsPage({
 																		{t("settings.accounts.openAccountPage")}
 																	</DropdownMenuItem>
 																)}
-																<DropdownMenuSeparator />
-																<DropdownMenuItem
-																	variant="destructive"
-																	onSelect={() => setConfirmingRemoveId(a.id)}
-																>
-																	<Trash2 />
-																	{t("settings.accounts.removeFromApp")}
-																</DropdownMenuItem>
+																{/* A login the backend still lists for the CLI
+																    would come back on the next sync. */}
+																{!registryKeeps(a, registry) && (
+																	<>
+																		<DropdownMenuSeparator />
+																		<DropdownMenuItem
+																			variant="destructive"
+																			onSelect={() => setConfirmingRemoveId(a.id)}
+																		>
+																			<Trash2 />
+																			{t("settings.accounts.removeFromApp")}
+																		</DropdownMenuItem>
+																	</>
+																)}
 															</DropdownMenuContent>
 														</DropdownMenu>
 													}

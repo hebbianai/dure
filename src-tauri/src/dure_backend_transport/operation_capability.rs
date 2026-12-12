@@ -132,7 +132,13 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         | "phone_hub.devices"
         | "phone_hub.revoke"
         | "phone_hub.alert"
-        | "phone_hub.start_over" => Some("phone_hub.v1"),
+        | "phone_hub.start_over"
+        | "phone_hub.team_create"
+        | "phone_hub.team_seal"
+        | "phone_hub.team_list"
+        | "phone_hub.team_freeze"
+        | "phone_hub.team_unfreeze"
+        | "phone_hub.team_delete" => Some("phone_hub.v1"),
         _ => None,
     }
 }
@@ -149,6 +155,12 @@ mod tests {
             "phone_hub.revoke",
             "phone_hub.alert",
             "phone_hub.start_over",
+            "phone_hub.team_create",
+            "phone_hub.team_seal",
+            "phone_hub.team_list",
+            "phone_hub.team_freeze",
+            "phone_hub.team_unfreeze",
+            "phone_hub.team_delete",
         ] {
             assert_eq!(super::operation_capability(operation), Some("phone_hub.v1"));
         }

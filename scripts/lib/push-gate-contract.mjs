@@ -14,6 +14,8 @@ export const PUSH_GATE_ORDER = Object.freeze([
   // 건드리는 모든 변경이 "unknown local verification push gate scope" 로 게이트
   // 자체를 못 돌린다 — 2026-08-12 에 실제로 그 상태로 한동안 있었다.
   "hub-protocol",
+  "hub-client",
+  "team-qa",
   "relay",
   // 배포되는 서비스지만 저장소 안의 어떤 크레이트도 이것을 링크하지 않는다 —
   // 그래서 소비자 집합이 자기 자신뿐이고, 이름이 여기 없으면 분류기가 내놓는
@@ -37,6 +39,8 @@ export const PUSH_GATE_SCRIPTS = Object.freeze({
   process: "verify:push:process",
   sampler: "verify:push:sampler",
   "hub-protocol": "verify:push:hub-protocol",
+  "hub-client": "verify:push:hub-client",
+  "team-qa": "verify:push:team-qa",
   relay: "verify:push:relay",
   feedback: "verify:push:feedback",
   "hmux-core": "verify:push:hmux-core",

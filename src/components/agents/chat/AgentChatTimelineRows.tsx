@@ -57,7 +57,11 @@ import {
 	opaqueJsonText,
 } from "@/lib/agents/chat/chatFormat";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
-import { presentUserMessage } from "@/lib/agents/chat/messageImages";
+import { readMessageImage } from "@/lib/agents/chat/messageImageReads";
+import {
+	type PresentedMessageImage,
+	presentUserMessage,
+} from "@/lib/agents/chat/messageImages";
 import {
 	type PlanStepState,
 	presentPlan,
@@ -66,7 +70,7 @@ import {
 	parseTurnFailureReason,
 	presentTurnFailure,
 } from "@/lib/agents/chat/turnFailureReason";
-import { t } from "@/lib/i18n";
+import { messageLang, t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { waitingPrompts } from "../../../../cli/lib/contracts/agent-prompt-take-up.mjs";
 
@@ -95,6 +99,9 @@ function DureSendCaption({
 		</span>
 	);
 }
+
+const readAgentMessageImage = (image: PresentedMessageImage) =>
+	readMessageImage(image.source);
 
 /** How a person's message sits: in a filled bubble, an outlined one while it
  * is queued, or, when it is only pictures, bare at the bubble's edge: a fill
@@ -170,16 +177,23 @@ function UserBubble({
 					{message.images.length > 0 && (
 						<ChatMessageImages
 							images={message.images}
+							read={readAgentMessageImage}
 							align={frame === "pictures" ? "end" : "start"}
 						/>
 					)}
 					{message.files.length > 0 && (
 						<ChatMessageFiles files={message.files} align="start" />
 					)}
-					{message.text && <span className={words}>{message.text}</span>}
+					{message.text && (
+						<span lang={messageLang(message.text)} className={words}>
+							{message.text}
+						</span>
+					)}
 				</span>
 			) : (
-				<span className={words}>{message.text}</span>
+				<span lang={messageLang(message.text)} className={words}>
+					{message.text}
+				</span>
 			)}
 		</article>
 	);
@@ -361,7 +375,11 @@ function TimelineRow({
 					<summary className="cursor-pointer select-none">
 						{t("agents.chat.goal.continuing")}
 					</summary>
-					<p data-selectable className="mt-1 whitespace-pre-wrap break-words">
+					<p
+						data-selectable
+						lang={messageLang(body.objective)}
+						className="mt-1 whitespace-pre-wrap break-words"
+					>
 						{body.objective}
 					</p>
 				</ChatDisclosure>
@@ -384,7 +402,10 @@ function TimelineRow({
 						)}
 					</p>
 					{answer.permission && (
-						<p data-selectable>
+						<p
+							data-selectable
+							lang={messageLang(answer.permission.description ?? "")}
+						>
 							{[
 								answer.permission.title,
 								answer.permission.description,
@@ -396,10 +417,21 @@ function TimelineRow({
 					)}
 					{answer.questions.map((question, index) => (
 						<dl key={`${index}:${question.question}`} className="mt-1">
-							<dt data-selectable className="text-muted-foreground">
+							<dt
+								data-selectable
+								lang={messageLang(question.question)}
+								className="text-muted-foreground"
+							>
 								{question.question}
 							</dt>
-							<dd data-selectable>
+							<dd
+								data-selectable
+								lang={
+									question.answer == null
+										? undefined
+										: messageLang(question.answer)
+								}
+							>
 								{question.answer ?? t("agents.chat.answer.sensitiveHidden")}
 							</dd>
 						</dl>
@@ -418,6 +450,7 @@ function TimelineRow({
 					</summary>
 					<p
 						data-selectable
+						lang={messageLang(body.text)}
 						className="mt-1 border-l border-glass-hairline pl-3 break-words whitespace-pre-wrap text-muted-foreground"
 					>
 						{body.text}
@@ -749,6 +782,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 					) : (
 						<span
 							data-selectable
+							lang={messageLang(head.text)}
 							className="break-words whitespace-pre-wrap text-muted-foreground"
 						>
 							{head.text}

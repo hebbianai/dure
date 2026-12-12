@@ -13,6 +13,7 @@ use tokio::task::JoinSet;
 
 use crate::agent_runtime_transition_apply::deferred::idle;
 use crate::hub_run_record::{HubLaunch, HubRun};
+use crate::installation_identity::descriptor_records_installation;
 
 use crate::managed_structured_runtime;
 
@@ -22,13 +23,12 @@ use super::{
     ServiceState, agent_conversation, agent_conversation_api, agent_operation_lock,
     agent_runtime_recovery, assert_owner_directory, assert_owner_regular_file,
     candidate_descriptor_path, control_plane_build_id, descriptor_hmux_identity,
-    descriptor_hmux_identity_matches, descriptor_socket_path_is_valid, ensure_backend_root,
-    handle_connection, now_ms, owner_file, provider_credential_profile, provider_extension,
-    random_generation, read_descriptor, read_replacement_intent,
-    resolve_control_plane_executable_identity, resolve_hmux_toolchain_identity, runtime_extension,
-    schedule_runtime, structured_provider_composition, structured_provider_runtime,
-    valid_generation, valid_replacement_direction, workflow_launch, workspace_git,
-    write_descriptor,
+    descriptor_socket_path_is_valid, ensure_backend_root, handle_connection, now_ms, owner_file,
+    provider_credential_profile, provider_extension, random_generation, read_descriptor,
+    read_replacement_intent, resolve_control_plane_executable_identity,
+    resolve_hmux_toolchain_identity, runtime_extension, schedule_runtime,
+    structured_provider_composition, structured_provider_runtime, valid_generation,
+    valid_replacement_direction, workflow_launch, workspace_git, write_descriptor,
 };
 
 /// The request endpoint projected by the descriptor publication transition.
@@ -462,13 +462,18 @@ pub async fn prepare_with_agent_conversation_runtimes(
             activation_source != Some(current.generation.as_str())
                 || generation == current.generation
         }
+        // The generation lock below refuses a running owner, so this restart
+        // compares the recorded installation without its mount device numbers.
         Some(current) => {
             generation != current.generation
                 || current.schema_version != SERVICE_DESCRIPTOR_SCHEMA_VERSION
                 || current.build_id.as_deref() != Some(control_plane_build_id())
                 || activation_source != current.activation_source_generation.as_deref()
-                || current.control_plane_identity.as_ref() != Some(&control_plane_identity)
-                || !descriptor_hmux_identity_matches(current, &hmux_identity)
+                || !descriptor_records_installation(
+                    current,
+                    &control_plane_identity,
+                    &hmux_identity,
+                )
         }
     };
     if invalid_activation || invalid_transition {
@@ -640,9 +645,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             &options.home,
             hmux_identity.clone(),
             dure_agent_transcripts::TranscriptLocations::from_environment(),
-            dure_phone_hub::push::PushService::new(
-                std::env::var(dure_phone_hub::push::ENDPOINT_ENV).ok(),
-            ),
+            dure_phone_hub::push::PushService::from_environment(),
             backend_root,
             &descriptor.generation,
         ),
