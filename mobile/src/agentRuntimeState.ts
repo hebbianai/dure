@@ -194,7 +194,12 @@ function parseProgramStatus(value: unknown): ProgramStatusState | undefined {
  */
 function parseApprovalRequest(value: unknown): AgentApprovalRequest | undefined {
   if (!isRecord(value)) return undefined;
-  return parseAgentApprovalRequest({ toolName: value.tool_name, summary: value.summary, choices: value.choices });
+  return parseAgentApprovalRequest({
+    toolName: value.tool_name,
+    summary: value.summary,
+    choices: value.choices,
+    dialogName: value.dialog_name,
+  });
 }
 
 function runtimePayload(value: unknown): Record<string, unknown> | null {

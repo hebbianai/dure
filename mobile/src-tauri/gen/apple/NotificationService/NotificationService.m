@@ -7,8 +7,9 @@
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
 
-// The alert's whole JSON payload in; a JSON object with `title`, `body` and an
-// optional `subtitle` out, or NULL to keep the alert as it is.
+// The alert's whole JSON payload in; a JSON object with `title`, `body`, an
+// optional `subtitle` and `answered_elsewhere` out, or NULL to keep the alert
+// as it is.
 extern char *dure_alert_text(const uint8_t *payload, size_t length);
 extern void dure_alert_text_free(char *text);
 
@@ -71,6 +72,8 @@ extern void dure_alert_text_free(char *text);
     content.title = title;
     content.body = body;
     if ([subtitle isKindOfClass:[NSString class]]) content.subtitle = subtitle;
+    // The category carries the alert's Allow once and Deny.
+    if ([text[@"answered_elsewhere"] isEqual:@YES]) content.categoryIdentifier = @"";
     return content;
 }
 

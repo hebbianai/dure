@@ -142,6 +142,7 @@ export function NativeAgentChatComposer({
 
 	const approval = pendingApproval(runtime);
 	const showsApproval = approvalShown(approval, approvalAnswer);
+	const answersHere = showsApproval && approval.request.choices.length > 0;
 	const approvalAnswerHere =
 		approval && approvalAnswer?.attentionId === approval.attentionId
 			? approvalAnswer
@@ -156,7 +157,7 @@ export function NativeAgentChatComposer({
 		sending,
 		pending: livePending,
 		inputWhileWorking,
-		approvalShown: showsApproval,
+		approvalShown: answersHere,
 	});
 	const reason = nativeAgentChatComposerReason(composer);
 	const rehostSource = managedAgentBuildRehostSource(agent);
@@ -299,25 +300,42 @@ export function NativeAgentChatComposer({
 								busy={approvalAnswerHere?.state === "sending"}
 								onAnswer={(value) => void answer(value)}
 								notice={
-									approvalError && (
-										<ChatAlert className="items-center" role="alert">
-											<span data-selectable className="min-w-0 flex-1">
-												{approvalError.message}
-												<span className="ml-1 font-mono text-[0.85em] opacity-70">
-													{approvalError.detail}
-												</span>
-											</span>
+									!answersHere ? (
+										<div className="flex flex-wrap items-center justify-end gap-2">
+											<p className="min-w-0 flex-1 leading-4 text-foreground">
+												{t("agents.nativeChat.approval.inTerminal")}
+											</p>
 											{onContinueInTerminal && (
 												<Button
 													type="button"
-													variant="ghost"
-													size="xs"
+													size="sm"
 													onClick={onContinueInTerminal}
 												>
 													{t("agents.nativeChat.approval.openTerminal")}
 												</Button>
 											)}
-										</ChatAlert>
+										</div>
+									) : (
+										approvalError && (
+											<ChatAlert className="items-center" role="alert">
+												<span data-selectable className="min-w-0 flex-1">
+													{approvalError.message}
+													<span className="ml-1 font-mono text-[0.85em] opacity-70">
+														{approvalError.detail}
+													</span>
+												</span>
+												{onContinueInTerminal && (
+													<Button
+														type="button"
+														variant="ghost"
+														size="xs"
+														onClick={onContinueInTerminal}
+													>
+														{t("agents.nativeChat.approval.openTerminal")}
+													</Button>
+												)}
+											</ChatAlert>
+										)
 									)
 								}
 							/>

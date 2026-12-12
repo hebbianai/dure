@@ -1101,7 +1101,8 @@ describe("Work detail", () => {
 				approvalRequest: {
 					toolName: "Bash",
 					summary: "cargo test -p dure",
-					choices: ["approve", "approve_always", "deny"],
+					choices: ["approve", "deny"],
+					dialogName: "approve Bash: cargo test -p dure",
 				},
 			},
 			"blocked",

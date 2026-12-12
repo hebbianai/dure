@@ -465,7 +465,8 @@ html[data-keyboard="on"] .chat__composer {
   margin: -12px -16px 0;
 }
 
-/* The approval the agent waits on, answered here: what it asks, then the answers. */
+/* The approval the agent waits on: what it asks, then the answers that can be
+ * given here, or where it is answered. */
 .chat__approval {
   flex: none;
   margin: 0 12px 8px;
@@ -478,7 +479,8 @@ html[data-keyboard="on"] .chat__composer {
 
 .chat__approval[hidden],
 .chat__approval-summary[hidden],
-.chat__approval-problem[hidden] {
+.chat__approval-problem[hidden],
+.chat__approval-elsewhere[hidden] {
   display: none;
 }
 
@@ -500,7 +502,8 @@ html[data-keyboard="on"] .chat__composer {
   overflow-wrap: anywhere;
 }
 
-.chat__approval-problem {
+.chat__approval-problem,
+.chat__approval-elsewhere {
   margin: 6px 0 0;
 }
 
@@ -528,6 +531,7 @@ html[data-keyboard="on"] .chat__composer {
 }
 
 .chat__approval-action--primary {
+  margin-right: 0;
   background: var(--primary);
   color: var(--primary-foreground);
 }

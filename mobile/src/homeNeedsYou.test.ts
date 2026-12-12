@@ -39,8 +39,15 @@ const approval: PendingApproval = {
 		toolName: "Bash",
 		summary: "cargo test -p dure",
 		choices: ["approve", "approve_always", "deny"],
+		dialogName: "approve Bash: cargo test -p dure",
 	},
 };
+/** The same approval while its dialog is not on the terminal, or from a
+ * computer that cannot say so. */
+const answeredElsewhere: PendingApproval[] = [
+	{ ...approval, request: { ...approval.request, choices: [] } },
+	{ ...approval, request: { ...approval.request, dialogName: undefined } },
+];
 
 function session(
 	id: string,
@@ -327,6 +334,24 @@ describe("the Needs you section on home", () => {
 		buttonIn(second, t("home.needsYou.reply")).click();
 		expect(open).toHaveBeenCalledWith(expect.objectContaining({ kind: "hub", hubId: "qa-hub" }));
 		expect(open.mock.calls[0][0].session.session_id).toBe("ask-me");
+	});
+
+	it("shows an approval that is answered in the terminal without answers", () => {
+		for (const elsewhere of answeredElsewhere) {
+			const { open } = draw([
+				session("asks", "blocked", { presentation: { approval: elsewhere } }),
+			]);
+			const card = document.querySelector(".needs-you__card")!;
+			expect(card.querySelector(".needs-you__summary")?.textContent).toBe("cargo test -p dure");
+			expect(card.querySelector(".needs-you__elsewhere")?.textContent).toBe(
+				t("chat.approval.inTerminal"),
+			);
+			expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+				t("home.needsYou.open"),
+			]);
+			buttonIn(card, t("home.needsYou.open")).click();
+			expect(open).toHaveBeenCalledOnce();
+		}
 	});
 
 	it("says a dialog is open in the agent's terminal and opens it instead of replying", () => {

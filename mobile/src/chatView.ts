@@ -297,11 +297,12 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const approvalSummary = element("pre", "chat__approval-summary");
   const approvalProblem = element("p", "chat__approval-problem");
   approvalProblem.setAttribute("role", "alert");
+  const approvalElsewhere = element("p", "chat__approval-elsewhere", t("chat.approval.inTerminal"));
   const approvalActions = element("div", "chat__approval-actions");
   const approvalTerminal = element("button", "chat__approval-terminal", t("chat.openTerminal"));
   approvalTerminal.type = "button";
   approvalTerminal.addEventListener("click", () => options.openTerminal());
-  approval.append(approvalTitle, approvalSummary, approvalProblem, approvalActions);
+  approval.append(approvalTitle, approvalSummary, approvalProblem, approvalElsewhere, approvalActions);
   approval.hidden = true;
 
   // The agent's subagents, workflows, shells and monitors: one line,
@@ -523,7 +524,10 @@ export function createChatView(options: ChatViewOptions): ChatController {
     approvalSummary.hidden = !requestSummary;
     approvalProblem.textContent = answer?.problem ? t(answer.problem) : "";
     approvalProblem.hidden = !answer?.problem;
-    const buttons = approvalButtons(pending.request).map((choice) => {
+    const choices = approvalButtons(pending.request);
+    approvalElsewhere.hidden = choices.length > 0;
+    approvalTerminal.classList.toggle("chat__approval-action--primary", choices.length === 0);
+    const buttons = choices.map((choice) => {
       const button = element(
         "button",
         `chat__approval-action${choice === "approve" ? " chat__approval-action--primary" : ""}`,

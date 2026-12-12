@@ -153,7 +153,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			terminalEpoch: "terminal-1", revision: "4", observedThroughOutputSeq: "9",
 			lifecycle: "running", activity: "waiting", attention: "approval_required",
 			attentionId: "attention-7", source: "provider_event",
-			approvalRequest: { toolName: "Bash", summary: "cargo test", choices: ["approve", "deny"] },
+			approvalRequest: { toolName: "Bash", summary: "cargo test", choices: ["approve", "deny"], dialogName: "approve Bash: cargo test" },
 		} as const;
 		useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: waiting } });
 		const send = vi.fn();
@@ -161,7 +161,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		const approval = () => lastSent(send).placements["hmux-1"].presentation?.approval;
 		expect(approval()).toEqual({
 			attentionId: "attention-7",
-			request: { toolName: "Bash", summary: "cargo test", choices: ["approve", "deny"] },
+			request: { toolName: "Bash", summary: "cargo test", choices: ["approve", "deny"], dialogName: "approve Bash: cargo test" },
 		});
 		act(() => useStore.setState({
 			sessionAgentRuntimeState: {

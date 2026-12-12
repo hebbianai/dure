@@ -5149,17 +5149,21 @@ fn stale_generation_cannot_open_an_agent_prompt_mutation_surface() {
     fixture.stop("stale-generation");
 }
 
-/// A provider whose program draws the dialog `approve Bash: ls` once
-/// `$1.open` appears and keeps it, writes the first key it gets to `$1`, and
-/// draws `approve Bash: make` instead once `$1.next` appears.
+/// A provider whose program asks for `ls` once `$1.open` appears and keeps its
+/// dialog, writes the first key it gets to `$1`, and draws a menu over it once
+/// `$1.menu` appears, or asks for `make` instead once `$1.next` does.
 #[cfg(feature = "terminal-state-stream")]
-const APPROVAL_DIALOG_PROVIDER: &str = "stty raw -echo; \
-     while [ ! -e \"$1.open\" ]; do sleep 0.02; done; \
-     printf '\\033]7501;state=blocked:kind=permission:msg=YXBwcm92ZSBCYXNoOiBscw==\\007FIRST_DIALOG\\r\\n'; \
-     (while [ ! -e \"$1.next\" ]; do sleep 0.02; done; \
-     printf '\\033]7501;state=blocked:kind=permission:msg=YXBwcm92ZSBCYXNoOiBtYWtl\\007NEXT_DIALOG\\r\\n') & \
-     answer=$(dd bs=1 count=1 2>/dev/null); printf '%s' \"$answer\" > \"$1\"; \
-     printf 'APPROVAL_ANSWER:%s\\r\\n' \"$answer\"; exec sleep 30";
+const APPROVAL_DIALOG_PROVIDER: &str = r#"stty raw -echo
+     rule() { printf "$1%.0s" $(seq 80); }
+     await() { while [ ! -e "$1" ]; do sleep 0.02; done; }
+     ask() { printf '\033[2J\033[H'; rule ─; printf '\r\n Bash command\r\n'; rule ╌; printf '\r\n %s\r\n' "$1"; rule ╌
+       printf '\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n %s · esc to cancel\033[7;2H' "$2"
+       printf '\033]7501;state=blocked:kind=permission:msg=%s\007' "$3"; }
+     await "$1.open"; ask ls FIRST_DIALOG YXBwcm92ZSBCYXNoOiBscw==
+     (await "$1.menu"; printf '\033[2J\033[HSELECT_MODEL\r\n ❯ 1. Default') &
+     (await "$1.next"; ask make NEXT_DIALOG YXBwcm92ZSBCYXNoOiBtYWtl) &
+     answer=$(dd bs=1 count=1 2>/dev/null); printf '%s' "$answer" > "$1"
+     printf '\033[2J\033[HAPPROVAL_ANSWER:%s\r\n' "$answer"; exec sleep 30"#;
 
 /// A managed agent that waits at the dialog of its `ls` approval.
 #[cfg(feature = "terminal-state-stream")]
@@ -5188,10 +5192,22 @@ fn awaiting_approval(name: &str) -> (UnixAgentPromptFixture, String) {
             summary: "ls".into(),
             choices: vec![
                 hmux_client::AgentApprovalChoice::Approve,
-                hmux_client::AgentApprovalChoice::ApproveAlways,
                 hmux_client::AgentApprovalChoice::Deny,
             ],
-            dialog_name: Some("approve Bash: ls".into()),
+            dialog: Some(hmux_client::AgentApprovalDialog {
+                name: "approve Bash: ls".into(),
+                drawing: Some(Box::new(hmux_client::AgentApprovalDialogDrawing {
+                    titles: vec!["Bash command".into()],
+                    subjects: vec![],
+                    lines: vec!["ls".into()],
+                    more_lines: false,
+                    questions: vec!["Do you want to proceed?".into()],
+                    first_option: "1. Yes".into(),
+                    hint: "esc to cancel".into(),
+                    keys: vec!["1".into(), "Escape".into()],
+                })),
+            }),
+            dialog_name: None,
         }),
         causality: event(2),
         ..fixture.waiting_report(Some(conversation_id))
@@ -5250,33 +5266,32 @@ fn a_pending_approval_is_answered_once_from_outside_the_terminal() {
     fixture.stop("approval-answer");
 }
 
-/// An answer is for the dialog its approval names. Once that is gone, every
-/// answer is refused and the provider receives no key.
+/// An answer is for the dialog its approval names. While anything else is on
+/// the terminal, every answer is refused and the provider receives no key.
 #[cfg(feature = "terminal-state-stream")]
 #[test]
 fn an_answer_is_only_for_the_dialog_it_names() {
-    let (fixture, attention_id) = awaiting_approval("approval-next-dialog");
-    fs::write(fixture.received_prompt.with_extension("next"), "").unwrap();
-    for (choice, key) in [
-        (hmux_client::AgentApprovalChoice::Approve, ("1", "Digit1")),
-        (
-            hmux_client::AgentApprovalChoice::ApproveAlways,
-            ("2", "Digit2"),
-        ),
-        (hmux_client::AgentApprovalChoice::Deny, ("Escape", "Escape")),
-    ] {
-        wait_for_screen_text(fixture.created.session(), &["NEXT_DIALOG"]);
-        assert_eq!(
-            answer_approval(&fixture, &attention_id, choice, key),
-            Err("hmux_attention_response_changed".into())
+    for (over_it, shown) in [("next", "NEXT_DIALOG"), ("menu", "SELECT_MODEL")] {
+        let (fixture, attention_id) = awaiting_approval(&format!("approval-{over_it}"));
+        fs::write(fixture.received_prompt.with_extension(over_it), "").unwrap();
+        wait_for_screen_text(fixture.created.session(), &[shown]);
+        for (choice, key) in [
+            (hmux_client::AgentApprovalChoice::Approve, ("1", "Digit1")),
+            (hmux_client::AgentApprovalChoice::Deny, ("Escape", "Escape")),
+        ] {
+            assert_eq!(
+                answer_approval(&fixture, &attention_id, choice, key),
+                Err("hmux_attention_response_changed".into()),
+                "{shown}"
+            );
+        }
+        thread::sleep(Duration::from_millis(200));
+        assert!(
+            !fixture.received_prompt.exists(),
+            "a refused answer reached the provider over {shown}"
         );
+        fixture.stop(&format!("approval-{over_it}"));
     }
-    thread::sleep(Duration::from_millis(200));
-    assert!(
-        !fixture.received_prompt.exists(),
-        "a refused answer reached the provider"
-    );
-    fixture.stop("approval-next-dialog");
 }
 
 #[cfg(feature = "terminal-state-stream")]

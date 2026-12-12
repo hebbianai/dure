@@ -148,7 +148,7 @@ describe("phone push delivery", () => {
       lifecycle: "running",
       attention: "approval_required",
       attentionId: "attention-3",
-      approvalRequest: { toolName: "Bash", summary: "git push", choices },
+      approvalRequest: { toolName: "Bash", summary: "git push", choices, dialogName: "approve Bash: git push" },
     });
     mocks.storeState.agents = [{
       id: "agent-a",
@@ -160,6 +160,8 @@ describe("phone push delivery", () => {
     for (const [choices, kind] of [
       [["approve", "approve_always", "deny"], "approval"],
       [["approve"], "approval"],
+      // Its dialog is not on the terminal.
+      [[], "approval"],
       [["approve", "deny"], "done"],
     ] as const) {
       mocks.storeState.sessionAgentRuntimeState = { "pane-session-a": runtime([...choices]) };
@@ -167,6 +169,7 @@ describe("phone push delivery", () => {
     }
     expect(mocks.pushAgentNotification.mock.calls.map(([event]) => event.approval)).toEqual([
       { attentionId: "attention-3", terminalEpoch: "7" },
+      undefined,
       undefined,
       undefined,
     ]);

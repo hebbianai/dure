@@ -114,7 +114,7 @@ fn a_dismissed_approval_ends_when_the_program_is_idle() {
             Some(ProgramStatusState::Idle)
         );
         assert!(!replay.has_open_provider_prompt(), "{how}");
-        assert!(!replay.attention_response_admitted(&attention_id), "{how}");
+        assert!(!admits(&replay, &attention_id, "1"), "{how}");
         assert_eq!(
             admission(&replay),
             AgentPromptAdmission::Eligible,
@@ -134,7 +134,7 @@ fn a_dismissed_question_ends_when_the_program_is_idle() {
         (state.attention, state.attention_id.as_deref()),
         (AgentRuntimeAttention::None, None)
     );
-    assert!(!replay.attention_response_admitted(&attention_id));
+    assert!(!admits(&replay, &attention_id, "1"));
 }
 
 /// Without key input since the prompt was raised, nothing answered it: a
@@ -148,7 +148,7 @@ fn a_rest_nobody_answered_ends_nothing() {
 
     let (mut replay, question_id) = asked(AgentRuntimeAttention::InputRequired, QUESTION);
     escape_in_the_terminal(&mut replay);
-    assert!(!replay.attention_response_admitted(&question_id));
+    assert!(!admits(&replay, &question_id, "1"));
     replay
         .apply_agent_state_report(state_report(
             AgentRuntimeActivity::Waiting,
@@ -242,7 +242,7 @@ fn an_approval_whose_work_is_interrupted_ends_when_the_program_is_idle() {
             0
         )
     );
-    assert!(!replay.attention_response_admitted(&attention_id));
+    assert!(!admits(&replay, &attention_id, "1"));
     assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
 }
 

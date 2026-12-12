@@ -10,6 +10,7 @@ fn request(summary: &str) -> AgentApprovalRequest {
             AgentApprovalChoice::ApproveAlways,
             AgentApprovalChoice::Deny,
         ],
+        dialog: None,
         dialog_name: None,
     }
 }

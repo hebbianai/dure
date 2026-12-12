@@ -242,7 +242,8 @@ export function AgentPendingRequestCard({
 	pending: AgentPendingRequestV1;
 	busy: boolean;
 	onAnswer(answer: unknown): void;
-	/** The answers a permission request offers; Allow and Deny by default. */
+	/** The answers a permission request offers; Allow and Deny by default. With
+	 * none, `notice` says where the request is answered instead. */
 	permissionDecisions?: readonly PendingPermissionDecision[];
 	/** Shown above the answers, such as why the last answer did not land. */
 	notice?: ReactNode;
@@ -366,43 +367,44 @@ export function AgentPendingRequestCard({
 
 			{notice && <div className="mt-3">{notice}</div>}
 
-			{pending.request.kind === "permission" && (
-				<div className="mt-3 flex flex-wrap justify-end gap-2">
-					{permissionDecisions.includes("deny") && (
-						<Button
-							size="sm"
-							variant="outline"
-							disabled={busy}
-							onClick={() => onAnswer({ decision: "deny" })}
-						>
-							{planApproval
-								? t("agents.chat.planKeepPlanning")
-								: t("agents.chat.deny")}
-						</Button>
-					)}
-					{!planApproval && permissionDecisions.includes("allow_always") && (
-						<Button
-							size="sm"
-							variant="outline"
-							disabled={busy}
-							onClick={() => onAnswer({ decision: "allow_always" })}
-						>
-							{t("agents.chat.allowAlways")}
-						</Button>
-					)}
-					{permissionDecisions.includes("allow") && (
-						<Button
-							size="sm"
-							disabled={busy}
-							onClick={() => onAnswer({ decision: "allow" })}
-						>
-							{planApproval
-								? t("agents.chat.planApprove")
-								: t("agents.chat.allow")}
-						</Button>
-					)}
-				</div>
-			)}
+			{pending.request.kind === "permission" &&
+				permissionDecisions.length > 0 && (
+					<div className="mt-3 flex flex-wrap justify-end gap-2">
+						{permissionDecisions.includes("deny") && (
+							<Button
+								size="sm"
+								variant="outline"
+								disabled={busy}
+								onClick={() => onAnswer({ decision: "deny" })}
+							>
+								{planApproval
+									? t("agents.chat.planKeepPlanning")
+									: t("agents.chat.deny")}
+							</Button>
+						)}
+						{!planApproval && permissionDecisions.includes("allow_always") && (
+							<Button
+								size="sm"
+								variant="outline"
+								disabled={busy}
+								onClick={() => onAnswer({ decision: "allow_always" })}
+							>
+								{t("agents.chat.allowAlways")}
+							</Button>
+						)}
+						{permissionDecisions.includes("allow") && (
+							<Button
+								size="sm"
+								disabled={busy}
+								onClick={() => onAnswer({ decision: "allow" })}
+							>
+								{planApproval
+									? t("agents.chat.planApprove")
+									: t("agents.chat.allow")}
+							</Button>
+						)}
+					</div>
+				)}
 		</section>
 	);
 }

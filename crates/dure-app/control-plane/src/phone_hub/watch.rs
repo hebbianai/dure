@@ -102,7 +102,7 @@ struct Shown {
     workspace_id: String,
     reading: Reading,
     /// The request Allow once and Deny answer, when the Host holds one that
-    /// offers both.
+    /// can be answered now.
     answer: Option<PushApproval>,
     /// What that request asks, as the hub's catalog serves it.
     asks: Option<WatchedApproval>,
@@ -130,6 +130,7 @@ impl Shown {
                     attention_id: PushId::try_from(attention_id.to_owned()).ok()?,
                     terminal_epoch: epoch()?,
                 };
+                let answer = (!request.offered_choices().is_empty()).then_some(answer);
                 let asks = WatchedApproval {
                     workspace_id: host.authority.runtime_workspace_id.clone(),
                     terminal_epoch: host.terminal_epoch().to_owned(),
@@ -138,6 +139,7 @@ impl Shown {
                 Some((answer, asks))
             })
             .unzip();
+        let answer = answer.flatten();
         let idle = running
             && reading.attention == AgentRuntimeAttention::None
             && host.runtime.activity == AgentRuntimeActivity::Waiting;

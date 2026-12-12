@@ -9,7 +9,11 @@
 //! script hook (`managed-claude-hook.py`) keeps a copy of the summary fields
 //! only to slim an oversized event without losing what its prompt asks.
 
-use hmux_session_protocol::AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES;
+use std::path::{Component, Path};
+
+use hmux_session_protocol::{
+    AgentApprovalDialog, AgentApprovalDialogDrawing, is_program_status_format_char,
+};
 use serde_json::{Map, Value};
 
 /// What one Claude `PermissionRequest` hook event asks.
@@ -27,11 +31,8 @@ pub struct NativeApprovalPrompt {
     pub tool_name: String,
     /// The tool input a person needs to judge the request, bounded.
     pub summary: String,
-    /// Whether the prompt offers "Yes, and don't ask again".
-    pub approve_always: bool,
-    /// The name Claude gives the prompt's dialog, when that says exactly what
-    /// the summary does.
-    pub dialog_name: Option<String>,
+    /// The dialog Claude asks this with, when it is known how it is drawn.
+    pub dialog: Option<AgentApprovalDialog>,
 }
 
 /// Tools whose permission prompt is not a plain approve/deny question: the
@@ -53,10 +54,34 @@ const CLAUDE_SUMMARY_FIELDS: &[(&str, &str)] = &[
     ("Grep", "pattern"),
 ];
 
-/// What Claude Code calls each tool in the name of its permission dialog (OSC
-/// 7501 `msg`), as `approve <name>: <input>`, with that tool's summary field
-/// as the input. A tool that is not here has a dialog whose name leaves its
+/// The dialog Claude Code asks for `tool_name` with, in the folder `cwd`,
+/// where `text` is the tool's summary field. The wording is 2.1.346's, checked
+/// against the real program by `scripts/qa/claude-approval-dialogs.py`.
+///
+/// Its name (OSC 7501 `msg`) is `approve <tool>: <text>` on one line, without
+/// the invisible characters the Host drops from it. Claude names the dialog of
+/// a long input only `permission prompt`, so a name it never uses is harmless.
+/// It takes an answer only where it shows `text` as it is
+/// (`is_drawn_as_written`). None for a tool whose dialog's name leaves its
 /// input out, such as an MCP tool or a web search, or one nobody has read.
+fn claude_dialog(tool_name: &str, text: &str, cwd: Option<&str>) -> Option<AgentApprovalDialog> {
+    let (_, shown) = CLAUDE_DIALOG_TOOLS
+        .iter()
+        .find(|(tool, _)| *tool == tool_name)?;
+    let input = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let dialog = AgentApprovalDialog {
+        name: format!("approve {shown}: {input}").replace(is_program_status_format_char, ""),
+        drawing: is_drawn_as_written(text)
+            .then(|| claude_dialog_drawing(tool_name, text, cwd))
+            .flatten()
+            .filter(AgentApprovalDialogDrawing::is_valid)
+            .map(Box::new),
+    };
+    dialog.is_valid().then_some(dialog)
+}
+
+/// What Claude calls each tool in the name of its dialog, with that tool's
+/// summary field as the input.
 const CLAUDE_DIALOG_TOOLS: &[(&str, &str)] = &[
     ("Bash", "Bash"),
     ("Edit", "Update"),
@@ -65,19 +90,104 @@ const CLAUDE_DIALOG_TOOLS: &[(&str, &str)] = &[
     ("Write", "Write"),
 ];
 
-/// The name of the dialog that asks for `tool_name` with the input `text`. It
-/// is one line, as the dialog's is. Claude names the dialog of a long input
-/// only `permission prompt`, so a name it never uses is harmless.
-fn claude_dialog_name(tool_name: &str, text: &str) -> Option<String> {
-    let (_, shown) = CLAUDE_DIALOG_TOOLS
-        .iter()
-        .find(|(tool, _)| *tool == tool_name)?;
-    let input = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let name = format!("approve {shown}: {input}");
-    (!input.is_empty()
-        && name.len() <= AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES
-        && !name.chars().any(char::is_control))
-    .then_some(name)
+/// How Claude draws that dialog. The change to a file, and what to read a page
+/// for, stand under what `text` asks, and are not compared.
+fn claude_dialog_drawing(
+    tool_name: &str,
+    text: &str,
+    cwd: Option<&str>,
+) -> Option<AgentApprovalDialogDrawing> {
+    let file = || Path::new(text).file_name()?.to_str();
+    let proceed = || vec!["Do you want to proceed?".to_string()];
+    let (titles, questions) = match tool_name {
+        "Bash" => (&["Bash command"][..], proceed()),
+        _ if text.contains('\n') => return None,
+        "Read" => (&["Read file"][..], proceed()),
+        "WebFetch" => (
+            &["Fetch"][..],
+            vec!["Do you want to allow Claude to fetch this content?".into()],
+        ),
+        "Edit" => (
+            &["Edit file"][..],
+            vec![format!("Do you want to make this edit to {}?", file()?)],
+        ),
+        "Write" => (
+            &["Create file", "Overwrite file"][..],
+            vec![
+                format!("Do you want to create {}?", file()?),
+                format!("Do you want to overwrite {}?", file()?),
+            ],
+        ),
+        _ => return None,
+    };
+    let about_a_file = matches!(tool_name, "Edit" | "Write");
+    Some(AgentApprovalDialogDrawing {
+        // A subagent's dialog says whose it is.
+        titles: titles
+            .iter()
+            .flat_map(|title| [(*title).into(), format!("{title} · from the …")])
+            .collect(),
+        subjects: [
+            about_a_file.then(|| text.to_string()),
+            cwd.filter(|_| about_a_file)
+                .and_then(|cwd| relative(text, cwd)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        lines: match tool_name {
+            "Bash" => text.split('\n').map(Into::into).collect(),
+            "Read" => vec![format!("Read({text})")],
+            "WebFetch" => vec![format!("url: {text}")],
+            _ => vec![],
+        },
+        more_lines: about_a_file || tool_name == "WebFetch",
+        questions,
+        first_option: "1. Yes".into(),
+        hint: "esc to cancel".into(),
+        keys: [CLAUDE_APPROVE, CLAUDE_DENY]
+            .into_iter()
+            .flatten()
+            .map(|(key, _)| (*key).into())
+            .collect(),
+    })
+}
+
+/// Whether Claude's dialog shows `text` as it is, so that no other text reads
+/// the same there: it draws a tab as blanks and an invisible character by its
+/// code, its name leaves a secret out as `[REDACTED]`, and nobody sees blanks
+/// at the end of a line.
+fn is_drawn_as_written(text: &str) -> bool {
+    !text.trim().is_empty()
+        && !text.contains("[REDACTED]")
+        && !text.lines().any(|line| line.ends_with(' '))
+        && !text.chars().any(|c| {
+            c != ' '
+                && c != '\n'
+                && (c.is_control() || c.is_whitespace() || is_program_status_format_char(c))
+        })
+}
+
+/// `path` as Claude shows it from `cwd`: relative, also when it is elsewhere.
+fn relative(path: &str, cwd: &str) -> Option<String> {
+    let (path, cwd) = (Path::new(path), Path::new(cwd));
+    let plain = |path: &Path| {
+        path.is_absolute()
+            && path
+                .components()
+                .all(|part| !matches!(part, Component::ParentDir | Component::CurDir))
+    };
+    if !plain(path) || !plain(cwd) {
+        return None;
+    }
+    let shared = path
+        .components()
+        .zip(cwd.components())
+        .take_while(|(own, others)| own == others)
+        .count();
+    let up = cwd.components().skip(shared).map(|_| Component::ParentDir);
+    let relative: std::path::PathBuf = up.chain(path.components().skip(shared)).collect();
+    relative.to_str().map(Into::into)
 }
 
 /// Every input field a Claude permission prompt is summarized from, for a
@@ -88,10 +198,9 @@ pub fn claude_approval_summary_fields() -> impl Iterator<Item = &'static str> {
 
 /// Reads one Claude `PermissionRequest` hook event. The summary is printable
 /// (control characters other than line breaks and tabs become spaces) and at
-/// most `max_summary_bytes`, cut on a character boundary. Claude offers
-/// "don't ask again" exactly when it has permission suggestions. Cutting each
-/// text in the input to at least `max_summary_bytes` characters leaves the
-/// summary unchanged, which is how the script hook slims an oversized event.
+/// most `max_summary_bytes`, cut on a character boundary. Cutting each text in
+/// the input to at least `max_summary_bytes` characters leaves the summary
+/// unchanged, which is how the script hook slims an oversized event.
 #[must_use]
 pub fn claude_permission_prompt(
     event: &Map<String, Value>,
@@ -124,11 +233,7 @@ pub fn claude_permission_prompt(
     ClaudePermissionPrompt::Approval(Some(NativeApprovalPrompt {
         tool_name: tool_name.to_string(),
         summary: bounded_summary(&text, max_summary_bytes),
-        approve_always: event
-            .get("permission_suggestions")
-            .and_then(Value::as_array)
-            .is_some_and(|suggestions| !suggestions.is_empty()),
-        dialog_name: claude_dialog_name(tool_name, &text),
+        dialog: claude_dialog(tool_name, &text, event.get("cwd").and_then(Value::as_str)),
     }))
 }
 
@@ -157,12 +262,12 @@ fn bounded_summary(text: &str, max_bytes: usize) -> String {
     summary
 }
 
-/// Claude Code numbers its permission options: 1 is "Yes", 2 is "Yes, and
-/// don't ask again" when it offers one, and Escape is always "No". A number
-/// picks its option directly, wherever the cursor stands. Each key is a W3C
-/// `KeyboardEvent` key and code.
+/// Claude Code numbers its permission options: 1 is "Yes", and Escape is
+/// always "No". A number picks its option directly, wherever the pointer
+/// stands. Each key is a W3C `KeyboardEvent` key and code. The option that
+/// stops Claude asking differs with the request and can save a wider rule than
+/// the request itself, so it is answered in the terminal.
 const CLAUDE_APPROVE: &[(&str, &str)] = &[("1", "Digit1")];
-const CLAUDE_APPROVE_ALWAYS: &[(&str, &str)] = &[("2", "Digit2")];
 const CLAUDE_DENY: &[(&str, &str)] = &[("Escape", "Escape")];
 
 /// The keys (W3C key and code) that pick `choice` (`approve`,
@@ -176,7 +281,6 @@ pub fn native_approval_answer_keys(
 ) -> Option<&'static [(&'static str, &'static str)]> {
     match (provider_id, choice) {
         ("claude", "approve") => Some(CLAUDE_APPROVE),
-        ("claude", "approve_always") => Some(CLAUDE_APPROVE_ALWAYS),
         ("claude", "deny") => Some(CLAUDE_DENY),
         _ => None,
     }
@@ -202,16 +306,13 @@ mod tests {
         let bash = approval(serde_json::json!({
             "tool_name": "Bash",
             "tool_input": { "command": "cargo test -p dure", "description": "Run tests" },
-            "permission_suggestions": [{ "type": "addRules" }],
         }));
         assert_eq!(bash.summary, "cargo test -p dure");
-        assert!(bash.approve_always);
         let write = approval(serde_json::json!({
             "tool_name": "Write",
             "tool_input": { "file_path": "/tmp/fixture.txt", "content": "secret body" },
         }));
         assert_eq!(write.summary, "/tmp/fixture.txt");
-        assert!(!write.approve_always);
         let mcp = approval(serde_json::json!({
             "tool_name": "mcp__fixture__lookup",
             "tool_input": { "id": 7 },
@@ -220,49 +321,88 @@ mod tests {
         assert!(claude_approval_summary_fields().any(|field| field == "file_path"));
     }
 
-    /// The names are Claude Code 2.1.346's own.
+    /// The recordings of hmux-runtime's `claude_approval_dialogs` test prove
+    /// the wording against the real program.
     #[test]
-    fn a_dialog_is_named_where_its_name_says_the_whole_input() {
-        let name = |tool: &str, input: Value| {
-            approval(serde_json::json!({ "tool_name": tool, "tool_input": input })).dialog_name
+    fn a_dialog_says_the_whole_request() {
+        let dialog = |tool: &str, input: Value| {
+            approval(serde_json::json!({
+                "tool_name": tool, "tool_input": input, "cwd": "/repo/app",
+            }))
+            .dialog
         };
-        for (tool, input, dialog) in [
+        for (tool, input, name, asks) in [
             (
                 "Bash",
-                serde_json::json!({ "command": "set -e\necho one\n  echo   two\tthree" }),
-                "approve Bash: set -e echo one echo two three",
-            ),
-            (
-                "Edit",
-                serde_json::json!({ "file_path": "/repo/a b.txt" }),
-                "approve Update: /repo/a b.txt",
-            ),
-            (
-                "Write",
-                serde_json::json!({ "file_path": "/repo/a.txt", "content": "x" }),
-                "approve Write: /repo/a.txt",
+                serde_json::json!({ "command": "set -e\n\n  echo   two" }),
+                "approve Bash: set -e echo two",
+                &["set -e", "", "  echo   two"][..],
             ),
             (
                 "Read",
                 serde_json::json!({ "file_path": "/etc/hosts" }),
                 "approve Read: /etc/hosts",
+                &["Read(/etc/hosts)"],
             ),
             (
                 "WebFetch",
                 serde_json::json!({ "url": "http://example.com/a", "prompt": "read" }),
                 "approve Fetch: http://example.com/a",
+                &["url: http://example.com/a"],
             ),
         ] {
-            assert_eq!(name(tool, input).as_deref(), Some(dialog));
+            let dialog = dialog(tool, input).unwrap();
+            assert_eq!(dialog.name, name);
+            let drawing = dialog.drawing.unwrap();
+            assert_eq!(drawing.lines, asks);
+            assert_eq!(drawing.keys, ["1", "Escape"]);
+        }
+        for (path, shown) in [
+            ("/repo/app/src/a b.txt", "src/a b.txt"),
+            ("/repo/other/a b.txt", "../other/a b.txt"),
+            ("/a b.txt", "../../a b.txt"),
+        ] {
+            let edit = dialog("Edit", serde_json::json!({ "file_path": path })).unwrap();
+            assert_eq!(edit.name, format!("approve Update: {path}"));
+            let edit = edit.drawing.unwrap();
+            assert_eq!(edit.subjects, [path, shown]);
+            assert_eq!(
+                edit.questions,
+                ["Do you want to make this edit to a b.txt?"]
+            );
+        }
+        let write = dialog("Write", serde_json::json!({ "file_path": "a/../b.txt" })).unwrap();
+        let subjects = write.drawing.unwrap().subjects;
+        assert_eq!(subjects, ["a/../b.txt"], "its folder is not known");
+    }
+
+    /// A dialog takes no answer where another request could read the same in
+    /// it. Its name is still the request's.
+    #[test]
+    fn a_dialog_that_does_not_show_the_request_as_it_is_takes_no_answer() {
+        for (tool, field, text, name) in [
+            ("Bash", "command", "a\tb", "Bash: a b"),
+            ("Bash", "command", "a\u{a0}b", "Bash: a b"),
+            ("Bash", "command", "a\u{200d}b", "Bash: ab"),
+            ("Bash", "command", "a \nb", "Bash: a b"),
+            ("Bash", "command", "cat [REDACTED]", "Bash: cat [REDACTED]"),
+            ("Read", "file_path", "/two\nlines", "Read: /two lines"),
+            ("Edit", "file_path", "/two\nlines", "Update: /two lines"),
+            ("Write", "file_path", "/", "Write: /"),
+        ] {
+            let event = serde_json::json!({ "tool_name": tool, "tool_input": { field: text } });
+            let dialog = approval(event).dialog.unwrap();
+            assert_eq!(dialog.name, format!("approve {name}"));
+            assert_eq!(dialog.drawing, None, "{text:?}");
         }
         for (tool, input) in [
             ("WebSearch", serde_json::json!({ "query": "two words" })),
             ("mcp__fixture__lookup", serde_json::json!({ "id": 7 })),
-            ("Bash", serde_json::json!({ "command": "  " })),
             ("Bash", serde_json::json!({ "command": "printf \u{1b}[2J" })),
             ("Bash", serde_json::json!({ "command": "x".repeat(2048) })),
         ] {
-            assert_eq!(name(tool, input), None, "{tool}");
+            let event = serde_json::json!({ "tool_name": tool, "tool_input": input });
+            assert_eq!(approval(event).dialog, None, "{tool}");
         }
     }
 
@@ -359,7 +499,7 @@ mod tests {
         );
         assert_eq!(
             native_approval_answer_keys("claude", "approve_always"),
-            Some(&[("2", "Digit2")][..])
+            None
         );
         assert_eq!(
             native_approval_answer_keys("claude", "deny"),

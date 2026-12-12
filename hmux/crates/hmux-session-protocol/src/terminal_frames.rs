@@ -194,7 +194,7 @@ impl AgentApprovalChoice {
 /// What a provider asks the person to approve, as its adapter read it from
 /// the provider's own permission event; it is never inferred from terminal
 /// output. The Host keeps it with the approval it arrived with and interprets
-/// only `dialog_name`.
+/// only its `dialog`.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AgentApprovalRequest {
     /// The provider's name for the tool, such as `Bash`.
@@ -204,21 +204,141 @@ pub struct AgentApprovalRequest {
     pub summary: String,
     /// The answers the provider offers, in its order.
     pub choices: Vec<AgentApprovalChoice>,
-    /// The name the provider's program gives the dialog that asks this, as
-    /// its status reports it (OSC 7501 `msg`).
-    ///
-    /// From a reporter it is the name that dialog will have, when the adapter
-    /// knows one that says everything the summary does. On a projection it
-    /// is present only while the Host reads that dialog on the terminal. An
-    /// answer is keys typed into the dialog, so the Host accepts one only
-    /// then, and a surface offers the choices only then: without it the
-    /// request is answered in the terminal. Hosts that predate the field
-    /// never send it.
+    /// The dialog that asks this in the provider's terminal, from a reporter
+    /// whose adapter knows it. The Host keeps it and never projects it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<AgentApprovalDialog>,
+    /// On a projection, the name of that dialog, only while the program
+    /// reports it open and it takes an answer. A surface offers the choices
+    /// only then: without it the request is answered in the terminal. Hosts
+    /// that predate the field never send it, and a reporter's is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog_name: Option<String>,
 }
 
+/// The dialog a provider's terminal UI asks an approval with, as its adapter
+/// knows it. An answer is a key typed into it, so the Host writes one only
+/// while the program reports this dialog open and the live screen shows it
+/// whole, untouched and taking the keys.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AgentApprovalDialog {
+    /// The name its program's status gives it (OSC 7501 `msg`).
+    pub name: String,
+    /// How the program draws it, when that shows the request as it is. Without
+    /// it the dialog takes no answer but the person's own in the terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<Box<AgentApprovalDialogDrawing>>,
+}
+
+/// What a dialog shows: a title under a full-width rule, the request between
+/// two dashed rules, a question with its numbered options, and the key hints
+/// at the bottom of the screen. Every text is one line; where the program
+/// wraps it, the Host joins the rows.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AgentApprovalDialogDrawing {
+    /// Its title, any one of these. Whole, or the beginning of it when it
+    /// ends in `…`.
+    pub titles: Vec<String>,
+    /// What stands under the title, any one of these; empty when that is no
+    /// part of the request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subjects: Vec<String>,
+    /// The lines between the dashed rules, from the first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
+    /// More may follow `lines` there, such as the change to a file.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub more_lines: bool,
+    /// The question, any one of these.
+    pub questions: Vec<String>,
+    /// The first option, which an untouched dialog has its pointer on.
+    pub first_option: String,
+    /// One of the key hints.
+    pub hint: String,
+    /// The keys that answer it (W3C `KeyboardEvent` `key`), each alone.
+    pub keys: Vec<String>,
+}
+
+impl fmt::Debug for AgentApprovalDialog {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Both repeat the request's input; see `AgentApprovalRequest`.
+        formatter
+            .debug_struct("AgentApprovalDialog")
+            .field("name_len", &self.name.len())
+            .field("drawing", &self.drawing)
+            .finish()
+    }
+}
+
+impl fmt::Debug for AgentApprovalDialogDrawing {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AgentApprovalDialogDrawing")
+            .field("titles", &self.titles)
+            .field("keys", &self.keys)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AgentApprovalDialog {
+    /// Bounded texts of one line each.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        is_dialog_text(&self.name)
+            && self.name.len() <= AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES
+            && self
+                .drawing
+                .as_ref()
+                .is_none_or(|drawing| drawing.is_valid())
+    }
+}
+
+impl AgentApprovalDialogDrawing {
+    const MAX_WAYS: usize = 8;
+    const MAX_LINES: usize = 256;
+
+    /// Bounded texts of one line each, which say what it asks.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let ways = |texts: &[String]| {
+            texts.len() <= Self::MAX_WAYS && texts.iter().all(|text| is_dialog_text(text))
+        };
+        [&self.first_option, &self.hint]
+            .into_iter()
+            .all(|text| is_dialog_text(text))
+            && [&self.titles, &self.questions, &self.keys]
+                .into_iter()
+                .all(|texts| !texts.is_empty() && ways(texts))
+            && ways(&self.subjects)
+            && self.lines.len() <= Self::MAX_LINES
+            && self.lines.iter().all(|line| is_dialog_line(line))
+            && self.lines.iter().map(String::len).sum::<usize>() <= DIALOG_TEXT_MAX_BYTES
+            && !(self.subjects.is_empty() && self.lines.is_empty())
+    }
+}
+
+const DIALOG_TEXT_MAX_BYTES: usize = 4096;
+
+fn is_dialog_line(text: &str) -> bool {
+    text.len() <= DIALOG_TEXT_MAX_BYTES && !text.chars().any(char::is_control)
+}
+
+fn is_dialog_text(text: &str) -> bool {
+    is_dialog_line(text) && !text.trim().is_empty()
+}
+
 impl AgentApprovalRequest {
+    /// The answers a surface may offer now: the provider's, while the
+    /// request's dialog is on the terminal (`dialog_name`), and else none.
+    #[must_use]
+    pub fn offered_choices(&self) -> &[AgentApprovalChoice] {
+        if self.dialog_name.is_some() {
+            &self.choices
+        } else {
+            &[]
+        }
+    }
+
     /// Bounded, printable, with distinct choices that always include a way
     /// to approve and a way to refuse.
     #[must_use]
@@ -238,6 +358,10 @@ impl AgentApprovalRequest {
             && !self.tool_name.chars().any(char::is_control)
             && self.summary.len() <= AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES
             && printable(&self.summary)
+            && self
+                .dialog
+                .as_ref()
+                .is_none_or(AgentApprovalDialog::is_valid)
             && self.dialog_name.as_deref().is_none_or(|name| {
                 !name.is_empty()
                     && name.len() <= AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES
@@ -258,6 +382,7 @@ impl fmt::Debug for AgentApprovalRequest {
             .field("tool_name", &self.tool_name)
             .field("summary_len", &self.summary.len())
             .field("choices", &self.choices)
+            .field("dialog", &self.dialog)
             .field(
                 "dialog_name_len",
                 &self.dialog_name.as_ref().map(String::len),

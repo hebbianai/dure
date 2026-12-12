@@ -6,7 +6,8 @@
 //! their own hook's (#1595, #1609).
 use super::*;
 use crate::local_protocol::{
-    AgentApprovalChoice, AgentApprovalRequest, AgentStartupGate, AgentStateReportCausality,
+    AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogDrawing, AgentApprovalRequest,
+    AgentStartupGate, AgentStateReportCausality,
 };
 use base64::Engine as _;
 
@@ -17,15 +18,45 @@ const UNNAMED: &[u8] =
 const IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
 const DONE: &[u8] = b"\x1b]7501;state=done:app=claude-code\x07";
 
-/// The dialog `name`.
+/// The dialog `name`, as the program reports it.
 fn dialog(name: &str) -> Vec<u8> {
-    let name = base64::engine::general_purpose::STANDARD.encode(name);
-    format!("\x1b]7501;state=blocked:kind=permission:msg={name}:app=claude-code\x07").into_bytes()
+    dialog_of_kind("permission", name)
 }
 
-/// The dialog of the request `ask` reports as event `sequence`.
+fn dialog_of_kind(kind: &str, name: &str) -> Vec<u8> {
+    let name = base64::engine::general_purpose::STANDARD.encode(name);
+    format!("\x1b]7501;state=blocked:kind={kind}:msg={name}:app=claude-code\x07").into_bytes()
+}
+
+/// What the program draws, its cursor at the pointer, to ask for `command`.
+fn drawing(command: &str) -> Vec<u8> {
+    let (top, request) = ("─".repeat(80), "╌".repeat(80));
+    let rows = [
+        &*top,
+        " Bash command",
+        "",
+        &*request,
+        &*format!(" {command}"),
+        &*request,
+        "",
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. No",
+        "",
+        " esc to cancel",
+    ];
+    format!("\x1b[2J\x1b[H{}\x1b[9;2H", rows.join("\r\n")).into_bytes()
+}
+
+/// The dialog of the request `ask` reports as event `sequence`, drawn and
+/// reported.
 fn dialog_of(sequence: u64) -> Vec<u8> {
-    dialog(&format!("approve Bash: command {sequence}"))
+    let command = format!("command {sequence}");
+    [
+        drawing(&command),
+        dialog(&format!("approve Bash: {command}")),
+    ]
+    .concat()
 }
 
 /// `report` as event `sequence` of the turn.
@@ -47,10 +78,15 @@ fn working() -> AgentStateReportObservation {
     )
 }
 
+/// A provider that waits, in a terminal its dialogs fit.
+fn provider_at_its_prompt() -> (TerminalReplay, AgentRuntimeStateProjection) {
+    provider_ready(TerminalReplay::new(fence(), 24, 80, TerminalReplayLimits::default()).unwrap())
+}
+
 /// A provider in a turn, with its program working. Its next event is the
 /// second.
 fn in_a_turn() -> TerminalReplay {
-    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let (mut replay, _) = provider_at_its_prompt();
     replay
         .apply_agent_state_report(event(1, working()))
         .unwrap();
@@ -101,7 +137,20 @@ fn approval_event(sequence: u64, command: u64) -> AgentStateReportObservation {
         tool_name: "Bash".into(),
         summary: format!("command {command}"),
         choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
-        dialog_name: Some(format!("approve Bash: command {command}")),
+        dialog: Some(AgentApprovalDialog {
+            name: format!("approve Bash: command {command}"),
+            drawing: Some(Box::new(AgentApprovalDialogDrawing {
+                titles: vec!["Bash command".into()],
+                subjects: vec![],
+                lines: vec![format!("command {command}")],
+                more_lines: false,
+                questions: vec!["Do you want to proceed?".into()],
+                first_option: "1. Yes".into(),
+                hint: "esc to cancel".into(),
+                keys: vec!["1".into(), "Escape".into()],
+            })),
+        }),
+        dialog_name: None,
     });
     event(sequence, asks)
 }
@@ -147,13 +196,20 @@ fn assert_asks(replay: &TerminalReplay, sequence: u64) -> String {
     let request = state.approval_request.as_ref().unwrap();
     assert_eq!(request.summary, format!("command {sequence}"));
     assert_eq!(
-        request.dialog_name,
-        Some(format!("approve Bash: command {sequence}"))
+        (&request.dialog, &request.dialog_name),
+        (&None, &Some(format!("approve Bash: command {sequence}"))),
     );
     assert!(replay.has_open_provider_prompt());
     assert_eq!(admission(replay), AgentPromptAdmission::Refused);
     let attention_id = state.attention_id.clone().unwrap();
-    assert!(replay.attention_response_admitted(&attention_id));
+    for (key, takes) in [
+        ("1", true),
+        ("Escape", true),
+        ("2", false),
+        ("Enter", false),
+    ] {
+        assert_eq!(admits(replay, &attention_id, key), takes, "{key}");
+    }
     attention_id
 }
 
@@ -196,7 +252,7 @@ fn an_answered_approval_ends_as_its_dialog_closes() {
         assert_eq!(ended.attention, AgentRuntimeAttention::None, "{who}");
         assert_asks_nothing(&replay, AgentRuntimeActivity::Working, who);
         assert!(!replay.has_open_provider_prompt(), "{who}");
-        assert!(!replay.attention_response_admitted(&attention_id), "{who}");
+        assert!(!admits(&replay, &attention_id, "1"), "{who}");
 
         stop(&mut replay, 3);
         let state = replay.agent_runtime_state().unwrap();
@@ -238,8 +294,8 @@ fn a_request_answered_before_its_report_is_never_raised() {
 
 /// The Host may read the dialog after the report. The request is raised as
 /// the dialog that names it is read, with what it asks, and what ran in the
-/// background as it asked runs on after it. A dialog that opens much later
-/// or does not name it is not that request's.
+/// background as it asked runs on after it. A dialog that opens much later is
+/// not that request's.
 #[test]
 fn a_request_reported_before_its_dialog_is_read_is_raised_with_it() {
     for over_background_work in [false, true] {
@@ -264,19 +320,12 @@ fn a_request_reported_before_its_dialog_is_read_is_raised_with_it() {
         );
     }
 
-    let soon = Duration::ZERO;
-    for (shown, after) in [
-        (dialog_of(4), Duration::from_secs(2)),
-        (dialog_of(5), soon),
-        (UNNAMED.to_vec(), soon),
-    ] {
-        let mut replay = in_a_turn();
-        ask(&mut replay, 4);
-        replay
-            .ingest_output_at(&shown, Instant::now() + after)
-            .unwrap();
-        assert_asks_nothing(&replay, AgentRuntimeActivity::Working, "another dialog");
-    }
+    let mut replay = in_a_turn();
+    ask(&mut replay, 4);
+    replay
+        .ingest_output_at(&dialog_of(4), Instant::now() + Duration::from_secs(2))
+        .unwrap();
+    assert_asks_nothing(&replay, AgentRuntimeActivity::Working, "much later");
 }
 
 /// What the Host says while the person is needed for a dialog that is no
@@ -294,7 +343,7 @@ fn assert_waits_in_the_terminal(replay: &TerminalReplay, case: &str) {
     );
     assert_eq!(admission(replay), AgentPromptAdmission::Refused, "{case}");
     let attention_id = state.attention_id.as_deref().unwrap();
-    assert!(!replay.attention_response_admitted(attention_id), "{case}");
+    assert!(!admits(replay, attention_id, "1"), "{case}");
 }
 
 /// A request is shown only over the dialog it names. Over any other the
@@ -314,11 +363,11 @@ fn a_request_is_shown_only_over_the_dialog_it_names() {
         replay.ingest_output(WORKING).unwrap();
         assert_asks_nothing(&replay, AgentRuntimeActivity::Working, case);
 
-        // Nor when the report comes first.
+        // The same when the report comes first.
         let mut replay = in_a_turn();
         ask(&mut replay, 2);
         replay.ingest_output(&shown).unwrap();
-        assert_asks_nothing(&replay, AgentRuntimeActivity::Working, case);
+        assert_waits_in_the_terminal(&replay, case);
     }
 
     // The dialog's own request is shown as it is reported.
@@ -336,14 +385,14 @@ fn a_request_is_shown_only_over_the_dialog_it_names() {
 #[test]
 fn an_answer_is_admitted_only_for_the_current_unanswered_approval() {
     let mut replay = in_a_turn();
-    assert!(!replay.attention_response_admitted("attention-1"));
+    assert!(!admits(&replay, "attention-1", "1"));
     replay.record_controller_key_input();
     replay.ingest_output(&dialog_of(2)).unwrap();
     ask(&mut replay, 2);
     let attention_id = assert_asks(&replay, 2);
-    assert!(!replay.attention_response_admitted("attention-elsewhere"));
+    assert!(!admits(&replay, "attention-elsewhere", "1"));
     replay.record_controller_key_input();
-    assert!(!replay.attention_response_admitted(&attention_id));
+    assert!(!admits(&replay, &attention_id, "1"));
 
     replay.ingest_output(WORKING).unwrap();
     replay.ingest_output(&dialog_of(3)).unwrap();
@@ -373,18 +422,18 @@ fn an_answer_is_admitted_only_over_the_requests_dialog() {
     ] {
         let (mut replay, attention_id) = asked();
         replay.ingest_output(&next).unwrap();
-        assert!(!replay.attention_response_admitted(&attention_id), "{case}");
+        assert!(!admits(&replay, &attention_id, "1"), "{case}");
     }
 
     // A Host that reads the terminal no more knows no dialog.
     let (mut replay, attention_id) = asked();
     replay.stop_reading_output();
-    assert!(!replay.attention_response_admitted(&attention_id));
+    assert!(!admits(&replay, &attention_id, "1"));
 
     // Nor does one whose program reports no status, or whose reporter sends
     // no order: the request is shown without its dialog, and takes no answer.
     for ordered in [true, false] {
-        let (mut replay, _) = provider_ready_for_agent_prompt();
+        let (mut replay, _) = provider_at_its_prompt();
         let mut asks = approval_event(2, 2);
         if ordered {
             replay
@@ -396,7 +445,7 @@ fn an_answer_is_admitted_only_over_the_requests_dialog() {
         }
         let raised = applied(replay.apply_agent_state_report(asks).unwrap());
         assert_eq!(raised.approval_request.unwrap().dialog_name, None);
-        assert!(!replay.attention_response_admitted(&raised.attention_id.unwrap()));
+        assert!(!admits(&replay, &raised.attention_id.unwrap(), "1"));
     }
 }
 
@@ -589,7 +638,7 @@ fn an_approval_stands_while_the_program_shows_its_dialog() {
     let attention_id = assert_asks(&replay, 2);
     for output in [
         dialog_of(2),
-        b"plain output".to_vec(),
+        b"\x1b]0;a title\x07".to_vec(),
         b"\x1b]7501;state=working:id=agent:title=YmcgYQ==\x07".to_vec(),
     ] {
         replay.ingest_output(&output).unwrap();
@@ -708,7 +757,7 @@ fn without_a_program_status_the_provider_reports_alone_decide() {
             replay.stop_reading_output();
             replay
         } else {
-            let (mut replay, _) = provider_ready_for_agent_prompt();
+            let (mut replay, _) = provider_at_its_prompt();
             replay
                 .apply_agent_state_report(event(1, working()))
                 .unwrap();
@@ -757,4 +806,250 @@ fn a_failure_and_a_gate_do_not_follow_the_dialog() {
             assert_eq!(state.startup_gate, startup_gate);
         }
     }
+}
+
+/// Two requests whose dialogs have one name wait at once: the dialog on the
+/// terminal may be either's, so it is shown without a request and takes no
+/// answer, in any order of reports. So is the next one, while either may
+/// still wait. Once none does, the same command can be asked and answered.
+#[test]
+fn requests_that_share_a_name_are_answered_in_the_terminal() {
+    type Step = fn(&mut TerminalReplay);
+    let shown: Step = |replay| drop(replay.ingest_output(&dialog_of(2)).unwrap());
+    let first: Step = |replay| ask_as(replay, 2, 2);
+    let second: Step = |replay| ask_as(replay, 3, 2);
+    let cases: [(&str, &[Step]); 5] = [
+        ("over the dialog", &[shown, first, second]),
+        ("around the dialog", &[first, shown, second]),
+        ("before the dialog", &[first, second, shown]),
+        ("over it, out of order", &[shown, second, first]),
+        ("before it, out of order", &[second, first, shown]),
+    ];
+    for (case, steps) in cases {
+        let mut replay = in_a_turn();
+        for step in steps {
+            step(&mut replay);
+        }
+        assert_waits_in_the_terminal(&replay, case);
+        replay.ingest_output(WORKING).unwrap();
+        assert_asks_nothing(&replay, AgentRuntimeActivity::Working, case);
+        replay.ingest_output(&dialog_of(2)).unwrap();
+        assert_waits_in_the_terminal(&replay, case);
+
+        let now = Instant::now();
+        replay.ingest_output_at(WORKING, now).unwrap();
+        let later = now + Duration::from_secs(2);
+        replay.ingest_output_at(&dialog_of(2), later).unwrap();
+        ask_as(&mut replay, 4, 2);
+        assert_asks(&replay, 2);
+    }
+}
+
+/// A dialog that does not show its request as it is still names it: the
+/// request is shown over it, to answer in the terminal, and another request of
+/// that name with it.
+#[test]
+fn a_request_its_dialog_does_not_show_is_answered_in_the_terminal() {
+    let unanswerable = |sequence| {
+        let mut asks = approval_event(sequence, 2);
+        let request = asks.approval_request.as_mut().unwrap();
+        request.dialog.as_mut().unwrap().drawing = None;
+        asks
+    };
+    let mut replay = in_a_turn();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    let raised = applied(replay.apply_agent_state_report(unanswerable(2)).unwrap());
+    let request = raised.approval_request.unwrap();
+    assert_eq!(request.summary, "command 2");
+    assert_eq!((request.dialog, request.dialog_name), (None, None));
+    let attention_id = raised.attention_id.unwrap();
+    assert!(!admits(&replay, &attention_id, "1") && !admits(&replay, &attention_id, "Escape"));
+    ask_as(&mut replay, 3, 2);
+    assert_waits_in_the_terminal(&replay, "another of that name");
+}
+
+/// An answer's key is admitted only into the dialog on the live screen: not
+/// while anything else is drawn, a change of the screen is under way, or keys
+/// may have answered the dialog before its request was raised.
+#[test]
+fn an_answer_is_admitted_only_while_the_screen_takes_it() {
+    for (output, case) in [
+        (b"\x1b[2J\x1b[Ha menu".to_vec(), "a menu"),
+        (drawing("command 3"), "another command"),
+        (b"\x1b[12;1H\x1b[2K".to_vec(), "half of it"),
+        (b"\x1b[12;1H".to_vec(), "the cursor elsewhere"),
+        (b"\x1b[?2026h".to_vec(), "an update under way"),
+    ] {
+        let mut replay = in_a_turn();
+        replay.ingest_output(&dialog_of(2)).unwrap();
+        ask(&mut replay, 2);
+        let attention_id = assert_asks(&replay, 2);
+        replay.ingest_output(&output).unwrap();
+        for key in ["1", "Escape"] {
+            assert!(!admits(&replay, &attention_id, key), "{case}: {key}");
+        }
+        // The request still waits, and takes its answer once it is back.
+        replay.ingest_output(b"\x1b[?2026l").unwrap();
+        replay.ingest_output(&dialog_of(2)).unwrap();
+        assert_eq!(assert_asks(&replay, 2), attention_id, "{case}");
+    }
+
+    let mut replay = in_a_turn();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    escape(&mut replay);
+    ask(&mut replay, 2);
+    let state = replay.agent_runtime_state().unwrap();
+    let attention_id = state.attention_id.clone().unwrap();
+    assert!(!admits(&replay, &attention_id, "1"), "a key came before it");
+}
+
+/// Where the Host could not apply all of the program's output first, an
+/// approval takes an answer only after the program was quiet, and never more
+/// or less than one key.
+#[test]
+fn an_unsettled_answer_waits_for_a_quiet_program() {
+    let mut replay = in_a_turn();
+    let shown = Instant::now();
+    replay.ingest_output_at(&dialog_of(2), shown).unwrap();
+    ask(&mut replay, 2);
+    let answer = AttentionResponse {
+        expected_attention_id: assert_asks(&replay, 2),
+        key: Some("1".into()),
+    };
+    for (after_ms, read, admitted) in [
+        (0, ProgramStatusRead::Settled, true),
+        (0, ProgramStatusRead::Unsettled, false),
+        (249, ProgramStatusRead::Unsettled, false),
+        (250, ProgramStatusRead::Unsettled, true),
+    ] {
+        let at = shown + Duration::from_millis(after_ms);
+        assert_eq!(
+            replay.attention_response_admitted(&answer, read, at),
+            admitted,
+            "{after_ms} ms, {read:?}"
+        );
+    }
+    let chord = AttentionResponse {
+        key: None,
+        ..answer
+    };
+    assert!(!replay.attention_response_admitted(&chord, ProgramStatusRead::Settled, shown));
+}
+
+/// A question asked while another dialog is open is raised with its own, and
+/// the second of two at once with the second dialog.
+#[test]
+fn a_question_asked_behind_another_dialog_is_raised_with_its_own() {
+    let question = |name: &str| dialog_of_kind("question", name);
+    let ask_question = |replay: &mut TerminalReplay, sequence| {
+        let asks = state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::InputRequired,
+            false,
+        );
+        replay
+            .apply_agent_state_report(event(sequence, asks))
+            .unwrap();
+    };
+    let attention = |replay: &TerminalReplay| {
+        let state = replay.agent_runtime_state().unwrap();
+        (state.attention, state.attention_id.clone())
+    };
+    let mut replay = in_a_turn();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    ask(&mut replay, 2);
+    ask_question(&mut replay, 4);
+    ask_question(&mut replay, 3);
+    assert_asks(&replay, 2);
+    let answered = Instant::now() + Duration::from_secs(60);
+    replay
+        .ingest_output_at(&question("one?"), answered)
+        .unwrap();
+    let first = attention(&replay);
+    assert_eq!(first.0, AgentRuntimeAttention::InputRequired);
+    let at = answered + Duration::from_secs(60);
+    replay.ingest_output_at(WORKING, at).unwrap();
+    replay.ingest_output_at(&question("two?"), at).unwrap();
+    let second = attention(&replay);
+    assert_eq!(second.0, AgentRuntimeAttention::InputRequired);
+    assert_ne!(second.1, first.1);
+}
+
+/// What waits is forgotten once the program is back at its own prompt, and
+/// the oldest once too many wait.
+#[test]
+fn waiting_requests_are_forgotten() {
+    let mut replay = in_a_turn();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    for sequence in 2..4 {
+        ask(&mut replay, sequence);
+    }
+    replay.ingest_output(IDLE).unwrap();
+    replay.ingest_output(&dialog_of(3)).unwrap();
+    assert_asks_nothing(&replay, AgentRuntimeActivity::Waiting, "idle");
+
+    // Over the first one's dialog, sixteen more: the last of them push out
+    // none, one more the oldest.
+    for (more, oldest_waits) in [(16, true), (17, false)] {
+        let mut replay = in_a_turn();
+        replay.ingest_output(&dialog_of(2)).unwrap();
+        for sequence in 2..=2 + more {
+            ask(&mut replay, sequence);
+        }
+        replay.ingest_output(&dialog_of(3)).unwrap();
+        if oldest_waits {
+            assert_asks(&replay, 3);
+        } else {
+            assert_waits_in_the_terminal(&replay, "the oldest");
+        }
+    }
+}
+
+/// A sign-in the provider is stopped at stays what it waits for, whatever
+/// dialog opens over it and whoever still waits for one.
+#[test]
+fn a_gate_stands_over_the_dialog_of_a_waiting_request() {
+    let mut replay = in_a_turn();
+    ask(&mut replay, 2);
+    let mut stopped = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::InputRequired,
+        false,
+    );
+    stopped.startup_gate = Some(AgentStartupGate::Login);
+    let raised = applied(replay.apply_agent_state_report(event(3, stopped)).unwrap());
+    for shown in [dialog_of(2), dialog("permission prompt")] {
+        replay.ingest_output(&shown).unwrap();
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(state.attention_id, raised.attention_id);
+        assert_eq!(state.startup_gate, Some(AgentStartupGate::Login));
+    }
+}
+
+/// A report a later event overtook adds only a prompt that may still wait: not
+/// one the Host already read, and nothing where the program reports nothing.
+#[test]
+fn an_overtaken_report_adds_only_a_prompt_that_may_wait() {
+    let mut replay = in_a_turn();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    ask(&mut replay, 2);
+    let attention_id = assert_asks(&replay, 2);
+    for (report, case) in [
+        (approval_event(2, 2), "read already"),
+        (event(1, working()), "no prompt"),
+    ] {
+        let fold = replay.apply_agent_state_report(report).unwrap();
+        assert!(matches!(fold, AgentStateReportFold::NoOp), "{case}");
+        assert_eq!(assert_asks(&replay, 2), attention_id, "{case}");
+    }
+
+    let (mut replay, _) = provider_at_its_prompt();
+    replay
+        .apply_agent_state_report(event(3, working()))
+        .unwrap();
+    let fold = replay
+        .apply_agent_state_report(approval_event(2, 2))
+        .unwrap();
+    assert!(matches!(fold, AgentStateReportFold::NoOp));
+    assert_asks_nothing(&replay, AgentRuntimeActivity::Working, "no status");
 }

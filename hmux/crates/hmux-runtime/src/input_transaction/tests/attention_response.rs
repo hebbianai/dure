@@ -1,14 +1,35 @@
 use super::*;
 use hmux_host::local_protocol::{
-    AgentApprovalChoice, AgentApprovalRequest, AgentStateReportCausality,
+    AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogDrawing, AgentApprovalRequest,
+    AgentStateReportCausality,
 };
 use hmux_host::terminal_replay::AgentStateReportFold;
 use terminal_state_protocol::{AttentionResponseInputIntent, KeyInputIntent};
 
-/// The dialog of the approval `awaiting_approval` raises, `approve Bash:
-/// cargo test`, and one for `approve Bash: cargo publish`.
-const ITS_DIALOG: &[u8] =
-    b"\x1b]7501;state=blocked:kind=permission:msg=YXBwcm92ZSBCYXNoOiBjYXJnbyB0ZXN0\x07";
+/// What the program draws and reports to ask for `cargo test`, the approval
+/// `awaiting_approval` raises.
+fn its_dialog() -> Vec<u8> {
+    let (top, request) = ("─".repeat(80), "╌".repeat(80));
+    let rows = [
+        &*top,
+        " Bash command",
+        &*request,
+        " cargo test",
+        &*request,
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. No",
+        "",
+        " esc to cancel",
+    ];
+    format!(
+        "\x1b[2J\x1b[H{}\x1b[7;2H\
+         \x1b]7501;state=blocked:kind=permission:msg=YXBwcm92ZSBCYXNoOiBjYXJnbyB0ZXN0\x07",
+        rows.join("\r\n")
+    )
+    .into_bytes()
+}
+/// The name of another dialog, `approve Bash: cargo publish`.
 const ANOTHER_DIALOG: &[u8] =
     b"\x1b]7501;state=blocked:kind=permission:msg=YXBwcm92ZSBCYXNoOiBjYXJnbyBwdWJsaXNo\x07";
 
@@ -25,7 +46,7 @@ fn awaiting_approval() -> (SessionHost, String) {
         ..waiting_report(AgentRuntimeAttention::None, false)
     };
     host.apply_agent_state_report(&fence(), working).unwrap();
-    host.ingest_output(&fence(), ITS_DIALOG).unwrap();
+    host.ingest_output(&fence(), &its_dialog()).unwrap();
     let fold = host
         .apply_agent_state_report(
             &fence(),
@@ -33,12 +54,21 @@ fn awaiting_approval() -> (SessionHost, String) {
                 approval_request: Some(AgentApprovalRequest {
                     tool_name: "Bash".into(),
                     summary: "cargo test".into(),
-                    choices: vec![
-                        AgentApprovalChoice::Approve,
-                        AgentApprovalChoice::ApproveAlways,
-                        AgentApprovalChoice::Deny,
-                    ],
-                    dialog_name: Some("approve Bash: cargo test".into()),
+                    choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+                    dialog: Some(AgentApprovalDialog {
+                        name: "approve Bash: cargo test".into(),
+                        drawing: Some(Box::new(AgentApprovalDialogDrawing {
+                            titles: vec!["Bash command".into()],
+                            subjects: vec![],
+                            lines: vec!["cargo test".into()],
+                            more_lines: false,
+                            questions: vec!["Do you want to proceed?".into()],
+                            first_option: "1. Yes".into(),
+                            hint: "esc to cancel".into(),
+                            keys: vec!["1".into(), "Escape".into()],
+                        })),
+                    }),
+                    dialog_name: None,
                 }),
                 causality: Some(AgentStateReportCausality {
                     sequence: 2,
@@ -93,12 +123,17 @@ fn apply(
     admission: InputAdmission,
     writes: &mut Vec<Vec<u8>>,
 ) -> InputTransactionOutcome {
-    apply_input_transaction(host, &fence(), scanner, input, effect, admission, |bytes| {
+    // As the Unix Host writes it, on a settled read.
+    let read = ProgramStatusRead::Settled;
+    let mut prepared = PreparedInput::new(host, &fence(), input, effect, admission).unwrap();
+    let step = prepared.advance(host, &fence(), scanner, read, |bytes| {
         writes.push(bytes.to_vec());
         PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(()))
-    })
-    .unwrap()
-    .outcome
+    });
+    match step.unwrap() {
+        InputStep::Complete(transaction) => transaction.outcome,
+        InputStep::Pending(_) => panic!("a whole write is complete"),
+    }
 }
 
 fn apply_answer(
@@ -175,6 +210,93 @@ fn an_approval_answered_in_the_terminal_refuses_a_stale_card() {
     );
 }
 
+/// Where the Host can not apply the program's output first, as on Windows, an
+/// answer is written only after the program was quiet.
+#[test]
+fn an_unsettled_answer_is_written_once_the_program_is_quiet() {
+    let (mut host, attention_id) = awaiting_approval();
+    host.ingest_output(&fence(), b"\x1b[0m").unwrap();
+    let intent = answer(&attention_id, "1");
+    let effect =
+        ControllerInputEffect::from_non_resize_structured(intent.intent.as_ref().unwrap()).unwrap();
+    let mut outcome = || {
+        apply_input_transaction(
+            &mut host,
+            &fence(),
+            &mut SubmitScanner::default(),
+            PtyInput::Structured(&intent),
+            effect,
+            answer_admission(&intent),
+            |bytes| PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(())),
+        )
+        .unwrap()
+        .outcome
+    };
+    assert_eq!(
+        outcome(),
+        InputTransactionOutcome::NotWritten(OperationReceiptReason::AttentionChanged)
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(outcome(), InputTransactionOutcome::Written);
+}
+
+/// An answer is one key the dialog takes, pressed alone, and none of it goes
+/// into a paste that is still open.
+#[test]
+fn an_answer_is_one_key_of_the_dialog() {
+    let refused = InputTransactionOutcome::NotWritten(OperationReceiptReason::AttentionChanged);
+    let (mut host, attention_id) = awaiting_approval();
+    let mut writes = Vec::new();
+    let mut scanner = SubmitScanner::default();
+    let mut twice = answer(&attention_id, "1");
+    let mut chord = twice.clone();
+    for (intent, change) in [
+        (
+            &mut twice,
+            (|keys| keys.push(keys[0].clone())) as fn(&mut Vec<KeyInputIntent>),
+        ),
+        (&mut chord, |keys| keys[0].modifiers = 1),
+    ] {
+        let Some(input_intent::Intent::AttentionResponse(response)) = &mut intent.intent else {
+            unreachable!()
+        };
+        change(&mut response.keys);
+    }
+    for (case, intent) in [
+        ("two keys", twice),
+        ("a chord", chord),
+        ("another option", answer(&attention_id, "2")),
+        ("Enter", answer(&attention_id, "Enter")),
+    ] {
+        let outcome = apply_answer(&mut host, &mut scanner, &intent, &mut writes);
+        assert_eq!(outcome, refused, "{case}");
+    }
+    // A paste that began before the approval was raised.
+    let paste = PtyInput::Bytes(b"\x1b[200~half");
+    let effect = ControllerInputEffect::DraftCapable;
+    let mut elsewhere = ready_host(true);
+    let admission = InputAdmission::Ordinary;
+    apply(
+        &mut elsewhere,
+        &mut scanner,
+        paste,
+        effect,
+        admission,
+        &mut Vec::new(),
+    );
+    let deny = answer(&attention_id, "Escape");
+    assert_eq!(
+        apply_answer(&mut host, &mut scanner, &deny, &mut writes),
+        refused
+    );
+    scanner.reset();
+    assert_eq!(
+        apply_answer(&mut host, &mut scanner, &deny, &mut writes),
+        InputTransactionOutcome::Written
+    );
+    assert_eq!(writes, vec![b"\x1b".to_vec()]);
+}
+
 /// Every answer is keys for the dialog the request names: none of them is
 /// written once the terminal no longer shows it.
 #[test]
@@ -185,6 +307,8 @@ fn an_answer_is_written_only_over_the_dialog_it_names() {
         b"\x1b]7501;state=working\x07",
         b"\x1b]7501;state=idle\x07",
         b"\x1b]7501;state=clear\x07",
+        // The program still reports it, under something else it drew.
+        b"\x1b[2J\x1b[HSelect model",
     ] {
         for key in ["1", "2", "Escape"] {
             let (mut host, attention_id) = awaiting_approval();

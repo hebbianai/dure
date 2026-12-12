@@ -2275,7 +2275,7 @@ fn open_exact_local_managed(
 
 /// Whether the runtime state names `attention_id` as a pending approval that
 /// offers `choice`, with its dialog on the terminal
-/// (`AgentApprovalRequest::dialog_name`).
+/// (`AgentApprovalRequest::offered_choices`).
 fn approval_offered(
     runtime: Option<&crate::AgentRuntimeStateDescriptor>,
     attention_id: &str,
@@ -2283,9 +2283,10 @@ fn approval_offered(
 ) -> bool {
     runtime.is_some_and(|runtime| {
         runtime.attention_id.as_deref() == Some(attention_id)
-            && runtime.approval_request.as_ref().is_some_and(|request| {
-                request.dialog_name.is_some() && request.choices.contains(&choice)
-            })
+            && runtime
+                .approval_request
+                .as_ref()
+                .is_some_and(|request| request.offered_choices().contains(&choice))
     })
 }
 
@@ -2531,6 +2532,7 @@ mod tests {
                 tool_name: "Bash".into(),
                 summary: "ls".into(),
                 choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+                dialog: None,
                 dialog_name: Some("approve Bash: ls".into()),
             })),
             held_prompts: None,

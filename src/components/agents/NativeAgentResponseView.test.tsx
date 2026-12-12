@@ -727,7 +727,7 @@ describe("Pro conversation view", () => {
 	});
 
 	it("shows a pending approval with its command and answers it from the card", async () => {
-		const asking = (attentionId: string) =>
+		const asking = (attentionId: string, answerable = true) =>
 			act(() => {
 				useAgentAttention.setState({
 					displayStates: { [agent.id]: "blocked" },
@@ -746,7 +746,12 @@ describe("Pro conversation view", () => {
 							approvalRequest: {
 								toolName: "Bash",
 								summary: "cargo test -p dure",
-								choices: ["approve", "approve_always", "deny"],
+								...(answerable
+									? {
+											choices: ["approve", "deny"],
+											dialogName: "approve Bash: cargo test -p dure",
+										}
+									: { choices: [] }),
 							},
 							turnCompletedCount: "1",
 						},
@@ -768,7 +773,7 @@ describe("Pro conversation view", () => {
 		).toBeTruthy();
 
 		fireEvent.click(
-			screen.getByRole("button", { name: t("agents.chat.allowAlways") }),
+			screen.getByRole("button", { name: t("agents.chat.deny") }),
 		);
 		const alert = await screen.findByRole("alert");
 		expect(alert.textContent).toContain(
@@ -780,8 +785,26 @@ describe("Pro conversation view", () => {
 				expectedTerminalEpoch: "epoch-one",
 			}),
 			"attention-7",
-			"approve_always",
+			"deny",
 		);
+
+		// Once its dialog is not on the terminal, the card only leads there.
+		asking("attention-8", false);
+		await screen.findByText(t("agents.nativeChat.approval.inTerminal"));
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.getByText("cargo test -p dure")).toBeTruthy();
+		for (const name of ["deny", "allow", "allowAlways"]) {
+			expect(
+				screen.queryByRole("button", { name: t(`agents.chat.${name}`) }),
+			).toBeNull();
+		}
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.nativeChat.approval.openTerminal"),
+			}),
+		);
+		await screen.findByRole("textbox", { name: "Native prompt" });
+		showConversation();
 
 		// The next approval is answered and leaves the chat once it landed.
 		mocks.answer.mockResolvedValueOnce({

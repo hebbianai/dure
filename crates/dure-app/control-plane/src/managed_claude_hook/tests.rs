@@ -166,7 +166,7 @@ fn an_oversized_permission_prompt_keeps_what_it_asks() {
         "hook_event_name": "PermissionRequest", "session_id": "fixture",
         "tool_name": "Write",
         "tool_input": { "file_path": "/fixture/notes.md", "content": "x".repeat(MAX_BODY_BYTES) },
-        "permission_suggestions": [{ "type": "setMode", "mode": "acceptEdits" }],
+        "cwd": "/fixture",
     });
     let body = bounded_body(serde_json::to_vec(&oversized).unwrap()).unwrap();
     let body: Value = serde_json::from_slice(&body.body).unwrap();
@@ -175,21 +175,7 @@ fn an_oversized_permission_prompt_keeps_what_it_asks() {
         body["tool_input"],
         serde_json::json!({ "file_path": "/fixture/notes.md" })
     );
-    assert!(
-        !body["permission_suggestions"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-
-    let mut unsuggested = oversized;
-    unsuggested
-        .as_object_mut()
-        .unwrap()
-        .remove("permission_suggestions");
-    let body = bounded_body(serde_json::to_vec(&unsuggested).unwrap()).unwrap();
-    let body: Value = serde_json::from_slice(&body.body).unwrap();
-    assert!(body.get("permission_suggestions").is_none());
+    assert_eq!(body["cwd"], "/fixture");
 }
 
 #[test]

@@ -594,7 +594,12 @@ describe("the chat view", () => {
     const asking = runtime({
       attention: "approval_required",
       attentionId: "attention-3",
-      approvalRequest: { toolName: "Bash", summary: "cargo test", choices: ["approve", "approve_always", "deny"] },
+      approvalRequest: {
+        toolName: "Bash",
+        summary: "cargo test",
+        choices: ["approve", "deny"],
+        dialogName: "approve Bash: cargo test",
+      },
     });
     controller?.observe(asking);
     const card = container.querySelector<HTMLElement>(".chat__approval");
@@ -602,7 +607,8 @@ describe("the chat view", () => {
     expect(card?.querySelector(".chat__approval-summary")?.textContent).toBe("cargo test");
     expect(container.querySelector<HTMLElement>(".chat__attention")?.hidden).toBe(true);
     const labels = [...(card?.querySelectorAll(".chat__approval-action") ?? [])].map((button) => button.textContent);
-    expect(labels).toEqual([t("chat.approval.deny"), t("chat.approval.approve_always"), t("chat.approval.approve")]);
+    expect(labels).toEqual([t("chat.approval.deny"), t("chat.approval.approve")]);
+    expect(card?.querySelector<HTMLElement>(".chat__approval-elsewhere")?.hidden).toBe(true);
 
     card?.querySelector<HTMLButtonElement>(".chat__approval-action--primary")?.click();
     card?.querySelector<HTMLButtonElement>(".chat__approval-action--primary")?.click();
@@ -611,6 +617,30 @@ describe("the chat view", () => {
     answers.shift()?.({ state: "written_to_pty", record_id: "r-9" });
     await flush();
     expect(container.querySelector<HTMLElement>(".chat__approval")?.hidden).toBe(true);
+  });
+
+  it("shows a request that is answered in the terminal without answers", () => {
+    const answerApproval = vi.fn<NonNullable<ChatViewOptions["answerApproval"]>>();
+    const { options, container } = open({ answerApproval });
+    controller?.observe(
+      runtime({
+        attention: "approval_required",
+        attentionId: "attention-3",
+        approvalRequest: { toolName: "Bash", summary: "cargo test", choices: [] },
+      }),
+    );
+    const card = container.querySelector<HTMLElement>(".chat__approval");
+    expect(card?.hidden).toBe(false);
+    expect(card?.querySelector(".chat__approval-summary")?.textContent).toBe("cargo test");
+    const elsewhere = card?.querySelector<HTMLElement>(".chat__approval-elsewhere");
+    expect(elsewhere?.hidden).toBe(false);
+    expect(elsewhere?.textContent).toBe(t("chat.approval.inTerminal"));
+    expect([...(card?.querySelectorAll("button") ?? [])].map((button) => button.textContent)).toEqual([
+      t("chat.openTerminal"),
+    ]);
+    card?.querySelector<HTMLButtonElement>("button")?.click();
+    expect(options.openTerminal).toHaveBeenCalled();
+    expect(answerApproval).not.toHaveBeenCalled();
   });
 
   it("says why an answer did not land and keeps the terminal one tap away", async () => {
@@ -623,7 +653,7 @@ describe("the chat view", () => {
       runtime({
         attention: "approval_required",
         attentionId: "attention-3",
-        approvalRequest: { toolName: "Bash", choices: ["approve", "deny"] },
+        approvalRequest: { toolName: "Bash", choices: ["approve", "deny"], dialogName: "approve Bash: ls" },
       }),
     );
     container.querySelector<HTMLButtonElement>(".chat__approval-action")?.click();
@@ -641,7 +671,7 @@ describe("the chat view", () => {
       runtime({
         attention: "approval_required",
         attentionId: "attention-3",
-        approvalRequest: { toolName: "Bash", choices: ["approve", "deny"] },
+        approvalRequest: { toolName: "Bash", choices: ["approve", "deny"], dialogName: "approve Bash: ls" },
       }),
     );
     expect(container.querySelector<HTMLElement>(".chat__approval")?.hidden).toBe(true);

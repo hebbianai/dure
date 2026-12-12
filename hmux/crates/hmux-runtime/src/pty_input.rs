@@ -194,20 +194,15 @@ fn apply_serialized_input(
                 .and_then(|host| host.terminal_dialog_open(&state.fence).ok())
                 .unwrap_or(false)
         });
+        // Only a settled read lets keys keep a fresh brief's authority as a
+        // dialog's answer, and an approval's answer go out while the provider
+        // writes.
+        #[cfg_attr(not(feature = "terminal-state-stream"), allow(unused_mut))]
+        let mut read = ProgramStatusRead::Unsettled;
         #[cfg(feature = "terminal-state-stream")]
         if settled {
-            writer = super::pty_output::settle_pty_output(state, writer, output_reports);
+            (writer, read) = super::pty_output::settle_pty_output(state, writer, output_reports);
         }
-        // Only a settled read lets keys keep a fresh brief's authority as a
-        // dialog's answer.
-        #[cfg(feature = "terminal-state-stream")]
-        let read = if settled {
-            ProgramStatusRead::Settled
-        } else {
-            ProgramStatusRead::Unsettled
-        };
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let read = ProgramStatusRead::Unsettled;
         let mut host = lock(&state.host)?;
         let controller_generation = host.controller_generation();
         let generation = *mutation_generation.get_or_insert(controller_generation);

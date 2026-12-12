@@ -83,7 +83,8 @@ sessions[5] = {
 			request: {
 				toolName: "Bash",
 				summary: "pnpm --dir mobile test -- src/homeNeedsYou.test.ts",
-				choices: ["approve", "approve_always", "deny"],
+				choices: ["approve", "deny"],
+				dialogName: "approve Bash: pnpm --dir mobile test -- src/homeNeedsYou.test.ts",
 			},
 		},
 	},

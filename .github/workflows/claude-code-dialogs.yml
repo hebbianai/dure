@@ -1,0 +1,49 @@
+name: Claude Code dialogs
+
+# A card answers an approval only in a dialog of Claude Code that Dure knows; a
+# release that draws one otherwise leaves the answer to the terminal. This asks
+# the newest release each day, so a reworded dialog fails here first.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Claude Code version or npm tag
+        default: latest
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: claude-code-dialogs
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Newest Claude Code
+    if: github.repository == 'hebbianai/dure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare repository-pinned Rust
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: hmux -> target
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install Claude Code
+        env:
+          VERSION: ${{ inputs.version || 'latest' }}
+        run: |
+          npm install --prefix "$RUNNER_TEMP/claude" "@anthropic-ai/claude-code@$VERSION"
+          echo "$RUNNER_TEMP/claude/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Record its dialogs and read them as the Host does
+        run: python3 scripts/qa/claude-approval-dialogs.py

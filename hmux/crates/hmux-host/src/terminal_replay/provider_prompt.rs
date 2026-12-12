@@ -12,17 +12,21 @@
 //! So where the provider is reported through ordered events
 //! (`provider_reports_ordered_events`) and its program reports its status,
 //! the prompt is what the program's dialog shows:
-//! - a report that finds a dialog open raises a wait for the person. It
+//! - a report that finds a dialog open raises a wait for the person, and so
+//!   does a dialog that opens while a reported prompt waits for one. It
 //!   carries the request only if that dialog is the request's own
-//!   (`ReportedPrompt::is_shown_by`), and an answer is admitted only then
-//!   (`shows_its_request`);
+//!   (`ReportedPrompt::is_shown_by`), and an answer is admitted only then and
+//!   while the screen shows that dialog (`takes_answer`);
 //! - a prompt whose report finds no dialog, or another one, waits for its own
 //!   (`WaitingPrompt`), and so does one whose report a later event overtook.
 //!   Something may have answered it already, and then none comes;
-//! - the prompt stands while its dialog does, whatever else the provider
-//!   reports, such as a background agent's tool call. It ends when the
-//!   dialog closes or shows something else, and the provider goes on with
-//!   what it was doing when it asked;
+//! - two requests that wait at once with one name can not be told apart, so
+//!   their dialogs show neither, until no such request waits any more;
+//! - the prompt stands while its dialog does, whatever the provider does
+//!   beside it, such as a background agent's tool call. Only a turn that
+//!   failed or finished ends it before. It ends when the dialog closes or
+//!   shows something else, and the provider goes on with what it was doing
+//!   when it asked;
 //! - work its answer let go on can still be interrupted. The program coming
 //!   to `idle`, with no finished or failed turn to report, leaves a provider
 //!   that waits.
@@ -40,14 +44,16 @@
 //!
 //! A gate such as the sign-in is never left this way: only the provider's
 //! report that it moved past it ends it.
-use super::reported_prompt::{ReportedPrompt, attention_of};
+use super::approval_dialog;
+use super::reported_prompt::ReportedPrompt;
 use super::{
     AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation, TerminalReplay,
     TerminalReplayError,
 };
 use crate::local_protocol::{
-    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentRuntimeStateProjection, ProgramStatusProjection, ProgramStatusState,
+    AgentApprovalDialogDrawing, AgentApprovalRequest, AgentRuntimeActivity, AgentRuntimeAttention,
+    AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusProjection,
+    ProgramStatusState,
 };
 use std::time::{Duration, Instant};
 
@@ -59,6 +65,16 @@ const DIALOG_READ_DELAY: Duration = Duration::from_secs(1);
 /// More prompts than this at once drop the oldest, which then waits as any
 /// dialog no provider reported (`terminal_dialog`).
 const MAX_WAITING_PROMPTS: usize = 16;
+
+/// What a fold knows of the request a prompt asks.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum AskedRequest<'a> {
+    /// Nothing new, such as the provider's own notice of the prompt it already
+    /// described: an approval that goes on keeps its request.
+    Continued,
+    /// This prompt's: the request, or none to show.
+    Is(Option<&'a AgentApprovalRequest>),
+}
 
 /// What the provider last reported that it asks, as the terminal shows it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -127,12 +143,14 @@ impl ProviderPrompt {
         matches!(self.episode, PromptEpisode::Open { .. })
     }
 
-    /// Whether the raised prompt is the one `dialog` shows.
-    fn is_shown_by(&self, dialog: &ProgramStatusProjection) -> bool {
-        matches!(
-            &self.episode,
-            PromptEpisode::Open { prompt: Some(prompt), .. } if prompt.is_shown_by(dialog)
-        )
+    /// The raised prompt, if it is the one `dialog` shows.
+    fn shown_by(&self, dialog: &ProgramStatusProjection) -> Option<&ReportedPrompt> {
+        match &self.episode {
+            PromptEpisode::Open { prompt, .. } => {
+                prompt.as_ref().filter(|prompt| prompt.is_shown_by(dialog))
+            }
+            PromptEpisode::Closed | PromptEpisode::Left => None,
+        }
     }
 
     /// Whether the person is needed for a dialog that is no reported prompt's.
@@ -140,11 +158,32 @@ impl ProviderPrompt {
         matches!(self.episode, PromptEpisode::Open { prompt: None, .. })
     }
 
-    fn wait(&mut self, prompt: ReportedPrompt, until: Option<Instant>) {
-        if self.waiting.len() == MAX_WAITING_PROMPTS {
-            self.waiting.remove(0);
+    /// `asked` waits for its dialog. A raised prompt with the same name does
+    /// so too: the dialog on the terminal may be either's. An approval that
+    /// says nothing of itself, beside a raised one, is the provider's own
+    /// notice of that.
+    fn wait(&mut self, asked: ReportedPrompt, until: Option<Instant>) {
+        let raised = match &mut self.episode {
+            PromptEpisode::Open {
+                prompt: Some(raised),
+                ..
+            } if raised.attention == AgentRuntimeAttention::ApprovalRequired
+                && asked.attention == raised.attention
+                && asked.approval_request.is_none() =>
+            {
+                return;
+            }
+            PromptEpisode::Open { prompt, .. } => {
+                prompt.take_if(|raised| raised.shares_its_name_with(&asked))
+            }
+            PromptEpisode::Closed | PromptEpisode::Left => None,
+        };
+        for prompt in raised.into_iter().chain([asked]) {
+            if self.waiting.len() == MAX_WAITING_PROMPTS {
+                self.waiting.remove(0);
+            }
+            self.waiting.push(WaitingPrompt { prompt, until });
         }
-        self.waiting.push(WaitingPrompt { prompt, until });
     }
 
     /// The program shows a dialog, which the waiting prompts may follow, or
@@ -161,12 +200,20 @@ impl ProviderPrompt {
         }
     }
 
-    /// Takes the waiting prompt `dialog` shows.
+    /// Takes the waiting prompt `dialog` shows, unless it may be another's.
     fn take_shown_by(&mut self, dialog: &ProgramStatusProjection) -> Option<ReportedPrompt> {
         let shown = self
             .waiting
             .iter()
             .position(|waiting| waiting.prompt.is_shown_by(dialog))?;
+        let (before, after) = self.waiting.split_at(shown + 1);
+        let shown_prompt = &before[shown].prompt;
+        if after
+            .iter()
+            .any(|waiting| waiting.prompt.shares_its_name_with(shown_prompt))
+        {
+            return None;
+        }
         Some(self.waiting.remove(shown).prompt)
     }
 }
@@ -188,15 +235,34 @@ impl TerminalReplay {
         self.provider_prompt.is_open() && self.reported_prompt().is_some()
     }
 
-    /// Whether the program's dialog, as the terminal shows it now, is the one
-    /// the raised approval's request names. Keys that answer that approval
-    /// are written only then.
-    pub(super) fn shows_its_request(&self) -> bool {
-        self.program_status.root().is_some_and(|status| {
-            status.state == ProgramStatusState::Blocked && self.provider_prompt.is_shown_by(&status)
-        }) && self
-            .reported_prompt()
+    /// Whether `key` typed now answers the raised approval: the program
+    /// reports its request's dialog open, no key may have answered that dialog
+    /// yet, and the live screen shows it (`approval_dialog`), not in the
+    /// middle of an update.
+    pub(super) fn takes_answer(&self, key: &str) -> bool {
+        self.reported_prompt()
             .is_some_and(|state| state.approval_request.is_some())
+            && self.program_status.dialog_unanswered()
+            && !self.synchronized_update.is_open()
+            && self
+                .program_status
+                .root()
+                .filter(|status| status.state == ProgramStatusState::Blocked)
+                .and_then(|status| self.provider_prompt.shown_by(&status)?.dialog())
+                .and_then(|dialog| dialog.drawing.as_deref())
+                .is_some_and(|drawing| {
+                    drawing.keys.iter().any(|answer| answer == key) && self.screen_shows(drawing)
+                })
+    }
+
+    fn screen_shows(&self, drawing: &AgentApprovalDialogDrawing) -> bool {
+        let (rows, _) = self.terminal.size();
+        (0..rows)
+            .map(|row| self.terminal.row_cells(row))
+            .collect::<Result<Vec<_>, _>>()
+            .is_ok_and(|rows| {
+                approval_dialog::takes_keys(drawing, &rows, self.terminal.cursor_position())
+            })
     }
 
     /// The running provider's question or approval attention, if one stands.
@@ -234,6 +300,7 @@ impl TerminalReplay {
                     // Nothing says the request's dialog is on the terminal.
                     let mut alone = report.clone();
                     if let Some(request) = &mut alone.approval_request {
+                        request.dialog = None;
                         request.dialog_name = None;
                     }
                     (alone, None)
@@ -313,24 +380,23 @@ impl TerminalReplay {
                 ProviderPrompt::default(),
             ),
             ProgramStatusState::Blocked => {
-                // Another prompt already stands for this dialog.
-                if self.has_open_provider_prompt() && prompt.is_shown_by(status) {
-                    // Without a request it may be the provider's own notice
-                    // of the prompt that stands.
-                    if asked.approval_request.is_some() {
-                        prompt.wait(asked, None);
-                    }
+                let attention = asked.attention;
+                let stood = self.has_open_provider_prompt() && prompt.shown_by(status).is_some();
+                prompt.wait(asked, None);
+                if stood && prompt.shown_by(status).is_some() {
+                    // Another prompt stands for this dialog, or this is the
+                    // provider's own notice of it.
                     return (without_prompt(AgentRuntimeActivity::Waiting, false), prompt);
                 }
-                let mut seen = report.clone();
-                let shown = if asked.is_shown_by(status) {
-                    Some(asked)
-                } else {
-                    // The person is needed, but this is not its dialog.
-                    seen.attention = attention_of(status, asked.attention);
-                    seen.approval_request = None;
-                    prompt.wait(asked, None);
-                    None
+                // The person is needed, also when this is not its dialog.
+                let shown = prompt.take_shown_by(status);
+                let raised = shown
+                    .clone()
+                    .unwrap_or_else(|| ReportedPrompt::of_another(status, attention));
+                let seen = AgentStateReportObservation {
+                    attention: raised.attention,
+                    approval_request: raised.shown_request(),
+                    ..report.clone()
                 };
                 prompt.episode = PromptEpisode::Open {
                     prompt: shown,
@@ -363,11 +429,7 @@ impl TerminalReplay {
             .as_ref()
             .zip(self.report_causality.as_ref())
             .is_some_and(|(incoming, current)| incoming.sequence < current.sequence);
-        if !overtaken
-            || !asks(report.attention)
-            || report.approval_request.is_none()
-            || self.program_state().is_none()
-        {
+        if !overtaken || !asks(report.attention) || self.program_state().is_none() {
             return Ok(AgentStateReportFold::NoOp);
         }
         self.provider_prompt.wait(prompt_of(&report), None);
@@ -441,29 +503,40 @@ impl TerminalReplay {
         let over_background_work = self.asked_over_background_work();
         let same_dialog = blocked && !dialog_closed;
         self.provider_prompt.follow_dialog(blocked, now);
-        if same_dialog && self.provider_prompt.is_shown_by(status) {
+        if self.agent_startup_gate().is_some()
+            || (same_dialog && self.provider_prompt.shown_by(status).is_some())
+        {
             return Ok(None);
         }
+        let waiting = self
+            .provider_prompt
+            .waiting
+            .last()
+            .map(|waiting| waiting.prompt.attention);
         let shown = blocked
             .then(|| self.provider_prompt.take_shown_by(status))
             .flatten();
         let stands =
             same_dialog && shown.is_none() && self.provider_prompt.is_open_for_another_dialog();
         let mut published = None;
-        if !stands && self.has_open_provider_prompt() && self.agent_startup_gate().is_none() {
+        if !stands && self.has_open_provider_prompt() {
             self.provider_prompt.episode = PromptEpisode::Left;
             published =
                 self.fold_past_prompt(AgentRuntimeActivity::Working, over_background_work, now)?;
         }
-        let Some(prompt) = shown else {
+        // A dialog no waiting prompt is shown by needs the person as well.
+        let Some(raised) = shown.clone().or_else(|| {
+            waiting
+                .filter(|_| blocked)
+                .map(|asked| ReportedPrompt::of_another(status, asked))
+        }) else {
             return Ok(published);
         };
-        let raised = self.fold_prompt(&prompt, now)?;
         self.provider_prompt.episode = PromptEpisode::Open {
-            prompt: Some(prompt),
+            prompt: shown,
             over_background_work,
         };
-        Ok(raised.or(published))
+        Ok(self.fold_prompt(&raised, now)?.or(published))
     }
 
     /// Folds the running provider into a wait for `prompt`.
@@ -483,7 +556,7 @@ impl TerminalReplay {
         };
         self.fold_agent_runtime_observation_with_request(
             waits,
-            prompt.approval_request.as_ref(),
+            AskedRequest::Is(prompt.shown_request().as_ref()),
             false,
             false,
             now,

@@ -164,10 +164,21 @@ function renderCard(
 		problem.setAttribute("role", "alert");
 		item.append(problem);
 	}
+	const choices = CARD_CHOICES.filter((choice) =>
+		approval.request.choices.includes(choice),
+	);
+	if (choices.length === 0)
+		item.append(
+			element("p", "needs-you__elsewhere", t("chat.approval.inTerminal")),
+		);
 	const buttons = element("div", "needs-you__actions");
-	open.classList.add("needs-you__action--aside");
+	open.classList.add(
+		choices.length > 0
+			? "needs-you__action--aside"
+			: "needs-you__action--primary",
+	);
 	buttons.append(open);
-	for (const choice of CARD_CHOICES) {
+	for (const choice of choices) {
 		const button = element(
 			"button",
 			choice === "approve"

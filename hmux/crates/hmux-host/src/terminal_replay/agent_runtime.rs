@@ -204,6 +204,20 @@ pub enum ProgramStatusRead {
     Unsettled,
 }
 
+/// The person's answer to an attention, from outside the terminal.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttentionResponse {
+    /// The attention they read.
+    pub expected_attention_id: String,
+    /// The key to write (W3C `KeyboardEvent` `key`), if it is a single one
+    /// pressed alone. An approval takes no other.
+    pub key: Option<String>,
+}
+
+/// How long the program must have written nothing before an approval's answer
+/// on a read that is not settled.
+const ANSWER_QUIET: Duration = Duration::from_millis(250);
+
 /// What an accepted Enter answered, which decides what proves it was taken
 /// up. Ordered by how much that takes: a later submit never shortens the
 /// wait of an earlier one nothing has acknowledged.
@@ -737,25 +751,45 @@ impl TerminalReplay {
         }
     }
 
-    /// Whether an attention response for `expected_attention_id` may be
-    /// written now: that attention is still the current one, no key input
-    /// reached the PTY since it was raised, and an approval's dialog is the
-    /// one its request names (`shows_its_request`), so the keys answer what
-    /// the person read. The caller checks under the serialized PTY writer,
-    /// with the program's readable output applied, so nothing can interleave
-    /// before the first byte.
+    /// Whether `response` may be written now: the attention it names is still
+    /// the current one, no key input reached the PTY since it was raised, and
+    /// an approval's key goes to the dialog of the request the person read
+    /// (`takes_answer`). The caller checks under the serialized PTY writer, so
+    /// nothing can interleave before the first byte. An approval also needs
+    /// the program's output applied: a settled read, or, where the Host can
+    /// not settle, a program that wrote nothing for `ANSWER_QUIET`.
     /// Only a provider's own attention takes a response: a terminal dialog
     /// nothing reported has no answer the Host could write.
     #[must_use]
-    pub fn attention_response_admitted(&self, expected_attention_id: &str) -> bool {
-        !self.attention_input_since_raised
+    pub fn attention_response_admitted(
+        &self,
+        response: &AttentionResponse,
+        read: ProgramStatusRead,
+        now: Instant,
+    ) -> bool {
+        let is_current = !self.attention_input_since_raised
             && self.agent_runtime_state.as_ref().is_some_and(|state| {
                 state.lifecycle == AgentRuntimeLifecycle::Running
                     && state.attention != AgentRuntimeAttention::None
-                    && state.attention_id.as_deref() == Some(expected_attention_id)
-                    && (state.attention != AgentRuntimeAttention::ApprovalRequired
-                        || self.shows_its_request())
-            })
+                    && state.attention_id.as_deref() == Some(&*response.expected_attention_id)
+            });
+        let output_applied = read == ProgramStatusRead::Settled
+            || self
+                .last_output_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= ANSWER_QUIET);
+        is_current
+            && (self.observed_attention() != AgentRuntimeAttention::ApprovalRequired
+                || (output_applied
+                    && response
+                        .key
+                        .as_deref()
+                        .is_some_and(|key| self.takes_answer(key))))
+    }
+
+    fn observed_attention(&self) -> AgentRuntimeAttention {
+        self.agent_runtime_state
+            .as_ref()
+            .map_or(AgentRuntimeAttention::None, |state| state.attention)
     }
 
     /// Whether a bare Escape reached a provider-reported working turn that no

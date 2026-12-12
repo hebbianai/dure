@@ -1,6 +1,7 @@
 mod agent_identity;
 mod agent_progress;
 mod agent_runtime;
+mod approval_dialog;
 mod canonical_snapshot;
 mod causal_reports;
 mod choice_keys;
@@ -30,6 +31,7 @@ mod process_load;
 mod program_status;
 mod provider_prompt;
 mod reported_prompt;
+mod synchronized_update;
 mod terminal_core;
 mod terminal_dialog;
 #[cfg(feature = "ghostty-core")]
@@ -53,7 +55,7 @@ use crate::local_protocol::{
 };
 pub use agent_identity::AgentIdentityObservation;
 pub use agent_runtime::{
-    AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation,
+    AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation, AttentionResponse,
     ControllerDraftEdit, ProgramStatusRead, SubmitWrite,
 };
 use agent_runtime::{ControllerDraft, PendingControllerInput, SubmittedInput};
@@ -64,7 +66,7 @@ pub use execution_location::ExecutionLocationObservation;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
-use provider_prompt::ProviderPrompt;
+use provider_prompt::{AskedRequest, ProviderPrompt};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use terminal_dialog::SignInConfirmation;
 
@@ -570,6 +572,9 @@ pub struct TerminalReplay {
     agent_runtime_changed_at: Option<Instant>,
     agent_progress: agent_progress::ProgressTracker,
     program_status: program_status::ProgramStatus,
+    synchronized_update: synchronized_update::SynchronizedUpdate,
+    /// When the Host last read output of the program.
+    last_output_at: Option<Instant>,
     working_deadline: Option<WorkingDeadline>,
     pending_turn_completion: Option<PendingTurnCompletion>,
     accepted_turn_completion_id_order: VecDeque<String>,
@@ -947,6 +952,8 @@ impl TerminalReplay {
             agent_runtime_changed_at: None,
             agent_progress: Default::default(),
             program_status: Default::default(),
+            synchronized_update: Default::default(),
+            last_output_at: None,
             working_deadline: None,
             pending_turn_completion: None,
             accepted_turn_completion_id_order: VecDeque::new(),
@@ -1004,6 +1011,8 @@ impl TerminalReplay {
             agent_runtime_changed_at: None,
             agent_progress: Default::default(),
             program_status: Default::default(),
+            synchronized_update: Default::default(),
+            last_output_at: None,
             working_deadline: None,
             pending_turn_completion: None,
             accepted_turn_completion_id_order: VecDeque::new(),
@@ -1162,6 +1171,8 @@ impl TerminalReplay {
             })
         }));
         let program_status = self.program_status.ingest(bytes, received_at);
+        self.synchronized_update.ingest(bytes);
+        self.last_output_at = Some(received_at);
         #[cfg(feature = "ghostty-core")]
         let state_changed = presentation_changed || !terminal_events.is_empty();
         #[cfg(not(feature = "ghostty-core"))]
@@ -1835,10 +1846,18 @@ impl TerminalReplay {
         } else {
             SignInConfirmation::Closed
         };
+        // Where the program decides, a prompt it shows no request for has
+        // none.
+        let asked = match seen.approval_request.as_ref() {
+            None if prompt_shown.is_none() || seen.attention == AgentRuntimeAttention::None => {
+                AskedRequest::Continued
+            }
+            request => AskedRequest::Is(request),
+        };
         let projection = self
             .fold_agent_runtime_observation_with_request(
                 observation,
-                seen.approval_request.as_ref(),
+                asked,
                 arrival.counts_turn(&report),
                 acknowledges_input,
                 now,
@@ -2167,22 +2186,21 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.fold_agent_runtime_observation_with_request(
             observation,
-            None,
+            AskedRequest::Continued,
             turn_completed,
             acknowledges_input,
             now,
         )
     }
 
-    /// Folds one observation, with the approval request its provider report
-    /// carried. A report without one keeps the request of the approval it
-    /// continues; a reported request while one is pending is a new prompt, so
-    /// it gets a new attention identity and an answer prepared for the old
+    /// Folds one observation, with what is known of the request it asks. A
+    /// request that replaces a pending one, or leaves none, is a new prompt,
+    /// so it gets a new attention identity and an answer prepared for the old
     /// one refuses.
     fn fold_agent_runtime_observation_with_request(
         &mut self,
         observation: AgentRuntimeObservation,
-        reported_request: Option<&crate::local_protocol::AgentApprovalRequest>,
+        asked: AskedRequest<'_>,
         turn_completed: bool,
         acknowledges_input: bool,
         now: Instant,
@@ -2193,10 +2211,12 @@ impl TerminalReplay {
             .as_ref()
             .filter(|current| current.attention == observation.attention);
         let approval_request = match observation.attention {
-            AgentRuntimeAttention::ApprovalRequired => reported_request
-                .cloned()
-                .map(Box::new)
-                .or_else(|| continued.and_then(|current| current.approval_request.clone())),
+            AgentRuntimeAttention::ApprovalRequired => match asked {
+                AskedRequest::Is(request) => request.cloned().map(Box::new),
+                AskedRequest::Continued => {
+                    continued.and_then(|current| current.approval_request.clone())
+                }
+            },
             _ => None,
         };
         // A failure belongs to the error episode it arrived with: the
@@ -2217,7 +2237,7 @@ impl TerminalReplay {
         // reads the same as the last (the same command run twice). Only a
         // report without content, such as the provider's own notice of the
         // prompt it already described, continues the pending approval.
-        let replaces_request = reported_request.is_some()
+        let replaces_request = matches!(asked, AskedRequest::Is(_))
             && continued.is_some_and(|current| current.approval_request.is_some());
         let unchanged = self.agent_runtime_state.as_ref().is_some_and(|current| {
             current.lifecycle == observation.lifecycle
