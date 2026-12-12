@@ -135,6 +135,15 @@ function projectStandaloneHmuxParams(
   return next;
 }
 
+/** A replacement: the pane's shell goes on in `target`, opened in `cwd`. */
+export function projectStandaloneHmuxReplacementParams(
+  current: Record<string, unknown>,
+  target: { sessionId: string; workspaceId: string },
+  cwd: string,
+): Record<string, unknown> {
+  return projectStandaloneHmuxParams(current, target, cwd, replacePaneBinding);
+}
+
 /** An explicit attach: the pane shows an unrelated Session. */
 export function projectStandaloneHmuxAttachParams(
   current: Record<string, unknown>,

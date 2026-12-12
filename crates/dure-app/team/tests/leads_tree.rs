@@ -8,7 +8,7 @@ use dure_team::home::{HomeAgent, HomeRefusal, chain};
 use dure_team::host::{Command, HostFacts, Refusal, Reply};
 use dure_team::id::PrincipalId;
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::{DenyReason, MAX_MANAGERS};
+use dure_team::policy::{Attested, DenyReason, MAX_MANAGERS};
 use support::world::{HARBOR, NOW, World, agent, caller_at, conversation, org};
 
 /// Harbor with `lead` managing `reviewer`, which manages `checker`, all
@@ -313,7 +313,7 @@ fn only_a_member_on_a_device_of_the_organization_registers_an_agent() {
     let unattested = dure_team::host::Caller {
         context: dure_team::policy::Context {
             now_ms: NOW,
-            attested: false,
+            attested: Attested::No,
         },
         ..caller_at("prn-theo", "home-theo")
     };
@@ -466,12 +466,8 @@ fn an_agent_is_never_known_without_the_agents_above_it() {
     assert_eq!(world.host.managers(&helper), vec![lead]);
 }
 
-fn open(id: &str, with: &PrincipalId) -> Command {
-    Command::OpenDm {
-        id: conversation(id),
-        with: with.clone(),
-        via: conversation("plans"),
-    }
+fn open(world: &mut World, person: &str, id: &str, with: &PrincipalId) -> Result<Reply, Refusal> {
+    world.open_dm(person, id, with, "plans")
 }
 
 fn opened(id: &str) -> Result<Reply, Refusal> {
@@ -508,7 +504,7 @@ fn an_owner_s_direct_conversation_with_a_managed_agent_delivers() {
         .run("prn-mina", seat(&checker, true))
         .expect("seated with its chain");
     assert_eq!(
-        world.run("prn-mina", open("dm-checker", &checker)),
+        open(&mut world, "prn-mina", "dm-checker", &checker),
         opened("dm-checker")
     );
 
@@ -549,7 +545,13 @@ fn an_owner_s_direct_conversation_with_a_managed_agent_delivers() {
     let answered = world
         .link("prn-mina")
         .as_agent(&agent("checker"), &answer, NOW);
-    assert_eq!(answered, Ok(Reply::Posted { seq: seq + 1 }));
+    assert_eq!(
+        answered,
+        Ok(Reply::Posted {
+            seq: seq + 1,
+            not_delivered: Vec::new(),
+        })
+    );
     assert!(reached(&world, seq + 1, "dm-checker").is_empty());
 
     // A manager seated there is not reached through it: a direct
@@ -559,7 +561,10 @@ fn an_owner_s_direct_conversation_with_a_managed_agent_delivers() {
     let party = world.message("dm-checker", None, "checker, again", &[&checker]);
     assert_eq!(
         world.run("prn-mina", party),
-        Ok(Reply::Posted { seq: seq + 2 })
+        Ok(Reply::Posted {
+            seq: seq + 2,
+            not_delivered: Vec::new(),
+        })
     );
 }
 
@@ -574,14 +579,12 @@ fn a_direct_conversation_with_a_manager_is_never_the_one_it_sits_in_for_another(
     world
         .run("prn-mina", seat(&checker, true))
         .expect("seated with its chain");
-    world
-        .run("prn-mina", open("dm-checker", &checker))
-        .expect("opened");
+    open(&mut world, "prn-mina", "dm-checker", &checker).expect("opened");
 
     // The lead sits in the checker's conversation as a manager. Mina's own
     // conversation with the lead is another one, with the lead as a party.
     assert_eq!(
-        world.run("prn-mina", open("dm-lead", &lead)),
+        open(&mut world, "prn-mina", "dm-lead", &lead),
         opened("dm-lead")
     );
     let dm = world
@@ -595,11 +598,11 @@ fn a_direct_conversation_with_a_manager_is_never_the_one_it_sits_in_for_another(
     );
     // Each is found again by its own pair.
     assert_eq!(
-        world.run("prn-mina", open("dm-again", &checker)),
+        open(&mut world, "prn-mina", "dm-again", &checker),
         opened("dm-checker")
     );
     assert_eq!(
-        world.run("prn-mina", open("dm-again", &lead)),
+        open(&mut world, "prn-mina", "dm-again", &lead),
         opened("dm-lead")
     );
 
@@ -625,9 +628,7 @@ fn opening_a_direct_conversation_again_seats_whoever_manages_the_agent_now() {
     world
         .run("prn-mina", seat(&checker, true))
         .expect("seated with its chain");
-    world
-        .run("prn-mina", open("dm-checker", &checker))
-        .expect("opened");
+    open(&mut world, "prn-mina", "dm-checker", &checker).expect("opened");
     assert_eq!(seats_in(&world, "dm-checker"), 3);
 
     // The lead gets a manager of its own, and the backend publishes the
@@ -653,7 +654,7 @@ fn opening_a_direct_conversation_again_seats_whoever_manages_the_agent_now() {
 
     // Opening the conversation again seats whoever manages it now.
     assert_eq!(
-        world.run("prn-mina", open("dm-again", &checker)),
+        open(&mut world, "prn-mina", "dm-again", &checker),
         opened("dm-checker")
     );
     assert_eq!(seats_in(&world, "dm-checker"), 4);

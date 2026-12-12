@@ -41,6 +41,8 @@ export const commonEnglishTranslations = {
 	"common.copy": "Copy",
 	"common.copyCode": "Copy code",
 	"common.copyToClipboardFailed": "Could not copy to the clipboard",
+	"common.copyErrorDetails": "Copy error details",
+	"common.viewErrorDetails": "View error details",
 	"common.default": "Default",
 	"common.delegateTask": "Delegate task",
 	"common.deleteAgent": "Delete agent",

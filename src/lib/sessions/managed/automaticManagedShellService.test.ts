@@ -10,18 +10,23 @@ import { resetManagedControlPlaneObservationForTest } from "@/lib/sessions/manag
 import {
 	clearHmuxPaneHealth,
 	getHmuxPaneHealth,
+	publishHmuxPaneHealthObservation,
 } from "@/lib/terminal/hmuxPaneHealthStore";
 import {
 	hmuxManagedBinding,
 	hmuxStandaloneBinding,
 } from "@/lib/terminal/terminalBinding";
+import {
+	beginPaneActionProgress,
+	paneActionPending,
+} from "@/lib/workspace/pane/paneActionRegistry";
 import { useStore } from "@/store";
 import { stopFenceFixture } from "@/test/agentFixtures";
 
 const mocks = vi.hoisted(() => ({
 	inspectSessionsExact: vi.fn(),
-	inspectStandaloneRecovery: vi.fn(),
-	executeStandaloneRecovery: vi.fn(),
+	restoreStandaloneShell: vi.fn(),
+	standaloneShellPane: { readParameters: () => undefined, persistParameters: () => {} },
 	upgradeManagedShell: vi.fn(),
 	promote: vi.fn(),
 	sweep: vi.fn(),
@@ -49,9 +54,9 @@ vi.mock("@/lib/workspace/desktop/desktopVisibilityLease", () => ({
 	}),
 }));
 
-vi.mock("@/lib/hmux/standalone/standaloneHmuxRecovery", () => ({
-	inspectStandaloneHmuxRecovery: mocks.inspectStandaloneRecovery,
-	executeStandaloneHmuxRecovery: mocks.executeStandaloneRecovery,
+vi.mock("@/lib/hmux/standalone/standaloneShellRestore", () => ({
+	restoreStandaloneShell: mocks.restoreStandaloneShell,
+	standaloneShellPaneById: async () => mocks.standaloneShellPane,
 }));
 
 vi.mock("@/lib/hmux/managed/managedHmuxShellUpgrade", () => ({
@@ -261,6 +266,14 @@ describe("automatic managed shell service", () => {
 			["while the app was attached to it", { [binding.sessionId]: null }],
 		])("restarts without a click %s", async (_when, sessionAgent) => {
 			useStore.setState({ sessionAgent });
+			const paneHealthId = "desktop-1:term:managed-shell-source";
+			let duringRestart: string | undefined;
+			mocks.upgradeManagedShell.mockImplementation(
+				async (_params, claim: () => Promise<boolean>) => {
+					duringRestart = getHmuxPaneHealth(paneHealthId)?.state;
+					return (await claim()) ? { upgrade: { outcome: "rehosted" } } : null;
+				},
+			);
 
 			await runOnePass();
 
@@ -276,9 +289,26 @@ describe("automatic managed shell service", () => {
 			await expect(
 				mocks.upgradeManagedShell.mock.results[0]?.value,
 			).resolves.toEqual({ upgrade: { outcome: "rehosted" } });
-			expect(
-				getHmuxPaneHealth("desktop-1:term:managed-shell-source")?.state,
-			).toBe("recovering");
+			expect(duringRestart).toBe("recovering");
+			expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+		});
+
+		it("keeps the pane's own health when its Host turns out to be back", async () => {
+			const paneHealthId = "desktop-1:term:managed-shell-source";
+			publishHmuxPaneHealthObservation(paneHealthId, {
+				kind: "frame_presented",
+				terminalEpoch: "managed-shell-source-epoch",
+				sequence: "7",
+			});
+			mocks.upgradeManagedShell.mockResolvedValue(null);
+
+			await runOnePass();
+
+			expect(mocks.upgradeManagedShell).toHaveBeenCalledOnce();
+			expect(getHmuxPaneHealth(paneHealthId)).toMatchObject({
+				state: "live",
+				presentedSequence: "7",
+			});
 		});
 
 		it("stays as it is when a provider ran in it", async () => {
@@ -293,45 +323,90 @@ describe("automatic managed shell service", () => {
 		});
 	});
 
-	it("recovers a visible reboot-stale standalone pane without a click", async () => {
-		mocks.visibleDesktopIds.add("desktop-1");
-		mocks.inspectSessionsExact.mockResolvedValue([
-			{
-				outcome: "found",
-				session: sourceSession({
-					lifecycle: "unavailable",
-					health: "stale_transport",
-					hostProcessAlive: false,
-					inputAllowed: false,
-					detachOnly: true,
-				}),
-			},
-		]);
-		const inspection = {
-			source: {
-				desktopId: "desktop-1",
-				panelId: "term:source-session",
-				sessionId: source.sessionId,
-				workspaceId: source.workspaceId,
-			},
-			plan: { action: "restore_plain_shell_with_current_build" },
-		};
-		mocks.inspectStandaloneRecovery.mockResolvedValue(inspection);
-		mocks.executeStandaloneRecovery.mockResolvedValue({
-			pane: { sessionId: "replacement-session" },
+	describe("a visible standalone shell whose Host is gone", () => {
+		const paneHealthId = "desktop-1:term:source-session";
+
+		beforeEach(() => {
+			mocks.visibleDesktopIds.add("desktop-1");
+			mocks.inspectSessionsExact.mockResolvedValue([
+				{
+					outcome: "found",
+					session: sourceSession({
+						lifecycle: "unavailable",
+						health: "stale_transport",
+						hostProcessAlive: false,
+						inputAllowed: false,
+						detachOnly: true,
+					}),
+				},
+			]);
 		});
 
-		const dispose = installAutomaticManagedShellService();
-		await vi.advanceTimersByTimeAsync(2_300);
-		dispose();
+		async function runOnePass() {
+			const dispose = installAutomaticManagedShellService();
+			await vi.advanceTimersByTimeAsync(2_300);
+			dispose();
+		}
 
-		expect(mocks.inspectStandaloneRecovery).toHaveBeenCalledWith(
-			"term:source-session",
-		);
-		expect(mocks.executeStandaloneRecovery).toHaveBeenCalledWith(inspection);
-		expect(getHmuxPaneHealth("desktop-1:term:source-session")?.state).toBe(
-			"recovering",
-		);
+		it("comes back without a click, as the pane's one replacement", async () => {
+			let replacingWhileRestoring = false;
+			let duringRestore: string | undefined;
+			mocks.restoreStandaloneShell.mockImplementation(async () => {
+				duringRestore = getHmuxPaneHealth(paneHealthId)?.state;
+				replacingWhileRestoring = paneActionPending(
+					"term:source-session",
+					"rehost",
+				);
+				return "restored";
+			});
+
+			await runOnePass();
+
+			expect(mocks.restoreStandaloneShell).toHaveBeenCalledExactlyOnceWith(
+				mocks.standaloneShellPane,
+				source,
+			);
+			// Its own fresh-shell recovery and its Rehost wait for this one.
+			expect(replacingWhileRestoring).toBe(true);
+			expect(paneActionPending("term:source-session", "rehost")).toBe(false);
+			expect(duringRestore).toBe("recovering");
+			expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+		});
+
+		it("stays as it is when an agent ran in it", async () => {
+			useStore.setState({ sessionAgent: { [source.sessionId]: "claude" } });
+
+			await runOnePass();
+
+			expect(mocks.restoreStandaloneShell).not.toHaveBeenCalled();
+			expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+		});
+
+		it("leaves the shell to a Rehost already running in its pane", async () => {
+			const finish = beginPaneActionProgress("term:source-session", "rehost");
+			try {
+				await runOnePass();
+			} finally {
+				finish();
+			}
+
+			expect(mocks.restoreStandaloneShell).not.toHaveBeenCalled();
+			expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+		});
+
+		it("says the connection failed and tries again later when it can't come back", async () => {
+			mocks.restoreStandaloneShell.mockRejectedValue(new Error("create failed"));
+			const dispose = installAutomaticManagedShellService();
+			await vi.advanceTimersByTimeAsync(2_300);
+			expect(getHmuxPaneHealth(paneHealthId)).toMatchObject({
+				state: "error",
+				reason: "automatic_standalone_recovery_failed",
+			});
+			await vi.advanceTimersByTimeAsync(20_000);
+			dispose();
+
+			expect(mocks.restoreStandaloneShell).toHaveBeenCalledTimes(2);
+		});
 	});
 
 	it("promotes after dwell, journals the layout, then retires the exact source", async () => {

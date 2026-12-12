@@ -6,7 +6,8 @@ use hmux_runtime_contract::{
     TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
 };
 use hmux_session_protocol::{FrameBody, FrameCodec, SessionFence};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex};
@@ -16,37 +17,37 @@ pub const EVENT: &str = "hub://terminal-widths";
 const MAX_PENDING_RESIZES: usize = 32;
 const MAX_OBSERVED_FRAME_BYTES: usize = hmux_session_protocol::DEFAULT_MAX_FRAME_BYTES;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Route {
-    pub source: &'static str,
+    pub source: Cow<'static, str>,
     pub host_id: String,
 }
 
 impl Route {
     pub fn local() -> Self {
         Self {
-            source: "local",
+            source: Cow::Borrowed("local"),
             host_id: "local".into(),
         }
     }
 
     pub fn remote(host_id: String) -> Self {
         Self {
-            source: "ssh",
+            source: Cow::Borrowed("ssh"),
             host_id,
         }
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Observation {
     pub route: Route,
     pub fence: SessionFence,
     pub columns: u32,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub generation: String,
@@ -106,7 +107,7 @@ impl TerminalWidths {
         self.snapshot_locked(&self.state.lock().unwrap_or_else(|error| error.into_inner()))
     }
 
-    fn update(&self, id: u64, observation: Option<Observation>) {
+    pub(crate) fn update(&self, id: u64, observation: Option<Observation>) {
         let snapshot = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.observations.get(&id) == observation.as_ref() {
@@ -371,7 +372,7 @@ pub fn copy_observed(
 
 #[cfg(test)]
 #[path = "terminal_width_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(all(test, unix))]
 #[path = "terminal_width_native_tests.rs"]

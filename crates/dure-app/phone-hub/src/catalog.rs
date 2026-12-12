@@ -91,42 +91,6 @@ pub fn entry_from(
     }
 }
 
-/// A remote host's session. Its conversation is not served yet
-/// (`conversation.rs`), so the entry never offers one.
-#[must_use]
-pub fn remote_entry_from(
-    descriptor: &hmux_ssh_transport::RemoteCatalogSession,
-    box_id: &str,
-    box_label: &str,
-) -> HubCatalogEntry {
-    HubCatalogEntry {
-        session_id: descriptor.session_id.clone(),
-        session_name: descriptor.session_name.clone(),
-        display_title: None,
-        presentation: None,
-        workspace_id: descriptor.workspace_id.clone(),
-        session_class: serialized_name(&descriptor.session_class),
-        lifecycle: serialized_name(&descriptor.lifecycle),
-        provider_id: descriptor.provider_id.clone(),
-        runner_principal: descriptor.runner_principal.clone(),
-        runner_instance: descriptor.runner_instance.clone(),
-        channel_epoch: descriptor.channel_epoch.clone(),
-        host_instance_id: descriptor.host_instance_id.clone(),
-        terminal_epoch: descriptor.terminal_epoch.clone(),
-        capabilities: descriptor.capabilities.clone(),
-        launch_program: descriptor.launch_program.clone(),
-        conversation: false,
-        background_work: false,
-        approval_answer: false,
-        conversation_watch: false,
-        prompt_while_working: false,
-        // The remote catalog carries no failure capsule yet.
-        failure: None,
-        box_id: box_id.to_string(),
-        box_label: box_label.to_string(),
-    }
-}
-
 /// hmux 가 이 값에 붙인 직렬화 이름.
 ///
 /// 열거형을 JSON 으로 한 번 굽고 문자열을 꺼낸다. 우회처럼 보이지만 요점이
@@ -137,7 +101,8 @@ pub fn remote_entry_from(
 /// 문자열이 아닌 값이 나오면 — 열거형이 구조체 변종을 갖게 되면 — 그대로 JSON
 /// 표기를 쓴다. 그건 프로토콜이 바뀐 것이고 폰 쪽에서 모르는 값으로 보이는 편이,
 /// 여기서 조용히 빈 문자열이 되는 것보다 낫다.
-fn serialized_name<T: serde::Serialize>(value: &T) -> String {
+#[must_use]
+pub fn serialized_name<T: serde::Serialize>(value: &T) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(name)) => name,
         Ok(other) => other.to_string(),
@@ -148,58 +113,7 @@ fn serialized_name<T: serde::Serialize>(value: &T) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `SessionDescriptor` 는 `Deserialize` 가 아니라 구조체 리터럴로 만든다.
-    ///
-    /// 이게 오히려 낫다: 매니페스트에 필드가 하나 늘면 이 픽스처가 컴파일되지
-    /// 않고, 그때 위 허용 목록을 다시 보게 된다. JSON 픽스처였다면 새 필드는
-    /// 조용히 무시되고, 그 필드가 비밀이어도 아무도 묻지 않는다.
-    fn descriptor() -> SessionDescriptor {
-        SessionDescriptor {
-            launch_program: None,
-            schema_version: 1,
-            session_id: "standalone_abc".into(),
-            session_name: Some("feat/mobile".into()),
-            workspace_id: "workspace_1".into(),
-            session_class: hmux_client::SessionClass::Standalone,
-            lifecycle: hmux_client::SessionLifecycle::Ready,
-            provider_id: "claude-code".into(),
-            runtime_host: None,
-            worktree_alias: None,
-            branch: None,
-            runner_principal: "local-user".into(),
-            runner_instance: "runner_1".into(),
-            channel_epoch: "1".into(),
-            host_instance_id: "host_1".into(),
-            terminal_epoch: "terminal_1".into(),
-            output_seq: "0".into(),
-            host_build_version: "0.1.4".into(),
-            supported_protocol: hmux_client::VersionRange {
-                minimum: hmux_client::ProtocolVersion { major: 1, minor: 0 },
-                maximum: hmux_client::ProtocolVersion { major: 1, minor: 0 },
-            },
-            capabilities: vec!["live_output".into(), "screen_snapshot".into()],
-            retirement_policy: None,
-            host_process: hmux_client::ProcessDescriptor {
-                process_id: 4242,
-                start_marker: "4242-1".into(),
-            },
-            provider_process: hmux_client::ProcessDescriptor {
-                process_id: 4243,
-                start_marker: "4243-1".into(),
-            },
-            // 소켓 주소는 폰의 커널에서 아무 뜻도 없다. 나가지 않는 것을
-            // 아래 시험이 확인한다.
-            endpoint: hmux_client::EndpointDescriptor {
-                kind: hmux_client::EndpointKind::UnixSocket,
-                address: "/tmp/hmux/abc.sock".into(),
-            },
-            created_unix_ms: "1".into(),
-            lifecycle_changed_unix_ms: "1".into(),
-            exit: None,
-            failure: None,
-        }
-    }
+    use crate::test_hub::descriptor;
 
     /// A chat is offered only for a running managed agent this desktop can
     /// serve: an exited one would be refused, and a shell has no
@@ -328,6 +242,7 @@ mod tests {
             exit_code: Some(0),
             occurred_unix_ms: "1700000000000".into(),
             retry_posture: "manual".into(),
+            provider_diagnostic: None,
         });
         let entry = entry_from(&exited, "this-laptop", "이 노트북");
         assert_eq!(

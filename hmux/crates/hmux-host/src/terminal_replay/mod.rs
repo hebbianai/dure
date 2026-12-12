@@ -3,6 +3,7 @@ mod agent_progress;
 mod agent_runtime;
 mod canonical_snapshot;
 mod causal_reports;
+mod choice_keys;
 #[cfg(feature = "ghostty-core")]
 mod cold_history;
 #[cfg(feature = "ghostty-core")]
@@ -27,6 +28,7 @@ mod osc_scanner;
 mod person_wait;
 mod process_load;
 mod program_status;
+mod provider_prompt;
 mod terminal_core;
 mod terminal_dialog;
 #[cfg(feature = "ghostty-core")]
@@ -61,6 +63,7 @@ pub use execution_location::ExecutionLocationObservation;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
+use provider_prompt::ProviderPrompt;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use terminal_dialog::SignInConfirmation;
 
@@ -624,14 +627,15 @@ pub struct TerminalReplay {
     // on the wire: a new attention identity clears it. See
     // `attention_response_admitted`.
     attention_input_since_raised: bool,
-    // The question or approval prompt the provider last reported is still
-    // open. Host-owned and not on the wire: it follows the attention episode
-    // like the projected startup gate, except that a completed turn closes
-    // it. The projection keeps that episode's attention through the
+    // The question or approval prompt the provider last reported: open, left
+    // by key input the program's closed dialog showed answered it, or
+    // closed. Host-owned and not on the wire: it follows the attention
+    // episode like the projected startup gate, except that a completed turn
+    // closes it. The projection keeps that episode's attention through the
     // completion unless key input since it was raised may have answered it,
     // but the turn could only end once its prompt was answered or dismissed.
-    // See `has_open_provider_prompt`.
-    provider_prompt_open: bool,
+    // See `provider_prompt`.
+    provider_prompt: ProviderPrompt,
     // The confirmation the provider shows once it signed in, which its
     // program status does not report as a dialog. Host-owned and not on the
     // wire: while it holds the keys (`terminal_dialog_open`), the published
@@ -961,7 +965,7 @@ impl TerminalReplay {
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
             attention_input_since_raised: false,
-            provider_prompt_open: false,
+            provider_prompt: ProviderPrompt::Closed,
             sign_in_confirmation: SignInConfirmation::Closed,
             limits,
         })
@@ -1017,7 +1021,7 @@ impl TerminalReplay {
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
             attention_input_since_raised: false,
-            provider_prompt_open: false,
+            provider_prompt: ProviderPrompt::Closed,
             sign_in_confirmation: SignInConfirmation::Closed,
             limits,
         })
@@ -1163,9 +1167,12 @@ impl TerminalReplay {
         self.pending_output_geometry = None;
         self.output_seq = output_seq;
         self.retained.push(delta.clone());
+        if presentation_changed {
+            self.line_view.program_drew();
+        }
         let line_changed = self.read_person_line(received_at);
         let agent_runtime_state = if program_status.records_changed {
-            self.program_status_changed(received_at)?
+            self.program_status_changed(program_status.dialog_closed, received_at)?
         } else if line_changed {
             self.republish_presentation(received_at)?
         } else {
@@ -1570,9 +1577,10 @@ impl TerminalReplay {
     /// expressed as a plain observation: exited epochs drop the report before
     /// any observation exists, lifecycle is never changed by a report, a
     /// `none` attention preserves the current attention episode unless the
-    /// turn ended after key input that may have answered it, and
-    /// `turn_completed` bypasses no-op suppression so completion counts
-    /// always reach subscribers.
+    /// turn ended after key input that may have answered it, background work
+    /// alone never ends a limit or a sign-in, and `turn_completed`
+    /// bypasses no-op suppression so completion counts always reach
+    /// subscribers.
     pub fn apply_agent_state_report(
         &mut self,
         report: AgentStateReportObservation,
@@ -1698,7 +1706,7 @@ impl TerminalReplay {
                 // A completed turn is past any question or approval it
                 // asked, and any confirmation. Its projected gate ends when
                 // the completion settles.
-                self.provider_prompt_open = false;
+                self.provider_prompt = ProviderPrompt::Closed;
                 self.sign_in_confirmation = SignInConfirmation::Closed;
                 return Ok(
                     input_projection.map_or(AgentStateReportFold::NoOp, |projection| {
@@ -1717,8 +1725,18 @@ impl TerminalReplay {
         // attention episode: providers whose idle notifications carry no
         // attention detail must not churn or duplicate attention identities.
         // A working report legitimately ends the episode because non-none
-        // attention always implies waiting.
-        let activity = report.projected_activity();
+        // attention always implies waiting. Background work alone does not
+        // end a limit or a sign-in: a subagent's tool call, or a stop that
+        // leaves tasks running, cannot get past the login that stopped the
+        // foreground, so the episode stands, waiting, as an idle report keeps
+        // it. After any other failure that work still runs and is busy work,
+        // and an approval or a question may be its own, which its next
+        // report answers.
+        let activity = if report.reports_only_background_work() && self.stopped_on_its_login() {
+            AgentRuntimeActivity::Waiting
+        } else {
+            report.projected_activity()
+        };
         // The provider moved past the gate it is stopped at: that ends the
         // episode an idle report would keep. A sign-in at no gate changes
         // nothing here (`signs_in_at_no_gate`).
@@ -1743,8 +1761,10 @@ impl TerminalReplay {
         };
         // An ended turn's report grants a ready prompt. Background work seen
         // later keeps that grant but never makes one: it cannot tell whether
-        // a foreground turn started meanwhile.
-        let background_work = report.background_work
+        // a foreground turn started meanwhile. It is projected only beside
+        // working, so a standing episode does not carry it.
+        let background_work = activity == AgentRuntimeActivity::Working
+            && report.background_work
             && (report.activity == AgentRuntimeActivity::Waiting
                 || self
                     .agent_runtime_state
@@ -1788,12 +1808,11 @@ impl TerminalReplay {
         // foreground report that moves on, a completed turn, or the person's
         // answer settling closes it.
         let previous_sign_in_confirmation = self.sign_in_confirmation;
-        let reports_only_background_work = report.background_work && !report.turn_completed;
         self.sign_in_confirmation = if report.resolved_startup_gate.is_some()
             && lifecycle == AgentRuntimeLifecycle::Running
         {
             SignInConfirmation::Open
-        } else if keeps_attention_episode || reports_only_background_work {
+        } else if keeps_attention_episode || report.reports_only_background_work() {
             previous_sign_in_confirmation
         } else {
             SignInConfirmation::Closed
@@ -1814,12 +1833,11 @@ impl TerminalReplay {
             self.remember_report_causality(&report);
         }
         // A question or approval opens a prompt; the episode's idle reports
-        // keep it open, and every other report, a completion included, means
-        // the provider moved past it.
-        self.provider_prompt_open = matches!(
-            report.attention,
-            AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired
-        ) || (keeps_attention_episode && self.provider_prompt_open);
+        // keep it, and every other report, a completion included, means the
+        // provider moved past it.
+        self.provider_prompt = self
+            .provider_prompt
+            .after_report(report.attention, keeps_attention_episode);
         // Every later report supersedes a pending candidate, even when its
         // activity is unchanged. Retire only after the fallible fold succeeds.
         self.retire_pending_turn_completion();
@@ -1909,10 +1927,11 @@ impl TerminalReplay {
             return Ok(Some(projection));
         }
         // The person's line read once the program drew the last key, which
-        // may end a draft whose keys put nothing there. A dialog the program
-        // reports open, or prompts unsent text holds, is raised once its
-        // grace is up.
+        // may end a draft whose keys put nothing there, or whose text the
+        // program took off the line. A dialog the program reports open, or
+        // prompts unsent text holds, is raised once its grace is up.
         self.read_person_line(now);
+        self.end_counted_draft_gone_from_line(now);
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
         }

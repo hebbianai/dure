@@ -38,6 +38,8 @@ export const common: Record<string, string> = {
 	"common.copy": "Copiar",
 	"common.copyCode": "Copiar código",
 	"common.copyToClipboardFailed": "No se pudo copiar al portapapeles",
+	"common.copyErrorDetails": "Copiar detalles del error",
+	"common.viewErrorDetails": "Ver detalles del error",
 	"common.default": "Predeterminado",
 	"common.delegateTask": "Delegar tarea",
 	"common.deleteAgent": "Eliminar agente",

@@ -773,14 +773,15 @@ mod permission_tests {
             None,
         );
         let plan = registry
-            .session_launch_plan(
-                &dure_app::ProviderIdV1::new("claude").unwrap(),
-                &ProviderPermissionModeV1::Default,
-                None,
-                Some(&AgentSpawnEffortSelectionV1::parse("ultracode").unwrap()),
-                None,
-                MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-            )
+            .session_launch_plan(dure_app::AgentProviderSessionLaunchRequestV1 {
+                provider_id: &dure_app::ProviderIdV1::new("claude").unwrap(),
+                permission_mode: &ProviderPermissionModeV1::Default,
+                model: None,
+                effort: Some(&AgentSpawnEffortSelectionV1::parse("ultracode").unwrap()),
+                provider_conversation_ref: None,
+                conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                account_moved: false,
+            })
             .unwrap()
             .unwrap();
         let profile = root.path().join("accounts/claude-work");

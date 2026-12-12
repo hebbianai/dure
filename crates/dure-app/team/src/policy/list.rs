@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::id::{Action, PrincipalId, ResourceId};
+use crate::id::{Action, PrincipalId, ResourceId, RoleName};
 use crate::policy::authorize::{AccessRequest, Actor, Context, Decision, authorize, earliest};
 use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
 use crate::policy::relation::Subject;
@@ -17,6 +17,11 @@ use crate::resource::{ResourceRef, Scope};
 
 /// The most items one page holds.
 pub const MAX_PAGE: usize = 200;
+/// The most candidates one page of objects passes over to find its items.
+/// A candidate is passed over when the actor holds a row there that does not
+/// give them the action now: one that ran out, or an agent's seat where its
+/// owner, or who it works for, has no place.
+pub const MAX_LIST_PASSED: usize = 1_000;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PageRequest<T> {
@@ -34,8 +39,12 @@ impl<T> PageRequest<T> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Page<T, C> {
     pub items: Vec<T>,
-    /// Where the next page starts, when more candidates may follow. A page
-    /// can hold fewer items than its limit, or none, and still have a next.
+    /// Where the next page starts, when more may follow. A page can hold
+    /// fewer items than its limit and still have a next.
+    ///
+    /// For objects it is this page's last item: something its reader may
+    /// list. It is never a candidate that was passed over, which would
+    /// tell its reader of something they may not list.
     pub next: Option<C>,
     /// The earliest expiry among the answers this page rests on. A cached
     /// page is dropped at this time as well as on a policy change.
@@ -52,6 +61,10 @@ pub enum ListError {
 
 /// The resources `actor` may do `action` on, in `scope`, in id order. The
 /// kind is the one the action is asked on.
+///
+/// The next page starts after this page's last item. When so many
+/// candidates were passed over that none was found, the list ends: where it
+/// stopped is not something its reader may be told.
 pub fn authorized_objects(
     policy: &Policy,
     facts: &dyn PolicyFacts,
@@ -61,39 +74,91 @@ pub fn authorized_objects(
     context: &Context,
     page: PageRequest<ResourceId>,
 ) -> Result<Page<ResourceRef, ResourceId>, ListError> {
+    let found = pass_over(policy, facts, actor, action, scope, context, page)?;
+    let last = found.items.last().map(|last| last.id.clone());
+    Ok(Page {
+        next: found.stopped.and(last),
+        items: found.items,
+        valid_until_ms: found.valid_until_ms,
+    })
+}
+
+/// The roles by which a set's row gives `action` on its own: those that carry
+/// it and count without another. Any other set row leaves its object to whoever
+/// holds a row of their own there.
+pub fn set_roles(policy: &Policy, action: &Action) -> Vec<RoleName> {
+    let roles = policy.roles();
+    let alone = roles.filter(|(_, role)| role.actions.contains(action) && role.requires.is_none());
+    alone.map(|(name, _)| name.clone()).collect()
+}
+
+/// What one pass over the candidates of a list found.
+pub(crate) struct Passed {
+    pub(crate) items: Vec<ResourceRef>,
+    pub(crate) valid_until_ms: Option<i64>,
+    /// How many candidates were looked at.
+    pub(crate) looked: usize,
+    /// The last candidate looked at, when more may follow. It may be one the
+    /// actor may not list, so it is for the host to go on from, and is told
+    /// to nobody.
+    pub(crate) stopped: Option<ResourceId>,
+}
+
+/// Looks for at most `page.limit` resources that `actor` may do `action` on,
+/// and passes over at most [`MAX_LIST_PASSED`] candidates to find them.
+pub(crate) fn pass_over(
+    policy: &Policy,
+    facts: &dyn PolicyFacts,
+    actor: &Actor,
+    action: &Action,
+    scope: &Scope,
+    context: &Context,
+    page: PageRequest<ResourceId>,
+) -> Result<Passed, ListError> {
     let spec = listable(policy, action)?;
     let limit = page.limit.clamp(1, MAX_PAGE);
-    let mut candidates = facts.candidate_objects(
-        &actor.principal,
-        scope,
-        &spec.on,
-        page.after.as_ref(),
-        limit,
-    );
-    let more = candidates.len() >= limit;
-    candidates.truncate(limit);
-    let next = candidates.last().filter(|_| more).cloned();
+    let set_roles = set_roles(policy, action);
 
-    let mut items = Vec::new();
-    let mut valid_until_ms = None;
-    for id in candidates {
-        let resource = ResourceRef::new(scope.clone(), spec.on.clone(), id);
-        let request = AccessRequest {
-            actor: actor.clone(),
-            action: action.clone(),
-            resource,
-            context: context.clone(),
-        };
-        if let Decision::Allow(allowance) = authorize(policy, facts, &request) {
-            valid_until_ms = earliest(valid_until_ms, allowance.valid_until_ms);
-            items.push(request.resource);
+    let mut found = Passed {
+        items: Vec::new(),
+        valid_until_ms: None,
+        looked: 0,
+        stopped: page.after,
+    };
+    while found.looked < MAX_LIST_PASSED {
+        let wanted = MAX_PAGE.min(MAX_LIST_PASSED - found.looked);
+        let candidates = facts.candidate_objects(
+            &actor.principal,
+            scope,
+            &spec.on,
+            &set_roles,
+            found.stopped.as_ref(),
+            wanted,
+        );
+        let ends = candidates.len() < wanted;
+        for id in candidates.into_iter().take(wanted) {
+            found.looked += 1;
+            found.stopped = Some(id.clone());
+            let request = AccessRequest {
+                actor: actor.clone(),
+                action: action.clone(),
+                resource: ResourceRef::new(scope.clone(), spec.on.clone(), id),
+                context: context.clone(),
+            };
+            if let Decision::Allow(allowance) = authorize(policy, facts, &request) {
+                found.valid_until_ms = earliest(found.valid_until_ms, allowance.valid_until_ms);
+                found.items.push(request.resource);
+                if found.items.len() == limit {
+                    return Ok(found);
+                }
+            }
+        }
+        if ends {
+            found.stopped = None;
+            break;
         }
     }
-    Ok(Page {
-        items,
-        next,
-        valid_until_ms,
-    })
+    Ok(found)
 }
 
 /// The principals that may do `action` on `resource`, in id order. Each is

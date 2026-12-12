@@ -2,13 +2,17 @@
 //! one box's Hmux sessions.
 //!
 //! This desktop's own box is served by a local `hmux mobile-gateway` process;
-//! a remote host is reached over SSH. Either way the frames are copied
-//! through as they are, observed only for the terminal width
-//! ([`super::terminal_width`]). A box this hub does not know gets nothing.
+//! a remote box by the gateway the hub's host opens there. Either way the
+//! frames are copied through as they are, observed only for the terminal
+//! width ([`super::terminal_width`]). A box this hub does not know gets
+//! nothing.
 
+use super::host::RemoteGateway;
 use super::listener::TlsConnection;
 use super::server::{GatewayProcess, ServedHub};
 use super::terminal_width::{self, ConnectionObserver, Direction};
+use hmux_client::transport::DEFAULT_MAX_FRAME_BYTES;
+use std::io::{Read, Write};
 use std::process::Stdio;
 use std::sync::Arc;
 
@@ -21,11 +25,11 @@ pub(super) fn serve(tls: TlsConnection, hub: &ServedHub<'_>, writable: bool, box
         serve_gateway(tls, gateway, writable, observer);
     } else if let Some(host) = hub.source.remote_host(box_id) {
         match hub.source.remote_gateway(&host, writable) {
-            Ok(config) => {
+            Ok(gateway) => {
                 let observer = hub
                     .terminal_widths
                     .map(|widths| widths.connect(terminal_width::Route::remote(host.id.clone())));
-                serve_remote_gateway(tls, config, observer);
+                serve_remote_gateway(tls, gateway, observer);
             }
             Err(error) => eprintln!("[hub] Could not open the remote Hmux gateway: {error}"),
         }
@@ -34,43 +38,51 @@ pub(super) fn serve(tls: TlsConnection, hub: &ServedHub<'_>, writable: bool, box
 
 fn serve_remote_gateway(
     tls: TlsConnection,
-    config: hmux_ssh_transport::SshExecConfig,
+    gateway: RemoteGateway,
     observer: Option<Arc<ConnectionObserver>>,
 ) {
-    use hmux_client::transport::{
-        DEFAULT_MAX_FRAME_BYTES, FrameWriter as _, TransportInterrupt as _,
+    let Ok((reader, writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
+        return;
     };
+    copy_gateway(reader, writer, || interrupt.interrupt(), gateway, observer);
+}
 
-    let Ok((mut reader, mut writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
-        return;
-    };
-    let Ok(mut ssh) = hmux_ssh_transport::SshExecDialer::open_halves(config) else {
-        return;
-    };
+/// Copy frames between whoever attached and a remote box's gateway until
+/// either side ends. `end` ends the attached side, also for a reader that is
+/// waiting on it.
+pub(super) fn copy_gateway(
+    mut reader: impl Read + Send,
+    mut writer: impl Write,
+    end: impl FnOnce(),
+    mut gateway: RemoteGateway,
+    observer: Option<Arc<ConnectionObserver>>,
+) {
     std::thread::scope(|scope| {
-        let ssh_interrupt = Arc::clone(&ssh.interrupt);
         let upstream_observer = observer.clone();
         let upstream = scope.spawn(move || {
             while let Ok(Some(frame)) = read_hmux_frame(&mut reader, DEFAULT_MAX_FRAME_BYTES) {
                 if let Some(observer) = &upstream_observer {
                     observer.observe(Direction::Upstream, &frame);
                 }
-                if ssh.writer.write_frame(&frame).is_err() {
+                if gateway.writer.write_frame(&frame).is_err() {
                     break;
                 }
             }
             if let Some(observer) = &upstream_observer {
                 observer.close();
             }
+            // The phone is done or gone. The gateway ends once it has no more
+            // input, as this box's own does when its stdin closes.
+            let _ = gateway.writer.close_write();
         });
         let _ = terminal_width::copy_observed(
-            &mut ssh.reader,
+            &mut gateway.reader,
             &mut writer,
             observer.as_deref(),
             Direction::Downstream,
         );
-        interrupt.interrupt();
-        ssh_interrupt.interrupt();
+        end();
+        gateway.interrupt.interrupt();
         let _ = upstream.join();
     });
 }

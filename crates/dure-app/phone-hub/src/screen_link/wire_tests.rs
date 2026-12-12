@@ -1,0 +1,309 @@
+//! The JSON each message is. An app and a backend of different builds speak
+//! it, so a change here is a change of the protocol.
+
+use super::*;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+use std::fmt::Debug;
+
+#[track_caller]
+fn is<T: Serialize + DeserializeOwned + PartialEq + Debug>(message: T, expected: Value) {
+    assert_eq!(serde_json::to_value(&message).unwrap(), expected);
+    assert_eq!(serde_json::from_value::<T>(expected).unwrap(), message);
+}
+
+#[test]
+fn a_stream_says_what_it_is() {
+    is(
+        StreamHello {
+            screen_link_version: 1,
+            stream: Stream::Control {
+                channel: "stable".into(),
+                generation: "g-1".into(),
+                serves: vec!["git-status".into(), REMOTE_ATTACH.into()],
+            },
+        },
+        json!({
+            "screen_link_version": 1, "stream": "control", "channel": "stable",
+            "generation": "g-1", "serves": ["git-status", "remote-attach"],
+        }),
+    );
+    is(
+        StreamHello {
+            screen_link_version: 1,
+            stream: Stream::Request {
+                attach_id: "a-1".into(),
+                stream_id: "s-1".into(),
+            },
+        },
+        json!({
+            "screen_link_version": 1, "stream": "request", "attach_id": "a-1", "stream_id": "s-1",
+        }),
+    );
+}
+
+#[test]
+fn the_hub_greets_or_refuses() {
+    is(
+        Greeting::Welcome {
+            screen_link_version: 1,
+            attach_id: "a-1".into(),
+        },
+        json!({ "type": "welcome", "screen_link_version": 1, "attach_id": "a-1" }),
+    );
+    for (code, name) in [
+        (Refusal::GenerationMismatch, "generation_mismatch"),
+        (Refusal::NotOwner, "not_owner"),
+        (Refusal::NotHosting, "not_hosting"),
+        (Refusal::VersionUnsupported, "version_unsupported"),
+    ] {
+        is(
+            Greeting::Refused { code },
+            json!({ "type": "refused", "code": name }),
+        );
+    }
+}
+
+#[test]
+fn the_screen_publishes() {
+    is(
+        FromScreen::Layout {
+            layout: SidebarLayout {
+                desktop_order: vec!["Workspace".into()],
+                ..Default::default()
+            },
+        },
+        json!({
+            "type": "layout",
+            "layout": {
+                "placements": {}, "desktop_order": ["Workspace"], "remote_hosts": [],
+                "chat_agents": [],
+            },
+        }),
+    );
+    let offer = HubLaunchOffer::unpublished();
+    is(
+        FromScreen::LaunchOffer {
+            offer: offer.clone(),
+        },
+        json!({ "type": "launch_offer", "offer": offer }),
+    );
+    is(
+        FromScreen::RemoteRows {
+            id: "r-1".into(),
+            rows: RemoteRows::Rows(Vec::new()),
+        },
+        json!({ "type": "remote_rows", "id": "r-1", "rows": [] }),
+    );
+    is(
+        FromScreen::RemoteRows {
+            id: "r-1".into(),
+            rows: RemoteRows::Detail("unreachable".into()),
+        },
+        json!({ "type": "remote_rows", "id": "r-1", "detail": "unreachable" }),
+    );
+    is(
+        FromScreen::AlertRules {
+            rules: AlertRules {
+                managed_agent_done: true,
+            },
+        },
+        json!({ "type": "alert_rules", "rules": { "managed_agent_done": true } }),
+    );
+    // A rule the screen does not name is off.
+    assert_eq!(
+        serde_json::from_value::<FromScreen>(json!({ "type": "alert_rules", "rules": {} }))
+            .unwrap(),
+        FromScreen::AlertRules {
+            rules: AlertRules::default()
+        }
+    );
+}
+
+/// A hub before the alert rules reads them as a message it does not know.
+#[test]
+fn a_hub_before_the_alert_rules_reads_them_as_unknown() {
+    /// `FromScreen` as that hub has it.
+    #[derive(Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum Before {
+        Layout {
+            layout: SidebarLayout,
+        },
+        LaunchOffer {
+            offer: HubLaunchOffer,
+        },
+        RemoteRows {
+            id: String,
+            #[serde(flatten)]
+            rows: RemoteRows,
+        },
+        #[serde(other)]
+        Unknown,
+    }
+    let rules = FromScreen::AlertRules {
+        rules: AlertRules {
+            managed_agent_done: true,
+        },
+    };
+    let framed = frame::encode(&rules, MAX_CONTROL_BYTES).unwrap();
+    let bytes = frame::read_bytes(&mut framed.as_slice(), MAX_CONTROL_BYTES).unwrap();
+    assert!(matches!(
+        serde_json::from_slice::<Before>(&bytes).unwrap(),
+        Before::Unknown
+    ));
+}
+
+#[test]
+fn the_hub_tells_the_screen() {
+    is(
+        ToScreen::TerminalWidths {
+            snapshot: Snapshot {
+                generation: "w-1".into(),
+                revision: "3".into(),
+                observations: Vec::new(),
+            },
+        },
+        json!({
+            "type": "terminal_widths",
+            "snapshot": { "generation": "w-1", "revision": "3", "observations": [] },
+        }),
+    );
+    is(
+        ToScreen::RemoteRowsAsk {
+            id: "r-1".into(),
+            host_id: "host-1".into(),
+            within_ms: 15_000,
+        },
+        json!({ "type": "remote_rows_ask", "id": "r-1", "host_id": "host-1", "within_ms": 15_000 }),
+    );
+    is(
+        ToScreen::Open {
+            stream_id: "s-1".into(),
+            serves: "git-status".into(),
+        },
+        json!({ "type": "open", "stream_id": "s-1", "serves": "git-status" }),
+    );
+    for (reason, name) in [
+        (Detached::Replaced, "replaced"),
+        (Detached::Closing, "closing"),
+    ] {
+        is(
+            ToScreen::Detached { reason },
+            json!({ "type": "detached", "reason": name }),
+        );
+    }
+}
+
+#[test]
+fn a_request_stream_carries_one_question() {
+    is(
+        RoundTripRequest {
+            answer_within_ms: 15_750,
+            request: json!({ "session_id": "s" }),
+        },
+        json!({ "answer_within_ms": 15_750, "request": { "session_id": "s" } }),
+    );
+    is(
+        RemoteAttachRequest {
+            host_id: "host-1".into(),
+            writable: true,
+            within_ms: 14_000,
+        },
+        json!({ "host_id": "host-1", "writable": true, "within_ms": 14_000 }),
+    );
+    is(RemoteAttachAnswer::Opened, json!({ "type": "opened" }));
+    is(
+        RemoteAttachAnswer::Refused {
+            detail: "no key".into(),
+        },
+        json!({ "type": "refused", "detail": "no key" }),
+    );
+    is(
+        ChatRequest {
+            profile_id: "remote".into(),
+            operation: "agent_conversation.read".into(),
+            body: json!({ "limit": 1 }),
+            within_ms: 9_000,
+        },
+        json!({
+            "profile_id": "remote", "operation": "agent_conversation.read",
+            "body": { "limit": 1 }, "within_ms": 9_000,
+        }),
+    );
+    is(
+        ChatWatchRequest {
+            profile_id: "remote".into(),
+            body: json!({}),
+            within_ms: 9_000,
+        },
+        json!({ "profile_id": "remote", "body": {}, "within_ms": 9_000 }),
+    );
+    is(
+        ChatAnswer::Result {
+            result: Value::Null,
+        },
+        json!({ "type": "result", "result": null }),
+    );
+    is(
+        ChatAnswer::Failed {
+            code: "recovering".into(),
+            message: "later".into(),
+        },
+        json!({ "type": "failed", "code": "recovering", "message": "later" }),
+    );
+    is(ChatChanged {}, json!({ "type": "changed" }));
+}
+
+/// A later peer's message, refusal or reason is read as one this build does
+/// not know, with whatever fields it has, and never ends the stream.
+#[test]
+fn what_a_later_peer_says_is_read_as_unknown() {
+    let later = json!({ "type": "later", "field": { "deep": [1] } });
+    assert_eq!(
+        serde_json::from_value::<FromScreen>(later.clone()).unwrap(),
+        FromScreen::Unknown
+    );
+    assert_eq!(
+        serde_json::from_value::<ToScreen>(later).unwrap(),
+        ToScreen::Unknown
+    );
+    assert_eq!(
+        serde_json::from_value::<Greeting>(json!({ "type": "refused", "code": "later" })).unwrap(),
+        Greeting::Refused {
+            code: Refusal::Unknown
+        }
+    );
+    assert_eq!(
+        serde_json::from_value::<ToScreen>(json!({ "type": "detached", "reason": "later" }))
+            .unwrap(),
+        ToScreen::Detached {
+            reason: Detached::Unknown
+        }
+    );
+}
+
+/// Another version is told apart from a broken hello even when the rest of it
+/// means something else there.
+#[test]
+fn a_hello_of_another_version_names_its_version() {
+    let stream = Stream::Request {
+        attach_id: "a-1".into(),
+        stream_id: "s-1".into(),
+    };
+    let framed = encode_hello(stream.clone()).unwrap();
+    assert_eq!(read_hello(&mut framed.as_slice()), Ok(stream));
+
+    let later = json!({ "screen_link_version": 2, "stream": { "kind": "control" } });
+    let framed = frame::encode(&later, MAX_HELLO_BYTES).unwrap();
+    assert_eq!(
+        read_hello(&mut framed.as_slice()),
+        Err(HelloError::UnsupportedVersion(2))
+    );
+    let broken = frame::encode(&json!({ "stream": "control" }), MAX_HELLO_BYTES).unwrap();
+    assert!(matches!(
+        read_hello(&mut broken.as_slice()),
+        Err(HelloError::Frame(_))
+    ));
+}

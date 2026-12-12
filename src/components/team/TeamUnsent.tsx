@@ -1,0 +1,82 @@
+import { CircleDashed } from "lucide-react";
+import { useState } from "react";
+import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { Button } from "@/components/ui/button";
+import { t } from "@/lib/i18n";
+import type { ConversationId, TeamNotice, TeamUnsent } from "@/lib/team/teamModel";
+import { settle } from "@/lib/team/teamNotices";
+
+/** "Try again" for one change: it goes exactly as it went, never discarded. */
+function TryAgain({ conversation, message }: { conversation: ConversationId; message: string }) {
+	const { actions } = useTeamChannels();
+	const [busy, setBusy] = useState(false);
+	const [refused, setRefused] = useState<TeamNotice>();
+	return (
+		<>
+			<Button
+				type="button"
+				size="xs"
+				variant="attention"
+				disabled={busy}
+				onClick={async () => {
+					setBusy(true);
+					const outcome = await settle(() => actions.tryAgain(conversation, message));
+					setBusy(false);
+					setRefused(outcome.taken ? undefined : outcome.notice);
+				}}
+			>
+				{t("team.unsent.tryAgain")}
+			</Button>
+			{refused && <TeamInlineNotice notice={refused} />}
+		</>
+	);
+}
+
+/** Under one's own message: an edit or deletion of it the host has not
+ * answered. Other changes go on; only this message's wait for it. */
+export function TeamUnsentChangeLine({
+	conversation,
+	kept,
+}: {
+	conversation: ConversationId;
+	kept: TeamUnsent;
+}) {
+	return (
+		<div data-slot="team-unsent" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground">
+			<span className="flex items-center gap-1.5">
+				<CircleDashed aria-hidden="true" className="size-3 shrink-0" />
+				{t(kept.change === "delete" ? "team.unsent.delete" : "team.unsent.edit")}
+			</span>
+			<TryAgain conversation={conversation} message={kept.message} />
+		</div>
+	);
+}
+
+/** Above the composer: the person's posts here the host has not answered,
+ * each with its words and the way to send it again. */
+export function TeamUnsentPosts({
+	conversation,
+	kept,
+}: {
+	conversation: ConversationId;
+	kept: readonly TeamUnsent[];
+}) {
+	if (kept.length === 0) return null;
+	return (
+		<ul className="m-0 mb-1.5 flex list-none flex-col gap-1 px-2">
+			{kept.map((post) => (
+				<li
+					key={post.message}
+					data-slot="team-unsent"
+					className="flex min-w-0 items-center gap-2 text-meta text-muted-foreground"
+				>
+					<CircleDashed aria-hidden="true" className="size-3 shrink-0" />
+					<span className="shrink-0">{t("team.unsent.post")}</span>
+					<span className="min-w-0 flex-1 truncate text-foreground">{post.body}</span>
+					<TryAgain conversation={conversation} message={post.message} />
+				</li>
+			))}
+		</ul>
+	);
+}

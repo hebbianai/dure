@@ -10,6 +10,7 @@ use hmux_host::local_discovery::{
 };
 use hmux_runtime_contract::{
     ManagedCreateReceipt, ManagedCreateReconcileBrokerResponse, ManagedCreateReconcileRequest,
+    ManagedCreateRequest,
     ManagedStopReceipt, ManagedStopReconcileRequest, read_managed_create_reconcile_request,
     write_managed_create_reconcile_response,
 };
@@ -83,7 +84,33 @@ pub(crate) fn reconcile(
     discovery_root: &Path,
     request: &ManagedCreateReconcileRequest,
 ) -> ManagedCreateReconcileBrokerResponse {
-    match reconcile_inner(discovery_root, request) {
+    answer(reconcile_inner(discovery_root, request, |_| Ok(None)))
+}
+
+/// Reconcile a create whose complete request the caller holds. A released
+/// generation that got Ready completes, as a retry of the same create would
+/// complete it. Nothing is reopened or launched: one found dead is abandoned.
+pub(crate) fn reconcile_request(
+    discovery_root: &Path,
+    request: &ManagedCreateRequest,
+) -> ManagedCreateReconcileBrokerResponse {
+    let identity = match ManagedCreateReconcileRequest::new(
+        request.idempotency_key(),
+        request.session_id(),
+        request.workspace_id(),
+    ) {
+        Ok(identity) => identity,
+        Err(error) => return answer(Err(error.to_string())),
+    };
+    answer(reconcile_inner(discovery_root, &identity, |host_process| {
+        super::released_ready_receipt(discovery_root, request, host_process)
+    }))
+}
+
+fn answer(
+    reconciled: Result<ManagedCreateReconcileBrokerResponse, String>,
+) -> ManagedCreateReconcileBrokerResponse {
+    match reconciled {
         Ok(response) => response,
         Err(message) => ManagedCreateReconcileBrokerResponse::authority_unavailable(
             AUTHORITY_UNAVAILABLE_CODE,
@@ -92,10 +119,14 @@ pub(crate) fn reconcile(
     }
 }
 
-fn reconcile_inner(
+fn reconcile_inner<F>(
     discovery_root: &Path,
     request: &ManagedCreateReconcileRequest,
-) -> Result<ManagedCreateReconcileBrokerResponse, String> {
+    recover_ready: F,
+) -> Result<ManagedCreateReconcileBrokerResponse, String>
+where
+    F: FnMut(&ProcessDescriptor) -> Result<Option<ManagedCreateReceipt>, String>,
+{
     let state = managed_create_ledger::reconcile_identity(discovery_root, request)?;
     match state {
         ManagedCreateReconcileLedgerState::NotFound => {
@@ -110,7 +141,7 @@ fn reconcile_inner(
         }
         ManagedCreateReconcileLedgerState::SpawnReserved { .. }
         | ManagedCreateReconcileLedgerState::LaunchReleased { .. } => {
-            reconcile_started(discovery_root, request)
+            reconcile_started(discovery_root, request, recover_ready)
         }
         ManagedCreateReconcileLedgerState::Completed(receipt) => Ok(
             ManagedCreateReconcileBrokerResponse::Completed(Box::new(receipt)),
@@ -268,15 +299,19 @@ where
     }
 }
 
-fn reconcile_started(
+fn reconcile_started<F>(
     discovery_root: &Path,
     request: &ManagedCreateReconcileRequest,
-) -> Result<ManagedCreateReconcileBrokerResponse, String> {
+    recover_ready: F,
+) -> Result<ManagedCreateReconcileBrokerResponse, String>
+where
+    F: FnMut(&ProcessDescriptor) -> Result<Option<ManagedCreateReceipt>, String>,
+{
     match reconcile_started_with(
         discovery_root,
         request,
         AbandonedCreateTransition::Terminalize,
-        |_| Ok(None),
+        recover_ready,
     )? {
         StartedReconcileResolution::NotFound => {
             Ok(ManagedCreateReconcileBrokerResponse::NotFound)

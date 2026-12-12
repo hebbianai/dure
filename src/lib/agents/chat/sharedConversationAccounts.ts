@@ -5,6 +5,10 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import type { SharedAgentConversationTarget } from "@/lib/agents/chat/sharedAgentConversation";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
+import {
+	type AccountChoices,
+	accountChoices,
+} from "@/lib/agents/registeredLoginAccounts";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
@@ -12,42 +16,22 @@ import { registerDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCre
 import { t } from "@/lib/i18n";
 import type { AccountProfile, Provider } from "@/types";
 
-export interface SharedConversationAccount {
-	id: string;
-	name: string;
-}
-
 /** Remote conversations offer only credentials already registered on that server.
  * Personal accounts can be registered by an explicit selection on a local route. */
 export async function sharedConversationAccounts(
 	target: SharedAgentConversationTarget,
 	provider: Provider,
 	localAccounts: readonly AccountProfile[],
-): Promise<SharedConversationAccount[]> {
+): Promise<AccountChoices> {
 	const snapshot = await createAccountRecoveryClient(
 		target.authority.profileId,
 	).get(provider, target.authority);
-	const options = new Map<string, SharedConversationAccount>();
-	for (const profile of snapshot.profiles) {
-		options.set(profile.referenceId, {
-			id: profile.referenceId,
-			name: profile.referenceId,
-		});
-	}
-	for (const account of snapshot.policy?.accounts ?? []) {
-		if (options.has(account.profile.referenceId))
-			options.set(account.profile.referenceId, {
-				id: account.profile.referenceId,
-				name: account.name,
-			});
-	}
-	if (target.authority.target.source === "local") {
-		for (const account of localAccounts) {
-			if (account.provider === provider)
-				options.set(account.id, { id: account.id, name: account.name });
-		}
-	}
-	return [...options.values()];
+	return accountChoices({
+		provider,
+		profiles: snapshot.profiles,
+		policy: snapshot.policy,
+		accounts: target.authority.target.source === "local" ? localAccounts : [],
+	});
 }
 
 /** A shared conversation has no IDE Agent or pane identity. Use the same runtime

@@ -21,10 +21,19 @@ export function hmuxPaneHealthId(
   return `${desktopId ?? "detached"}:${paneId}`;
 }
 
+/** What an attachment says about its connection before a frame proves it.
+ * `ended` means no successor follows: the pane's exit presentation speaks for
+ * the session from here. */
+export type HmuxPaneConnectionState =
+  | "connecting"
+  | "recovering"
+  | "error"
+  | "ended";
+
 export type HmuxPaneHealthObservation =
   | {
       kind: "connection";
-      state: "connecting" | "recovering" | "error";
+      state: HmuxPaneConnectionState;
       reason?: string;
     }
   | {
@@ -38,13 +47,15 @@ export type HmuxPaneHealthObservation =
       sequence: string;
     };
 
-/** Reduce exact attachment observations into the pane's connection health. */
+/** Reduce exact attachment observations into the pane's connection health.
+ * `undefined` is a pane no attachment speaks for. */
 export function observeHmuxPaneHealth(
   previous: HmuxPaneHealth | undefined,
   observation: HmuxPaneHealthObservation,
   updatedAt = Date.now(),
-): HmuxPaneHealth {
+): HmuxPaneHealth | undefined {
   if (observation.kind === "connection") {
+    if (observation.state === "ended") return undefined;
     const retained = observation.state === "connecting" ? undefined : previous;
     return {
       state: observation.state,
@@ -79,15 +90,16 @@ export function observeHmuxPaneHealth(
   };
 }
 
+/** Whether two records say the same thing; when they said it doesn't count. */
 export function sameHmuxPaneHealth(
-  left: HmuxPaneHealth | undefined,
-  right: HmuxPaneHealth,
-) {
+  left: Omit<HmuxPaneHealth, "updatedAt"> | undefined,
+  right: Omit<HmuxPaneHealth, "updatedAt"> | undefined,
+): boolean {
   return (
-    left?.state === right.state &&
-    left.reason === right.reason &&
-    left.terminalEpoch === right.terminalEpoch &&
-    left.receivedSequence === right.receivedSequence &&
-    left.presentedSequence === right.presentedSequence
+    left?.state === right?.state &&
+    left?.reason === right?.reason &&
+    left?.terminalEpoch === right?.terminalEpoch &&
+    left?.receivedSequence === right?.receivedSequence &&
+    left?.presentedSequence === right?.presentedSequence
   );
 }

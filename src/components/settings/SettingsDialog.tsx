@@ -29,6 +29,8 @@ import { filterSettingsNavigation } from "@/lib/settings/settingsNavigation";
 import { settingsNavigationGroups } from "@/components/settings/settingsNav";
 import { useBasicFoldedSettingsPages } from "@/components/workspace/useInterfaceMode";
 import { ProvidersPage } from "@/components/settings/ProvidersPage";
+import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
+import { TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
 // ================= 새 설정 창 (Figma 420-18557) =================
 // 좌측 카테고리 사이드바 + 우측 페이지. 기존 기능(계정·MCP·플러그인·언어 등)을
 // 페이지로 재배치한다. 디자인 색은 다크 테마 시맨틱 토큰과 맞춘다.
@@ -36,6 +38,10 @@ import { ProvidersPage } from "@/components/settings/ProvidersPage";
 // PageId는 settingsNav 소유(순환 절단) — 기존 임포터를 위해 재-export.
 import type { PageId } from "@/components/settings/settingsNav";
 export type { PageId };
+
+const NO_PAGES: ReadonlySet<PageId> = new Set();
+/** Pages that need the team's source mounted. */
+const TEAM_PAGES: ReadonlySet<PageId> = new Set(["workspaces"]);
 
 /** macOS 권한 (Figma 439-26582): 실측 가능한 상태(접근성·화면 녹화·전체 디스크)는
  *  Rust로 조회하고, 나머지는 '수동 확인' — 모든 행에 시스템 설정 딥링크. */
@@ -48,14 +54,23 @@ export function SettingsDialog({
   initialPage?: PageId;
 }) {
   const macPlatform = isMacPlatform();
-  const firstPage = initialPage === "macos" && !macPlatform ? "privacy" : initialPage;
+  // Workspaces is the team's page: there only where its source is mounted,
+  // in the navigation and as a page to open on.
+  const teamFlows = useOptionalTeamFlows();
+  const unmounted: ReadonlySet<PageId> = teamFlows ? NO_PAGES : TEAM_PAGES;
+  const asked = initialPage === "macos" && !macPlatform ? "privacy" : initialPage;
+  const firstPage = asked && unmounted.has(asked) ? undefined : asked;
   // Default landing is the simplest page (philosophy invariant 11: concise
   // defaults). Accounts is the most complex settings surface — deep links
   // still reach it via initialPage.
   const [page, setPage] = useState<PageId>(firstPage ?? "general");
   const [query, setQuery] = useState("");
 
-  const foldedPages = useBasicFoldedSettingsPages();
+  const basicFolded = useBasicFoldedSettingsPages();
+  const foldedPages = useMemo(
+    () => new Set([...basicFolded, ...unmounted]),
+    [basicFolded, unmounted],
+  );
   const nav = useMemo(
     () => settingsNavigationGroups(macPlatform, foldedPages),
     [macPlatform, foldedPages],
@@ -236,6 +251,9 @@ export function SettingsDialog({
             {page === "notifications" && <NotificationsPage />}
             {macPlatform && page === "macos" && <MacosPermsPage />}
             {page === "mobile" && <MobileConnectivityPage />}
+            {page === "workspaces" && !unmounted.has(page) && (
+              <TeamWorkspacesSettings onClose={onClose} />
+            )}
             {page === "privacy" && <PrivacyPage />}
             </div>
           </div>

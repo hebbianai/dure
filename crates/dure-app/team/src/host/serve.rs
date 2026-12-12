@@ -1,0 +1,100 @@
+//! Carrying out a command and answering a query, with what the audit log
+//! records of each. Whatever runs a host calls these and stores the changes
+//! they return, so every store records the same things.
+
+use super::audit::{Request, join_failed, witnessed};
+use super::decide::decide_framed;
+use super::join::{HostFrame, JoinerFrame, Joining, join};
+use super::query::answer_framed;
+use super::{Answer, Caller, Change, Command, Effect, Host, IdSource, Query, Refusal, Reply};
+use crate::id::InviteId;
+
+/// What one request comes to: the answer, the changes to store with it, and
+/// what to do once they are stored. A refused command and a query change
+/// nothing but the audit log, and have nothing to do.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Served<T> {
+    pub answer: Result<T, Refusal>,
+    pub changes: Vec<Change>,
+    pub effects: Vec<Effect>,
+}
+
+/// Decides one command. What it changed is recorded with the change; that
+/// it was refused is recorded on its own.
+pub fn serve_command(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+) -> Served<Reply> {
+    serve_framed_command(host, ids, caller, command, &[])
+}
+
+/// Decides one command a member's frame carried, which relies on `frame`
+/// besides what the command is ([`Host::speaks`]).
+pub fn serve_framed_command(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+    frame: &[String],
+) -> Served<Reply> {
+    match decide_framed(host, ids, caller, command, frame) {
+        Ok(outcome) => Served {
+            answer: Ok(outcome.reply),
+            changes: outcome.changes,
+            effects: outcome.effects,
+        },
+        Err(refusal) => Served {
+            changes: witnessed(host, caller, Request::Command(command), Some(&refusal)),
+            answer: Err(refusal),
+            effects: Vec::new(),
+        },
+    }
+}
+
+/// Decides one frame of whoever holds the key of `invite`, as the transport
+/// proved. A join that failed is recorded, with why (D0 5.2).
+pub fn serve_join(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    invite: &InviteId,
+    now_ms: i64,
+    frame: &JoinerFrame,
+) -> Served<HostFrame> {
+    match join(host, ids, invite, now_ms, frame) {
+        Ok(Joining { changes, frame }) => Served {
+            answer: Ok(frame),
+            changes,
+            effects: Vec::new(),
+        },
+        Err(refusal) => Served {
+            changes: join_failed(host, invite, now_ms, &refusal),
+            answer: Err(refusal),
+            effects: Vec::new(),
+        },
+    }
+}
+
+/// Answers one query, and records that it was asked.
+pub fn serve_query(host: &Host<'_>, caller: &Caller, query: &Query) -> Served<Answer> {
+    serve_framed_query(host, caller, query, &[])
+}
+
+/// Answers one query a member's frame carried, which relies on `frame`
+/// besides what the query is ([`Host::speaks`]), and records that it was
+/// asked.
+pub fn serve_framed_query(
+    host: &Host<'_>,
+    caller: &Caller,
+    query: &Query,
+    frame: &[String],
+) -> Served<Answer> {
+    let answer = answer_framed(host, caller, query, frame);
+    let changes = witnessed(host, caller, Request::Query(query), answer.as_ref().err());
+    Served {
+        answer,
+        changes,
+        effects: Vec::new(),
+    }
+}

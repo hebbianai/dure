@@ -35,8 +35,9 @@
 //! route on its own.
 
 use crate::{ControlPlaneError, ensure_owner_subdirectory, owner_file, private_record};
+use dure_phone_hub::app_host::app_data::MOVED_SUFFIX;
 use dure_phone_hub::devices::DeviceRegistry;
-use dure_phone_hub::identity::{self, HubCertificate, IdentityError};
+use dure_phone_hub::identity::{self, CERTIFICATE_FILE, HubCertificate, IdentityError};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io;
@@ -49,16 +50,20 @@ pub(crate) const DIRECTORY: &str = "phone-hub";
 const LOCK_FILE: &str = "phone-hub.lock";
 const STAGING_DIRECTORY: &str = ".phone-hub.adopting";
 const MINTING_DIRECTORY: &str = ".phone-hub.minting";
-const CERTIFICATE: &str = "hub-certificate.der";
 const KEY: &str = "hub-certificate-key.der";
 const SERVER_ID: &str = "hub-server-id";
 const DEVICES: &str = "hub-devices.json";
 const RECORD: &str = "hub-autostart.json";
-/// What the app's moved copies are renamed to: a name no app loads.
-pub(crate) const MOVED_SUFFIX: &str = ".moved-to-dure-home";
+/// Beside the home: the fingerprints of the identities Start over set aside
+/// here. Only these prove that a team organization this device founded at
+/// another identity was hosted by this home once (#1422).
+const RETIRED: &str = "phone-hub-retired.json";
+const RETIRED_VERSION: u16 = 1;
+/// The most set-aside identities a home remembers, the newest.
+const MAX_RETIRED: usize = 64;
 
 /// The files an identity is made of, and the app's record of what was on.
-const IDENTITY_FILES: [&str; 4] = [CERTIFICATE, KEY, SERVER_ID, DEVICES];
+const IDENTITY_FILES: [&str; 4] = [CERTIFICATE_FILE, KEY, SERVER_ID, DEVICES];
 
 /// The app's record (`src-tauri/src/hub/autostart.rs`) is version 1; the
 /// moved one is version 2, with what only this host needs.
@@ -97,6 +102,13 @@ pub(crate) struct HostRecord {
 pub(crate) struct HomeIdentity {
     pub(crate) device: u64,
     pub(crate) inode: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Retired {
+    retired_version: u16,
+    fingerprints: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -195,6 +207,14 @@ impl HubHome {
             Err(IdentityError::Missing(_)) => None,
             Err(error) => return Err(ControlPlaneError::Message(error.to_string())),
         };
+        // From the read of the device list to the rename of the app's copy. A
+        // revoke the app wrote in between would be renamed aside while this
+        // home kept the older list, and the revoked token would work again.
+        let _writer = app_certificate
+            .is_some()
+            .then(|| DeviceRegistry::new(app_data).writer())
+            .transpose()
+            .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
         let directory = self.directory();
         if directory.exists() {
             let home_certificate = identity::load_certificate(&directory)
@@ -262,6 +282,80 @@ impl HubHome {
         self.install(&certificate, &server_id, None, None, owner_channel)
     }
 
+    /// Set a broken home aside and begin a new one. What is left of the old one
+    /// stays readable beside it: nothing is deleted. Its phones have to pair
+    /// again, since nothing here can prove to them that this is the same hub.
+    /// The identity set aside is remembered as retired here when this home
+    /// installed it there (`installed_fingerprint`); its key need not be
+    /// readable. A home that is a link to another, or a copy of one, proves
+    /// nothing, and nothing is remembered of it.
+    pub(crate) fn start_over(
+        &self,
+        lock: &HostLock,
+        owner_channel: &str,
+    ) -> Result<(), ControlPlaneError> {
+        let aside = (1..)
+            .map(|number| self.dure_home.join(format!("{DIRECTORY}.broken-{number}")))
+            .find(|aside| fs::symlink_metadata(aside).is_err())
+            .ok_or(ControlPlaneError::Invalid(
+                "no name is left for the broken home",
+            ))?;
+        let retiring = installed_fingerprint(&self.directory());
+        fs::rename(self.directory(), aside)?;
+        // Only once it no longer runs here: a retired identity's foundings
+        // may be forgotten on this computer at once. One not remembered is
+        // only not proven, and the new home is made all the same.
+        if let Some(fingerprint) = retiring
+            && let Err(error) = self.retire(lock, fingerprint)
+        {
+            eprintln!("[phone-hub] Could not remember the identity set aside: {error}");
+        }
+        self.create(lock, owner_channel)
+    }
+
+    /// The fingerprints of the identities Start over set aside here, oldest
+    /// first. None when they can't be read: nothing is proven then.
+    pub(crate) fn retired(&self, _lock: &HostLock) -> Vec<String> {
+        private_record::read(&self.dure_home.join(RETIRED))
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<Retired>(&bytes).ok())
+            .filter(|retired| retired.retired_version == RETIRED_VERSION)
+            .map(|retired| retired.fingerprints)
+            .unwrap_or_default()
+    }
+
+    /// Adds `fingerprint` to the identities set aside here, owner-only, as one
+    /// write: the oldest go past `MAX_RETIRED`. A list that is there but
+    /// can't be read is left as it is, never written over.
+    fn retire(&self, _lock: &HostLock, fingerprint: String) -> Result<(), ControlPlaneError> {
+        let mut fingerprints = match private_record::read(&self.dure_home.join(RETIRED))? {
+            None => Vec::new(),
+            Some(bytes) => {
+                serde_json::from_slice::<Retired>(&bytes)
+                    .ok()
+                    .filter(|retired| retired.retired_version == RETIRED_VERSION)
+                    .ok_or(ControlPlaneError::Invalid(
+                        "the identities set aside here are not a list this host reads",
+                    ))?
+                    .fingerprints
+            }
+        };
+        if fingerprints.contains(&fingerprint) {
+            return Ok(());
+        }
+        fingerprints.push(fingerprint);
+        let past = fingerprints.len().saturating_sub(MAX_RETIRED);
+        fingerprints.drain(..past);
+        private_record::write(
+            &self.dure_home.join(RETIRED),
+            &Retired {
+                retired_version: RETIRED_VERSION,
+                fingerprints,
+            },
+        )
+    }
+
     /// Write an identity into a staging directory, owner-only and durable,
     /// then make it the home with one `rename`.
     fn install(
@@ -273,7 +367,7 @@ impl HubHome {
         owner_channel: &str,
     ) -> Result<(), ControlPlaneError> {
         let staging = self.fresh_subdirectory(STAGING_DIRECTORY)?;
-        private_record::write_bytes(&staging.join(CERTIFICATE), &certificate.der)?;
+        private_record::write_bytes(&staging.join(CERTIFICATE_FILE), &certificate.der)?;
         private_record::write_bytes(&staging.join(KEY), &certificate.private_key_der)?;
         private_record::write_bytes(&staging.join(SERVER_ID), server_id.as_bytes())?;
         private_record::write_bytes(
@@ -336,11 +430,11 @@ fn open(directory: &Path) -> Result<HostedIdentity, String> {
     crate::assert_owner_directory(directory).map_err(|error| error.to_string())?;
     let certificate = identity::load_certificate(directory).map_err(|error| error.to_string())?;
     let server_id = identity::load_server_id(directory).map_err(|error| error.to_string())?;
-    if !directory.join(DEVICES).is_file() {
-        return Err(IdentityError::Missing(DEVICES).to_string());
-    }
     let registry = Arc::new(DeviceRegistry::new(directory));
-    registry.load().map_err(|error| error.to_string())?;
+    registry
+        .recorded()
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| IdentityError::Missing(DEVICES).to_string())?;
     let record = match private_record::read(&directory.join(RECORD)) {
         Ok(Some(bytes)) => Some(
             serde_json::from_slice::<HostRecord>(&bytes)
@@ -361,6 +455,38 @@ fn open(directory: &Path) -> Result<HostedIdentity, String> {
         record: record.filter(|_| !copied),
         copied,
     })
+}
+
+/// The fingerprint of the identity in `directory` when this home installed
+/// it there: a real owner-only directory, not a link, whose record names
+/// this very directory, and a certificate that can be read; its key need
+/// not be. Nothing otherwise: a link to another home, or a copy of one,
+/// proves nothing.
+fn installed_fingerprint(directory: &Path) -> Option<String> {
+    let before = fs::symlink_metadata(directory).ok()?;
+    crate::assert_owner_directory(directory).ok()?;
+    let record = private_record::read(&directory.join(RECORD))
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<HostRecord>(&bytes).ok())
+        .filter(|record| record.hub_autostart_version == HOST_RECORD_VERSION)?;
+    let der = private_record::read(&directory.join(CERTIFICATE_FILE))
+        .ok()
+        .flatten()
+        .filter(|der| !der.is_empty())?;
+    // Not a link, the same directory as before the reads, and the one its
+    // record names: one look at the name itself.
+    let after = fs::symlink_metadata(directory).ok()?;
+    let here = HomeIdentity {
+        device: after.dev(),
+        inode: after.ino(),
+    };
+    (after.is_dir()
+        && !after.file_type().is_symlink()
+        && before.dev() == after.dev()
+        && before.ino() == after.ino()
+        && record.home == here)
+        .then(|| identity::fingerprint_of_der(&der))
 }
 
 fn home_identity(directory: &Path) -> Result<HomeIdentity, ControlPlaneError> {

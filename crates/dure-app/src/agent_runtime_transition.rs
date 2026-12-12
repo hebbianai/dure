@@ -576,6 +576,12 @@ impl AgentRuntimeTransitionIntentV1 {
         Ok(())
     }
 
+    /// Whether the target runs on another account than the source. A renewed
+    /// login of the same account is not a move.
+    pub fn moves_account(&self) -> bool {
+        self.source.execution_profile.reference_id() != self.target_execution_profile.reference_id()
+    }
+
     /// The launch selection the target runtime installs: the intent's
     /// snapshot when present, otherwise the source's values unchanged.
     pub fn effective_launch_selection(&self) -> AgentRuntimeLaunchSelectionV1 {
@@ -652,6 +658,24 @@ pub enum AgentRuntimeTargetFailureKindV1 {
     LaunchFailed,
     IdentityMismatch,
     AuthorityPublishFailed,
+}
+
+impl AgentRuntimeTargetFailureKindV1 {
+    /// The target's own login could not run: it is unavailable, such as
+    /// signed out or refused, or it changed since it was chosen. Every other
+    /// kind belongs to the request, the runtime or Hmux, and another login
+    /// would meet it too.
+    #[must_use]
+    pub fn is_login_failure(self) -> bool {
+        match self {
+            Self::CredentialUnavailable | Self::CredentialStale => true,
+            Self::TargetInvalid
+            | Self::RuntimeUnavailable
+            | Self::LaunchFailed
+            | Self::IdentityMismatch
+            | Self::AuthorityPublishFailed => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -2,7 +2,7 @@
 //! about. `policy::v1` defines what each one means; a test holds every name
 //! here to a row there.
 
-use crate::id::{Action, ResourceKind, RoleName};
+use crate::id::{Action, LimitKind, ResourceKind, RoleName};
 
 macro_rules! names {
     ($(#[$doc:meta])* $module:ident, $token:ident, [$($name:ident = $value:literal),+ $(,)?]) => {
@@ -29,13 +29,17 @@ names!(
     Action,
     [
         CONVERSATION_READ = "conversation.read",
+        FILE_READ = "file.read",
+        FILE_UPLOAD = "file.upload",
         CONVERSATION_CREATE = "conversation.create",
         CONVERSATION_MODERATE = "conversation.moderate",
         CONVERSATION_JOIN = "conversation.join",
         CONVERSATION_LEAVE = "conversation.leave",
+        CONVERSATION_MEMBER_ADD = "conversation.member.add",
         DM_OPEN = "dm.open",
         MESSAGE_POST = "message.post",
         THREAD_REPLY = "thread.reply",
+        REACTION_ADD = "reaction.add",
         MENTION_PERSON = "mention.person",
         MENTION_AGENT = "mention.agent",
         MESSAGE_EDIT_OWN = "message.edit_own",
@@ -45,6 +49,16 @@ names!(
         AGENT_SEAT_ADD = "agent.seat.add",
         AGENT_MANAGE = "agent.manage",
         AGENT_REPRESENT = "agent.represent",
+        ORGANIZATION_MANAGE = "organization.manage",
+        ORGANIZATION_READ = "organization.read",
+        ORGANIZATION_LEAVE = "organization.leave",
+        MEMBERSHIP_EXTEND = "membership.extend",
+        ORGANIZATION_JOIN = "organization.join",
+        MEMBER_INVITE = "member.invite",
+        MEMBER_ANSWER = "member.answer",
+        MEMBER_CONFIRM = "member.confirm",
+        MEMBER_REVOKE = "member.revoke",
+        AUDIT_READ = "audit.read",
     ]
 );
 
@@ -53,9 +67,12 @@ names!(
     role,
     RoleName,
     [
+        ORGANIZATION_OWNER = "organization.owner",
         ORGANIZATION_MEMBER = "organization.member",
         ORGANIZATION_VIEWER = "organization.viewer",
+        INVITE_JOIN = "invite.join",
         CONVERSATION_MEMBER = "conversation.member",
+        CONVERSATION_VIEWER = "conversation.viewer",
         CONVERSATION_MODERATOR = "conversation.moderator",
         CONVERSATION_OPEN = "conversation.open",
         CONVERSATION_OPEN_READ = "conversation.open_read",
@@ -77,9 +94,38 @@ names!(
     ]
 );
 
+names!(
+    /// Limits: what admission counts. `admission::LIMITS` says how much of
+    /// each, and what happens above it.
+    limit,
+    LimitKind,
+    [
+        AGENT_POSTS = "agent.posts",
+        AGENT_REACTIONS = "agent.reactions",
+        MEMBER_MENTIONS = "member.mentions",
+        MEMBER_RELAYS = "member.relays",
+        MEMBER_CHANGES = "member.changes",
+        MEMBER_WRITES = "member.writes",
+        MEMBER_AGENT_WRITES = "member.agent_writes",
+        MEMBER_MARKS = "member.marks",
+        MEMBER_MANAGING = "member.managing",
+        MEMBER_CHANNELS = "member.channels",
+        MEMBER_ALERTS = "member.alerts",
+        MEMBER_RELAY_ALERTS = "member.relay_alerts",
+        AGENT_INCOMING = "agent.incoming",
+        AGENT_QUEUED = "agent.queued",
+        MEMBER_STORAGE = "member.storage",
+        MEMBER_SUPERSEDED = "member.superseded",
+        AGENT_RUN = "conversation.agent_run",
+        ORGANIZATION_INVITES = "organization.invites",
+        ORGANIZATION_EVENTS = "organization.events",
+    ]
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::admission;
     use crate::policy::Policy;
 
     #[test]
@@ -97,5 +143,11 @@ mod tests {
             let token = ResourceKind::new(*name).expect("a valid kind name");
             assert!(policy.kind(&token).is_some(), "unknown kind {name}");
         }
+        for name in limit::ALL {
+            let token = LimitKind::new(*name).expect("a valid limit name");
+            assert!(admission::spec_of(&token).is_some(), "unknown limit {name}");
+        }
+        // And the other way: no limit is specified that nothing asks.
+        assert_eq!(admission::LIMITS.len(), limit::ALL.len());
     }
 }

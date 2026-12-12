@@ -64,7 +64,9 @@ mod dispatch_deadlines;
 #[cfg(test)]
 mod fixture_executable;
 mod hmux_session_inspection;
+mod host_pass;
 mod hub_run_record;
+mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
 pub mod managed_claude_hook;
@@ -120,6 +122,7 @@ mod storage_pressure;
 mod storage_warning;
 mod structured_provider_composition;
 mod structured_provider_runtime;
+mod team;
 mod work_claim;
 mod workspace_git;
 
@@ -232,7 +235,10 @@ const MAX_PROJECT_QUERY_ITEMS: usize = 128;
 const MAX_SESSION_ITEMS: usize = 128;
 const MAX_SESSION_READ_LINES: usize = 512;
 const MAX_SESSION_PROBE_BUDGET_MS: u64 = 10_000;
-const MAX_LOCAL_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
+/// The largest file the backend accepts as an executable identity. It
+/// resolves its own executable as one at startup, so a build of the backend
+/// over this cannot start.
+pub const MAX_LOCAL_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
 const HMUX_QUERY_TIMEOUT: Duration = Duration::from_millis(2_500);
 #[cfg(test)]
 static HMUX_TEST_QUERY_LOCK: Mutex<()> = Mutex::const_new(());
@@ -720,6 +726,8 @@ struct ServiceState {
     agent_runtime_changes: agent_change_feed::AgentChangeTopic,
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_runtime_recovery_wake: Notify,
+    /// The runtimes an account switch started that recovery waits on.
+    native_recovery_watches: agent_recovery::TargetWatches,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     managed_rehost_recovery_wake: Notify,
     goal_wakeup: Notify,
@@ -995,13 +1003,6 @@ fn descriptor_hmux_identity(descriptor: &ServiceDescriptor) -> Option<HmuxToolch
         discovery_device: descriptor.hmux_discovery_device.clone()?,
         discovery_inode: descriptor.hmux_discovery_inode.clone()?,
     })
-}
-
-fn descriptor_hmux_identity_matches(
-    descriptor: &ServiceDescriptor,
-    identity: &HmuxToolchainIdentity,
-) -> bool {
-    descriptor_hmux_identity(descriptor).as_ref() == Some(identity)
 }
 
 fn control_plane_build_sequence(build_id: &str) -> Option<u64> {
@@ -2237,14 +2238,20 @@ async fn apply_agent_spawn(
                 }
                 let provider = state
                     .agent_providers
-                    .session_launch_plan(
-                        &receipt.plan.request.provider_id,
-                        &receipt.plan.request.permission_mode,
-                        receipt.plan.request.model.as_ref(),
-                        receipt.plan.request.effort.as_ref(),
-                        receipt.plan.request.provider_conversation_ref.as_option(),
-                        hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-                    )
+                    .session_launch_plan(dure_app::AgentProviderSessionLaunchRequestV1 {
+                        provider_id: &receipt.plan.request.provider_id,
+                        permission_mode: &receipt.plan.request.permission_mode,
+                        model: receipt.plan.request.model.as_ref(),
+                        effort: receipt.plan.request.effort.as_ref(),
+                        provider_conversation_ref: receipt
+                            .plan
+                            .request
+                            .provider_conversation_ref
+                            .as_option(),
+                        conversation_placeholder:
+                            hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                        account_moved: receipt.plan.request.resumes_on_chosen_account(),
+                    })
                     .map_err(|error| {
                         state.provider_preflight_failure(
                             agent_spawn_api::PROVIDER_PREFLIGHT_FAILED,
@@ -2486,14 +2493,15 @@ async fn workflow_launch_request(
         provider_defaults.resolve_permission_mode(&request.provider_id, Some(permission_override));
     let plan = state
         .agent_providers
-        .session_launch_plan(
-            &request.provider_id,
-            &permission_mode,
-            None,
-            None,
-            None,
-            hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-        )
+        .session_launch_plan(dure_app::AgentProviderSessionLaunchRequestV1 {
+            provider_id: &request.provider_id,
+            permission_mode: &permission_mode,
+            model: None,
+            effort: None,
+            provider_conversation_ref: None,
+            conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+            account_moved: false,
+        })
         .map_err(|error| {
             state
                 .provider_preflight_failure(
@@ -4051,6 +4059,7 @@ async fn dispatch_authorized(
         | "agent_runtime.repair_intent.inspect.v1"
         | "agent_runtime.inspect"
         | "agent_runtime.projection.inspect"
+        | "agent_runtime.conversation_account.inspect"
         | "agent_runtime.native_session.resolve.v1"
         | "agent_runtime.native.read"
         | "agent_runtime.native.input"

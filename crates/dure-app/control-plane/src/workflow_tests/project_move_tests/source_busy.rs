@@ -53,6 +53,13 @@ fn busy_cases() -> Vec<(Value, bool, &'static str)> {
             false,
             "agent_attention_required",
         ),
+        // The Host raises this wait itself for unsent input that holds the
+        // agent's messages: the input blocks the switch, not a question.
+        (
+            json!({"attention": "input_required", "attention_id": "held-1", "input_reason": "held_prompts"}),
+            true,
+            "controller_input_pending",
+        ),
         (json!({"lifecycle": "starting"}), false, "agent_starting"),
     ]
 }

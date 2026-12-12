@@ -60,7 +60,7 @@ describe("Linux desktop configuration boundary", () => {
     expect(scripts["app:linux:build:implementation"]).toMatch(
       /tauri build --bundles deb,appimage && node scripts\/linux-release-packages\.mjs finish src-tauri\/target\/release\/bundle "\$\(uname -m\)"$/,
     );
-    expect(read(".github/workflows/linux-desktop.yml")).toContain(
+    expect(read(".github/workflows/linux-desktop-build.yml")).toContain(
       'node scripts/linux-release-packages.mjs finish src-tauri/target/release/bundle "${{ matrix.arch }}"',
     );
   });

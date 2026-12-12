@@ -10,9 +10,13 @@
 //! (`dure_agent_transcripts::TranscriptLocations`); it never looks anything
 //! up itself.
 
+use super::catalog::HubCatalogEntry;
 use super::layout::{ChatAgent, RemoteHost, SidebarLayout};
+use super::seats::{SessionKey, UnplacedAgent};
+use hmux_client::transport::{FrameWriter, TransportInterrupt};
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
-use hmux_ssh_transport::{RemoteCatalogSession, SshExecConfig};
+use std::io::Read;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// This box's stable id in a phone's lists, whichever process hosts the hub.
@@ -46,6 +50,10 @@ pub fn this_box_label() -> String {
     "This computer".to_string()
 }
 
+/// The profile this computer's own backend is known by, to the app and the CLI.
+/// A chat agent on another is reached over SSH.
+pub const LOCAL_PROFILE: &str = "local";
+
 /// This box's Hmux sessions and processes.
 pub trait LocalBox: Send + Sync {
     /// The catalog one of this box's sessions is looked up in.
@@ -68,8 +76,9 @@ pub trait ChatAgents: Send + Sync {
     /// places, within `within`.
     fn list(&self, layout: &SidebarLayout, within: Duration) -> ListedChats;
 
-    /// The listed agent with this id, within `within`. An error is an agent
-    /// that could not be read, never one that is not there.
+    /// The agent with this id, within `within`: a listed one, or one that is
+    /// listed only while this host reaches it. An error is an agent that could
+    /// not be read, never one that is not there.
     fn find(&self, agent_id: &str, within: Duration) -> Result<Option<ChatAgent>, String>;
 }
 
@@ -80,31 +89,56 @@ pub struct ListedChats {
     pub unread: Option<String>,
 }
 
-/// The remote boxes this hub reaches over SSH, with the credentials their
-/// hosts were added with.
+/// This box's running agents that no screen placed (#1246).
+///
+/// The screen seats every agent it knows. A host that outlives the screen
+/// also knows agents the screen never saw, such as one started while the app
+/// was closed: it names them here, and the hub seats them (`seats.rs`).
+pub trait UnplacedAgents: Send + Sync {
+    /// The agents among `sessions`, this box's running sessions that no seat
+    /// names, and `chats`, the chat-owned agents no seat names, within
+    /// `within`. A session that is no agent's current one is left out.
+    fn find(
+        &self,
+        sessions: &[SessionKey],
+        chats: &[ChatAgent],
+        within: Duration,
+    ) -> Vec<UnplacedAgent>;
+}
+
+/// A host whose screen seats every agent it knows: the desktop app.
+pub struct NoUnplacedAgents;
+
+impl UnplacedAgents for NoUnplacedAgents {
+    fn find(&self, _: &[SessionKey], _: &[ChatAgent], _: Duration) -> Vec<UnplacedAgent> {
+        Vec::new()
+    }
+}
+
+/// The remote boxes this hub's host reaches, with the credentials they were
+/// added with. The hub never sees those: it is given rows and open streams.
 pub trait RemoteBoxes: Send + Sync {
-    /// The sessions on one remote box.
-    fn catalog(&self, host: &RemoteHost) -> Result<Vec<RemoteCatalogSession>, String>;
+    /// One remote box's sessions within `within`, as the rows a phone reads.
+    /// The layout places them afterwards.
+    fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<Vec<HubCatalogEntry>, String>;
 
-    /// How to run one remote box's `hmux mobile-gateway`.
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<SshExecConfig, String>;
+    /// Open one remote box's `hmux mobile-gateway`.
+    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String>;
 }
 
-/// A host that holds no SSH credentials: every remote box is out of reach,
-/// and says so.
-pub struct NoRemoteBoxes;
-
-const NO_REMOTE_BOX: &str = "This computer's hub reaches remote servers only while Dure is open";
-
-impl RemoteBoxes for NoRemoteBoxes {
-    fn catalog(&self, _host: &RemoteHost) -> Result<Vec<RemoteCatalogSession>, String> {
-        Err(NO_REMOTE_BOX.to_string())
-    }
-
-    fn gateway(&self, _host: &RemoteHost, _writable: bool) -> Result<SshExecConfig, String> {
-        Err(NO_REMOTE_BOX.to_string())
-    }
+/// An open `hmux mobile-gateway` on a remote box, whatever carries it.
+pub struct RemoteGateway {
+    /// The gateway's frames, as the bytes it sent.
+    pub reader: Box<dyn Read + Send>,
+    /// Takes the phone's frames, each one whole.
+    pub writer: Box<dyn FrameWriter>,
+    /// Ends the stream, also for a reader that is waiting on it.
+    pub interrupt: Arc<dyn TransportInterrupt>,
 }
+
+#[cfg(test)]
+#[path = "remote_box_tests.rs"]
+pub(crate) mod remote_box_tests;
 
 #[cfg(test)]
 mod tests {

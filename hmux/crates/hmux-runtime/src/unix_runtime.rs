@@ -20,12 +20,14 @@ mod managed_create_reconcile;
 mod managed_provider_launch_gate;
 mod managed_rehost;
 mod managed_starting_generation;
+mod managed_conversation_continuation;
 mod managed_stop_fence;
 mod managed_stop_intent;
 mod managed_stop_reconcile;
 mod presentation_checkpoint_writer;
 mod process_load;
 mod process_session;
+mod provider_exit_diagnostic;
 mod pty_input;
 mod pty_io;
 mod pty_output;
@@ -644,26 +646,7 @@ fn launch_managed_with_handoff_and_lineage(
             let reconciled = managed_create_reconcile::reconcile_for_same_create_retry(
                 &discovery_root,
                 &identity,
-                |host_process| {
-                    if !reusable_managed_session(
-                        &discovery_root,
-                        &request,
-                        Some(host_process),
-                        ManagedReadyWait::Immediate,
-                    )
-                    .map_err(|error| error.to_string())?
-                    {
-                        return Ok(None);
-                    }
-                    managed_receipt(
-                        &request,
-                        discovery_root.clone(),
-                        ManagedCreateOutcome::Reused,
-                        Some(host_process),
-                    )
-                    .map(Some)
-                    .map_err(|error| error.to_string())
-                },
+                |host_process| released_ready_receipt(&discovery_root, &request, host_process),
             )?;
             return match reconciled {
                 managed_create_reconcile::ManagedCreateRetryReconcile::Completed(receipt) => {
@@ -794,6 +777,33 @@ fn launch_managed_with_handoff_and_lineage(
     let completed = create_intent.complete(&receipt)?;
     inject_managed_create_fault("after_create_ledger_completed_before_broker_receipt");
     Ok(completed)
+}
+
+/// The receipt of a released managed create whose exact Host got Ready, as
+/// a retry of the same create recovers it. `None` while it is not Ready.
+fn released_ready_receipt(
+    discovery_root: &Path,
+    request: &ManagedCreateRequest,
+    host_process: &ProcessDescriptor,
+) -> std::result::Result<Option<ManagedCreateReceipt>, String> {
+    if !reusable_managed_session(
+        discovery_root,
+        request,
+        Some(host_process),
+        ManagedReadyWait::Immediate,
+    )
+    .map_err(|error| error.to_string())?
+    {
+        return Ok(None);
+    }
+    managed_receipt(
+        request,
+        discovery_root.to_path_buf(),
+        ManagedCreateOutcome::Reused,
+        Some(host_process),
+    )
+    .map(Some)
+    .map_err(|error| error.to_string())
 }
 
 fn managed_receipt(
@@ -2297,6 +2307,10 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     } else {
         None
     };
+    // Only a managed session records a failure to keep the diagnostic with.
+    let exit_diagnostic_file = (packet.session_class == SessionClass::Managed).then(|| {
+        provider_exit_diagnostic::ProviderExitDiagnosticFile::prepare(&runtime_directory)
+    });
     let mut command = match provider_gate.as_ref() {
         Some(gate) => gate.command(
             &host_process_descriptor,
@@ -2335,6 +2349,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     command.env(HMUX_CHANNEL_EPOCH_ENV, "1");
     command.env(HMUX_HOST_INSTANCE_ID_ENV, &host_instance_id);
     command.env(HMUX_TERMINAL_EPOCH_ENV, &terminal_epoch);
+    provider_exit_diagnostic::offer(exit_diagnostic_file.as_ref(), &mut command);
     let mut child = pair.slave.spawn_command(command)?;
     drop(pair.slave);
     if let Some(gate) = provider_gate.as_mut() {
@@ -2686,6 +2701,8 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         provider_termination_requested,
         output_drained,
     );
+    let provider_diagnostic =
+        exit_diagnostic_file.and_then(provider_exit_diagnostic::ProviderExitDiagnosticFile::take);
     let (completed, final_checkpoint) = {
         let mut host = lock(&state.host)?;
         let final_checkpoint = host.current_checkpoint()?;
@@ -2700,7 +2717,11 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
             completion.terminated,
             conversation_identity_present,
             host.current_agent_startup_gate(),
-        );
+        )
+        .map(|failure| SessionFailureCapsule {
+            provider_diagnostic,
+            ..failure
+        });
         let completed = host.complete_provider(&fence, exit_status)?;
         let broadcasts = completed
             .final_snapshot
@@ -2888,6 +2909,7 @@ fn managed_session_failure(
         exit_code: status.exit_code,
         occurred_unix_ms: status.created_unix_ms,
         retry_posture: SessionFailureRetryPosture::Never,
+        provider_diagnostic: None,
     })
 }
 
@@ -5698,6 +5720,17 @@ fn client_read_loop(
                 state.broadcast_after_host(host, application.broadcasts);
                 #[cfg(feature = "terminal-state-stream")]
                 state.agent_prompt_admission.notify();
+                if let Some(degraded) = application.continued_conversation.as_ref().and_then(
+                    |continued| {
+                        managed_conversation_continuation::record(
+                            &state.discovery_root,
+                            &state.common,
+                            continued,
+                        )
+                    },
+                ) {
+                    runtime_log(&degraded);
+                }
                 application.response
             }
             FrameBody::ScreenSnapshotRequest(request) => {

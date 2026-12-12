@@ -1,12 +1,22 @@
 //! The transition that answers a command.
 
+use std::collections::BTreeMap;
+
+use super::audit::{Request, witnessed};
+use super::directory::Place;
+use super::frozen::goes_on_frozen;
+use super::log::{entries_of, with_log};
 use super::post::Posting;
 use super::staged::Staged;
-use super::{Caller, Change, Command, Host, IdSource, Outcome, Refusal, Reply, Settlement};
+use super::{Caller, Change, Command, Effect, Host, IdSource, Outcome, Refusal, Reply, Settlement};
+use crate::admission::{
+    Counter, CounterKey, MEMBER_AGENT_WRITES, MEMBER_CHANGES, MEMBER_MANAGING, MEMBER_MARKS,
+    MEMBER_WRITES, ORGANIZATION_EVENTS,
+};
 use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
-use crate::policy::{Actor, Condition, Context, RelationRow, Subject, check_row};
+use crate::policy::{Actor, Condition, Context, DenyReason, RelationRow, Subject, check_row};
 use crate::resource::ResourceRef;
 
 /// Decides one command: the changes to store and the reply, or why not.
@@ -16,19 +26,112 @@ pub fn decide(
     caller: &Caller,
     command: &Command,
 ) -> Result<Outcome, Refusal> {
-    let mut draft = Draft {
-        host,
-        ids,
-        caller,
-        context: &caller.context,
-        rows: Vec::new(),
-        changes: Vec::new(),
-    };
+    decide_framed(host, ids, caller, command, &[])
+}
+
+/// Decides one command a member's frame carried, which relies on `frame`
+/// besides what the command is. That is asked where what the command relies
+/// on is: once where the caller stands is settled.
+pub(super) fn decide_framed(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+    frame: &[String],
+) -> Result<Outcome, Refusal> {
+    // Whoever waits to be let in sends two commands, which ask for themselves
+    // who sends them: sealing what they founded, and what a join still needs.
+    match (host.place(caller)?, command) {
+        (Place::Asked, _) | (_, Command::Seal { .. } | Command::RevealJoin { .. }) => {}
+        (Place::Waits, _) => return Err(DenyReason::Standing.into()),
+    }
+    // A frozen organization is read-only, but for what its owners do about an
+    // incident, anyone's leave, and the membership entries owners signed (D0 6).
+    if !goes_on_frozen(command) {
+        host.unfrozen()?;
+    }
+    host.offers(caller, command.requires())?;
+    host.speaks(frame)?;
+    let mut draft = Draft::new(host, ids, caller);
     let reply = draft.carry_out(command)?;
+    draft.admit_change(command)?;
+    draft.admit_write(command)?;
+    let effects = std::mem::take(&mut draft.effects);
+    let mut changes = draft.finish()?;
+    // What a command changed is recorded with the change, or not at all.
+    if !changes.is_empty() {
+        changes.extend(witnessed(host, caller, Request::Command(command), None));
+    }
     Ok(Outcome {
-        changes: draft.changes,
+        changes,
         reply,
+        effects,
     })
+}
+
+/// What may keep someone from a command for a while.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Ceiling {
+    /// Nothing that counts writes. It is done once for what it is about, and
+    /// whoever may do it must be able to: take someone out or an invite back, or
+    /// say what became of a delivery.
+    None,
+    /// What they did to manage the organization ([`MEMBER_MANAGING`]). Neither
+    /// what they write nor busy agents keep them from that, and what everyone
+    /// writes does only at twice [`ORGANIZATION_EVENTS`].
+    Managing,
+    /// What they said of themselves ([`MEMBER_MARKS`]).
+    Marks,
+    /// What they wrote themselves ([`MEMBER_WRITES`]), or their agents
+    /// ([`MEMBER_AGENT_WRITES`]), and what everyone wrote at twice
+    /// [`ORGANIZATION_EVENTS`]. It takes something of their own away: whoever
+    /// writes as much as everyone may keeps nobody from that.
+    Own,
+    /// What they wrote themselves, and what everyone wrote together
+    /// ([`ORGANIZATION_EVENTS`]).
+    Everyones,
+}
+
+impl Ceiling {
+    pub(super) fn of(command: &Command) -> Self {
+        match command {
+            Command::Seal { .. }
+            | Command::Unfreeze { .. }
+            | Command::CancelInvite { .. }
+            | Command::AnswerJoin { .. }
+            | Command::RevealJoin { .. }
+            | Command::ConfirmMember { .. }
+            | Command::RefuseJoin { .. }
+            | Command::RemoveMember { .. }
+            | Command::LeaveOrganization { .. }
+            | Command::ExtendLog { .. }
+            | Command::Settle { .. }
+            | Command::Unsupported => Self::None,
+            Command::Moderate { .. } | Command::SetLimit { .. } | Command::SetRetention { .. } => {
+                Self::Managing
+            }
+            Command::MarkRead { .. }
+            | Command::SetNotifications { .. }
+            | Command::MutePerson { .. }
+            | Command::FollowThread { .. } => Self::Marks,
+            Command::Leave { .. } | Command::UnseatAgent { .. } | Command::Delete { .. } => {
+                Self::Own
+            }
+            Command::CreateChannel { .. }
+            | Command::OpenDm { .. }
+            | Command::Join { .. }
+            | Command::AddMember { .. }
+            | Command::Invite { .. }
+            | Command::KeepSuperseded { .. }
+            | Command::RegisterAgent { .. }
+            | Command::SetManagers { .. }
+            | Command::SeatAgent { .. }
+            | Command::Post { .. }
+            | Command::Upload { .. }
+            | Command::Edit { .. }
+            | Command::React { .. } => Self::Everyones,
+        }
+    }
 }
 
 /// One transition in the making: what it has decided to write so far.
@@ -37,12 +140,93 @@ pub(super) struct Draft<'a> {
     pub(super) ids: &'a mut dyn IdSource,
     pub(super) caller: &'a Caller,
     pub(super) context: &'a Context,
-    /// The relation rows drafted so far, read beside the stored ones.
-    rows: Vec<RelationRow>,
+    /// What this transition has counted so far, read before the stored
+    /// counts: one message can count twice against one limit.
+    pub(super) counts: BTreeMap<CounterKey, Counter>,
     pub(super) changes: Vec<Change>,
+    pub(super) effects: Vec<Effect>,
 }
 
-impl Draft<'_> {
+impl<'a> Draft<'a> {
+    pub(super) fn new(host: &'a Host<'a>, ids: &'a mut dyn IdSource, caller: &'a Caller) -> Self {
+        Self {
+            host,
+            ids,
+            caller,
+            context: &caller.context,
+            counts: BTreeMap::new(),
+            changes: Vec::new(),
+            effects: Vec::new(),
+        }
+    }
+
+    /// Holds a change that can be done and undone for ever to only so many
+    /// in a while for the person whose device or backend asked
+    /// ([`MEMBER_CHANGES`]). Each is recorded in the audit when it
+    /// happens, so without this one person writes there as much as they
+    /// like. A command that changed nothing is not counted, and one that
+    /// is over the limit changes nothing.
+    fn admit_change(&mut self, command: &Command) -> Result<(), Refusal> {
+        let managing = Ceiling::of(command) == Ceiling::Managing;
+        if self.changes.is_empty() || managing || !self.host.counts_as_change(command) {
+            return Ok(());
+        }
+        let gate = self.gate(&MEMBER_CHANGES, Some(&self.caller.principal), None);
+        self.admitted(&gate, 1)?;
+        self.count(&gate);
+        Ok(())
+    }
+
+    /// Holds whoever writes to what one person may write in a while, and
+    /// everyone together to what the organization's log may take (contract 11).
+    /// As with [`Draft::admit_change`], what changed nothing is not counted, and
+    /// what is over a limit changes nothing.
+    fn admit_write(&mut self, command: &Command) -> Result<(), Refusal> {
+        if self.changes.is_empty() {
+            return Ok(());
+        }
+        let ceiling = Ceiling::of(command);
+        let own = match ceiling {
+            Ceiling::None => None,
+            _ if self.caller.acting.is_some() => Some(&MEMBER_AGENT_WRITES),
+            Ceiling::Managing => Some(&MEMBER_MANAGING),
+            Ceiling::Marks => Some(&MEMBER_MARKS),
+            Ceiling::Own | Ceiling::Everyones => Some(&MEMBER_WRITES),
+        };
+        if let Some(own) = own {
+            let gate = self.gate(own, Some(&self.caller.principal), None);
+            self.admitted(&gate, 1)?;
+            self.count(&gate);
+        }
+        let entries = entries_of(self.host.policy, &self.changes);
+        if entries > 0 {
+            let gate = self.gate(&ORGANIZATION_EVENTS, None, None);
+            match ceiling {
+                Ceiling::None => {}
+                Ceiling::Everyones => self.admitted(&gate, entries)?,
+                Ceiling::Managing | Ceiling::Marks | Ceiling::Own => {
+                    self.admitted(&gate.doubled(), entries)?;
+                }
+            }
+            self.count_more(&gate, entries);
+        }
+        Ok(())
+    }
+
+    /// Everything to write: what was decided, each count once, and then a
+    /// log entry for each change that people may see. There is room for it,
+    /// or it is refused ([`Host::taken`]).
+    pub(super) fn finish(mut self) -> Result<Vec<Change>, Refusal> {
+        let counts = std::mem::take(&mut self.counts);
+        self.changes.extend(
+            counts
+                .into_iter()
+                .map(|(key, counter)| Change::Count { key, counter }),
+        );
+        let changes = with_log(self.host.policy, self.changes, self.context.now_ms);
+        self.host.taken(changes)
+    }
+
     fn carry_out(&mut self, command: &Command) -> Result<Reply, Refusal> {
         match command {
             // What a backend says about one of its agents is its person's
@@ -63,13 +247,44 @@ impl Draft<'_> {
             // Everything else is done by an actor: the person, or the agent
             // their backend speaks for.
             Command::CreateChannel {
-                id,
                 name,
                 visibility,
-            } => self.create_channel(&self.actor()?, id, name, *visibility),
-            Command::OpenDm { id, with, via } => self.open_dm(&self.actor()?, id, with, via),
+                client_id,
+            } => self.create_channel(&self.actor()?, name, *visibility, client_id),
+            Command::OpenDm { with, via } => self.open_dm(&self.actor()?, with, via),
             Command::Join { conversation } => self.join(&self.actor()?, conversation),
             Command::Leave { conversation } => self.leave(&self.actor()?, conversation),
+            Command::AddMember {
+                conversation,
+                person,
+            } => self.add_member(&self.actor()?, conversation, person),
+            Command::Seal {
+                certificate,
+                device_certificate,
+            } => self.seal(certificate, device_certificate),
+            Command::Unfreeze { freeze } => self.unfreeze(&self.themselves()?, *freeze),
+            Command::Invite { statement } => self.invite(&self.actor()?, statement),
+            Command::CancelInvite { key } => self.cancel_invite(&self.actor()?, key),
+            Command::AnswerJoin { principal, answer } => {
+                self.answer_join(&self.actor()?, principal, answer)
+            }
+            Command::RevealJoin { random } => {
+                self.themselves()?;
+                self.reveal_join(random)
+            }
+            Command::ConfirmMember { certificate } => {
+                self.confirm_member(&self.actor()?, certificate)
+            }
+            Command::RefuseJoin { principal } => self.refuse_join(&self.actor()?, principal),
+            Command::RemoveMember { statement } => self.remove_member(&self.actor()?, statement),
+            Command::LeaveOrganization { statement } => {
+                self.leave_organization(&self.themselves()?, statement)
+            }
+            Command::ExtendLog {
+                entry,
+                device_certificate,
+            } => self.extend_log(&self.themselves()?, entry, device_certificate.as_deref()),
+            Command::KeepSuperseded { entry } => self.keep_superseded(&self.themselves()?, entry),
             Command::SeatAgent {
                 conversation,
                 agent,
@@ -84,14 +299,18 @@ impl Draft<'_> {
                 thread,
                 body,
                 mentions,
+                attachments,
                 client_id,
+                signed,
             } => {
                 let posting = Posting {
                     conversation,
                     thread: *thread,
                     body,
                     mentions,
+                    attachments,
                     client_id,
+                    signed: signed.as_ref(),
                 };
                 self.post(&self.host.asked(self.caller)?, &posting)
             }
@@ -99,15 +318,65 @@ impl Draft<'_> {
                 conversation,
                 seq,
                 body,
-            } => self.edit(&self.actor()?, conversation, *seq, body),
-            Command::Delete { conversation, seq } => self.remove(
-                &self.actor()?,
+                signed,
+            } => {
+                let asked = self.host.asked(self.caller)?;
+                self.edit(&asked, conversation, *seq, body, signed.as_ref())
+            }
+            Command::Delete {
+                conversation,
+                seq,
+                signed,
+            } => self.delete(&self.actor()?, conversation, *seq, signed.as_ref()),
+            Command::Moderate {
+                conversation,
+                seq,
+                name,
+            } => self.moderate(&self.actor()?, conversation, *seq, name),
+            Command::Upload {
+                conversation,
+                name,
+                received,
+                client_id,
+            } => self.upload(
+                &self.host.asked(self.caller)?,
+                conversation,
+                name,
+                received,
+                client_id,
+            ),
+            Command::React {
+                conversation,
+                seq,
+                emoji,
+                on,
+            } => self.react(
+                &self.host.asked(self.caller)?,
                 conversation,
                 *seq,
-                action::MESSAGE_DELETE_OWN,
+                emoji,
+                *on,
             ),
-            Command::Moderate { conversation, seq } => {
-                self.remove(&self.actor()?, conversation, *seq, action::MESSAGE_MODERATE)
+            Command::MarkRead { conversation, seq } => {
+                self.mark_read(&self.actor()?, conversation, *seq)
+            }
+            // What alerts a person is theirs alone to say.
+            Command::SetNotifications { conversation, to } => {
+                self.set_notifications(&self.themselves()?, conversation.as_ref(), to.as_ref())
+            }
+            Command::MutePerson { person, on } => {
+                self.mute_person(&self.themselves()?, person, *on)
+            }
+            Command::FollowThread {
+                conversation,
+                seq,
+                on,
+            } => self.follow_thread(&self.themselves()?, conversation, *seq, *on),
+            Command::SetRetention { conversation, to } => {
+                self.set_retention(&self.actor()?, conversation.as_ref(), to.as_ref())
+            }
+            Command::SetLimit { limit, place, to } => {
+                self.set_limit(&self.actor()?, limit, place, to.as_ref())
             }
         }
     }
@@ -120,6 +389,16 @@ impl Draft<'_> {
             return Err(Refusal::BackendOnly);
         }
         Ok(self)
+    }
+
+    /// The caller as themselves. What a person says about themselves is
+    /// not taken from an agent: it has no such thing of its own, and does
+    /// not speak for its owner.
+    fn themselves(&self) -> Result<Actor, Refusal> {
+        if self.caller.acting.is_some() {
+            return Err(Refusal::PersonOnly);
+        }
+        Ok(self.caller.person())
     }
 
     fn actor(&self) -> Result<Actor, Refusal> {
@@ -141,27 +420,26 @@ impl Draft<'_> {
         self.host.allows(actor, action::of(name), on, self.context)
     }
 
-    /// Drafts a relation row, checked beside the stored rows and the ones
+    /// Drafts a relation row, checked beside what is stored and what was
     /// drafted before it.
     pub(super) fn grant(
         &mut self,
         subject: Subject,
-        name: &'static str,
+        role: RoleName,
         on: &ResourceRef,
     ) -> Result<(), Refusal> {
         let row = RelationRow {
             id: self.ids.relation(),
             subject,
-            role: role::of(name),
+            role,
             object: on.clone(),
             condition: Condition::default(),
         };
         let staged = Staged {
             facts: self.host.facts,
-            rows: &self.rows,
+            changes: &self.changes,
         };
         check_row(self.host.policy, &staged, &row).map_err(Refusal::Row)?;
-        self.rows.push(row.clone());
         self.changes.push(Change::AddRelation(row));
         Ok(())
     }
@@ -176,12 +454,13 @@ impl Draft<'_> {
             Subject::Principal {
                 id: principal.clone(),
             },
-            name,
+            role::of(name),
             on,
         )
     }
 
-    /// Whether `principal` holds `name` on `on` by a stored row of its own.
+    /// Whether `principal` holds `name` on `on` by a row of its own that has
+    /// not run out.
     pub(super) fn holds(
         &self,
         principal: &PrincipalId,
@@ -193,7 +472,11 @@ impl Draft<'_> {
             .facts
             .own_rows(principal, on)
             .iter()
-            .any(|row| row.role == role)
+            .filter(|row| row.role == role)
+            .any(|row| {
+                let until = row.condition.expires_at_ms;
+                until.is_none_or(|until| until > self.context.now_ms)
+            })
     }
 
     /// Revokes the rows of `principal` on `on` that give one of `names`.
@@ -206,9 +489,16 @@ impl Draft<'_> {
         let roles: Vec<RoleName> = names.iter().map(|name| role::of(name)).collect();
         for row in self.host.facts.own_rows(principal, on) {
             if roles.contains(&row.role) {
-                self.changes.push(Change::RevokeRelation(row.id));
+                self.changes.push(Change::RevokeRelation(row));
             }
         }
+    }
+
+    pub(super) fn is_person(&self, principal: &PrincipalId) -> bool {
+        self.host
+            .facts
+            .principal(principal)
+            .is_some_and(|facts| facts.kind.is(PrincipalKind::PERSON))
     }
 
     pub(super) fn is_agent(&self, principal: &PrincipalId) -> bool {
@@ -216,6 +506,19 @@ impl Draft<'_> {
             .facts
             .principal(principal)
             .is_some_and(|facts| facts.kind.is(PrincipalKind::AGENT))
+    }
+
+    /// The conversation `id`, for a caller who may do `name` there. Leave
+    /// is asked before the conversation is looked for: whoever may not is
+    /// told so, whether it exists or not.
+    pub(super) fn conversation_for(
+        &self,
+        actor: &Actor,
+        name: &'static str,
+        id: &ResourceId,
+    ) -> Result<Conversation, Refusal> {
+        self.allow(actor, name, &self.host.conversation_ref(id))?;
+        self.conversation(id)
     }
 
     pub(super) fn conversation(&self, id: &ResourceId) -> Result<Conversation, Refusal> {
@@ -229,16 +532,30 @@ impl Draft<'_> {
     fn settle(&mut self, delivery: &DeliveryId, settlement: Settlement) -> Result<Reply, Refusal> {
         let found = self
             .host
-            .facts
-            .delivery(delivery)
-            .ok_or(Refusal::UnknownDelivery)?;
+            .delivery_of(Some(&self.caller.principal), delivery)?;
         self.host.represents(self.caller, &found.principal)?;
-        // Settled once. Saying it again changes nothing.
-        if found.state == DeliveryState::Pending {
-            let state = match settlement {
-                Settlement::Taken => DeliveryState::Taken,
-                Settlement::Refused => DeliveryState::Refused,
-            };
+        if settlement == Settlement::Unknown {
+            return Err(Refusal::Unsupported);
+        }
+        // A delivery that waits may be held first, and what is held is
+        // taken or dropped later. Nothing else follows: saying again what
+        // was said, or anything after the end, changes nothing. But one that
+        // the host withdrew may have been taken before: its message was
+        // deleted while the word that it was taken was lost on the way. The
+        // agent has it, and works for who sent it.
+        let state = match (found.state, settlement) {
+            (
+                DeliveryState::Pending | DeliveryState::Held | DeliveryState::Cancelled,
+                Settlement::Taken,
+            ) => Some(DeliveryState::Taken),
+            (DeliveryState::Pending | DeliveryState::Held, Settlement::Dropped) => {
+                Some(DeliveryState::Dropped)
+            }
+            (DeliveryState::Pending, Settlement::Refused) => Some(DeliveryState::Refused),
+            (DeliveryState::Pending, Settlement::Held) => Some(DeliveryState::Held),
+            _ => None,
+        };
+        if let Some(state) = state {
             self.changes.push(Change::SettleDelivery {
                 id: delivery.clone(),
                 state,
@@ -252,8 +569,8 @@ impl Draft<'_> {
 mod tests {
     use super::*;
     use crate::id::OrgId;
-    use crate::memory::{Counter, MemoryHost};
-    use crate::policy::{Policy, RowError};
+    use crate::memory::{Ids, MemoryHost};
+    use crate::policy::{Attested, Policy, RowError};
     use crate::principal::{OrganizationFacts, OrganizationKind, PrincipalFacts, Standing};
     use crate::resource::Scope;
 
@@ -289,6 +606,10 @@ mod tests {
             policy: &policy,
             facts: &store,
             organization: &organization,
+            keys: &crate::memory::NoKeys,
+            cursors: &crate::memory::PlainCursors,
+            route: store.route(),
+            features: crate::host::feature::EVERY,
         };
         let caller = Caller {
             principal: owner,
@@ -297,18 +618,11 @@ mod tests {
             acting: None,
             context: Context {
                 now_ms: 1_000,
-                attested: true,
+                attested: Attested::Present,
             },
         };
-        let mut ids = Counter::default();
-        let mut draft = Draft {
-            host: &host,
-            ids: &mut ids,
-            caller: &caller,
-            context: &caller.context,
-            rows: Vec::new(),
-            changes: Vec::new(),
-        };
+        let mut ids = Ids::default();
+        let mut draft = Draft::new(&host, &mut ids, &caller);
         let channel = host.conversation_ref(&ResourceId::new("general").expect("valid"));
 
         let refused = draft.grant_to(&agent, role::CONVERSATION_MEMBER, &channel);

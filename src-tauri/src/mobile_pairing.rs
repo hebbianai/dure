@@ -610,11 +610,11 @@ mod tests {
     /// correction level and encoding.
     #[test]
     fn the_hub_pairing_offer_stays_small_enough_to_scan_comfortably() {
-        use dure_phone_hub::pairing::{encode, HubOffer};
+        use dure_phone_hub::pairing::{encode, HubOffer, OfferGrant};
         let offer = HubOffer {
             endpoint: "192.168.0.7:47823".into(),
             fingerprint: format!("SHA256:{}", "A".repeat(43)),
-            token: "B".repeat(43),
+            grant: OfferGrant::Token("B".repeat(43)),
             box_label: "내 노트북".into(),
             relay_endpoint: Some("relay.example:8787".into()),
             server_id: Some("server-1".into()),

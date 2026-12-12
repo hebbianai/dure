@@ -81,6 +81,7 @@ mod orchestration_interaction_answer_tests;
 mod orchestration_interaction_open_tests;
 mod orchestration_observation_tests;
 mod phone_hub_chat_tests;
+mod phone_hub_seat_tests;
 mod prompt_recovery_tests;
 mod real_hmux;
 mod run_conversation_observation_tests;
@@ -1336,6 +1337,8 @@ async fn fixture_with_source_launch_authority(
             hmux_identity.clone(),
             no_transcripts(),
             dure_phone_hub::push::PushService::new(None),
+            ensure_backend_root(root.path()).unwrap(),
+            &descriptor.generation,
         ),
         descriptor,
         canonical_descriptor_path,
@@ -1367,6 +1370,7 @@ async fn fixture_with_source_launch_authority(
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_runtime_recovery_wake: Notify::new(),
+        native_recovery_watches: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
@@ -1624,6 +1628,8 @@ async fn reopen_fixture_service_state_with_prompt_observation(
             state.hmux_identity.clone(),
             no_transcripts(),
             dure_phone_hub::push::PushService::new(None),
+            ensure_backend_root(database_path.parent().unwrap()).unwrap(),
+            &state.descriptor.generation,
         ),
         descriptor: state.descriptor.clone(),
         canonical_descriptor_path: state.canonical_descriptor_path.clone(),
@@ -1651,6 +1657,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_runtime_recovery_wake: Notify::new(),
+        native_recovery_watches: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),

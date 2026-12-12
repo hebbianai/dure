@@ -345,7 +345,7 @@ independently, and every reader refuses a list longer than its own limit.
   learn the larger limit first, and builds advertise more only once those
   readers are in use.
 - A new subsystem takes one capability and negotiates its finer features inside
-  its own contract, as the planned `team.v1` and `phone_hub.v1` do. A new
+  its own contract, as `phone_hub.v1` does and the planned `team.v1` will. A new
   feature of an existing operation takes its own capability only when an older
   backend would refuse or misread the request without it.
 - `scripts/backend-capability-limits.test.mjs` keeps two slots free and states
@@ -379,6 +379,8 @@ pnpm verify:frontend
 pnpm test:scripts
 pnpm verify:push:mobile-web
 pnpm hub-protocol:verify
+pnpm hub-client:verify
+pnpm team-qa:verify
 pnpm verify:push:hmux-core
 pnpm app:verify
 ```
@@ -447,8 +449,8 @@ searches the 500 first-parent commits before the run's commit. If the lookup
 fails, the run fails; if it finds no checked commit, the run starts from the
 oldest commit searched and runs the complete checks. Manual dispatches are never
 cancelled. Mobile web, app core and relay
-checks run on Linux, and the shared desktop/mobile protocol is formatted, tested
-and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
+checks run on Linux, and the shared desktop/mobile protocol and the hub client
+that speaks it are formatted, tested and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
 terminal core that Hmux and the desktop's Hmux runtime sidecar link. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native
@@ -461,15 +463,19 @@ a virtual display. It is not part of `Public repository checks`.
 Hosted macOS runners are the account's scarcest runners, and main and release
 work gets them first: the Release workflow on `main`, and the public checks on
 `main` or a release tag. Every other job on a hosted macOS runner (the Hmux,
-desktop and shared-protocol checks of a pull request, the Windows installer's
-macOS supply, a dispatch on another branch such as the checks the Dependabot
-jobs start, and the release build rehearsal) first waits for its
-[hosted macOS turn](.github/workflows/hosted-macos-turn.yml): a Linux job that
-waits while a release is unfinished, or while a main run is queued behind
-another or still has hosted macOS jobs waiting for a runner. The wait ends after 90 minutes, on any API error, or when the
-repository's API budget runs low, so it can delay checks but never skips or
-fails them; its step summary names the runs it waited for. The Linux package
-workflow's macOS job does not wait, because releases call that workflow.
+desktop and shared-protocol checks of a pull request, the macOS supply of the
+Windows installer and of the Linux packages, a dispatch on another branch such
+as the checks the Dependabot jobs start, and the release build rehearsal) first
+waits for its [hosted macOS turn](.github/workflows/hosted-macos-turn.yml) while
+a release is unfinished, or while a main run is queued behind another or still
+has hosted macOS jobs waiting for a runner. Each of these workflows has one run
+waiting on a Linux runner at a time; the others queue behind it without a
+runner, because the account runs at most 20 jobs at once and waiting jobs would
+take the release's places. A run waits for a release for up to 5 hours and for
+main runs for up to 90 minutes, and it stops when three checks in a row fail, so
+the wait can delay checks but never skips or fails them; its step summary names
+the runs it waited for. Rerunning only failed jobs does not ask for a new turn,
+so rerun hosted macOS jobs after the release.
 
 Dependabot pull requests skip the Windows desktop installer when they open or
 update, so a batch of dependency bumps does not crowd those runners during the

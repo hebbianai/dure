@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hubReach, hubTitle, sortHubs } from "./hubs";
+import { hubReach, hubTitle, placeLine, shownEndpoint, sortHubs, unreadHubs } from "./hubs";
 import type { HubRow } from "./ipc";
 
 function hub(overrides: Partial<HubRow> = {}): HubRow {
@@ -47,6 +47,33 @@ describe("sortHubs", () => {
   });
 });
 
+describe("unreadHubs", () => {
+  const hubs = [
+    hub({ id: "SHA256:c", box_label: "studio" }),
+    hub({ id: "SHA256:b", box_label: "lab" }),
+    hub({ id: "SHA256:a", box_label: "answered" }),
+  ];
+  const answered = { "SHA256:a": { sessions: [] } };
+
+  it("names the paired computers that have not listed their sessions yet", () => {
+    expect(unreadHubs(hubs, answered, {})).toEqual({ awaiting: ["lab", "studio"], lost: false });
+    expect(unreadHubs([], {}, {})).toEqual({ awaiting: [], lost: false });
+  });
+
+  /** Waiting for one of these would promise an answer that never comes. */
+  it("does not wait for a computer that has to be paired again", () => {
+    for (const code of ["hub_not_this_machine", "hub_relay_required", "hub_unusable_pin"]) {
+      expect(unreadHubs(hubs, answered, { "SHA256:b": code })).toEqual({
+        awaiting: ["studio"],
+        lost: true,
+      });
+    }
+    expect(unreadHubs(hubs, answered, { "SHA256:b": "hub_computer_offline" }).lost).toBe(false);
+    // What it once answered still stands.
+    expect(unreadHubs(hubs, answered, { "SHA256:a": "hub_not_this_machine" }).lost).toBe(false);
+  });
+});
+
 describe("hubReach", () => {
   it("릴레이가 있으면 밖에서도 된다고 말한다", () => {
     expect(hubReach(hub({ relay_offered: true }))).toBe("밖에서도 연결됩니다");
@@ -55,6 +82,28 @@ describe("hubReach", () => {
   it("릴레이가 없으면 재페어링이 필요하다고 말한다", () => {
     expect(hubReach(hub({ relay_offered: false }))).toBe(
       "인터넷 릴레이가 없습니다 · 다시 페어링하세요",
+    );
+  });
+});
+
+describe("shownEndpoint", () => {
+  /** Phones dial a relay computer only through the relay, and a computer whose
+   *  backend hosts the hub names port 0 (#1246). */
+  it("leaves the address out for a computer reached through the relay", () => {
+    expect(shownEndpoint(hub({ endpoint: "192.168.0.12:0", relay_offered: true }))).toBeUndefined();
+    expect(shownEndpoint(hub({ relay_offered: true }))).toBeUndefined();
+  });
+
+  it("keeps it for a computer without a relay, the one that needs pairing again", () => {
+    expect(shownEndpoint(hub({ relay_offered: false }))).toBe("192.168.0.12:47821");
+  });
+});
+
+describe("placeLine", () => {
+  it("is the reach alone without an address", () => {
+    expect(placeLine(undefined, "밖에서도 연결됩니다")).toBe("밖에서도 연결됩니다");
+    expect(placeLine("192.168.0.12:47821", "다시 페어링하세요")).toBe(
+      "192.168.0.12:47821 · 다시 페어링하세요",
     );
   });
 });

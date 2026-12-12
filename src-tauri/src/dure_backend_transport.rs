@@ -314,6 +314,14 @@ impl DureBackendTransportError {
         &self.message
     }
 
+    /// The capability the selected backend does not declare, when that is
+    /// why the request was refused before it was sent.
+    pub(crate) fn missing_capability(&self) -> Option<&str> {
+        (self.code == "backend_transport_capability_missing")
+            .then(|| self.details.as_ref()?.get("capability")?.as_str())
+            .flatten()
+    }
+
     fn with_details(code: &str, message: &str, details: Option<Value>) -> Self {
         Self {
             code: code.into(),
@@ -1745,6 +1753,15 @@ pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
     }).collect::<Vec<_>>() }))
 }
 
+/// Whether no window may send `operation` through [`dure_backend_request`]:
+/// the phone hub's, team hosting among them, which the app carries natively
+/// (`hub/backend_hub.rs`). Any window could reach this generic command, with
+/// an operation and a body of its choosing. A window that needs one of
+/// these gets a typed command of its own, which checks who calls.
+fn native_only(operation: &str) -> bool {
+    operation.starts_with("phone_hub.")
+}
+
 #[tauri::command]
 pub async fn dure_backend_request(
     state: State<'_, DureBackendTransportState>,
@@ -1752,6 +1769,12 @@ pub async fn dure_backend_request(
     operation: String,
     body: Value,
 ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
+    if native_only(&operation) {
+        return Err(DureBackendTransportError::new(
+            "backend_transport_operation_native_only",
+            "this operation is the app's own, and no window sends it",
+        ));
+    }
     let root = app_root()?;
     state
         .request(&root, &route, &operation, body)
@@ -1773,6 +1796,35 @@ mod tests {
     mod concurrency;
 
     use super::*;
+
+    /// Every operation of the phone hub, team hosting included, is the app's
+    /// own: no window sends one through the generic request (lead review of
+    /// #1514). Other operations still go through it.
+    #[test]
+    fn no_window_sends_a_phone_hub_operation() {
+        for operation in [
+            "phone_hub.status",
+            "phone_hub.enable",
+            "phone_hub.disable",
+            "phone_hub.pair",
+            "phone_hub.devices",
+            "phone_hub.revoke",
+            "phone_hub.alert",
+            "phone_hub.start_over",
+            "phone_hub.team_create",
+            "phone_hub.team_seal",
+            "phone_hub.team_list",
+            "phone_hub.team_freeze",
+            "phone_hub.team_unfreeze",
+            "phone_hub.team_delete",
+            "phone_hub.later_one",
+        ] {
+            assert!(native_only(operation), "{operation}");
+        }
+        for operation in ["agent_spawn.preview", "schedule.occurrences", "phone_hubs.x"] {
+            assert!(!native_only(operation), "{operation}");
+        }
+    }
     use std::io::Write as _;
     use std::os::unix::fs::{FileExt as _, PermissionsExt as _};
 
@@ -1863,6 +1915,14 @@ mod tests {
             Some("agent_spawn.preview.v2")
         );
         assert_eq!(operation_capability("agent_spawn.abort"), None);
+    }
+
+    #[test]
+    fn the_conversation_account_question_needs_no_capability_of_its_own() {
+        assert_eq!(
+            operation_capability("agent_runtime.conversation_account.inspect"),
+            Some("agent_runtime.projection.inspect")
+        );
     }
 
     #[test]
