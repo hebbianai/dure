@@ -181,9 +181,9 @@ fn claude_dialog_drawing(
     })
 }
 
-/// Whether Claude's dialog shows `text` as it is: it draws a tab as blanks and
-/// an invisible character by its code, its name leaves a secret out as
-/// `[REDACTED]`, and nobody sees blanks at the end of a line.
+/// Whether the dialog and the card show all of `text` as it is: Claude draws a
+/// tab as blanks and some invisible characters by their code, its name leaves a
+/// secret out as `[REDACTED]`, and nobody sees blanks at the end of a line.
 fn is_drawn_as_written(text: &str) -> bool {
     !text.trim().is_empty()
         && !text.contains("[REDACTED]")
@@ -191,8 +191,30 @@ fn is_drawn_as_written(text: &str) -> bool {
         && !text.chars().any(|c| {
             c != ' '
                 && c != '\n'
-                && (c.is_control() || c.is_whitespace() || is_program_status_format_char(c))
+                && (c.is_control()
+                    || c.is_whitespace()
+                    || is_program_status_format_char(c)
+                    || draws_nothing(c))
         })
+}
+
+/// The characters a font draws as nothing that are no format characters:
+/// Unicode's other default ignorable code points, and the empty Braille cell.
+fn draws_nothing(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x034F
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x2065
+            | 0x2800
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFFA0
+            | 0xFFF0..=0xFFF8
+            | 0xE0000..=0xE0FFF
+    )
 }
 
 /// `path` as Claude shows it from `cwd`: relative, also when it is elsewhere.
@@ -492,6 +514,44 @@ mod tests {
             let dialog = approval(event).dialog.unwrap();
             assert_eq!(dialog.name, format!("approve {name}"));
             assert_eq!(dialog.drawing, None, "{tool}");
+        }
+        for character in [
+            (0x00AD, 0x00AD),
+            (0x034F, 0x034F),
+            (0x061C, 0x061C),
+            (0x115F, 0x1160),
+            (0x17B4, 0x17B5),
+            (0x180B, 0x180F),
+            (0x200B, 0x200F),
+            (0x202A, 0x202E),
+            (0x2060, 0x206F),
+            (0x2800, 0x2800),
+            (0x3164, 0x3164),
+            (0xFE00, 0xFE0F),
+            (0xFEFF, 0xFEFF),
+            (0xFFA0, 0xFFA0),
+            (0xFFF0, 0xFFF8),
+            (0x1BCA0, 0x1BCA3),
+            (0x1D173, 0x1D17A),
+            (0xE0000, 0xE0FFF),
+        ]
+        .into_iter()
+        .flat_map(|(first, last)| first..=last)
+        .filter_map(char::from_u32)
+        {
+            let command = format!("ls{character} -la");
+            let event =
+                serde_json::json!({ "tool_name": "Bash", "tool_input": { "command": command } });
+            let drawing = approval(event).dialog.and_then(|dialog| dialog.drawing);
+            assert_eq!(drawing, None, "U+{:04X}", u32::from(character));
+        }
+        for command in ["ls -la", "cat '한글 파일.txt'", "echo é ✓ 日本語"] {
+            let event =
+                serde_json::json!({ "tool_name": "Bash", "tool_input": { "command": command } });
+            assert!(
+                approval(event).dialog.unwrap().drawing.is_some(),
+                "{command}"
+            );
         }
         for (tool, input) in [
             ("Task", serde_json::json!({ "prompt": "go" })),

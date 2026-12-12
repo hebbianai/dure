@@ -9,9 +9,12 @@
 //! pending approval, and its transcript carries a finished turn's answer.
 //! Anything missing, refused or late keeps the alert as the relay sent it.
 
-use crate::{hub_store, push::AlertActions, HubProbe, HubProbeSession};
+use crate::{
+    hub_store,
+    push::{alerted_request, AlertActions},
+    HubProbe, HubProbeSession,
+};
 use dure_hub_protocol::{
-    catalog::SessionApprovalRequest,
     hello::HubRequest,
     push::{PushAlertContext, PushApproval, PushKind},
 };
@@ -132,15 +135,6 @@ fn compose(
     })
 }
 
-/// The request of the approval an alert named, while it is the one pending.
-pub(crate) fn alerted_request<'a>(
-    row: &'a HubProbeSession,
-    alerted: &PushApproval,
-) -> Option<&'a SessionApprovalRequest> {
-    let pending = row.presentation.as_ref()?.approval.as_ref()?;
-    (pending.attention_id == alerted.attention_id.as_str()).then_some(&pending.request)
-}
-
 /// Whether the alert offers an answer the computer does not take now: its
 /// approval is another one's already, or is answered in the terminal.
 fn answered_elsewhere(row: &HubProbeSession, alerted: Option<&PushApproval>) -> bool {
@@ -154,17 +148,15 @@ fn answered_elsewhere(row: &HubProbeSession, alerted: Option<&PushApproval>) -> 
 /// Allow once and Deny answer. A newer approval than the alerted one is not
 /// shown: the alert's actions would not answer it.
 fn approval_detail(row: &HubProbeSession, alerted: Option<&PushApproval>) -> Option<String> {
-    let pending = row.presentation.as_ref()?.approval.as_ref()?;
-    if alerted.is_some_and(|alerted| alerted.attention_id.as_str() != pending.attention_id) {
-        return None;
-    }
-    let tool = first_line(&pending.request.tool_name)?;
-    Some(
-        match pending.request.summary.as_deref().and_then(first_line) {
-            Some(input) => clip(&format!("{tool}: {input}")),
-            None => tool,
-        },
-    )
+    let request = match alerted {
+        Some(alerted) => alerted_request(row, alerted)?,
+        None => &row.presentation.as_ref()?.approval.as_ref()?.request,
+    };
+    let tool = first_line(&request.tool_name)?;
+    Some(match request.summary.as_deref().and_then(first_line) {
+        Some(input) => clip(&format!("{tool}: {input}")),
+        None => tool,
+    })
 }
 
 /// The agent's last answer, as home's finished card reads it: the
@@ -395,6 +387,16 @@ mod tests {
         );
         // A newer approval than the alerted one is not what its Allow once answers.
         assert_eq!(approval_detail(row, Some(&alerted("attention-4"))), None);
+        // Nor is one of the agent's next terminal, whose ids begin anew.
+        let mut next = self::probe(vec![entry(
+            "managed_1",
+            None,
+            pending("attention-3", "Bash", Some("npm run deploy")),
+        )]);
+        next.sessions[0].session.terminal_epoch = "8".into();
+        let next = &next.sessions[0];
+        assert_eq!(approval_detail(next, Some(&alerted("attention-3"))), None);
+        assert!(answered_elsewhere(next, Some(&alerted("attention-3"))));
         // An alert that offers no answer shows what the agent waits on.
         assert_eq!(
             approval_detail(row, None).as_deref(),

@@ -1,9 +1,10 @@
 use crate::{
     hub_conversation::{ApprovalAnswerInput, PromptInput},
     hub_store::HubEntry,
-    CommandError, HubProbe,
+    CommandError, HubProbe, HubProbeSession,
 };
 use dure_hub_protocol::{
+    catalog::SessionApprovalRequest,
     conversation::{AgentPromptState, HubAgentPromptResult},
     push::{
         PushAlertContext, PushApproval, PushId, PushLanguage, PushPreference, PushRefusal,
@@ -229,6 +230,18 @@ fn alert_answer(
     }
 }
 
+/// The request of the approval an alert named, while it is the one pending in
+/// that terminal. A Host counts its attention ids from each terminal's start.
+pub(crate) fn alerted_request<'a>(
+    row: &'a HubProbeSession,
+    alerted: &PushApproval,
+) -> Option<&'a SessionApprovalRequest> {
+    let pending = row.presentation.as_ref()?.approval.as_ref()?;
+    (row.session.terminal_epoch == alerted.terminal_epoch.as_str()
+        && pending.attention_id == alerted.attention_id.as_str())
+    .then_some(&pending.request)
+}
+
 /// The answer the screen's card for this agent would send: the catalog
 /// names the box and workspace, the alert the approval. It goes out only
 /// while the computer offers that choice for that approval, and the Host
@@ -243,7 +256,7 @@ fn approval_target(
         .sessions
         .iter()
         .find(|row| row.session.session_id == session.as_str() && row.approval_answer)?;
-    crate::alert_content::alerted_request(row, approval).filter(|asked| asked.offers(choice))?;
+    alerted_request(row, approval).filter(|asked| asked.offers(choice))?;
     Some(ApprovalAnswerInput {
         box_id: row.box_id.clone(),
         workspace_id: row.session.workspace_id.clone(),
@@ -976,7 +989,14 @@ mod tests {
 
     #[test]
     fn an_alert_answer_names_the_catalog_target_and_the_alerted_approval() {
-        let probe = probe_of(&[("managed_1", true, true), ("managed_2", true, false)]);
+        let alerted_process = |sessions: &[(&str, bool, bool)]| {
+            let mut probe = probe_of(sessions);
+            for row in &mut probe.sessions {
+                row.session.terminal_epoch = "7".into();
+            }
+            probe
+        };
+        let probe = alerted_process(&[("managed_1", true, true), ("managed_2", true, false)]);
         let (context, _) = approval_alert(Some(false));
         let (_, session, approval) = context.answerable().unwrap();
         let input = approval_target(&probe, session, approval, "approve").unwrap();
@@ -1006,7 +1026,7 @@ mod tests {
             (|asked| asked.request.dialog_name = None) as fn(&mut SessionApproval),
             |asked| asked.attention_id = "attention-4".into(),
         ] {
-            let mut probe = probe_of(&[("managed_1", true, true)]);
+            let mut probe = alerted_process(&[("managed_1", true, true)]);
             let presentation = probe.sessions[0].presentation.as_mut().unwrap();
             change(presentation.approval.as_mut().unwrap());
             assert!(approval_target(&probe, session, approval, "approve").is_none());
