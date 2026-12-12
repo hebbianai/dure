@@ -5,6 +5,7 @@ export const ssh: Record<string, string> = {
 	"ssh.registrationPrompt.useSsh": "Utiliser SSH",
 	"ssh.registrationPrompt.save": "Enregistrer et continuer",
 	"ssh.hostDialog.aliasDecides": "L’alias « {alias} » de la configuration SSH définit l’hôte, le port et l’utilisateur.",
+	"ssh.hostDialog.aliasMoved": "L’alias « {alias} » de la configuration SSH mène désormais à cette adresse au lieu de {previous}. Enregistrez pour l’utiliser.",
 	"ssh.hostDialog.auth": "Authentification",
 	"ssh.hostDialog.authAuto": "Auto (ssh-agent / clé par défaut)",
 	"ssh.hostDialog.authKeyFile": "Fichier de clé",

@@ -16,7 +16,9 @@ import {
 } from "@/lib/ssh/sshCredentialLifecycle";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import { parseSshPort } from "@/lib/ssh/sshPort";
+import { resolveSshConfigAlias, sameSshHostAddress } from "@/lib/ssh/sshConfigAliasRoute";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
+import { errorMessage } from "@/lib/payloadGuards";
 import { remoteDirectoryInput, remoteDirectoryParent, remoteDirectoryQuery } from "@/lib/ssh/remoteDirectoryBrowser";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -82,6 +84,30 @@ export function AddSshHostDialog({
   // OpenSSH takes these three from the alias on every connection, so a value
   // typed here would be ignored.
   const alias = sshConfigRoute(source).sshConfigAlias;
+  const savedHost =
+    alias !== undefined && existing && sshConfigRoute(existing).sshConfigAlias === alias
+      ? existing.host
+      : undefined;
+
+  // What is shown, and saved, is where the alias leads now. Connections are
+  // refused until a changed address has been saved here.
+  useEffect(() => {
+    if (alias === undefined) return;
+    let disposed = false;
+    void resolveSshConfigAlias(alias, savedHost)
+      .then((address) => {
+        if (disposed || !address) return;
+        setHost(address.host);
+        setPort(String(address.port));
+        setUser(address.user);
+      })
+      .catch((routeError) => {
+        if (!disposed) setError(errorMessage(routeError));
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [alias, savedHost, configPick]);
   // Select triggers cannot receive FormField's auto-generated id (the Radix
   // root renders no DOM), so those rows wire htmlFor to explicit trigger ids.
   const fieldId = useId();
@@ -115,6 +141,7 @@ export function AddSshHostDialog({
     const picked = configOptions.find((o) => o.key === key);
     if (!picked) return;
     setConfigPick(key);
+    setError(null);
     setName(picked.draft.name);
     setSource({
       sshConfigAlias: picked.draft.sshConfigAlias,
@@ -132,6 +159,7 @@ export function AddSshHostDialog({
     flushSync(() => {
       setSource({});
       setConfigPick("");
+      setError(null);
     });
     hostInput.current?.focus();
   };
@@ -140,6 +168,13 @@ export function AddSshHostDialog({
   // way out — the old `parseInt(port, 10) || 22` saved 22 for "abc" and for
   // "0", and stored 99999 and -5 as written (owner report 2026-09-08).
   const parsedPort = parseSshPort(port);
+  // The fields are locked while an alias decides them, so a difference from
+  // the saved Host is the alias's own.
+  const aliasMoved =
+    existing !== undefined &&
+    savedHost !== undefined &&
+    parsedPort.ok &&
+    !sameSshHostAddress(existing, { host, port: parsedPort.port, user });
 
   const submit = async () => {
     if (!host.trim() || !user.trim() || !parsedPort.ok) return;
@@ -244,7 +279,12 @@ export function AddSshHostDialog({
             description={
               alias && (
                 <>
-                  {t("ssh.hostDialog.aliasDecides", { alias })}{" "}
+                  {aliasMoved
+                    ? t("ssh.hostDialog.aliasMoved", {
+                        alias,
+                        previous: `${existing.user}@${existing.host}:${existing.port}`,
+                      })
+                    : t("ssh.hostDialog.aliasDecides", { alias })}{" "}
                   <Button
                     type="button"
                     variant="link"

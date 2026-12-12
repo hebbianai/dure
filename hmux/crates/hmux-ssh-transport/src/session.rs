@@ -14,7 +14,7 @@
 
 use crate::channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 use crate::error::SshTransportError;
-use crate::route::{Destination, ProxyStream, SshRoute};
+use crate::route::{ConnectCommand, Destination, OpenSsh, ProxyStream, SshRoute};
 use russh::client::{Handle, Msg};
 use russh::keys::{
     Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key,
@@ -143,8 +143,8 @@ pub struct HostKeyPolicy {
     pinned: Vec<String>,
     /// The types of the pinned keys, such as `ssh-rsa`, where they are known.
     known_types: Vec<String>,
-    /// How a person replaces a pin that no longer matches.
-    remedy: Option<String>,
+    /// The OpenSSH client whose known_hosts the pins were read from.
+    openssh: Option<OpenSsh>,
 }
 
 impl HostKeyPolicy {
@@ -153,7 +153,7 @@ impl HostKeyPolicy {
         Self {
             pinned: fingerprints.into_iter().collect(),
             known_types: Vec::new(),
-            remedy: None,
+            openssh: None,
         }
     }
 
@@ -165,10 +165,11 @@ impl HostKeyPolicy {
         self
     }
 
-    /// Says what the person can do when the host offers another key.
+    /// Asks `openssh`, whose known_hosts the pins come from, how a person
+    /// enrols another key when the host offers one.
     #[must_use]
-    pub fn with_remedy(mut self, remedy: impl Into<String>) -> Self {
-        self.remedy = Some(remedy.into());
+    pub fn enrolled_with(mut self, openssh: OpenSsh) -> Self {
+        self.openssh = Some(openssh);
         self
     }
 
@@ -206,15 +207,6 @@ impl HostKeyPolicy {
                 .map(|(_, key)| key.fingerprint(HashAlg::Sha256).to_string()),
         )
         .of_types(types))
-    }
-
-    /// The refusal of a key `target` offered that is not pinned.
-    pub(crate) fn rejected(&self, target: &str, fingerprint: String) -> SshTransportError {
-        SshTransportError::HostKeyRejected {
-            target: target.to_string(),
-            fingerprint,
-            remedy: self.remedy.clone(),
-        }
     }
 
     fn accepts(&self, fingerprint: &str) -> bool {
@@ -445,25 +437,48 @@ pub(crate) async fn connect_authenticated(
             Err(error) => Err(russh::Error::IO(error)),
         },
     };
-    let mut session = connected.map_err(|error| {
-        let offered = offered_fingerprint
-            .lock()
-            .expect("offered fingerprint lock")
-            .clone();
-        match offered {
-            Some(fingerprint) => config.host_key.rejected(&target, fingerprint),
-            None => SshTransportError::Connect {
-                target: target.clone(),
-                detail: match &process {
-                    Some(process) => process.explain(&error),
-                    None => error.to_string(),
+    let mut session = match connected {
+        Ok(session) => session,
+        Err(error) => {
+            let offered = offered_fingerprint
+                .lock()
+                .expect("offered fingerprint lock")
+                .clone();
+            return Err(match offered {
+                Some(fingerprint) => SshTransportError::HostKeyRejected {
+                    target,
+                    fingerprint,
+                    connect: enrolling_command(config, deadline).await,
                 },
-            },
+                None => SshTransportError::Connect {
+                    target,
+                    detail: match &process {
+                        Some(process) => process.explain(&error),
+                        None => error.to_string(),
+                    },
+                },
+            });
         }
-    })?;
+    };
 
     authenticate(&mut session, config, &destination.user, &target).await?;
     Ok(session)
+}
+
+/// The command that enrols another key for this host, from the same lookup its
+/// pins come from. It is asked for only now, and within half of the time left,
+/// so that the refusal itself is never late.
+async fn enrolling_command(config: &SshExecConfig, deadline: Instant) -> Option<ConnectCommand> {
+    let openssh = config.host_key.openssh.clone()?;
+    let alias = config.route.alias().map(str::to_string);
+    let endpoint = config.endpoint.clone();
+    let user = config.user.clone();
+    let limit = deadline.saturating_duration_since(Instant::now()) / 2;
+    tokio::task::spawn_blocking(move || openssh.locate(&endpoint, &user, alias.as_deref(), limit))
+        .await
+        .ok()?
+        .ok()
+        .map(|(_, known_host)| known_host.connect)
 }
 
 /// Where the connection goes and the stream to it. A config alias is resolved

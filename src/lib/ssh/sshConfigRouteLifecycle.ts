@@ -1,3 +1,8 @@
+import {
+	resolveSshConfigAlias,
+	type SshHostAddress,
+	sameSshHostAddress,
+} from "@/lib/ssh/sshConfigAliasRoute";
 import type { SshConfigHostDraft } from "@/lib/ssh/sshConfigRegistration";
 import {
 	createSshHostDurably,
@@ -7,21 +12,16 @@ import {
 } from "@/lib/ssh/sshCredentialLifecycle";
 import type { SshHostConfig } from "@/types";
 
-/** Makes a Host saved before aliases were followed follow the one it came from.
- *  One whose address or account differs was edited by the person, and stays
- *  where they pointed it. */
+/** Makes a Host saved before aliases were followed follow the one it came from,
+ *  which leads to `address`. One saved with another address or account was
+ *  edited by the person, or the alias has changed since, and it stays where it
+ *  was pointed: its saved password is for that machine. */
 export function sshConfigRouteAdoptionUpdate(
 	host: SshHostConfig,
 	draft: SshConfigHostDraft,
+	address: SshHostAddress | undefined,
 ): SshHostCredentialUpdate | undefined {
-	if (
-		host.followsSshConfig ||
-		host.host !== draft.host ||
-		host.port !== draft.port ||
-		host.user !== draft.user
-	) {
-		return undefined;
-	}
+	if (!address || !sameSshHostAddress(host, address)) return undefined;
 	return {
 		expected: host,
 		next: {
@@ -42,8 +42,18 @@ export async function registerSshConfigHostDurably(
 	password?: string,
 ): Promise<SshHostRegistrationResult> {
 	const registration = await createSshHostDurably(draft, password);
-	if (registration.created) return registration;
-	const adoption = sshConfigRouteAdoptionUpdate(registration.host, draft);
+	if (registration.created || registration.host.followsSshConfig) {
+		return registration;
+	}
+	// The Host works as it was saved, also while its alias cannot be followed.
+	const address = await resolveSshConfigAlias(draft.sshConfigAlias).catch(
+		() => undefined,
+	);
+	const adoption = sshConfigRouteAdoptionUpdate(
+		registration.host,
+		draft,
+		address,
+	);
 	if (!adoption) return registration;
 	return {
 		host: await updateSshHostCredentialsDurably(adoption),

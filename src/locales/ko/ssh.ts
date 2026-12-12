@@ -5,6 +5,7 @@ export const ssh: Record<string, string> = {
 	"ssh.registrationPrompt.useSsh": "SSH 사용",
 	"ssh.registrationPrompt.save": "저장하고 계속",
 	"ssh.hostDialog.aliasDecides": "SSH 설정의 별칭({alias})에 따라 호스트, 포트, 사용자가 정해집니다.",
+	"ssh.hostDialog.aliasMoved": "SSH 설정의 별칭({alias})이 {previous} 대신 이 주소로 연결됩니다. 저장하면 이 주소를 사용합니다.",
 	"ssh.hostDialog.auth": "인증",
 	"ssh.hostDialog.authAuto": "자동 (ssh-agent / 기본 키)",
 	"ssh.hostDialog.authKeyFile": "키 파일",

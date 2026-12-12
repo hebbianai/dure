@@ -16,7 +16,7 @@ use base64::Engine;
 use hebbian_bounded_process::{self as bounded_process, CommandOutput, CommandSpec};
 #[cfg(not(windows))]
 use hmux_ssh_transport::SshEndpoint;
-use hmux_ssh_transport::{ConnectCommand, KnownHost};
+use hmux_ssh_transport::KnownHost;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -30,9 +30,9 @@ const KEYGEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Every line of one name, in a file a person may have kept for years.
 const MAX_KEYGEN_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
-/// The pins for a Host registered as `user` at `host:port`, looked up as
-/// OpenSSH looks them up for it, through its SSH config alias when it has one.
-/// Only remote Hmux asks, which the Windows build does not have.
+/// The pins for a Host saved as `user` at `host:port`, looked up as OpenSSH
+/// looks them up for it, through its SSH config alias when it has one. Only
+/// remote Hmux asks, which the Windows build does not have.
 #[cfg(not(windows))]
 pub(crate) fn host_fingerprints(
     host: &str,
@@ -45,15 +45,6 @@ pub(crate) fn host_fingerprints(
         port,
     };
     super::route::Local::of_user().host_fingerprints(&endpoint, user, ssh_config_alias)
-}
-
-/// What a person does about a Host that offers another key than the trusted
-/// one. OpenSSH itself names the line to remove from known_hosts.
-pub(crate) fn changed_key_remedy(connect: &ConnectCommand) -> String {
-    format!(
-        "If its key changed on purpose, run `{connect}`: OpenSSH names the known_hosts line to \
-         remove, and running it again lets you check and accept the new key"
-    )
 }
 
 /// One public key as known_hosts writes it.

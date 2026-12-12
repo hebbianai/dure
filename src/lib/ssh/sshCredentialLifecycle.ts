@@ -9,7 +9,10 @@ import {
 	normalizePersistedState,
 	persistedSlice,
 } from "@/lib/persistence/persistedAppState";
-import { requireFollowableSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
+import {
+	resolveSshConfigAlias,
+	sameSshHostAddress,
+} from "@/lib/ssh/sshConfigAliasRoute";
 import {
 	findRegisteredHost,
 	sshConfigHostId,
@@ -86,18 +89,34 @@ function changedOperationalFields(update: SshHostCredentialUpdate): boolean {
 	);
 }
 
-/** A Host gains an SSH config alias only when its connections can follow
- *  the alias's route here. */
-async function requireFollowableRoute(
+/** A new Host that follows an alias is saved with the address its
+ *  connections go to, whatever the draft was read from. */
+async function withFollowedAddress(
 	next: SshHostCredentialFields,
-	previous?: SshHostConfig,
-): Promise<void> {
+): Promise<SshHostCredentialFields> {
+	const { sshConfigAlias } = sshConfigRoute(next);
+	if (!sshConfigAlias) return next;
+	return { ...next, ...(await resolveSshConfigAlias(sshConfigAlias)) };
+}
+
+/** A saved Host starts to follow an alias, or takes over its new address,
+ *  only while the alias leads where `next` says. That is the address the
+ *  person saw, and the saved credentials go to it. */
+async function requireFollowedAddress({
+	expected,
+	next,
+}: SshHostCredentialUpdate): Promise<void> {
 	const { sshConfigAlias } = sshConfigRoute(next);
 	if (
-		sshConfigAlias &&
-		sshConfigAlias !== (previous && sshConfigRoute(previous).sshConfigAlias)
+		!sshConfigAlias ||
+		(sshConfigAlias === sshConfigRoute(expected).sshConfigAlias &&
+			sameSshHostAddress(expected, next))
 	) {
-		await requireFollowableSshConfigAlias(sshConfigAlias);
+		return;
+	}
+	const address = await resolveSshConfigAlias(sshConfigAlias, expected.host);
+	if (address && !sameSshHostAddress(address, next)) {
+		throw new Error(t("ssh.hostDialog.changedDuringSave"));
 	}
 }
 
@@ -293,7 +312,11 @@ function createHostWithIdentity(
 			return { host: existing.host, created: false };
 		}
 
-		await requireFollowableRoute(next);
+		const fields = await withFollowedAddress(next);
+		// A password was typed for the address that was shown.
+		if (password && !sameSshHostAddress(fields, next)) {
+			throw new Error(t("ssh.hostDialog.changedDuringSave"));
+		}
 
 		// A Host that left its alias keeps the ID its projects and sessions
 		// name, so the alias added again is another Host.
@@ -334,7 +357,7 @@ function createHostWithIdentity(
 					};
 				}
 				const host: SshHostConfig = {
-					...next,
+					...fields,
 					id,
 					registrationGeneration,
 					credential,
@@ -374,7 +397,7 @@ export function updateSshHostCredentialsDurably(
 	update: SshHostCredentialUpdate,
 ): Promise<SshHostConfig> {
 	return withSshCredentialLifecycle(async () => {
-		await requireFollowableRoute(update.next, update.expected);
+		await requireFollowedAddress(update);
 		const operationalChange = changedOperationalFields(update);
 		const predecessor = sshHostCredentialClaim(update.expected);
 		const registrationGeneration = operationalChange

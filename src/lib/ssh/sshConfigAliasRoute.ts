@@ -4,19 +4,41 @@ import {
 	sshConfigAliasRoute,
 } from "@/lib/ipc";
 import { errorMessage } from "@/lib/payloadGuards";
+import type { SshHostConfig } from "@/types";
 
-/** Refuses an SSH config alias that connections would not reach the way
- *  `ssh <alias>` does: one OpenSSH cannot resolve, or one routed through a
- *  proxy this platform cannot follow. The backend decides from `ssh -G`, as
- *  every connection to the Host will. A backend that predates routes dials
- *  as it always did, so there is nothing to refuse. */
-export async function requireFollowableSshConfigAlias(
+/** Where a Host's connections go, and as whom. */
+export type SshHostAddress = Pick<SshHostConfig, "host" | "port" | "user">;
+
+export function sameSshHostAddress(
+	left: SshHostAddress,
+	right: SshHostAddress,
+): boolean {
+	return (
+		left.host.toLowerCase() === right.host.toLowerCase() &&
+		left.port === right.port &&
+		left.user === right.user
+	);
+}
+
+/** Where `ssh <alias>` goes now, as `ssh -G` says. A Host that follows the
+ *  alias is saved with this address, and the backend refuses to connect once
+ *  the alias leads anywhere else. Dure's own scan of the config is not enough:
+ *  it cannot read a `Match` block or a wildcard `HostName`.
+ *
+ *  Throws for an alias that connections could not follow: one OpenSSH cannot
+ *  resolve, one routed through a proxy this platform cannot run, or one the
+ *  config lost since the Host was saved with `savedHost`. A backend that
+ *  predates routes dials the saved address, so it has nothing to say. */
+export async function resolveSshConfigAlias(
 	alias: string,
-): Promise<void> {
-	if (!(await backendSupports(BACKEND_FEATURES.sshConfigAliasRoute))) return;
+	savedHost?: string,
+): Promise<SshHostAddress | undefined> {
+	if (!(await backendSupports(BACKEND_FEATURES.sshConfigAliasRoute))) {
+		return undefined;
+	}
 	let report: Awaited<ReturnType<typeof sshConfigAliasRoute>>;
 	try {
-		report = await sshConfigAliasRoute(alias);
+		report = await sshConfigAliasRoute(alias, savedHost);
 	} catch (error) {
 		throw Object.assign(new Error(errorMessage(error)), {
 			code: "ssh_config_route_unavailable",
@@ -27,4 +49,5 @@ export async function requireFollowableSshConfigAlias(
 			code: "ssh_config_route_unsupported",
 		});
 	}
+	return { host: report.host, port: report.port, user: report.user };
 }

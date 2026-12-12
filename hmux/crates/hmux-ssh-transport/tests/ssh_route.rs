@@ -245,9 +245,8 @@ impl Lab {
         self.logins()
     }
 
-    /// Runs `printf routed` where `alias` goes. The Host is registered at an
-    /// address, port and account that are all wrong: only `ssh -G` names the
-    /// real ones.
+    /// Runs `printf routed` where `alias` goes, as a Host saved with the
+    /// address, port and account `ssh -G` names for it.
     fn run(&self, alias: &str) -> Result<String, String> {
         self.run_with(
             alias,
@@ -282,19 +281,39 @@ impl Lab {
         timeout: Duration,
         host_key: HostKeyPolicy,
     ) -> Result<String, String> {
+        let host = match alias {
+            "commanded" => "192.0.2.1",
+            _ => "127.0.0.1",
+        };
+        let route = SshRoute::config_alias(alias, openssh).unwrap();
+        self.run_saved_as(
+            (host, self.port, &current_username()),
+            route,
+            timeout,
+            host_key,
+        )
+    }
+
+    fn run_saved_as(
+        &self,
+        (host, port, user): (&str, u16, &str),
+        route: SshRoute,
+        timeout: Duration,
+        host_key: HostKeyPolicy,
+    ) -> Result<String, String> {
         let mut config = SshExecConfig::new(
             SshEndpoint {
-                host: "registered.invalid".to_string(),
-                port: 1,
+                host: host.to_string(),
+                port,
             },
-            "registered-user",
+            user,
             SshAuthentication::PrivateKey {
                 openssh_pem: std::fs::read_to_string(self.path("client_key")).unwrap(),
                 passphrase: None,
             },
             host_key,
         );
-        config.route = SshRoute::config_alias(alias, openssh).unwrap();
+        config.route = route;
         config.command = "printf routed".to_string();
         let output =
             execute_bounded_over_ssh(config, timeout).map_err(|error| error.to_string())?;
@@ -353,11 +372,76 @@ fn a_jump_host_with_an_unknown_key_is_refused_even_where_its_config_would_accept
     );
 }
 
+/// `db.lab` gets its address, port and account from a wildcard block.
 #[test]
-fn the_address_account_and_port_come_from_openssh_not_the_registration() {
+fn an_alias_is_followed_only_where_its_host_was_saved() {
     let lab = Lab::start();
-    assert_eq!(lab.run("db.lab").unwrap(), "routed");
+    let user = current_username();
+    let run = |saved| {
+        let openssh = OpenSsh::new("ssh", lab.path("config"));
+        lab.run_saved_as(
+            saved,
+            SshRoute::config_alias("db.lab", openssh).unwrap(),
+            COMMAND_TIMEOUT,
+            HostKeyPolicy::pinned([lab.fingerprint("host_key")]),
+        )
+    };
+    for saved in [
+        ("192.0.2.7", lab.port, user.as_str()),
+        ("127.0.0.1", 22, &user),
+        ("127.0.0.1", lab.port, "someone-else"),
+    ] {
+        let error = run(saved).unwrap_err();
+        assert!(
+            error.contains(&format!(
+                "now leads to {user} at 127.0.0.1, port {}, but this Host was saved as",
+                lab.port
+            )),
+            "{error}"
+        );
+    }
+    assert_eq!(lab.logins(), 0);
+    assert_eq!(run(("127.0.0.1", lab.port, &user)).unwrap(), "routed");
     assert_eq!(lab.await_logins(2), 2);
+}
+
+/// The advice comes from the lookup the pins come from, so it names the
+/// machine Dure dialled, not the one the configuration sends that name to.
+#[test]
+fn a_rejected_key_comes_with_the_command_that_enrols_another() {
+    let lab = Lab::start();
+    let moved = lab.path("moved-config");
+    std::fs::write(&moved, "Host 127.0.0.1\n HostName elsewhere.invalid\n").unwrap();
+    let user = current_username();
+    let run = |host_key| {
+        lab.run_saved_as(
+            ("127.0.0.1", lab.port, &user),
+            SshRoute::Direct,
+            COMMAND_TIMEOUT,
+            host_key,
+        )
+        .unwrap_err()
+    };
+    let stranger = HostKeyPolicy::pinned(["SHA256:another-key".to_string()]);
+    let advised = run(stranger.clone().enrolled_with(OpenSsh::new("ssh", moved)));
+    assert!(
+        advised.contains("If its key changed on purpose, run `ssh ")
+            && advised.contains(" -o HostName=127.0.0.1 -- 127.0.0.1`"),
+        "{advised}"
+    );
+    // A client that cannot say keeps the refusal itself.
+    for policy in [
+        stranger
+            .clone()
+            .enrolled_with(OpenSsh::new("/no/ssh", "/no/config")),
+        stranger,
+    ] {
+        let refused = run(policy);
+        assert!(
+            refused.ends_with(&format!("({})", lab.fingerprint("host_key"))),
+            "{refused}"
+        );
+    }
 }
 
 /// An `ssh` that runs `script`, for answers the real one gives only with a
@@ -451,10 +535,10 @@ fn a_host_pinned_by_its_rsa_key_is_asked_for_that_key_first() {
 #[test]
 fn an_alias_gone_from_the_configuration_is_refused_before_any_dial() {
     let lab = Lab::start();
-    // Registered at `registered.invalid`; nothing defines this alias.
+    // Saved at 127.0.0.1; nothing defines this alias.
     let error = lab.run("localhost").unwrap_err();
     assert!(
-        error.contains("no address any more") && error.contains("registered.invalid"),
+        error.contains("no address any more") && error.contains("instead of 127.0.0.1"),
         "{error}"
     );
     assert_eq!(lab.logins(), 0);

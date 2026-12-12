@@ -3,9 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SshConfigScan, SshHostConfig } from "@/types";
 import type { CliHostLookupDependencies } from "./cliHostRegistration";
 
-const routeCheck = vi.hoisted(() => vi.fn(async (_alias: string) => {}));
-vi.mock("@/lib/ssh/sshConfigAliasRoute", () => ({
-	requireFollowableSshConfigAlias: routeCheck,
+const routeCheck = vi.hoisted(() =>
+	vi.fn(
+		async (
+			_alias: string,
+		): Promise<{ host: string; port: number; user: string } | undefined> =>
+			undefined,
+	),
+);
+vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
+	...(await original<typeof import("@/lib/ssh/sshConfigAliasRoute")>()),
+	resolveSshConfigAlias: routeCheck,
 }));
 
 const scan: SshConfigScan = {
@@ -167,16 +175,22 @@ describe("CLI SSH registration through the GUI durable owner", () => {
 		expect(run.store.useStore.getState().sshHosts).toHaveLength(0);
 	});
 
-	it("registers an alias once its route is one connections follow", async () => {
+	it("registers an alias with the address its connections go to", async () => {
+		// A `Match` block names another account and port than the scan read.
+		const address = { host: "10.0.0.5", port: 2200, user: "ops" };
+		routeCheck.mockResolvedValueOnce(address);
 		const result = await run.add({ sshConfigAlias: "behind-bastion" });
 		expect(routeCheck).toHaveBeenCalledWith("behind-bastion");
 		expect(result).toMatchObject({
 			ok: true,
 			registration: {
 				created: true,
-				host: { host: "10.0.0.5", sshConfigAlias: "behind-bastion" },
+				host: { ...address, sshConfigAlias: "behind-bastion" },
 			},
 		});
+		expect(run.store.useStore.getState().sshHosts).toEqual([
+			expect.objectContaining(address),
+		]);
 	});
 
 	it("refuses an alias whose route the app cannot follow before saving anything", async () => {

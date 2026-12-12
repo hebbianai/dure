@@ -682,12 +682,17 @@ export async function sshPrepareAccountOverlay(
 export const sshConfigHosts = () => invoke<SshConfigScan>("ssh_config_hosts");
 
 /** Where a connection to an SSH config alias goes, as `ssh -G` resolves it:
- *  the proxy it goes through, and why this platform refuses it, if it does. */
-export const sshConfigAliasRoute = (alias: string) =>
-	invoke<{ route: string | null; refusal: string | null }>(
-		"ssh_config_alias_route",
-		{ alias },
-	);
+ *  the address, port and account, the proxy it goes through, and why this
+ *  platform refuses it, if it does. It fails for an alias the config no longer
+ *  defines, when the Host was saved with another address, `savedHost`. */
+export const sshConfigAliasRoute = (alias: string, savedHost?: string) =>
+	invoke<{
+		host: string;
+		port: number;
+		user: string;
+		route: string | null;
+		refusal: string | null;
+	}>("ssh_config_alias_route", { alias, savedHost });
 
 /** 로컬 계정의 자격증명 파일만 원격 계정 디렉터리로 복사한다. 복사된 파일명을 반환. */
 export const sshCopyAccount = async (

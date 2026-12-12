@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   sshCredentialClaimRetire: vi.fn(),
   sshCredentialClaimStage: vi.fn(),
   sshConfigHosts: vi.fn(),
+  sshSecretCopy: vi.fn(),
   sshSecretSet: vi.fn(),
   openTerminalPanel: vi.fn(),
   routeCheck: vi.fn(),
@@ -26,11 +27,13 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
   sshCredentialClaimRetire: mocks.sshCredentialClaimRetire,
   sshCredentialClaimStage: mocks.sshCredentialClaimStage,
   sshConfigHosts: mocks.sshConfigHosts,
+  sshSecretCopy: mocks.sshSecretCopy,
   sshSecretSet: mocks.sshSecretSet,
 }));
 vi.mock("@/lib/workspace/dock/terminalOpen", () => ({ openTerminalPanel: mocks.openTerminalPanel }));
-vi.mock("@/lib/ssh/sshConfigAliasRoute", () => ({
-  requireFollowableSshConfigAlias: mocks.routeCheck,
+vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
+  ...(await original<typeof import("@/lib/ssh/sshConfigAliasRoute")>()),
+  resolveSshConfigAlias: mocks.routeCheck,
 }));
 
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
@@ -328,6 +331,89 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     const [host] = useStore.getState().sshHosts;
     expect(host.host).toBe("10.0.0.9");
     expect(host.sshConfigAlias).toBeUndefined();
+  });
+
+  it("sends a typed password only to the address that was shown", async () => {
+    const draft = {
+      ...sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser),
+      auth: "password" as const,
+    };
+    mocks.routeCheck.mockResolvedValueOnce({ host: "10.0.0.7", port: 22, user: "ubuntu" });
+    mocks.routeCheck.mockResolvedValue({ host: "10.0.0.8", port: 22, user: "ubuntu" });
+    const onClose = vi.fn();
+    render(<AddSshHostDialog prefill={draft} onClose={onClose} />);
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLInputElement>("호스트").value).toBe("10.0.0.7"),
+    );
+    fireEvent.change(screen.getByLabelText("비밀번호"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "추가" }));
+    await screen.findByText(/SSH 호스트가 변경되었습니다/);
+    expect(mocks.sshSecretSet).not.toHaveBeenCalled();
+    expect(useStore.getState().sshHosts).toEqual([]);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  describe("a saved Host whose alias leads to a new address", () => {
+    const saved: SshHostConfig = {
+      ...sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser),
+      id: "host-gate1",
+      registrationGeneration: "generation-1",
+      auth: "password",
+      secretId: "credential-1",
+    };
+    const moved = { host: "10.0.0.7", port: 2200, user: "ops" };
+    const shown = () =>
+      ["호스트", "포트", "사용자"].map(
+        (name) => screen.getByLabelText<HTMLInputElement>(name).value,
+      );
+    const open = async () => {
+      useStore.setState({ sshHosts: [saved] });
+      await writeDurableSshProjection({ sshHosts: [saved] });
+      const onClose = vi.fn();
+      render(<AddSshHostDialog existing={saved} onClose={onClose} />);
+      return onClose;
+    };
+
+    it("shows the new address and saves it only when the person does", async () => {
+      mocks.routeCheck.mockResolvedValue(moved);
+      const onClose = await open();
+      await screen.findByText(/별칭\(gate1\)이 ubuntu@10\.0\.0\.1:22 대신 이 주소로/);
+      expect(shown()).toEqual(["10.0.0.7", "2200", "ops"]);
+      expect(mocks.routeCheck).toHaveBeenCalledWith("gate1", "10.0.0.1");
+      expect(useStore.getState().sshHosts).toEqual([saved]);
+
+      fireEvent.click(screen.getByRole("button", { name: "저장" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      const [host] = useStore.getState().sshHosts;
+      expect(host).toMatchObject({ ...moved, sshConfigAlias: "gate1", followsSshConfig: true });
+      expect(host.registrationGeneration).not.toBe(saved.registrationGeneration);
+      expect(mocks.sshSecretCopy).toHaveBeenCalledWith("credential-1", host.secretId);
+    });
+
+    it("saves nothing when the alias moved again since the person saw it", async () => {
+      mocks.routeCheck.mockResolvedValueOnce(moved);
+      mocks.routeCheck.mockResolvedValue({ ...moved, host: "10.0.0.8" });
+      const onClose = await open();
+      await screen.findByText(/별칭\(gate1\)이 ubuntu@10\.0\.0\.1:22 대신 이 주소로/);
+      fireEvent.click(screen.getByRole("button", { name: "저장" }));
+      await screen.findByText(/SSH 호스트가 변경되었습니다/);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(useStore.getState().sshHosts).toEqual([saved]);
+      expect(mocks.sshSecretCopy).not.toHaveBeenCalled();
+    });
+
+    it("says why an alias cannot be followed and still lets the Host leave it", async () => {
+      mocks.routeCheck.mockRejectedValue(new Error("the SSH config gives it no address any more"));
+      const onClose = await open();
+      await screen.findByText(/no address any more/);
+      expect(shown()).toEqual(["10.0.0.1", "22", "ubuntu"]);
+
+      fireEvent.click(screen.getByRole("button", { name: "직접 입력" }));
+      expect(screen.queryByText(/no address any more/)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "저장" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      expect(useStore.getState().sshHosts[0].followsSshConfig).toBeUndefined();
+    });
   });
 
   it("credential failure preserves a same-ID Host successor that acquired a Project", async () => {

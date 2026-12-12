@@ -33,7 +33,7 @@ const HOST_KEY_PREFERENCE: [&str; 6] = [
 
 /// The OpenSSH client a connection is resolved and pinned with.
 pub(crate) struct Local {
-    pub(super) openssh: OpenSsh,
+    pub(crate) openssh: OpenSsh,
 }
 
 impl Local {
@@ -77,7 +77,7 @@ impl Local {
     /// every libssh2 connection that carries no fingerprints both take this
     /// one lookup, so a Host trusted for remote Hmux is trusted here too.
     #[cfg(not(windows))]
-    pub(super) fn host_fingerprints(
+    pub(crate) fn host_fingerprints(
         &self,
         endpoint: &SshEndpoint,
         user: &str,
@@ -119,7 +119,7 @@ impl Attached {
         let rejected = SshTransportError::HostKeyRejected {
             target: self.target.clone(),
             fingerprint,
-            remedy: Some(known_hosts::changed_key_remedy(&self.connect)),
+            connect: Some(self.connect.clone()),
         };
         Err(format!("ssh host key rejected: {rejected}"))
     }
@@ -197,28 +197,55 @@ fn dial(endpoint: &SshEndpoint) -> Result<TcpStream, String> {
     Ok(tcp)
 }
 
-/// What registration needs to know about an alias before saving it.
-#[derive(Debug, Serialize)]
+/// What a Host that follows an alias is saved with.
+#[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SshConfigAliasRoute {
+    /// The address, port and account `ssh -G` names. A connection is refused
+    /// once they are no longer the ones the Host was saved with.
+    host: String,
+    port: u16,
+    user: String,
     /// The proxy it goes through, as `ProxyJump bastion` or `ProxyCommand`.
     route: Option<String>,
     /// Why Dure cannot follow that route on this platform.
     refusal: Option<String>,
 }
 
-/// Resolves `alias` the way a connection to it will, so a Host is not saved
-/// for a route this platform refuses or an alias OpenSSH cannot resolve.
-#[tauri::command]
-pub(crate) async fn ssh_config_alias_route(alias: String) -> Result<SshConfigAliasRoute, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let (destination, _) = OpenSsh::of_user()
-            .resolve(&alias, CONNECT_TIMEOUT)
-            .map_err(|error| error.to_string())?;
+impl Local {
+    /// Where `alias` leads now, for a Host that is being saved, or is saved
+    /// already with the address `saved_host`.
+    pub(super) fn alias_route(
+        &self,
+        alias: &str,
+        saved_host: Option<&str>,
+    ) -> Result<SshConfigAliasRoute, SshTransportError> {
+        let (destination, _) = self.openssh.resolve(alias, CONNECT_TIMEOUT)?;
+        if let Some(saved_host) = saved_host {
+            destination.require_defined(alias, saved_host)?;
+        }
         Ok(SshConfigAliasRoute {
+            host: destination.configured.host.clone(),
+            port: destination.configured.port,
+            user: destination.user.clone(),
             route: destination.proxy().map(str::to_string),
             refusal: destination.refusal().map(|error| error.to_string()),
         })
+    }
+}
+
+/// Resolves `alias` the way a connection to it will, so a Host is saved with
+/// the address it really uses, and not at all for a route this platform
+/// refuses or an alias OpenSSH cannot resolve.
+#[tauri::command]
+pub(crate) async fn ssh_config_alias_route(
+    alias: String,
+    saved_host: Option<String>,
+) -> Result<SshConfigAliasRoute, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Local::of_user()
+            .alias_route(&alias, saved_host.as_deref())
+            .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| format!("ssh_config_alias_route_task_failed: {error}"))?

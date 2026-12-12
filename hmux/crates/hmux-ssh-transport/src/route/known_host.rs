@@ -40,8 +40,8 @@ impl KnownHost {
             (None, 22) => (host, None),
             (None, port) => (format!("[{host}]:{port}"), Some(host)),
         };
-        if resolution.trusts_localhost {
-            connect = connect.with_option("NoHostAuthenticationForLocalhost=no".into());
+        for option in &resolution.checks_again_with {
+            connect = connect.with_option((*option).into());
         }
         Self {
             entry,
@@ -77,14 +77,12 @@ pub struct ConnectCommand {
 
 impl ConnectCommand {
     /// `ssh` to a config alias, which names its own account and port.
-    #[must_use]
-    pub fn to_alias(alias: &str) -> Self {
+    pub(super) fn to_alias(alias: &str) -> Self {
         Self::to(alias, None, None)
     }
 
     /// `ssh` to the account `user` at an address.
-    #[must_use]
-    pub fn to_address(endpoint: &SshEndpoint, user: &str) -> Self {
+    pub(super) fn to_address(endpoint: &SshEndpoint, user: &str) -> Self {
         let port = (endpoint.port != 22).then(|| endpoint.port.to_string());
         Self::to(&endpoint.host, port.as_deref(), Some(user))
     }
@@ -103,6 +101,12 @@ impl ConnectCommand {
             options,
             destination: destination.to_string(),
         }
+    }
+
+    /// The same command through the jump hosts `hops`, for a hop behind them.
+    pub(super) fn through(mut self, hops: &str) -> Self {
+        self.options.extend(["-J".into(), hops.into()]);
+        self
     }
 
     pub(super) fn with_option(mut self, option: String) -> Self {
@@ -128,22 +132,56 @@ impl ConnectCommand {
 
 impl std::fmt::Display for ConnectCommand {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("ssh")?;
-        for option in &self.options {
-            write!(formatter, " {}", shell_word(option))?;
-        }
-        write!(formatter, " -- {}", shell_word(&self.destination))
+        formatter.write_str(&self.in_shell(Shell::HERE))
     }
 }
 
-/// `word` as a person can paste it: as it is when a shell reads it literally,
-/// otherwise in single quotes.
-fn shell_word(word: &str) -> String {
-    let literal = |byte: u8| byte.is_ascii_alphanumeric() || b"._-:,=/@%+".contains(&byte);
-    if !word.is_empty() && word.bytes().all(literal) {
-        word.to_string()
+impl ConnectCommand {
+    fn in_shell(&self, shell: Shell) -> String {
+        let mut command = String::from("ssh");
+        let last = ["--", &self.destination];
+        for word in self.options.iter().map(String::as_str).chain(last) {
+            command.push(' ');
+            command.push_str(&shell.word(word));
+        }
+        command
+    }
+}
+
+/// The shells a person pastes the command into.
+#[derive(Clone, Copy)]
+enum Shell {
+    Posix,
+    /// cmd.exe or PowerShell.
+    Windows,
+}
+
+impl Shell {
+    const HERE: Self = if cfg!(windows) {
+        Self::Windows
     } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
+        Self::Posix
+    };
+
+    /// `word` as it is when the shell reads it literally, otherwise quoted.
+    ///
+    /// Both Windows shells read double quotes and neither reads the other's
+    /// way to escape one. No name with a double quote gets this far: OpenSSH
+    /// refuses them, and so does [`super::OpenSsh::locate`]. PowerShell splits
+    /// an unquoted word at its commas.
+    fn word(self, word: &str) -> String {
+        let marks: &[u8] = match self {
+            Self::Posix => b"._-:,=/@%+",
+            Self::Windows => b"._-:=/+",
+        };
+        let literal = |byte: u8| byte.is_ascii_alphanumeric() || marks.contains(&byte);
+        if !word.is_empty() && word.bytes().all(literal) {
+            return word.to_string();
+        }
+        match self {
+            Self::Posix => format!("'{}'", word.replace('\'', "'\\''")),
+            Self::Windows => format!("\"{word}\""),
+        }
     }
 }
 
@@ -156,7 +194,7 @@ mod tests {
             host: host.into(),
             port,
         };
-        ConnectCommand::to_address(&endpoint, user).to_string()
+        ConnectCommand::to_address(&endpoint, user).in_shell(Shell::Posix)
     }
 
     #[test]
@@ -168,9 +206,30 @@ mod tests {
         );
         assert_eq!(address("10.0.0.5", 22, ""), format!("{ASKING} -- 10.0.0.5"));
         assert_eq!(
-            ConnectCommand::to_alias("db.corp").to_string(),
+            ConnectCommand::to_alias("db.corp").in_shell(Shell::Posix),
             format!("{ASKING} -- db.corp")
         );
+        assert_eq!(
+            ConnectCommand::to("second", None, None)
+                .through("bob@first:2200")
+                .in_shell(Shell::Posix),
+            format!("{ASKING} -J bob@first:2200 -- second")
+        );
+    }
+
+    /// cmd.exe runs what follows an unquoted `&`, and PowerShell makes a list
+    /// of words with commas.
+    #[test]
+    fn windows_shells_read_the_command_as_one_program_and_its_words() {
+        let command = ConnectCommand::to("x&calc", None, Some("CORP\\dev"))
+            .with_option("HostKeyAlgorithms=ssh-ed25519,rsa-sha2-512".into());
+        assert_eq!(
+            command.in_shell(Shell::Windows),
+            "ssh -o StrictHostKeyChecking=ask -o BatchMode=no -l \"CORP\\dev\" \
+             -o \"HostKeyAlgorithms=ssh-ed25519,rsa-sha2-512\" -- \"x&calc\""
+        );
+        let plain = ConnectCommand::to_alias("db.corp");
+        assert_eq!(plain.in_shell(Shell::Windows), plain.in_shell(Shell::Posix));
     }
 
     #[test]

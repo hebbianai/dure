@@ -8,6 +8,11 @@
 //! Nothing here parses the user's configuration, so a `Match` block or a
 //! wildcard `HostName` resolves exactly as it does for `ssh <alias>`.
 //!
+//! The address and account it names must be the ones the Host was saved with.
+//! Its credentials belong to that machine, so when the configuration changes,
+//! the connection is refused until the person has seen the new address and
+//! saved it.
+//!
 //! When the route goes through a proxy, the proxy OpenSSH itself would start
 //! is started here, with its standard input and output on one end of a socket
 //! pair, and the SSH client runs over the other end. Every connection, direct
@@ -60,12 +65,15 @@ pub enum SshRoute {
 }
 
 impl SshRoute {
-    /// The route of a Host: its SSH config alias's when it was registered
-    /// from one, read from the user's own OpenSSH configuration.
-    pub fn for_config_alias(alias: Option<&str>) -> Result<Self, SshTransportError> {
+    /// The route of a Host: the one `openssh` resolves for its SSH config
+    /// alias when it follows one.
+    pub fn for_config_alias(
+        alias: Option<&str>,
+        openssh: &OpenSsh,
+    ) -> Result<Self, SshTransportError> {
         match alias {
             None => Ok(Self::Direct),
-            Some(alias) => Self::config_alias(alias, OpenSsh::of_user()),
+            Some(alias) => Self::config_alias(alias, openssh.clone()),
         }
     }
 
@@ -78,10 +86,20 @@ impl SshRoute {
         })
     }
 
-    /// Where a connection to a Host registered at `endpoint` for `user` goes.
-    /// For a config alias, `ssh -G` decides, and it must answer within
-    /// `limit`. Without one nothing is asked, so a client with no OpenSSH of
-    /// its own, such as a phone, dials the address it was given.
+    /// The config alias the route follows.
+    #[must_use]
+    pub fn alias(&self) -> Option<&str> {
+        match self {
+            Self::Direct => None,
+            Self::ConfigAlias { alias, .. } => Some(alias),
+        }
+    }
+
+    /// Where a connection to a Host saved with `endpoint` and `user` goes. For
+    /// a config alias, `ssh -G` decides, it must answer within `limit`, and it
+    /// must name what the Host was saved with. Without one nothing is asked,
+    /// so a client with no OpenSSH of its own, such as a phone, dials the
+    /// address it was given.
     pub fn resolve(
         &self,
         endpoint: &SshEndpoint,
@@ -92,18 +110,9 @@ impl SshRoute {
             Self::Direct => Ok(Destination::direct(endpoint.clone(), user)),
             Self::ConfigAlias { alias, openssh } => {
                 let (destination, _) = openssh.resolve(alias, limit)?;
-                destination.still_names(alias, endpoint)?;
+                destination.require_saved(alias, endpoint, user)?;
                 Ok(destination)
             }
-        }
-    }
-
-    /// The command a person reaches `user` at `endpoint` with over this route.
-    #[must_use]
-    pub fn connect_command(&self, endpoint: &SshEndpoint, user: &str) -> ConnectCommand {
-        match self {
-            Self::Direct => ConnectCommand::to_address(endpoint, user),
-            Self::ConfigAlias { alias, .. } => ConnectCommand::to_alias(alias),
         }
     }
 }
@@ -143,9 +152,10 @@ impl OpenSsh {
         resolve::alias(self, alias, limit).map_err(|detail| route_error(alias, detail))
     }
 
-    /// [`Self::resolve`] for a Host registered at `endpoint` for `user`,
-    /// through its alias when it has one. A Host without one is dialled at
-    /// that address, and OpenSSH still says where its key is trusted.
+    /// [`Self::resolve`] for a Host saved with `endpoint` and `user`, through
+    /// its alias when it has one, which must still lead there. A Host without
+    /// one is dialled at that address, and OpenSSH still says where its key is
+    /// trusted.
     pub fn locate(
         &self,
         endpoint: &SshEndpoint,
@@ -155,10 +165,11 @@ impl OpenSsh {
     ) -> Result<(Destination, KnownHost), SshTransportError> {
         if let Some(alias) = alias {
             let (destination, known_host) = self.resolve(alias, limit)?;
-            destination.still_names(alias, endpoint)?;
+            destination.require_saved(alias, endpoint, user)?;
             return Ok((destination, known_host));
         }
         let known_host = validate_word(&endpoint.host)
+            .and_then(|()| validate_user(user))
             .and_then(|()| resolve::address(self, endpoint, user, limit))
             .map_err(|detail| SshTransportError::KnownHosts {
                 detail: format!("{}: {detail}", endpoint.host),
@@ -186,40 +197,72 @@ pub struct Destination {
     pub endpoint: SshEndpoint,
     /// The account it authenticates as.
     pub user: String,
-    /// The host name the configuration itself gives, before a search list
-    /// completes it.
-    configured_host: String,
+    /// The address the configuration itself gives, before a search list
+    /// completes its name, which can differ from one network to the next. A
+    /// Host is saved with this one.
+    pub configured: SshEndpoint,
     proxy: Option<PendingProxy>,
 }
 
 impl Destination {
     fn direct(endpoint: SshEndpoint, user: &str) -> Self {
         Self {
-            configured_host: endpoint.host.clone(),
+            configured: endpoint.clone(),
             endpoint,
             user: user.to_string(),
             proxy: None,
         }
     }
 
-    /// Refuses an alias the configuration no longer defines. OpenSSH then
-    /// takes the alias itself for a host name, and whoever answers to it would
-    /// be offered the credentials saved for `registered`.
-    fn still_names(&self, alias: &str, registered: &SshEndpoint) -> Result<(), SshTransportError> {
-        if self.configured_host.eq_ignore_ascii_case(alias)
-            && !registered.host.eq_ignore_ascii_case(alias)
+    /// Refuses an alias the configuration no longer defines, for a Host saved
+    /// with the address `saved_host`. OpenSSH then takes the alias itself for
+    /// a host name, and whoever answers to it would be offered the Host's
+    /// credentials.
+    pub fn require_defined(&self, alias: &str, saved_host: &str) -> Result<(), SshTransportError> {
+        if self.configured.host.eq_ignore_ascii_case(alias)
+            && !saved_host.eq_ignore_ascii_case(alias)
         {
             return Err(route_error(
                 alias,
                 format!(
                     "the SSH config gives it no address any more, so OpenSSH would connect to a \
-                     host named {alias} instead of {}. Restore the alias, or edit the Host to \
-                     enter its address by hand",
-                    registered.host
+                     host named {alias} instead of {saved_host}. Restore the alias, or edit the \
+                     Host to enter its address by hand"
                 ),
             ));
         }
         Ok(())
+    }
+
+    /// Refuses to go anywhere but where the person last saw the Host go. The
+    /// configuration can change under a saved Host, and the credentials saved
+    /// with it are for the machine and the account it was saved with. Saving
+    /// the Host again accepts the new address.
+    fn require_saved(
+        &self,
+        alias: &str,
+        saved: &SshEndpoint,
+        saved_user: &str,
+    ) -> Result<(), SshTransportError> {
+        self.require_defined(alias, &saved.host)?;
+        if self.configured.host.eq_ignore_ascii_case(&saved.host)
+            && self.configured.port == saved.port
+            && self.user == saved_user
+        {
+            return Ok(());
+        }
+        let shown = |user: &str, endpoint: &SshEndpoint| {
+            format!("{user} at {}, port {}", endpoint.host, endpoint.port)
+        };
+        Err(route_error(
+            alias,
+            format!(
+                "the SSH config now leads to {}, but this Host was saved as {}. Edit the Host to \
+                 check the new address and save it",
+                shown(&self.user, &self.configured),
+                shown(saved_user, saved)
+            ),
+        ))
     }
 
     /// The proxy the route goes through, as `ProxyJump bastion` or
@@ -269,8 +312,13 @@ fn validate_alias(alias: &str) -> Result<(), String> {
     validate_word(alias).map_err(|reason| format!("the alias {reason}"))
 }
 
+/// What OpenSSH refuses in a host name and in an account, because a shell
+/// would act on it. An account can hold a `$`, and a `\\` after a domain.
+const HOST_SHELL_CHARACTERS: &str = "'`\"$\\;&<>|(){}";
+const USER_SHELL_CHARACTERS: &str = "'`\";&<>|(){}";
+
 /// Whether `word` can be handed to `ssh` as a destination. OpenSSH itself
-/// rejects whitespace in one, and a leading `-` would read as an option.
+/// refuses the same ones, and a leading `-` would read as an option.
 fn validate_word(word: &str) -> Result<(), String> {
     if word.is_empty()
         || word.len() > MAX_ALIAS_BYTES
@@ -278,6 +326,24 @@ fn validate_word(word: &str) -> Result<(), String> {
         || word.chars().any(|c| c.is_whitespace() || c.is_control())
     {
         return Err("must be one bounded word that is not an option".into());
+    }
+    if word.contains(|c| HOST_SHELL_CHARACTERS.contains(c)) {
+        return Err("holds a character that OpenSSH refuses in a host name".into());
+    }
+    Ok(())
+}
+
+/// The same for the account, which may be empty where none is saved.
+fn validate_user(user: &str) -> Result<(), String> {
+    if user.starts_with('-')
+        || user.ends_with('\\')
+        || user.contains(|c: char| c.is_control() || USER_SHELL_CHARACTERS.contains(c))
+        || user
+            .split_whitespace()
+            .skip(1)
+            .any(|word| word.starts_with('-'))
+    {
+        return Err("the user name holds characters that OpenSSH refuses in one".into());
     }
     Ok(())
 }
@@ -288,13 +354,14 @@ mod tests {
 
     #[test]
     fn an_alias_is_one_word_that_cannot_become_an_option() {
-        assert!(SshRoute::for_config_alias(Some("db.corp")).is_ok());
+        let route = |alias| SshRoute::for_config_alias(alias, &OpenSsh::of_user());
+        assert_eq!(route(Some("db.corp")).unwrap().alias(), Some("db.corp"));
         for alias in ["", "-oProxyCommand=x", "two words", "tab\there", "line\n"] {
-            let error = SshRoute::for_config_alias(Some(alias)).unwrap_err();
+            let error = route(Some(alias)).unwrap_err();
             assert_eq!(error.code(), "hmux_ssh_route_unavailable", "{alias:?}");
         }
         assert!(validate_alias(&"a".repeat(MAX_ALIAS_BYTES + 1)).is_err());
-        assert_eq!(SshRoute::for_config_alias(None).unwrap(), SshRoute::Direct);
+        assert_eq!(route(None).unwrap(), SshRoute::Direct);
     }
 
     fn endpoint(host: &str) -> SshEndpoint {
@@ -315,17 +382,56 @@ mod tests {
     }
 
     #[test]
-    fn an_alias_the_config_lost_is_not_dialled_as_a_host_name() {
+    fn an_alias_leads_only_where_its_host_was_saved() {
+        let to = |host: &str, user: &str| Destination::direct(endpoint(host), user);
+        let refusal = |destination: Destination, host: &str, user: &str| {
+            destination
+                .require_saved("db.corp", &endpoint(host), user)
+                .unwrap_err()
+                .to_string()
+        };
+        let found = to("10.0.0.5", "dev");
+        assert!(
+            found
+                .require_saved("db.corp", &endpoint("10.0.0.5"), "dev")
+                .is_ok()
+        );
+        for moved in [to("10.0.0.9", "dev"), to("10.0.0.5", "root")] {
+            let error = refusal(moved, "10.0.0.5", "dev");
+            assert!(
+                error.contains("saved as dev at 10.0.0.5, port 2222"),
+                "{error}"
+            );
+        }
+        let mut port = to("10.0.0.5", "dev");
+        port.configured.port = 22;
+        assert!(refusal(port, "10.0.0.5", "dev").contains("10.0.0.5, port 22,"));
+
         // What `ssh -G db.corp` answers once nothing defines the alias.
-        let lost = Destination::direct(endpoint("db.corp"), "dev");
-        let error = lost
-            .still_names("DB.Corp", &endpoint("10.0.0.5"))
-            .unwrap_err();
-        assert_eq!(error.code(), "hmux_ssh_route_unavailable");
-        assert!(error.to_string().contains("instead of 10.0.0.5"), "{error}");
-        // An alias that never had another address keeps working.
-        assert!(lost.still_names("db.corp", &endpoint("db.corp")).is_ok());
-        let found = Destination::direct(endpoint("10.0.0.9"), "dev");
-        assert!(found.still_names("db.corp", &endpoint("10.0.0.5")).is_ok());
+        let error = refusal(to("db.corp", "dev"), "10.0.0.5", "dev");
+        assert!(error.contains("instead of 10.0.0.5"), "{error}");
+        // An alias that never named an address loses its account and port.
+        assert!(refusal(to("db.corp", "me"), "db.corp", "dev").contains("now leads to me at"));
+        let bare = to("DB.Corp", "dev");
+        assert!(
+            bare.require_saved("db.corp", &endpoint("db.corp"), "dev")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_name_openssh_refuses_is_refused_before_it_is_put_in_a_command() {
+        for host in ["x&calc", "a;b", "$(id)", "a`b", "a|b", "a\"b", "a\\b"] {
+            assert!(validate_word(host).is_err(), "{host}");
+        }
+        for host in ["db.corp", "10.0.0.5", "fe80::1%en0", "a_b"] {
+            assert!(validate_word(host).is_ok(), "{host}");
+        }
+        for user in ["x&calc", "-l", "a -b", "a\"b", "a\\", "a\nb"] {
+            assert!(validate_user(user).is_err(), "{user}");
+        }
+        for user in ["", "dev", "svc$", "CORP\\dev", "a b", "dev@corp"] {
+            assert!(validate_user(user).is_ok(), "{user}");
+        }
     }
 }

@@ -46,8 +46,8 @@ pub(super) struct Resolution {
     pub(super) global_known_hosts: Vec<PathBuf>,
     pub(super) revoked_host_keys: Option<PathBuf>,
     pub(super) known_hosts_command: bool,
-    /// `NoHostAuthenticationForLocalhost`: `ssh` checks no key on loopback.
-    pub(super) trusts_localhost: bool,
+    /// The options that undo what would keep `ssh` from checking the key.
+    pub(super) checks_again_with: Vec<&'static str>,
     /// Whether the host name may have been completed from a search list.
     canonicalizes: bool,
     proxy: Option<Proxy>,
@@ -62,7 +62,7 @@ fn parse(output: &str) -> Result<Resolution, String> {
     let mut global_known_hosts = Vec::new();
     let mut revoked_host_keys = None;
     let mut known_hosts_command = false;
-    let mut trusts_localhost = false;
+    let mut checks_again_with = Vec::new();
     let mut canonicalizes = false;
     let mut jump = None;
     let mut command = None;
@@ -82,9 +82,16 @@ fn parse(output: &str) -> Result<Resolution, String> {
             "userknownhostsfile" => user_known_hosts = files(value),
             "globalknownhostsfile" => global_known_hosts = files(value),
             // One file, so its spaces are its own.
-            "revokedhostkeys" if set => revoked_host_keys = Some(expand_home(value)),
+            "revokedhostkeys" if set => revoked_host_keys = Some(expand(value)),
             "knownhostscommand" => known_hosts_command = set,
-            "nohostauthenticationforlocalhost" => trusts_localhost = is_on(value),
+            "nohostauthenticationforlocalhost" if is_on(value) => {
+                checks_again_with.push("NoHostAuthenticationForLocalhost=no");
+            }
+            "nohostauthenticationforproxycommand" if is_on(value) => {
+                checks_again_with.push("NoHostAuthenticationForProxyCommand=no");
+            }
+            // A connection shared with an earlier `ssh` checks no key at all.
+            "controlpath" if set => checks_again_with.push("ControlPath=none"),
             "canonicalizehostname" => canonicalizes = is_on(value) || value == "always",
             "proxyjump" if set => jump = Some(value.to_string()),
             "proxycommand" if set => command = Some(value.to_string()),
@@ -119,7 +126,7 @@ fn parse(output: &str) -> Result<Resolution, String> {
         global_known_hosts,
         revoked_host_keys,
         known_hosts_command,
-        trusts_localhost,
+        checks_again_with,
         canonicalizes,
         proxy,
     })
@@ -146,17 +153,28 @@ fn files(value: &str) -> Vec<PathBuf> {
     files
         .iter()
         .filter(|file| !file.is_empty() && !file.eq_ignore_ascii_case("none"))
-        .map(|file| expand_home(file))
+        .map(|file| expand(file))
         .collect()
 }
 
 fn begins_path(word: &str) -> bool {
     let drive = matches!(word.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
-    drive || word.starts_with(['/', '\\', '~']) || word.eq_ignore_ascii_case("none")
+    drive
+        || word.starts_with(['/', '\\', '~'])
+        || word.starts_with(PROGRAM_DATA)
+        || word.eq_ignore_ascii_case("none")
 }
 
-/// Releases of OpenSSH differ in whether `ssh -G` expands a leading `~`.
-fn expand_home(file: &str) -> PathBuf {
+/// How OpenSSH for Windows writes the folder that holds the machine's files.
+const PROGRAM_DATA: &str = "__PROGRAMDATA__";
+
+/// Releases of OpenSSH differ in whether `ssh -G` expands a leading `~`, and
+/// the one for Windows prints [`PROGRAM_DATA`] as it is.
+fn expand(file: &str) -> PathBuf {
+    if let Some(rest) = file.strip_prefix(PROGRAM_DATA) {
+        let folder = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
+        return PathBuf::from(folder + rest);
+    }
     match file.strip_prefix("~/") {
         Some(rest) => super::home_directory().join(rest),
         None => PathBuf::from(file),
@@ -219,7 +237,10 @@ pub(super) fn alias(
     let questions = Questions::within(openssh, limit)?;
     let mut resolution = questions.ask(&[], alias)?;
     let known_host = KnownHost::new(&resolution, ConnectCommand::to_alias(alias));
-    let configured_host = questions.configured_host(&resolution, &[], alias)?;
+    let configured = SshEndpoint {
+        host: questions.configured_host(&resolution, &[], alias)?,
+        port: resolution.port,
+    };
     let endpoint = SshEndpoint {
         host: resolution.host_name,
         port: resolution.port,
@@ -241,7 +262,7 @@ pub(super) fn alias(
     let destination = Destination {
         endpoint,
         user: resolution.user,
-        configured_host,
+        configured,
         proxy,
     };
     Ok((destination, known_host))
@@ -291,8 +312,13 @@ pub(super) fn jump_host(
     if let Some(user) = &hop.user {
         options.extend(["-l", user.as_str()]);
     }
+    let mut connect =
+        ConnectCommand::to(&hop.destination, hop.port.as_deref(), hop.user.as_deref());
+    if let Some(earlier) = &hop.through {
+        options.extend(["-J", earlier.as_str()]);
+        connect = connect.through(earlier);
+    }
     let resolution = questions.ask(&options, &hop.destination)?;
-    let connect = ConnectCommand::to(&hop.destination, hop.port.as_deref(), hop.user.as_deref());
     Ok(KnownHost::new(&resolution, connect))
 }
 
@@ -303,6 +329,9 @@ pub struct JumpHost {
     pub(super) user: Option<String>,
     pub(super) destination: String,
     pub(super) port: Option<String>,
+    /// The hops before it, as `ProxyJump` lists them. It may be reachable
+    /// only through those.
+    pub(super) through: Option<String>,
 }
 
 /// Only a platform that follows proxies reads hops.
@@ -311,7 +340,16 @@ impl JumpHost {
     /// The hops of a `ProxyJump` value whose tokens are expanded, in the order
     /// they are taken.
     pub(super) fn list(hops: &str) -> Result<Vec<Self>, String> {
-        hops.split(',').map(Self::parse).collect()
+        let hops = hops.split(',').collect::<Vec<_>>();
+        hops.iter()
+            .enumerate()
+            .map(|(at, hop)| {
+                Ok(Self {
+                    through: (at > 0).then(|| hops[..at].join(",")),
+                    ..Self::parse(hop)?
+                })
+            })
+            .collect()
     }
 
     pub(super) fn parse(hop: &str) -> Result<Self, String> {
@@ -321,6 +359,7 @@ impl JumpHost {
                 user: None,
                 destination: hop.into(),
                 port: None,
+                through: None,
             });
         }
         let (user, address) = match hop.rsplit_once('@') {
@@ -351,6 +390,7 @@ impl JumpHost {
             user: user.map(String::from),
             destination: host.into(),
             port: port.map(String::from),
+            through: None,
         })
     }
 }
@@ -381,7 +421,7 @@ mod tests {
                 ],
                 revoked_host_keys: None,
                 known_hosts_command: false,
-                trusts_localhost: false,
+                checks_again_with: Vec::new(),
                 canonicalizes: false,
                 proxy: None,
             }
@@ -393,11 +433,18 @@ mod tests {
         assert_eq!(none.host_key_alias.as_deref(), Some("none"));
         let switches = parse(&format!(
             "{RESOLVED}canonicalizehostname always\nnohostauthenticationforlocalhost yes\n\
+             nohostauthenticationforproxycommand yes\ncontrolpath /tmp/cm-%C\n\
              knownhostscommand /usr/bin/keys %H\n"
         ))
         .unwrap();
-        assert!(
-            switches.canonicalizes && switches.trusts_localhost && switches.known_hosts_command
+        assert!(switches.canonicalizes && switches.known_hosts_command);
+        assert_eq!(
+            switches.checks_again_with,
+            [
+                "NoHostAuthenticationForLocalhost=no",
+                "NoHostAuthenticationForProxyCommand=no",
+                "ControlPath=none"
+            ]
         );
         assert!(parse("user ops\nport 22\n").is_err());
     }
@@ -418,6 +465,16 @@ mod tests {
             paths("C:\\Users\\Some One/.ssh/known_hosts D:\\hosts"),
             ["C:\\Users\\Some One/.ssh/known_hosts", "D:\\hosts"]
         );
+        // What OpenSSH for Windows prints, where global revocations are kept.
+        let machine =
+            paths("__PROGRAMDATA__\\ssh/ssh_known_hosts __PROGRAMDATA__\\ssh/ssh_known_hosts2");
+        assert_eq!(machine.len(), 2, "{machine:?}");
+        for (file, name) in machine.iter().zip(["ssh_known_hosts", "ssh_known_hosts2"]) {
+            assert!(
+                !file.starts_with("__") && file.ends_with(&format!("\\ssh/{name}")),
+                "{file}"
+            );
+        }
         assert!(paths("none").is_empty());
         assert_eq!(paths("/dev/null"), ["/dev/null"]);
         assert!(!paths("~/.ssh/known_hosts")[0].starts_with('~'));

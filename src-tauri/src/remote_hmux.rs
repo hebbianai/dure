@@ -50,6 +50,7 @@ use crate::hmux_input_contract::{
 use crate::managed_create_resolution::ManagedCreateAdvanceCommandResolution;
 use crate::ssh;
 use crate::ssh::known_hosts;
+use crate::ssh::route::Local as SshLocal;
 use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
 
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1935,8 +1936,17 @@ fn remote_departure_preserve_reason(error: &str) -> &'static str {
 }
 
 fn build_config(request: &RemoteHmuxTargetRequest) -> Result<SshExecConfig, String> {
+    build_config_from(request, &SshLocal::of_user())
+}
+
+/// [`build_config`] with the OpenSSH client `local` trusts and follows.
+pub(crate) fn build_config_from(
+    request: &RemoteHmuxTargetRequest,
+    local: &SshLocal,
+) -> Result<SshExecConfig, String> {
     request.validate()?;
-    let route = SshRoute::for_config_alias(request.ssh_config_alias.as_deref())
+    let alias = request.ssh_config_alias.as_deref();
+    let route = SshRoute::for_config_alias(alias, &local.openssh)
         .map_err(|error| format!("remote_hmux_target_invalid: {error}"))?;
     let authentication = resolve_authentication(request)?;
     let endpoint = SshEndpoint {
@@ -1946,17 +1956,11 @@ fn build_config(request: &RemoteHmuxTargetRequest) -> Result<SshExecConfig, Stri
     let pins = &request.host_key_fingerprints;
     let known_types = known_hosts::types_of(pins, || {
         // Only to learn the types: a Host with none keeps the usual order.
-        let _ = known_hosts::host_fingerprints(
-            &request.host,
-            request.port,
-            &request.user,
-            request.ssh_config_alias.as_deref(),
-        );
+        let _ = local.host_fingerprints(&endpoint, &request.user, alias);
     });
-    let remedy = known_hosts::changed_key_remedy(&route.connect_command(&endpoint, &request.user));
     let host_key = HostKeyPolicy::pinned(pins.iter().cloned())
         .of_types(known_types)
-        .with_remedy(remedy);
+        .enrolled_with(local.openssh.clone());
     let mut config = SshExecConfig::new(endpoint, request.user.clone(), authentication, host_key);
     config.route = route;
     Ok(config)
