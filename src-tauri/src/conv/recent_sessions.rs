@@ -921,8 +921,7 @@ fn last_message_title(
         .map(|(role, text)| ProviderTranscriptEntry::new(role, text, Vec::new()))
         .filter(|message| message.origin.is_none())
         .map(|message| clip(&message.text))
-        .filter(|title| !title.is_empty())
-        .next_back()
+        .rfind(|title| !title.is_empty())
 }
 
 /// The title of a transcript read as a prefix and a suffix: its newest.

@@ -179,8 +179,7 @@ fn latest_codex_title(content: &str) -> Option<String> {
         .filter_map(|value| codex_user_text(&value))
         .filter(|text| !provider_context_injection(text))
         .map(|text| clip(&text))
-        .filter(|text| !text.is_empty())
-        .next_back()
+        .rfind(|text| !text.is_empty())
 }
 
 /// 파일 끝쪽 max_bytes를 읽는다. 경계에서 잘린 앞부분의 불완전한 줄 하나는
