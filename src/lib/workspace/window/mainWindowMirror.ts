@@ -54,8 +54,9 @@ export interface MainWindowFact<Fact> {
 	/** A publication as another window received it, or undefined where it
 	 * cannot be read whole. */
 	parse(payload: unknown): Fact | undefined;
-	/** Starts another window's hold. */
-	hold(): MainWindowFactHolder<Fact>;
+	/** Starts another window's hold. `catchUp` resolves once that window has
+	 * read the durable store as it is by then. */
+	hold(catchUp: () => Promise<void>): MainWindowFactHolder<Fact>;
 }
 
 /** How one fact crosses between windows. */
@@ -73,7 +74,10 @@ export interface MainWindowMirror {
 	/** The main window's side: publishes the fact to every window. */
 	publish(transport?: MainWindowMirrorTransport): () => void;
 	/** Every other window's side: holds what the main window vouches for. */
-	follow(transport?: MainWindowMirrorTransport): () => void;
+	follow(
+		catchUp: () => Promise<void>,
+		transport?: MainWindowMirrorTransport,
+	): () => void;
 }
 
 function tauriTransport(event: string): MainWindowMirrorTransport {
@@ -156,9 +160,10 @@ function publishFact<Fact>(
 
 function followFact<Fact>(
 	fact: MainWindowFact<Fact>,
+	catchUp: () => Promise<void>,
 	transport: MainWindowMirrorTransport,
 ): () => void {
-	const held = fact.hold();
+	const held = fact.hold(catchUp);
 	let lapse: ReturnType<typeof setTimeout> | undefined;
 	const release = () => {
 		globalThis.clearTimeout(lapse);
@@ -171,6 +176,8 @@ function followFact<Fact>(
 				if (reading === undefined) return;
 				held.apply(reading);
 				globalThis.clearTimeout(lapse);
+				// A main window that vouches for nothing has nothing to repeat.
+				if (!fact.vouches(reading)) return;
 				lapse = globalThis.setTimeout(
 					held.releaseAll,
 					MAIN_WINDOW_MIRROR_FRESHNESS_MS,
@@ -201,6 +208,7 @@ export function createMainWindowMirror<Fact>(
 	const native = tauriTransport(fact.event);
 	return {
 		publish: (transport = native) => publishFact(fact, transport),
-		follow: (transport = native) => followFact(fact, transport),
+		follow: (catchUp, transport = native) =>
+			followFact(fact, catchUp, transport),
 	};
 }

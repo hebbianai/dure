@@ -1,10 +1,9 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
 import {
 	clearHmuxPaneHealth,
 	getHmuxPaneHealth,
 } from "@/lib/terminal/hmuxPaneHealthStore";
-import { durableAppStorage } from "@/store";
 
 const panes = ["one", "two", "three"].map((panelId) => ({
 	desktopId: "space",
@@ -15,9 +14,6 @@ const states = () =>
 
 beforeEach(() => {
 	for (const { panelId } of panes) clearHmuxPaneHealth(`space:${panelId}`);
-});
-afterEach(() => {
-	vi.restoreAllMocks();
 });
 
 it("shows every waiting pane, and each only until its own turn ends", async () => {
@@ -40,28 +36,5 @@ it("leaves no pane recovering when a turn throws", async () => {
 			throw new Error("unexpected");
 		}),
 	).rejects.toThrow("unexpected");
-	expect(states()).toEqual([undefined, undefined, undefined]);
-});
-
-it("ends a turn once the new session is durable, or could not be written", async () => {
-	const writes: Array<{ written(): void; refused(error: Error): void }> = [];
-	vi.spyOn(durableAppStorage, "flush").mockImplementation(
-		() =>
-			new Promise((written, refused) => {
-				writes.push({ written, refused });
-			}),
-	);
-	const recovery = recoverPanesInTurn(
-		panes.slice(0, 2),
-		"reboot",
-		async () => {},
-	);
-	await vi.waitFor(() => expect(writes).toHaveLength(1));
-	expect(states()).toEqual(["recovering", "recovering", undefined]);
-	writes[0]?.written();
-	await vi.waitFor(() => expect(writes).toHaveLength(2));
-	expect(states()).toEqual([undefined, "recovering", undefined]);
-	writes[1]?.refused(new Error("storage is full"));
-	await recovery;
 	expect(states()).toEqual([undefined, undefined, undefined]);
 });

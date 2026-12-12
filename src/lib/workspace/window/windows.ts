@@ -570,8 +570,11 @@ export function startWindowSync() {
     (sessionId, state) =>
       useStore.getState().setSessionAgentRuntimeState(sessionId, state),
   );
-  const mirrorSide = isMainWindow() ? "publish" : "follow";
-  const stopMirrors = MAIN_WINDOW_MIRRORS.map((mirror) => mirror[mirrorSide]());
+  const stopMirrors = MAIN_WINDOW_MIRRORS.map((mirror) =>
+    isMainWindow()
+      ? mirror.publish()
+      : mirror.follow(() => rehydration.request()),
+  );
   const onStorage = (event: StorageEvent) => {
 		if (event.key !== DURABLE_APP_STORE_NAME) return;
 		rehydration.request();

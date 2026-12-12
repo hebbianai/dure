@@ -16,8 +16,8 @@ async function openWindow() {
 	const [
 		paneHealth,
 		{ recoverPanesInTurn },
-		{ paneRecoveryWindowMirror },
-		{ useStore },
+		{ paneRecoveryWindowMirror, PANE_RECOVERY_END_WAIT_MS },
+		{ useStore, rehydrateAppStoreFromDurableStorage },
 	] = await Promise.all([
 		import("@/lib/terminal/hmuxPaneHealthStore"),
 		import("@/lib/sessions/managed/recoverPanesInTurn"),
@@ -32,6 +32,8 @@ async function openWindow() {
 		...paneHealth,
 		recoverPanesInTurn,
 		useStore,
+		catchUp: vi.fn(rehydrateAppStoreFromDurableStorage),
+		endWaitMs: PANE_RECOVERY_END_WAIT_MS,
 		mirror: paneRecoveryWindowMirror,
 		says,
 	};
@@ -44,7 +46,7 @@ async function twoWindows() {
 	const main = await openWindow();
 	const second = await openWindow();
 	stops.push(main.mirror.publish(bus.transport));
-	stops.push(second.mirror.follow(bus.transport));
+	stops.push(second.mirror.follow(second.catchUp, bus.transport));
 	await vi.advanceTimersByTimeAsync(COALESCE_MS);
 	const settle = () => vi.advanceTimersByTimeAsync(COALESCE_MS);
 	return { ...bus, main, second, settle };
@@ -92,7 +94,7 @@ describe("a pane in another window", () => {
 		]);
 	});
 
-	it("goes on saying it until this window has read the pane's new session", async () => {
+	it("goes on saying it until its window has read the pane's new session", async () => {
 		const { main, second, settle } = await twoWindows();
 		const session = (sessionId: string) => ({
 			agents: [managedAgentFixture({ id: "one", sessionId })],
@@ -100,11 +102,10 @@ describe("a pane in another window", () => {
 		main.useStore.setState(session("lost"));
 		second.useStore.setState(session("lost"));
 		const seen: string[] = [];
-		const look = () =>
-			seen.push(
-				`${second.useStore.getState().agents[0]?.sessionId} ${second.says()}`,
-			);
-		second.subscribeHmuxPaneRecoveries(look);
+		second.subscribeHmuxPaneRecoveries(() => {
+			const agent = second.useStore.getState().agents[0];
+			seen.push(`${agent?.sessionId}, ${second.says()}`);
+		});
 
 		await main.recoverPanesInTurn(
 			[{ desktopId: "space", panelId: "agent:one" }],
@@ -115,7 +116,30 @@ describe("a pane in another window", () => {
 			},
 		);
 		await settle();
-		expect(seen).toEqual(["lost recovering: reboot", "successor undefined"]);
+		expect(seen).toEqual(["lost, recovering: reboot", "successor, undefined"]);
+	});
+
+	it("waits for that read only so long, and never over a newer recovery", async () => {
+		const { main, second, settle, destroyMain } = await twoWindows();
+		second.catchUp.mockImplementation(() => new Promise(() => {}));
+		const first = main.beginHmuxPaneRecovery(PANE, "reboot");
+		const other = main.beginHmuxPaneRecovery(OTHER_PANE, "reboot");
+		await settle();
+		first.end();
+		other.end();
+		await settle();
+		const again = main.beginHmuxPaneRecovery(PANE, "restore_all");
+		await settle();
+		expect(second.says(PANE)).toBe("recovering: restore_all");
+		expect(second.says(OTHER_PANE)).toBe("recovering: reboot");
+
+		await vi.advanceTimersByTimeAsync(second.endWaitMs);
+		expect(second.says(PANE)).toBe("recovering: restore_all");
+		expect(second.says(OTHER_PANE)).toBeUndefined();
+
+		again.end();
+		destroyMain();
+		expect(second.says(PANE)).toBeUndefined();
 	});
 
 	it("says why the recovery gave up, until it begins again", async () => {
@@ -144,6 +168,31 @@ describe("a pane in another window", () => {
 		second.publishHmuxPaneHealthObservation(PANE, frame("resumed"));
 		main.beginHmuxPaneRecovery(OTHER_PANE, "reboot");
 		await settle();
+		expect(second.says()).toContain("live");
+	});
+
+	it("says why a recovery gave up at once after a long quiet", async () => {
+		const { main, second, settle } = await twoWindows();
+		await vi.advanceTimersByTimeAsync(FRESHNESS_MS * 2);
+		main.beginHmuxPaneRecovery(PANE, "restore_all").fail("worktree_missing");
+		await settle();
+		expect(second.says()).toBe("error: worktree_missing");
+	});
+
+	it("doesn't hear an old failure again after the main window stalled", async () => {
+		const { main, second, settle, deliver, published } = await twoWindows();
+		main.beginHmuxPaneRecovery(PANE, "reboot").fail("refused");
+		main.beginHmuxPaneRecovery(OTHER_PANE, "reboot");
+		await settle();
+		const named = published[published.length - 1];
+		second.publishHmuxPaneHealthObservation(PANE, frame("resumed"));
+		for (const stop of stops.splice(0, 1)) stop();
+		deliver(named);
+		await vi.advanceTimersByTimeAsync(FRESHNESS_MS);
+		expect(second.says(OTHER_PANE)).toBeUndefined();
+
+		deliver(named);
+		expect(second.says(OTHER_PANE)).toBe("recovering: reboot");
 		expect(second.says()).toContain("live");
 	});
 
@@ -187,7 +236,7 @@ describe("a pane in another window", () => {
 		await vi.advanceTimersByTimeAsync(COALESCE_MS);
 
 		const second = await openWindow();
-		stops.push(second.mirror.follow(bus.transport));
+		stops.push(second.mirror.follow(second.catchUp, bus.transport));
 		await vi.advanceTimersByTimeAsync(COALESCE_MS);
 		expect(second.says(PANE)).toBe("recovering: reboot");
 		expect(second.says(OTHER_PANE)).toBeUndefined();

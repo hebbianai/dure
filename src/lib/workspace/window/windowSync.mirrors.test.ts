@@ -103,8 +103,12 @@ it.each(["?desktop=space", "?popout=space"])(
 			state: "recovering",
 			reason: recovery.reason,
 		});
+		native.listeners.get(RECOVERIES)?.listener({ payload: [] });
+		await vi.waitFor(() =>
+			expect(getHmuxPaneHealth(recovery.paneHealthId)).toBeUndefined(),
+		);
 		stop();
-		expect(getHmuxPaneHealth(recovery.paneHealthId)).toBeUndefined();
+		expect(native.listeners.has(RECOVERIES)).toBe(false);
 		expect(native.emitted).toEqual([]);
 	},
 );

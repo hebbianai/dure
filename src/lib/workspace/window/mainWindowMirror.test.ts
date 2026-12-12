@@ -44,6 +44,7 @@ function numberFact() {
 	};
 }
 
+const caughtUp = async () => {};
 const coalesced = () =>
 	vi.advanceTimersByTimeAsync(MAIN_WINDOW_MIRROR_COALESCE_MS);
 
@@ -58,7 +59,7 @@ it("tells the other windows again what did not reach them", async () => {
 	const bus = mainWindowMirrorBus<number>();
 	const fact = numberFact();
 	const stop = fact.mirror.publish(bus.transport);
-	const stopFollowing = fact.mirror.follow(bus.transport);
+	const stopFollowing = fact.mirror.follow(caughtUp, bus.transport);
 	fact.set(1);
 	await coalesced();
 	expect(fact.held()).toBe(1);
@@ -82,7 +83,7 @@ it("leaves nothing behind on either side once it stops", async () => {
 	const bus = mainWindowMirrorBus<number>();
 	const fact = numberFact();
 	const stop = fact.mirror.publish(bus.transport);
-	const stopFollowing = fact.mirror.follow(bus.transport);
+	const stopFollowing = fact.mirror.follow(caughtUp, bus.transport);
 	fact.set(1);
 	await coalesced();
 
@@ -110,7 +111,7 @@ it("leaves nothing behind on either side once it stops", async () => {
 it("ends a listener that registers after its window stopped", async () => {
 	const bus = mainWindowMirrorBus<number>();
 	const fact = numberFact();
-	fact.mirror.follow(bus.transport)();
+	fact.mirror.follow(caughtUp, bus.transport)();
 	fact.mirror.publish(bus.transport)();
 	await vi.advanceTimersByTimeAsync(0);
 	expect(bus.factListeners.size).toBe(0);

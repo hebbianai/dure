@@ -4,7 +4,6 @@
 // holds each recovery as one of its own, so its pane says so from the same
 // record as a pane in the main window (#1614).
 
-import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import {
 	beginHmuxPaneRecovery,
 	type HmuxPaneRecovery,
@@ -17,8 +16,13 @@ import {
 	createMainWindowMirror,
 	type MainWindowFactHolder,
 } from "@/lib/workspace/window/mainWindowMirror";
+import { withSecondaryWindowTimeout } from "@/lib/workspace/window/secondaryWindowOperation";
 
 type PaneRecoveries = readonly HmuxPaneRecoveryReport[];
+
+/** How long a recovery that is over may wait for this window to read what it
+ * left. */
+export const PANE_RECOVERY_END_WAIT_MS = 5_000;
 
 function isRecoveryReport(value: unknown): value is HmuxPaneRecoveryReport {
 	if (!value || typeof value !== "object") return false;
@@ -34,18 +38,10 @@ function isRecoveryReport(value: unknown): value is HmuxPaneRecoveryReport {
 	);
 }
 
-/** The main window ends a recovery once the pane's new session is durable.
- * Until this window has read it, its pane still shows the lost one. */
-async function endOnceRead(recoveries: readonly HmuxPaneRecovery[]) {
-	try {
-		await recoverCurrentDurableStoreProjection();
-	} finally {
-		for (const recovery of recoveries) recovery.end();
-	}
-}
-
 /** Holds each recovery until the main window says how it went. */
-function holdPaneRecoveries(): MainWindowFactHolder<PaneRecoveries> {
+function holdPaneRecoveries(
+	catchUp: () => Promise<void>,
+): MainWindowFactHolder<PaneRecoveries> {
 	/** Every recovery the latest publication names, without a hold on one that
 	 * had given up before this window followed: what its pane has shown since
 	 * is newer. */
@@ -60,9 +56,20 @@ function holdPaneRecoveries(): MainWindowFactHolder<PaneRecoveries> {
 			return recovery ? [recovery] : [];
 		});
 	};
+	/** The main window commits the pane's new session before it ends the
+	 * recovery. Until this window has read that, its pane still shows the lost
+	 * session, so the recovery is not over here. */
+	const endOnceRead = async (recoveries: readonly HmuxPaneRecovery[]) => {
+		await withSecondaryWindowTimeout(
+			"recovered session read",
+			catchUp(),
+			PANE_RECOVERY_END_WAIT_MS,
+		).catch(() => {});
+		for (const recovery of recoveries) recovery.end();
+	};
 	const apply = (reports: PaneRecoveries) => {
 		const over = takeUnnamed(reports);
-		if (over.length > 0) void endOnceRead(over).catch(() => {});
+		if (over.length > 0) void endOnceRead(over);
 		for (const { paneHealthId, recoveryId, reason, running } of reports) {
 			if (!known.has(recoveryId)) {
 				known.set(

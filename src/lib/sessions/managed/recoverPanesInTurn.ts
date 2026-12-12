@@ -3,7 +3,6 @@ import {
 	type HmuxPaneRecovery,
 } from "@/lib/terminal/hmuxPaneHealthStore";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
-import { durableAppStorage } from "@/store";
 
 /** Recover panes one at a time. Each shows as recovering from now until its
  * own turn ends, wherever its Space is and however the turn goes: restored,
@@ -25,9 +24,6 @@ export async function recoverPanesInTurn<
 	try {
 		for (const { pane, recovery } of turns) {
 			await recover(pane, recovery.fail);
-			// Another window learns the pane's new session from the durable store,
-			// so it has to be there by the time that window hears the turn is over.
-			await durableAppStorage.flush().catch(() => {});
 			recovery.end();
 		}
 	} finally {

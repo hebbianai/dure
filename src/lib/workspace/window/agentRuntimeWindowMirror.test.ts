@@ -19,6 +19,7 @@ import {
 	MAIN_WINDOW_MIRROR_COALESCE_MS,
 	MAIN_WINDOW_MIRROR_FRESHNESS_MS,
 	MAIN_WINDOW_MIRROR_REPEAT_MS,
+	type MainWindowMirrorTransport,
 	withdrawMainWindowFacts,
 } from "./mainWindowMirror";
 
@@ -63,6 +64,8 @@ const working = (
 });
 
 const bus = () => mainWindowMirrorBus<MirroredAgentRuntime>();
+const follow = (transport: MainWindowMirrorTransport) =>
+	agentRuntimeWindowMirror.follow(async () => {}, transport);
 const stops: Array<() => void> = [];
 
 beforeEach(() => {
@@ -232,7 +235,7 @@ describe("another workspace window", () => {
 
 	it("reads the main window's Host state and shows each agent's conversation", async () => {
 		const { transport, deliver } = bus();
-		stops.push(agentRuntimeWindowMirror.follow(transport));
+		stops.push(follow(transport));
 		await vi.advanceTimersByTimeAsync(0);
 		deliver({
 			observed: [{ sessionId: live.sessionId, state: working("epoch-live") }],
@@ -255,7 +258,7 @@ describe("another workspace window", () => {
 
 	it("goes back to Status unavailable when the main window stops vouching", async () => {
 		const { transport, deliver } = bus();
-		stops.push(agentRuntimeWindowMirror.follow(transport));
+		stops.push(follow(transport));
 		await vi.advanceTimersByTimeAsync(0);
 		const runtime = {
 			observed: [{ sessionId: live.sessionId, state: working("epoch-live") }],
@@ -276,7 +279,7 @@ describe("another workspace window", () => {
 
 	it("reads Status unavailable at once when the main window is destroyed", async () => {
 		const { transport, deliver, destroyMain } = bus();
-		stops.push(agentRuntimeWindowMirror.follow(transport));
+		stops.push(follow(transport));
 		await vi.advanceTimersByTimeAsync(0);
 		deliver({
 			observed: [{ sessionId: live.sessionId, state: working("epoch-live") }],
@@ -295,7 +298,7 @@ describe("another workspace window", () => {
 
 	it("drops a publication it cannot read whole", async () => {
 		const { transport, deliver } = bus();
-		stops.push(agentRuntimeWindowMirror.follow(transport));
+		stops.push(follow(transport));
 		await vi.advanceTimersByTimeAsync(0);
 		const sample = {
 			sessionId: live.sessionId,
@@ -320,7 +323,7 @@ describe("another workspace window", () => {
 		const main = bus();
 		const answered = vi.fn();
 		main.requestListeners.add(answered);
-		stops.push(agentRuntimeWindowMirror.follow(main.transport));
+		stops.push(follow(main.transport));
 		await vi.advanceTimersByTimeAsync(0);
 		expect(answered).toHaveBeenCalledOnce();
 	});
