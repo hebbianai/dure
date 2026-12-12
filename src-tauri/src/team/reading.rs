@@ -715,7 +715,10 @@ impl DeviceClient {
                     }
                     None => {
                         shown.dropped += 1;
-                        missing = missing.max(Some(seq));
+                        // Below it is only the mark retention left.
+                        if seq > conversation.purged_through {
+                            missing = missing.max(Some(seq));
+                        }
                     }
                 }
             }

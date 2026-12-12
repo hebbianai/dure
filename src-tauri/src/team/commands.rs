@@ -35,7 +35,7 @@ use super::client::{ClientError, DeviceClient, Failed, Silence};
 use super::keystore::{Class, Keystore};
 use super::lock;
 use super::management::NotManaged;
-use super::membership::{revocation, Reading, Why};
+use super::membership::{revocation, Reading};
 use super::messages::{Shown, Target};
 use super::now_ms;
 use super::pending::{command_of, fresh_client_id, Unsent};
@@ -143,6 +143,9 @@ pub struct TeamWorkspace {
     /// this app, or a disposable test root's. Elsewhere it reads, posts and
     /// leaves only, owner or not (D0 section 7).
     pub manages: bool,
+    /// Whether this device's person created it, and so is an owner: known
+    /// before its log is read, or where that says nothing.
+    pub founded: bool,
 }
 
 impl TeamWorkspace {
@@ -156,6 +159,7 @@ impl TeamWorkspace {
             prompts: Class::named(&joined.keystore_class).is_some_and(Class::asks),
             manages: Class::named(&joined.keystore_class)
                 .is_some_and(|class| class != Class::OsUnbound),
+            founded: joined.founded_here(),
         }
     }
 }
@@ -990,6 +994,28 @@ impl TeamState {
         }
     }
 
+    /// Tells every page that watches `organization` of conversations one
+    /// page's own read found in conflict: what is closed in one window is
+    /// closed in all.
+    fn tell_conflicts(&self, organization: &OrgId, conflicting: &[ShownConflict]) {
+        if conflicting.is_empty() {
+            return;
+        }
+        let shared = lock(&self.watches).get(organization.as_str()).cloned();
+        if let Some(shared) = shared {
+            shared.tell(&TeamWatchNews::Watched {
+                gap: false,
+                events: Vec::new(),
+                more: false,
+                dropped: 0,
+                membership_conflict: false,
+                conflicting: conflicting.to_vec(),
+                missing: Vec::new(),
+                memory_broken: false,
+            });
+        }
+    }
+
     /// `page`'s subscription `token` to `organization` ends; an older token
     /// than the page's newest ends nothing. A watch no page wants ends.
     fn unsubscribe(&self, page: &str, organization: &str, token: u64) {
@@ -1226,15 +1252,11 @@ fn people_now(device: &Device, kept: &Kept) -> Result<TeamPeople, TeamError> {
     if reading == Reading::Removed {
         return Err(TeamError::code(REMOVED));
     }
-    let membership_conflict = match reading {
-        Reading::Read { .. } => Some(false),
-        // A log that does not reach what this app followed is another one
-        // too, as for messages (`read_on_for`).
-        Reading::Conflict { .. }
-        | Reading::Broken {
-            why: Why::Behind, ..
-        } => Some(true),
-        Reading::Broken { .. } | Reading::Removed => None,
+    let membership_conflict = match reading.shows_another() {
+        // Nothing new may be a host that went back. One that can't say now
+        // shows neither.
+        Some(false) => device.client.host_has_our_newest(kept).ok().map(|has| !has),
+        other => other,
     };
     let people = device.client.people(kept).map_err(TeamError::from)?;
     if people.is_empty() && membership_conflict != Some(true) {
@@ -2129,11 +2151,14 @@ async fn query<R: Runtime>(
                     conflicting,
                 } = read.document;
                 let items = items.into_iter().map(named).collect();
+                let conflicting: Vec<ShownConflict> =
+                    conflicting.into_iter().map(Into::into).collect();
+                state.tell_conflicts(&organization, &conflicting);
                 let shown = ShownAnswer::Conversations {
                     items,
                     next,
                     dropped,
-                    conflicting: conflicting.into_iter().map(Into::into).collect(),
+                    conflicting,
                 };
                 (shown, read.key_use)
             }

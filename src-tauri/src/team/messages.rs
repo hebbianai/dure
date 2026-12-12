@@ -54,6 +54,7 @@ impl Checked {
     fn of(
         verdicts: Vec<Option<Shown>>,
         seqs: &[u64],
+        purged_through: u64,
         conflict: bool,
         key_use: Option<Use>,
         remembered: &Remembered,
@@ -70,7 +71,10 @@ impl Checked {
                 Some(shown) => checked.shown.push(shown),
                 None => {
                     checked.dropped += 1;
-                    checked.missing = checked.missing.max(Some(*seq));
+                    // Below it is only the mark retention left.
+                    if *seq > purged_through {
+                        checked.missing = checked.missing.max(Some(*seq));
+                    }
                 }
             }
         }
@@ -188,7 +192,14 @@ impl DeviceClient {
             }],
         )?;
         let verdicts = remembered.pages.pop().unwrap_or_default();
-        Ok(Checked::of(verdicts, &seqs, conflict, key_use, &remembered))
+        Ok(Checked::of(
+            verdicts,
+            &seqs,
+            conversation.purged_through,
+            conflict,
+            key_use,
+            &remembered,
+        ))
     }
 
     /// As [`Self::check_messages`] for a thread's replies, with `root` itself
@@ -235,6 +246,7 @@ impl DeviceClient {
         let checked = Checked::of(
             verdicts,
             &seqs,
+            conversation.purged_through,
             conflict || root_conflict,
             heard(key_use, root_use),
             &remembered,
@@ -295,13 +307,7 @@ impl DeviceClient {
                 error: ClientError::Removed,
                 key_use,
             }),
-            // A log that does not reach what this app followed: the host
-            // shows less membership than the app saw.
-            Reading::Conflict { .. }
-            | Reading::Broken {
-                why: Why::Behind, ..
-            } => Ok((true, key_use)),
-            Reading::Read { .. } | Reading::Broken { .. } => Ok((false, key_use)),
+            other => Ok((other.shows_another() == Some(true), key_use)),
         }
     }
 

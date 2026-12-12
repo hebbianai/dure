@@ -548,7 +548,10 @@ fn who_is_in_is_read_to_the_hosts_end_each_time_a_window_asks() {
     let mut organization = Organization::new();
     let host = TestHost::new(
         &organization.member.organizations,
-        [opens(1, page(&organization.log))],
+        [
+            opens(1, page(&organization.log)),
+            opens(2, page(&organization.log[1..])),
+        ],
     );
     let device = device(&organization, &host);
     let kept = organization.member.kept.clone();
@@ -572,7 +575,8 @@ fn who_is_in_is_read_to_the_hosts_end_each_time_a_window_asks() {
     let read = organization.log.len();
     let mina = *organization.owner.1.device();
     organization.certify("prn-mina", mina, "organization.member", "mina");
-    host.then(opens(2, page(&organization.log[read..])));
+    host.then(opens(3, page(&organization.log[read..])));
+    host.then(opens(4, page(&organization.log[read..])));
     let after = asked().unwrap();
     assert_eq!(after.len(), 3);
     let named = after.iter().find(|(id, _)| id == "prn-mina").unwrap();
@@ -581,7 +585,8 @@ fn who_is_in_is_read_to_the_hosts_end_each_time_a_window_asks() {
     // asks again.
     host.then(unreachable());
     assert_eq!(asked(), Err(TeamError::unreachable()));
-    host.then(opens(3, page(&[])));
+    host.then(opens(5, page(&[])));
+    host.then(opens(6, page(&organization.log[read..])));
     assert_eq!(asked().unwrap(), after);
 }
 
@@ -594,28 +599,84 @@ fn a_window_is_told_whether_the_host_shows_another_membership() {
     let mina = *organization.owner.1.device();
     organization.certify("prn-mina", mina, "organization.member", "mina");
     let whole = organization.log.clone();
-    // Two more, of which the host serves only the later one.
     organization.certify("prn-bob", mina, "organization.member", "bob");
-    organization.certify("prn-kim", mina, "organization.member", "kim");
-    let later = organization.log[4].clone();
+    let mut past = organization.log.clone();
+    past.push(organization.next(organization.removal_of("prn-bob", mina)));
     let host = TestHost::new(&organization.member.organizations, []);
     let mut hellos = 0;
-    let mut told = |served: &[_]| {
-        hellos += 1;
-        host.then(opens(hellos, page(served)));
+    // What the host serves to each question: what comes after the newest
+    // entry this app has, and, where that held, that entry itself.
+    let mut told = |served: &[Value]| {
+        for page in served {
+            hellos += 1;
+            host.then(opens(hellos, page.clone()));
+        }
         let told = people_now(&device(&organization, &host), &organization.member.kept).unwrap();
         (told.people.len(), told.membership_conflict)
     };
-    assert_eq!(told(&whole), (3, Some(false)));
-    // One with another before it that the host leaves out: it does not hold.
-    assert_eq!(told(&[later]), (3, None));
-    // The app starts again, and the host went back to before Mina, whom this
-    // app saw come in. Nobody is named by a log it did not follow to there,
-    // and the window is told why all the same.
+    let (none, third) = (page(&[]), page(&whole[2..]));
+    assert_eq!(
+        told(&[page(&whole), third.clone()]),
+        (3, Some(false)),
+        "as it followed it"
+    );
+    assert_eq!(told(&[none.clone(), third.clone()]), (3, Some(false)));
+    // The app stays open and the host goes back to before Mina: it has
+    // nothing after her entry, nor her entry.
+    assert_eq!(told(&[none.clone(), none.clone()]), (3, Some(true)));
+    // It went on from there with another entry in that place.
+    assert_eq!(told(&[none.clone(), page(&whole[1..2])]), (3, Some(true)));
+    // It has the entry again.
+    assert_eq!(told(&[none, third.clone()]), (3, Some(false)));
+    // The app starts again while the host is back before Mina. Nobody is
+    // named by a log this process did not follow to its end, and the window
+    // is told why all the same.
     quit(&organization.member.organizations);
-    assert_eq!(told(&whole[..2]), (0, Some(true)));
+    assert_eq!(told(&[page(&whole[..2])]), (0, Some(true)));
     quit(&organization.member.organizations);
-    assert_eq!(told(&whole), (3, Some(false)));
+    assert_eq!(told(&[page(&whole), third]), (3, Some(false)));
+    // One past a gap is another history too.
+    assert_eq!(told(&[page(&past[4..])]), (3, Some(true)));
+}
+
+/// What a page's own read finds in conflict reaches every window that
+/// watches: the composer closes in all of them.
+#[test]
+fn a_conflict_one_page_reads_is_told_to_every_page_that_watches() {
+    let (_home, state) = state();
+    let organization = OrgId::new("org-harbor").unwrap();
+    let told: Arc<Mutex<Vec<(&str, String)>>> = Arc::default();
+    for window in ["main", "win-1-2"] {
+        let told = Arc::clone(&told);
+        let channel = Channel::new(move |body| {
+            let tauri::ipc::InvokeResponseBody::Json(news) = body else {
+                panic!("not json");
+            };
+            told.lock().unwrap().push((window, news));
+            Ok(())
+        });
+        state
+            .subscribe(&organization, window, channel, Instant::now())
+            .unwrap();
+    }
+    state.tell_conflicts(&organization, &[]);
+    assert!(told.lock().unwrap().is_empty());
+    let general = ShownConflict {
+        id: ResourceId::new("general").unwrap(),
+        told: None,
+    };
+    state.tell_conflicts(&organization, std::slice::from_ref(&general));
+    let told = told.lock().unwrap();
+    assert_eq!(told.len(), 2);
+    for (window, news) in told.iter() {
+        let news: Value = serde_json::from_str(news).unwrap();
+        assert_eq!(
+            news["conflicting"],
+            json!([{ "id": "general" }]),
+            "{window}"
+        );
+        assert_eq!(news["gap"], false);
+    }
 }
 
 /// Nobody is never an answer: a log that does not hold from its start names
