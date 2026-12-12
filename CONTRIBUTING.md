@@ -425,15 +425,18 @@ queue, and manual dispatches.
 Documentation-only changes run change classification and documentation checks;
 code suites are skipped. Code, dependency and CI changes, uncertain comparisons,
 and manual dispatches run the complete public checks, except that the Hmux job
-runs only when Hmux or the terminal-state protocol is affected, the app core job
-only when the app core is affected, the desktop job only when `src-tauri` or
+runs only when Hmux, a crate it links or the terminal-state protocol is affected,
+the app core job only when the app core, a crate it links or a file its tests
+read is affected, the desktop job only when `src-tauri` or
 a crate it links or tests against is affected, the relay job only when the
 relay or the shared protocol it routes is affected, and the shared-protocol job
 only when that protocol, the hub client, the team scenarios or a crate they
 build is affected. Shared inputs, CI changes, uncertain comparisons and manual
 dispatches select all five. A change that selects no job on a hosted macOS
 runner, such as a frontend change, waits for none. The existing
-[scope classifier](scripts/lib/push-gate-scope.mjs) owns path classification.
+[scope classifier](scripts/lib/push-gate-scope.mjs) owns path classification, and
+a test holds it to each Rust job's `Cargo.lock`: when a job starts to link another
+crate of this repository, give that crate's path the job's scope there.
 
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation
@@ -448,8 +451,12 @@ rerun of an older push run queues on its own and replaces nothing. Pushes and
 manual dispatches, including dispatches on a tag or another branch, check from
 the newest earlier `main` commit that a successful push or dispatch run of this
 workflow on `main` checked, so they also cover the range of any run that was
-replaced; a failed or cancelled run never moves that starting point. The lookup
-reads the 100 newest successful push runs and dispatch runs on `main` and
+replaced; a failed or cancelled run never moves that starting point. From there
+the starting point moves up through the commits the merge queue checked on top
+of their parent. When that covers every pushed commit, the push run repeats no
+code check; a commit that skipped the queue, and everything above it, is checked
+by the push run. The lookup
+reads the 100 newest successful push, dispatch and merge queue runs each and
 searches the 500 first-parent commits before the run's commit. If the lookup
 fails, the run fails; if it finds no checked commit, the run starts from the
 oldest commit searched and runs the complete checks. Manual dispatches are never
@@ -522,9 +529,10 @@ and status-check requirements; force-push, deletion and linear-history rules
 remain in the separate branch-protection ruleset. The existing administrator
 `komojini` retains the previously configured full ruleset bypass.
 
-Every push to `main`, including a maintainer's direct push and the push produced
-by merging a pull request, runs the same checks as any other push, selected from
-the complete pushed range. These runs do not block the push and nobody needs to
+Every push to `main` starts a run of the same checks. A maintainer's direct push
+gets every check its range selects. For commits the merge queue put there, the
+run confirms that the queue checked each of them on top of a checked commit and
+repeats no code check. These runs do not block the push and nobody needs to
 wait for them; they record exact-commit evidence, which official releases require
 (see the [release guide](docs/maintainers/releasing.md)). Contributors with lower
 access remain subject to the required checks and pull-request workflow above.

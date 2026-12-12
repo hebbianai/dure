@@ -109,7 +109,9 @@ if(argv[0]==='api'){
 }else if(argv[0]==='run'&&argv[1]==='list'){
   if(arg('--workflow')!=='public-repository.yml')fail(404,'wrong workflow');
   const commit=arg('--commit');
-  answer(ciRuns(commit).map(run=>({databaseId:run.id,headSha:commit,event:run.event,headBranch:run.headBranch,status:'completed',conclusion:run.conclusion})));
+  // Like gh, only the fields that were asked for.
+  const fields=arg('--json').split(',');
+  answer(ciRuns(commit).map(run=>({databaseId:run.id,headSha:commit,event:run.event,headBranch:run.headBranch,status:'completed',conclusion:run.conclusion})).map(run=>Object.fromEntries(fields.map(field=>[field,run[field]]))));
 }else if(argv[0]==='run'&&argv[1]==='download'){
   timeout(arg('--name'));
   if(state.expiredArtifacts){save();console.error('no valid artifacts found to download');process.exit(1);}
