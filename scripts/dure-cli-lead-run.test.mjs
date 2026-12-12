@@ -146,10 +146,13 @@ describe("dure-lead guide merge policies", () => {
 
   it("tells the lead how to find a merge queue and the worker how to see it give a pull request back", () => {
     expect(guide).toContain("mergeQueue(branch: $branch) { url }");
-    // A pull request the queue removed stays open with green checks of its own.
-    for (const signal of ["isInMergeQueue", "REMOVED_FROM_MERGE_QUEUE_EVENT", "--event merge_group --commit <oid>"]) {
-      expect(brief).toContain(signal);
+    // A pull request the queue removed stays open with green checks of its own,
+    // so the worker's query has to ask for the queue state and the reason.
+    const query = brief.match(/`gh api graphql [^\n]*query='query[^\n]*'`/)?.[0];
+    for (const field of ["--repo <REPO>", " state ", " isInMergeQueue ", "REMOVED_FROM_MERGE_QUEUE_EVENT", "reason", "beforeCommit"]) {
+      expect(query).toContain(field);
     }
+    expect(brief).toContain("gh run list --repo <REPO> --event merge_group --commit <oid>");
   });
 
   it("names the approval signals and forbids the lead from approving its own way through", () => {

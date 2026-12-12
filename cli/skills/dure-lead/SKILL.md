@@ -456,7 +456,7 @@ When it is green, merge with `gh pr merge <pr> --squash --delete-branch` if the 
 When it is green, add it to <BASE>'s merge queue instead of merging it; never use `gh pr merge` or delete its branch, which closes a queued pull request:
 `gh api graphql -f id="$(gh pr view <pr> --repo <REPO> --json id --jq .id)" -f query='mutation($id: ID!) { enqueuePullRequest(input: { pullRequestId: $id }) { mergeQueueEntry { position } } }'`
 If GitHub refuses, leave it open and say why. Otherwise read it every few minutes until `state` is `MERGED`:
-`gh api graphql -F owner='{owner}' -F name='{repo}' -F pr=<pr> -f query='query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { state isInMergeQueue timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { reason beforeCommit { oid } } } } } } }'`
+`gh api graphql -f id="$(gh pr view <pr> --repo <REPO> --json id --jq .id)" -f query='query($id: ID!) { node(id: $id) { ... on PullRequest { state isInMergeQueue timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { reason beforeCommit { oid } } } } } } }'`
 `OPEN` with `isInMergeQueue` false means the queue gave it back, although its own checks stay green. `gh run list --repo <REPO> --event merge_group --commit <oid>` shows the failed run of that `beforeCommit`. Merge <BASE> into your branch, fix the cause, push and start this step again.
 ```
 

@@ -87,6 +87,8 @@ describe("merging through the merge queue", () => {
   it("goes on when the pull request was queued although the call failed", async () => {
     const lost = await land([open(), queued(1), queued(1), merged], { refuse: "HTTP 502" });
     expect(lost.result).toEqual({ outcome: "merged", detail: MERGED });
+    const landed = await land([open(), merged], { refuse: "Pull request is already merged" });
+    expect(landed.result).toEqual({ outcome: "merged", detail: MERGED });
     const unreadable = land([open(), new Error("HTTP 502")], { refuse: "HTTP 502" });
     await expect(unreadable).rejects.toThrow("HTTP 502");
   });
