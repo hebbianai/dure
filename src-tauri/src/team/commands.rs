@@ -1998,12 +1998,15 @@ fn reset(
     }
 }
 
-/// Sends every change not sent yet again, as it went: "Try all again".
+/// Sends every change not sent yet again, as it went: "Try all again". Not
+/// those in the conversations `except`, where the window lets the person
+/// write nothing before they said so.
 #[tauri::command]
 async fn try_all_again<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
     organization: String,
+    except: Vec<ResourceId>,
 ) -> Result<TeamAgain, TeamError> {
     caller(&webview)?;
     let organization = organization_id(&organization)?;
@@ -2013,7 +2016,7 @@ async fn try_all_again<R: Runtime>(
         let kept = device.kept(organization.as_str())?;
         let again = device
             .client
-            .send_all_again(&kept)
+            .send_all_again(&kept, &except)
             .map_err(|failed| standing(&device, &kept, failed))?;
         Ok(TeamAgain {
             answered: again.answered,

@@ -16,7 +16,7 @@ import { createMemberReads, MEMBERS_PAGE } from "@/lib/team/client/memberReads";
 import { inTurn, MAX_RETRY_MS, type Retries, retries, spread } from "@/lib/team/client/pacing";
 import { createPeopleReads } from "@/lib/team/client/peopleReads";
 import { type AskHost, UNREACHABLE, unread } from "@/lib/team/client/reads";
-import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
+import { closedPlaces, type FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
 import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
 import {
@@ -721,11 +721,13 @@ export function createTeamClientStore(
 			return reply !== null && "refused" in reply ? { taken: false, notice: reply.refused } : { taken: true };
 		},
 		/** Sends every kept change again, in order, until one gets no answer:
-		 * the ones left say how many. */
+		 * the ones left say how many. Those of a closed conversation stay
+		 * until the person writes there anyway. */
 		async tryAllAgain(organization: OrganizationId): Promise<TeamOutcome> {
+			const held = state.workspaces.get(organization);
 			let again: Awaited<ReturnType<TeamClient["tryAllAgain"]>>;
 			try {
-				again = await client.tryAllAgain(organization);
+				again = await client.tryAllAgain(organization, held ? closedPlaces(held.placeConflicts, held.listed) : []);
 			} catch {
 				again = UNREACHABLE;
 			}

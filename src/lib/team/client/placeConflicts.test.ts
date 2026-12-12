@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	afterWholeList,
+	closedPlaces,
 	type PlaceConflicts,
 	placeNotice,
 	withPlaceConflicts,
@@ -56,5 +57,18 @@ describe("a conversation the host tells of as another place", () => {
 		expect(withPlaceConflicts(held, [])).toBe(held);
 		expect(afterWholeList(held, told("open"))).toBe(held);
 		expect(writingAnyway(held, "other")).toBe(held);
+	});
+
+	it("resends nothing to a closed conversation, nor to one this app can't say what it was", () => {
+		const found = [{ id: "private", told: "open" }, { id: "open", told: "dm" }, { id: "gone", told: "open" }];
+		const listed = new Map([
+			["private", { conversation: PRIVATE }],
+			["open", { conversation: OPEN }],
+			["other", { conversation: PRIVATE }],
+		]);
+		const held = withPlaceConflicts(NONE, found);
+		expect(closedPlaces(held, listed)).toEqual(["private", "gone"]);
+		expect(closedPlaces(writingAnyway(held, "private"), listed)).toEqual(["gone"]);
+		expect(closedPlaces(afterWholeList(held, []), listed)).toEqual(["private"]);
 	});
 });

@@ -102,10 +102,11 @@ export function TeamMessageRow({
 	const { organization, listed } = useChannelsSelection();
 	const here = listed.find((each) => each.conversation.id === message.conversation);
 	const place = here?.conversation;
+	const closed = here?.placeNotice === "closed";
 	const controls = messageControls(granted, message, viewer, inThread, {
 		channel: place?.kind === "channel",
 		organizationGranted: organization?.granted ?? [],
-		closed: here?.placeNotice === "closed",
+		closed,
 	});
 	// The confirm names the author and the place as the system's prompt
 	// does, so an owner is asked about one message only once in words.
@@ -206,6 +207,7 @@ export function TeamMessageRow({
 					<EditBody
 						body={message.body}
 						busy={busy}
+						closed={closed}
 						onCancel={() => {
 							setNotice(undefined);
 							finish("edit");

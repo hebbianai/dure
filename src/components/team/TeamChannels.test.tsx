@@ -798,6 +798,87 @@ describe("the Channels view", () => {
 		expect(said()).toEqual([t("team.host.placeTells")]);
 	});
 
+	it("keeps the draft behind a composer that closes, and resends nothing meanwhile", () => {
+		const viewer = snapshot();
+		const shown = (notice?: "closed") => (
+			<TeamChannelsProvider
+				source={{
+					snapshot: {
+						...viewer,
+						conversations: new Map([
+							["o", (viewer.conversations.get("o") ?? []).map((each) => ({ ...each, placeNotice: notice }))],
+						]),
+						unsent: new Map([["c", [{ change: "post" as const, message: "kept-1", body: "not sent" }]]]),
+					},
+					actions: actions(),
+				}}
+			>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(shown());
+		const typed = composer();
+		if (!typed) throw new Error("no composer");
+		fireEvent.change(typed, { target: { value: "half a thought" } });
+		expect(screen.getByRole("button", { name: t("team.unsent.tryAgain") })).toBeTruthy();
+
+		rerender(shown("closed"));
+		expect(composer()).toBeNull();
+		// It still says that it did not go out.
+		expect(screen.getByText("not sent")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("team.unsent.tryAgain") })).toBeNull();
+
+		rerender(shown());
+		expect((composer() as HTMLTextAreaElement).value).toBe("half a thought");
+	});
+
+	it("sends no answer and no edit from a closed conversation, and keeps the edit", () => {
+		const given = actions();
+		const viewer = snapshot();
+		const asked: TeamMessage = message({
+			id: "c:3",
+			seq: 3,
+			author: "theo",
+			body: "Which one?",
+			question: {
+				answerers: "members",
+				response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "a", label: "This one" }] },
+			},
+		});
+		const shown = (notice?: "closed") => (
+			<TeamChannelsProvider
+				source={{
+					snapshot: {
+						...viewer,
+						messages: new Map([["c", [message(), asked]]]),
+						conversations: new Map([
+							["o", (viewer.conversations.get("o") ?? []).map((each) => ({ ...each, placeNotice: notice }))],
+						]),
+					},
+					actions: given,
+				}}
+			>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(shown());
+		const option = () => screen.getByRole("button", { name: "This one" }) as HTMLButtonElement;
+		expect(option().disabled).toBe(false);
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.edit") }));
+		const edit = () => screen.getByRole("textbox", { name: t("team.message.editLabel") }) as HTMLTextAreaElement;
+		fireEvent.change(edit(), { target: { value: "hello, again" } });
+
+		rerender(shown("closed"));
+		expect(option().disabled).toBe(true);
+		fireEvent.keyDown(edit(), { key: "Enter" });
+		expect(given.edit).not.toHaveBeenCalled();
+		expect(edit().value).toBe("hello, again");
+
+		rerender(shown());
+		fireEvent.keyDown(edit(), { key: "Enter" });
+		expect(given.edit).toHaveBeenCalledWith("c", 1, "hello, again");
+	});
+
 	it("closes an open thread's composer with the conversation's", () => {
 		withHostShowing({ listed: { placeNotice: "closed" } });
 		fireEvent.click(screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) }));

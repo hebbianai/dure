@@ -1144,7 +1144,7 @@ describe("a host that shows something else than this app held", () => {
 		const otherwise = () =>
 			(channelsSnapshot(store.getState(), "org-studio").conversations.get("org-studio") ?? [])
 				.flatMap((listed) => (listed.placeNotice ? [listed.placeNotice] : []));
-		return { host, store, organization, otherwise };
+		return { host, client, store, organization, otherwise };
 	}
 
 	it("says which conversation it lists as another place, until a whole list has it as it was", async () => {
@@ -1187,6 +1187,26 @@ describe("a host that shows something else than this app held", () => {
 		expect(otherwise()).toEqual([]);
 		await listedAgain("a direct conversation");
 		await vi.waitFor(() => expect(otherwise()).toEqual(["closed"]));
+		store.stop();
+	});
+
+	it("leaves the changes of a closed conversation out when it sends every kept change again", async () => {
+		const organizations = seed();
+		organizations[0].conversations[0].conversation = {
+			...organizations[0].conversations[0].conversation,
+			visibility: "private",
+		};
+		const { client, store } = await checking(
+			(query) =>
+				query.read === "conversations" ? { placeConflicts: [{ id: "cnv-design", told: "open" }] } : undefined,
+			organizations,
+		);
+		const again = vi.spyOn(client, "tryAllAgain");
+		await channelsActions(store).tryAllAgain("org-studio");
+		expect(again).toHaveBeenLastCalledWith("org-studio", ["cnv-design"]);
+		channelsActions(store).writeAnyway("cnv-design");
+		await channelsActions(store).tryAllAgain("org-studio");
+		expect(again).toHaveBeenLastCalledWith("org-studio", []);
 		store.stop();
 	});
 

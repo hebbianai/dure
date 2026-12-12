@@ -66,3 +66,16 @@ export function placeNotice(
 	if (forSomeone && !conflict.writing) return "closed";
 	return conflict.now ? "told" : undefined;
 }
+
+/** The conversations nothing is sent to before the person says so: the
+ * closed ones, and any not listed, since this app can't say what they were. */
+export function closedPlaces(
+	held: PlaceConflicts,
+	listed: ReadonlyMap<ConversationId, { conversation: Parameters<typeof placeNotice>[0] }>,
+): ConversationId[] {
+	return [...held].flatMap(([id, conflict]) => {
+		const place = listed.get(id)?.conversation;
+		const closed = place ? placeNotice(place, conflict) === "closed" : conflict.now;
+		return closed ? [id] : [];
+	});
+}

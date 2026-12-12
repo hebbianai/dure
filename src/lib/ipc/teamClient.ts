@@ -152,7 +152,8 @@ export function createTauriTeamClient(): TeamClient {
 			settled(call<unknown>("try_again", { organization, message }), (value) =>
 				value === null ? null : readReplied(value),
 			),
-		tryAllAgain: (organization) => settled(call<unknown>("try_all_again", { organization }), readAgain),
+		tryAllAgain: (organization, except) =>
+			settled(call<unknown>("try_all_again", { organization, except }), readAgain),
 		resetMemory: (organization) =>
 			settled(call<unknown>("reset_memory", { organization }), () => ({ reply: "done" as const })),
 		takeDown: (organization, { conversation, seq, thread, target }) =>
