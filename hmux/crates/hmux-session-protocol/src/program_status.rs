@@ -10,9 +10,9 @@
 //! reports reach the Host's attention: a dialog the program keeps reporting
 //! open while no provider report raised an attention is published as
 //! `input_required` with the reason `terminal_dialog` until it closes, and a
-//! dialog the program closes after key input reached the provider's question
-//! or approval leaves that prompt, whose attention ends once the program
-//! reports `idle`.
+//! dialog the program closes, or work it stops for `idle`, after key input
+//! reached the provider's question or approval leaves that prompt, whose
+//! attention ends once the program reports `idle`.
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

@@ -601,8 +601,9 @@ fn attention_and_turns(replay: &TerminalReplay) -> (AgentRuntimeAttention, bool,
     )
 }
 
-/// Nothing reached the terminal since the approval was raised. Its turn's
-/// completion counts and keeps the approval, as any idle report does.
+/// Nothing reached the terminal since the approval was raised, and the
+/// program still reports its dialog open. The turn's completion counts and
+/// keeps the approval, as any idle report does.
 #[test]
 fn an_approval_nobody_answered_stays_through_the_completion() {
     let (mut replay, now) = approval_asked_in_a_turn();
@@ -635,6 +636,26 @@ fn an_approval_answered_in_the_terminal_ends_with_its_turn() {
             attention_and_turns(&replay),
             (AgentRuntimeAttention::None, false, 1),
             "next tool call reported: {next_tool_call_reported}"
+        );
+    }
+}
+
+/// The person's own hook approves the request (#1595), so no key reaches
+/// the terminal: the program closes its dialog and works on. The turn's Stop
+/// ends the approval and counts, whether or not the program already reports
+/// its turn done: some run their hooks for the Stop first.
+#[test]
+fn an_approval_a_hook_answered_ends_with_its_turn() {
+    for program in [&[WORKING][..], &[WORKING, DONE]] {
+        let (mut replay, now) = approval_asked_in_a_turn();
+        for status in program {
+            replay.ingest_output(status).unwrap();
+        }
+        stop(&mut replay, 3, now);
+        assert_eq!(
+            attention_and_turns(&replay),
+            (AgentRuntimeAttention::None, false, 1),
+            "{program:?}"
         );
     }
 }

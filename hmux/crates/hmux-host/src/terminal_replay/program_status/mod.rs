@@ -18,9 +18,10 @@
 //! - a dialog the program reports open that nothing else reports is
 //!   published as a wait on the person, over the provider's state rather
 //!   than folded into it (see `terminal_dialog`);
-//! - a dialog the program closes after key input reached the question or
-//!   approval the provider reported leaves that prompt, and the program
-//!   then being `idle` ends its attention (see `provider_prompt`).
+//! - a dialog the program closes, or work it stops for `idle`, after key
+//!   input reached the question or approval the provider reported leaves
+//!   that prompt, and the program then being `idle` ends its attention (see
+//!   `provider_prompt`).
 //!
 //! When the Host sees an agent start, it keeps only the records that agent
 //! can call its own (see `attribution`).
@@ -90,6 +91,9 @@ pub(super) struct ProgramStatusIngest {
     /// A dialog the program reported open closed in this read, whatever
     /// the program went on to report.
     pub dialog_closed: bool,
+    /// The program went from `working` to `idle` in this read: its work
+    /// stopped with no finished or failed turn to report.
+    pub work_stopped: bool,
 }
 
 impl ProgramStatus {
@@ -104,10 +108,14 @@ impl ProgramStatus {
         // Each change is followed on its own, so a dialog that closes and
         // opens again within one read is a new dialog, and its close is noted
         // even when another opens later in the read.
+        let mut state = records.root_state();
         let mut changed = |records: &ProgramStatusRecords, changed: bool| {
             if changed {
                 ingest.records_changed = true;
                 ingest.dialog_closed |= follow_blocked(records, open_dialog, now);
+                let before = std::mem::replace(&mut state, records.root_state());
+                ingest.work_stopped |= before == Some(ProgramStatusState::Working)
+                    && state == Some(ProgramStatusState::Idle);
             }
         };
         let mut probe_reply_owed = None;
@@ -272,7 +280,7 @@ impl TerminalReplay {
     /// (`follow_provider_prompt`).
     pub(super) fn program_status_changed(
         &mut self,
-        dialog_closed: bool,
+        status: &ProgramStatusIngest,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         if self.program_state() == Some(ProgramStatusState::Working) {
@@ -280,7 +288,7 @@ impl TerminalReplay {
         }
         // The fold that ends a prompt's episode publishes the program's
         // records with it.
-        let projection = match self.follow_provider_prompt(dialog_closed, now)? {
+        let projection = match self.follow_provider_prompt(status, now)? {
             Some(projection) => Some(projection),
             None => self.republish_presentation(now)?,
         };
@@ -515,6 +523,32 @@ mod tests {
             [false, false, false],
             "no dialog was open"
         );
+    }
+
+    /// Work stops when the program goes from `working` to `idle`, also when
+    /// it goes on to more work in the same read. Work that finished, failed
+    /// or asks is not stopped, nor is a program that was not working.
+    #[test]
+    fn stopped_work_is_noted_per_change() {
+        const WORKING: &[u8] = b"\x1b]7501;state=working\x07";
+        const IDLE: &[u8] = b"\x1b]7501;state=idle\x07";
+        let stopped = |reads: &[&[u8]]| {
+            let mut status = ProgramStatus::default();
+            reads
+                .iter()
+                .map(|read| status.ingest(read, at()).work_stopped)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(stopped(&[WORKING, IDLE, IDLE]), [false, true, false]);
+        assert_eq!(stopped(&[&[WORKING, IDLE, WORKING].concat()]), [true]);
+        for before in [
+            b"\x1b]7501;state=done\x07".as_slice(),
+            b"\x1b]7501;state=error\x07",
+            b"\x1b]7501;state=blocked\x07",
+            b"\x1b]7501;state=clear\x07",
+        ] {
+            assert_eq!(stopped(&[WORKING, before, IDLE]), [false; 3], "{before:?}");
+        }
     }
 
     /// A starting agent keeps what it reported before the Host saw it start

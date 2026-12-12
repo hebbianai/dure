@@ -628,11 +628,11 @@ pub struct TerminalReplay {
     // `attention_response_admitted`.
     attention_input_since_raised: bool,
     // The question or approval prompt the provider last reported: open, left
-    // by key input the program's closed dialog showed answered it, or
-    // closed. Host-owned and not on the wire: it follows the attention
+    // by key input the program's closed dialog or stopped work showed ended
+    // it, or closed. Host-owned and not on the wire: it follows the attention
     // episode like the projected startup gate, except that a completed turn
     // closes it. The projection keeps that episode's attention through the
-    // completion unless key input since it was raised may have answered it,
+    // completion unless it may be answered (`attention_may_be_answered`),
     // but the turn could only end once its prompt was answered or dismissed.
     // See `provider_prompt`.
     provider_prompt: ProviderPrompt,
@@ -1172,7 +1172,7 @@ impl TerminalReplay {
         }
         let line_changed = self.read_person_line(received_at);
         let agent_runtime_state = if program_status.records_changed {
-            self.program_status_changed(program_status.dialog_closed, received_at)?
+            self.program_status_changed(&program_status, received_at)?
         } else if line_changed {
             self.republish_presentation(received_at)?
         } else {
@@ -1577,10 +1577,9 @@ impl TerminalReplay {
     /// expressed as a plain observation: exited epochs drop the report before
     /// any observation exists, lifecycle is never changed by a report, a
     /// `none` attention preserves the current attention episode unless the
-    /// turn ended after key input that may have answered it, background work
-    /// alone never ends a limit or a sign-in, and `turn_completed`
-    /// bypasses no-op suppression so completion counts always reach
-    /// subscribers.
+    /// turn ended and it may be answered, background work alone never ends a
+    /// limit or a sign-in, and `turn_completed` bypasses no-op suppression so
+    /// completion counts always reach subscribers.
     pub fn apply_agent_state_report(
         &mut self,
         report: AgentStateReportObservation,
@@ -1741,12 +1740,10 @@ impl TerminalReplay {
         // episode an idle report would keep. A sign-in at no gate changes
         // nothing here (`signs_in_at_no_gate`).
         let resolves_gate = self.resolves_current_startup_gate(&report);
-        // So does the end of a turn after key input reached the terminal
-        // since its attention was raised (`record_controller_key_input`):
-        // that input may have answered it, such as the person's approval,
-        // and the turn is over, counted or not. A completion without such
-        // input keeps the episode, as any idle report does.
-        let ends_answered_episode = report.turn_completed && self.attention_input_since_raised;
+        // So does the end of a turn, counted or not, once what it asked may
+        // be answered. Without a sign of that a completion keeps the
+        // episode, as any idle report does.
+        let ends_answered_episode = report.turn_completed && self.attention_may_be_answered();
         let attention = match (activity, report.attention) {
             (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None)
                 if resolves_gate || ends_answered_episode =>
@@ -1834,10 +1831,11 @@ impl TerminalReplay {
         }
         // A question or approval opens a prompt; the episode's idle reports
         // keep it, and every other report, a completion included, means the
-        // provider moved past it.
-        self.provider_prompt = self
-            .provider_prompt
-            .after_report(report.attention, keeps_attention_episode);
+        // provider moved past it. One whose turn the person interrupted
+        // before its report arrived ends here, and only its end is published.
+        let projection = self
+            .provider_prompt_reported(report.attention, keeps_attention_episode, now)?
+            .or(projection);
         // Every later report supersedes a pending candidate, even when its
         // activity is unchanged. Retire only after the fallible fold succeeds.
         self.retire_pending_turn_completion();
@@ -2052,6 +2050,7 @@ impl TerminalReplay {
         let previous_report_causality = self.report_causality.clone();
         let previous_submitted_over_turn = self.submitted_over_turn.clone();
         let previous_sign_in_confirmation = self.sign_in_confirmation;
+        let previous_provider_prompt = self.provider_prompt;
         // A newer report may retire a pending completion before its fallible
         // state fold. Snapshot the bounded identity index with the projections
         // so a late failure cannot leave a partial duplicate-suppression write.
@@ -2087,6 +2086,7 @@ impl TerminalReplay {
             self.report_causality = previous_report_causality;
             self.submitted_over_turn = previous_submitted_over_turn;
             self.sign_in_confirmation = previous_sign_in_confirmation;
+            self.provider_prompt = previous_provider_prompt;
             self.provider_conversation_identity = previous_conversation_identity;
         }
         result
