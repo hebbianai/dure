@@ -11,13 +11,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import { parse as parseToml } from "smol-toml";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
-import { PUSH_GATE_SCOPES } from "./lib/push-gate-scope.mjs";
+import { classifyChangedPaths, PUSH_GATE_SCOPES } from "./lib/push-gate-scope.mjs";
 import {
   DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,
   NODE_TEST_PATHS,
@@ -26,6 +27,7 @@ import {
 import {
   checkedMainCommits,
   findPushBase,
+  HOSTED_MACOS_JOBS,
   planPublicCi,
   RUST_JOB_SCOPES,
 } from "./public-ci.mjs";
@@ -42,8 +44,8 @@ const codeResults = {
   SCRIPTS_DEADLINE_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_PROCESS_RESULT: "RUN_CODE_CHECKS",
   MOBILE_WEB_RESULT: "RUN_CODE_CHECKS",
-  MACOS_TURN_RESULT: "RUN_CODE_CHECKS",
-  SHARED_PROTOCOL_RESULT: "RUN_CODE_CHECKS",
+  MACOS_TURN_RESULT: "RUN_MACOS_TURN",
+  SHARED_PROTOCOL_RESULT: "RUN_SHARED_PROTOCOL_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
   APP_RESULT: "RUN_APP_CHECKS",
@@ -114,10 +116,13 @@ function results(
     app = runCodeChecks,
     desktop = runCodeChecks,
     relay = runCodeChecks,
+    sharedProtocol = runCodeChecks,
   } = {},
 ) {
   const plans = {
     RUN_CODE_CHECKS: runCodeChecks,
+    RUN_MACOS_TURN: hmux || desktop || sharedProtocol,
+    RUN_SHARED_PROTOCOL_CHECKS: sharedProtocol,
     RUN_HMUX_CHECKS: hmux,
     RUN_APP_CHECKS: app,
     RUN_DESKTOP_CHECKS: desktop,
@@ -588,6 +593,19 @@ describe("public CI workflow wiring", () => {
     expect(toolchain).toBeLessThan(job.steps.indexOf(cache));
   });
 
+  it("runs the shared protocol job, and the hosted macOS turn, only when the plan selects them", () => {
+    const { "shared-protocol": sharedProtocol, "macos-turn": turn } = workflow.jobs;
+    expect(sharedProtocol.if).toBe("${{ needs.plan.outputs.run_shared_protocol_checks == 'true' }}");
+    expect(turn.if).toBe("${{ needs.plan.outputs.run_macos_turn == 'true' }}");
+    // Every job that needs the turn is one the plan counts for it. Otherwise its
+    // skipped turn would skip it too, and the required result would fail.
+    const needTurn = Object.entries(workflow.jobs)
+      .filter(([name, job]) => name !== "public-repository" && [job.needs].flat().includes("macos-turn"))
+      .map(([, job]) => job.if.match(/outputs\.(\w+) == 'true'/)[1]);
+    const planOutput = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+    expect(needTurn.sort()).toEqual(HOSTED_MACOS_JOBS.map(planOutput).sort());
+  });
+
   // The desktop gate stages the product Hmux runtime sidecar, which links the
   // same exact-pin Ghostty core as the Hmux suite.
   it.each(["hmux", "desktop"])("prepares the pinned Ghostty proof for %s on the only host that can build it", (name) => {
@@ -763,17 +781,20 @@ describe("public CI required result", () => {
   });
 
   it("holds each Rust workspace job to its own plan output", () => {
-    for (const plan of [
-      { hmux: false, app: false, desktop: false, relay: false },
-      { hmux: true, app: false, desktop: false, relay: false },
-      { hmux: false, app: true, desktop: false, relay: false },
-      { hmux: false, app: false, desktop: true, relay: false },
-      { hmux: false, app: false, desktop: false, relay: true },
-    ]) {
+    const none = { hmux: false, app: false, desktop: false, relay: false, sharedProtocol: false };
+    for (const selected of [null, ...Object.keys(none)]) {
+      const plan = selected ? { ...none, [selected]: true } : none;
       const environment = results(true, plan);
       const result = runRequiredCheck(environment);
       expect(result.status, `${JSON.stringify(plan)}: ${result.stderr}`).toBe(0);
-      for (const key of ["HMUX_RESULT", "APP_RESULT", "DESKTOP_RESULT", "RELAY_RESULT"]) {
+      for (const key of [
+        "HMUX_RESULT",
+        "APP_RESULT",
+        "DESKTOP_RESULT",
+        "RELAY_RESULT",
+        "SHARED_PROTOCOL_RESULT",
+        "MACOS_TURN_RESULT",
+      ]) {
         const swapped = environment[key] === "success" ? "skipped" : "success";
         expect(runRequiredCheck({ ...environment, [key]: swapped }).status, key).toBe(1);
       }
@@ -925,6 +946,36 @@ describe("public CI change planning", () => {
     });
   });
 
+  it.each([
+    ["crates/dure-hub-protocol/src/lib.rs", true, true],
+    ["crates/dure-hub-client/Cargo.lock", true, true],
+    ["crates/dure-team-qa/tests/against_fakes.rs", true, true],
+    // Linked by the hub client's and the team scenarios' tests.
+    ["crates/dure-relay/src/lib.rs", true, true],
+    ["rust-toolchain.toml", true, true],
+    [".cargo/config.toml", true, true],
+    [".github/workflows/public-repository.yml", true, true],
+    ["unrecognized/input.bin", true, true],
+    // Other hosted macOS jobs still need the turn.
+    ["src-tauri/src/lib.rs", false, true],
+    ["hmux/crates/hmux-host/src/lib.rs", false, true],
+    ["src/app.ts", false, false],
+    ["scripts/enqueue-pull-request.mjs", false, false],
+    ["mobile/src/App.tsx", false, false],
+    ["crates/dure-feedback-intake/src/sink.rs", false, false],
+  ])("for %s selects the shared protocol job: %s, and a hosted macOS turn: %s", (path, sharedProtocol, turn) => {
+    const fixture = repositoryFixture();
+    fixture.write(path);
+    const head = fixture.commit();
+    for (const eventName of ["pull_request", "merge_group", "push"]) {
+      expect(planPublicCi({ ...fixture, head, eventName }), eventName).toMatchObject({
+        runCodeChecks: true,
+        runSharedProtocolChecks: sharedProtocol,
+        runMacosTurn: turn,
+      });
+    }
+  });
+
   it("names only scopes the classifier can produce for the Rust workspace jobs", () => {
     for (const scopes of Object.values(RUST_JOB_SCOPES)) {
       expect(scopes.length).toBeGreaterThan(0);
@@ -1073,6 +1124,7 @@ describe("public CI change planning", () => {
     expect(JSON.parse(stdout).runCodeChecks).toBe(false);
     expect(readFileSync(output, "utf8")).toBe(
       "run_code_checks=false\nrun_hmux_checks=false\nrun_app_checks=false\nrun_desktop_checks=false\nrun_relay_checks=false\n" +
+        "run_shared_protocol_checks=false\nrun_macos_turn=false\n" +
         `comparison_base=${fixture.base}\n`,
     );
     execFileSync(process.execPath, [join(fixture.cwd, "scripts/public-ci.mjs"), "check"], {
@@ -1080,6 +1132,119 @@ describe("public CI change planning", () => {
       env: { ...environment, ...results(false) },
       stdio: "pipe",
     });
+  });
+});
+
+describe("shared protocol job inputs", () => {
+  const sharedProtocol = workflow.jobs["shared-protocol"];
+  const manifests = [
+    ...new Set(
+      sharedProtocol.steps.flatMap((step) =>
+        [...(step.run ?? "").matchAll(/--manifest-path (\S+)/g)].map(([, manifest]) => manifest),
+      ),
+    ),
+  ];
+  const trackedFiles = (root) =>
+    execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+      env: withoutLocalGitOverrides(),
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+    })
+      .split("\0")
+      .filter((path) => path && existsSync(join(root, path)));
+
+  // The repository's own files a build of `manifest` reads. Its lockfile lists
+  // every crate it compiles, however the manifest names it (a target or build
+  // dependency, an inherited or a patched one), the repository's own without a
+  // source; the job's --locked fails on a lockfile that misses one. Files a
+  // crate compiles in or opens from outside its folder are read from its source.
+  function repositoryInputs(root, manifest) {
+    const files = trackedFiles(root);
+    const read = (path) => readFileSync(join(root, path), "utf8");
+    const crateFolders = new Map();
+    for (const path of files.filter((path) => posix.basename(path) === "Cargo.toml")) {
+      const name = parseToml(read(path)).package?.name;
+      if (name) crateFolders.set(name, [...(crateFolders.get(name) ?? []), posix.dirname(path)]);
+    }
+    const lock = posix.join(posix.dirname(manifest), "Cargo.lock");
+    const folders = parseToml(read(lock))
+      .package.filter((entry) => !entry.source)
+      .map(({ name }) => {
+        expect(crateFolders.get(name), `the folder of crate ${name}`).toHaveLength(1);
+        return crateFolders.get(name)[0];
+      });
+    const outside = folders.flatMap((folder) =>
+      files
+        .filter((path) => path.startsWith(`${folder}/`) && path.endsWith(".rs"))
+        .flatMap((path) => {
+          const source = read(path);
+          const from = (base, pattern) =>
+            [...source.matchAll(pattern)].map(([, target]) => posix.normalize(posix.join(base, target)));
+          return [
+            ...from(posix.dirname(path), /\binclude(?:_str|_bytes)?!\s*\(\s*"([^"]+)"/g),
+            ...from(folder, /env!\(\s*"CARGO_MANIFEST_DIR"\s*\)[^";]*"([^"]+)"/g),
+          ];
+        })
+        .filter((path) => !path.startsWith(`${folder}/`)),
+    );
+    return [lock, ...folders.flatMap((folder) => [`${folder}/Cargo.toml`, `${folder}/src/lib.rs`]), ...outside];
+  }
+  const unselected = (paths) =>
+    paths.filter(
+      (path) => !RUST_JOB_SCOPES.runSharedProtocolChecks.some((scope) => classifyChangedPaths([path]).includes(scope)),
+    );
+
+  it("runs for a change in any crate it builds or any file those crates read", () => {
+    expect(manifests.sort()).toEqual([
+      "crates/dure-hub-client/Cargo.toml",
+      "crates/dure-hub-protocol/Cargo.toml",
+      "crates/dure-team-qa/Cargo.toml",
+    ]);
+    const inputs = manifests.flatMap((manifest) => [manifest, ...repositoryInputs(repositoryRoot, manifest)]);
+    expect(inputs).toContain("crates/dure-relay/src/lib.rs");
+    // A path listed here is an input of the job that scripts/lib/push-gate-scope.mjs
+    // gives none of the job's scopes: a change there would skip the job.
+    expect(unselected([...new Set(inputs)])).toEqual([]);
+  });
+
+  it("builds from the lockfiles those inputs are read from", () => {
+    for (const { run } of sharedProtocol.steps) {
+      if (/\bcargo (?:test|clippy|build|check|run)\b/.test(run ?? "")) expect(run).toContain(" --locked ");
+    }
+  });
+
+  it("would notice a crate or a file added from elsewhere in the repository", () => {
+    const { cwd, write } = repositoryFixture();
+    const crate = (folder, name, rest = "") => {
+      write(`${folder}/Cargo.toml`, `[package]\nname = "${name}"\n${rest}`);
+      write(`${folder}/src/lib.rs`, "");
+    };
+    crate("crates/dure-hub-client", "dure-hub-client", '[target."cfg(unix)".build-dependencies]\nnew = { path = "../new" }\n');
+    crate("crates/new", "new");
+    crate("crates/unrelated", "unrelated");
+    write(
+      "crates/dure-hub-client/Cargo.lock",
+      '[[package]]\nname = "dure-hub-client"\n[[package]]\nname = "new"\n[[package]]\nname = "serde"\nsource = "registry"\n',
+    );
+    write(
+      "crates/dure-hub-client/tests/vectors.rs",
+      'const A: &str = include_str!("../../elsewhere/testdata/a.json");\n' +
+        'fn b() { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../elsewhere/b.json"); }\n' +
+        'const OWN: &str = include_str!("own.json");\n',
+    );
+    expect(repositoryInputs(cwd, "crates/dure-hub-client/Cargo.toml")).toEqual([
+      "crates/dure-hub-client/Cargo.lock",
+      "crates/dure-hub-client/Cargo.toml",
+      "crates/dure-hub-client/src/lib.rs",
+      "crates/new/Cargo.toml",
+      "crates/new/src/lib.rs",
+      "crates/elsewhere/testdata/a.json",
+      "crates/elsewhere/b.json",
+    ]);
+    // A folder the classifier knows, but not as an input of this job.
+    expect(unselected(["crates/dure-feedback-intake/src/lib.rs", "crates/dure-relay/src/lib.rs"])).toEqual([
+      "crates/dure-feedback-intake/src/lib.rs",
+    ]);
   });
 });
 
