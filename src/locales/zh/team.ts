@@ -281,5 +281,5 @@ export const team: Record<string, string> = {
 	"team.alert.messaged": "给你发了消息",
 	"team.alert.summaryTitle": "新消息",
 	"team.alert.summary": "{conversations} 个对话中有 {count} 条新消息",
-	"team.alert.summaryOne": "1 个对话中有 {count} 条新消息",
+	"team.alert.summaryCount": "{count} 条新消息",
 };

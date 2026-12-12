@@ -281,5 +281,5 @@ export const team: Record<string, string> = {
 	"team.alert.messaged": "Le envió un mensaje",
 	"team.alert.summaryTitle": "Mensajes nuevos",
 	"team.alert.summary": "{count} mensajes nuevos en {conversations} conversaciones",
-	"team.alert.summaryOne": "{count} mensajes nuevos en una conversación",
+	"team.alert.summaryCount": "{count} mensajes nuevos",
 };

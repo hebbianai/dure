@@ -129,8 +129,8 @@ describe("createChatAlertNotifier", () => {
 			held = batch.after;
 		}
 		await vi.advanceTimersByTimeAsync(GATHER_MS);
-		expect(sent.map((notice) => notice.body)).toEqual([
-			"4 new messages in one conversation",
+		expect(sent.map(({ title, body }) => ({ title, body }))).toEqual([
+			{ title: "Ray Kim", body: "4 new messages" },
 		]);
 	});
 
@@ -146,9 +146,7 @@ describe("createChatAlertNotifier", () => {
 		}
 		expect(sent).toEqual([]);
 		await vi.advanceTimersByTimeAsync(GATHER_MS);
-		expect(sent.map((notice) => notice.body)).toEqual([
-			"4 new messages in one conversation",
-		]);
+		expect(sent.map((notice) => notice.body)).toEqual(["4 new messages"]);
 	});
 
 	it("still alerts a steady stream once the longest gathering is over", async () => {

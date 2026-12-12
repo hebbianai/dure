@@ -282,5 +282,5 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.alert.messaged": "Sent you a message",
 	"team.alert.summaryTitle": "New messages",
 	"team.alert.summary": "{count} new messages in {conversations} conversations",
-	"team.alert.summaryOne": "{count} new messages in one conversation",
+	"team.alert.summaryCount": "{count} new messages",
 };

@@ -139,6 +139,7 @@ describe("chatAlertCandidates", () => {
 				seq: 3,
 				reason: "direct",
 				author: "ray",
+				kind: "dm",
 				preview: "Lunch?",
 			},
 			{
@@ -147,6 +148,7 @@ describe("chatAlertCandidates", () => {
 				seq: 5,
 				reason: "mention",
 				author: "ray",
+				kind: "channel",
 				channel: "design",
 				preview: "message 5",
 			},
@@ -157,6 +159,7 @@ describe("chatAlertCandidates", () => {
 				thread: 3,
 				reason: "mention",
 				author: "ray",
+				kind: "dm",
 				preview: "message 4",
 			},
 		]);
@@ -357,6 +360,7 @@ describe("chatAlertNotices", () => {
 		seq,
 		reason: "direct",
 		author: "ray",
+		kind: "dm",
 		sender: "Ray Kim",
 		preview: `message ${seq}`,
 		...extra,
@@ -409,11 +413,36 @@ describe("chatAlertNotices", () => {
 				eventId: 'team-summary:["studio","dm-ray",6]',
 			},
 		]);
-		expect(
-			chatAlertNotices(
-				four.map((each) => ({ ...each, conversation: "dm-ray" })),
-			)[0].body,
-		).toBe("4 new messages in one conversation");
+	});
+
+	it("names the one conversation a summary is about, as Channels names it", () => {
+		const inDm = [alert(3), alert(4), alert(5), alert(6)];
+		expect(chatAlertNotices(inDm)).toEqual([
+			{
+				title: "Ray Kim",
+				body: "4 new messages",
+				eventId: 'team-summary:["studio","dm-ray",6]',
+			},
+		]);
+		const mentions = [3, 4, 5, 6].map((seq) =>
+			alert(seq, {
+				conversation: "design",
+				reason: "mention",
+				kind: "channel",
+				channel: "design",
+				sender: seq % 2 ? "Ray Kim" : "Mina",
+			}),
+		);
+		expect(chatAlertNotices(mentions)[0]).toMatchObject({
+			title: "#design",
+			body: "4 new messages",
+		});
+		// A channel whose name the host did not give is not named.
+		const unnamed = mentions.map(({ channel: _channel, ...each }) => each);
+		expect(chatAlertNotices(unnamed)[0]).toMatchObject({
+			title: "New messages",
+			body: "4 new messages",
+		});
 	});
 
 	it("names each message by its organization, conversation and number", () => {
