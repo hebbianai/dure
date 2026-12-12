@@ -31,7 +31,7 @@ const NONE_SENT: readonly NativeAgentChatPendingPrompt[] = [];
  * keeps while it shows the conversation. */
 export function useNativeAgentChatState(
 	ownerKey: string,
-	{ idle, queueEmpty }: NativeAgentChatRest,
+	{ idle, queueEmpty, turnCompletedCount }: NativeAgentChatRest,
 ) {
 	// Kept before the views inside read through it: their effects run first.
 	useLayoutEffect(() => nativeTranscriptReads.retain(ownerKey), [ownerKey]);
@@ -75,11 +75,13 @@ export function useNativeAgentChatState(
 	// was queued into may not have reached this view yet.
 	useEffect(() => {
 		if (queueEmptySinceMs === undefined) return;
-		const released = nativeAgentChatPendingReleased(pending, snapshot, {
-			queueEmptySinceMs,
-		});
+		const released = nativeAgentChatPendingReleased(
+			pending,
+			turnCompletedCount,
+			{ queueEmptySinceMs },
+		);
 		if (released !== pending) setPending(released);
-	}, [queueEmptySinceMs, pending, snapshot, setPending]);
+	}, [queueEmptySinceMs, pending, turnCompletedCount, setPending]);
 
 	// Prompts nothing recorded (TUI-only input) release the composer once the
 	// runtime has stayed idle through the grace period; their rows stay as sent
@@ -89,11 +91,13 @@ export function useNativeAgentChatState(
 		if (idleDeadline === undefined) return;
 		const timer = setTimeout(
 			() =>
-				setPending(nativeAgentChatPendingReleased(pending, snapshot, "grace")),
+				setPending(
+					nativeAgentChatPendingReleased(pending, turnCompletedCount, "grace"),
+				),
 			Math.max(0, idleDeadline - Date.now()),
 		);
 		return () => clearTimeout(timer);
-	}, [pending, snapshot, idleDeadline, setPending]);
+	}, [pending, turnCompletedCount, idleDeadline, setPending]);
 
 	const livePending = useMemo(
 		() => nativeAgentChatLivePending(pending, snapshot),

@@ -164,13 +164,17 @@ export interface NativeAgentChatRest {
 	 * which it does only once its Stop hooks and every queued message have
 	 * run. */
 	readonly queueEmpty: boolean;
+	/** The turns the Host has completed by then. */
+	readonly turnCompletedCount: string | undefined;
 }
 
 export function nativeAgentChatRest({
 	runtime,
 	state,
 }: {
-	runtime: ComposerRuntime | undefined;
+	runtime:
+		| (ComposerRuntime & Pick<HmuxAgentRuntimeState, "turnCompletedCount">)
+		| undefined;
 	state: AgentDisplayState;
 }): NativeAgentChatRest {
 	const idle =
@@ -185,6 +189,7 @@ export function nativeAgentChatRest({
 	return {
 		idle,
 		queueEmpty: idle && runtime?.programStatus?.state !== "working",
+		turnCompletedCount: runtime?.turnCompletedCount,
 	};
 }
 

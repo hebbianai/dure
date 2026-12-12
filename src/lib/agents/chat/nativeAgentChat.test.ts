@@ -786,8 +786,8 @@ describe("native conversation refresh and pending prompt", () => {
 				return this;
 			},
 			/** The program says nothing is queued any more. */
-			rests() {
-				waiting = nativeAgentChatPendingReleased(waiting, snapshot, {
+			rests(turnCompletedCount = snapshot?.turnCompletedCount) {
+				waiting = nativeAgentChatPendingReleased(waiting, turnCompletedCount, {
 					queueEmptySinceMs: 2_000,
 				});
 				return this;
@@ -822,6 +822,13 @@ describe("native conversation refresh and pending prompt", () => {
 		for (const command of ["/model", "! git status"]) {
 			expect(sent().reads(read([command])).live()).toEqual(["Third question"]);
 		}
+		expect(
+			surface()
+				.reads(read())
+				.sends("/short x", {})
+				.reads(read(["/plugin:short x"]))
+				.live(),
+		).toEqual([]);
 		expect(
 			sent().sends("second").reads(read(["second"])).live(),
 		).toEqual(["Third question"]);
@@ -996,7 +1003,35 @@ describe("native conversation refresh and pending prompt", () => {
 			rested().reads(read(["Then the metrics"], "4")).live(),
 		).toEqual([]);
 		expect(rested().reads(read([], "4")).live()).toEqual([]);
-		expect(rested().sends("next").live()).toEqual(["next"]);
+		// The Host may have counted that turn before the view read it.
+		expect(
+			queued().rests("3").reads(read([], "3")).live(),
+		).toEqual(["Then the metrics"]);
+	});
+
+	it("keeps what the rest released when the next is sent before a read shows it", () => {
+		// The queued turn ended on an API error, which moves no count and so
+		// reads nothing; the person tries again.
+		const again = surface()
+			.reads(read())
+			.sends("Then the metrics")
+			.rests()
+			.sends("Try again", {});
+		expect(again.live()).toEqual(["Then the metrics", "Try again"]);
+		// The next turn's first read holds the one before, not yet this one.
+		expect(again.reads(read(["Then the metrics"])).live()).toEqual([
+			"Try again",
+		]);
+	});
+
+	it("gives an unconfirmed message the turn it was sent into and the next", () => {
+		// It may never have arrived, and it closes the composer meanwhile.
+		const sent = () =>
+			surface()
+				.reads(read())
+				.sends("second", { whileWorking: true, unconfirmed: true });
+		expect(sent().reads(read([], "3")).live()).toEqual(["second"]);
+		expect(sent().reads(read([], "4")).live()).toEqual([]);
 	});
 
 	it("releases at the program's rest only what stands in its queue", () => {
@@ -1008,7 +1043,7 @@ describe("native conversation refresh and pending prompt", () => {
 		) =>
 			nativeAgentChatPendingReleased(
 				[queued, unconfirmed, started],
-				read([], "7"),
+				"7",
 				by,
 			).map((prompt) => [
 				prompt.released === true,
@@ -1025,13 +1060,13 @@ describe("native conversation refresh and pending prompt", () => {
 			[false, "2"],
 			[false, "2"],
 		]);
+		// Background work keeps the program from saying it rests: the grace is
+		// for every prompt.
 		expect(released("grace")).toEqual([
-			[false, "2"],
+			[true, "7"],
 			[true, "7"],
 			[true, "7"],
 		]);
-		// The grace is counted for those alone.
-		expect(nativeAgentChatPendingIdleDeadline([queued], 4_000)).toBeUndefined();
 		const unchanged = [{ ...queued, released: true }];
 		expect(
 			nativeAgentChatPendingReleased(unchanged, undefined, {

@@ -200,10 +200,14 @@ describe("native conversation composer", () => {
 		] as const) {
 			expect(
 				nativeAgentChatRest({
-					runtime: { ...idle, programStatus: { state: program } },
+					runtime: {
+						...idle,
+						programStatus: { state: program },
+						turnCompletedCount: "4",
+					},
 					state: "waiting",
 				}),
-			).toEqual({ idle: rests, queueEmpty: rests });
+			).toEqual({ idle: rests, queueEmpty: rests, turnCompletedCount: "4" });
 		}
 	});
 
@@ -249,7 +253,7 @@ describe("native conversation composer", () => {
 					...background,
 					runtime: { ...background.runtime, programStatus: { state: program } },
 				}),
-			).toEqual({ idle: true, queueEmpty });
+			).toMatchObject({ idle: true, queueEmpty });
 		}
 		// Messages queued into the turn may still wait for its Stop hooks, and
 		// the provider takes this one after them.
