@@ -235,8 +235,8 @@ impl Delivery {
 
 /// The push service a hub's host configured, and the client that reaches it.
 pub struct PushService {
-    /// The service's base URL as configured. None when this computer has no
-    /// push service.
+    /// The service's send URL as configured ([`ENDPOINT_ENV`]). None when this
+    /// computer has no push service.
     endpoint: Option<String>,
     http: Arc<dyn PushHttp>,
 }
@@ -501,15 +501,32 @@ struct Recorded {
     path: std::path::PathBuf,
 }
 
+impl Recorded {
+    /// The file, this user's alone: each line holds a phone's push token and a
+    /// request the service would take. A link, or a file others can open, is
+    /// refused.
+    fn open(&self) -> std::io::Result<std::fs::File> {
+        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&self.path)?;
+        let found = file.metadata()?;
+        if !found.is_file() || found.mode() & 0o077 != 0 {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(file)
+    }
+}
+
 impl PushHttp for Recorded {
     fn post(&self, url: &Url, request: &SignedRequest) -> Result<Answer, Unreachable> {
         use std::io::Write as _;
         let mut line = serde_json::json!({ "path": url.path(), "request": request }).to_string();
         line.push('\n');
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
+        self.open()
             .and_then(|mut file| file.write_all(line.as_bytes()))
             .map_err(|_| Unreachable)?;
         Ok(Answer::from(200))
@@ -612,6 +629,38 @@ mod tests {
             Arc::new(Recorded { path }),
         );
         assert!(service.configured());
+    }
+
+    /// What it records could be sent by whoever reads it: the file is this
+    /// user's alone, and neither a link nor a file others can read takes it.
+    #[test]
+    fn a_recording_service_writes_only_to_a_file_of_this_user_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+        let request = sign_request(&certificate, &subscription(&"ab".repeat(32)), None, 1).unwrap();
+        let send = Url::parse(RECORDED_ENDPOINT).unwrap();
+        let record = |name: &str| {
+            let path = root.path().join(name);
+            Recorded { path }.post(&send, &request)
+        };
+        let mode = |name: &str| {
+            let found = std::fs::metadata(root.path().join(name)).unwrap();
+            found.permissions().mode() & 0o777
+        };
+        assert_eq!(record("new"), Ok(Answer::from(200)));
+        assert_eq!(mode("new"), 0o600);
+
+        std::os::unix::fs::symlink(root.path().join("new"), root.path().join("link")).unwrap();
+        let before = std::fs::read(root.path().join("new")).unwrap();
+        assert_eq!(record("link"), Err(Unreachable));
+        assert_eq!(std::fs::read(root.path().join("new")).unwrap(), before);
+
+        std::fs::write(root.path().join("shared"), "").unwrap();
+        let shared = std::fs::Permissions::from_mode(0o644);
+        std::fs::set_permissions(root.path().join("shared"), shared).unwrap();
+        assert_eq!(record("shared"), Err(Unreachable));
+        assert_eq!(std::fs::read(root.path().join("shared")).unwrap(), b"");
     }
 
     #[test]
