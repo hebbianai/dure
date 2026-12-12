@@ -10,6 +10,7 @@ use dure_hub_protocol::relay::{
 use std::io::Write as _;
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 pub(crate) struct OddRelay {
     pub(crate) endpoint: String,
@@ -45,6 +46,32 @@ impl OddRelay {
         });
         Self { endpoint, dials }
     }
+}
+
+/// Register this many links with a relay that then lets go of all of them at
+/// the same instant, as one that restarts does. How long after that each one
+/// dials again, with its server id.
+pub(crate) fn let_go_together(listener: &TcpListener, links: usize) -> Vec<(String, Duration)> {
+    let registered: Vec<_> = (0..links)
+        .map(|_| {
+            let (mut control, _) = listener.accept().unwrap();
+            register_anyone(&mut control);
+            control
+        })
+        .collect();
+    let let_go = Instant::now();
+    drop(registered);
+    // Held without an answer, so that no link dials twice.
+    let mut dials = Vec::new();
+    (0..links)
+        .map(|_| {
+            let (mut dial, _) = listener.accept().unwrap();
+            let after = let_go.elapsed();
+            let hello: RelayHello = frame::read(&mut dial, MAX_RELAY_FRAME_BYTES).unwrap();
+            dials.push(dial);
+            (hello.server_id, after)
+        })
+        .collect()
 }
 
 fn register_anyone(control: &mut TcpStream) {
