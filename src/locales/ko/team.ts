@@ -124,6 +124,7 @@ export const team: Record<string, string> = {
 	"team.memory.confirm": "초기화",
 	"team.notice.memoryHolds": "Dure의 기록이 다시 유효하므로 초기화할 것이 없습니다.",
 	"team.unsent.post": "아직 보내지 않음:",
+	"team.unsent.refused": "보내지 못했습니다.",
 	"team.unsent.edit": "수정한 내용을 아직 보내지 못했습니다.",
 	"team.unsent.delete": "삭제를 아직 보내지 못했습니다.",
 	"team.unsent.tryAgain": "다시 보내기",

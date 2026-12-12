@@ -124,6 +124,7 @@ export const team: Record<string, string> = {
 	"team.memory.confirm": "Redefinir",
 	"team.notice.memoryHolds": "O registro do Dure voltou a valer, então não há nada para redefinir.",
 	"team.unsent.post": "Ainda não enviado:",
+	"team.unsent.refused": "Não enviado.",
 	"team.unsent.edit": "Sua edição ainda não foi enviada.",
 	"team.unsent.delete": "A exclusão ainda não foi enviada.",
 	"team.unsent.tryAgain": "Tentar de novo",

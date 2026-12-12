@@ -124,6 +124,7 @@ export const team: Record<string, string> = {
 	"team.memory.confirm": "重置",
 	"team.notice.memoryHolds": "Dure 的记录已恢复有效，无需重置。",
 	"team.unsent.post": "尚未发送：",
+	"team.unsent.refused": "未发送。",
 	"team.unsent.edit": "你的编辑尚未发送。",
 	"team.unsent.delete": "删除尚未发送。",
 	"team.unsent.tryAgain": "重新发送",

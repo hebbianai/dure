@@ -13,7 +13,7 @@ import {
 import { TeamName } from "@/components/team/TeamName";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { TeamQuestion } from "@/components/team/TeamQuestion";
-import { TeamUnsentChangeLine } from "@/components/team/TeamUnsent";
+import { TeamRefusedChanges, TeamUnsentChangeLine } from "@/components/team/TeamUnsent";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
@@ -114,6 +114,9 @@ export function TeamMessageRow({
 					?.get(conversation)
 					?.find((kept) => kept.change !== "post" && kept.message === message.clientId)
 			: undefined;
+	const refusedChanges = (message.author === viewer ? (snapshot.refused?.get(conversation) ?? []) : []).filter(
+		(refused) => refused.change !== "post" && refused.message === message.clientId,
+	);
 	const controls = messageControls(granted, message, viewer, inThread, {
 		channel: place?.kind === "channel",
 		organizationGranted: organization?.granted ?? [],
@@ -271,6 +274,7 @@ export function TeamMessageRow({
 					/>
 				)}
 				{unsentChange && <TeamUnsentChangeLine conversation={conversation} kept={unsentChange} />}
+				<TeamRefusedChanges conversation={conversation} refused={refusedChanges} />
 				{mode === "confirmTakeDown" && takeDownQuestion && (
 					<InlineConfirmRow
 						question={takeDownQuestion}

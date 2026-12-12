@@ -114,6 +114,7 @@ function actions(): TeamChannelsActions {
 		resetMemory: vi.fn(async () => TAKEN),
 		tryAgain: vi.fn(async () => TAKEN),
 		tryAllAgain: vi.fn(async () => TAKEN),
+		closeRefused: vi.fn(),
 		showMoreMembers: vi.fn(async () => TAKEN),
 		writeAnyway: vi.fn(),
 		takeDown: vi.fn(async () => TAKEN),

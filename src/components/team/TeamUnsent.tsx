@@ -1,11 +1,12 @@
-import { CircleDashed } from "lucide-react";
+import { CircleDashed, TriangleAlert, X } from "lucide-react";
 import { useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
-import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { TeamInlineNotice, TeamNoticeText } from "@/components/team/TeamNotice";
 import { usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
-import type { ConversationKey, TeamNotice, TeamUnsent } from "@/lib/team/teamModel";
+import type { ConversationKey, TeamNotice, TeamRefusedChange, TeamUnsent } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 
 /** "Try again" for one change: it goes exactly as it went, never discarded. */
@@ -73,12 +74,60 @@ export function TeamUnsentPosts({
 				<li
 					key={post.message}
 					data-slot="team-unsent"
-					className="flex min-w-0 items-center gap-2 text-meta text-muted-foreground"
+					className="flex min-w-0 items-baseline gap-2 text-meta text-muted-foreground"
 				>
-					<CircleDashed aria-hidden="true" className="size-3 shrink-0" />
+					<CircleDashed aria-hidden="true" className="size-3 shrink-0 translate-y-0.5" />
 					<span className="shrink-0">{t("team.unsent.post")}</span>
-					<span className="min-w-0 flex-1 truncate text-foreground">{post.body}</span>
+					{/* Its only copy here: cut short, but always there to be selected
+					    and copied whole. */}
+					<span data-selectable className="line-clamp-2 min-w-0 flex-1 wrap-anywhere text-foreground">
+						{post.body}
+					</span>
 					<TryAgain conversation={conversation} message={post.message} />
+				</li>
+			))}
+		</ul>
+	);
+}
+
+/** What the host refused of the person's changes after they were kept: why,
+ * with its words, until they take them back or close it. Nothing of it is
+ * kept elsewhere. */
+export function TeamRefusedChanges({
+	conversation,
+	refused,
+	onEdit,
+}: {
+	conversation: ConversationKey;
+	refused: readonly TeamRefusedChange[];
+	/** Puts a post's words back in the composer, where there is one. */
+	onEdit?: (change: TeamRefusedChange) => void;
+}) {
+	const { actions } = useTeamChannels();
+	if (refused.length === 0) return null;
+	return (
+		<ul className="m-0 mb-1.5 flex list-none flex-col gap-1 px-2">
+			{refused.map((change) => (
+				<li key={change.message} data-slot="team-refused" className="flex min-w-0 items-baseline gap-2 text-meta">
+					<TriangleAlert aria-hidden="true" className="size-3 shrink-0 translate-y-0.5 text-status-warn" />
+					<div className="min-w-0 flex-1">
+						<p role="status" className="m-0 text-status-warn">
+							{t("team.unsent.refused")} <TeamNoticeText notice={change.notice} />
+						</p>
+						{change.body && (
+							<p data-selectable className="m-0 line-clamp-3 wrap-anywhere whitespace-pre-wrap text-foreground">
+								{change.body}
+							</p>
+						)}
+					</div>
+					{onEdit && (
+						<Button type="button" size="xs" variant="attention" onClick={() => onEdit(change)}>
+							{t("team.message.edit")}
+						</Button>
+					)}
+					<IconButton title={t("common.close")} onClick={() => actions.closeRefused(conversation, change.message)}>
+						<X aria-hidden="true" />
+					</IconButton>
 				</li>
 			))}
 		</ul>

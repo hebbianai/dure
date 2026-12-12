@@ -124,6 +124,7 @@ export const team: Record<string, string> = {
 	"team.memory.confirm": "Restablecer",
 	"team.notice.memoryHolds": "El registro de Dure vuelve a ser válido, así que no hay nada que restablecer.",
 	"team.unsent.post": "Aún no se envió:",
+	"team.unsent.refused": "No se envió.",
 	"team.unsent.edit": "Tu edición aún no se envió.",
 	"team.unsent.delete": "La eliminación aún no se envió.",
 	"team.unsent.tryAgain": "Reintentar",

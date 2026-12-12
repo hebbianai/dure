@@ -581,6 +581,20 @@ export interface TeamUnsentChange {
 	thread?: number;
 	/** A post's or edit's body. */
 	body?: string;
+	/** Whom a post mentions. */
+	mentions?: readonly PrincipalId[];
+}
+
+/** A post as the device keeps it until the host answers. */
+export function keptPost(post: Extract<TeamCommand, { do: "post" }>): TeamUnsentChange {
+	return {
+		conversation: post.conversation,
+		change: "post",
+		message: post.clientId,
+		...(post.thread === undefined ? {} : { thread: post.thread }),
+		body: post.body,
+		...(post.mentions.length ? { mentions: post.mentions } : {}),
+	};
 }
 
 export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
@@ -588,6 +602,7 @@ export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
 		const doc = record(item);
 		if (!doc || !text(doc.conversation) || !text(doc.message)) return undefined;
 		if (doc.change !== "post" && doc.change !== "edit" && doc.change !== "delete") return undefined;
+		const mentions = each(doc.mentions, (id) => (text(id) ? id : undefined));
 		return {
 			conversation: doc.conversation,
 			change: doc.change,
@@ -595,6 +610,7 @@ export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
 			...(count(doc.seq) ? { seq: doc.seq } : {}),
 			...(count(doc.thread) ? { thread: doc.thread } : {}),
 			...(text(doc.body) ? { body: doc.body } : {}),
+			...(mentions.length ? { mentions } : {}),
 		};
 	});
 }
@@ -602,14 +618,18 @@ export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
 /** What trying every kept change again came to. */
 export interface TeamAgain {
 	answered: number;
-	refused: number;
+	/** The messages whose change the host refused, kept no longer, and why. */
+	refused: readonly { message: string; notice: TeamNotice }[];
 	/** Those still not sent: the first got no answer, and the rest wait. */
 	unsent: number;
 }
 
 export function readAgain(value: unknown): TeamAgain | TeamRefused {
 	const doc = record(value);
-	return doc && count(doc.answered) && count(doc.refused) && count(doc.unsent)
-		? { answered: doc.answered, refused: doc.refused, unsent: doc.unsent }
-		: UNREADABLE;
+	if (!doc || !count(doc.answered) || !Array.isArray(doc.refused) || !count(doc.unsent)) return UNREADABLE;
+	const refused = each(doc.refused, (item) => {
+		const message = record(item)?.message;
+		return text(message) ? { message, notice: readTeamError(item).refused } : undefined;
+	});
+	return { answered: doc.answered, refused, unsent: doc.unsent };
 }

@@ -3,6 +3,7 @@
 // whatever a watch gap may have left behind. It sequences requests only;
 // every change to what it holds is a pure function in `workspaceState.ts`.
 // It holds no React: a component subscribes to it.
+import { keptPost } from "@/lib/team/client/contract";
 import type {
 	TeamAnswer,
 	TeamChecked,
@@ -11,6 +12,7 @@ import type {
 	TeamQuery,
 	TeamRefused,
 	TeamReply,
+	TeamUnsentChange,
 } from "@/lib/team/client/contract";
 import { createMemberReads, MEMBERS_PAGE } from "@/lib/team/client/memberReads";
 import { inTurn, MAX_RETRY_MS, type Retries, retries, spread } from "@/lib/team/client/pacing";
@@ -39,6 +41,7 @@ import type {
 	PrincipalId,
 	TeamNotDelivered,
 	TeamOutcome,
+	TeamNotice,
 } from "@/lib/team/teamModel";
 
 /** How many messages one read asks for. */
@@ -543,12 +546,39 @@ export function createTeamClientStore(
 		}
 		if (!("refused" in unsent)) update(organization, (held) => ({ ...held, unsent }));
 	};
+	/** The host refused what was kept for these messages. The device keeps it
+	 * no longer, so its words stay here, with the reason. One it still keeps
+	 * was not judged, and stays as it is. */
+	const refusedAfter = (
+		organization: OrganizationId,
+		before: readonly TeamUnsentChange[],
+		refused: readonly { message: string; notice: TeamNotice }[],
+	) =>
+		update(organization, (held) => {
+			const gone = refused.flatMap(({ message, notice }) => {
+				const change = before.find((kept) => kept.message === message);
+				return change && !held.unsent.some((kept) => kept.message === message) ? [{ ...change, notice }] : [];
+			});
+			return gone.length ? { ...held, refused: [...held.refused, ...gone] } : held;
+		});
 	const send = async (
 		organization: OrganizationId,
 		change: Exclude<TeamCommand, { do: "mark_read" }>,
 	): Promise<TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }>> => {
 		const reply = await command(organization, change);
-		// A change not taken may be kept to send again, and one taken may
+		// A post the host did not answer is kept, and leaves the composer for
+		// the list of those: it is there before the composer lets go of it,
+		// also when the device's own list can't be read now.
+		if (change.do === "post" && reply && "refused" in reply && reply.refused.reason === "not_sent") {
+			await readUnsent(organization);
+			update(organization, (held) =>
+				held.unsent.some((kept) => kept.message === change.clientId)
+					? held
+					: { ...held, unsent: [...held.unsent, keptPost(change)] },
+			);
+			return outcomeOf(reply);
+		}
+		// Another change not taken may be kept to send again, and one taken may
 		// have settled one kept: what is kept is read again.
 		if (reply === undefined || "refused" in reply || state.workspaces.get(organization)?.unsent.length)
 			void readUnsent(organization);
@@ -744,6 +774,7 @@ export function createTeamClientStore(
 
 		/** Sends the change kept for the person's message `message` again. */
 		async tryAgain(organization: OrganizationId, message: string): Promise<TeamOutcome> {
+			const before = state.workspaces.get(organization)?.unsent ?? [];
 			let reply: Awaited<ReturnType<TeamClient["tryAgain"]>>;
 			try {
 				reply = await client.tryAgain(organization, message);
@@ -751,7 +782,9 @@ export function createTeamClientStore(
 				reply = UNREACHABLE;
 			}
 			await readUnsent(organization);
-			return reply !== null && "refused" in reply ? { taken: false, notice: reply.refused } : { taken: true };
+			if (reply === null || !("refused" in reply)) return { taken: true };
+			refusedAfter(organization, before, [{ message, notice: reply.refused }]);
+			return { taken: false, notice: reply.refused };
 		},
 		/** Sends every kept change again, in order, until one gets no answer:
 		 * the ones left say how many. Those of a closed conversation stay
@@ -765,11 +798,18 @@ export function createTeamClientStore(
 				again = UNREACHABLE;
 			}
 			await readUnsent(organization);
-			// A result counts its refusals too: an answer is what has `answered`.
+			// A result tells of its refusals too: an answer is what has `answered`.
 			if (!("answered" in again)) return { taken: false, notice: again.refused };
+			refusedAfter(organization, held?.unsent ?? [], again.refused);
 			return again.unsent > 0
 				? { taken: false, notice: { reason: "not_sent", count: again.unsent } }
 				: { taken: true };
+		},
+		closeRefused(organization: OrganizationId, message: string) {
+			update(organization, (held) => ({
+				...held,
+				refused: held.refused.filter((each) => each.message !== message),
+			}));
 		},
 		/** A conversation both the person and `principal` read, for opening
 		 * a direct conversation (`open_dm` names one): among the members

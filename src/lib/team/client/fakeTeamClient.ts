@@ -7,6 +7,7 @@
 // core's reasons what the core would refuse. It is not the core: it holds
 // no policy beyond the grants it is seeded with.
 import {
+	keptPost,
 	readNews,
 	readReplied,
 	readShown,
@@ -60,6 +61,24 @@ interface Held extends FakeOrganization {
 	watchers: Set<{ after: number; send: Watcher }>;
 	/** The log began again: the next watcher answer says it missed some. */
 	gap: boolean;
+	away?: boolean;
+}
+
+const NOT_SENT: TeamRefused = { refused: { reason: "not_sent" } };
+
+/** What this device keeps of a change the host did not answer. */
+function kept(org: Held, command: TeamCommand): TeamUnsentChange | undefined {
+	if (command.do === "post") return keptPost(command);
+	if (command.do !== "edit" && command.do !== "delete") return undefined;
+	const where = org.conversations.find((each) => each.conversation.id === command.conversation);
+	const message = where?.messages.find((each) => each.seq === command.seq);
+	return {
+		conversation: command.conversation,
+		change: command.do,
+		message: message?.clientId ?? "",
+		seq: command.seq,
+		...(command.do === "edit" ? { body: command.body } : {}),
+	};
 }
 
 const lastSeq = (org: Held) => org.log[org.log.length - 1]?.seq ?? 0;
@@ -80,7 +99,7 @@ function sentAgain(kept: TeamUnsentChange): TeamCommand {
 				conversation: kept.conversation,
 				...(kept.thread === undefined ? {} : { thread: kept.thread }),
 				body: kept.body ?? "",
-				mentions: [],
+				mentions: kept.mentions ?? [],
 				clientId: kept.message,
 			};
 		case "edit":
@@ -148,6 +167,9 @@ export interface FakeTeamHost {
 	/** Holds every answer to a query until `release` runs, to put events
 	 * between a read and its answer. */
 	holdQueries(): () => void;
+	/** Away, the host answers no change: the device keeps it unsent, as the
+	 * real one does, until the host is back and it is sent again. */
+	away(organization: OrganizationId, away: boolean): void;
 }
 
 export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamHost {
@@ -414,6 +436,7 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 			const org = held(organization);
 			const kept = org?.unsent?.find((each) => each.message === message);
 			if (!org || !kept) return null;
+			if (org.away) return NOT_SENT;
 			org.unsent = org.unsent?.filter((each) => each !== kept);
 			const reply = structuredClone(run(org, org.workspace.principal, sentAgain(kept)));
 			return isRefused(reply) ? handed(reply) : readReplied({ reply, keyUse: "own" });
@@ -422,12 +445,13 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 			const org = held(organization);
 			if (!org) return handed(refused("not_in_organization"));
 			const all = (org.unsent ?? []).filter((each) => !except.includes(each.conversation));
+			if (org.away) return { answered: 0, refused: [], unsent: all.length };
 			org.unsent = org.unsent?.filter((each) => except.includes(each.conversation)) ?? [];
-			let refusedHere = 0;
-			for (const kept of all) {
-				if (isRefused(run(org, org.workspace.principal, sentAgain(kept)))) refusedHere += 1;
-			}
-			return { answered: all.length - refusedHere, refused: refusedHere, unsent: 0 };
+			const refusedHere = all.flatMap((kept) => {
+				const reply = run(org, org.workspace.principal, sentAgain(kept));
+				return isRefused(reply) ? [{ message: kept.message, notice: handed(reply).refused }] : [];
+			});
+			return { answered: all.length - refusedHere.length, refused: refusedHere, unsent: 0 };
 		},
 		hello: async (organization) => {
 			const name = held(organization)?.workspace.name;
@@ -449,6 +473,11 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		},
 		command: async (organization, command) => {
 			const org = held(organization);
+			const unsent = org?.away && kept(org, command);
+			if (org && unsent) {
+				org.unsent = [...(org.unsent ?? []), unsent];
+				return NOT_SENT;
+			}
 			const reply = structuredClone(
 				org ? run(org, org.workspace.principal, command) : refused("not_in_organization"),
 			);
@@ -471,6 +500,10 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		act: (organization, principal, command) => {
 			const org = held(organization);
 			return org ? run(org, principal, command) : refused("not_in_organization");
+		},
+		away: (organization, away) => {
+			const org = held(organization);
+			if (org) org.away = away;
 		},
 		restartLog: (organization) => {
 			const org = held(organization);

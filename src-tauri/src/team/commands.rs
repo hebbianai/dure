@@ -209,6 +209,9 @@ pub struct TeamUnsent {
     /// What a post or an edit says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// Whom a post mentions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<dure_team::id::PrincipalId>,
     pub revision: u64,
 }
 
@@ -217,9 +220,18 @@ pub struct TeamUnsent {
 #[serde(rename_all = "camelCase")]
 pub struct TeamAgain {
     pub answered: usize,
-    pub refused: usize,
+    /// Kept no longer: the window tells the person of each, with its words.
+    pub refused: Vec<TeamRefusedAgain>,
     /// Still not sent: the host gave no answer, and they stay as they are.
     pub unsent: usize,
+}
+
+/// The change to the person's message `message`, which the host refused.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct TeamRefusedAgain {
+    pub message: ClientId,
+    #[serde(flatten)]
+    pub refused: TeamError,
 }
 
 /// What a window read, as the person may see it.
@@ -2047,7 +2059,14 @@ async fn try_all_again<R: Runtime>(
             .map_err(|failed| standing(&device, &kept, failed))?;
         Ok(TeamAgain {
             answered: again.answered,
-            refused: again.refused,
+            refused: again
+                .refused
+                .into_iter()
+                .map(|(message, document)| TeamRefusedAgain {
+                    message,
+                    refused: Failed::from(ClientError::Refused(document)).into(),
+                })
+                .collect(),
             unsent: again.unsent,
         })
     })
@@ -2056,7 +2075,7 @@ async fn try_all_again<R: Runtime>(
 
 /// A kept change as a window is told of it: what the person wrote, and
 /// nothing of how it was signed.
-fn shown_unsent(unsent: Unsent) -> Option<TeamUnsent> {
+pub(super) fn shown_unsent(unsent: Unsent) -> Option<TeamUnsent> {
     let shown = |conversation, change, seq, thread, body| TeamUnsent {
         conversation,
         change,
@@ -2064,6 +2083,7 @@ fn shown_unsent(unsent: Unsent) -> Option<TeamUnsent> {
         seq,
         thread,
         body,
+        mentions: Vec::new(),
         revision: unsent.revision,
     };
     Some(match command_of(&unsent.attested)? {
@@ -2071,8 +2091,12 @@ fn shown_unsent(unsent: Unsent) -> Option<TeamUnsent> {
             conversation,
             thread,
             body,
+            mentions,
             ..
-        } => shown(conversation, "post", None, thread, Some(body)),
+        } => TeamUnsent {
+            mentions,
+            ..shown(conversation, "post", None, thread, Some(body))
+        },
         Command::Edit {
             conversation,
             seq,

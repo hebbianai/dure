@@ -1,6 +1,6 @@
 import { AtSign, Paperclip } from "lucide-react";
 import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNotice";
-import { TeamUnsentPosts } from "@/components/team/TeamUnsent";
+import { TeamRefusedChanges, TeamUnsentPosts } from "@/components/team/TeamUnsent";
 import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -32,8 +32,12 @@ import {
 	type TeamNotice,
 	type TeamDraftFile,
 	type TeamPrincipal,
+	type TeamRefusedChange,
 } from "@/lib/team/teamModel";
 import { draftWarnings, settle } from "@/lib/team/teamNotices";
+
+/** A post this device keeps until the host answers it. */
+const NOT_SENT = "not_sent";
 
 /** The composer of a conversation or a thread, on the floating glass box
  * every Dure chat shares. `@` lists the conversation's people and agents
@@ -65,6 +69,13 @@ export function TeamComposer({
 	const keptPosts = (snapshot.unsent?.get(conversation) ?? []).filter(
 		(kept) => kept.change === "post" && kept.thread === threadRoot,
 	);
+	// Those it refused since, with their words.
+	const refusedPosts = (snapshot.refused?.get(conversation) ?? []).filter(
+		(refused) => refused.change === "post" && refused.thread === threadRoot,
+	);
+	// "Not sent yet" is about the posts above: once the last is out, or was
+	// refused, it is over.
+	const said = notice?.reason === NOT_SENT && keptPosts.length === 0 ? undefined : notice;
 	const [sending, setSending] = useState(false);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -123,19 +134,43 @@ export function TeamComposer({
 		setSending(false);
 		setNotice(outcome.notice);
 		// A refused post keeps its draft; one that went out, limited or not,
-		// clears it.
-		if (outcome.taken) {
+		// clears it. So does one this device keeps: it is above, and Enter here
+		// would send the same words as another message.
+		if (outcome.taken || outcome.notice.reason === NOT_SENT) {
 			setDraft("");
 			setChosen([]);
-			setFiles([]);
 		}
+		if (outcome.taken) setFiles([]);
 	};
+	const takeBack = (refused: TeamRefusedChange) => {
+		const words = refused.body ?? "";
+		// After what the person wrote since, never over it.
+		setDraft(draft.trim() ? `${draft}\n\n${words}` : words);
+		const mentioned = (refused.mentions ?? []).flatMap((id) => snapshot.directory.get(id) ?? []);
+		setChosen((list) => [...list, ...mentioned.filter((principal) => !list.includes(principal))]);
+		setNotice(undefined);
+		actions.closeRefused(conversation, refused.message);
+		inputRef.current?.focus();
+	};
+	const unsettled = (editable: boolean) => (
+		<>
+			<TeamRefusedChanges
+				conversation={conversation}
+				refused={refusedPosts}
+				onEdit={editable ? takeBack : undefined}
+			/>
+			<TeamUnsentPosts conversation={conversation} kept={keptPosts} />
+		</>
+	);
 
 	if (!controls.write) {
 		return (
-			<p className="px-4 pb-3 text-center text-meta text-muted-foreground">
-				{t("team.composer.readOnly")}
-			</p>
+			<div className={CHAT_COMPOSER_INSET}>
+				{unsettled(false)}
+				<p className="m-0 pb-3 text-center text-meta text-muted-foreground">
+					{t("team.composer.readOnly")}
+				</p>
+			</div>
 		);
 	}
 
@@ -143,7 +178,7 @@ export function TeamComposer({
 	if (place === "closed") {
 		return (
 			<div className={CHAT_COMPOSER_INSET}>
-				<TeamUnsentPosts conversation={conversation} kept={keptPosts} />
+				{unsettled(false)}
 				<TeamComposerClosed
 					onWriteAnyway={() => {
 						opened.current = true;
@@ -161,8 +196,8 @@ export function TeamComposer({
 			notices={
 				<>
 					{place === "told" && <TeamPlaceLine />}
-					<TeamUnsentPosts conversation={conversation} kept={keptPosts} />
-					{notice && (
+					{unsettled(true)}
+					{said && (
 						<ChatAlert
 							tone="warn"
 							role="status"
@@ -170,7 +205,7 @@ export function TeamComposer({
 							dismiss={{ label: t("common.close"), onClick: () => setNotice(undefined) }}
 							// Too many not sent yet: says how many, and sends them all again.
 							action={
-								notice.reason === "too_many_unsent" && organization ? (
+								said.reason === "too_many_unsent" && organization ? (
 									<Button
 										type="button"
 										size="xs"
@@ -185,7 +220,7 @@ export function TeamComposer({
 								) : undefined
 							}
 						>
-							<TeamNoticeText notice={notice} />
+							<TeamNoticeText notice={said} />
 						</ChatAlert>
 					)}
 					{warnings.length > 0 && (

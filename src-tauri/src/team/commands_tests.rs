@@ -2186,3 +2186,32 @@ fn a_workspace_may_be_forgotten_here_only_once_it_can_t_be_managed() {
         ])
     );
 }
+
+/// What "Try all again" tells a window: each refusal by its message, in the
+/// words every refusal comes in.
+#[test]
+fn each_change_refused_when_all_were_sent_again_is_told_by_its_message() {
+    let refused = Failed::from(ClientError::Refused(
+        json!({ "refused": "invalid_body", "why": "too_long" }),
+    ));
+    let again = TeamAgain {
+        answered: 1,
+        refused: vec![TeamRefusedAgain {
+            message: client_id(),
+            refused: refused.into(),
+        }],
+        unsent: 0,
+    };
+    assert_eq!(
+        serde_json::to_value(again).unwrap(),
+        json!({
+            "answered": 1,
+            "refused": [{
+                "message": "c-1",
+                "code": "team_refused",
+                "refusal": { "refused": "invalid_body", "why": "too_long" },
+            }],
+            "unsent": 0,
+        })
+    );
+}

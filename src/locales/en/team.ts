@@ -125,6 +125,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.memory.confirm": "Reset",
 	"team.notice.memoryHolds": "Dure's record holds again, so there's nothing to reset.",
 	"team.unsent.post": "Not sent yet:",
+	"team.unsent.refused": "Not sent.",
 	"team.unsent.edit": "Your edit isn't sent yet.",
 	"team.unsent.delete": "Deleting this isn't sent yet.",
 	"team.unsent.tryAgain": "Try again",
