@@ -43,10 +43,18 @@ function noticeTextProblem(text) {
   return null;
 }
 
+/** Characters that reorder or hide text, or that nobody sees: the set of
+ *  `invisible_format_character` in `src-tauri/src/agent_notice.rs`. */
+const UNSEEN_CHARACTERS = [
+  [0x00ad, 0x00ad], [0x034f, 0x034f], [0x061c, 0x061c], [0x115f, 0x1160], [0x17b4, 0x17b5],
+  [0x180b, 0x180f], [0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x206f], [0x2800, 0x2800],
+  [0x3164, 0x3164], [0xfeff, 0xfeff], [0xffa0, 0xffa0], [0xfff0, 0xfffb], [0x1bca0, 0x1bca3],
+  [0x1d173, 0x1d17a], [0xe0000, 0xe0fff],
+];
+
 function reordersOrHidesText(character) {
   const code = character.codePointAt(0);
-  return (code >= 0x200b && code <= 0x200f) || (code >= 0x202a && code <= 0x202e) ||
-    (code >= 0x2060 && code <= 0x2064) || (code >= 0x2066 && code <= 0x2069) || code === 0xfeff;
+  return UNSEEN_CHARACTERS.some(([first, last]) => code >= first && code <= last);
 }
 
 /** This pane's Session, which the app resolves to the sending agent. */

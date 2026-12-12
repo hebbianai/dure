@@ -50,16 +50,31 @@ pub enum NoticeAdmission {
     Invalid { reason: NoticeTextRefusal },
 }
 
-/// A character that reorders or hides the text around it. The phone's alert
-/// filter drops the same set, so what is admitted here reads the same there.
+/// A character that reorders or hides the text around it, or that nobody
+/// sees: Unicode's default ignorable ones, the line and paragraph separators,
+/// the annotation marks and the empty Braille cell. The variation selectors
+/// U+FE00 to U+FE0F stay, since an emoji's look depends on them.
+/// `cli/lib/notify-command.mjs` refuses the same set.
 fn invisible_format_character(character: char) -> bool {
     matches!(
         character,
-        '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{2800}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
     )
 }
 
@@ -247,15 +262,42 @@ mod tests {
                 "{control:?}"
             );
         }
-        for format in [
-            '\u{200B}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2060}', '\u{2066}', '\u{2069}',
-            '\u{FEFF}',
-        ] {
+    }
+
+    /// The table `scripts/dure-cli-notify.test.mjs` reads too.
+    #[test]
+    fn a_character_nobody_sees_is_refused_and_no_other() {
+        #[derive(serde::Deserialize)]
+        struct Table {
+            refused: Vec<(String, String)>,
+            kept: Vec<String>,
+        }
+        let table: Table = serde_json::from_str(include_str!(
+            "../tests/fixtures/notice-unseen-characters-v1.json"
+        ))
+        .unwrap();
+        let code = |hex: &String| u32::from_str_radix(hex, 16).unwrap();
+        let refused: Vec<(u32, u32)> = table
+            .refused
+            .iter()
+            .map(|(first, last)| (code(first), code(last)))
+            .collect();
+        for character in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+            let listed = refused
+                .iter()
+                .any(|(first, last)| (*first..=*last).contains(&u32::from(character)));
             assert_eq!(
-                check_notice_text(&format!("rm -rf{format}gpj.exe")),
-                Err(NoticeTextRefusal::FormatCharacter),
-                "{format:?}"
+                invisible_format_character(character),
+                listed,
+                "{character:?}"
             );
+        }
+        assert_eq!(
+            check_notice_text("rm -rf\u{202E}gpj.exe"),
+            Err(NoticeTextRefusal::FormatCharacter)
+        );
+        for text in table.kept {
+            assert_eq!(check_notice_text(&text), Ok(()), "{text:?}");
         }
     }
 

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -109,6 +109,23 @@ describe("dure notify", () => {
     if (code) expect(JSON.parse(result.stderr).error.code).toBe(code);
     expect(requests).toEqual([]);
   });
+
+  /** The table the app's own check reads too (`src-tauri/src/agent_notice.rs`). */
+  it("refuses a character nobody sees, and keeps the others", async () => {
+    const { refused, kept } = JSON.parse(readFileSync(
+      new URL("../src-tauri/tests/fixtures/notice-unseen-characters-v1.json", import.meta.url), "utf8"));
+    const { run, requests } = await fixture();
+    for (const [first, last] of refused) {
+      for (const code of new Set([first, last])) {
+        const result = await run([`a${String.fromCodePoint(Number.parseInt(code, 16))}b`, "--json"]);
+        expect({ code, exit: result.code, reason: JSON.parse(result.stderr).error.reason })
+          .toEqual({ code, exit: 2, reason: "format_character" });
+      }
+    }
+    expect(requests).toEqual([]);
+    for (const text of kept) expect((await run([text])).code).toBe(0);
+    expect(requests.map(({ body }) => body.message)).toEqual(kept);
+  }, 60_000);
 
   it("treats the app's own refusal of the text as a usage error", async () => {
     const { run } = await fixture({ answer: () => [409, { ok: false,
