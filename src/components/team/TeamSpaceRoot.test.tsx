@@ -7,8 +7,8 @@ const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: class {} }));
 
 import { TeamSpaceRoot, useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
+import { HUB_TEAM_SPACE_ANSWER_MS } from "@/lib/ipc/teamClient";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { TEAM_SPACE_ANSWER_MS } from "@/lib/team/teamSpace";
 
 afterEach(cleanup);
 
@@ -114,7 +114,7 @@ describe("the team space root", () => {
 			expect(reads).toBe(1);
 			// Unanswered in time, it counts as could not say, and is asked
 			// again with the same backoff.
-			await vi.advanceTimersByTimeAsync(TEAM_SPACE_ANSWER_MS + 2_999);
+			await vi.advanceTimersByTimeAsync(HUB_TEAM_SPACE_ANSWER_MS + 2_999);
 			expect(reads).toBe(1);
 			await vi.advanceTimersByTimeAsync(1);
 			expect(reads).toBe(2);
