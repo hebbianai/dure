@@ -3,6 +3,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+	beginHmuxPaneRecovery,
 	clearHmuxPaneHealth,
 	getHmuxPaneHealth,
 	publishHmuxPaneHealthObservation,
@@ -136,6 +137,95 @@ describe("Hmux pane health store", () => {
 		act(() => clearHmuxPaneHealth(paneHealthId));
 
 		expect(result.current).toBeUndefined();
+		expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+	});
+});
+
+describe("a recovery beside the pane's attachment", () => {
+	const observe = (
+		observation: Parameters<typeof publishHmuxPaneHealthObservation>[1],
+	) => publishHmuxPaneHealthObservation(paneHealthId, observation);
+	const frame = {
+		kind: "frame_presented",
+		terminalEpoch: "epoch-three",
+		sequence: "9",
+	} as const;
+
+	it("shows while it runs and leaves nothing where no terminal is attached", () => {
+		const { result } = renderHook(() =>
+			useHmuxPaneHealthPresentation(paneHealthId),
+		);
+		let recovery!: ReturnType<typeof beginHmuxPaneRecovery>;
+		act(() => {
+			recovery = beginHmuxPaneRecovery(paneHealthId, "reboot");
+		});
+		expect(result.current).toMatchObject({
+			state: "recovering",
+			reason: "reboot",
+		});
+		act(() => recovery.end());
+		expect(result.current).toBeUndefined();
+		expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+	});
+
+	it("gives the pane back to its attachment when it ends", () => {
+		observe(frame);
+		const attached = getHmuxPaneHealth(paneHealthId);
+		const recovery = beginHmuxPaneRecovery(paneHealthId, "reboot");
+		expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("recovering");
+		recovery.end();
+		expect(getHmuxPaneHealth(paneHealthId)).toBe(attached);
+	});
+
+	it("outlasts the old attachment's own retries until it ends", () => {
+		const recovery = beginHmuxPaneRecovery(paneHealthId, "reboot");
+		observe({ kind: "connection", state: "error", reason: "host gone" });
+		expect(getHmuxPaneHealth(paneHealthId)).toMatchObject({
+			state: "recovering",
+			reason: "reboot",
+		});
+		recovery.end();
+		expect(getHmuxPaneHealth(paneHealthId)).toMatchObject({
+			state: "error",
+			reason: "host gone",
+		});
+	});
+
+	it("is over once a frame arrives, so a late end or failure is not heard", () => {
+		const recovery = beginHmuxPaneRecovery(paneHealthId, "reboot");
+		observe(frame);
+		expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("live");
+		recovery.fail("late");
+		recovery.end();
+		expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("live");
+	});
+
+	it("keeps a failure until the attachment or the next recovery says more", () => {
+		beginHmuxPaneRecovery(paneHealthId, "reboot").fail("stop refused");
+		expect(getHmuxPaneHealth(paneHealthId)).toMatchObject({
+			state: "error",
+			reason: "stop refused",
+		});
+		const retry = beginHmuxPaneRecovery(paneHealthId, "reboot");
+		expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("recovering");
+		retry.end();
+		expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+
+		beginHmuxPaneRecovery(paneHealthId, "reboot").fail("stop refused");
+		observe({ kind: "connection", state: "connecting" });
+		expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("connecting");
+	});
+
+	it("hears only the pane's latest recovery", () => {
+		const first = beginHmuxPaneRecovery(paneHealthId, "unattended");
+		const second = beginHmuxPaneRecovery(paneHealthId, "restore all");
+		first.fail("superseded");
+		first.end();
+		expect(getHmuxPaneHealth(paneHealthId)).toMatchObject({
+			state: "recovering",
+			reason: "restore all",
+		});
+		second.end();
 		expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
 	});
 });

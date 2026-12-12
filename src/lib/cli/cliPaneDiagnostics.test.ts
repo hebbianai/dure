@@ -4,6 +4,7 @@ import { fireEvent } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { terminalInputLatency } from "@/lib/terminal/interaction/terminalInputLatency";
 import { installTerminalReplacementInput } from "@/lib/terminal/interaction/terminalReplacementInput";
+import { beginHmuxPaneRecovery } from "@/lib/terminal/hmuxPaneHealthStore";
 import { readCliPaneDiagnostics } from "./cliPaneDiagnostics";
 
 const state = vi.hoisted(() => ({
@@ -80,6 +81,20 @@ it.each(["agent:agent-1", "slot", "launcher:previous", "term:previous"])("expose
 	expect(readCliPaneDiagnostics(paneId).activity).toBeNull();
 	state.panes.length = 0;
 	expect(readCliPaneDiagnostics(paneId).activity).toBeNull();
+});
+
+it("reports the connection health the pane header shows", () => {
+	const pane = { id: "slot", params: {}, api: { component: "agent", getParameters: () => pane.params } };
+	state.panes.push(pane);
+	expect(readCliPaneDiagnostics("slot").connection).toBeNull();
+	const recovery = beginHmuxPaneRecovery("desk-1:slot", "automatic_reboot_recovery");
+	expect(readCliPaneDiagnostics("slot").connection).toEqual({
+		state: "recovering",
+		reason: "automatic_reboot_recovery",
+		updatedAtMs: expect.any(Number),
+	});
+	recovery.end();
+	expect(readCliPaneDiagnostics("slot").connection).toBeNull();
 });
 
 it("bounds event history and releases observation with the textarea attachment", () => {
