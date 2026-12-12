@@ -24,6 +24,14 @@ const row = (n) => ({
         ? Array.from({ length: 20 }, (_, i) => "- List item " + i + " with **detail**").join("\\n")
         : "Variable height transcript content. ".repeat(1 + n % 12)) } }
 });
+// One turn's rows, each advancing the page's final cursor.
+const turnRow = (sequence, body) => ({ cursor: { epoch: "qa", sequence },
+  item: { itemId: "turn-row-" + sequence, turnId: "quick", clientMessageId: "quick", providerMessageId: null,
+    createdAtMs: sequence, body } });
+const advance = (p, body) => {
+  const sequence = p.finalCursor.sequence + 1;
+  return { ...p, rows: [...p.rows, turnRow(sequence, body)], finalCursor: { epoch: "qa", sequence } };
+};
 const page = {
   binding: { schemaVersion: 1, interactionSessionId: "qa", agentId: "qa", providerId: "codex",
     executionProfile: { kind: "provider_default" }, providerConversationRef: null,
@@ -36,10 +44,24 @@ const page = {
 function Fixture() {
   const [value, setValue] = useState(page);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [activeTurn, setActiveTurn] = useState({ turnId: "active", clientMessageId: "active" });
   const noop = () => {};
   window.chatQa = {
     retained: () => value.rows.length,
     rewriteList: markdown => setValue(p => ({ ...p, rows: p.rows.map((r, i) => i === 0 ? { ...r, item: { ...r.item, body: { ...r.item.body, markdown } } } : r) })),
+    prompt: () => {
+      setActiveTurn({ turnId: "quick", clientMessageId: "quick" });
+      setValue(p => advance(advance(p, { type: "lifecycle", state: "turn_started", detail: null }),
+        { type: "message", role: "user", markdown: "A prompt the model refuses at once" }));
+    },
+    failTurn: () => {
+      setActiveTurn(null);
+      setValue(p => {
+        const next = advance(p, { type: "lifecycle", state: "turn_failed", detail: "provider_error" });
+        const sequence = next.finalCursor.sequence;
+        return { ...next, latestFailure: { itemId: "turn-row-" + sequence, createdAtMs: sequence, reason: "provider_error", userInput: null } };
+      });
+    },
     append: () => setValue(p => ({ ...p, rows: [...p.rows, row(p.finalCursor.sequence + 1)],
       finalCursor: { ...p.finalCursor, sequence: p.finalCursor.sequence + 1 } })),
     stream: () => setValue(p => ({ ...p, liveText: [{ streamId: "live", itemId: "live",
@@ -71,7 +93,7 @@ function Fixture() {
       rows: [...p.rows, ...Array.from({ length: 200 }, (_, i) => row(p.finalCursor.sequence + i + 1))],
       finalCursor: { epoch: "qa", sequence: p.finalCursor.sequence + 200 } })),
   };
-  const session = { page: value, activeTurn: { turnId: "active", clientMessageId: "active" }, loadingOlder, phase: "ready", reconnecting: false,
+  const session = { page: value, activeTurn: activeTurn ?? undefined, loadingOlder, phase: "ready", reconnecting: false,
     draftIdentity: { agentId: "qa", backendProfileId: "local", interactionSessionId: "qa" },
     sending: false, retryTurnAvailable: false, interrupting: false, queuedMessages: [],
     loadOlder: async () => { setLoadingOlder(true); await Promise.resolve();
@@ -302,6 +324,20 @@ try {
   await expect(tab.getByText("Message 1999", { exact: true })).toBeVisible();
 
   if (process.env.AGENT_CHAT_QA_SCREENSHOT) await tab.screenshot({ path: process.env.AGENT_CHAT_QA_SCREENSHOT });
+
+  // A turn that fails at once gives its progress line up for the failure under
+  // its prompt, so the end changes without a row being added.
+  await tab.goto(`${server.resolvedUrls.local[0]}__chat_qa?small=1`);
+  await expect(tab.getByText("Message 1119", { exact: true })).toBeVisible();
+  await expect.poll(distanceFromEnd).toBeLessThan(2);
+  await tab.evaluate(() => window.chatQa.prompt());
+  await settle();
+  await expect.poll(distanceFromEnd).toBeLessThan(2);
+  await tab.evaluate(() => window.chatQa.failTurn());
+  await settle();
+  await expect.poll(distanceFromEnd).toBeLessThan(2);
+  await expect(tab.locator("[data-agent-turn-footer]").last()).toBeInViewport({ ratio: 1 });
+
   await tab.goto(`${server.resolvedUrls.local[0]}__chat_qa?hidden=1`);
   await expect.poll(() => tab.evaluate(() => window.chatQa?.retained())).toBe(1000);
   await tab.locator("#pane").evaluate(el => { el.style.display = "block"; });
@@ -523,8 +559,42 @@ try {
   assert.equal(gestureMetrics.unevenSteps, 0, "Visible rows must move exactly with the wheel");
   assert.equal(gestureMetrics.settleShift, 0, "Settling the gesture must not move visible rows");
   console.log("PASS: wheel scroll up through unmeasured history keeps momentum-safe, jump-free geometry");
+
+  // Tall rows first measured during a wheel scroll up shift the content by far
+  // more than the wheel moved. Neither that shift nor a row arriving after the
+  // gesture may count as reaching the end and bring the view back there.
+  const tallTab = await browser.newPage({ viewport: { width: 1000, height: 800 } });
+  tallTab.on("pageerror", error => { errors.push(error.message); console.error(error.message); });
+  await tallTab.goto(`${server.resolvedUrls.local[0]}__chat_qa?small=1`);
+  const tallScroller = tallTab.getByRole("log").locator(":scope > div").first();
+  const tallDistance = () => tallScroller.evaluate(el => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+  const tallFrame = () => tallTab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(tallTab.getByText("Message 1119", { exact: true })).toBeVisible();
+  await expect.poll(tallDistance).toBeLessThan(2);
+  await tallFrame();
+  await tallTab.waitForTimeout(300);
+  const tallBox = await tallScroller.boundingBox();
+  await tallTab.mouse.move(tallBox.x + tallBox.width / 2, tallBox.y + tallBox.height / 2);
+  let shifted = 0;
+  for (let i = 0; i < 60; i++) {
+    await tallTab.mouse.wheel(0, -80);
+    await tallFrame();
+    shifted = Math.max(shifted, await tallScroller.evaluate(el => -(parseFloat(el.firstElementChild.style.transform.slice("translateY(".length)) || 0)));
+  }
+  await tallTab.waitForTimeout(400);
+  await tallFrame();
+  const beforeArrival = await tallDistance();
+  await tallTab.evaluate(() => window.chatQa.append());
+  await tallFrame();
+  await tallTab.waitForTimeout(200);
+  const afterArrival = await tallDistance();
+  console.log(JSON.stringify({ scrollUpThenArrival: { shifted, beforeArrival, afterArrival } }));
+  await tallTab.close();
+  assert.ok(shifted > 600, `Expected first measurements to shift the content during the gesture, got ${shifted}`);
+  assert.ok(afterArrival >= beforeArrival, "A row arriving after a scroll up must not bring the view to the end");
+  console.log("PASS: a scroll up through tall unmeasured rows keeps its place when a row arrives");
   assert.deepEqual(errors, []);
-  console.log("PASS: bounded DOM, pagination anchors, live tail, resize, disclosure/focus, pending answers and visibility transitions");
+  console.log("PASS: bounded DOM, pagination anchors, live tail, a turn failing at once, resize, disclosure/focus, pending answers and visibility transitions");
 } finally {
   await browser?.close();
   await server.close();

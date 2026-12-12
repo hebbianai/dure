@@ -21,6 +21,10 @@ import {
 import { ScrollToLatestButton } from "@/components/common/ScrollToLatestButton";
 import { t } from "@/lib/i18n";
 import { createGestureScrollDeviation } from "@/lib/ui/gestureScrollDeviation";
+import {
+	createScrollEndFollow,
+	type ScrollEndFollow,
+} from "@/lib/ui/scrollEndFollow";
 
 /** Where a chat's column sits: centred at a reading width (an agent's
  * transcript), or from the start edge at full width, with the jump to the
@@ -40,39 +44,31 @@ export interface ChatTimelineContent {
 	keepMounted?: boolean;
 }
 
-const observeChatViewport: typeof observeElementRect<HTMLDivElement> = (
-	instance,
-	callback,
-) => {
-	let firstVisibleLayout = true;
-	return observeElementRect(instance, (rect) => {
-		// A hidden pane has no usable geometry. Retain its window so unanswered
-		// request cards keep their local form state until the pane is shown again.
-		if (rect.height === 0) return;
-		const initialize = firstVisibleLayout;
-		firstVisibleLayout = false;
-		const previousHeight = instance.scrollRect?.height ?? rect.height;
-		const wasAtEnd =
-			instance.getTotalSize() - (instance.scrollOffset ?? 0) - previousHeight <=
-				instance.options.scrollEndThreshold || instance.isAtEnd();
-		callback(rect);
-		if (initialize) {
-			instance.scrollToEnd();
-		} else if (wasAtEnd && rect.height > 0) {
-			instance.options.scrollToFn(
-				Math.max(0, instance.getTotalSize() - rect.height),
-				{},
-				instance,
-			);
-		}
-	});
-};
-
-function isAtDomEnd(element: HTMLElement | null, threshold: number): boolean {
-	return (
-		!!element &&
-		element.scrollHeight - element.scrollTop - element.clientHeight <= threshold
-	);
+/** The first visible layout opens at the end; a later resize keeps a view
+ * that follows the end there. */
+function observeChatViewport(
+	endFollow: ScrollEndFollow,
+): typeof observeElementRect<HTMLDivElement> {
+	return (instance, callback) => {
+		let firstVisibleLayout = true;
+		return observeElementRect(instance, (rect) => {
+			// A hidden pane has no usable geometry. Retain its window so unanswered
+			// request cards keep their local form state until the pane is shown again.
+			if (rect.height === 0) return;
+			const initialize = firstVisibleLayout;
+			firstVisibleLayout = false;
+			callback(rect);
+			if (initialize) {
+				instance.scrollToEnd();
+			} else if (endFollow.following) {
+				instance.options.scrollToFn(
+					Math.max(0, instance.getTotalSize() - rect.height),
+					{},
+					instance,
+				);
+			}
+		});
+	};
 }
 
 /** One geometry owner handles windowing, prepend anchors and tail following.
@@ -109,14 +105,20 @@ export function AgentChatVirtualTimeline({
 	};
 	const [focusedKey, setFocusedKey] = useState<string | null>(null);
 	const scrollRef = useRef<HTMLDivElement>(null);
+	const [endFollow] = useState(createScrollEndFollow);
 	const contentRef = useRef<HTMLDivElement | null>(null);
 	// Size corrections while the user scrolls shift the content instead of
 	// writing the native position; see createGestureScrollDeviation.
 	const [deviation] = useState(() =>
 		createGestureScrollDeviation({
 			readScrollOffset: () => scrollRef.current?.scrollTop ?? 0,
-			writeScrollOffset: (offset) =>
-				scrollRef.current?.scrollTo?.({ top: offset }),
+			writeScrollOffset: (offset) => {
+				const element = scrollRef.current;
+				if (!element) return;
+				const from = element.scrollTop;
+				element.scrollTo?.({ top: offset });
+				endFollow.wrote(from, element.scrollTop);
+			},
 			showDeviation: (value) => {
 				if (contentRef.current)
 					contentRef.current.style.transform =
@@ -129,28 +131,25 @@ export function AgentChatVirtualTimeline({
 	// Keep the history action outside the item list: a prepend must anchor the
 	// first durable row even when the action is visible at scroll offset zero.
 	const [headerHeight, setHeaderHeight] = useState(0);
-	const headerAdjustment = useRef<{
-		offset: number;
-		atEnd: boolean;
-		delta: number;
-	} | null>(null);
+	const headerAdjustment = useRef<{ offset: number; delta: number } | null>(
+		null,
+	);
 	useLayoutEffect(() => {
 		const element = headerRef.current;
 		if (!element) return;
-		let measuredHeight = 0;
+		// The first visible height belongs to the initial layout, which opens at
+		// the end; only a later change moves the rows.
+		let measuredHeight: number | null = null;
 		const measure = () => {
 			// Hidden panes have no usable layout; retain their last visible geometry.
 			if (!scrollRef.current?.offsetHeight) return;
 			const height = element.getBoundingClientRect().height;
 			if (height === measuredHeight) return;
-			headerAdjustment.current = {
-				offset: deviation.offset(),
-				atEnd: isAtDomEnd(
-					scrollRef.current,
-					virtualizer.options.scrollEndThreshold,
-				),
-				delta: height - measuredHeight,
-			};
+			if (measuredHeight !== null)
+				headerAdjustment.current = {
+					offset: deviation.offset(),
+					delta: height - measuredHeight,
+				};
 			measuredHeight = height;
 			setHeaderHeight(height);
 		};
@@ -197,9 +196,8 @@ export function AgentChatVirtualTimeline({
 		},
 		paddingStart: 10 + headerHeight,
 		anchorTo: "end",
-		followOnAppend: true,
 		scrollEndThreshold: 70,
-		observeElementRect: observeChatViewport,
+		observeElementRect: observeChatViewport(endFollow),
 		observeElementOffset: (instance, callback) => {
 			const element = instance.scrollElement;
 			const input = () => deviation.input();
@@ -209,9 +207,13 @@ export function AgentChatVirtualTimeline({
 				instance,
 				(offset, scrolling) => {
 					// display:none can report zero without changing the saved native offset.
-					if (!instance.scrollElement?.offsetHeight)
+					if (!instance.scrollElement?.offsetHeight) {
 						callback(instance.scrollOffset ?? 0, false);
-					else callback(deviation.scrolled(offset, scrolling), scrolling);
+						return;
+					}
+					callback(deviation.scrolled(offset, scrolling), scrolling);
+					// The settle report only repeats the last scroll.
+					if (scrolling) endFollow.scrolled(offset, instance.isAtEnd());
 				},
 			);
 			return () => {
@@ -249,10 +251,7 @@ export function AgentChatVirtualTimeline({
 		const adjustment = headerAdjustment.current;
 		headerAdjustment.current = null;
 		if (!adjustment) return;
-		if (
-			adjustment.atEnd ||
-			isAtDomEnd(scrollRef.current, virtualizer.options.scrollEndThreshold)
-		) {
+		if (endFollow.following) {
 			deviation.scrollTo(
 				Math.max(
 					0,
@@ -265,6 +264,18 @@ export function AgentChatVirtualTimeline({
 			);
 		}
 	}, [headerHeight, virtualizer, deviation]);
+
+	// A new last row moves a following view to the end. It can replace rows
+	// rather than add to them (a turn's progress line gives way to its
+	// message), so following keys on the last row and not on the count.
+	const tailKey = items[items.length - 1]?.key;
+	const shownTail = useRef(tailKey);
+	useLayoutEffect(() => {
+		if (shownTail.current === tailKey) return;
+		shownTail.current = tailKey;
+		if (endFollow.following && scrollRef.current?.offsetHeight)
+			virtualizer.scrollToEnd();
+	}, [tailKey, virtualizer, endFollow]);
 
 	return (
 		<div
@@ -325,6 +336,7 @@ export function AgentChatVirtualTimeline({
 						label={t("agents.chat.scrollToLatest")}
 						onClick={() => {
 							deviation.release();
+							endFollow.follow();
 							virtualizer.scrollToEnd();
 						}}
 					/>
