@@ -425,15 +425,17 @@ queue, and manual dispatches.
 Documentation-only changes run change classification and documentation checks;
 code suites are skipped. Code, dependency and CI changes, uncertain comparisons,
 and manual dispatches run the complete public checks, except that the Hmux job
-runs only when Hmux or the terminal-state protocol is affected, the app core job
-only when the app core is affected, the desktop job only when `src-tauri` or
+runs only when Hmux, a crate it links or the terminal-state protocol is affected,
+the app core job only when the app core or a crate it links is affected, the desktop job only when `src-tauri` or
 a crate it links or tests against is affected, the relay job only when the
 relay or the shared protocol it routes is affected, and the shared-protocol job
 only when that protocol, the hub client, the team scenarios or a crate they
 build is affected. Shared inputs, CI changes, uncertain comparisons and manual
 dispatches select all five. A change that selects no job on a hosted macOS
 runner, such as a frontend change, waits for none. The existing
-[scope classifier](scripts/lib/push-gate-scope.mjs) owns path classification.
+[scope classifier](scripts/lib/push-gate-scope.mjs) owns path classification, and
+a test holds it to each Rust job's `Cargo.lock`: when a job starts to link another
+crate of this repository, give that crate's path the job's scope there.
 
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation

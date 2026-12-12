@@ -996,7 +996,7 @@ describe("public CI change planning", () => {
     ["hmux/crates/hmux-ssh-transport/src/lib.rs", { runHmuxChecks: true, runAppChecks: false, runDesktopChecks: true, runRelayChecks: false }],
     ["hmux/xtask/terminal-state-protocol-codegen/src/main.rs", { runHmuxChecks: true, runAppChecks: false, runDesktopChecks: false, runRelayChecks: false }],
     ["src/contracts/terminalStateProtocol.ts", { runHmuxChecks: true, runAppChecks: false, runDesktopChecks: false, runRelayChecks: false }],
-    ["crates/hebbian-process-sampler/src/lib.rs", { runHmuxChecks: true, runAppChecks: false, runDesktopChecks: true, runRelayChecks: false }],
+    ["crates/hebbian-process-sampler/src/lib.rs", { runHmuxChecks: true, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["crates/hebbian-process-sampler/agent-provider/src/lib.rs", { runHmuxChecks: true, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["crates/dure-app/src/lib.rs", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
     ["crates/dure-app/source-control/src/lib.rs", { runHmuxChecks: true, runAppChecks: true, runDesktopChecks: true, runRelayChecks: false }],
@@ -1009,7 +1009,7 @@ describe("public CI change planning", () => {
     ["crates/dure-relay/src/lib.rs", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: true }],
     ["crates/dure-relay/Cargo.lock", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: true }],
     ["src/app.ts", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: false, runRelayChecks: false }],
-    ["crates/dure-hub-protocol/src/lib.rs", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: true }],
+    ["crates/dure-hub-protocol/src/lib.rs", { runHmuxChecks: true, runAppChecks: true, runDesktopChecks: true, runRelayChecks: true }],
     ["mobile/src/App.tsx", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: false, runRelayChecks: false }],
     ["mobile/src-tauri/src/lib.rs", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: false, runRelayChecks: false }],
     [".github/workflows/public-repository.yml", { runHmuxChecks: true, runAppChecks: true, runDesktopChecks: true, runRelayChecks: true }],
@@ -1214,15 +1214,30 @@ describe("public CI change planning", () => {
   });
 });
 
-describe("shared protocol job inputs", () => {
-  const sharedProtocol = workflow.jobs["shared-protocol"];
-  const manifests = [
-    ...new Set(
-      sharedProtocol.steps.flatMap((step) =>
-        [...(step.run ?? "").matchAll(/--manifest-path (\S+)/g)].map(([, manifest]) => manifest),
-      ),
-    ),
+describe("Rust job inputs", () => {
+  const packageScripts = JSON.parse(readFileSync(resolve(repositoryRoot, "package.json"), "utf8")).scripts;
+  // A command, then the commands of every package script it runs.
+  const commandsOf = (command, seen = new Set()) => [
+    command,
+    ...[...command.matchAll(/\bpnpm ([\w:.-]+)/g)].flatMap(([, name]) => {
+      if (!packageScripts[name] || seen.has(name)) return [];
+      return commandsOf(packageScripts[name], seen.add(name));
+    }),
   ];
+  // Each Rust job's plan key, the cargo commands it runs and the manifests those name.
+  const rustJobs = Object.keys(RUST_JOB_SCOPES).map((key) => {
+    const output = key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+    const [name, job] = Object.entries(workflow.jobs).find(([, { if: condition }]) =>
+      condition?.includes(`needs.plan.outputs.${output} ==`),
+    );
+    const cargo = job.steps
+      .flatMap((step) => commandsOf(step.run ?? ""))
+      .flatMap((command) => command.split("&&"))
+      .filter((command) => /\bcargo (?:\+\S+ )?(?:build|check|clippy|run|test)\b/.test(command));
+    const manifests = [...new Set(cargo.flatMap((command) => command.match(/--manifest-path (\S+)/)?.[1] ?? []))].sort();
+    return { key, name, job, cargo, manifests };
+  });
+
   const trackedFiles = (root) =>
     execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
       env: withoutLocalGitOverrides(),
@@ -1231,16 +1246,21 @@ describe("shared protocol job inputs", () => {
     })
       .split("\0")
       .filter((path) => path && existsSync(join(root, path)));
+  // Test code a dependent crate is built without: test files, and the test module
+  // a source file ends with.
+  const TEST_MODULE = /\/(?:tests|\w+_tests)(?:\.rs$|\/)/;
+  const INLINE_TESTS = /^#\[cfg\(test\)\]\n(?:#\[.*\n)*(?:pub(?:\(\w+\))? )?mod \w+ \{[\s\S]*$/m;
+  const COMPILED = /(?:\binclude(?:_str|_bytes)?!\s*\(|#\[\s*path\s*=)\s*r?#*"([^"]+)"/g;
 
   // The repository's own files a build of `manifest` reads. Its lockfile lists
   // every crate it compiles, however the manifest names it (a target or build
   // dependency, an inherited or a patched one), the repository's own without a
-  // source; the job's --locked fails on a lockfile that misses one. Files a
-  // crate compiles in or opens from outside its folder are read from its source:
-  // include macros, #[path] modules, and in a file that uses CARGO_MANIFEST_DIR
-  // every other literal with "..", taken from the crate's folder. One that does
-  // not name a tracked file by itself is `unresolved`, since no path can then
-  // stand for it.
+  // source; the job's --locked fails on a lockfile that misses one. A crate in
+  // the manifest's own folder is built with its tests, any other without.
+  // `compiled` are the files those sources compile in (include macros, #[path]
+  // modules), `opened` what else a file that uses CARGO_MANIFEST_DIR names
+  // outside its crate with "..", taken from the crate's folder. A path that is
+  // no tracked file is listed under `unresolved` or `unresolvedOpened`.
   function repositoryInputs(root, manifest) {
     const files = trackedFiles(root);
     const read = (path) => readFileSync(join(root, path), "utf8");
@@ -1249,69 +1269,102 @@ describe("shared protocol job inputs", () => {
       const name = parseToml(read(path)).package?.name;
       if (name) crateFolders.set(name, [...(crateFolders.get(name) ?? []), posix.dirname(path)]);
     }
-    const lock = posix.join(posix.dirname(manifest), "Cargo.lock");
+    const workspace = posix.dirname(manifest);
+    const lock = posix.join(workspace, "Cargo.lock");
     const folders = parseToml(read(lock))
       .package.filter((entry) => !entry.source)
       .map(({ name }) => {
         expect(crateFolders.get(name), `the folder of crate ${name}`).toHaveLength(1);
         return crateFolders.get(name)[0];
       });
-    const outside = [];
-    const unresolved = [];
+    const found = { crates: folders, inputs: [lock], compiled: [], opened: [], unresolved: [], unresolvedOpened: [] };
     for (const folder of folders) {
-      for (const path of files.filter((path) => path.startsWith(`${folder}/`) && path.endsWith(".rs"))) {
-        const source = read(path);
-        const COMPILED = /(?:\binclude(?:_str|_bytes)?!\s*\(|#\[\s*path\s*=)\s*r?#*"([^"]+)"/g;
-        const reads = [...source.matchAll(COMPILED)].map(([, target]) => posix.join(posix.dirname(path), target));
-        if (source.includes("CARGO_MANIFEST_DIR")) {
-          const rest = source.replaceAll(COMPILED, "");
-          for (const [, part] of rest.matchAll(/"((?:[^"\n]*\/)?\.\.(?:\/[^"\n]*)?)"/g)) {
-            // A formatted path starts wherever its arguments say.
-            reads.push(part.includes("{") ? part : posix.join(folder, part));
-          }
-          if (/CARGO_MANIFEST_DIR"\s*\)[^;]*\.parent\(\)/.test(rest)) reads.push(posix.dirname(folder));
+      const own = folder === workspace || folder.startsWith(`${workspace}/`);
+      // A crate inside another one's folder is listed by itself.
+      const nested = [...crateFolders.values()].flat().filter((other) => other.startsWith(`${folder}/`));
+      const sources = files.filter(
+        (path) =>
+          path.startsWith(`${folder}/`) &&
+          path.endsWith(".rs") &&
+          !nested.some((other) => path.startsWith(`${other}/`)) &&
+          (own || path === `${folder}/build.rs` || (path.startsWith(`${folder}/src/`) && !TEST_MODULE.test(path))),
+      );
+      found.inputs.push(`${folder}/Cargo.toml`, ...sources);
+      for (const path of sources) {
+        const source = own ? read(path) : read(path).replace(INLINE_TESTS, "");
+        const sort = (target, known, unknown) => {
+          if (files.includes(target)) known.push(target);
+          // A missing file of the crate itself fails its build, or is only the
+          // text of a source file the crate generates.
+          else if (!target.startsWith(`${folder}/`)) unknown.push(`${path}: ${target}`);
+        };
+        for (const [, target] of source.matchAll(COMPILED)) {
+          sort(posix.join(posix.dirname(path), target), found.compiled, found.unresolved);
         }
-        for (const target of reads) {
-          if (target.startsWith(`${folder}/`)) continue;
-          if (files.includes(target)) outside.push(target);
-          else unresolved.push(`${path}: ${target}`);
+        if (!source.includes("CARGO_MANIFEST_DIR")) continue;
+        const rest = source.replaceAll(COMPILED, "");
+        for (const [, part] of rest.matchAll(/"((?:[^"\n]*\/)?\.\.(?:\/[^"\n]*)?)"/g)) {
+          // A formatted path starts wherever its arguments say.
+          const target = part.includes("{") ? part : posix.join(folder, part);
+          if (!target.startsWith(`${folder}/`)) sort(target, found.opened, found.unresolvedOpened);
+        }
+        if (/CARGO_MANIFEST_DIR"\s*\)[^;]*\.parent\(\)/.test(rest)) {
+          found.unresolvedOpened.push(`${path}: ${posix.dirname(folder)}`);
         }
       }
     }
-    return {
-      inputs: [lock, ...folders.flatMap((folder) => [`${folder}/Cargo.toml`, `${folder}/src/lib.rs`]), ...outside],
-      unresolved,
-    };
+    return found;
   }
-  const unselected = (paths) =>
-    paths.filter(
-      (path) => !RUST_JOB_SCOPES.runSharedProtocolChecks.some((scope) => classifyChangedPaths([path]).includes(scope)),
+  const unselected = (key, paths) =>
+    [...new Set(paths)].filter(
+      (path) => !RUST_JOB_SCOPES[key].some((scope) => classifyChangedPaths([path]).includes(scope)),
     );
 
-  it("runs for a change in any crate it builds or any file those crates read", () => {
-    expect(manifests.sort()).toEqual([
-      "crates/dure-hub-client/Cargo.toml",
-      "crates/dure-hub-protocol/Cargo.toml",
-      "crates/dure-team-qa/Cargo.toml",
-    ]);
-    const read = manifests.map((manifest) => repositoryInputs(repositoryRoot, manifest));
-    const inputs = read.flatMap(({ inputs }) => inputs);
-    expect(inputs).toContain("crates/dure-relay/src/lib.rs");
-    // A path listed here leaves its crate's folder without naming one file. Name
-    // the file in a single join or include, so this test can check it.
-    expect(read.flatMap(({ unresolved }) => unresolved)).toEqual([]);
-    // A path listed here is an input of the job that scripts/lib/push-gate-scope.mjs
-    // gives none of the job's scopes: a change there would skip the job.
-    expect(unselected([...new Set(inputs)])).toEqual([]);
+  it.each(rustJobs)("runs $name for a change in any crate it builds or any file those crates compile in", ({ key, manifests }) => {
+    expect(manifests.length).toBeGreaterThan(0);
+    for (const manifest of manifests) {
+      const { inputs, compiled, unresolved } = repositoryInputs(repositoryRoot, manifest);
+      expect(inputs.length).toBeGreaterThan(2);
+      expect(unresolved).toEqual([]);
+      // A path listed here is an input of the job that scripts/lib/push-gate-scope.mjs
+      // gives none of the job's scopes: a change there would skip the job.
+      expect(unselected(key, [...inputs, ...compiled]), manifest).toEqual([]);
+    }
+  });
+
+  it("knows which crates each job builds", () => {
+    const crates = Object.fromEntries(
+      rustJobs.map(({ key, manifests }) => [
+        key,
+        manifests.flatMap((manifest) => repositoryInputs(repositoryRoot, manifest).crates),
+      ]),
+    );
+    expect(crates.runSharedProtocolChecks).toContain("crates/dure-relay");
+    expect(crates.runHmuxChecks).toContain("crates/dure-hub-protocol");
+    expect(crates.runAppChecks).toContain("hmux/crates/hmux-local-platform");
+    expect(crates.runDesktopChecks).toContain("crates/dure-hub-client");
+    expect(crates.runRelayChecks).toContain("crates/dure-hub-protocol");
+  });
+
+  it("runs the shared protocol job for every file its crates open while they run, too", () => {
+    const { key, manifests } = rustJobs.find(({ name }) => name === "shared-protocol");
+    for (const manifest of manifests) {
+      const { opened, unresolvedOpened } = repositoryInputs(repositoryRoot, manifest);
+      // A path listed here leaves its crate's folder without naming one file.
+      // Name the file in a single join, so this test can check it.
+      expect(unresolvedOpened).toEqual([]);
+      expect(unselected(key, opened)).toEqual([]);
+    }
   });
 
   it("builds only from the manifests and lockfiles those inputs are read from", () => {
-    const builds = sharedProtocol.steps.filter(({ run }) => /\bcargo\b/.test(run ?? ""));
-    expect(builds.length).toBeGreaterThan(0);
-    for (const step of builds) {
-      expect(step.run).toContain(" --manifest-path crates/");
-      expect(step["working-directory"]).toBeUndefined();
-      if (!step.run.startsWith("cargo fmt ")) expect(step.run).toContain(" --locked ");
+    for (const { name, job, cargo } of rustJobs) {
+      expect(cargo.length, name).toBeGreaterThan(0);
+      for (const command of cargo) {
+        expect(command, name).toMatch(/ --manifest-path \S+/);
+        expect(command, name).toContain(" --locked ");
+      }
+      for (const step of job.steps) expect(step["working-directory"], name).toBeUndefined();
     }
   });
 
@@ -1323,49 +1376,71 @@ describe("shared protocol job inputs", () => {
     };
     crate("crates/dure-hub-client", "dure-hub-client", '[target."cfg(unix)".build-dependencies]\nnew = { path = "../new" }\n');
     crate("crates/new", "new");
+    crate("crates/new/inner", "inner");
     crate("crates/unrelated", "unrelated");
+    // The job builds a linked crate without its tests.
+    write("crates/new/tests/support.rs", 'include!("../../unrelated/src/lib.rs");\n');
+    write("crates/new/src/wire_tests.rs", 'include!("../../unrelated/src/lib.rs");\n');
+    write(
+      "crates/new/src/lib.rs",
+      'include!("../../elsewhere/linked.rs");\n#[cfg(test)]\nmod tests {\n    include!("../../unrelated/src/lib.rs");\n}\n',
+    );
+    write("crates/new/build.rs", 'include!("../elsewhere/build.rs");\n');
     write(
       "crates/dure-hub-client/Cargo.lock",
       '[[package]]\nname = "dure-hub-client"\n[[package]]\nname = "new"\n[[package]]\nname = "serde"\nsource = "registry"\n',
     );
+    const vectors = "crates/dure-hub-client/tests/vectors.rs";
     write(
-      "crates/dure-hub-client/tests/vectors.rs",
+      vectors,
       'const A: &str = include_str!("../../elsewhere/testdata/a.json");\n' +
         'fn b() { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../elsewhere/b.json"); }\n' +
         '#[path = "../../elsewhere/support.rs"]\nmod support;\n' +
         'const OWN: &str = include_str!("own.json");\n' +
         'fn own() { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/own.json"); }\n',
     );
-    for (const path of ["testdata/a.json", "b.json", "support.rs"]) write(`crates/elsewhere/${path}`);
-    const found = repositoryInputs(cwd, "crates/dure-hub-client/Cargo.toml");
-    expect(found.unresolved).toEqual([]);
-    expect(found.inputs).toEqual([
-      "crates/dure-hub-client/Cargo.lock",
-      "crates/dure-hub-client/Cargo.toml",
-      "crates/dure-hub-client/src/lib.rs",
-      "crates/new/Cargo.toml",
-      "crates/new/src/lib.rs",
-      "crates/elsewhere/testdata/a.json",
-      "crates/elsewhere/support.rs",
-      "crates/elsewhere/b.json",
-    ]);
+    for (const path of ["testdata/a.json", "b.json", "support.rs", "build.rs", "linked.rs"]) write(`crates/elsewhere/${path}`);
+    write("crates/dure-hub-client/tests/own.json");
+    const inputs = () => repositoryInputs(cwd, "crates/dure-hub-client/Cargo.toml");
+    expect(inputs()).toEqual({
+      crates: ["crates/dure-hub-client", "crates/new"],
+      inputs: [
+        "crates/dure-hub-client/Cargo.lock",
+        "crates/dure-hub-client/Cargo.toml",
+        "crates/dure-hub-client/src/lib.rs",
+        vectors,
+        "crates/new/Cargo.toml",
+        "crates/new/build.rs",
+        "crates/new/src/lib.rs",
+      ],
+      compiled: [
+        "crates/elsewhere/testdata/a.json",
+        "crates/elsewhere/support.rs",
+        "crates/dure-hub-client/tests/own.json",
+        "crates/elsewhere/build.rs",
+        "crates/elsewhere/linked.rs",
+      ],
+      opened: ["crates/elsewhere/b.json"],
+      unresolved: [],
+      unresolvedOpened: [],
+    });
     // Each of these reaches files this test could not name.
-    for (const source of [
-      'fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join("crates/elsewhere/b.json"); }',
-      'fn a() { let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."); root.join("README.md"); }',
-      'fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("elsewhere/b.json"); }',
-      'fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("../../elsewhere/b.json"); }',
-      'fn a() { let root = env!("CARGO_MANIFEST_DIR"); format!("{root}/../elsewhere/b.json"); }',
-      'include!("../../elsewhere/not-tracked.rs");',
-      'const A: &str = include_str!(r"../../elsewhere/not-tracked.txt");',
+    for (const [list, source] of [
+      ["unresolvedOpened", 'fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join("crates/elsewhere/b.json"); }'],
+      ["unresolvedOpened", 'fn a() { let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."); root.join("README.md"); }'],
+      ["unresolvedOpened", 'fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("elsewhere/b.json"); }'],
+      ["unresolvedOpened", 'fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("../../elsewhere/b.json"); }'],
+      ["unresolvedOpened", 'fn a() { let root = env!("CARGO_MANIFEST_DIR"); format!("{root}/../elsewhere/b.json"); }'],
+      ["unresolved", 'include!("../../elsewhere/not-tracked.rs");'],
+      ["unresolved", 'const A: &str = include_str!(r"../../elsewhere/not-tracked.txt");'],
     ]) {
-      write("crates/dure-hub-client/tests/vectors.rs", source);
-      expect(repositoryInputs(cwd, "crates/dure-hub-client/Cargo.toml").unresolved, source).toHaveLength(1);
+      write(vectors, source);
+      expect(inputs()[list], source).toHaveLength(1);
     }
     // A folder the classifier knows, but not as an input of this job.
-    expect(unselected(["crates/dure-feedback-intake/src/lib.rs", "crates/dure-relay/src/lib.rs"])).toEqual([
-      "crates/dure-feedback-intake/src/lib.rs",
-    ]);
+    expect(
+      unselected("runSharedProtocolChecks", ["crates/dure-feedback-intake/src/lib.rs", "crates/dure-relay/src/lib.rs"]),
+    ).toEqual(["crates/dure-feedback-intake/src/lib.rs"]);
   });
 });
 

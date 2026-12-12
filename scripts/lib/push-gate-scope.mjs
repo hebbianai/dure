@@ -79,6 +79,13 @@ const TOOLING_FRONTEND_CONSUMER_PATHS = new Set([
   "src/qa.ts",
 ]);
 const QA_TOOLING_PREFIXES = ["scripts/qa/", "src/qa/"];
+// Files outside crates/dure-app that its tests compile in.
+const APP_CORE_TEST_FIXTURES_IN_QA = new Set([
+  "scripts/qa/fixtures/claude-background-work.json",
+]);
+const APP_CORE_TEST_SOURCES_IN_DESKTOP = new Set([
+  "src-tauri/src/plugin_bundled_package/slack.rs",
+]);
 const QA_TOOLING_PATHS = new Set([
   "src/lib/qa/qaHarnessGlobals.ts",
   "src/qa.ts",
@@ -221,24 +228,20 @@ const HMUX_LINKED_DURE_APP_PREFIXES = [
 ];
 
 // The control plane, session runtime and phone hub in crates/dure-app link
-// these Hmux crates by path, so their changes also need the app core gate.
+// these Hmux crates by path, directly or through one another, so their changes
+// also need the app core gate. hmux/protocol/ is compiled into
+// hmux-runtime-contract.
 const DURE_APP_HMUX_PREFIXES = [
   "hmux/crates/hmux-client/",
   "hmux/crates/hmux-host/",
+  "hmux/crates/hmux-local-platform/",
   "hmux/crates/hmux-runtime-contract/",
   "hmux/crates/hmux-session-protocol/",
+  "hmux/protocol/",
 ];
-const HMUX_MOBILE_COMPAT_PREFIXES = [
-  "hmux/crates/hmux-client/",
-  "hmux/crates/hmux-host/",
-  "hmux/crates/hmux-runtime-contract/",
-  "hmux/crates/hmux-ssh-transport/",
-];
-
-const HMUX_DESKTOP_CONSUMER_PREFIXES = [
-  "hmux/crates/hmux-client/",
-  "hmux/crates/hmux-host/",
-  "hmux/crates/hmux-runtime-contract/",
+// The desktop and the phone link the same ones, and both dial SSH.
+const HMUX_DESKTOP_AND_MOBILE_PREFIXES = [
+  ...DURE_APP_HMUX_PREFIXES,
   "hmux/crates/hmux-ssh-transport/",
 ];
 
@@ -323,6 +326,7 @@ function scopesForKnownPath(path) {
     )
   ) {
     return [
+      "app-core",
       "terminal-state-protocol",
       "hmux-core",
       "hmux-mobile-compat",
@@ -369,6 +373,7 @@ function scopesForKnownPath(path) {
     return ["script-tests"];
   }
   if (QA_TOOLING_PATHS.has(path)) return ["qa-tooling"];
+  if (APP_CORE_TEST_FIXTURES_IN_QA.has(path)) return ["app-core", "qa-tooling"];
   if (QA_TOOLING_PREFIXES.some((prefix) => path.startsWith(prefix))) {
     return isScriptTestOpaqueResourcePath(path)
       ? ["qa-tooling", "script-tests"]
@@ -427,40 +432,41 @@ function scopesForKnownPath(path) {
     return scopes;
   }
   if (path.startsWith("crates/hebbian-bounded-process/")) {
-    return [
-      "desktop",
-      "hmux-core",
-          "process",
-      "sampler",
-    ];
+    return ["app-core", "desktop", "hmux-core", "process", "sampler"];
   }
   // The sampler's executable table and the frontend provider catalog are
   // both held to this vector, so it gates the two tests that read it.
   if (path.startsWith("crates/hebbian-process-sampler/testdata/")) {
     return ["frontend", "sampler"];
   }
-  // The agent provider identity is also linked by hmux-session-protocol, so
-  // its consumers in crates/dure-app are gated with the sampler's.
-  if (path.startsWith("crates/hebbian-process-sampler/agent-provider/")) {
-    return ["app-core", "desktop", "hmux-core", "sampler"];
-  }
+  // The control plane reads the machine's process census with the sampler, and
+  // hmux-session-protocol re-exports its agent provider identity.
   if (path.startsWith("crates/hebbian-process-sampler/")) {
-    return ["desktop", "hmux-core", "sampler"];
+    return ["app-core", "desktop", "hmux-core", "sampler"];
   }
   // The phone and the hub both link this, and it is the only definition of the
   // bytes between them — so a change here has to gate both consumers, not just
   // its own tests: the hub (crates/dure-app/phone-hub), the desktop that
   // hosts it, the shared hub client, and the team scenarios that speak it from
-  // both ends. It does not reach hmux: the crate deliberately depends on
-  // nothing from that workspace.
+  // both ends. `hmux mobile-gateway` answers the phone over SSH in the same
+  // words, so Hmux links it too, although the crate depends on nothing there.
   if (path.startsWith("crates/dure-hub-protocol/")) {
-    return ["app-core", "desktop", "hub-client", "hub-protocol", "mobile-rust", "relay", "team-qa"];
+    return [
+      "app-core",
+      "desktop",
+      "hmux-core",
+      "hub-client",
+      "hub-protocol",
+      "mobile-rust",
+      "relay",
+      "team-qa",
+    ];
   }
-  // No product links the hub client yet. The team scenarios do, and the phone
-  // hub takes it as a *dev*-dependency, to test its team gate with the client a
-  // member's app uses. Each crate that links it adds its gate here.
+  // The desktop joins a team space through the hub client. The team scenarios
+  // link it as well, and the phone hub takes it as a *dev*-dependency, to test
+  // its team gate with the client a member's app uses.
   if (path.startsWith("crates/dure-hub-client/")) {
-    return ["app-core", "hub-client", "team-qa"];
+    return ["app-core", "desktop", "hub-client", "team-qa"];
   }
   // QA only: no product and no other crate links the team scenarios.
   if (path.startsWith("crates/dure-team-qa/")) {
@@ -484,6 +490,7 @@ function scopesForKnownPath(path) {
     return ["feedback"];
   }
 
+  if (APP_CORE_TEST_SOURCES_IN_DESKTOP.has(path)) return ["app-core", "desktop"];
   if (path.startsWith("src-tauri/")) return ["desktop"];
 
   if (path.startsWith("mobile/src-tauri/")) return ["mobile-rust"];
@@ -502,11 +509,8 @@ function scopesForKnownPath(path) {
     }
     if (isHmuxLocalRuntimeOnlyPath(path)) {
       scopes.push("desktop");
-    } else if (HMUX_MOBILE_COMPAT_PREFIXES.some((prefix) => path.startsWith(prefix))) {
-      scopes.push("hmux-mobile-compat", "mobile-rust");
-      if (HMUX_DESKTOP_CONSUMER_PREFIXES.some((prefix) => path.startsWith(prefix))) {
-        scopes.push("desktop");
-      }
+    } else if (HMUX_DESKTOP_AND_MOBILE_PREFIXES.some((prefix) => path.startsWith(prefix))) {
+      scopes.push("desktop", "hmux-mobile-compat", "mobile-rust");
     } else if (path === "hmux/Cargo.toml" || path === "hmux/Cargo.lock") {
       // The mobile negative build shares the Hmux workspace dependency graph.
       scopes.push("desktop", "hmux-mobile-compat", "mobile-rust");

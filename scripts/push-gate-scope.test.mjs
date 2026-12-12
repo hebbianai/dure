@@ -67,6 +67,7 @@ describe("push-gate-scope", () => {
       "hmux/crates/terminal-state-protocol/src/generated.rs",
     ]) {
       expect(classifyChangedPaths([path]), path).toEqual([
+        "app-core",
         "desktop",
         "hmux-core",
         "hmux-mobile-compat",
@@ -131,21 +132,20 @@ describe("push-gate-scope", () => {
       ]);
     }
     expect(classifyChangedPaths(["crates/hebbian-bounded-process/src/lib.rs"])).toEqual([
+      "app-core",
       "desktop",
       "hmux-core",
       "process",
       "sampler",
     ]);
-    expect(classifyChangedPaths(["crates/hebbian-process-sampler/src/lib.rs"])).toEqual([
-      "desktop",
-      "hmux-core",
-      "sampler",
-    ]);
-    // hmux-session-protocol re-exports the provider identity, and
-    // crates/dure-app links that protocol.
-    expect(
-      classifyChangedPaths(["crates/hebbian-process-sampler/agent-provider/src/lib.rs"]),
-    ).toEqual(["app-core", "desktop", "hmux-core", "sampler"]);
+    // The control plane links the sampler, and hmux-session-protocol re-exports
+    // its provider identity.
+    for (const path of [
+      "crates/hebbian-process-sampler/src/lib.rs",
+      "crates/hebbian-process-sampler/agent-provider/src/lib.rs",
+    ]) {
+      expect(classifyChangedPaths([path]), path).toEqual(["app-core", "desktop", "hmux-core", "sampler"]);
+    }
     // The sampler and the frontend provider catalog read one executable vector.
     expect(
       classifyChangedPaths(["crates/hebbian-process-sampler/testdata/agent-executables-v1.json"]),
@@ -156,9 +156,11 @@ describe("push-gate-scope", () => {
   // own tests would let a field-order change land green and fail on a desk, with
   // a phone in hand — which is the failure this crate exists to prevent.
   it("gates the hub protocol through both the phone and the laptop that link it", () => {
+    // `hmux mobile-gateway` speaks it over SSH, so Hmux links it as well.
     expect(classifyChangedPaths(["crates/dure-hub-protocol/src/offer.rs"])).toEqual([
       "app-core",
       "desktop",
+      "hmux-core",
       "hub-client",
       "hub-protocol",
       "mobile-rust",
@@ -169,7 +171,7 @@ describe("push-gate-scope", () => {
 
   it("gates the hub client through its own suite and those that test with it", () => {
     for (const path of ["crates/dure-hub-client/src/lib.rs", "crates/dure-hub-client/Cargo.lock"]) {
-      expect(classifyChangedPaths([path])).toEqual(["app-core", "hub-client", "team-qa"]);
+      expect(classifyChangedPaths([path])).toEqual(["app-core", "desktop", "hub-client", "team-qa"]);
     }
   });
 
@@ -210,12 +212,15 @@ describe("push-gate-scope", () => {
     ).toEqual(["feedback"]);
   });
 
-  // It depends on nothing from the hmux workspace, deliberately: a phone build
-  // links it, and hmux carries the local-runtime world.
-  it("does not pull hmux gates into a hub protocol change", () => {
-    expect(classifyChangedPaths(["crates/dure-hub-protocol/Cargo.toml"])).not.toContain(
-      "hmux-core",
-    );
+  it("gates files that app core tests compile in from another folder", () => {
+    expect(classifyChangedPaths(["scripts/qa/fixtures/claude-background-work.json"])).toEqual([
+      "app-core",
+      "qa-tooling",
+    ]);
+    expect(classifyChangedPaths(["src-tauri/src/plugin_bundled_package/slack.rs"])).toEqual([
+      "app-core",
+      "desktop",
+    ]);
   });
 
   it("gates the generated Dure app contract only through its exact consumers", () => {
@@ -375,7 +380,10 @@ describe("push-gate-scope", () => {
     for (const path of [
       "hmux/crates/hmux-client/src/connection.rs",
       "hmux/crates/hmux-host/src/local_protocol/wire_frame.rs",
+      "hmux/crates/hmux-local-platform/src/lib.rs",
       "hmux/crates/hmux-runtime-contract/src/lib.rs",
+      "hmux/crates/hmux-session-protocol/src/lib.rs",
+      "hmux/protocol/standalone-create-operation-v1.json",
     ]) {
       // crates/dure-app links these crates, so app core is gated too.
       expect(classifyChangedPaths([path])).toEqual([
