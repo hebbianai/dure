@@ -124,13 +124,14 @@ function commitPresentation(
 	facts: HmuxPaneHealthFacts,
 ): void {
 	const health = effectiveHealth(facts);
-	const previous = paneHealth.get(paneHealthId)?.presentation;
 	if (!health) {
+		const presented = paneHealth.get(paneHealthId)?.presentation;
 		if (facts.recovery) paneHealth.set(paneHealthId, facts);
 		else paneHealth.delete(paneHealthId);
-		if (previous) notifyPresentation(paneHealthId);
+		if (presented) notifyPresentation(paneHealthId);
 		return;
 	}
+	const previous = paneHealth.get(paneHealthId)?.presentation;
 	const next = projectPresentation(health);
 	const unchanged = previous !== undefined && sameHmuxPaneHealth(previous, next);
 	paneHealth.set(paneHealthId, {
