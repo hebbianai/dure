@@ -49,6 +49,10 @@ impl PushHttp for Service {
             .as_str()
             .unwrap()
             .to_string();
+        // Asked after a 403 whether it still takes the phone: it does.
+        if message["event"].is_null() {
+            return Ok(Answer::from(200));
+        }
         let event = message["event"]["eventId"].as_str().unwrap().to_string();
         let gate = self.gate.lock().unwrap().clone();
         if let Some((arrived, release)) = gate {
@@ -106,7 +110,10 @@ impl Hub {
             language: PushLanguage::En,
         };
         self.registry
-            .set_push(&device.token, Some(subscription))
+            .set_push(&device.token, Some(subscription.clone()))
+            .unwrap();
+        self.registry
+            .note_registration(&device.device_id, &subscription, true)
             .unwrap();
     }
 
@@ -590,6 +597,68 @@ async fn no_push_service_is_final() {
         hub.raise(&owner, finished("1")).await,
         Raised::Failed(_)
     ));
+    assert_eq!(hub.raise(&owner, finished("1")).await, Raised::AlreadySent);
+    assert_eq!(hub.service.take(), []);
+}
+
+/// A phone the push service has not taken is sent nothing, and the others are
+/// sent theirs once. It is told what is still open once it is taken.
+#[tokio::test]
+async fn a_phone_the_service_has_not_taken_is_told_once_it_is() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    hub.phone("bb");
+    let phone = hub.registry.load().unwrap().remove(1);
+    let subscription = phone.push.clone().unwrap();
+    let taken = |taken: bool| {
+        hub.registry
+            .note_registration(&phone.device_id, &subscription, taken)
+            .unwrap();
+    };
+    let owner = hub.owner();
+    taken(false);
+    let wait = approval("attention-1");
+    assert!(matches!(
+        hub.raise(&owner, wait.clone()).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(hub.service.take(), [sent("aa", &wait)]);
+    hub.later(Duration::from_secs(5));
+    assert!(matches!(
+        hub.raise(&owner, wait.clone()).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(hub.service.take(), []);
+    taken(true);
+    hub.later(Duration::from_secs(10));
+    assert_eq!(
+        hub.raise(&owner, wait.clone()).await,
+        Raised::Sent { phones: 1 }
+    );
+    assert_eq!(hub.service.take(), [sent("bb", &wait)]);
+    assert_eq!(hub.raise(&owner, wait).await, Raised::AlreadySent);
+}
+
+/// A finished turn no phone could be sent is no news once it is old.
+#[tokio::test]
+async fn a_phone_taken_late_is_not_told_an_old_turn() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let phone = hub.registry.load().unwrap().remove(0);
+    let subscription = phone.push.clone().unwrap();
+    let taken = |taken: bool| {
+        hub.registry
+            .note_registration(&phone.device_id, &subscription, taken)
+            .unwrap();
+    };
+    let owner = hub.owner();
+    taken(false);
+    assert!(matches!(
+        hub.raise(&owner, finished("1")).await,
+        Raised::Failed(_)
+    ));
+    hub.later(Duration::from_secs(5 * 60));
+    taken(true);
     assert_eq!(hub.raise(&owner, finished("1")).await, Raised::AlreadySent);
     assert_eq!(hub.service.take(), []);
 }

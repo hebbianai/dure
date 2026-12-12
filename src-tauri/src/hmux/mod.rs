@@ -30,10 +30,10 @@ mod runtime;
 mod runtime_install_health;
 mod standalone_creation;
 pub(crate) mod structured_terminal;
+pub(crate) mod wire;
 
 pub(crate) use standalone_creation::AppStandaloneCreateRequest;
 
-pub use managed_create::ManagedCreateSummary;
 pub(crate) use managed_create::ManagedCreateLaunch;
 pub use conversion::{SessionConversionReceipt, SessionConversionRequest};
 pub use conversation::{
@@ -41,15 +41,27 @@ pub use conversation::{
 };
 pub(crate) use crate::hmux_exact_termination::ExactSessionTerminationReceipt;
 pub use managed_shell::{ManagedShellPromotionRequest, ManagedShellPromotionSummary};
-pub use retirement::{
-    PaneAttachmentStatus, PaneDepartureReceipt, SessionRetirementPolicySummary,
-};
 pub(crate) use observer_webview_lifecycle::{
     configure_builder as configure_observer_webview_lifecycle, ObserverWebviewBinding,
 };
 pub(crate) use runtime::resolve_runtime as resolve_runtime_executable;
 pub(crate) use product_catalog::product_discovery_root_path;
-pub(crate) use retirement::{preserved_receipt, project_receipt};
+use wire::observer::{
+    project_agent_identity, project_agent_runtime_state, project_provider_conversation_identity,
+    project_working_directory,
+};
+pub use wire::observer::{
+    ObserverAgentIdentity, ObserverAgentRuntimeState, ObserverProviderConversationIdentity,
+    ObserverWorkingDirectory,
+};
+pub(crate) use wire::retirement::{preserved_receipt, project_receipt};
+pub use wire::retirement::{PaneAttachmentStatus, PaneDepartureReceipt};
+use wire::session::{ClientSelectionKind, ProbeHealth, SessionPlatform};
+pub use wire::session::{
+    ExactSessionInspectionResult, ExactSessionTarget, ManagedCreateSummary, ManagedStopFence,
+    SessionSummary,
+};
+pub(super) use wire::validate_identifier;
 
 pub(crate) fn resolve_independent_hmux_cli() -> Result<Option<std::path::PathBuf>, String> {
     runtime::resolve_independent_cli()
@@ -59,9 +71,8 @@ use base64::Engine;
 use hmux_client::{
     evaluate_recovery_policy,
     probe_local_session, probe_local_session_exact, probe_local_session_exact_until,
-    AgentIdentityDescriptor, AgentIdentitySource, AgentProvider, CatalogCensusWorker,
-    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateDescriptor,
-    AgentRuntimeStateSource, AgentStateReportOutcome,
+    CatalogCensusWorker,
+    AgentStateReportOutcome,
     CreatedStandaloneSession, ExitedSessionRetirementMode, ExitedSessionRetirementReceipt,
     ExitedSessionRetirementTarget,
     ExactDiscoveryWorker, ExactSessionProbeResult, LocalSession, LocalSessionCatalog,
@@ -72,15 +83,13 @@ use hmux_client::{
     ObserverAttachOptions, ExecutionLocation, ExecutionLocationDescriptor, ExecutionLocationSource,
     PermissionMode,
     RecoveryDecision, RecoveryPolicyInput,
-    ProviderConversationIdentityDescriptor, ProviderConversationIdentitySource,
-    ProviderStateEnvironment,
+    ProviderConversationIdentityDescriptor, ProviderStateEnvironment,
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
     RecoveredPresentationDescriptor, ScreenSnapshotDescriptor, ScreenSnapshotProfileDescriptor,
     SessionClass, SessionDescriptor, SessionFence, SessionLifecycle, SessionProbeStatus,
     SessionSelector, StandaloneCreateRequest, StandaloneResurrectionRecipe,
     MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
     TerminalEnvironment,
-    WorkingDirectoryDescriptor, WorkingDirectorySource,
     inspect_local_sessions_exact_isolated, list_local_sessions_isolated,
     resolve_local_session_name_isolated,
 };
@@ -108,7 +117,6 @@ use hmux_client::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -159,120 +167,13 @@ pub struct ObserverRecoveredPresentation {
     pub truncated: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionSummary {
-    pub session_id: String,
-    pub session_name: Option<String>,
-    pub workspace_id: String,
-    pub session_class: &'static str,
-    pub lifecycle: &'static str,
-    pub manifest_lifecycle: &'static str,
-    pub health: &'static str,
-    pub host_build_version: String,
-    pub client_selection: runtime::ClientSelectionKind,
-    pub input_allowed: bool,
-    pub detach_only: bool,
-    pub diagnostic: Option<SessionDiagnostic>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub failure: Option<SessionFailureSummary>,
-    pub runtime_host: Option<String>,
-    /// manifest의 host 프로세스가 확정적으로 죽었을 때만 `Some(false)`.
-    ///
-    /// 죽음 방향만 결정적이다: pid에 kill(0)이 ESRCH면 그 pid의 프로세스는
-    /// 존재하지 않는다. 살아 있는 pid는 재사용(다른 프로세스)일 수 있어 아무
-    /// 주장도 하지 않는다(None) — 파괴적 UI가 "살아 있음"을 근거로 삼지
-    /// 못하게 하는 비대칭이다. stale_transport(응답 없음)에서만 계산한다.
-    pub host_process_alive: Option<bool>,
-    /// A complete native socket census of the exact live Host found no owner.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub host_socket_owner_absent: Option<bool>,
-    pub terminal_epoch: String,
-    /// Durable destructive-action authority captured from one exact manifest
-    /// generation. Product retries persist this with their runtime binding;
-    /// they must never reconstruct it from a later catalog row.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stop_fence: Option<ManagedStopFence>,
-    pub output_seq: String,
-    pub capabilities: Vec<String>,
-    pub retirement_policy: Option<SessionRetirementPolicySummary>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionFailureSummary {
-    pub correlation_id: String,
-    pub session_id: String,
-    pub workspace_id: String,
-    pub terminal_epoch: String,
-    pub code: String,
-    pub phase: String,
-    pub summary: String,
-    pub exit_kind: String,
-    pub exit_code: Option<i32>,
-    pub occurred_unix_ms: String,
-    pub retry_posture: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExactSessionTarget {
-    pub session_id: String,
-    pub workspace_id: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(
-    tag = "outcome",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub enum ExactSessionInspectionResult {
-    Found {
-        session: Box<SessionSummary>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        agent_runtime_state: Option<Box<ObserverAgentRuntimeState>>,
-    },
-    NotFound {
-        session_id: String,
-        workspace_id: String,
-    },
-    LookupFailed {
-        session_id: String,
-        workspace_id: String,
-        error_code: String,
-    },
-    Unprobed {
-        session_id: String,
-        workspace_id: String,
-    },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ManagedStopFence {
-    pub runner_principal: String,
-    pub runner_instance: String,
-    pub channel_epoch: String,
-    pub host_instance_id: String,
-    pub terminal_epoch: String,
-}
-
 impl ManagedStopFence {
-	fn matches(&self, session: &SessionDescriptor) -> bool {
-		self.runner_principal == session.runner_principal
-			&& self.runner_instance == session.runner_instance
-			&& self.channel_epoch == session.channel_epoch
-			&& self.host_instance_id == session.host_instance_id
-			&& self.terminal_epoch == session.terminal_epoch
-	}
-
-    fn validate(&self) -> Result<(), String> {
-        validate_identifier("managed stop runner principal", &self.runner_principal)?;
-        validate_identifier("managed stop runner instance", &self.runner_instance)?;
-        validate_identifier("managed stop channel epoch", &self.channel_epoch)?;
-        validate_identifier("managed stop host instance id", &self.host_instance_id)?;
-        validate_identifier("managed stop terminal epoch", &self.terminal_epoch)
+    fn matches(&self, session: &SessionDescriptor) -> bool {
+        self.runner_principal == session.runner_principal
+            && self.runner_instance == session.runner_instance
+            && self.channel_epoch == session.channel_epoch
+            && self.host_instance_id == session.host_instance_id
+            && self.terminal_epoch == session.terminal_epoch
     }
 }
 
@@ -299,14 +200,6 @@ fn managed_stop_request_for_descriptor(
         )
     })
     .map_err(|error| error.to_string())
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionDiagnostic {
-    pub code: &'static str,
-    pub message: &'static str,
-    pub retry: &'static str,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -556,15 +449,6 @@ pub struct ReportedSessionFence {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ObserverWorkingDirectory {
-    pub terminal_epoch: String,
-    pub observed_through_output_seq: String,
-    pub path: String,
-    pub source: &'static str,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ObserverExecutionLocationValue {
     Local,
@@ -578,148 +462,6 @@ pub struct ObserverExecutionLocation {
     pub observed_through_output_seq: String,
     pub location: ObserverExecutionLocationValue,
     pub source: &'static str,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ObserverAgentIdentity {
-    pub terminal_epoch: String,
-    pub observed_through_output_seq: String,
-    pub agent: Option<&'static str>,
-    pub source: &'static str,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ObserverAgentRuntimeState {
-    pub terminal_epoch: String,
-    pub revision: String,
-    pub observed_through_output_seq: String,
-    pub lifecycle: &'static str,
-    pub activity: &'static str,
-    pub attention: &'static str,
-    pub attention_id: Option<String>,
-    pub source: &'static str,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub progress: Option<hmux_client::AgentProgressProjection>,
-    /// 완료 카운터(u64) — JS 정밀도 함정을 피해 revision과 같은 10진 문자열로 전달.
-    pub turn_completed_count: String,
-    /// Program-reported OSC 7501 status; presentation beside Host semantics.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub program_status: Option<Box<hmux_client::ProgramStatusProjection>>,
-    /// Working only on background work after the turn ended; the prompt
-    /// accepts input. Omitted while false.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub background_work: bool,
-    /// What the pending approval asks, when its provider reported it. Only
-    /// beside `approval_required`; omitted otherwise and by older Hosts.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub approval_request: Option<ObserverApprovalRequest>,
-    /// How many agent prompts, such as inbox messages, the person's unsent
-    /// input holds back, and since when. Omitted while it holds none and by
-    /// older Hosts.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub held_prompts: Option<ObserverHeldPrompts>,
-    /// The gate the provider is stopped at, such as an expired sign-in
-    /// (`login`). Only beside `input_required`; omitted otherwise and by
-    /// older Hosts.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub startup_gate: Option<&'static str>,
-    /// Why the Host reports `input_required` itself: a dialog the program
-    /// shows in its terminal, or prompts the person's unsent text holds.
-    /// Only beside `input_required`; omitted otherwise and by older Hosts.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub input_reason: Option<&'static str>,
-}
-
-/// The distinct messages the Host could not hand over because unsent input
-/// stands at the prompt, when the first was refused (Unix ms), and who sent
-/// the most of them. Never the unsent text itself: that rides only on the
-/// pane's own stream (`structured_terminal::ObserverHeldDraft`).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ObserverHeldPrompts {
-    pub count: u64,
-    pub since_unix_ms: u64,
-    /// At most five, most first, as the sender's Backend recorded them.
-    /// Omitted while none is named and by older Hosts.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub senders: Vec<ObserverHeldSender>,
-}
-
-/// Who sent some held messages: the Agent id, else the label the sender
-/// chose, or answers to the agent's own questions (`decisionAnswer`), else
-/// none of these (an unknown sender), and how many.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ObserverHeldSender {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub agent_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub decision_answer: bool,
-    pub messages: u64,
-}
-
-/// The pending approval's tool, input summary and offered answers, for the
-/// chat views that show and answer it.
-#[derive(Clone, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ObserverApprovalRequest {
-    pub tool_name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub summary: String,
-    pub choices: Vec<hmux_client::AgentApprovalChoice>,
-}
-
-impl fmt::Debug for ObserverApprovalRequest {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // A command line can carry secrets; diagnostics name only its size.
-        formatter
-            .debug_struct("ObserverApprovalRequest")
-            .field("tool_name", &self.tool_name)
-            .field("summary_len", &self.summary.len())
-            .field("choices", &self.choices)
-            .finish()
-    }
-}
-
-#[derive(Clone, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ObserverProviderConversationIdentity {
-    pub session_id: String,
-    pub workspace_id: String,
-    pub runner_principal: String,
-    pub runner_instance: String,
-    pub channel_epoch: String,
-    pub host_instance_id: String,
-    pub terminal_epoch: String,
-    pub revision: String,
-    pub observed_through_output_seq: String,
-    pub provider_id: String,
-    pub conversation_id: String,
-    pub source: &'static str,
-}
-
-impl fmt::Debug for ObserverProviderConversationIdentity {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ObserverProviderConversationIdentity")
-            .field("session_id", &self.session_id)
-            .field("workspace_id", &self.workspace_id)
-            .field("runner_principal", &self.runner_principal)
-            .field("runner_instance", &self.runner_instance)
-            .field("channel_epoch", &self.channel_epoch)
-            .field("host_instance_id", &self.host_instance_id)
-            .field("terminal_epoch", &self.terminal_epoch)
-            .field("revision", &self.revision)
-            .field("observed_through_output_seq", &self.observed_through_output_seq)
-            .field("provider_id", &self.provider_id)
-            .field("conversation_id_len", &self.conversation_id.len())
-            .field("source", &self.source)
-            .finish()
-    }
 }
 
 #[derive(Default)]
@@ -1143,7 +885,7 @@ impl HmuxManager {
         );
         let session = catalog.find(&selector).map_err(|error| error.to_string())?;
         match runtime::select_client(&session.host_build_version, &session.supported_protocol) {
-            runtime::ClientSelectionKind::DirectRust => {
+            ClientSelectionKind::DirectRust => {
                 let observer = LocalSessionObserver::connect(
                     &catalog,
                     &selector,
@@ -1154,7 +896,7 @@ impl HmuxManager {
                 observer.detach().map_err(|error| error.to_string())?;
                 Ok(snapshot)
             }
-            runtime::ClientSelectionKind::ExternalCliRequired => {
+            ClientSelectionKind::ExternalCliRequired => {
                 runtime::snapshot_with_version_cli(
                     &session.host_build_version,
                     catalog.discovery_root(),
@@ -1163,7 +905,7 @@ impl HmuxManager {
                 )
                 .and_then(project_external_snapshot)
             }
-            runtime::ClientSelectionKind::Unavailable => Err(
+            ClientSelectionKind::Unavailable => Err(
                 "hmux_version_matched_client_unavailable: no compatible snapshot client"
                     .to_string(),
             ),
@@ -1395,19 +1137,6 @@ fn project_recovered_presentation(
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ProbeHealth {
-    CurrentHealthy,
-    CompatibleOldHealthy,
-    CompatibleOldReadOnly,
-    StaleTransport,
-    IncompatibleProtocol,
-    ExternalCliFailed,
-    Exited,
-    GenerationChanged,
-    Unprobed,
-}
-
 fn probe_and_project_session(
     catalog: &LocalSessionCatalog,
     session: SessionDescriptor,
@@ -1424,7 +1153,7 @@ fn probe_and_project_session_until(
         ProbeHealth::Exited
     } else {
         match runtime::select_client(&session.host_build_version, &session.supported_protocol) {
-            runtime::ClientSelectionKind::DirectRust => {
+            ClientSelectionKind::DirectRust => {
                 let status = deadline.map_or_else(
                     || probe_local_session_exact(catalog, &session),
                     |deadline| probe_local_session_exact_until(catalog, &session, deadline),
@@ -1440,7 +1169,7 @@ fn probe_and_project_session_until(
                     SessionProbeStatus::GenerationChanged => ProbeHealth::GenerationChanged,
                 }
             }
-            runtime::ClientSelectionKind::ExternalCliRequired => {
+            ClientSelectionKind::ExternalCliRequired => {
                 let result = deadline.map_or_else(
                     || {
                         runtime::probe_with_version_cli(
@@ -1484,18 +1213,53 @@ fn probe_and_project_session_until(
                     Err(_) => ProbeHealth::ExternalCliFailed,
                 }
             }
-            runtime::ClientSelectionKind::Unavailable => ProbeHealth::IncompatibleProtocol,
+            ClientSelectionKind::Unavailable => ProbeHealth::IncompatibleProtocol,
         }
     };
     project_session_with_health(session, health)
 }
 
+/// This desktop's runtime manager, as the facts a session projection asks of
+/// it. The projection rules themselves are shared with Windows in `wire`.
+struct LocalRuntime;
+
+impl SessionPlatform for LocalRuntime {
+    fn client_selection(&self, session: &SessionDescriptor) -> ClientSelectionKind {
+        runtime::select_client(&session.host_build_version, &session.supported_protocol)
+    }
+
+    fn healthy(&self, session: &SessionDescriptor) -> ProbeHealth {
+        healthy_probe_classification(
+            runtime::current_build_id().as_deref(),
+            &session.host_build_version,
+        )
+    }
+
+    fn host_process_definitely_dead(&self, session: &SessionDescriptor) -> bool {
+        crate::process_liveness::definitely_dead(session.host_process.process_id)
+    }
+
+    fn host_socket_owner_absent(&self, session: &SessionDescriptor) -> bool {
+        hmux_client::local_host_socket_owner_absent(session)
+    }
+}
+
 pub(super) fn project_known_healthy_session(session: SessionDescriptor) -> SessionSummary {
-    let health = healthy_probe_classification(
-        runtime::current_build_id().as_deref(),
-        &session.host_build_version,
-    );
-    project_session_with_health(session, health)
+    wire::session::project_known_healthy_session(&LocalRuntime, session)
+}
+
+pub(super) fn project_session(session: SessionDescriptor) -> SessionSummary {
+    wire::session::project_session(&LocalRuntime, session)
+}
+
+fn project_session_with_health(session: SessionDescriptor, health: ProbeHealth) -> SessionSummary {
+    wire::session::project_session_with_health(&LocalRuntime, session, health)
+}
+
+fn project_exact_session_inspection(
+    result: ExactSessionProbeResult,
+) -> ExactSessionInspectionResult {
+    wire::session::project_exact_session_inspection(&LocalRuntime, result)
 }
 
 fn healthy_probe_classification(
@@ -1506,240 +1270,6 @@ fn healthy_probe_classification(
         ProbeHealth::CurrentHealthy
     } else {
         ProbeHealth::CompatibleOldHealthy
-    }
-}
-
-fn project_exact_session_inspection(
-    result: ExactSessionProbeResult,
-) -> ExactSessionInspectionResult {
-    match result {
-        ExactSessionProbeResult::Inspection(inspection) => {
-            let health = match inspection.probe_status() {
-                Some(SessionProbeStatus::Healthy) => healthy_probe_classification(
-                    runtime::current_build_id().as_deref(),
-                    &inspection.descriptor.host_build_version,
-                ),
-                Some(SessionProbeStatus::StaleTransport) => ProbeHealth::StaleTransport,
-                Some(SessionProbeStatus::IncompatibleProtocol) => {
-                    ProbeHealth::IncompatibleProtocol
-                }
-                Some(SessionProbeStatus::Exited) => ProbeHealth::Exited,
-                Some(SessionProbeStatus::GenerationChanged) => ProbeHealth::GenerationChanged,
-                None => ProbeHealth::Unprobed,
-            };
-            let agent_runtime_state = inspection
-                .agent_runtime_state
-                .map(project_agent_runtime_state)
-                .map(Box::new);
-            ExactSessionInspectionResult::Found {
-                session: Box::new(project_session_with_health(
-                    inspection.descriptor,
-                    health,
-                )),
-                agent_runtime_state,
-            }
-        }
-        ExactSessionProbeResult::NotFound(selector) => {
-            let (session_id, workspace_id) = exact_selector_identity(selector);
-            ExactSessionInspectionResult::NotFound {
-                session_id,
-                workspace_id,
-            }
-        }
-        ExactSessionProbeResult::LookupFailed {
-            selector,
-            error_code,
-        } => {
-            let (session_id, workspace_id) = exact_selector_identity(selector);
-            ExactSessionInspectionResult::LookupFailed {
-                session_id,
-                workspace_id,
-                error_code,
-            }
-        }
-        ExactSessionProbeResult::Unprobed(selector) => {
-            let (session_id, workspace_id) = exact_selector_identity(selector);
-            ExactSessionInspectionResult::Unprobed {
-                session_id,
-                workspace_id,
-            }
-        }
-    }
-}
-
-fn exact_selector_identity(selector: SessionSelector) -> (String, String) {
-    (
-        selector.session_id,
-        selector
-            .workspace_id
-            .expect("validated exact discovery selector requires workspace id"),
-    )
-}
-
-pub(super) fn project_session(session: SessionDescriptor) -> SessionSummary {
-    let health = match session.lifecycle {
-        SessionLifecycle::Ready => healthy_probe_classification(
-            runtime::current_build_id().as_deref(),
-            &session.host_build_version,
-        ),
-        SessionLifecycle::Exited => ProbeHealth::Exited,
-    };
-    project_session_with_health(session, health)
-}
-
-fn project_session_with_health(
-    session: SessionDescriptor,
-    health: ProbeHealth,
-) -> SessionSummary {
-    let manifest_lifecycle = match session.lifecycle {
-        SessionLifecycle::Ready => "ready",
-        SessionLifecycle::Exited => "exited",
-    };
-    let (lifecycle, health_name, input_allowed, detach_only, diagnostic) =
-        health_projection(health);
-    let client_selection =
-        runtime::select_client(&session.host_build_version, &session.supported_protocol);
-    // stale_transport는 "응답 없음"일 뿐 죽음의 증거가 아니라서 프론트가
-    // 아무 동작도 내놓지 못한다(fail-closed). manifest pid가 확정적으로
-    // 죽었으면 그 증거를 실어 준다 — 2026-07-31 실측: 목록 절반(25개)이
-    // host가 죽은 stale 세션인데 전부 "안전한 작업 없음"에 머물렀다.
-    let host_process_alive = if health == ProbeHealth::StaleTransport {
-        crate::process_liveness::definitely_dead(session.host_process.process_id).then_some(false)
-    } else {
-        None
-    };
-    let stop_fence = (session.session_class == SessionClass::Managed).then(|| ManagedStopFence {
-        runner_principal: session.runner_principal.clone(),
-        runner_instance: session.runner_instance.clone(),
-        channel_epoch: session.channel_epoch.clone(),
-        host_instance_id: session.host_instance_id.clone(),
-        terminal_epoch: session.terminal_epoch.clone(),
-    });
-    let host_socket_owner_absent = (health == ProbeHealth::StaleTransport
-        && session.session_class == SessionClass::Managed
-        && hmux_client::local_host_socket_owner_absent(&session))
-        .then_some(true);
-    SessionSummary {
-        session_id: session.session_id,
-        session_name: session.session_name,
-        workspace_id: session.workspace_id,
-        session_class: match session.session_class {
-            SessionClass::Managed => "managed",
-            SessionClass::Standalone => "standalone",
-        },
-        lifecycle,
-        manifest_lifecycle,
-        health: health_name,
-        host_build_version: session.host_build_version,
-        client_selection,
-        input_allowed,
-        detach_only,
-        diagnostic,
-        failure: session.failure.map(|failure| SessionFailureSummary {
-            correlation_id: failure.correlation_id,
-            session_id: failure.session_id,
-            workspace_id: failure.workspace_id,
-            terminal_epoch: failure.terminal_epoch,
-            code: failure.code,
-            phase: failure.phase,
-            summary: failure.summary,
-            exit_kind: failure.exit_kind,
-            exit_code: failure.exit_code,
-            occurred_unix_ms: failure.occurred_unix_ms,
-            retry_posture: failure.retry_posture,
-        }),
-        runtime_host: session.runtime_host,
-        host_process_alive,
-        host_socket_owner_absent,
-        terminal_epoch: session.terminal_epoch,
-        stop_fence,
-        output_seq: session.output_seq,
-        capabilities: session.capabilities,
-        retirement_policy: session.retirement_policy.map(retirement::project_policy),
-    }
-}
-
-fn health_projection(
-    health: ProbeHealth,
-) -> (
-    &'static str,
-    &'static str,
-    bool,
-    bool,
-    Option<SessionDiagnostic>,
-) {
-    match health {
-        ProbeHealth::CurrentHealthy => ("ready", "current_healthy", true, false, None),
-        ProbeHealth::CompatibleOldHealthy => {
-            ("ready", "compatible_old_healthy", true, false, None)
-        }
-        ProbeHealth::CompatibleOldReadOnly => (
-            "ready",
-            "compatible_old_healthy",
-            false,
-            true,
-            Some(SessionDiagnostic {
-                code: "hmux_version_matched_client_read_only",
-                message: "A version-matched CLI verified the Host, but live input is not bridged.",
-                retry: "detach_only",
-            }),
-        ),
-        ProbeHealth::StaleTransport => (
-            "unavailable",
-            "stale_transport",
-            false,
-            true,
-            Some(SessionDiagnostic {
-                code: "hmux_stale_transport",
-                message: "The manifest is ready but the bounded Hmux handshake failed.",
-                retry: "detach_only",
-            }),
-        ),
-        ProbeHealth::IncompatibleProtocol => (
-            "unavailable",
-            "incompatible_protocol",
-            false,
-            true,
-            Some(SessionDiagnostic {
-                code: "hmux_incompatible_protocol",
-                message: "The live Hmux Host rejected the direct client protocol.",
-                retry: "version_matched_client_required",
-            }),
-        ),
-        ProbeHealth::ExternalCliFailed => (
-            "unavailable",
-            "incompatible_protocol",
-            false,
-            true,
-            Some(SessionDiagnostic {
-                code: "hmux_external_cli_bridge_failed",
-                message: "The explicit version-matched health bridge failed.",
-                retry: "version_matched_client_required",
-            }),
-        ),
-        ProbeHealth::Exited => ("exited", "exited", false, true, None),
-        ProbeHealth::GenerationChanged => (
-            "unavailable",
-            "generation_changed",
-            false,
-            true,
-            Some(SessionDiagnostic {
-                code: "hmux_session_generation_changed",
-                message: "The session generation changed while its health was being verified.",
-                retry: "refresh_session_census",
-            }),
-        ),
-        ProbeHealth::Unprobed => (
-            "unavailable",
-            "unprobed",
-            false,
-            true,
-            Some(SessionDiagnostic {
-                code: "hmux_health_unprobed",
-                message: "The session was not probed before the bounded census deadline.",
-                retry: "refresh_session_census",
-            }),
-        ),
     }
 }
 
@@ -1930,113 +1460,6 @@ fn process_generation_is_live(_process: &hmux_client::ProcessDescriptor) -> bool
     true
 }
 
-fn project_agent_identity(agent_identity: AgentIdentityDescriptor) -> ObserverAgentIdentity {
-    ObserverAgentIdentity {
-        terminal_epoch: agent_identity.terminal_epoch,
-        observed_through_output_seq: agent_identity.observed_through_output_seq,
-        agent: agent_identity.agent.map(AgentProvider::as_str),
-        source: match agent_identity.source {
-            AgentIdentitySource::ProcessInspection => "process_inspection",
-        },
-    }
-}
-
-fn project_agent_runtime_state(state: AgentRuntimeStateDescriptor) -> ObserverAgentRuntimeState {
-    ObserverAgentRuntimeState {
-        terminal_epoch: state.terminal_epoch,
-        revision: state.revision,
-        observed_through_output_seq: state.observed_through_output_seq,
-        lifecycle: match state.lifecycle {
-            AgentRuntimeLifecycle::Starting => "starting",
-            AgentRuntimeLifecycle::Running => "running",
-            AgentRuntimeLifecycle::Exited => "exited",
-        },
-        activity: match state.activity {
-            AgentRuntimeActivity::Working => "working",
-            AgentRuntimeActivity::Waiting => "waiting",
-        },
-        attention: match state.attention {
-            AgentRuntimeAttention::None => "none",
-            AgentRuntimeAttention::InputRequired => "input_required",
-            AgentRuntimeAttention::ApprovalRequired => "approval_required",
-            AgentRuntimeAttention::Error => "error",
-        },
-        attention_id: state.attention_id,
-        source: match state.source {
-            AgentRuntimeStateSource::ProviderEvent => "provider_event",
-            AgentRuntimeStateSource::OrchestrationEvent => "orchestration_event",
-            AgentRuntimeStateSource::ControllerInput => "controller_input",
-            AgentRuntimeStateSource::ProcessLifecycle => "process_lifecycle",
-        },
-        progress: state.progress,
-        turn_completed_count: state.turn_completed_count,
-        program_status: state.program_status,
-        background_work: state.background_work,
-        approval_request: state.approval_request.map(|request| ObserverApprovalRequest {
-            tool_name: request.tool_name,
-            summary: request.summary,
-            choices: request.choices,
-        }),
-        held_prompts: state.held_prompts.map(|held| ObserverHeldPrompts {
-            count: held.count,
-            since_unix_ms: held.since_unix_ms,
-            senders: held
-                .senders
-                .into_iter()
-                .map(|sender| ObserverHeldSender {
-                    agent_id: sender.agent_id,
-                    label: sender.label,
-                    decision_answer: sender.decision_answer,
-                    messages: sender.messages,
-                })
-                .collect(),
-        }),
-        startup_gate: state.startup_gate.map(hmux_client::AgentStartupGate::as_str),
-        // A reason this app does not know is a plain input wait: omitted.
-        input_reason: state
-            .input_reason
-            .filter(|reason| *reason != hmux_session_protocol::AgentInputReason::Unknown)
-            .map(hmux_session_protocol::AgentInputReason::as_str),
-    }
-}
-
-pub(super) fn project_provider_conversation_identity(
-    identity: ProviderConversationIdentityDescriptor,
-) -> ObserverProviderConversationIdentity {
-    ObserverProviderConversationIdentity {
-        session_id: identity.session_id,
-        workspace_id: identity.workspace_id,
-        runner_principal: identity.runner_principal,
-        runner_instance: identity.runner_instance,
-        channel_epoch: identity.channel_epoch,
-        host_instance_id: identity.host_instance_id,
-        terminal_epoch: identity.terminal_epoch,
-        revision: identity.revision,
-        observed_through_output_seq: identity.observed_through_output_seq,
-        provider_id: identity.provider_id,
-        conversation_id: identity.conversation_id,
-        source: match identity.source {
-            ProviderConversationIdentitySource::LaunchRequest => "launch_request",
-            ProviderConversationIdentitySource::ProviderEvent => "provider_event",
-        },
-    }
-}
-
-fn project_working_directory(
-    working_directory: WorkingDirectoryDescriptor,
-) -> ObserverWorkingDirectory {
-    ObserverWorkingDirectory {
-        terminal_epoch: working_directory.terminal_epoch,
-        observed_through_output_seq: working_directory.observed_through_output_seq,
-        path: working_directory.path,
-        source: match working_directory.source {
-            WorkingDirectorySource::LaunchFallback => "launch_fallback",
-            WorkingDirectorySource::Osc7 => "osc7",
-            WorkingDirectorySource::ProcessInspection => "process_inspection",
-        },
-    }
-}
-
 fn project_execution_location(
     execution_location: ExecutionLocationDescriptor,
 ) -> ObserverExecutionLocation {
@@ -2087,13 +1510,6 @@ impl ReportedSessionFence {
             terminal_epoch: self.terminal_epoch,
         })
     }
-}
-
-pub(super) fn validate_identifier(name: &str, value: &str) -> Result<(), String> {
-    if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
-        return Err(format!("{name} must be a bounded non-control string"));
-    }
-    Ok(())
 }
 
 /// Read the complete product catalog inside a reclaimable runtime helper.
@@ -2245,203 +1661,6 @@ mod tests {
     }
 
     #[test]
-    fn exact_discovery_absence_preserves_workspace_identity_on_the_wire() {
-        let projected = project_exact_session_inspection(
-            ExactSessionProbeResult::NotFound(SessionSelector::new(
-                "shared-id",
-                Some("workspace-b".into()),
-            )),
-        );
-        assert_eq!(
-            serde_json::to_value(projected).unwrap(),
-            serde_json::json!({
-                "outcome": "not_found",
-                "sessionId": "shared-id",
-                "workspaceId": "workspace-b",
-            })
-        );
-    }
-
-    #[test]
-    fn agent_runtime_state_projection_carries_turn_completed_count() {
-        let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
-            approval_request: None,
-            terminal_epoch: "epoch-1".into(),
-            revision: "7".into(),
-            observed_through_output_seq: "42".into(),
-            lifecycle: AgentRuntimeLifecycle::Running,
-            activity: AgentRuntimeActivity::Waiting,
-            attention: AgentRuntimeAttention::None,
-            attention_id: None,
-            source: AgentRuntimeStateSource::ProviderEvent,
-            progress: None,
-            turn_completed_count: "3".into(),
-            program_status: None,
-            background_work: false,
-            held_prompts: None,
-            turn_failure: None,
-            startup_gate: None,
-            input_reason: None,
-        });
-        assert_eq!(projected.turn_completed_count, "3");
-        assert_eq!(projected.activity, "waiting");
-        assert!(serde_json::to_value(projected)
-            .unwrap()
-            .get("heldPrompts")
-            .is_none());
-    }
-
-    #[test]
-    fn agent_runtime_state_projection_carries_the_sign_in_gate() {
-        let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
-            approval_request: None,
-            terminal_epoch: "epoch-1".into(),
-            revision: "9".into(),
-            observed_through_output_seq: "42".into(),
-            lifecycle: AgentRuntimeLifecycle::Running,
-            activity: AgentRuntimeActivity::Waiting,
-            attention: AgentRuntimeAttention::InputRequired,
-            attention_id: Some("attention-9".into()),
-            source: AgentRuntimeStateSource::ProviderEvent,
-            progress: None,
-            turn_completed_count: "3".into(),
-            program_status: None,
-            background_work: false,
-            held_prompts: None,
-            turn_failure: None,
-            startup_gate: Some(hmux_client::AgentStartupGate::Login),
-            input_reason: None,
-        });
-        assert_eq!(
-            serde_json::to_value(projected).unwrap()["startupGate"],
-            "login"
-        );
-    }
-
-    #[test]
-    fn agent_runtime_state_projection_carries_the_prompts_unsent_input_holds() {
-        let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
-            approval_request: None,
-            terminal_epoch: "epoch-1".into(),
-            revision: "8".into(),
-            observed_through_output_seq: "42".into(),
-            lifecycle: AgentRuntimeLifecycle::Running,
-            activity: AgentRuntimeActivity::Waiting,
-            attention: AgentRuntimeAttention::None,
-            attention_id: None,
-            source: AgentRuntimeStateSource::ProviderEvent,
-            progress: None,
-            turn_completed_count: "3".into(),
-            program_status: None,
-            background_work: false,
-            held_prompts: Some(hmux_session_protocol::HeldAgentPromptsProjection {
-                count: 3,
-                since_unix_ms: 1_700_000_000_000,
-                draft: Some(hmux_session_protocol::HeldDraftProjection {
-                    revision: 4,
-                    preview: "unsent text".into(),
-                }),
-                senders: vec![
-                    hmux_session_protocol::HeldMessageSender {
-                        agent_id: Some("agent-lead".into()),
-                        label: None,
-                        decision_answer: false,
-                        messages: 2,
-                    },
-                    hmux_session_protocol::HeldMessageSender {
-                        agent_id: None,
-                        label: None,
-                        decision_answer: true,
-                        messages: 1,
-                    },
-                ],
-            }),
-            turn_failure: None,
-            startup_gate: None,
-            input_reason: None,
-        });
-        assert_eq!(
-            serde_json::to_value(projected).unwrap()["heldPrompts"],
-            serde_json::json!({
-                "count": 3,
-                "sinceUnixMs": 1_700_000_000_000_u64,
-                "senders": [
-                    { "agentId": "agent-lead", "messages": 2 },
-                    { "decisionAnswer": true, "messages": 1 },
-                ],
-            }),
-            "session listings carry the count and who sent the messages, never the person's \
-             unsent text"
-        );
-    }
-
-    #[test]
-    fn agent_runtime_state_projection_names_only_the_input_reasons_it_knows() {
-        let projected = |input_reason| {
-            serde_json::to_value(project_agent_runtime_state(AgentRuntimeStateDescriptor {
-                approval_request: None,
-                terminal_epoch: "epoch-1".into(),
-                revision: "9".into(),
-                observed_through_output_seq: "42".into(),
-                lifecycle: AgentRuntimeLifecycle::Running,
-                activity: AgentRuntimeActivity::Waiting,
-                attention: AgentRuntimeAttention::InputRequired,
-                attention_id: Some("attention-9".into()),
-                source: AgentRuntimeStateSource::ProviderEvent,
-                progress: None,
-                turn_completed_count: "3".into(),
-                program_status: None,
-                background_work: false,
-                held_prompts: None,
-                turn_failure: None,
-                startup_gate: None,
-                input_reason,
-            }))
-            .unwrap()
-        };
-        assert_eq!(
-            projected(Some(hmux_session_protocol::AgentInputReason::TerminalDialog))["inputReason"],
-            "terminal_dialog"
-        );
-        assert_eq!(
-            projected(Some(hmux_session_protocol::AgentInputReason::HeldPrompts))["inputReason"],
-            "held_prompts"
-        );
-        for unknown in [None, Some(hmux_session_protocol::AgentInputReason::Unknown)] {
-            assert!(projected(unknown).get("inputReason").is_none());
-        }
-    }
-
-    #[test]
-    fn provider_conversation_projection_preserves_complete_fence_and_opaque_identity() {
-        let projected =
-            project_provider_conversation_identity(ProviderConversationIdentityDescriptor {
-                session_id: "session-1".into(),
-                workspace_id: "workspace-1".into(),
-                runner_principal: "local-user".into(),
-                runner_instance: "runner-1".into(),
-                channel_epoch: "4".into(),
-                host_instance_id: "host-1".into(),
-                terminal_epoch: "terminal-1".into(),
-                revision: "2".into(),
-                observed_through_output_seq: "42".into(),
-                provider_id: "codex".into(),
-                conversation_id: "conversation:opaque-1".into(),
-                source: ProviderConversationIdentitySource::ProviderEvent,
-            });
-
-        assert_eq!(projected.session_id, "session-1");
-        assert_eq!(projected.workspace_id, "workspace-1");
-        assert_eq!(projected.channel_epoch, "4");
-        assert_eq!(projected.host_instance_id, "host-1");
-        assert_eq!(projected.terminal_epoch, "terminal-1");
-        assert_eq!(projected.revision, "2");
-        assert_eq!(projected.observed_through_output_seq, "42");
-        assert_eq!(projected.conversation_id, "conversation:opaque-1");
-        assert_eq!(projected.source, "provider_event");
-    }
-
-    #[test]
     fn reported_fence_requires_a_complete_nonzero_generation() {
         let valid = ReportedSessionFence {
             session_id: "session-1".into(),
@@ -2464,42 +1683,8 @@ mod tests {
     }
 
     #[test]
-    fn observer_identifiers_are_bounded() {
-        assert!(validate_identifier("id", "pane-1").is_ok());
-        assert!(validate_identifier("id", "").is_err());
-        assert!(validate_identifier("id", "pane\n1").is_err());
-        assert!(validate_identifier("id", &"x".repeat(257)).is_err());
-    }
-
-    #[test]
     fn projected_bytes_use_compact_base64() {
         assert_eq!(encode_bytes(&[0, 1, 2, 255]), "AAEC/w==");
-    }
-
-    #[test]
-    fn stale_transport_projection_is_unavailable_and_detach_only() {
-        let projection = health_projection(ProbeHealth::StaleTransport);
-        assert_eq!(projection.0, "unavailable");
-        assert_eq!(projection.1, "stale_transport");
-        assert!(!projection.2);
-        assert!(projection.3);
-        assert_eq!(
-            projection.4.as_ref().map(|diagnostic| diagnostic.code),
-            Some("hmux_stale_transport")
-        );
-    }
-
-    #[test]
-    fn unprobed_projection_never_claims_health_or_writable_input() {
-        let projection = health_projection(ProbeHealth::Unprobed);
-        assert_eq!(projection.0, "unavailable");
-        assert_eq!(projection.1, "unprobed");
-        assert!(!projection.2);
-        assert!(projection.3);
-        assert_eq!(
-            projection.4.as_ref().map(|diagnostic| diagnostic.code),
-            Some("hmux_health_unprobed")
-        );
     }
 
     #[test]
@@ -2528,19 +1713,6 @@ mod tests {
                 "build-stale",
                 "build-unprobed",
             ]
-        );
-    }
-
-    #[test]
-    fn version_matched_cli_health_is_read_only_and_detach_only() {
-        let projection = health_projection(ProbeHealth::CompatibleOldReadOnly);
-        assert_eq!(projection.0, "ready");
-        assert_eq!(projection.1, "compatible_old_healthy");
-        assert!(!projection.2);
-        assert!(projection.3);
-        assert_eq!(
-            projection.4.as_ref().map(|diagnostic| diagnostic.code),
-            Some("hmux_version_matched_client_read_only")
         );
     }
 
