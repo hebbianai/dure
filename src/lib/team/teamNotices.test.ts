@@ -38,6 +38,10 @@ describe("notice tables", () => {
 		}
 		expect(notDeliveredKey("agent.someday")).toBe("team.notDelivered.other");
 		expect(noticeKey("brand_new")).toBe("team.notice.notDone");
+		// A name the host refused for what does not show, or its length.
+		expect(noticeKey("invalid_name.invisible_character")).toBe("team.notice.nameInvisible");
+		expect(en[noticeKey("invalid_name.invisible_character")]).toBeTruthy();
+		expect(noticeKey("invalid_name.too_long")).toBe("team.notice.nameLong");
 		// Only what says it is already so reads as done.
 		expect(noticeSaysDone("already_taken_down")).toBe(true);
 		expect(en[noticeKey("already_taken_down")]).toBeTruthy();
