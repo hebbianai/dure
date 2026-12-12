@@ -25,6 +25,31 @@ pub(super) fn open_request(
     }
 }
 
+/// Selects Chat on `provider` with `settings` for the fixture's Agent.
+pub(super) async fn select_chat(
+    store: &SqliteDomainStore,
+    provider: ManagedProviderKind,
+    agent_id: &AgentIdV1,
+    settings: &ProviderTurnSettings,
+) {
+    store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+            provider_id: ProviderIdV1::new(provider.id()).unwrap(),
+            interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: settings.permission_mode.clone(),
+            model: settings.model.clone(),
+            effort: settings.effort.clone(),
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 4,
+        })
+        .await
+        .unwrap();
+}
+
 pub(super) fn turn_intent(
     binding: &AgentInteractionBindingV1,
     key: &str,
@@ -80,26 +105,74 @@ pub(super) async fn wait_completed(
     binding: &AgentInteractionBindingV1,
     turn: &AgentTurnIdV1,
 ) {
+    wait_for_boundary(service, binding, turn, |state| {
+        *state == AgentTimelineLifecycleStateV1::TurnCompleted
+    })
+    .await;
+}
+
+/// The timeline once it holds a boundary of `turn` that is `expected`.
+async fn wait_for_boundary(
+    service: &AgentConversationService<SqliteDomainStore>,
+    binding: &AgentInteractionBindingV1,
+    turn: &AgentTurnIdV1,
+    expected: fn(&AgentTimelineLifecycleStateV1) -> bool,
+) -> AgentTimelinePageV1 {
     timeout(Duration::from_secs(20), async {
         loop {
             let page = page(service, binding).await;
             if page.rows.iter().any(|row| {
                 row.item.turn_id.as_ref() == Some(turn)
                     && matches!(
-                        row.item.body,
-                        AgentTimelineItemBodyV1::Lifecycle {
-                            state: AgentTimelineLifecycleStateV1::TurnCompleted,
-                            ..
-                        }
+                        &row.item.body,
+                        AgentTimelineItemBodyV1::Lifecycle { state, .. } if expected(state)
                     )
             }) {
-                break;
+                break page;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
-    .unwrap();
+    .unwrap()
+}
+
+/// Sends `prompt` in Chat, whose turn the provider fails, retries or never
+/// answers by itself, and returns the timeline once the turn ended. With
+/// `stop_after`, the turn is stopped once the provider has run it that long.
+pub(super) async fn end_turn(
+    manager: &Manager,
+    service: &AgentConversationService<SqliteDomainStore>,
+    binding: &AgentInteractionBindingV1,
+    prompt: &str,
+    stop_after: Option<Duration>,
+) -> AgentTimelinePageV1 {
+    let bridge = bridge(manager, binding).await;
+    let intent = turn_intent(binding, prompt, prompt);
+    service.start_turn(bridge.as_ref(), &intent).await.unwrap();
+    if let Some(after) = stop_after {
+        tokio::time::sleep(after).await;
+        let request = AgentInterruptTurnRequestV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: intent.turn_id.clone(),
+            client_message_id: intent.client_message_id.clone(),
+            interrupt_request_id: format!("stop-{prompt}"),
+            requested_at_ms: now_ms().unwrap(),
+        };
+        timeout(Duration::from_secs(20), async {
+            while bridge.interrupt_turn(binding, &request).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the provider runs the turn until it is stopped");
+    }
+    wait_for_boundary(service, binding, &intent.turn_id, |state| {
+        *state != AgentTimelineLifecycleStateV1::TurnStarted
+    })
+    .await
 }
 
 pub(super) async fn admit(

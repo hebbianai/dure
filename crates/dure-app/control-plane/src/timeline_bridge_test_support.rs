@@ -1,0 +1,143 @@
+//! A provider's conversation in a disposable store, for the tests of the
+//! bridges that project it, and what readers of its timeline are told.
+
+use std::sync::Arc;
+
+use dure_app::*;
+use tempfile::TempDir;
+
+use crate::SqliteDomainStore;
+use crate::agent_conversation::AgentConversationService;
+use crate::agent_conversation_outcome::ConversationOutcome;
+
+pub(crate) type ConversationService = AgentConversationService<SqliteDomainStore>;
+
+/// A Terminal Agent's conversation `conversation_ref` with `provider_id` that
+/// moved into Chat, before its bridge read any of it.
+pub(crate) async fn conversation_fixture(
+    provider_id: &str,
+    conversation_ref: &str,
+) -> (TempDir, Arc<ConversationService>, AgentInteractionBindingV1) {
+    let temporary = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteDomainStore::open(temporary.path().join("domain.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let project_id = ProjectIdV1::new("project-history").unwrap();
+    let workspace_id = WorkspaceIdV1::new("workspace-history").unwrap();
+    let agent_id = AgentIdV1::new("agent-history").unwrap();
+    let provider_id = ProviderIdV1::new(provider_id).unwrap();
+    let root = temporary.path().to_string_lossy().into_owned();
+    store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: project_id.clone(),
+            root_path: root.clone(),
+            display_name: "History".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: workspace_id.clone(),
+            project_id,
+            root_path: root,
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent_id.clone(),
+            workspace_id,
+            provider_id: provider_id.clone(),
+            display_name: "History".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let binding = AgentInteractionBindingV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: AgentInteractionSessionIdV1::new("interaction-history").unwrap(),
+        agent_id,
+        provider_id,
+        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        provider_conversation_ref: Some(conversation_ref.into()),
+        runtime: AgentProviderRuntimeFenceV1 {
+            runtime_generation: "runtime-history".into(),
+            provider_epoch: "provider-history".into(),
+        },
+        timeline_epoch: AgentTimelineEpochV1::new("timeline-history").unwrap(),
+        binding_revision: 1,
+        history_complete: false,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    let service = Arc::new(AgentConversationService::new(store));
+    service.create(&binding).await.unwrap();
+    (temporary, service, binding)
+}
+
+/// The newest page of the conversation's timeline.
+pub(crate) async fn newest_page(
+    service: &ConversationService,
+    binding: &AgentInteractionBindingV1,
+) -> AgentTimelinePageV1 {
+    let read = service
+        .read(&AgentTimelineReadRequestV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            direction: AgentTimelineReadDirectionV1::Tail,
+            cursor: None,
+            limit: MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
+        })
+        .await
+        .unwrap();
+    let AgentTimelineReadV1::Page { page } = read else {
+        panic!("history timeline reset unexpectedly");
+    };
+    *page
+}
+
+/// The turn boundaries of the conversation's newest page, oldest first: each
+/// as its state, with a failure's reason after it.
+pub(crate) fn turn_boundaries(page: &AgentTimelinePageV1) -> Vec<String> {
+    page.rows
+        .iter()
+        .filter(|row| row.item.turn_id.is_some())
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Lifecycle { state, detail } => Some(match detail {
+                Some(detail) => format!("{state:?} {detail}"),
+                None => format!("{state:?}"),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// How the turns of the conversation's newest page ended, oldest first. A
+/// turn Chat sent starts twice, as Chat admits it and as its provider runs it,
+/// and readers fold the two.
+pub(crate) fn turn_ends(page: &AgentTimelinePageV1) -> Vec<String> {
+    let mut ends = turn_boundaries(page);
+    ends.retain(|boundary| boundary != "TurnStarted");
+    ends
+}
+
+/// The failure an alert, a parent or the desktop is told of: the attention
+/// the conversation's outcome asks for, and the failed turn's row it names.
+pub(crate) fn told_failure(page: &AgentTimelinePageV1) -> Option<&AgentTimelineRowV1> {
+    let outcome = ConversationOutcome::from_page(page);
+    if outcome.activity.attention.as_str() != "error" {
+        return None;
+    }
+    let failure = outcome
+        .latest_failure
+        .expect("an error names its failed turn");
+    page.rows.iter().find(|row| row.item.item_id == failure)
+}

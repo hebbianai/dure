@@ -90,6 +90,31 @@ impl<S: AgentTimelineStore + 'static> ProviderTimelineJournal<S> {
         self.position.lock().await.sequence
     }
 
+    /// Whether the conversation still runs the turn `client_message_id`
+    /// started, rather than having ended it or gone on with another one.
+    pub(crate) async fn runs_turn(
+        &self,
+        client_message_id: &AgentClientMessageIdV1,
+    ) -> Result<bool, Error> {
+        let read = self
+            .service
+            .read(&AgentTimelineReadRequestV1 {
+                schema_version: 1,
+                interaction_session_id: self.binding.interaction_session_id.clone(),
+                direction: AgentTimelineReadDirectionV1::Tail,
+                cursor: None,
+                limit: 1,
+            })
+            .await
+            .map_err(store_error)?;
+        let AgentTimelineReadV1::Page { page } = read else {
+            return Err(protocol_error("timeline reset while its provider runs"));
+        };
+        Ok(page
+            .active_turn
+            .is_some_and(|turn| turn.client_message_id == *client_message_id))
+    }
+
     /// Whether the timeline already holds any of `items`.
     pub(crate) async fn holds_any(&self, items: &[AgentTimelineItemDraftV1]) -> bool {
         let position = self.position.lock().await;

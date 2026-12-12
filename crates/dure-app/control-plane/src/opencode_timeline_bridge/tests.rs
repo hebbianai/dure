@@ -5,6 +5,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::*;
+use crate::timeline_bridge_test_support::{
+    conversation_fixture, newest_page, told_failure, turn_boundaries, turn_ends,
+};
 
 const SESSION: &str = "ses_history";
 
@@ -193,77 +196,6 @@ fn turns(range: std::ops::Range<usize>) -> Vec<Value> {
     range.flat_map(|index| turn(index, false)).collect()
 }
 
-async fn conversation_fixture() -> (
-    TempDir,
-    Arc<AgentConversationService<crate::SqliteDomainStore>>,
-    AgentInteractionBindingV1,
-) {
-    let temporary = TempDir::new().unwrap();
-    let store = Arc::new(
-        crate::SqliteDomainStore::open(temporary.path().join("domain.sqlite"))
-            .await
-            .unwrap(),
-    );
-    let project_id = ProjectIdV1::new("project-opencode-history").unwrap();
-    let workspace_id = WorkspaceIdV1::new("workspace-opencode-history").unwrap();
-    let agent_id = AgentIdV1::new("agent-opencode-history").unwrap();
-    let root = temporary.path().to_string_lossy().into_owned();
-    store
-        .upsert_project(&ProjectRecordV1 {
-            project_id: project_id.clone(),
-            root_path: root.clone(),
-            display_name: "History".into(),
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        })
-        .await
-        .unwrap();
-    store
-        .upsert_workspace(&WorkspaceRecordV1 {
-            workspace_id: workspace_id.clone(),
-            project_id,
-            root_path: root,
-            base_commit_sha: None,
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        })
-        .await
-        .unwrap();
-    store
-        .upsert_agent(&AgentRecordV1 {
-            agent_id: agent_id.clone(),
-            workspace_id,
-            provider_id: ProviderIdV1::new("opencode").unwrap(),
-            display_name: "History".into(),
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        })
-        .await
-        .unwrap();
-    // A Terminal Agent's conversation that moved into Chat.
-    let binding = AgentInteractionBindingV1 {
-        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-        interaction_session_id: AgentInteractionSessionIdV1::new("interaction-opencode-history")
-            .unwrap(),
-        agent_id,
-        provider_id: ProviderIdV1::new("opencode").unwrap(),
-        execution_profile: AgentExecutionProfileV1::ProviderDefault,
-        provider_conversation_ref: Some(SESSION.into()),
-        runtime: AgentProviderRuntimeFenceV1 {
-            runtime_generation: "opencode-runtime-history".into(),
-            provider_epoch: "opencode-server-history".into(),
-        },
-        timeline_epoch: AgentTimelineEpochV1::new("opencode-timeline-history").unwrap(),
-        binding_revision: 1,
-        history_complete: false,
-        created_at_ms: 1,
-        updated_at_ms: 1,
-    };
-    let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
-    service.create(&binding).await.unwrap();
-    (temporary, service, binding)
-}
-
 /// A bridge attached to the fake server, as `attach` builds one.
 async fn bridge(
     server: &FakeOpenCode,
@@ -370,7 +302,7 @@ fn small_window(messages: usize) -> HistoryWindowBounds {
 
 #[tokio::test]
 async fn a_long_session_opens_with_its_newest_messages_behind_a_history_boundary() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     let server = FakeOpenCode::start(turns(0..12), 4).await;
     let bridge = bridge(&server, &binding, &service).await;
 
@@ -401,7 +333,7 @@ async fn a_long_session_opens_with_its_newest_messages_behind_a_history_boundary
 #[tokio::test]
 async fn a_session_read_to_its_start_opens_without_a_boundary() {
     for (count, page_size) in [(0, 100), (5, 100), (5, 4)] {
-        let (_temporary, service, binding) = conversation_fixture().await;
+        let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
         let server = FakeOpenCode::start(turns(0..count), page_size).await;
         let bridge = bridge(&server, &binding, &service).await;
 
@@ -422,7 +354,7 @@ async fn a_session_read_to_its_start_opens_without_a_boundary() {
 
 #[tokio::test]
 async fn a_reattach_pages_back_only_to_the_messages_the_timeline_holds() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     let server = FakeOpenCode::start(turns(0..3), 4).await;
     bridge(&server, &binding, &service)
         .await
@@ -459,7 +391,7 @@ async fn a_reattach_pages_back_only_to_the_messages_the_timeline_holds() {
 /// each message once, in order, joining both ends exactly.
 #[tokio::test]
 async fn show_earlier_history_pages_the_terminal_messages_a_reattach_skips() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     let server = FakeOpenCode::start(turns(0..2), 4).await;
     bridge(&server, &binding, &service)
         .await
@@ -500,7 +432,7 @@ async fn show_earlier_history_pages_the_terminal_messages_a_reattach_skips() {
 /// nowhere.
 #[tokio::test]
 async fn a_gap_never_takes_a_message_created_with_the_newest_held_one() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     let server = FakeOpenCode::start(turns(0..2), 1).await;
     bridge(&server, &binding, &service)
         .await
@@ -533,7 +465,7 @@ async fn a_gap_never_takes_a_message_created_with_the_newest_held_one() {
 #[tokio::test]
 async fn a_reattach_after_rows_that_name_no_newest_message_keeps_the_gap_unplaced() {
     for stored_before_named_lifecycles in [true, false] {
-        let (_temporary, service, binding) = conversation_fixture().await;
+        let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
         let mut held = turns(0..2);
         if !stored_before_named_lifecycles {
             // Answer 1 ends in a way that completes no turn.
@@ -542,10 +474,10 @@ async fn a_reattach_after_rows_that_name_no_newest_message_keeps_the_gap_unplace
         let server = FakeOpenCode::start(held.clone(), 4).await;
         let seeding = bridge(&server, &binding, &service).await;
         if stored_before_named_lifecycles {
-            let mut turns = BTreeMap::new();
+            let mut turns = Turns::default();
             let mut items = Vec::new();
             for message in &held {
-                items.extend(message_items(message, &mut turns).unwrap().0);
+                items.extend(message_items(message, &mut turns).unwrap());
             }
             for item in &mut items {
                 if matches!(item.body, AgentTimelineItemBodyV1::Lifecycle { .. }) {
@@ -555,6 +487,18 @@ async fn a_reattach_after_rows_that_name_no_newest_message_keeps_the_gap_unplace
             seeding.journal.append_once(items).await.unwrap();
         } else {
             seeding.hydrate().await.unwrap();
+            // The move to a Terminal closes the turn its runtime left open.
+            let rows = newest_page(&service, &binding).await.rows;
+            let context = rows
+                .iter()
+                .rev()
+                .find_map(|row| TurnContext::of_row(&row.item));
+            let closed = AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnFailed,
+                detail: Some(AgentTurnFailureReasonV1::RuntimeReplaced.as_token().into()),
+            };
+            let closed = item("closed", context.as_ref(), None, closed, created_at(2)).unwrap();
+            seeding.journal.append_once(vec![closed]).await.unwrap();
         }
         server.push(turns(2..12));
 
@@ -577,7 +521,7 @@ async fn a_reattach_after_rows_that_name_no_newest_message_keeps_the_gap_unplace
 
 #[tokio::test]
 async fn a_message_too_large_to_read_is_left_out_behind_a_boundary() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     let mut messages = turns(0..1);
     messages.extend(turn(1, true));
     messages.extend(turns(2..5));
@@ -617,7 +561,7 @@ async fn a_message_too_large_to_read_is_left_out_behind_a_boundary() {
 
 #[tokio::test]
 async fn a_newest_message_too_large_to_read_still_fails_the_attach() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     let mut messages = turns(0..2);
     messages.extend(turn(2, true));
     let server = FakeOpenCode::start(messages, 100).await;
@@ -641,7 +585,7 @@ fn large_answer(index: usize) -> Vec<Value> {
 
 #[tokio::test]
 async fn a_message_larger_than_a_page_opens_in_chat_as_one_record() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     let mut messages = turns(0..1);
     messages.extend(large_answer(1));
     messages.extend(turns(2..4));
@@ -662,7 +606,7 @@ async fn a_message_larger_than_a_page_opens_in_chat_as_one_record() {
 
 #[tokio::test]
 async fn a_live_message_larger_than_a_page_keeps_chat_connected() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     let server = FakeOpenCode::start(turns(0..2), 100).await;
     let bridge = bridge(&server, &binding, &service).await;
     bridge.hydrate().await.unwrap();
@@ -691,7 +635,7 @@ async fn a_live_message_larger_than_a_page_keeps_chat_connected() {
 
 #[tokio::test]
 async fn a_live_message_that_read_a_file_over_the_record_bound_keeps_chat_connected() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     let server = FakeOpenCode::start(turns(0..2), 100).await;
     let bridge = bridge(&server, &binding, &service).await;
     bridge.hydrate().await.unwrap();
@@ -723,7 +667,7 @@ async fn a_live_message_that_read_a_file_over_the_record_bound_keeps_chat_connec
 
 #[tokio::test]
 async fn each_page_is_asked_for_at_the_size_its_messages_fit() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     // Small older turns, then ten turns whose answers are 1 MiB each.
     let mut messages = turns(0..30);
     messages.extend((30..40).flat_map(|index| turn_answered(index, "A".repeat(1024 * 1024))));
@@ -752,7 +696,7 @@ async fn each_page_is_asked_for_at_the_size_its_messages_fit() {
 
 #[tokio::test]
 async fn live_changes_to_messages_behind_the_boundary_are_left_out() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     let server = FakeOpenCode::start(turns(0..12), 4).await;
     let bridge = bridge(&server, &binding, &service).await;
     bridge.hydrate_within(small_window(6)).await.unwrap();
@@ -881,7 +825,7 @@ fn labels(range: std::ops::Range<usize>) -> Vec<String> {
 /// order, joining the window exactly, with the calls between its messages.
 #[tokio::test]
 async fn show_earlier_history_pages_back_from_the_window_to_the_sessions_start() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     // Answers long enough to be clipped, so that a backend page holds four.
     let mut messages = (0..12)
         .flat_map(|index| turn_answered(index, format!("Answer {index} {}", "a".repeat(150_000))))
@@ -940,7 +884,7 @@ async fn a_window_never_ends_between_messages_created_at_once() {
     // One message a page, so the window's pages split turn 3.
     let server = FakeOpenCode::start(messages, 1).await;
 
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     let seeded = bridge(&server, &binding, &service).await;
     seeded.hydrate_within(small_window(3)).await.unwrap();
 
@@ -956,7 +900,7 @@ async fn a_window_never_ends_between_messages_created_at_once() {
 
     // A window whose messages were all created at once has no such time:
     // it opens behind the boundary at no place, as before.
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     bridge(&server, &binding, &service)
         .await
         .hydrate_within(small_window(1))
@@ -972,7 +916,7 @@ async fn a_window_never_ends_between_messages_created_at_once() {
 /// hold whole, so the next page shows them together.
 #[tokio::test]
 async fn a_page_never_ends_between_messages_created_at_once() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     // Long enough to be clipped: a backend page holds four of them.
     let long = |text: String| format!("{text} {}", "b".repeat(200_000));
     let mut messages = turns(0..1);
@@ -999,7 +943,7 @@ async fn a_page_never_ends_between_messages_created_at_once() {
 /// restarted and Chat reattached, reads the same pages from the newest.
 #[tokio::test]
 async fn a_bridge_reads_a_place_it_has_not_read_past_from_the_newest() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     let server = FakeOpenCode::start(turns(0..12), 4).await;
     let seeded = bridge(&server, &binding, &service).await;
     seeded.hydrate_within(small_window(6)).await.unwrap();
@@ -1028,7 +972,7 @@ async fn a_bridge_reads_a_place_it_has_not_read_past_from_the_newest() {
 /// larger than the window's, as after its messages got smaller.
 #[tokio::test]
 async fn a_reattach_never_appends_messages_from_behind_the_boundary() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     let seeding = FakeOpenCode::start(turns(0..12), 4).await;
     bridge(&seeding, &binding, &service)
         .await
@@ -1055,7 +999,7 @@ async fn a_reattach_never_appends_messages_from_behind_the_boundary() {
 /// rather than joined by a place that means nothing there.
 #[tokio::test]
 async fn history_out_of_creation_order_is_refused() {
-    let (_temporary, service, binding) = conversation_fixture().await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
     let mut messages = turns(0..4);
     messages[1]["info"]["time"]["created"] = json!(5_000);
     let server = FakeOpenCode::start(messages, 100).await;
@@ -1067,4 +1011,523 @@ async fn history_out_of_creation_order_is_refused() {
         .unwrap_err();
 
     assert_eq!(error.code, "opencode_protocol_invalid");
+}
+
+/// The message OpenCode records for the answer to turn `index`, ended on
+/// `error` (`AssistantMessage.error` of OpenCode 1.18.29).
+fn turn_ended_on(index: usize, error: Value) -> Vec<Value> {
+    let mut turn = turn_answered(index, String::new());
+    turn[1]["parts"] = json!([]);
+    turn[1]["info"].as_object_mut().unwrap().remove("finish");
+    turn[1]["info"]["error"] = error;
+    turn
+}
+
+/// OpenCode 1.18.29's errors, as a request to a model that fails gives them.
+fn api_error(status: u16) -> Value {
+    json!({"name": "APIError", "data": {"message": "fixture refused the request", "statusCode": status, "isRetryable": false}})
+}
+
+fn aborted() -> Value {
+    json!({"name": "MessageAbortedError", "data": {"message": "Aborted"}})
+}
+
+fn context_overflow() -> Value {
+    json!({"name": "ContextOverflowError", "data": {"message": "This model's maximum context length is 8192 tokens."}})
+}
+
+fn session_error(error: Value) -> Value {
+    json!({"type": "session.error", "properties": {"sessionID": SESSION, "error": error}})
+}
+
+/// The turn of a prompt Dure sent, and the ID of the user message OpenCode
+/// keeps it under.
+fn dure_turn() -> (String, TurnContext) {
+    let context = TurnContext {
+        turn_id: AgentTurnIdV1::new("turn-dure").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("client-dure").unwrap(),
+    };
+    (user_message_id(&context.client_message_id), context)
+}
+
+/// `turn`'s messages as those of the prompt Dure sent.
+fn sent_by_dure(mut turn: Vec<Value>) -> Vec<Value> {
+    let (user, _) = dure_turn();
+    turn[0]["info"]["id"] = json!(user);
+    turn[0]["parts"][0]["messageID"] = json!(user);
+    turn[1]["info"]["parentID"] = json!(user);
+    turn
+}
+
+/// A bridge whose conversation holds an answered turn and one Dure started,
+/// which OpenCode runs.
+async fn running_turn() -> (
+    TempDir,
+    Arc<AgentConversationService<crate::SqliteDomainStore>>,
+    AgentInteractionBindingV1,
+    FakeOpenCode,
+    OpenCodeTimelineBridge<crate::SqliteDomainStore>,
+) {
+    let (temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let server = FakeOpenCode::start(turns(0..1), 100).await;
+    let bridge = bridge(&server, &binding, &service).await;
+    bridge.hydrate().await.unwrap();
+    let (user, context) = dure_turn();
+    {
+        let mut projection = bridge.projection.lock().await;
+        projection.turns.know(user.clone(), context.clone());
+        projection.turns.running = Some(RunningTurn {
+            context,
+            started_at_ms: Some(created_at(1)),
+        });
+    }
+    server.push(sent_by_dure(turn_answered(1, String::new()))[..1].to_vec());
+    bridge.handle_event(&changed(&user)).await.unwrap();
+    (temporary, service, binding, server, bridge)
+}
+
+/// The answer to turn `index` that its request outgrew the model's context
+/// on: OpenCode ends the message without an error or a finish.
+fn outgrown(index: usize) -> Vec<Value> {
+    let mut turn = turn_ended_on(index, Value::Null);
+    turn[1]["info"].as_object_mut().unwrap().remove("error");
+    turn
+}
+
+/// A failed turn tells the person, with the reason OpenCode gives: the
+/// conversation's outcome is an error that names the failed turn's row. The
+/// session's error and then the message's record the same end.
+#[tokio::test]
+async fn a_failed_turn_is_the_conversations_error() {
+    for (error, reason) in [
+        (api_error(400), "provider_error"),
+        (api_error(401), "authentication_failed"),
+        (api_error(429), "rate_limit"),
+        (
+            json!({"name": "ProviderAuthError", "data": {"providerID": "fixture", "message": "No key"}}),
+            "authentication_failed",
+        ),
+        (
+            json!({"name": "UnknownError", "data": {"message": "Model not found: fixture/gone."}}),
+            "provider_error",
+        ),
+    ] {
+        let (_temporary, service, binding, server, bridge) = running_turn().await;
+
+        bridge
+            .handle_event(&session_error(error.clone()))
+            .await
+            .unwrap();
+
+        let ended = [
+            "TurnStarted".to_owned(),
+            "TurnCompleted".into(),
+            "TurnStarted".into(),
+            format!("TurnFailed {reason}"),
+        ];
+        let page = newest_page(&service, &binding).await;
+        assert_eq!(turn_boundaries(&page), ended, "{error}");
+        let failed = told_failure(&page).expect("the outcome is the failed turn's error");
+        assert_eq!(failed.item.body, page.rows.last().unwrap().item.body);
+        assert_eq!(failed.item.turn_id.as_ref().unwrap().as_str(), "turn-dure");
+
+        server.push(sent_by_dure(turn_ended_on(1, error))[1..].to_vec());
+        bridge
+            .handle_event(&changed("msg_answer0001"))
+            .await
+            .unwrap();
+        let page = newest_page(&service, &binding).await;
+        assert_eq!(turn_boundaries(&page), ended, "a turn ends once");
+        assert!(bridge.projection.lock().await.turns.running.is_none());
+    }
+}
+
+/// A turn someone stopped is canceled, not a failure to look at.
+#[tokio::test]
+async fn a_stopped_turn_is_canceled() {
+    let (_temporary, service, binding, server, bridge) = running_turn().await;
+
+    bridge
+        .handle_event(&session_error(aborted()))
+        .await
+        .unwrap();
+    server.push(sent_by_dure(turn_ended_on(1, aborted()))[1..].to_vec());
+    bridge
+        .handle_event(&changed("msg_answer0001"))
+        .await
+        .unwrap();
+
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(
+        turn_boundaries(&page),
+        [
+            "TurnStarted",
+            "TurnCompleted",
+            "TurnStarted",
+            "TurnCanceled"
+        ]
+    );
+    assert!(told_failure(&page).is_none());
+    assert!(page.active_turn.is_none());
+}
+
+/// What OpenCode adds when it compacts the conversation during turn 1 and
+/// goes on: a message that asks for the summary, the summary, its own prompt
+/// to continue, and the answer.
+fn compaction() -> [Value; 4] {
+    let [asks, summary] = <[Value; 2]>::try_from(turn_answered(2, "Summary".into())).unwrap();
+    let [prompt, answer] = <[Value; 2]>::try_from(turn_answered(3, "Answer".into())).unwrap();
+    let mut messages = [asks, summary, prompt, answer];
+    messages[0]["parts"] = json!([{
+        "id": "prt_compaction", "sessionID": SESSION, "messageID": "msg_user0002",
+        "type": "compaction", "auto": true, "overflow": true,
+    }]);
+    messages[1]["info"]["summary"] = json!(true);
+    messages[2]["parts"][0]["synthetic"] = json!(true);
+    messages
+}
+
+/// When a request outgrows the model's context, OpenCode compacts the
+/// conversation and goes on with the prompt under messages of its own. They
+/// belong to the turn the person started: it runs until the answer, ends
+/// once, and nobody is told of a failure or a finish in between.
+#[tokio::test]
+async fn a_turn_goes_on_through_a_compaction() {
+    let (_temporary, service, binding, server, bridge) = running_turn().await;
+    let running = newest_page(&service, &binding).await.active_turn;
+    bridge
+        .handle_event(&session_error(context_overflow()))
+        .await
+        .unwrap();
+
+    let steps = [sent_by_dure(outgrown(1))[1..].to_vec(), compaction().into()].concat();
+    let (answer, going_on) = steps.split_last().unwrap();
+    for message in going_on {
+        server.push(vec![message.clone()]);
+        let id = message["info"]["id"].as_str().unwrap();
+        bridge.handle_event(&changed(id)).await.unwrap();
+
+        let page = newest_page(&service, &binding).await;
+        assert_eq!(page.active_turn, running, "{id}: the same turn still runs");
+        assert_eq!(
+            turn_ends(&page),
+            ["TurnCompleted"],
+            "{id}: only turn 0 ended"
+        );
+    }
+    server.push(vec![answer.clone()]);
+    bridge
+        .handle_event(&changed("msg_answer0003"))
+        .await
+        .unwrap();
+
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(turn_ends(&page), ["TurnCompleted", "TurnCompleted"]);
+    assert!(page.active_turn.is_none());
+    assert!(bridge.projection.lock().await.turns.running.is_none());
+    assert_eq!(
+        conversation(&service, &binding).await,
+        ["Prompt 0", "Answer 0", "Summary", "Answer"],
+        "OpenCode's own messages are no prompts of the person"
+    );
+}
+
+/// The person can stop the turn while OpenCode goes on with it, and a
+/// conversation too large to compact fails it.
+#[tokio::test]
+async fn a_turn_ends_on_what_opencode_goes_on_with() {
+    for (error, end) in [
+        (aborted(), "TurnCanceled"),
+        (context_overflow(), "TurnFailed context_window_exceeded"),
+    ] {
+        let (_temporary, service, binding, server, bridge) = running_turn().await;
+        let [asks, mut summary, ..] = compaction();
+        summary["info"]["error"] = error.clone();
+        server.push(vec![asks, summary]);
+        bridge.handle_event(&changed("msg_user0002")).await.unwrap();
+        bridge
+            .handle_event(&session_error(error.clone()))
+            .await
+            .unwrap();
+        bridge
+            .handle_event(&changed("msg_answer0002"))
+            .await
+            .unwrap();
+
+        let page = newest_page(&service, &binding).await;
+        assert_eq!(turn_ends(&page), ["TurnCompleted", end], "{error}");
+        assert!(bridge.projection.lock().await.turns.running.is_none());
+    }
+}
+
+/// A backend that restarts anywhere in a turn OpenCode goes on with finds the
+/// same turn. It sees the turn's end in the history or live, and takes the
+/// next prompt.
+#[tokio::test]
+async fn a_reattach_finds_the_turn_opencode_goes_on_with() {
+    let messages = [sent_by_dure(outgrown(1))[1..].to_vec(), compaction().into()].concat();
+    let answered = messages.len() - 1;
+    for (seen, read) in (0..answered).flat_map(|seen| [(seen, answered), (seen, messages.len())]) {
+        let (_temporary, service, binding, server, before) = running_turn().await;
+        for message in &messages[..seen] {
+            server.push(vec![message.clone()]);
+            let id = message["info"]["id"].as_str().unwrap();
+            before.handle_event(&changed(id)).await.unwrap();
+        }
+        drop(before);
+        server.push(messages[seen..read].to_vec());
+
+        let reattached = bridge(&server, &binding, &service).await;
+        reattached.hydrate().await.unwrap();
+        if read == answered {
+            let page = newest_page(&service, &binding).await;
+            assert!(page.active_turn.is_some(), "{seen}: the turn still runs");
+            assert_eq!(turn_ends(&page), ["TurnCompleted"], "{seen}");
+            server.push(messages[answered..].to_vec());
+            reattached
+                .handle_event(&changed("msg_answer0003"))
+                .await
+                .unwrap();
+        }
+
+        let page = newest_page(&service, &binding).await;
+        assert_eq!(turn_ends(&page), ["TurnCompleted"; 2], "{seen}, {read}");
+        assert!(page.active_turn.is_none(), "{seen}, {read}");
+        assert!(reattached.projection.lock().await.turns.running.is_none());
+    }
+}
+
+/// OpenCode also compacts after a final answer that filled the model's
+/// context. What it adds then is no part of the ended turn: read in one
+/// window, page by page, or live, it never opens that turn again.
+#[tokio::test]
+async fn a_compaction_after_the_answer_leaves_the_ended_turn_alone() {
+    let answer = sent_by_dure(turn_answered(1, "Answer 1".into()))[1..].to_vec();
+    let messages = [answer, compaction().into()].concat();
+    let mut timelines = Vec::new();
+    for page_size in [100, 2, 0] {
+        let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+        let first = [
+            turns(0..1),
+            sent_by_dure(turn_answered(1, String::new()))[..1].to_vec(),
+        ];
+        let server = FakeOpenCode::start(first.concat(), page_size.max(1)).await;
+        let live = bridge(&server, &binding, &service).await;
+        let (user, context) = dure_turn();
+        {
+            let mut projection = live.projection.lock().await;
+            projection.turns.know(user, context.clone());
+        }
+        live.hydrate().await.unwrap();
+        if page_size == 0 {
+            live.projection.lock().await.turns.running = Some(RunningTurn {
+                context,
+                started_at_ms: Some(created_at(1)),
+            });
+            for message in &messages {
+                server.push(vec![message.clone()]);
+                let id = message["info"]["id"].as_str().unwrap();
+                live.handle_event(&changed(id)).await.unwrap();
+            }
+        } else {
+            server.push(messages.clone());
+            bridge(&server, &binding, &service)
+                .await
+                .hydrate()
+                .await
+                .unwrap();
+        }
+
+        let page = newest_page(&service, &binding).await;
+        assert!(page.active_turn.is_none(), "{page_size}");
+        timelines.push((
+            turn_boundaries(&page),
+            conversation(&service, &binding).await,
+        ));
+    }
+    assert_eq!(timelines[0].0[2..4], ["TurnStarted", "TurnCompleted"]);
+    assert_eq!(timelines[0], timelines[1]);
+    assert_eq!(timelines[0], timelines[2]);
+}
+
+/// After a stop during a compaction, OpenCode compacts under the next prompt.
+/// The summary does not end that prompt's turn.
+#[tokio::test]
+async fn a_summary_under_the_next_prompt_does_not_end_its_turn() {
+    let (_temporary, service, binding, server, bridge) = running_turn().await;
+    let [_, summary, prompt, answer] = compaction();
+    let mut summary = sent_by_dure(vec![prompt.clone(), summary])[1].clone();
+    summary["info"]["time"] = json!({"created": created_at(1) + 1, "completed": created_at(1) + 2});
+    for message in [summary, prompt] {
+        server.push(vec![message.clone()]);
+        let id = message["info"]["id"].as_str().unwrap();
+        bridge.handle_event(&changed(id)).await.unwrap();
+        let page = newest_page(&service, &binding).await;
+        assert_eq!(turn_ends(&page), ["TurnCompleted"], "{id}");
+        assert_eq!(page.active_turn.unwrap().turn_id.as_str(), "turn-dure");
+    }
+    server.push(vec![answer]);
+    bridge
+        .handle_event(&changed("msg_answer0003"))
+        .await
+        .unwrap();
+
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(turn_ends(&page), ["TurnCompleted"; 2]);
+    assert!(page.active_turn.is_none());
+}
+
+/// A compaction someone asked for in a Terminal ends with its summary.
+#[tokio::test]
+async fn an_imported_compaction_ends_with_its_summary() {
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let server = FakeOpenCode::start(compaction()[..2].to_vec(), 100).await;
+
+    bridge(&server, &binding, &service)
+        .await
+        .hydrate()
+        .await
+        .unwrap();
+
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(turn_boundaries(&page), ["TurnStarted", "TurnCompleted"]);
+    assert!(page.active_turn.is_none());
+}
+
+/// A turn OpenCode took from its own message is released too, when a restart
+/// found it running.
+#[tokio::test]
+async fn a_reattach_releases_a_turn_opencode_started_itself() {
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let server = FakeOpenCode::start(turn(0, false)[..1].to_vec(), 100).await;
+    bridge(&server, &binding, &service)
+        .await
+        .hydrate()
+        .await
+        .unwrap();
+
+    let reattached = bridge(&server, &binding, &service).await;
+    reattached.hydrate().await.unwrap();
+    assert!(reattached.projection.lock().await.turns.running.is_some());
+    reattached
+        .handle_event(&session_error(api_error(400)))
+        .await
+        .unwrap();
+    server.push(turn_ended_on(0, api_error(400))[1..].to_vec());
+    reattached
+        .handle_event(&changed("msg_answer0000"))
+        .await
+        .unwrap();
+
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(turn_ends(&page), ["TurnFailed provider_error"], "once");
+    assert!(reattached.projection.lock().await.turns.running.is_none());
+}
+
+/// Without automatic compaction the overflow is the turn's end: OpenCode
+/// records it on the message. A later turn adds no second end.
+#[tokio::test]
+async fn a_turn_opencode_cannot_compact_for_is_the_conversations_error() {
+    let (_temporary, service, binding, server, bridge) = running_turn().await;
+
+    bridge
+        .handle_event(&session_error(context_overflow()))
+        .await
+        .unwrap();
+    server.push(sent_by_dure(turn_ended_on(1, context_overflow()))[1..].to_vec());
+    bridge
+        .handle_event(&changed("msg_answer0001"))
+        .await
+        .unwrap();
+
+    let ended = ["TurnStarted", "TurnFailed context_window_exceeded"];
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(turn_boundaries(&page)[2..], ended);
+    assert!(told_failure(&page).is_some());
+
+    server.push(turn_answered(2, String::new())[..1].to_vec());
+    bridge.handle_event(&changed("msg_user0002")).await.unwrap();
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(turn_boundaries(&page)[2..4], ended);
+    assert_eq!(turn_boundaries(&page)[4..], ["TurnStarted"]);
+}
+
+/// A Terminal conversation that moved into Chat after a stopped and a failed
+/// turn opens with the same ends.
+#[tokio::test]
+async fn history_keeps_how_each_turn_ended() {
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let history = [
+        turn_ended_on(0, aborted()),
+        turn_answered(1, "Answer 1".into()),
+        turn_ended_on(2, api_error(401)),
+    ]
+    .concat();
+    let server = FakeOpenCode::start(history, 100).await;
+
+    bridge(&server, &binding, &service)
+        .await
+        .hydrate()
+        .await
+        .unwrap();
+
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(
+        turn_boundaries(&page),
+        [
+            "TurnStarted",
+            "TurnCanceled",
+            "TurnStarted",
+            "TurnCompleted",
+            "TurnStarted",
+            "TurnFailed authentication_failed"
+        ]
+    );
+    assert!(told_failure(&page).is_some());
+}
+
+/// A timeline written before a stopped turn was told apart from a failed one
+/// holds its end as a failure without a reason. Reading the turn again adds
+/// no second end after the rows that followed it.
+#[tokio::test]
+async fn a_stopped_turn_an_earlier_version_recorded_does_not_end_twice() {
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let stopped = turn_ended_on(0, aborted());
+    let answered = turn_answered(1, "Answer 1".into());
+    let mut turns = Turns::default();
+    let mut held = message_items(&stopped[0], &mut turns).unwrap();
+    held.push(
+        item(
+            "turn:msg_user0000:TurnFailed",
+            TurnContext::of_row(&held[0]).as_ref(),
+            Some("msg_answer0000"),
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnFailed,
+                detail: None,
+            },
+            created_at(0) + 2,
+        )
+        .unwrap(),
+    );
+    for message in &answered {
+        held.extend(message_items(message, &mut turns).unwrap());
+    }
+    let server = FakeOpenCode::start([stopped, answered].concat(), 100).await;
+    bridge(&server, &binding, &service)
+        .await
+        .journal
+        .append_once(held)
+        .await
+        .unwrap();
+
+    bridge(&server, &binding, &service)
+        .await
+        .hydrate()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        turn_boundaries(&newest_page(&service, &binding).await),
+        ["TurnStarted", "TurnFailed", "TurnStarted", "TurnCompleted"]
+    );
 }

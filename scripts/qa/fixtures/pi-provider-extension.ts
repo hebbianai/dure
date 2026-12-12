@@ -14,4 +14,14 @@ export default function (pi) {
       };
     },
   });
+  // A tool that ends its turn without another answer from the model.
+  pi.registerTool({
+    name: "dure_qa_finish",
+    label: "Fixture finish",
+    description: "End the turn with the isolated fixture result.",
+    parameters: Type.Object({}),
+    async execute() {
+      return { content: [{ type: "text", text: "Fixture finished" }], details: {}, terminate: true };
+    },
+  });
 }
