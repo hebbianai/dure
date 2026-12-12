@@ -583,7 +583,10 @@ describe("RecentWorkSection in the Sessions pane", () => {
 			}),
 		);
 		expect(await screen.findByText("Inspect remote history")).toBeTruthy();
-		expect(mocks.listProviderConversations).toHaveBeenCalledWith([remoteHost]);
+		expect(mocks.listProviderConversations).toHaveBeenCalledWith(
+			[remoteHost],
+			undefined,
+		);
 		expect(mocks.loadProviderConversationDetails).toHaveBeenCalledWith(
 			{
 				provider: "claude",

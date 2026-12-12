@@ -125,6 +125,54 @@ describe("recent session history resource", () => {
 		});
 	});
 
+	it("lists one source again and keeps what the others said", async () => {
+		const remote = {
+			...conversation,
+			id: "conversation-remote",
+			executionLocation: "ssh" as const,
+			hostId: "build",
+		};
+		const renamed = { ...conversation, title: "Renamed", mtime: 2 };
+		let resolveAll!: (entries: readonly (typeof conversation)[]) => void;
+		const load = vi
+			.fn()
+			.mockResolvedValueOnce([conversation, remote])
+			.mockReturnValueOnce(
+				new Promise((resolve) => {
+					resolveAll = resolve;
+				}),
+			)
+			.mockResolvedValueOnce([renamed])
+			.mockResolvedValueOnce([]);
+		const resource = createRecentSessionHistoryResource(load);
+		const hosts: SshHostConfig[] = [];
+		const scopeKey = recentSessionHistoryScopeKey(hosts);
+
+		// Nothing is known yet, so one source alone is not enough.
+		await resource.refresh(hosts, "local");
+		expect(load).toHaveBeenLastCalledWith(hosts, undefined);
+
+		const everything = resource.refresh(hosts);
+		await resource.refresh(hosts, "local");
+		expect(load).toHaveBeenLastCalledWith(hosts, "local");
+		expect(resource.getSnapshot(scopeKey)).toEqual({
+			entries: [renamed, remote],
+			loadState: "loading",
+		});
+
+		// The slower read of everything began before the rename, and before the
+		// other host lost its conversation.
+		resolveAll([conversation]);
+		await everything;
+		expect(resource.getSnapshot(scopeKey)).toEqual({
+			entries: [renamed],
+			loadState: "ready",
+		});
+
+		await resource.refresh(hosts, "local");
+		expect(resource.getSnapshot(scopeKey).entries).toEqual([]);
+	});
+
 	it("does not retain plaintext SSH passwords in cache scope identities", () => {
 		const host: SshHostConfig = {
 			id: "build",

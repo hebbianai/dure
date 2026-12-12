@@ -1,4 +1,9 @@
 import {
+	MAX_DISCOVERED_SESSIONS,
+	newestProviderConversations,
+	providerConversationSourceKey,
+} from "@/lib/agents/providerConversationRecords";
+import {
 	getProviderConversationDetails,
 	getRemoteProviderConversationDetails,
 	hostToOpts,
@@ -9,7 +14,6 @@ import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import type { Provider, SshHostConfig } from "@/types";
 
 const MAX_AUTOMATIC_REMOTE_HOSTS = 8;
-const MAX_DISCOVERED_SESSIONS = 600;
 
 export interface ProviderConversationRecord {
 	provider: Provider;
@@ -87,33 +91,50 @@ function canScanWithoutInteraction(host: SshHostConfig): boolean {
 	return host.auth === "auto";
 }
 
-function recordIdentity(record: ProviderConversationRecord): string {
-	const location =
-		record.executionLocation === "ssh"
-			? `ssh:${record.hostId ?? "unknown"}`
-			: "local";
-	return `${location}\0${record.provider}\0${record.id}`;
+interface ProviderConversationSource
+	extends Pick<
+		ProviderConversationDiscoverySource,
+		"key" | "kind" | "label" | "hostId"
+	> {
+	list: () => Promise<ProviderConversationRecord[]>;
 }
 
-function mergeRecords(
-	recordsBySource: ReadonlyMap<string, readonly ProviderConversationRecord[]>,
-): ProviderConversationRecord[] {
-	const seen = new Set<string>();
-	return [...recordsBySource.values()]
-		.flat()
-		.filter((record) => {
-			const identity = recordIdentity(record);
-			if (seen.has(identity)) return false;
-			seen.add(identity);
-			return true;
-		})
-		.sort(
-			(left, right) =>
-				right.mtime - left.mtime ||
-				left.provider.localeCompare(right.provider) ||
-				left.id.localeCompare(right.id),
-		)
-		.slice(0, MAX_DISCOVERED_SESSIONS);
+/** This computer and the saved hosts that can be read without asking the
+ * person anything. */
+function providerConversationSources(
+	hosts: readonly SshHostConfig[],
+): ProviderConversationSource[] {
+	const sources = new Map<string, ProviderConversationSource>();
+	for (const host of hosts) {
+		if (sources.size >= MAX_AUTOMATIC_REMOTE_HOSTS) break;
+		const hostId = host.id.trim();
+		const key = providerConversationSourceKey({
+			executionLocation: "ssh",
+			hostId,
+		});
+		if (!hostId || sources.has(key) || !canScanWithoutInteraction(host)) {
+			continue;
+		}
+		sources.set(key, {
+			key,
+			kind: "ssh",
+			label: host.name.trim() || hostId,
+			hostId,
+			list: () =>
+				listRemoteProviderConversationRecords<ProviderConversationRecord>(
+					hostId,
+					hostToOpts(host),
+				),
+		});
+	}
+	return [
+		{
+			key: providerConversationSourceKey({ executionLocation: "local" }),
+			kind: "local",
+			list: () => listProviderConversationRecords<ProviderConversationRecord>(),
+		},
+		...sources.values(),
+	];
 }
 
 /** Emit local and per-host remote results as soon as each bounded source
@@ -124,37 +145,14 @@ export async function discoverProviderConversationsProgressively(
 	onUpdate: (snapshot: ProviderConversationDiscoverySnapshot) => void,
 	signal?: AbortSignal,
 ): Promise<ProviderConversationDiscoverySnapshot> {
-	const seenHostIds = new Set<string>();
-	const eligibleHosts: { host: SshHostConfig; hostId: string }[] = [];
-	for (const host of hosts) {
-		if (eligibleHosts.length >= MAX_AUTOMATIC_REMOTE_HOSTS) break;
-		const hostId = host.id.trim();
-		if (
-			!hostId ||
-			seenHostIds.has(hostId) ||
-			!canScanWithoutInteraction(host)
-		) {
-			continue;
-		}
-		seenHostIds.add(hostId);
-		eligibleHosts.push({ host, hostId });
-	}
-	const sources: ProviderConversationDiscoverySource[] = [
-		{
-			key: "local",
-			kind: "local",
+	const listed = providerConversationSources(hosts);
+	const sources = listed.map(
+		({ list: _list, ...source }): ProviderConversationDiscoverySource => ({
+			...source,
 			status: "pending",
 			count: 0,
-		},
-		...eligibleHosts.map(({ host, hostId }) => ({
-			key: `ssh:${hostId}`,
-			kind: "ssh" as const,
-			label: host.name.trim() || hostId,
-			hostId,
-			status: "pending" as const,
-			count: 0,
-		})),
-	];
+		}),
+	);
 	const recordsBySource = new Map<
 		string,
 		readonly ProviderConversationRecord[]
@@ -166,7 +164,9 @@ export async function discoverProviderConversationsProgressively(
 	};
 	const emit = () => {
 		latest = {
-			records: mergeRecords(recordsBySource),
+			records: newestProviderConversations(
+				[...recordsBySource.values()].flat(),
+			),
 			sources: sources.map((source) => ({ ...source })),
 			complete: sources.every((source) => source.status !== "pending"),
 		};
@@ -189,35 +189,33 @@ export async function discoverProviderConversationsProgressively(
 	};
 
 	emit();
-	await Promise.all([
-		settle(
-			sources[0],
-			listProviderConversationRecords<ProviderConversationRecord>(),
-		),
-		...eligibleHosts.map(({ host, hostId }, index) =>
-			settle(
-				sources[index + 1],
-				listRemoteProviderConversationRecords<ProviderConversationRecord>(
-					hostId,
-					hostToOpts(host),
-				),
-			),
-		),
-	]);
+	await Promise.all(
+		listed.map((source, index) => settle(sources[index], source.list())),
+	);
 	return latest;
 }
 
 /** Read bounded provider-owned histories from this device and eligible saved
- * SSH hosts. Remote failures are isolated per host: a sleeping machine must
- * never hide usable local or other-host records. No provider CLI is invoked. */
+ * SSH hosts, or from the one source named. Remote failures are isolated per
+ * host: a sleeping machine must never hide usable local or other-host records.
+ * No provider CLI is invoked. */
 export async function listProviderConversations(
 	hosts: readonly SshHostConfig[] = [],
+	sourceKey?: string,
 ): Promise<ProviderConversationRecord[]> {
-	const snapshot = await discoverProviderConversationsProgressively(
-		hosts,
-		() => undefined,
+	const sources = providerConversationSources(hosts).filter(
+		(source) => sourceKey === undefined || source.key === sourceKey,
 	);
-	return [...snapshot.records];
+	const listed = await Promise.allSettled(
+		sources.map(async ({ list }) =>
+			(await list()).slice(0, MAX_DISCOVERED_SESSIONS),
+		),
+	);
+	return newestProviderConversations(
+		listed.flatMap((source) =>
+			source.status === "fulfilled" ? source.value : [],
+		),
+	);
 }
 
 function remoteTargetHost(
