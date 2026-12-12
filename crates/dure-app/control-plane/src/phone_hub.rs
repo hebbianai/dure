@@ -55,6 +55,7 @@ mod chats;
 mod home;
 mod kept_layout;
 mod local_box;
+mod registrations;
 mod screen;
 mod team_ops;
 mod team_switch;
@@ -87,6 +88,7 @@ pub(crate) use home::HostLock;
 use home::{Adoption, HomeState, HostedIdentity, HubHome};
 use kept_layout::KeptLayout;
 use local_box::NudgedConversations;
+use registrations::Registrations;
 use screen::ScreenHost;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -224,6 +226,8 @@ struct Alerting {
     screen: Arc<HubLink>,
     /// The approvals the watch read, which the hub's catalog serves.
     approvals: Arc<WatchedApprovals>,
+    /// The phones the push service has not taken yet.
+    registrations: Arc<Registrations>,
 }
 
 /// While this backend holds the host lock.
@@ -254,6 +258,8 @@ struct Hosting {
     /// What the watch read of the approvals the agents wait on, in memory
     /// only.
     approvals: Arc<WatchedApprovals>,
+    /// When the push service is asked again about a phone it has not taken.
+    registrations: Arc<Registrations>,
     /// Whether this backend was given a push service it can use.
     push_configured: bool,
     screen: ScreenHost,
@@ -379,6 +385,7 @@ impl PhoneHubService {
                 layout: hosting.kept.layout(),
                 screen: Arc::clone(&hosting.screen.link),
                 approvals: Arc::clone(&hosting.approvals),
+                registrations: Arc::clone(&hosting.registrations),
             }),
             _ => None,
         });
@@ -708,6 +715,7 @@ impl PhoneHubService {
             kept,
             alerts,
             approvals,
+            registrations: Arc::default(),
             push_configured: self.push.configured(),
             backend,
         };

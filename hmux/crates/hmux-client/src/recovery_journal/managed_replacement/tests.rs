@@ -111,3 +111,30 @@ fn completed_replay_cannot_retarget_an_existing_operation() {
         Some(original)
     );
 }
+
+#[test]
+fn pending_replay_follows_a_request_that_launches_something_else() {
+    let root = tempfile::tempdir().unwrap();
+    let discovery = root.path().join("discovery");
+    let original = request(&discovery);
+    prepare(&discovery, &original, false);
+    let mut corrected = serde_json::to_value(&original).unwrap();
+    corrected["command"] = serde_json::json!(["corrected-provider"]);
+    let corrected: ManagedCreateRequest = serde_json::from_value(corrected).unwrap();
+    assert_eq!(
+        replay_request(&discovery, &corrected).unwrap(),
+        Some(corrected.clone()),
+        "a corrected launch policy re-plans the pending replacement"
+    );
+    let presentation = original
+        .clone()
+        .with_terminal_default_colors(
+            hmux_runtime_contract::TerminalDefaultColors::new(0x12_34_56, 0x65_43_21).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        replay_request(&discovery, &presentation).unwrap(),
+        Some(original),
+        "presentation alone resumes the saved launch"
+    );
+}

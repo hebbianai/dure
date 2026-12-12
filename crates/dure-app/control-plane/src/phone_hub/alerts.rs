@@ -50,6 +50,11 @@ const TURN_FINISHED_LIFETIME_MS: u64 = 5 * 60 * 1000;
 const FIRST_RETRY_MS: u64 = 5_000;
 const LONGEST_RETRY_MS: u64 = 5 * 60 * 1000;
 
+/// How long after the `tries`th try that failed for now the next one waits.
+pub(super) fn retry_wait_ms(tries: u32) -> u64 {
+    (FIRST_RETRY_MS << tries.min(16).saturating_sub(1)).min(LONGEST_RETRY_MS)
+}
+
 /// What is on disk. A field added later has a default, so a build that
 /// predates it reads the record under the same version.
 #[derive(Default, Deserialize, Serialize)]
@@ -387,18 +392,27 @@ impl AlertOwner {
             event_id: event_id.clone(),
         };
         let kind = alert.occasion.kind();
-        let takers = match registry.load() {
+        let wanting = match registry.load() {
             Ok(devices) => devices
                 .into_iter()
                 .filter(|device| device.push.as_ref().is_some_and(|s| s.accepts(kind)))
-                .map(|device| device.device_id)
                 .collect::<Vec<_>>(),
             Err(error) => return Raised::Failed(error.to_string()),
         };
-        if takers.is_empty() {
+        if wanting.is_empty() {
             self.settle(&event_id).await;
             return Raised::NoPhone;
         }
+        let takers: Vec<String> = wanting
+            .iter()
+            .map(|device| device.device_id.clone())
+            .collect();
+        // With no service at all, sending refuses each phone for good.
+        let not_taken: HashSet<String> = wanting
+            .into_iter()
+            .filter(|device| !device.registered && push.configured())
+            .map(|device| device.device_id)
+            .collect();
         let stale = kind == PushKind::Done
             && first_tried_ms + TURN_FINISHED_LIFETIME_MS <= now
             && first_tried_ms != now;
@@ -411,7 +425,9 @@ impl AlertOwner {
             self.settle(&event_id).await;
             return Raised::AlreadySent;
         }
-        let delivered = match push::deliver_alert(
+        let (later, to_try): (HashSet<String>, HashSet<String>) =
+            to_try.into_iter().partition(|id| not_taken.contains(id));
+        let mut delivered = match push::deliver_alert(
             registry,
             push,
             alert.push_event(),
@@ -423,6 +439,10 @@ impl AlertOwner {
             Ok(delivered) => delivered,
             Err(why) => return Raised::Failed(why),
         };
+        // The service has not taken these, so nothing is asked of it. They
+        // are tried again as if it had not answered: an episode still open
+        // once it takes one is told then, and a finished turn gets old.
+        delivered.extend(later.into_iter().map(|id| (id, Delivery::not_taken())));
         let phones = delivered
             .iter()
             .filter(|(_, delivery)| *delivery == Delivery::Delivered)
@@ -452,8 +472,7 @@ impl AlertOwner {
                 return;
             }
             waiting.tries += 1;
-            let backoff =
-                (FIRST_RETRY_MS << waiting.tries.min(16).saturating_sub(1)).min(LONGEST_RETRY_MS);
+            let backoff = retry_wait_ms(waiting.tries);
             let asked = retry_after
                 .flatten()
                 .map(|wait| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX));

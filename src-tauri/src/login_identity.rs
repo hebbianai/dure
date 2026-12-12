@@ -542,6 +542,41 @@ mod tests {
         );
     }
 
+    /// An SSH transfer reads the selected profile's Keychain login, and never
+    /// Claude Code's default login in its place.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_profile_credential_read_never_falls_back_to_the_default_login() {
+        let home = tempfile::tempdir().unwrap();
+        let keychain = private_keychain(home.path());
+        let add = |service: &str, secret: &str| {
+            assert!(security(&[
+                "add-generic-password",
+                "-s",
+                service,
+                "-a",
+                "dure-transfer-test",
+                "-w",
+                secret,
+                keychain.to_str().unwrap(),
+            ]));
+        };
+        let profile = home.path().join("claude-profile");
+        let profile = profile.to_str().unwrap();
+        let other = home.path().join("claude-other");
+        let other = other.to_str().unwrap();
+        let login = r#"{"claudeAiOauth":{"accessToken":"profile-fixture"}}"#;
+        add(&claude_keychain_service(Some(profile)), login);
+        add(
+            &claude_keychain_service(None),
+            r#"{"claudeAiOauth":{"accessToken":"default-fixture"}}"#,
+        );
+        let read = |root: &str| read_claude_keychain_credential_from(root, Some(&keychain));
+        let bytes = read(profile).unwrap().unwrap();
+        assert_eq!(String::from_utf8(bytes).unwrap().trim_end(), login);
+        assert_eq!(read(other), Ok(None));
+    }
+
     /// A credential file's stamp holds while the file is untouched and moves
     /// with every sign-in that rewrites or replaces it.
     #[test]

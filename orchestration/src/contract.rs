@@ -394,6 +394,18 @@ impl DeliveryWakeReceipt {
                 )
             })
     }
+
+    /// Whether one written prompt triggered both wakes, as a digest does the
+    /// held wakes it covers. They share its effect, which names the terminal
+    /// and the writing connection's record; a later prompt to that terminal
+    /// can have the same one, and the moment it was recorded tells them apart.
+    pub fn written_with(&self, other: &Self) -> bool {
+        self.state == DeliveryWakeState::Triggered
+            && other.state == DeliveryWakeState::Triggered
+            && self.effect_ref.is_some()
+            && self.effect_ref == other.effect_ref
+            && self.updated_at_ms == other.updated_at_ms
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

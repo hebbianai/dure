@@ -40,11 +40,7 @@ fn page(
             final_response: Some("All green.".into()),
             entries: entries
                 .iter()
-                .map(|(role, text)| ProviderTranscriptEntry {
-                    role: *role,
-                    text: (*text).into(),
-                    attachments: Vec::new(),
-                })
+                .map(|(role, text)| ProviderTranscriptEntry::new(*role, (*text).into(), Vec::new()))
                 .collect(),
         },
         tools: Vec::new(),
