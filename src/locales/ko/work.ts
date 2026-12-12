@@ -12,7 +12,6 @@ export const work: Record<string, string> = {
 	"work.detail.label": "에이전트 세부 정보",
 	"work.detail.empty": "에이전트를 선택하면 여기에 표시됩니다.",
 	"work.detail.showInSpace": "스페이스에서 보기",
-	"work.detail.openLargeWindow": "큰 창에서 열기",
 	"work.detail.managers": "관리하는 에이전트",
 	"work.detail.alsoManagedBy": "다른 관리 에이전트",
 	"work.detail.relationSource.personChosen": "직접 옮김",
