@@ -1417,6 +1417,31 @@ mod native {
         );
     }
 
+    /// Recovery that was switched off again leaves its policy behind. Nothing
+    /// reads that provider's Agents, here one with an unreadable selection, so
+    /// none can keep the others' list from being answered.
+    #[tokio::test]
+    async fn the_sign_out_list_reads_no_agent_of_a_provider_recovery_is_off_for() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("switched-off.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            ProviderRecoveryPolicyPutV1 {
+                enabled: false,
+                ..policy()
+            },
+        )
+        .await;
+        sqlx::query("UPDATE agent_runtime_selections SET selection_json = '{'")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            Vec::new()
+        );
+    }
+
     /// A close of the terminal Agent's runtime `source` that has not yet
     /// stopped it.
     async fn admit_close(

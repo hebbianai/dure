@@ -389,6 +389,11 @@ async fn first_targets_on<'a>(
         .usable_from(source, &[]))
 }
 
+/// The provider's policy `policies` switches accounts or continues after a
+/// reset. Recovery reads no Agent of any other provider.
+const RECOVERS: &str = "(json_extract(policies.record_json, '$.enabled') = 1 \
+    OR json_extract(policies.record_json, '$.continueAfterReset') = 1)";
+
 /// What native recovery acts on for an Agent at `at_ms`: its native terminal
 /// selection, its provider's active policy and the Host generation its
 /// checkpoint names, while it is open and no runtime change owns it. The owner
@@ -416,7 +421,8 @@ async fn native_scopes_on(
          JOIN agent_runtime_selections AS selections ON selections.agent_id = sb.agent_id \
          LEFT JOIN agent_recovery_pins AS pins ON pins.agent_id = sb.agent_id \
          WHERE selections.interaction_profile = 'native_cli' {one} \
-         AND selections.provider_id IN (SELECT provider_id FROM provider_recovery_policies) \
+         AND selections.provider_id IN (SELECT policies.provider_id \
+         FROM provider_recovery_policies AS policies WHERE {RECOVERS}) \
          AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}) \
          AND NOT EXISTS (SELECT 1 FROM agent_runtime_transitions AS transitions \
          WHERE transitions.agent_id = sb.agent_id AND transitions.{ACTIVE_TRANSITION})"
@@ -1441,13 +1447,10 @@ async fn native_terminal_agents_on(
     limit: u32,
     every_provider: bool,
 ) -> Result<Vec<NativeTerminalAgentV1>, DomainStoreErrorV1> {
-    // The provider's policy switches accounts or continues after a reset.
-    let recovers = "(json_extract(policies.record_json, '$.enabled') = 1 \
-         OR json_extract(policies.record_json, '$.continueAfterReset') = 1)";
     let (open, operation) = if every_provider {
         (
             format!(
-                "SELECT selections.agent_id AS agent_id, COALESCE({recovers}, 0) AS candidate, \
+                "SELECT selections.agent_id AS agent_id, COALESCE({RECOVERS}, 0) AS candidate, \
                  0 AS unfinished FROM agent_runtime_selections AS selections \
                  LEFT JOIN provider_recovery_policies AS policies \
                  ON selections.provider_id = policies.provider_id \
@@ -1462,7 +1465,7 @@ async fn native_terminal_agents_on(
                  FROM agent_runtime_selections AS selections \
                  JOIN provider_recovery_policies AS policies \
                  ON selections.provider_id = policies.provider_id \
-                 WHERE selections.interaction_profile = 'native_cli' AND {recovers}"
+                 WHERE selections.interaction_profile = 'native_cli' AND {RECOVERS}"
             ),
             "read_native_recovery_candidates",
         )
