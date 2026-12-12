@@ -15,6 +15,7 @@ import type {
 	TeamMessage,
 	TeamNotDelivered,
 	TeamNotice,
+	TeamNotificationPref,
 	TeamPrincipal,
 	TeamRole,
 	TeamReaction,
@@ -266,16 +267,29 @@ function readMessage(value: unknown): TeamMessage | undefined {
 	};
 }
 
+const LEVELS: ReadonlySet<string> = new Set(["all", "mentions", "none"]);
+
+/** What the reader chose for a conversation. A level this build has no word
+ * for was still chosen by someone, so it reads as `unknown`, never as all. */
+function readNotificationPref(value: unknown): TeamNotificationPref | undefined {
+	const doc = record(value);
+	if (!doc) return undefined;
+	const level = text(doc.level) && LEVELS.has(doc.level) ? (doc.level as TeamNotificationPref["level"]) : "unknown";
+	return { level, ...(moment(doc.mutedUntilMs) ? { mutedUntilMs: doc.mutedUntilMs } : {}) };
+}
+
 function readListed(value: unknown): Omit<TeamListedConversation, "granted"> | undefined {
 	const doc = record(value);
 	const conversation = readConversation(doc?.conversation);
 	if (!doc || !conversation) return undefined;
 	const lastReadSeq = count(doc.lastReadSeq) ? doc.lastReadSeq : 0;
+	const notifications = readNotificationPref(doc.notifications);
 	return {
 		conversation,
 		lastReadSeq,
 		unread: count(doc.unread) ? doc.unread : Math.max(0, conversation.lastSeq - lastReadSeq),
 		mentions: count(doc.mentions) ? doc.mentions : 0,
+		...(notifications ? { notifications } : {}),
 	};
 }
 
