@@ -167,9 +167,6 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
             &self.places,
         )
         .await?;
-        for ended in &window.ended {
-            projection.turns.observe_end(ended);
-        }
         projection.history_starts_at_ms = window.starts_at_ms;
         self.journal.append_once(window.items).await?;
         self.journal.settle_history().await?;
@@ -217,12 +214,8 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
         if projection.precedes_history(message) {
             return Ok(());
         }
-        let (items, ended) = message_items(message, &mut projection.turns)?;
-        self.journal.append_once(items).await?;
-        if let Some(ended) = &ended {
-            projection.turns.observe_end(ended);
-        }
-        Ok(())
+        let items = message_items(message, &mut projection.turns)?;
+        self.journal.append_once(items).await
     }
 
     async fn sync_pending(&self, projection: &mut Projection) -> Result<(), CommandError> {

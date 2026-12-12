@@ -49,8 +49,6 @@ pub(super) struct HistoryWindow {
     /// opens the window when older messages that the timeline does not hold
     /// precede it, and stands in for each message too large to read.
     pub(super) items: Vec<AgentTimelineItemDraftV1>,
-    /// The turns the window's messages ended.
-    pub(super) ended: Vec<AgentTurnIdV1>,
     /// When the window's oldest message was created. An older message is
     /// held already or behind a boundary, never one the window shows.
     pub(super) starts_at_ms: Option<i64>,
@@ -117,6 +115,14 @@ impl HeldTimeline {
         }
     }
 
+    /// Whether the timeline holds a row of `message`. The rows its turn's
+    /// start and its parts have do not depend on which turn that is.
+    fn holds(&self, message: &Value) -> Result<bool, CommandError> {
+        Ok(message_items(message, &mut Turns::default())?
+            .iter()
+            .any(|item| self.items.contains(&item.item_id)))
+    }
+
     /// Where the messages the timeline holds end: right after the newest of
     /// them was created, which the pages of the gap after them are read down
     /// to. `None` when the newest held message is unknown, OpenCode no longer
@@ -149,11 +155,25 @@ pub(super) async fn message_created_at_ms(
     }
 }
 
-/// One message of a window, or a stand-in for a message too large to read.
-struct Shown {
-    /// The message's id and when it was created; none for a stand-in.
-    message: Option<(String, i64)>,
-    items: Vec<AgentTimelineItemDraftV1>,
+/// What a window shows: a message, or a boundary row, which stands in for a
+/// message too large to read or opens the window.
+enum Shown {
+    Message {
+        id: String,
+        created: i64,
+        message: Value,
+    },
+    Boundary(AgentTimelineItemDraftV1),
+}
+
+impl Shown {
+    /// The message's id and when it was created; none for a boundary.
+    fn message(&self) -> Option<(&str, i64)> {
+        match self {
+            Self::Message { id, created, .. } => Some((id, *created)),
+            Self::Boundary(_) => None,
+        }
+    }
 }
 
 /// The session's newest messages, paged back from the newest until the
@@ -179,7 +199,6 @@ pub(super) async fn history_window(
 ) -> Result<HistoryWindow, CommandError> {
     let mut pages = client.message_pages(session);
     let mut newest_first = Vec::<Shown>::new();
-    let mut ended = Vec::new();
     let mut oldest = None::<(String, i64)>;
     let mut cursors = Vec::new();
     let mut ordered = true;
@@ -194,43 +213,35 @@ pub(super) async fn history_window(
             let (id, created) = oldest
                 .clone()
                 .ok_or_else(|| provider_error(SessionError::Limit))?;
-            newest_first.push(Shown {
-                message: None,
-                items: vec![history_boundary(
-                    &id,
-                    created,
-                    AgentTimelineItemBodyV1::history_window(None),
-                )?],
-            });
+            newest_first.push(Shown::Boundary(history_boundary(
+                &id,
+                created,
+                AgentTimelineItemBodyV1::history_window(None),
+            )?));
         }
         if let (Some(oldest), Some(cursor)) = (page.messages.first(), pages.next_cursor()) {
             cursors.push((created_at_ms(oldest)?, cursor.to_owned()));
         }
         let mut reached_held = false;
         let mut shown = Vec::with_capacity(page.messages.len());
-        for message in &page.messages {
-            let (items, ended_turn) = message_items(message, turns)?;
-            if !reached_held && items.iter().any(|item| held.items.contains(&item.item_id)) {
+        for message in page.messages {
+            if !reached_held && held.holds(&message)? {
                 // The page's older messages come before what the timeline
                 // holds: behind its boundary, never rows to append after it.
                 reached_held = true;
                 shown.clear();
             }
-            shown.push((
-                Shown {
-                    message: Some((message_id(message)?.to_owned(), created_at_ms(message)?)),
-                    items,
-                },
-                ended_turn,
-            ));
+            shown.push(message);
         }
-        for (message, ended_turn) in shown.into_iter().rev() {
-            ended.extend(ended_turn);
-            if let Some((_, created)) = &message.message {
-                ordered &= oldest.as_ref().is_none_or(|(_, newer)| created <= newer);
-                oldest.clone_from(&message.message);
-            }
-            newest_first.push(message);
+        for message in shown.into_iter().rev() {
+            let (id, created) = (message_id(&message)?.to_owned(), created_at_ms(&message)?);
+            ordered &= oldest.as_ref().is_none_or(|(_, newer)| created <= *newer);
+            oldest = Some((id.clone(), created));
+            newest_first.push(Shown::Message {
+                id,
+                created,
+                message,
+            });
         }
         if reached_held {
             break false;
@@ -258,15 +269,13 @@ pub(super) async fn history_window(
                     .flatten(),
             )
         };
-        let newer = newest_first
+        let (newer, created) = newest_first
             .iter()
             .rev()
-            .find_map(|shown| shown.message.clone())
+            .find_map(Shown::message)
             .ok_or_else(|| protocol_error("history window holds no message"))?;
-        newest_first.push(Shown {
-            message: None,
-            items: vec![history_boundary(&newer.0, newer.1, body)?],
-        });
+        let boundary = history_boundary(newer, created, body)?;
+        newest_first.push(Shown::Boundary(boundary));
     }
     if ordered {
         let mut places = lock(places);
@@ -277,14 +286,17 @@ pub(super) async fn history_window(
     let starts_at_ms = newest_first
         .iter()
         .rev()
-        .find_map(|shown| shown.message.as_ref().map(|(_, created)| *created));
+        .find_map(|shown| shown.message().map(|(_, created)| created));
+    // Which turn a message belongs to follows from the messages before it.
+    let mut items = Vec::new();
+    for shown in newest_first.into_iter().rev() {
+        match shown {
+            Shown::Message { message, .. } => items.extend(message_items(&message, turns)?),
+            Shown::Boundary(boundary) => items.push(boundary),
+        }
+    }
     Ok(HistoryWindow {
-        items: newest_first
-            .into_iter()
-            .rev()
-            .flat_map(|shown| shown.items)
-            .collect(),
-        ended,
+        items,
         starts_at_ms,
     })
 }
@@ -298,7 +310,7 @@ pub(super) async fn history_window(
 /// at once, or the history read down to `floor` would not hold the messages
 /// that leave.
 fn open_at_place(newest_first: &mut Vec<Shown>, floor: i64) -> Option<i64> {
-    let created = |shown: &Shown| shown.message.as_ref().map(|(_, created)| *created);
+    let created = |shown: &Shown| shown.message().map(|(_, created)| created);
     let oldest = newest_first.iter().rev().find_map(created)?;
     let kept = newest_first
         .iter()
@@ -391,8 +403,7 @@ fn message_records(
     message: &Value,
     turns: &mut Turns,
 ) -> Result<Vec<ConversationRecord>, CommandError> {
-    let (items, _) = message_items(message, turns)?;
-    Ok(items
+    Ok(message_items(message, turns)?
         .into_iter()
         .filter_map(|item| match item.body {
             AgentTimelineItemBodyV1::Message { role, markdown } if !markdown.trim().is_empty() => {
