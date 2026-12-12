@@ -18,6 +18,12 @@ mod durable_window_exit;
 #[cfg(windows)]
 mod files;
 #[cfg(windows)]
+#[allow(
+    dead_code,
+    reason = "the team commands check its record; the Windows shell opens no full window of its own yet (#1470)"
+)]
+mod full_window;
+#[cfg(windows)]
 mod ghx;
 #[cfg(windows)]
 mod git_checkout_instance;

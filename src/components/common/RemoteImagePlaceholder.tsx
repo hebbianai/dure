@@ -1,6 +1,6 @@
 import { ImageOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 
 const HTTP_URL = /^https?:\/\//i;
 
@@ -19,7 +19,11 @@ export function RemoteImagePlaceholder({
 }) {
 	const openable = typeof src === "string" && HTTP_URL.test(src) ? src : undefined;
 	return (
-		<span className="my-2 flex items-center gap-2 rounded-lg border border-border bg-muted/40 p-2 text-xs text-muted-foreground">
+		// UI inside a message: the window's language, not the message's.
+		<span
+			lang={currentLang()}
+			className="my-2 flex items-center gap-2 rounded-lg border border-border bg-muted/40 p-2 text-xs text-muted-foreground"
+		>
 			<ImageOff className="size-4" />
 			<span className="min-w-0 flex-1 truncate">
 				{alt || t("common.remoteImage")}

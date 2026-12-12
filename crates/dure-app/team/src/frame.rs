@@ -14,8 +14,11 @@
 //! not here. They belong to the join and carry no document.
 
 use std::fmt;
+use std::marker::PhantomData;
 
-use serde::{Deserialize, Serialize};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::identity::Attestation;
 
@@ -23,7 +26,7 @@ use crate::identity::Attestation;
 pub const MAX_CURSOR_BYTES: usize = 256;
 
 /// A frame a device writes.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 pub enum ToHost<D> {
     /// One question: a core `Query`.
@@ -61,7 +64,7 @@ pub enum ToHost<D> {
 ///
 /// `D` is what an answer, a reply or a watched frame carries, and `R` what a
 /// refusal does: a reader that expects either reads both with one type.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 pub enum FromHost<D, R> {
     /// The host's first frame.
@@ -85,6 +88,167 @@ pub enum FromHost<D, R> {
     /// else it ends the exchange. It is never written.
     #[serde(other, skip_serializing)]
     Unknown,
+}
+
+/// How each frame is read: as the derive reads it, and only from a JSON
+/// object. On its own the derive also takes an array whose first element
+/// names the frame, which no peer writes.
+#[derive(Deserialize)]
+#[serde(
+    remote = "ToHost",
+    tag = "frame",
+    rename_all = "snake_case",
+    bound(deserialize = "D: Deserialize<'de>")
+)]
+enum ToHostFields<D> {
+    Query {
+        #[serde(default)]
+        requires: Vec<String>,
+        #[serde(deserialize_with = "object")]
+        document: D,
+    },
+    Command {
+        #[serde(default)]
+        requires: Vec<String>,
+        #[serde(deserialize_with = "object")]
+        document: D,
+    },
+    Attestation(Attestation),
+    Watch {
+        #[serde(default)]
+        requires: Vec<String>,
+        #[serde(default)]
+        cursor: Option<Cursor>,
+    },
+    Ping,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    remote = "FromHost",
+    tag = "frame",
+    rename_all = "snake_case",
+    bound(deserialize = "D: Deserialize<'de>, R: Deserialize<'de>")
+)]
+enum FromHostFields<D, R> {
+    Open {
+        #[serde(default)]
+        uses: Option<u64>,
+    },
+    Refused {
+        #[serde(deserialize_with = "object")]
+        document: R,
+    },
+    Answer {
+        #[serde(deserialize_with = "object")]
+        document: D,
+    },
+    Reply {
+        #[serde(deserialize_with = "object")]
+        document: D,
+    },
+    Watched {
+        #[serde(deserialize_with = "object")]
+        document: D,
+    },
+    Quiet {
+        cursor: Cursor,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+impl<'de, D: Deserialize<'de>> Deserialize<'de> for ToHost<D> {
+    fn deserialize<De: Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
+        deserializer.deserialize_map(Object(PhantomData))
+    }
+}
+
+impl<'de, D: Deserialize<'de>, R: Deserialize<'de>> Deserialize<'de> for FromHost<D, R> {
+    fn deserialize<De: Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
+        deserializer.deserialize_map(Object(PhantomData))
+    }
+}
+
+/// Reads a frame from a map, and from nothing else.
+struct Object<T>(PhantomData<T>);
+
+trait FromObject<'de>: Sized {
+    fn from_object<M: MapAccess<'de>>(map: M) -> Result<Self, M::Error>;
+}
+
+impl<'de, D: Deserialize<'de>> FromObject<'de> for ToHost<D> {
+    fn from_object<M: MapAccess<'de>>(map: M) -> Result<Self, M::Error> {
+        ToHostFields::deserialize(MapAccessDeserializer::new(map))
+    }
+}
+
+impl<'de, D: Deserialize<'de>, R: Deserialize<'de>> FromObject<'de> for FromHost<D, R> {
+    fn from_object<M: MapAccess<'de>>(map: M) -> Result<Self, M::Error> {
+        FromHostFields::deserialize(MapAccessDeserializer::new(map))
+    }
+}
+
+impl<'de, T: FromObject<'de>> Visitor<'de> for Object<T> {
+    type Value = T;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a frame, which is a JSON object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+        T::from_object(map)
+    }
+}
+
+/// Reads a frame's document from a map, and from nothing else: every
+/// document of the contract is a JSON object.
+fn object<'de, De: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: De,
+) -> Result<T, De::Error> {
+    deserializer.deserialize_map(Document(PhantomData))
+}
+
+struct Document<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for Document<T> {
+    type Value = T;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a document, which is a JSON object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+        T::deserialize(MapAccessDeserializer::new(map))
+    }
+}
+
+/// Every frame has its twin. A variant added to `ToHost` or `FromHost` and
+/// not to the twin that reads it would read as `Unknown`; here it does not
+/// compile.
+#[cfg(test)]
+#[allow(dead_code)]
+fn twins<D, R>(device: ToHost<D>, host: FromHost<D, R>) -> (ToHostFields<D>, FromHostFields<D, R>) {
+    let device = match device {
+        ToHost::Query { requires, document } => ToHostFields::Query { requires, document },
+        ToHost::Command { requires, document } => ToHostFields::Command { requires, document },
+        ToHost::Attestation(attestation) => ToHostFields::Attestation(attestation),
+        ToHost::Watch { requires, cursor } => ToHostFields::Watch { requires, cursor },
+        ToHost::Ping => ToHostFields::Ping,
+        ToHost::Unknown => ToHostFields::Unknown,
+    };
+    let host = match host {
+        FromHost::Open { uses } => FromHostFields::Open { uses },
+        FromHost::Refused { document } => FromHostFields::Refused { document },
+        FromHost::Answer { document } => FromHostFields::Answer { document },
+        FromHost::Reply { document } => FromHostFields::Reply { document },
+        FromHost::Watched { document } => FromHostFields::Watched { document },
+        FromHost::Quiet { cursor } => FromHostFields::Quiet { cursor },
+        FromHost::Unknown => FromHostFields::Unknown,
+    };
+    (device, host)
 }
 
 /// Where a watch goes on from: text only the host can make or read. The

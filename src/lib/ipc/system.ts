@@ -588,6 +588,14 @@ export const hubPublishLaunchOffer = (targets: LaunchTarget[], kinds: AgentKind[
 	invoke<void>("hub_publish_launch_offer", { targets, kinds });
 
 /**
+ * Tells the backend's hub the person's alert rule: whether the finished turns
+ * of agents another agent manages alert too. It follows the rule while the
+ * app is closed. The app passes it on only to a hub that takes it.
+ */
+export const hubPublishAlertRules = (managedAgentDone: boolean) =>
+	invoke<void>("hub_publish_alert_rules", { managedAgentDone });
+
+/**
  * 폰이 눌러 달라고 한 것의 결과를, 기다리고 있는 왕복에 돌려준다.
  *
  * 모르는 `requestId` 는 거짓을 돌려준다. 마감을 넘긴 왕복이 정상적으로 그렇게

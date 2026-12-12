@@ -48,7 +48,7 @@ impl Draft<'_> {
             self.conversation(conversation)?;
         }
         if let Some(retention) = to {
-            check_retention(retention).map_err(Refusal::InvalidRetention)?;
+            check_retention(retention).map_err(|why| Refusal::InvalidRetention(why.into()))?;
         }
         if self.host.facts.retention(conversation).as_ref() != to {
             self.changes.push(Change::SetRetention {
@@ -89,6 +89,7 @@ pub fn swept(host: &Host<'_>, conversation: &ResourceId, now_ms: i64) -> Vec<Cha
         changes.push(Change::Purge {
             conversation: conversation.clone(),
             through,
+            at_ms: now_ms,
         });
     }
     let stale = host.facts.stale_uploads(

@@ -455,21 +455,23 @@ function scopesForKnownPath(path) {
   if (path.startsWith("crates/dure-hub-protocol/")) {
     return ["app-core", "desktop", "hub-client", "hub-protocol", "mobile-rust", "relay", "team-qa"];
   }
-  // No product links the hub client yet. The team scenarios do, so they run
-  // with its own suite. Each crate that links it adds its gate here.
+  // No product links the hub client yet. The team scenarios do, and the phone
+  // hub takes it as a *dev*-dependency, to test its team gate with the client a
+  // member's app uses. Each crate that links it adds its gate here.
   if (path.startsWith("crates/dure-hub-client/")) {
-    return ["hub-client", "team-qa"];
+    return ["app-core", "hub-client", "team-qa"];
   }
   // QA only: no product and no other crate links the team scenarios.
   if (path.startsWith("crates/dure-team-qa/")) {
     return ["team-qa"];
   }
   // The relay is a separately deployed service and no shipped product code
-  // links it. The phone hub, the hub client and the team scenarios do take it
-  // as a *dev*-dependency: they dial a real relay in their tests rather than
-  // a stand-in, so a change here can break any of those suites on its own.
+  // links it. The phone hub, the hub client, the team scenarios and the
+  // desktop's team end-to-end test do take it as a *dev*-dependency: they
+  // dial a real relay in their tests rather than a stand-in, so a change here
+  // can break any of those suites on its own.
   if (path.startsWith("crates/dure-relay/")) {
-    return ["app-core", "hub-client", "relay", "team-qa"];
+    return ["app-core", "desktop", "hub-client", "relay", "team-qa"];
   }
   // The feedback intake is a separately deployed service too, and unlike the
   // relay no crate takes it even as a dev-dependency — nothing in this

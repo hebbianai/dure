@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.2.100"
+version = "0.2.113"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -86,6 +86,12 @@ ring = "0.17"
 # paths, which links and macOS firmlinks spell differently.
 same-file = "1"
 zeroize = "1"
+# Unicode's categories, for names at the presence prompt (`src/team/presence.rs`).
+regex = { version = "1", default-features = false, features = ["std", "unicode-gencat"] }
+# What a character looks like, by Unicode's own table (UTS 39): a letter drawn
+# like a digit counts as one beside the code at the presence prompt.
+unicode-security = { version = "0.1.3", default-features = false }
+unicode-normalization = { version = "0.1.26", default-features = false }
 libc = "0.2"
 tokio = { version = "1", features = ["io-util", "net", "process", "sync", "time"] }
 tempfile = "3"
@@ -107,6 +113,18 @@ dure-phone-hub = { path = "../crates/dure-app/phone-hub" }
 hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 hmux-ssh-transport = { path = "../hmux/crates/hmux-ssh-transport" }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+# The native confirm of a change the person can't undo (`src/team/commands.rs`
+# `native_answer`), asked of the dialog library tauri-plugin-dialog wraps:
+# its answers name the button pressed, where the plugin's turn closing into
+# the second button.
+rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The native confirm on Linux: a GTK dialog on the app's own main loop,
+# with Cancel its default response (`src/team/commands.rs` `native_answer`).
+gtk = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
@@ -143,10 +161,16 @@ objc2-foundation = { version = "0.3", features = [
   "NSGeometry",
   "NSData",
   "NSDictionary",
+  "NSUserDefaults",
 ] }
+# The presence prompt before a management command is signed
+# (`src/team/presence_macos.rs`).
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 objc2-user-notifications = "0.3.2"
 
 [dev-dependencies]
+# The team space's end-to-end test runs a relay of its own (team/e2e_tests.rs).
+dure-relay = { path = "../crates/dure-relay" }
 tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(unix)'.dev-dependencies]

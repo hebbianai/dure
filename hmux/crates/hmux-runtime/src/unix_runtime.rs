@@ -27,6 +27,7 @@ mod managed_stop_reconcile;
 mod presentation_checkpoint_writer;
 mod process_load;
 mod process_session;
+mod provider_exit_diagnostic;
 mod pty_input;
 mod pty_io;
 mod pty_output;
@@ -2306,6 +2307,10 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     } else {
         None
     };
+    // Only a managed session records a failure to keep the diagnostic with.
+    let exit_diagnostic_file = (packet.session_class == SessionClass::Managed).then(|| {
+        provider_exit_diagnostic::ProviderExitDiagnosticFile::prepare(&runtime_directory)
+    });
     let mut command = match provider_gate.as_ref() {
         Some(gate) => gate.command(
             &host_process_descriptor,
@@ -2344,6 +2349,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     command.env(HMUX_CHANNEL_EPOCH_ENV, "1");
     command.env(HMUX_HOST_INSTANCE_ID_ENV, &host_instance_id);
     command.env(HMUX_TERMINAL_EPOCH_ENV, &terminal_epoch);
+    provider_exit_diagnostic::offer(exit_diagnostic_file.as_ref(), &mut command);
     let mut child = pair.slave.spawn_command(command)?;
     drop(pair.slave);
     if let Some(gate) = provider_gate.as_mut() {
@@ -2695,6 +2701,8 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         provider_termination_requested,
         output_drained,
     );
+    let provider_diagnostic =
+        exit_diagnostic_file.and_then(provider_exit_diagnostic::ProviderExitDiagnosticFile::take);
     let (completed, final_checkpoint) = {
         let mut host = lock(&state.host)?;
         let final_checkpoint = host.current_checkpoint()?;
@@ -2709,7 +2717,11 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
             completion.terminated,
             conversation_identity_present,
             host.current_agent_startup_gate(),
-        );
+        )
+        .map(|failure| SessionFailureCapsule {
+            provider_diagnostic,
+            ..failure
+        });
         let completed = host.complete_provider(&fence, exit_status)?;
         let broadcasts = completed
             .final_snapshot
@@ -2897,6 +2909,7 @@ fn managed_session_failure(
         exit_code: status.exit_code,
         occurred_unix_ms: status.created_unix_ms,
         retry_posture: SessionFailureRetryPosture::Never,
+        provider_diagnostic: None,
     })
 }
 

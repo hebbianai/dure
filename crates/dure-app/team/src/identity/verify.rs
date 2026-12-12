@@ -47,6 +47,12 @@ pub enum Broken {
     Signature,
     /// A change this build does not know.
     UnknownChange,
+    /// The name it gives is longer than any host takes.
+    TooLong,
+    /// The log has more entries that change nothing than a reader passes over
+    /// ([`MAX_PASSED_OVER`](super::MAX_PASSED_OVER)). Only a reader finds this:
+    /// a host takes none of them.
+    TooManyPassedOver,
 }
 
 /// Why an entry that holds changes nothing. An honest host takes none of
@@ -98,7 +104,8 @@ pub enum Unverified {
     UnknownDevice,
     /// The author did not sign the device's certificate.
     Device,
-    /// The message and its version contradict each other.
+    /// The message and its version contradict each other, or it stands in a
+    /// channel of a visibility this build does not know.
     NoForm,
     /// The device did not sign this message as it stands.
     Signature,
@@ -137,6 +144,9 @@ impl Trust<'_> {
             return Err(if held { Broken::Held } else { out_of_order });
         }
         let hash = hash.ok_or(Broken::UnknownChange)?;
+        if change.is_too_long() {
+            return Err(Broken::TooLong);
+        }
         let key = if newest == LogHead::START {
             self.founds(change)?;
             Some(*self.root_key)
@@ -156,6 +166,20 @@ impl Trust<'_> {
             return Some(LogHead::START);
         }
         self.log.hash_at(seq).map(|hash| LogHead { seq, hash })
+    }
+
+    /// Whether whoever is to sign `change` may do it at this point of the log.
+    /// An app asks this before it asks its person, so there is no entry yet:
+    /// [`Trust::next_entry`] still has to take the one that is signed.
+    pub fn may_change(&self, change: &Change) -> Result<(), InvalidEntry> {
+        if self.log.head() == LogHead::START {
+            return Ok(self.founds(change)?);
+        }
+        self.authority_in_the_log(change)?;
+        if self.goes_against_what_was_seen(change) {
+            return Err(NoAuthority::SeenGone.into());
+        }
+        Ok(())
     }
 
     /// The first entry: the creator's certificate of themselves.
@@ -296,19 +320,26 @@ impl Trust<'_> {
         })
     }
 
-    /// Whether `proof`, an entry from beyond the log, is the removal of
-    /// `person` by someone who is an owner for this reader. The log may lack
-    /// the person: they can have been let in again after it ends. An entry
-    /// that the app already read somewhere else belongs to a log that was set
-    /// aside or superseded, and proves nothing.
+    /// Whether `proof`, an entry from beyond the log, is by itself the removal
+    /// of `person`: it follows the newest entry, and someone who is an owner
+    /// for this reader signed it.
+    ///
+    /// One that follows anything else proves nothing by itself. Entries may be
+    /// missing between, the host may have gone back and the removal belong to
+    /// the log it has now, or it was superseded. The app then reads the log
+    /// from its first entry and asks [`Trust::was_removed`]. An entry that the
+    /// app already read belongs to a log that was set aside or superseded, and
+    /// proves nothing either.
     pub fn proves_removal(&self, person: &PersonRef, proof: &LogEntry) -> bool {
-        let Entry { seq, change, .. } = &proof.statement;
+        let Entry { seq, prev, change } = &proof.statement;
         let Change::Removal { by, departed } = change else {
             return false;
         };
+        let newest = self.log.head();
+        let follows = seq.checked_sub(1) == Some(newest.seq) && prev == &newest.hash;
         &departed.person() == person
             && by != &person.principal
-            && *seq > self.log.head().seq
+            && follows
             && !proof
                 .hash(self.organization)
                 .is_some_and(|hash| self.log.saw_entry(&hash))

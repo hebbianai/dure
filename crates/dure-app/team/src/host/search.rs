@@ -9,22 +9,22 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use super::page::{Filling, page_limit};
 use super::{Caller, Host, Refusal};
 use crate::conversation::{Message, check_line};
 use crate::id::ResourceId;
 use crate::names::action;
-use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, authorized_objects};
+use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, pass_over};
 
 /// The longest text to search for, in bytes.
 pub const MAX_SEARCH_BYTES: usize = 256;
 /// The most conversations one search covers. Whoever reads more is told
 /// the search was not of all of them, and narrows it to one.
 pub const MAX_SEARCHED: usize = 1_000;
-/// The most pages of conversations one search passes through to find the
-/// ones its asker reads. An agent seated in a few channels of a large
-/// organization passes over many that carry a row and are not its to
-/// read.
-const MAX_SEARCH_PAGES: usize = 4 * MAX_SEARCHED / MAX_PAGE;
+/// The most conversations one search looks at to find the ones its asker
+/// reads. An agent that works for someone passes over every seat of its own
+/// where they have no place.
+const MAX_SEARCH_LOOKED: usize = 4 * MAX_SEARCHED;
 
 /// Where a page of hits ended: the place of its last hit in the one order
 /// hits come in, newest first by time, then by conversation and sequence
@@ -48,11 +48,13 @@ impl SearchCursor {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Hits {
     /// The messages that match, newest first, as they are now.
     pub hits: Vec<Message>,
     /// Where to search on from, when more may match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<SearchCursor>,
     /// Whether every conversation the asker reads was searched. Not so
     /// when they read more than one search covers.
@@ -75,21 +77,21 @@ pub(super) fn search(
     caller: &Caller,
     wanted: &Wanted<'_>,
 ) -> Result<Hits, Refusal> {
-    check_line(wanted.text, MAX_SEARCH_BYTES).map_err(Refusal::InvalidSearch)?;
+    check_line(wanted.text, MAX_SEARCH_BYTES).map_err(|why| Refusal::InvalidSearch(why.into()))?;
     let (readable, complete) = searched(host, actor, caller, wanted.conversation)?;
-    let limit = wanted.limit.clamp(1, MAX_PAGE);
+    let limit = page_limit(wanted.limit);
     let asked: Vec<ResourceId> = readable.iter().cloned().collect();
     // One more than the page holds: it only says that more match.
     let found = host
         .facts
         .search(wanted.text, &asked, wanted.before, limit + 1);
-    Ok(page(found, &readable, limit, complete))
+    page(found, &readable, limit, complete)
 }
 
 /// The conversations one search covers, and whether those are all the
 /// actor reads: the one named, if they may read it, or else the ones the
 /// rules list for them, up to [`MAX_SEARCHED`].
-fn searched(
+pub(super) fn searched(
     host: &Host<'_>,
     actor: &Actor,
     caller: &Caller,
@@ -108,9 +110,9 @@ fn searched(
         return Ok((readable, true));
     }
     let mut after = None;
-    let mut pages = 0;
+    let mut looked = 0;
     let complete = loop {
-        let listed = authorized_objects(
+        let found = pass_over(
             host.policy,
             host.facts,
             actor,
@@ -125,19 +127,17 @@ fn searched(
             },
         )
         .map_err(|_| Refusal::Denied(DenyReason::UnknownAction))?;
-        readable.extend(listed.items.into_iter().map(|conversation| conversation.id));
-        pages += 1;
+        readable.extend(found.items.into_iter().map(|conversation| conversation.id));
+        looked += found.looked;
         // They come in the order of their ids, so the last is the one more.
         if readable.len() > MAX_SEARCHED {
             readable.pop_last();
             break false;
         }
-        match listed.next {
+        match found.stopped {
             None => break true,
-            // As far as one search looks for them: a page may hold nothing
-            // the actor reads.
-            Some(_) if pages == MAX_SEARCH_PAGES => break false,
-            next => after = next,
+            Some(_) if looked >= MAX_SEARCH_LOOKED => break false,
+            stopped => after = stopped,
         }
     };
     Ok((readable, complete))
@@ -149,13 +149,14 @@ fn searched(
 /// deleted. A store that answers anything else is wrong, and what it
 /// answered wrongly goes no further.
 fn page(
-    mut found: Vec<Message>,
+    found: Vec<Message>,
     readable: &BTreeSet<ResourceId>,
     limit: usize,
     complete: bool,
-) -> Hits {
-    let more = found.len() > limit;
-    found.truncate(limit);
+) -> Result<Hits, Refusal> {
+    let all = found.len();
+    let mut found = Filling::up_to(limit).fill(found)?;
+    let more = found.len() < all;
     // Before anything is said of a hit, where to search on from included.
     found.retain(|hit| readable.contains(&hit.conversation));
     let next = found.last().filter(|_| more).map(SearchCursor::of);
@@ -163,11 +164,11 @@ fn page(
         .into_iter()
         .filter(|hit| hit.deleted_at_ms.is_none())
         .collect();
-    Hits {
+    Ok(Hits {
         hits,
         next,
         complete,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -193,6 +194,9 @@ mod tests {
             not_delivered: Vec::new(),
             reactions: Vec::new(),
             attachments: Vec::new(),
+            device: None,
+            sent_at_ms: None,
+            signed: None,
         }
     }
 
@@ -209,7 +213,7 @@ mod tests {
             message("side", 2, true),
             message("side", 3, false),
         ];
-        let page = page(answered, &readable, 10, true);
+        let page = page(answered, &readable, 10, true).expect("fits");
         let kept: Vec<(String, u64)> = page
             .hits
             .into_iter()
@@ -228,7 +232,7 @@ mod tests {
             message("plans", 7, false),
             message("general", 6, false),
         ];
-        let ended = super::page(answered, &readable, 3, true);
+        let ended = super::page(answered, &readable, 3, true).expect("fits");
         let kept: Vec<u64> = ended.hits.iter().map(|hit| hit.seq).collect();
         assert_eq!(kept, [9]);
         assert_eq!(
@@ -250,7 +254,7 @@ mod tests {
         };
         // One more than the page holds was answered: the page is full, and
         // goes on from its own last hit.
-        let full = page(answered(3), &readable, 2, false);
+        let full = page(answered(3), &readable, 2, false).expect("fits");
         let seqs: Vec<u64> = full.hits.iter().map(|hit| hit.seq).collect();
         assert_eq!(seqs, [3, 2]);
         assert_eq!(
@@ -260,7 +264,7 @@ mod tests {
         assert!(!full.complete);
         // Exactly what the page holds, or fewer: nothing follows.
         for count in [2, 1, 0] {
-            let last = page(answered(count), &readable, 2, true);
+            let last = page(answered(count), &readable, 2, true).expect("fits");
             assert_eq!((last.hits.len() as u64, last.next), (count, None));
         }
     }

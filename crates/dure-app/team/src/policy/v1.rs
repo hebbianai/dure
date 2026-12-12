@@ -3,7 +3,7 @@
 //! Changing a row changes who may do what, so each change shows in
 //! `testdata/policy-matrix-v1.json`.
 
-use crate::id::{PrincipalKind, ResourceKind};
+use crate::id::{KeystoreClass, PrincipalKind, ResourceKind};
 use crate::policy::vocabulary::{ActionSpec, Policy, PolicyError, RoleDef};
 use crate::resource::ScopeKind;
 
@@ -21,6 +21,7 @@ struct Row {
     author_only: bool,
     requester_must_hold: bool,
     needs_attestation: bool,
+    needs_presence: bool,
     team_only: bool,
 }
 
@@ -33,6 +34,7 @@ const fn row(action: &'static str, on: &'static str) -> Row {
         author_only: false,
         requester_must_hold: false,
         needs_attestation: false,
+        needs_presence: false,
         team_only: false,
     }
 }
@@ -57,6 +59,12 @@ impl Row {
     const fn attested(mut self) -> Self {
         self.needs_attestation = true;
         self
+    }
+    /// Attested, with the person there: what decides who is in an
+    /// organization and what it is set to.
+    const fn present(mut self) -> Self {
+        self.needs_presence = true;
+        self.attested()
     }
     const fn team_only(mut self) -> Self {
         self.team_only = true;
@@ -103,7 +111,9 @@ const ACTIONS: &[Row] = &[
         .inherits()
         .author_only()
         .requester(),
-    row("message.moderate", MESSAGE).inherits().attested(),
+    // Taking someone else's words down, with the person there: a key that was
+    // copied, or an app left open, takes nothing down.
+    row("message.moderate", MESSAGE).inherits().present(),
     // On the organization.
     row("organization.read", ORGANIZATION),
     row("conversation.create", ORGANIZATION).attested(),
@@ -112,12 +122,19 @@ const ACTIONS: &[Row] = &[
     row("dm.open", ORGANIZATION).attested(),
     row("agent.register", ORGANIZATION).attested(),
     row("audit.read", ORGANIZATION).attested(),
-    row("organization.manage", ORGANIZATION).attested(),
+    row("organization.manage", ORGANIZATION).present(),
     row("relation.write", ORGANIZATION).attested().team_only(),
-    row("member.invite", ORGANIZATION).attested().team_only(),
-    row("member.confirm", ORGANIZATION).attested().team_only(),
-    row("member.revoke", ORGANIZATION).attested().team_only(),
+    row("member.invite", ORGANIZATION).present().team_only(),
+    row("member.confirm", ORGANIZATION).present().team_only(),
+    row("member.revoke", ORGANIZATION).present().team_only(),
     row("organization.join", ORGANIZATION).team_only(),
+    // It only takes away, so a device that attests nothing does it too.
+    row("organization.leave", ORGANIZATION).team_only(),
+    // Giving the host an entry of the membership log that it lost. The entry
+    // proves itself, so any member does it.
+    row("membership.extend", ORGANIZATION).team_only(),
+    // Answering someone who joins. It admits nobody.
+    row("member.answer", ORGANIZATION).attested().team_only(),
     // On an agent seated in the organization.
     row("question.answer", AGENT).attested(),
     row("agent.conversation.read", AGENT).requester(),
@@ -161,6 +178,7 @@ const ROLES: &[RoleDef<'static>] = &[
             "organization.manage",
             "relation.write",
             "member.invite",
+            "member.answer",
             "member.confirm",
             "member.revoke",
         ],
@@ -171,6 +189,8 @@ const ROLES: &[RoleDef<'static>] = &[
         PERSON,
         &[
             "organization.read",
+            "organization.leave",
+            "membership.extend",
             "conversation.create",
             "dm.open",
             "agent.register",
@@ -180,7 +200,11 @@ const ROLES: &[RoleDef<'static>] = &[
         "organization.viewer",
         ORGANIZATION,
         PERSON,
-        &["organization.read"],
+        &[
+            "organization.read",
+            "organization.leave",
+            "membership.extend",
+        ],
     ),
     role("invite.join", ORGANIZATION, INVITE, &["organization.join"]),
     role(
@@ -298,7 +322,8 @@ pub(super) fn policy() -> Result<Policy, PolicyError> {
         // Nothing above a conversation reaches into it.
         .with_boundary_kind(CONVERSATION, ScopeKind::Organization, Some(ORGANIZATION))?
         .with_kind(MESSAGE, ScopeKind::Organization, Some(CONVERSATION))?
-        .with_kind(AGENT, ScopeKind::Organization, Some(ORGANIZATION))?;
+        .with_kind(AGENT, ScopeKind::Organization, Some(ORGANIZATION))?
+        .with_bound_keystore(KeystoreClass::OS_BOUND)?;
     for row in ACTIONS {
         policy = policy.with_action(
             row.action,
@@ -309,6 +334,7 @@ pub(super) fn policy() -> Result<Policy, PolicyError> {
                 author_only: row.author_only,
                 requester_must_hold: row.requester_must_hold,
                 needs_attestation: row.needs_attestation,
+                needs_presence: row.needs_presence,
                 team_only: row.team_only,
             },
         )?;

@@ -203,6 +203,7 @@ export function qaTauriConfig({ layer, port, serializedWindows, title, url }) {
             security: {
               capabilities: [
                 "default",
+                "window-creation",
                 {
                   identifier: `${layer.replaceAll("_", "-")}-window-title-proof`,
                   windows: windows.map(({ label }) => label),

@@ -30,9 +30,10 @@ import type {
 	OrganizationId,
 	PrincipalId,
 	TeamOutcome,
+	TeamRole,
 } from "@/lib/team/teamModel";
 
-export type TeamInviteRole = "member" | "owner" | "viewer";
+export type TeamInviteRole = TeamRole;
 
 /** A phone paired with this computer's hub, from the hub's own device list.
  * Paired phones reach the workspace this computer hosts as its owner, so
@@ -137,14 +138,23 @@ export interface TeamWorkspace {
 	 * and posts only, owner or not. */
 	manages: boolean;
 	members: readonly TeamMember[];
+	/** This device can't manage it any more, and why: it may be forgotten
+	 * here. */
+	stranded?: TeamStranded;
 }
+
+/** Why this device can't manage a workspace any more: it founded it at a
+ * server this computer no longer runs, or its host has not answered since
+ * `sinceMs` (a week or more). */
+export type TeamStranded = { because: "hosted_elsewhere" } | { because: "silent"; sinceMs: number };
 
 /** A workspace this computer's backend hosts, as `team_list` answers
  * (section 6). Freezing and deleting one needs no key: they only take away. */
 export interface TeamHostedWorkspace {
 	id: OrganizationId;
 	name: string;
-	state: "active" | "frozen";
+	/** `unavailable`: the hub can't open it now. It can still be deleted. */
+	state: "active" | "frozen" | "unavailable";
 	/** This app created it. One it did not is shown as such, since another
 	 * program of this user could have made it. */
 	created: boolean;
@@ -159,6 +169,9 @@ export interface TeamFlowsSnapshot {
 	workspaces: readonly TeamWorkspace[];
 	/** Empty where this computer hosts none, or cannot say. */
 	hosted: readonly TeamHostedWorkspace[];
+	/** The device listed this app's workspaces: until then, none is known to
+	 * be missing. A fixture's are always listed. */
+	ready?: boolean;
 }
 
 export interface TeamCreateDraft {
@@ -231,9 +244,19 @@ export interface TeamFlowsActions {
 	/** On the host computer, without a key: the workspace and its history
 	 * are gone for everyone. */
 	deleteHosted(organization: OrganizationId): Promise<TeamOutcome>;
+	/** Forgets a workspace this device can't manage any more, here only:
+	 * it may still exist for the others in it. */
+	forget(organization: OrganizationId): Promise<TeamOutcome>;
+	/** Reads again what this computer's hub says: the workspaces it hosts,
+	 * the phones, and which workspaces may be forgotten here now. */
+	readHosting(): Promise<void>;
 }
 
 export interface TeamFlowsSource {
 	snapshot: TeamFlowsSnapshot;
 	actions: TeamFlowsActions;
+	/** Reads who waits under this person's invites in `organization` again
+	 * and again, while a screen shows them; the returned function stops it.
+	 * A source with no host to ask has none. */
+	followWaiting?(organization: OrganizationId): () => void;
 }

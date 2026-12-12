@@ -64,6 +64,7 @@ mod dispatch_deadlines;
 #[cfg(test)]
 mod fixture_executable;
 mod hmux_session_inspection;
+mod host_pass;
 mod hub_run_record;
 mod installation_identity;
 mod interaction_wake;
@@ -121,6 +122,7 @@ mod storage_pressure;
 mod storage_warning;
 mod structured_provider_composition;
 mod structured_provider_runtime;
+mod team;
 mod work_claim;
 mod workspace_git;
 
@@ -233,7 +235,10 @@ const MAX_PROJECT_QUERY_ITEMS: usize = 128;
 const MAX_SESSION_ITEMS: usize = 128;
 const MAX_SESSION_READ_LINES: usize = 512;
 const MAX_SESSION_PROBE_BUDGET_MS: u64 = 10_000;
-const MAX_LOCAL_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
+/// The largest file the backend accepts as an executable identity. It
+/// resolves its own executable as one at startup, so a build of the backend
+/// over this cannot start.
+pub const MAX_LOCAL_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
 const HMUX_QUERY_TIMEOUT: Duration = Duration::from_millis(2_500);
 #[cfg(test)]
 static HMUX_TEST_QUERY_LOCK: Mutex<()> = Mutex::const_new(());

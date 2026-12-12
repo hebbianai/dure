@@ -161,7 +161,7 @@ fn a_reaction_is_one_short_token() {
     ] {
         assert_eq!(
             world.run("prn-theo", react("general", 1, emoji, true)),
-            Err(Refusal::InvalidReaction(why)),
+            Err(Refusal::InvalidReaction(why.into())),
             "{emoji:?}"
         );
     }
@@ -327,6 +327,7 @@ fn a_deleted_message_has_no_reactions_and_takes_none() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq: 1,
+        signed: None,
     };
     world.run("prn-mina", delete).expect("deleted");
     assert_eq!(reactions(&world, "general", 1), "");

@@ -14,6 +14,8 @@ const ACTION = {
 	createChannel: "conversation.create",
 	openDirectMessage: "dm.open",
 	invite: "member.invite",
+	moderates: "conversation.moderate",
+	manage: "organization.manage",
 } as const;
 
 export interface MessageControls {
@@ -21,6 +23,16 @@ export interface MessageControls {
 	reply: boolean;
 	edit: boolean;
 	remove: boolean;
+	/** Take someone else's message down: an owner's, in a channel. */
+	takeDown: boolean;
+}
+
+/** Where a message is, for what an owner may do there. */
+export interface MessagePlace {
+	/** Whether the conversation is a channel: a direct one has no owner's say. */
+	channel: boolean;
+	/** What the host grants the reader on the organization itself. */
+	organizationGranted: readonly string[];
 }
 
 export function messageControls(
@@ -29,6 +41,7 @@ export function messageControls(
 	viewer: PrincipalId,
 	/** Shown in a thread panel, where every message is already in the thread. */
 	inThread: boolean,
+	place: MessagePlace,
 ): MessageControls {
 	const live = message.deletedAtMs === undefined;
 	// The core grants `message.edit_own` and `message.delete_own` on the
@@ -45,6 +58,19 @@ export function messageControls(
 			granted.includes(ACTION.reply),
 		edit: own && !message.question,
 		remove: own,
+		// As the host decides it (policy v1): an owner moderates through the
+		// organization's role (conversation.moderate) in a channel they are a
+		// member of (conversation.moderator requires conversation.member,
+		// the one person role that posts). The message's moderation itself is
+		// granted on the message, which a channel's grants never list. One's
+		// own goes by delete. The host judges the take-down again.
+		takeDown:
+			live &&
+			message.author !== viewer &&
+			place.channel &&
+			granted.includes(ACTION.post) &&
+			place.organizationGranted.includes(ACTION.moderates) &&
+			place.organizationGranted.includes(ACTION.manage),
 	};
 }
 

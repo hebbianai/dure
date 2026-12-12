@@ -14,7 +14,7 @@ use dure_team::conversation::{NotDelivered, Sender, Visibility};
 use dure_team::host::{Command, HostFacts, Refusal, Reply};
 use dure_team::id::{LimitKind, PrincipalId};
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::DenyReason;
+use dure_team::policy::{Attested, DenyReason};
 use serde::Deserialize;
 use support::world::{NOW, World, conversation, principal};
 
@@ -268,6 +268,7 @@ fn what_an_agent_changes_counts_as_what_it_posts() {
         conversation: conversation("general"),
         seq,
         body: body.to_string(),
+        signed: None,
     };
 
     // One message and one change to it are the two the agent may write.
@@ -295,7 +296,7 @@ fn what_an_agent_changes_counts_as_what_it_posts() {
     // A change that is refused for what it is counts against nothing.
     assert_eq!(
         world.as_agent("prn-mina", "lead", MINUTE, edit(seq, "  ")),
-        Err(LinkRefusal::Host(Refusal::InvalidBody("empty")))
+        Err(LinkRefusal::Host(Refusal::InvalidBody("empty".into())))
     );
     for body in ["one", "two"] {
         assert_eq!(
@@ -375,7 +376,7 @@ fn only_who_manages_the_organization_sets_a_limit_and_only_one_that_can_hold() {
     );
     // Mina manages Harbor, on a device that holds its key.
     let mut unattested = support::world::caller("prn-mina");
-    unattested.context.attested = false;
+    unattested.context.attested = Attested::No;
     assert_eq!(
         world
             .host
@@ -400,21 +401,24 @@ fn only_who_manages_the_organization_sets_a_limit_and_only_one_that_can_hold() {
             ),
             Refusal::UnknownPrincipal,
         ),
-        (posts(at_once(5)), Refusal::InvalidLimit("window_missing")),
+        (
+            posts(at_once(5)),
+            Refusal::InvalidLimit("window_missing".into()),
+        ),
         (
             set("agent.queued", for_principal(&lead), per_minute(5)),
-            Refusal::InvalidLimit("window_not_counted"),
+            Refusal::InvalidLimit("window_not_counted".into()),
         ),
         (
             set("agent.incoming", in_conversation("general"), per_minute(5)),
-            Refusal::InvalidLimit("not_counted_there"),
+            Refusal::InvalidLimit("not_counted_there".into()),
         ),
         (
             posts(Some(Limit {
                 max: 5,
                 window_ms: Some(1),
             })),
-            Refusal::InvalidLimit("window_out_of_range"),
+            Refusal::InvalidLimit("window_out_of_range".into()),
         ),
     ];
     let written = world.host.written();
@@ -427,15 +431,16 @@ fn only_who_manages_the_organization_sets_a_limit_and_only_one_that_can_hold() {
     }
     assert_eq!(world.host.written(), written);
 
-    // Setting writes once. Setting the same again, or removing what is not
-    // there, writes nothing.
+    // Setting writes the limit, and one count against what one person does to
+    // manage the organization. Setting the same again, or removing what is not there,
+    // writes nothing.
     assert_eq!(world.run("prn-mina", posts(per_minute(5))), Ok(Reply::Done));
-    assert_eq!(world.host.written(), written + 1);
+    assert_eq!(world.host.written(), written + 2);
     assert_eq!(world.run("prn-mina", posts(per_minute(5))), Ok(Reply::Done));
-    assert_eq!(world.host.written(), written + 1);
+    assert_eq!(world.host.written(), written + 2);
     let absent = set("agent.posts", in_conversation("general"), None);
     assert_eq!(world.run("prn-mina", absent), Ok(Reply::Done));
-    assert_eq!(world.host.written(), written + 1);
+    assert_eq!(world.host.written(), written + 2);
     // A limit of none is one that can hold.
     assert_eq!(world.run("prn-mina", posts(per_minute(0))), Ok(Reply::Done));
     let message = world.message("general", None, "nothing gets in", &[]);
@@ -460,10 +465,9 @@ fn a_person_reaches_other_people_s_agents_only_so_often() {
     let both = world.message("general", None, "both of you", &[&lead, &reviewer]);
     let (seq, not_delivered) = posted(world.run("prn-theo", both));
     assert!(not_delivered.is_empty());
-    assert_eq!(
-        world.delivered("general", seq),
-        [lead.clone(), reviewer.clone()]
-    );
+    let delivered = world.delivered("general", seq);
+    assert_eq!(delivered.len(), 2);
+    assert!([&lead, &reviewer].iter().all(|it| delivered.contains(it)));
 
     // The next has room for one more. The message is posted all the same,
     // and says whom it did not reach, why, and until when.
@@ -802,19 +806,20 @@ fn an_agent_takes_only_so_much_from_others_and_everything_from_its_owner() {
 }
 
 #[test]
-fn a_message_that_counts_against_nothing_writes_no_count() {
+fn a_message_writes_no_count_but_those_everyone_has() {
     let Seated { mut world, .. } = seated();
     // A person's message that reaches no agent, where no run is counted:
-    // the message, its author's read mark and one log entry.
+    // the message, its author's read mark and one log entry, and what its
+    // author and what everyone wrote.
     let written = world.host.written();
     world.post("prn-zoe", "general", None, "hello", &[]);
-    assert_eq!(world.host.written(), written + 3);
-    // An agent's message that reaches nobody: the message, one count
+    assert_eq!(world.host.written(), written + 5);
+    // An agent's message that reaches nobody: the message, one more count
     // against its own rate and one log entry. Its read mark stays where it
     // was, since it had not read what came before.
     let message = world.message("general", None, "noted", &[]);
     agent_posted(world.as_agent("prn-mina", "lead", NOW, message));
-    assert_eq!(world.host.written(), written + 3 + 3);
+    assert_eq!(world.host.written(), written + 5 + 5);
 }
 
 #[test]

@@ -286,8 +286,7 @@ fn redemption_digest(secret: &str, name: &RedemptionId) -> String {
         .collect()
 }
 
-/// Answer a phone that greeted with a code's secret. `registered` is told the
-/// device before the phone is.
+/// Answer a phone that greeted with a code's secret.
 ///
 /// How the connection ends is the answer when there is no document:
 /// - A refusal ends with `close_notify`, and the phone asks for a new code. A
@@ -302,7 +301,6 @@ pub(super) fn serve(
     secret: &str,
     name: &RedemptionId,
     label: &str,
-    registered: impl FnOnce(&DeviceToken),
 ) {
     let redeemed = codes
         .ok_or(Unredeemed::Refused)
@@ -320,7 +318,6 @@ pub(super) fn serve(
             return;
         }
     };
-    registered(&device);
     if listener::write_ack(&mut tls, &device).is_err() {
         return;
     }

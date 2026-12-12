@@ -29,6 +29,10 @@ enum Find {
     SignedToken,
     /// The word `Bearer` and a credential. The credential goes.
     Bearer,
+    /// An `Authorization` header, or `Proxy-Authorization`, and its value:
+    /// a credential, after the word of its scheme when it has one. The
+    /// credential goes.
+    Authorization,
     /// A private key block, from its first line to its last, or to the end
     /// of the text when it is cut off. All of it goes.
     KeyBlock,
@@ -70,6 +74,10 @@ const PATTERNS: &[Pattern] = &[
     Pattern {
         kind: "credentialed_url",
         find: Find::UrlPassword,
+    },
+    Pattern {
+        kind: "token",
+        find: Find::Authorization,
     },
     Pattern {
         kind: "token",
@@ -117,7 +125,7 @@ const SECRET_NAMES: &[&str] = &[
 ];
 
 /// The shortest value of a secret name that is taken out, and the shortest
-/// credential after `Bearer`.
+/// credential after `Bearer` or in an `Authorization` header.
 const MIN_VALUE: usize = 8;
 const MIN_BEARER: usize = 12;
 /// The shortest run of each part of a signed token.
@@ -127,6 +135,9 @@ const MIN_SIGNED_PART: usize = 4;
 const MAX_NAME: usize = 64;
 const MAX_SCHEME: usize = 16;
 const MAX_LABEL: usize = 64;
+/// How much of a bare value in prose is looked at for what a secret has and
+/// a word has not.
+const MAX_LOOK: usize = 128;
 
 /// How a key block begins.
 const BLOCK: &str = "-----BEGIN ";
@@ -225,6 +236,19 @@ fn is_token(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
 }
 
+fn is_blank(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t')
+}
+
+/// The credential that begins at `start`, if one does: a run of what a
+/// token or its encoding holds, long enough and reading as made.
+fn credential(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    let end = run(bytes, start, |byte| {
+        is_token(byte) || matches!(byte, b'.' | b'~' | b'+' | b'/' | b'=')
+    });
+    (end - start >= MIN_BEARER && looks_made(&bytes[start..end])).then_some((start, end))
+}
+
 /// Whether a written-out line break or tab ends just before `at`: the
 /// two characters `\n`, `\r` or `\t`, as text quoted in a document has
 /// them. What follows one begins a word as what follows a real one does.
@@ -257,17 +281,19 @@ fn begins_token(bytes: &[u8], at: usize) -> bool {
 ///
 /// `npm_config_strict_peer_dependencies`, `sk-learn-is-a-library`,
 /// `ASIA_PACIFIC_REGION` and `authentication.` do none of these.
-fn looks_made(run: &str) -> bool {
-    let bytes = run.as_bytes();
+fn looks_made(bytes: &[u8]) -> bool {
     let any = |test: fn(&u8) -> bool| bytes.iter().any(test);
-    let digit = any(u8::is_ascii_digit);
-    let camel = bytes
-        .windows(2)
-        .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase());
     let capitals = any(u8::is_ascii_uppercase)
         && !any(u8::is_ascii_lowercase)
         && !any(|byte| matches!(byte, b'_' | b'-'));
-    digit || camel || capitals
+    capitals || is_mixed(bytes)
+}
+
+/// Whether a run has a digit, or a capital behind a small letter. What its
+/// beginning has of it, the whole has.
+fn is_mixed(bytes: &[u8]) -> bool {
+    let camel = |pair: &[u8]| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase();
+    bytes.iter().any(u8::is_ascii_digit) || bytes.windows(2).any(camel)
 }
 
 /// Where the run of bytes `allowed` lets through ends, from `from`.
@@ -317,7 +343,7 @@ struct Given {
     quote: Option<Quote>,
     /// Whether it may as well be prose about the name, as behind a bold name
     /// or one in a code span. Then a bare value counts only when it reads as
-    /// made ([`looks_made`]).
+    /// made ([`looks_made`]), a long one by its beginning ([`is_mixed`]).
     prose: bool,
 }
 
@@ -467,6 +493,8 @@ fn reaches(text: &str, from: usize, mut end: usize, closed: bool) -> usize {
             }
             at = value;
         } else if closed {
+            // Nothing here is passed over whole: a token without its closing
+            // quote runs into the next name, and what that is given counts.
             at += 1;
         } else if let Some(to) = whole(text, at) {
             end = end.max(to);
@@ -503,7 +531,7 @@ impl Find {
                 }
                 let body = at + prefix.len();
                 let end = run(bytes, body, is_token);
-                (end - body >= *min && looks_made(&text[body..end])).then_some((at, end))
+                (end - body >= *min && looks_made(&bytes[body..end])).then_some((at, end))
             }
             Self::SignedToken => {
                 if !rest.starts_with("eyJ") || !begins_token(bytes, at) {
@@ -531,16 +559,40 @@ impl Find {
                 {
                     return None;
                 }
-                let start = run(bytes, after, |byte| matches!(byte, b' ' | b'\t'));
+                let start = run(bytes, after, is_blank);
                 // The word alone, or as part of another, names nothing:
                 // nothing is read on from it.
                 if start == after {
                     return None;
                 }
-                let end = run(bytes, start, |byte| {
-                    is_token(byte) || matches!(byte, b'.' | b'~' | b'+' | b'/' | b'=')
-                });
-                (end - start >= MIN_BEARER && looks_made(&text[start..end])).then_some((start, end))
+                credential(bytes, start)
+            }
+            Self::Authorization => {
+                let word = b"authorization";
+                let after = at + word.len();
+                if !bytes
+                    .get(at..after)
+                    .is_some_and(|start| start.eq_ignore_ascii_case(word))
+                {
+                    return None;
+                }
+                // `Authorization: …`, `"Authorization": "…"` or
+                // `authorization=…`; the word in a sentence gives nothing.
+                let named = run(bytes, run_within(bytes, after, 1, is_quote), is_blank);
+                if !matches!(bytes.get(named), Some(b':' | b'=')) {
+                    return None;
+                }
+                let value = run(bytes, named + 1, |byte| is_blank(byte) || is_quote(byte));
+                let scheme = run_within(bytes, value, MAX_NAME, |byte| byte.is_ascii_alphabetic());
+                let after_scheme = run(bytes, scheme, is_blank);
+                credential(
+                    bytes,
+                    if scheme > value && after_scheme > scheme {
+                        after_scheme
+                    } else {
+                        value
+                    },
+                )
             }
             Self::KeyBlock => {
                 if !rest.starts_with(BLOCK) {
@@ -586,12 +638,21 @@ impl Find {
                     quote,
                     prose,
                 } = given(text, at)?;
+                // Behind a name in prose most words are no secret. A long one is
+                // told by its beginning, so that a run of names is not read to
+                // its end from each of them. That it has nothing but capitals
+                // is known only of one that was seen whole.
+                if prose && quote.is_none() {
+                    let word = |byte: u8| !byte.is_ascii_whitespace();
+                    let seen = &bytes[value..run_within(bytes, value, MAX_LOOK + 1, word)];
+                    let whole = seen.len() <= MAX_LOOK;
+                    if !(is_mixed(seen) || whole && looks_made(seen)) {
+                        return None;
+                    }
+                }
                 let (end, closed) = value_end(bytes, value, quote);
-                let said = &text[value..end];
-                let only_digits = said.bytes().all(|byte| byte.is_ascii_digit());
-                let no_secret = said.len() < MIN_VALUE
-                    || only_digits
-                    || prose && quote.is_none() && !looks_made(said);
+                let said = &bytes[value..end];
+                let no_secret = said.len() < MIN_VALUE || said.iter().all(u8::is_ascii_digit);
                 (!no_secret).then(|| (value, reaches(text, value, end, closed)))
             }
             Self::Link { scheme } => {
@@ -639,6 +700,8 @@ mod tests {
             "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJl",
             "Bearer a1b2c3d4e5f6g7h8",
             "bearer",
+            "Authorization: Token ",
+            "Proxy-Authorization: 9f8e7d6c5b4a3928",
             "-----BEGIN PRIVATE KEY-----",
             "\nMIIB\n",
             "-----END PRIVATE KEY-----",
@@ -734,6 +797,8 @@ mod tests {
             format!("{}token=", "a.".repeat(30)).repeat(256),
             format!("{}:x@h ", "a://ghp_aaaaaaaaaaaaaaaaaaaaaaa1").repeat(256),
             "password=12345678901234567890 ".repeat(512),
+            "token*=".repeat(2 * 1024),
+            "**token:**".repeat(1638),
             "-----BEGIN ".repeat(1024),
             "-----BEGIN PRIVATE KEY----".repeat(512),
             format!("-----BEGIN {}", "x".repeat(16 * 1024)),
@@ -757,8 +822,9 @@ mod tests {
             let once = redact(&text);
             let read = READ.with(Cell::get);
             // From each place a word begins, a name, a scheme and a label
-            // are read at most as far as the longest that is looked for. What
-            // is given to a name is read once to find its end and once to
+            // are read at most as far as the longest that is looked for, and
+            // so is the beginning of a bare value in prose. What is given to
+            // a name and taken out is read once to find its end and once to
             // look through it. So there are so many bytes for each byte of
             // the text in one reading, whatever its length, and a text is
             // read only so many times. Read again from every place, this

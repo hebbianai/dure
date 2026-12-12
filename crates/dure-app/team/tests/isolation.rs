@@ -7,7 +7,7 @@ use dure_team::conversation::Visibility;
 use dure_team::home::{HomeAgent, HomeRefusal};
 use dure_team::host::{Answer, Command, Query, Refusal, Reply};
 use dure_team::memory::{Link, LinkRefusal, MemoryHome};
-use dure_team::policy::{DenyReason, Policy, RowError};
+use dure_team::policy::{Attested, DenyReason, Policy, RowError};
 use dure_team::principal::OrganizationKind;
 use support::world::{NOW, World, agent, caller, conversation, home, org, organization, principal};
 
@@ -24,12 +24,17 @@ fn a_person_of_one_organization_does_nothing_in_another() {
         &[("prn-ines", &["organization.owner", "organization.member"])],
     );
     let create = Command::CreateChannel {
-        id: conversation("general"),
         name: "general".to_string(),
         visibility: Visibility::Open,
+        client_id: dure_team::id::ClientId::new("c-cove-1").expect("valid"),
     };
-    cove.run(&policy, &caller("prn-ines"), &create)
-        .expect("Cove has a channel of the same name");
+    cove.run_naming(
+        &policy,
+        &caller("prn-ines"),
+        &create,
+        &conversation("general"),
+    )
+    .expect("Cove has a channel of the same name");
 
     // Ines, known only in Cove, asks Harbor.
     let harbor_reads = Query::Timeline {
@@ -51,7 +56,7 @@ fn a_person_of_one_organization_does_nothing_in_another() {
     // The same holds for watching Harbor's log, for a read mark, a
     // reaction and a file there, and for its limits.
     let watch = Query::Watch {
-        after: 0,
+        cursor: None,
         limit: 10,
     };
     assert_eq!(
@@ -92,6 +97,14 @@ fn a_person_of_one_organization_does_nothing_in_another() {
     };
     assert_eq!(
         world.host.ask(&world.policy, &caller("prn-ines"), &file),
+        Err(Refusal::Denied(DenyReason::UnknownPrincipal))
+    );
+    let audit = Query::Audit {
+        after: 0,
+        limit: 10,
+    };
+    assert_eq!(
+        world.host.ask(&world.policy, &caller("prn-ines"), &audit),
         Err(Refusal::Denied(DenyReason::UnknownPrincipal))
     );
     for command in outside {
@@ -174,17 +187,17 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
         home: Some(home("home-mina")),
         context: dure_team::policy::Context {
             now_ms: NOW,
-            attested: false,
+            attested: Attested::No,
         },
         ..caller("prn-self")
     };
     let create = Command::CreateChannel {
-        id: conversation("notes"),
         name: "notes".to_string(),
         visibility: Visibility::Open,
+        client_id: dure_team::id::ClientId::new("c-notes").expect("valid"),
     };
     assert_eq!(
-        personal.run(&policy, &local, &create),
+        personal.run_naming(&policy, &local, &create, &conversation("notes")),
         Ok(Reply::Conversation {
             id: conversation("notes")
         })
@@ -221,6 +234,7 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
         mentions: vec![lead],
         attachments: Vec::new(),
         client_id: dure_team::id::ClientId::new("c-1").expect("valid"),
+        signed: None,
     };
     assert_eq!(
         personal.run(&policy, &local, &ask),
@@ -245,6 +259,7 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: dure_team::id::ClientId::new("c-2").expect("valid"),
+        signed: None,
     };
     assert_eq!(
         link.as_agent(&agent("lead"), &answer, NOW),

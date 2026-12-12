@@ -17,12 +17,18 @@ use zeroize::Zeroizing;
 use super::keystore::{Item, Keystore, KeystoreError};
 
 /// Names what the tag covers, and the version of that.
-const LABEL: &[u8] = b"dure-team-record-seal:2";
+/// The label of version 3's seals, which cover the record's version too, so
+/// that no build reads a record as one of an older version.
+const LABEL: &[u8] = b"dure-team-record-seal:3";
+/// Version 2's, which do not.
+const LABEL_2: &[u8] = b"dure-team-record-seal:2";
 
 /// What a tag covers: one generation of one record, in one state, as its
 /// bytes are kept.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Covered<'a> {
+    /// The version the record is written in.
+    pub(super) version: u32,
     pub(super) record: &'a str,
     pub(super) generation: u64,
     /// Whether the record is kept or being forgotten: a forget is decided
@@ -129,6 +135,35 @@ impl Seal {
         hmac::verify(&self.hmac_key(), &input(covered), &tag).is_ok()
     }
 
+    /// The tag over `parts`, each after its length, as `label` names them:
+    /// for what is not a record, apart from every record's seal, whose first
+    /// field is the record label.
+    pub(super) fn tag_parts(&self, label: &[u8], parts: &[&[u8]]) -> String {
+        let tag = hmac::sign(&self.hmac_key(), &framed(label, parts));
+        tag.as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// Whether `tag` is this key's over `parts` as `label` names them,
+    /// compared in constant time.
+    pub(super) fn holds_parts(&self, label: &[u8], parts: &[&[u8]], tag: &str) -> bool {
+        let Some(tag) = unhex(tag) else {
+            return false;
+        };
+        hmac::verify(&self.hmac_key(), &framed(label, parts), &tag).is_ok()
+    }
+
+    /// A key of its own for `label`, from this one: the key's tag over the
+    /// label. What it seals is named apart from everything this key tags.
+    pub(super) fn derive(&self, label: &[u8]) -> Zeroizing<[u8; 32]> {
+        let tag = hmac::sign(&self.hmac_key(), &framed(label, &[]));
+        let mut key = Zeroizing::new([0_u8; 32]);
+        key.copy_from_slice(tag.as_ref());
+        key
+    }
+
     fn hmac_key(&self) -> hmac::Key {
         hmac::Key::new(hmac::HMAC_SHA256, self.key.as_ref())
     }
@@ -152,16 +187,33 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
     Some(tag)
 }
 
+/// `label` and `parts`, each field after its length.
+fn framed(label: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+    let mut input = Vec::new();
+    for field in std::iter::once(label).chain(parts.iter().copied()) {
+        let length = u32::try_from(field.len()).expect("a part is far below 4 GiB");
+        input.extend_from_slice(&length.to_be_bytes());
+        input.extend_from_slice(field);
+    }
+    input
+}
+
 /// The contract's framing (D0, 1.3): each field after its length.
 fn input(covered: Covered<'_>) -> Vec<u8> {
     let mut input = Vec::with_capacity(covered.body.len() + 128);
-    for field in [
-        LABEL,
+    let version = covered.version.to_be_bytes();
+    let head: &[&[u8]] = if covered.version == 2 {
+        &[LABEL_2]
+    } else {
+        &[LABEL, &version]
+    };
+    let rest: [&[u8]; 4] = [
         covered.record.as_bytes(),
         &covered.generation.to_be_bytes(),
         covered.state.as_bytes(),
         covered.body,
-    ] {
+    ];
+    for field in head.iter().chain(rest.iter()) {
         let length = u32::try_from(field.len()).expect("a record is far below 4 GiB");
         input.extend_from_slice(&length.to_be_bytes());
         input.extend_from_slice(field);
@@ -176,6 +228,7 @@ mod tests {
 
     fn covered<'a>(record: &'a str, generation: u64, body: &'a [u8]) -> Covered<'a> {
         Covered {
+            version: 3,
             record,
             generation,
             state: "kept",
@@ -243,6 +296,7 @@ mod tests {
     #[test]
     fn the_framing_is_the_contract_s() {
         let framed = input(Covered {
+            version: 3,
             record: "ab",
             generation: 1,
             state: "kept",
@@ -251,10 +305,35 @@ mod tests {
         let mut expected = Vec::new();
         expected.extend_from_slice(&(LABEL.len() as u32).to_be_bytes());
         expected.extend_from_slice(LABEL);
+        expected.extend_from_slice(&[0, 0, 0, 4, 0, 0, 0, 3]);
         expected.extend_from_slice(&[0, 0, 0, 2, b'a', b'b']);
         expected.extend_from_slice(&[0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 1]);
         expected.extend_from_slice(&[0, 0, 0, 4, b'k', b'e', b'p', b't']);
         expected.extend_from_slice(&[0, 0, 0, 3, b'x', b'y', b'z']);
         assert_eq!(framed, expected);
+    }
+
+    #[test]
+    fn a_seal_of_version_3_covers_the_version_and_one_of_2_reads_as_before() {
+        let (_temporary, keystore) = test_file_store();
+        let seal = Seal::add(&keystore, "ab", 1).unwrap();
+        let of = |version| Covered {
+            version,
+            record: "ab",
+            generation: 1,
+            state: "kept",
+            body: b"xyz",
+        };
+        let tag = seal.tag(of(3));
+        assert!(seal.holds(of(3), &tag));
+        // The same record said to be of version 2 is not what was sealed.
+        assert!(!seal.holds(of(2), &tag));
+        // Version 2's framing has no version in it.
+        let framed = input(of(2));
+        assert_eq!(&framed[4..4 + LABEL_2.len()], LABEL_2);
+        assert_eq!(
+            framed.len(),
+            input(of(3)).len() - 8 - (LABEL.len() - LABEL_2.len())
+        );
     }
 }

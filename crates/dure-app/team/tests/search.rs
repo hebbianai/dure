@@ -4,11 +4,12 @@ mod support;
 
 use dure_team::conversation::Visibility;
 use dure_team::host::{
-    Answer, Command, Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, Query, Refusal, SearchCursor,
+    Answer, Command, Hits, MAX_PAGE_ITEMS, MAX_SEARCH_BYTES, MAX_SEARCHED, Query, Refusal,
+    SearchCursor,
 };
 use dure_team::id::RelationId;
 use dure_team::memory::LinkRefusal;
-use dure_team::policy::{DenyReason, MAX_PAGE};
+use dure_team::policy::DenyReason;
 use support::world::{NOW, World, agent, caller, conversation, member_row};
 
 fn search(text: &str, id: Option<&str>, before: Option<SearchCursor>, limit: usize) -> Query {
@@ -97,11 +98,13 @@ fn a_search_finds_what_its_asker_may_read_newest_first() {
         conversation: conversation("general"),
         seq: 2,
         body: "which one?".to_string(),
+        signed: None,
     };
     world.run("prn-theo", edit).expect("edited");
     let delete = Command::Delete {
         conversation: conversation("side"),
         seq: 1,
+        signed: None,
     };
     world.run("prn-mina", delete).expect("deleted");
     assert_eq!(
@@ -222,12 +225,12 @@ fn hits_come_in_pages_that_follow_one_another() {
 fn a_page_of_hits_holds_only_so_many() {
     let mut world = World::harbor();
     world.channel("prn-mina", "general", Visibility::Open);
-    for nth in 0..=MAX_PAGE {
+    for nth in 0..=MAX_PAGE_ITEMS {
         world.post("prn-mina", "general", None, &format!("plan {nth}"), &[]);
     }
     // One more matches than a page holds, however many are asked for.
     let hits = found(&world, "prn-mina", search("plan", None, None, usize::MAX));
-    assert_eq!(hits.hits.len(), MAX_PAGE);
+    assert_eq!(hits.hits.len(), MAX_PAGE_ITEMS);
     assert!(hits.next.is_some());
     let rest = found(
         &world,
@@ -259,7 +262,7 @@ fn a_search_is_for_one_line_of_text() {
     ] {
         assert_eq!(
             world.ask("prn-mina", search(text, None, None, 5)),
-            Err(Refusal::InvalidSearch(why)),
+            Err(Refusal::InvalidSearch(why.into())),
             "{text:?}"
         );
     }
@@ -329,6 +332,8 @@ fn an_agent_finds_for_whoever_asked_it_only_what_they_read() {
 #[test]
 fn a_search_is_complete_when_it_covers_all_its_asker_reads() {
     let mut world = World::harbor();
+    // Making this many channels in one go is more than one person may.
+    world.without_hurry();
     // One they do not read, so the pages are not full.
     world.channel("prn-mina", "a-private", Visibility::Private);
     let ran_out = dure_team::policy::RelationRow {
@@ -363,6 +368,8 @@ fn a_search_is_complete_when_it_covers_all_its_asker_reads() {
 #[test]
 fn whoever_reads_more_conversations_than_one_search_covers_is_told() {
     let mut world = World::harbor();
+    // Making this many channels in one go is more than one person may.
+    world.without_hurry();
     // One more open channel than a search covers, in id order. Only the
     // last one, which the search does not reach, says the word.
     for nth in 0..=MAX_SEARCHED {

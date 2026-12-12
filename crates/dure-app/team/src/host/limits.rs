@@ -4,8 +4,8 @@
 use super::decide::Draft;
 use super::{Change, Refusal, Reply};
 use crate::admission::{
-    Admission, Counter, CounterKey, Limit, LimitPlace, LimitSpec, admit, check_limit, count_after,
-    spec_of,
+    Admission, Counter, CounterKey, Limit, LimitPlace, LimitSpec, admit, check_limit, check_place,
+    count_after, spec_of,
 };
 use crate::id::{LimitKind, PrincipalId, ResourceId};
 use crate::names::action;
@@ -19,6 +19,18 @@ pub(super) struct Gate {
     /// How much is there now, for a limit on what exists: a queue, what is
     /// stored. Nothing is counted for it, since what exists is the count.
     existing: Option<u32>,
+}
+
+impl Gate {
+    /// The same limit, at twice as much.
+    pub(super) fn doubled(&self) -> Self {
+        let max = self.limit.max.saturating_mul(2);
+        Self {
+            key: self.key.clone(),
+            limit: Limit { max, ..self.limit },
+            ..*self
+        }
+    }
 }
 
 impl Draft<'_> {
@@ -63,6 +75,51 @@ impl Draft<'_> {
         }
     }
 
+    /// The limit on the invites open at once.
+    pub(super) fn invite_gate(&self, spec: &'static LimitSpec) -> Gate {
+        let gate = self.gate(spec, None, None);
+        let most = gate.limit.max as usize;
+        let open = self.host.facts.open_invites(self.context.now_ms, most);
+        Gate {
+            existing: Some(u32::try_from(open).unwrap_or(u32::MAX)),
+            ..gate
+        }
+    }
+
+    /// The limit on the channels `member` made.
+    pub(super) fn channel_gate(&self, spec: &'static LimitSpec, member: &PrincipalId) -> Gate {
+        let gate = self.gate(spec, Some(member), None);
+        let most = gate.limit.max as usize;
+        let made = self.host.facts.channels_made(member, most);
+        Gate {
+            existing: Some(u32::try_from(made).unwrap_or(u32::MAX)),
+            ..gate
+        }
+    }
+
+    /// The limit on the entries kept beside the membership log for `member`.
+    pub(super) fn superseded_gate(&self, spec: &'static LimitSpec, member: &PrincipalId) -> Gate {
+        let kept = self.host.facts.superseded_by(member);
+        Gate {
+            existing: Some(u32::try_from(kept).unwrap_or(u32::MAX)),
+            ..self.gate(spec, Some(member), None)
+        }
+    }
+
+    /// Refuses `adding` more when that is above the limit, with the time to
+    /// come back when there is one.
+    pub(super) fn admitted(&self, gate: &Gate, adding: u32) -> Result<(), Refusal> {
+        let admission = self.admission(gate, adding);
+        if admission.is_accepted() {
+            return Ok(());
+        }
+        Err(Refusal::Limited {
+            limit: gate.key.limit.clone(),
+            digest: matches!(admission, Admission::Digest { .. }),
+            until_ms: admission.until_ms(),
+        })
+    }
+
     /// What is counted under `key`: by this transition so far, else as
     /// stored.
     fn counter(&self, key: &CounterKey) -> Option<Counter> {
@@ -92,10 +149,16 @@ impl Draft<'_> {
 
     /// Counts one more that was admitted.
     pub(super) fn count(&mut self, gate: &Gate) {
+        self.count_more(gate, 1);
+    }
+
+    /// Counts `adding` more that were admitted.
+    pub(super) fn count_more(&mut self, gate: &Gate, adding: u32) {
         if gate.existing.is_some() {
             return;
         }
-        let counter = count_after(&gate.limit, self.counter(&gate.key), 1, self.context.now_ms);
+        let counter = self.counter(&gate.key);
+        let counter = count_after(&gate.limit, counter, adding, self.context.now_ms);
         self.counts.insert(gate.key.clone(), counter);
     }
 
@@ -123,8 +186,13 @@ impl Draft<'_> {
             &self.host.organization_ref(),
         )?;
         let spec = spec_of(kind).ok_or(Refusal::UnknownLimit)?;
+        let invalid = |why: &'static str| Refusal::InvalidLimit(why.into());
+        if place == &LimitPlace::Unknown {
+            return Err(Refusal::Unsupported);
+        }
+        check_place(spec, place).map_err(invalid)?;
         match place {
-            LimitPlace::Organization => {}
+            LimitPlace::Organization | LimitPlace::Unknown => {}
             LimitPlace::Conversation { id } => {
                 self.conversation(id)?;
             }
@@ -136,7 +204,7 @@ impl Draft<'_> {
             }
         }
         if let Some(limit) = to {
-            check_limit(spec, place, limit).map_err(Refusal::InvalidLimit)?;
+            check_limit(spec, place, limit).map_err(invalid)?;
         }
         // Setting what is already set writes nothing.
         if self.host.facts.limit(kind, place).as_ref() != to {

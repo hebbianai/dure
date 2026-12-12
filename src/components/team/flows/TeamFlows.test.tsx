@@ -103,6 +103,7 @@ function channels(withWorkspace = true): TeamChannelsSnapshot {
 
 function channelActions(): TeamChannelsActions {
 	return {
+		show: vi.fn(),
 		post: vi.fn(async () => TAKEN),
 		edit: vi.fn(async () => TAKEN),
 		remove: vi.fn(async () => TAKEN),
@@ -119,6 +120,10 @@ function channelActions(): TeamChannelsActions {
 			taken: true as const,
 			conversation: "d",
 		})),
+		resetMemory: vi.fn(async () => ({ taken: true as const })),
+		tryAgain: vi.fn(async () => ({ taken: true as const })),
+		tryAllAgain: vi.fn(async () => ({ taken: true as const })),
+		takeDown: vi.fn(async () => ({ taken: true as const })),
 	};
 }
 
@@ -165,6 +170,8 @@ function flowActions(extra: Partial<TeamFlowsActions> = {}): TeamFlowsActions {
 		freeze: vi.fn(async () => TAKEN),
 		unfreeze: vi.fn(async () => TAKEN),
 		deleteHosted: vi.fn(async () => TAKEN),
+		forget: vi.fn(async () => TAKEN),
+		readHosting: vi.fn(async () => {}),
 		...extra,
 	};
 }
@@ -269,14 +276,19 @@ describe("creating a workspace", () => {
 		expect(
 			within(dialog()).getByText(t("team.notice.unavailable")),
 		).toBeTruthy();
-		const footerClose = within(dialog())
-			.getAllByRole("button", { name: t("common.close") })
-			.find((button) => button.dataset.slot !== "dialog-close");
-		fireEvent.click(footerClose as HTMLElement);
+		// The form stays, and Create waits until this computer can host.
+		expect(
+			within(dialog())
+				.getByRole("button", { name: t("team.flows.create.confirm") })
+				.hasAttribute("disabled"),
+		).toBe(true);
+		fireEvent.click(
+			within(dialog()).getByRole("button", { name: t("common.cancel") }),
+		);
 		expect(useTeamFlowsView.getState().dialog).toBeNull();
 	});
 
-	it("says why this computer cannot host one, and offers no form", () => {
+	it("says why this computer cannot host one before Create, and keeps Create from it", () => {
 		show({
 			workspace: false,
 			initial: flows({
@@ -289,7 +301,36 @@ describe("creating a workspace", () => {
 		expect(
 			within(dialog()).getByText(t("team.notice.hostingUpdate")),
 		).toBeTruthy();
-		expect(within(dialog()).queryByRole("textbox")).toBeNull();
+		const [name, displayName] = within(dialog()).getAllByRole("textbox");
+		fireEvent.change(name, { target: { value: "Harbor" } });
+		fireEvent.change(displayName, { target: { value: "Mina" } });
+		expect(
+			within(dialog())
+				.getByRole("button", { name: t("team.flows.create.confirm") })
+				.hasAttribute("disabled"),
+		).toBe(true);
+	});
+
+	it("names Settings → Mobile as a link that opens it, where phones can't reach this computer yet", () => {
+		show({
+			workspace: false,
+			initial: flows({
+				hosting: { available: false, reason: "hosting.route" },
+			}),
+		});
+		const opened: (string | undefined)[] = [];
+		const stop = onOpenSettings((page) => opened.push(page));
+		fireEvent.click(
+			screen.getByRole("button", { name: t("team.flows.start.create") }),
+		);
+		fireEvent.click(
+			within(dialog()).getByRole("button", {
+				name: t("team.notice.hostingRouteSettings"),
+			}),
+		);
+		stop();
+		expect(opened).toEqual(["mobile"]);
+		expect(useTeamFlowsView.getState().dialog).toBeNull();
 	});
 
 	it("lists the phones that would reach it as the owner, and sends their removal to Settings → Mobile", () => {
@@ -487,8 +528,14 @@ describe("inviting", () => {
 		}
 	});
 
-	it("is offered only where the host grants an invite", () => {
-		show();
+	it("is offered only where the host grants an invite and this app can sign it", () => {
+		const studio = (manages: boolean) =>
+			flows({
+				workspaces: [
+					{ id: "o", name: "Studio", role: "owner", manages, members: [] },
+				],
+			});
+		show({ initial: studio(true) });
 		fireEvent.pointerDown(screen.getByRole("button", { name: /Studio/ }), {
 			button: 0,
 			ctrlKey: false,
@@ -498,6 +545,17 @@ describe("inviting", () => {
 				name: t("team.flows.menu.invite", { name: "Studio" }),
 			}),
 		).toBeTruthy();
+		cleanup();
+		show({ initial: studio(false) });
+		fireEvent.pointerDown(screen.getByRole("button", { name: /Studio/ }), {
+			button: 0,
+			ctrlKey: false,
+		});
+		expect(
+			screen.queryByRole("menuitem", {
+				name: t("team.flows.menu.invite", { name: "Studio" }),
+			}),
+		).toBeNull();
 	});
 
 	it("brings someone only into channels the inviter can add them to, and shows the link once", async () => {
@@ -669,6 +727,9 @@ describe("joining", () => {
 			});
 		});
 		expect(within(dialog()).getByText(t("team.notice.linkHeld"))).toBeTruthy();
+		// One paragraph, announced once: never inside the field's error line.
+		expect(dialog().querySelector("p p")).toBeNull();
+		expect(within(dialog()).queryByRole("alert")).toBeNull();
 		expect(
 			(
 				within(dialog()).getByRole("button", {

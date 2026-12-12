@@ -114,7 +114,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.connection.startOverDescription": "모든 폰을 다시 페어링해야 합니다.",
 	"settings.mobile.connection.useThisAppsBackend": "이 앱의 백엔드 사용",
 	"settings.accounts.recovery.profileIncompatible": "'{name}' 프로필은 현재 credential-only 구조와 호환되지 않습니다. 기존 경로({path})는 그대로 보존했습니다. {provider}에 다른 이름으로 새 계정을 추가하고 로그인한 뒤 다시 전환하세요.",
-	"settings.accounts.removeConfirm": "'{name}'을(를) 앱 목록에서 제거할까요? 프로필 파일은 삭제되지 않습니다.",
+	"settings.accounts.removeConfirm": "'{name}' 계정을 앱 목록에서 제거할까요? 프로필 파일은 삭제되지 않습니다.",
 	"settings.accounts.removeConfirmLabel": "제거",
 	"settings.dialog.search.noMatch": "'{query}'와 일치하는 설정이 없습니다",
 	"settings.appearance.scheme.legacySelection": "(레거시 선택)",

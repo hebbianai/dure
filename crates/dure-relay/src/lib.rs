@@ -15,25 +15,37 @@
 //!
 //! 연결 로그를 영속화하지 않는다. 라우팅에 필요한 것만 메모리에 두고, 끊기면
 //! 사라진다.
+//!
+//! To count how often one source dials one computer ([`DIAL_RATE`]), it also
+//! keeps a client's address, or its IPv6 `/56`, with the `server_id` it dialled
+//! until that count runs out: a few seconds after its last dial.
 
 mod deadline;
+mod dials;
 mod places;
 pub mod proof;
+mod rates;
+mod sources;
+
+pub use rates::DialRate;
+pub use sources::Sources;
 
 use deadline::ReadUntil;
+use dials::{Dials, HubAnswer};
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::relay::{
     MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayAnswer, RelayChallenge, RelayControlEvent,
     RelayHello, RelayProof, RelayRejection, RelayRole, RelayUnavailable, encode_nonce,
 };
 use places::ClientPlaces;
+use rates::DialRates;
 use ring::rand::{SecureRandom as _, SystemRandom};
+use sources::Source;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -68,6 +80,38 @@ pub const MAX_LIVE_SERVERS: usize = 384;
 
 // Two crowded servers still find room next to every computer.
 const _: () = assert!(MAX_LIVE_SERVERS + 2 * MAX_CLIENTS_PER_SERVER <= MAX_CONNECTIONS);
+
+/// How often one source may dial one server here: 120 dials at once, then 20
+/// a second.
+///
+/// A source is one address, or one IPv6 `/56`. Every dial is a caller the hub
+/// has to take in before it knows who it is, and the relay can see where a dial
+/// comes from where the hub can't. So the relay keeps any one source from
+/// dialling a hub without end, and a member who dials from another source is
+/// still put through. A dial over the rate hears that the server is busy, and
+/// its hub never hears of it.
+///
+/// It fits an office of about twenty desks behind one address. Every team call
+/// opens a connection of its own: opening the app makes a few at once, and
+/// each desk in a busy channel marks every new message read.
+pub const DIAL_RATE: DialRate = DialRate {
+    burst: 120,
+    every: Duration::from_millis(50),
+};
+
+/// How many sources and servers the dial rate keeps count of at once.
+///
+/// A source is forgotten within [`FORGET_RESTED_EVERY`] of having its whole
+/// burst again. When every one still counts, the eighth that gets its burst
+/// back first goes: a source that keeps dialling is the last one forgotten.
+pub const MAX_DIAL_SOURCES: usize = 2048;
+
+/// How often the relay lets go of the sources that may make their whole burst
+/// again, so that a quiet relay keeps no address it no longer counts.
+pub const FORGET_RESTED_EVERY: Duration = Duration::from_secs(1);
+
+// At most 16 MiB, even if every server id is as long as a frame allows.
+const _: () = assert!(MAX_DIAL_SOURCES * MAX_RELAY_FRAME_BYTES <= 16 * 1024 * 1024);
 
 /// 등록을 마치기까지 주는 시간. 인증 전 연결이 살아 있을 수 있는 총 시간이다.
 pub const REGISTRATION_BUDGET: Duration = Duration::from_secs(15);
@@ -132,6 +176,8 @@ pub struct RelayLimits {
     pub pinned_servers: usize,
     /// See [`MAX_CLIENTS_PER_SERVER`].
     pub clients_per_server: usize,
+    /// See [`DIAL_RATE`].
+    pub dial_rate: DialRate,
     /// See [`REGISTRATION_BUDGET`].
     pub registration: Duration,
     /// See [`CONTROL_PING_INTERVAL`].
@@ -146,6 +192,7 @@ impl Default for RelayLimits {
             live_servers: MAX_LIVE_SERVERS,
             pinned_servers: MAX_PINNED_SERVERS,
             clients_per_server: MAX_CLIENTS_PER_SERVER,
+            dial_rate: DIAL_RATE,
             registration: REGISTRATION_BUDGET,
             control_ping: CONTROL_PING_INTERVAL,
             pipe_idle: PIPE_IDLE_TIMEOUT,
@@ -160,9 +207,11 @@ pub struct Relay {
     /// `server_id` 에 처음 등록한 인증서의 지문. 허브가 끊겨도 남는다 —
     /// 남지 않으면 잠깐 꺼진 사이에 다른 인증서가 그 자리를 가져간다.
     pins: Mutex<HashMap<String, String>>,
-    /// 폰이 와서 허브의 데이터 연결을 기다리는 자리들.
-    pending: Mutex<HashMap<String, Sender<TcpStream>>>,
+    /// The clients that wait for their hub's answer.
+    dials: Dials,
     places: ClientPlaces,
+    dial_rates: DialRates,
+    sources: Sources,
     connections: AtomicUsize,
     /// 등록마다 하나씩 나가는 번호. 아래 `LiveHub::generation` 참조.
     generations: AtomicUsize,
@@ -247,12 +296,21 @@ impl Relay {
         Self {
             live: Mutex::default(),
             pins: Mutex::default(),
-            pending: Mutex::default(),
+            dials: Dials::default(),
             places: ClientPlaces::new(limits.clients_per_server),
+            dial_rates: DialRates::new(limits.dial_rate, MAX_DIAL_SOURCES),
+            sources: Sources::default(),
             connections: AtomicUsize::default(),
             generations: AtomicUsize::default(),
             limits,
         }
+    }
+
+    /// This relay, with `sources` saying where its connections come from.
+    #[must_use]
+    pub fn with_sources(mut self, sources: Sources) -> Self {
+        self.sources = sources;
+        self
     }
 
     /// 지금 등록되어 있는 기계 수. 운영 확인용.
@@ -273,6 +331,14 @@ impl Relay {
 
 /// 받는다. 끝나지 않는다.
 pub fn serve(listener: &TcpListener, relay: &Arc<Relay>) {
+    let counting = Arc::downgrade(relay);
+    let forgetting = Builder::new()
+        .name("relay-forget-rested".to_string())
+        .spawn(move || forget_rested_dials(&counting));
+    if let Err(error) = forgetting {
+        log(&format!("No thread to forget rested dial counts: {error}"));
+    }
+
     for incoming in listener.incoming() {
         let Ok(stream) = incoming else { continue };
 
@@ -288,6 +354,16 @@ pub fn serve(listener: &TcpListener, relay: &Arc<Relay>) {
             let _slot = slot;
             serve_one(stream, &relay);
         });
+    }
+}
+
+/// Let the dial rates forget rested sources every [`FORGET_RESTED_EVERY`], for
+/// as long as the relay lives.
+fn forget_rested_dials(relay: &Weak<Relay>) {
+    while let Some(live) = relay.upgrade() {
+        live.dial_rates.forget_rested(Instant::now());
+        drop(live);
+        std::thread::sleep(FORGET_RESTED_EVERY);
     }
 }
 
@@ -319,6 +395,9 @@ fn serve_one(stream: TcpStream, relay: &Arc<Relay>) {
     let _ = stream.set_write_timeout(Some(CONTROL_WRITE_TIMEOUT));
     let deadline = Instant::now() + relay.limits.registration;
 
+    let Ok(source) = relay.sources.read(&stream, deadline) else {
+        return;
+    };
     let Ok(hello) = read_frame::<RelayHello>(&stream, deadline) else {
         return;
     };
@@ -334,11 +413,11 @@ fn serve_one(stream: TcpStream, relay: &Arc<Relay>) {
 
     match hello.role {
         RelayRole::HubControl => serve_hub_control(stream, &hello.server_id, relay, deadline),
-        RelayRole::HubData => serve_hub_data(stream, &hello, relay),
-        // Not answered yet: the connection closes and the waiting client runs
-        // into its timeout, as with a relay that does not know the role.
-        RelayRole::HubDecline => {}
-        RelayRole::Client => serve_client(stream, &hello.server_id, relay),
+        // The hub's answers to a client it was told of. They hand over a socket
+        // or nothing, and say nothing back.
+        RelayRole::HubData => relay.dials.accept(&hello, stream),
+        RelayRole::HubDecline => relay.dials.decline(&hello),
+        RelayRole::Client => serve_client(stream, &hello.server_id, source, relay),
     }
 }
 
@@ -480,7 +559,7 @@ fn remove_live(relay: &Arc<Relay>, server_id: &str, generation: usize) {
 }
 
 /// 폰. 자리를 하나 만들고 허브를 부른 뒤 기다린다.
-fn serve_client(stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
+fn serve_client(stream: TcpStream, server_id: &str, source: Source, relay: &Arc<Relay>) {
     let control = {
         let Ok(live) = relay.live.lock() else { return };
         live.get(server_id).map(|hub| Arc::clone(&hub.control))
@@ -498,42 +577,39 @@ fn serve_client(stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
         turn_away(&stream, reason);
         return;
     };
+    // Before the dial takes a place, and before the hub hears of it.
+    if !relay.dial_rates.admit(source, server_id, Instant::now()) {
+        turn_away(&stream, RelayUnavailable::Busy);
+        return;
+    }
     let Some(_place) = relay.places.take(server_id) else {
         turn_away(&stream, RelayUnavailable::Busy);
         return;
     };
 
-    let Some(connection_id) = fresh_id() else {
+    let Some(dial) = relay.dials.open(server_id) else {
         return;
     };
-    let (sender, receiver): (Sender<TcpStream>, Receiver<TcpStream>) = channel();
-    {
-        let Ok(mut pending) = relay.pending.lock() else {
-            return;
-        };
-        pending.insert(connection_id.clone(), sender);
-    }
 
     let called = control.send(&RelayControlEvent::Incoming {
-        connection_id: connection_id.clone(),
+        connection_id: dial.connection_id().to_string(),
     });
     if called.is_err() {
-        forget_pending(relay, &connection_id);
         turn_away(&stream, RelayUnavailable::Offline);
         return;
     }
 
-    let hub_stream = match receiver.recv_timeout(PAIR_TIMEOUT) {
-        Ok(hub_stream) => hub_stream,
-        Err(_) => {
-            forget_pending(relay, &connection_id);
+    let hub_stream = match dial.wait(PAIR_TIMEOUT) {
+        Some(HubAnswer::Accepts(hub_stream)) => hub_stream,
+        Some(HubAnswer::Declines) => {
+            turn_away(&stream, RelayUnavailable::Busy);
+            return;
+        }
+        None => {
             turn_away(&stream, RelayUnavailable::Timeout);
             return;
         }
     };
-    // 자리는 한 번만 쓰인다. 여기까지 왔으면 데이터 연결이 이미 가져갔지만,
-    // 실패 경로에서 남을 수 있으므로 확실히 지운다.
-    forget_pending(relay, &connection_id);
 
     // 양쪽에 "여기부터 바이트다" 를 알린다. 순서가 중요하다 — 허브 쪽을 먼저
     // 풀어 주면 폰이 아직 이 프레임을 읽기 전에 TLS 첫 바이트가 도착한다.
@@ -551,40 +627,6 @@ fn serve_client(stream: TcpStream, server_id: &str, relay: &Arc<Relay>) {
 /// Tell a client why it isn't paired. Its connection ends with this.
 fn turn_away(client: &TcpStream, reason: RelayUnavailable) {
     let _ = write_frame(client, &RelayAnswer::Unavailable { reason });
-}
-
-/// 허브의 데이터 연결. 자리를 찾아 자기 소켓을 넘기고 물러난다.
-fn serve_hub_data(stream: TcpStream, hello: &RelayHello, relay: &Arc<Relay>) {
-    let Some(connection_id) = hello.connection_id.as_deref() else {
-        return;
-    };
-    let sender = {
-        let Ok(mut pending) = relay.pending.lock() else {
-            return;
-        };
-        pending.remove(connection_id)
-    };
-    let Some(sender) = sender else {
-        // 없는 자리다 — 만료됐거나, 이미 쓰였거나, 지어낸 값이다. 셋을
-        // 구별해 답하지 않는다: 구별해 주면 `connection_id` 를 찍어 보는 쪽이
-        // 어느 값이 살아 있었는지 알게 된다.
-        return;
-    };
-    // 이 소켓의 주인이 폰 스레드로 넘어간다. 실패하면 폰이 이미 포기한 것이다.
-    let _ = sender.send(stream);
-}
-
-fn forget_pending(relay: &Arc<Relay>, connection_id: &str) {
-    if let Ok(mut pending) = relay.pending.lock() {
-        pending.remove(connection_id);
-    }
-}
-
-/// 추측할 수 없는 값 하나. 소지가 곧 자격이므로 이것이 약하면 전부 약해진다.
-fn fresh_id() -> Option<String> {
-    let mut bytes = [0u8; 16];
-    SystemRandom::new().fill(&mut bytes).ok()?;
-    Some(encode_nonce(&bytes))
 }
 
 /// 두 소켓을 잇는다. 여기서부터 이 프로세스는 내용을 보지 않는다.
@@ -665,6 +707,30 @@ mod tests {
         peer.set_read_timeout(Some(Duration::from_secs(5)))
             .expect("deadline");
         assert_eq!(peer.read(&mut [0u8; 1]).expect("the end"), 0);
+    }
+
+    /// A quiet relay keeps no address it no longer counts.
+    #[test]
+    fn a_served_relay_forgets_rested_dial_counts_on_its_own() {
+        let relay = Arc::new(Relay::with_limits(RelayLimits {
+            dial_rate: DialRate {
+                burst: 1,
+                every: Duration::from_millis(10),
+            },
+            ..RelayLimits::default()
+        }));
+        let localhost = Source::of(std::net::Ipv4Addr::LOCALHOST.into());
+        assert!(relay.dial_rates.admit(localhost, "server", Instant::now()));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("binds");
+        let served = Arc::clone(&relay);
+        std::thread::spawn(move || serve(&listener, &served));
+
+        let deadline = Instant::now() + FORGET_RESTED_EVERY * 5;
+        while relay.dial_rates.len() > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        assert_eq!(relay.dial_rates.len(), 0);
     }
 
     #[test]

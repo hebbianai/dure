@@ -17,7 +17,7 @@ use crate::names::limit;
 
 /// The shortest window a stored limit may count over.
 pub const MIN_WINDOW_MS: i64 = 1_000;
-/// The longest window a stored limit may count over: one day.
+/// The longest window any stored limit may count over: one day.
 pub const MAX_WINDOW_MS: i64 = 24 * 60 * 60 * 1_000;
 
 /// How much, in how long.
@@ -48,6 +48,10 @@ pub struct LimitSpec {
     pub kind: &'static str,
     /// What holds where no stored limit says otherwise.
     pub default: Limit,
+    /// The least it may be set to.
+    pub least: u32,
+    /// The longest window it may be counted over.
+    pub longest_ms: i64,
     pub over: Over,
     /// Whether it is counted for one principal, and so may be set for one.
     pub per_principal: bool,
@@ -58,10 +62,16 @@ pub struct LimitSpec {
 
 const TEN_MINUTES_MS: i64 = 10 * 60 * 1_000;
 
+/// How far apart the times of two requests may be that are served one after the
+/// other, when the clock was not set.
+pub(crate) const CLOCK_SLACK_MS: i64 = 60 * 1_000;
+
 const fn spec(kind: &'static str, max: u32, window_ms: Option<i64>, over: Over) -> LimitSpec {
     LimitSpec {
         kind,
         default: Limit { max, window_ms },
+        least: 0,
+        longest_ms: MAX_WINDOW_MS,
         over,
         per_principal: true,
         per_conversation: false,
@@ -112,6 +122,93 @@ pub const MEMBER_RELAY_ALERTS: LimitSpec = spec(
     Some(TEN_MINUTES_MS),
     Over::Refuse,
 );
+/// What one person changes about who is where and what is set: the
+/// conversations they make, join and leave, whom they add and invite, the
+/// agents they register, seat and unseat and who manages those, limits and
+/// retention. Each is recorded in the audit when it happens, and each can be
+/// done and undone for ever, so this bounds what one person writes there.
+/// Setting a limit is one of them, so there is always one: at none, nobody
+/// could ever set this one back.
+pub const MEMBER_CHANGES: LimitSpec = LimitSpec {
+    least: 1,
+    ..spec(
+        limit::MEMBER_CHANGES,
+        60,
+        Some(TEN_MINUTES_MS),
+        Over::Refuse,
+    )
+};
+/// What one person writes: every command that others may see something of, or
+/// that is kept for them. It is more than anyone does by hand, and it bounds what
+/// one person adds to the organization's log, which everyone who watches reads
+/// through.
+pub const MEMBER_WRITES: LimitSpec = spec(
+    limit::MEMBER_WRITES,
+    600,
+    Some(TEN_MINUTES_MS),
+    Over::Refuse,
+);
+/// What one person's agents write, all of them together. A budget of its own:
+/// agents that are busy, for their owner or for someone else, use up nothing of
+/// what their owner may write themselves.
+pub const MEMBER_AGENT_WRITES: LimitSpec = spec(
+    limit::MEMBER_AGENT_WRITES,
+    600,
+    Some(TEN_MINUTES_MS),
+    Over::Refuse,
+);
+/// What one person says of themselves: up to where they have read, and what
+/// alerts them. Nobody else sees it. It is counted apart, because an app marks
+/// what its person reads, and reading a busy channel must not use up what they
+/// may write there.
+pub const MEMBER_MARKS: LimitSpec = spec(
+    limit::MEMBER_MARKS,
+    1_200,
+    Some(TEN_MINUTES_MS),
+    Over::Refuse,
+);
+/// What one person does to manage an organization: the limits they set, how long
+/// messages are kept, and the messages they take down. Nothing else uses it up,
+/// neither what they write nor what their agents do, and it is never so low or
+/// counted over so long that someone locks themselves out.
+pub const MEMBER_MANAGING: LimitSpec = LimitSpec {
+    least: 60,
+    longest_ms: TEN_MINUTES_MS,
+    ..spec(
+        limit::MEMBER_MANAGING,
+        600,
+        Some(TEN_MINUTES_MS),
+        Over::Refuse,
+    )
+};
+/// The channels one person made. A channel is there for good.
+pub const MEMBER_CHANNELS: LimitSpec = spec(limit::MEMBER_CHANNELS, 200, None, Over::Refuse);
+/// What happens in the organization, counted in entries of its log: whatever all
+/// its members write together. It is far more than one of them may write in the
+/// same time, so nobody uses it up alone. What takes something away is held at
+/// twice as much, so that one window has no more than that.
+///
+/// Whoever comes to it learns that everyone together wrote as much, also where
+/// they cannot read. So it is raised and never lowered: whoever wants less sets
+/// what one person may write.
+pub const ORGANIZATION_EVENTS: LimitSpec = LimitSpec {
+    per_principal: false,
+    least: 10_000,
+    longest_ms: TEN_MINUTES_MS,
+    ..spec(
+        limit::ORGANIZATION_EVENTS,
+        10_000,
+        Some(TEN_MINUTES_MS),
+        Over::Refuse,
+    )
+};
+// One member with their agents is far from what everyone may write, though some
+// of what they do makes several entries.
+const _: () = {
+    let one = MEMBER_WRITES.default.max + MEMBER_AGENT_WRITES.default.max;
+    assert!(ORGANIZATION_EVENTS.least > 5 * one);
+};
+
 /// What reaches one agent that is not its owner's own request.
 pub const AGENT_INCOMING: LimitSpec = spec(
     limit::AGENT_INCOMING,
@@ -133,6 +230,17 @@ pub const AGENT_RUN: LimitSpec = LimitSpec {
     ..spec(limit::AGENT_RUN, 8, None, Over::Refuse)
 };
 
+/// The invites that are open at once: neither used nor past their time.
+pub const ORGANIZATION_INVITES: LimitSpec = LimitSpec {
+    per_principal: false,
+    ..spec(limit::ORGANIZATION_INVITES, 20, None, Over::Refuse)
+};
+
+/// The entries kept beside the membership log for one member. Whoever sends
+/// them to a restored host sends as many as it lost, and any member can sign
+/// more of them without end.
+pub const MEMBER_SUPERSEDED: LimitSpec = spec(limit::MEMBER_SUPERSEDED, 500, None, Over::Refuse);
+
 /// Every limit this build asks.
 pub const LIMITS: &[LimitSpec] = &[
     AGENT_POSTS,
@@ -141,10 +249,19 @@ pub const LIMITS: &[LimitSpec] = &[
     MEMBER_RELAYS,
     MEMBER_ALERTS,
     MEMBER_RELAY_ALERTS,
+    MEMBER_CHANGES,
+    MEMBER_WRITES,
+    MEMBER_AGENT_WRITES,
+    MEMBER_MARKS,
+    MEMBER_MANAGING,
+    MEMBER_CHANNELS,
     AGENT_INCOMING,
     AGENT_QUEUED,
     MEMBER_STORAGE,
     AGENT_RUN,
+    ORGANIZATION_INVITES,
+    ORGANIZATION_EVENTS,
+    MEMBER_SUPERSEDED,
 ];
 
 /// The built-in row of a limit, if this build asks it.
@@ -159,8 +276,16 @@ pub fn spec_of(kind: &LimitKind) -> Option<&'static LimitSpec> {
 #[serde(tag = "for", rename_all = "snake_case")]
 pub enum LimitPlace {
     Organization,
-    Conversation { id: ResourceId },
-    Principal { id: PrincipalId },
+    Conversation {
+        id: ResourceId,
+    },
+    Principal {
+        id: PrincipalId,
+    },
+    /// A place a newer peer names that this build does not know. No limit is
+    /// stored for it.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What one counter counts: a limit, for one principal, in one
@@ -246,23 +371,34 @@ impl Admission {
 
 /// When the window that holds `now_ms` began: windows are counted from
 /// zero, one after another.
-fn window_start(window_ms: i64, now_ms: i64) -> i64 {
+pub(crate) fn window_start(window_ms: i64, now_ms: i64) -> i64 {
     now_ms - now_ms.rem_euclid(window_ms)
 }
 
 /// What counts at `now_ms`: the stored count if it is of the window that
 /// holds now, and nothing if that window has passed.
+///
+/// Requests are not served in the order of their times. One from just before a
+/// later window counts in that one, once it has begun: otherwise two that take
+/// turns at the edge would each start the count over. One from longer before was
+/// sent after the clock was set back, and counts in its own.
 fn counted(limit: &Limit, counter: Option<Counter>, now_ms: i64) -> Counter {
     let start = limit
         .window_ms
         .map_or(0, |window| window_start(window, now_ms));
-    let count = counter
-        .filter(|counter| counter.window_start_ms == start)
-        .map_or(0, |counter| counter.count);
-    Counter {
+    let soon = now_ms..=now_ms.saturating_add(CLOCK_SLACK_MS);
+    let begins = |at_ms| {
+        let window = limit.window_ms;
+        window.is_some_and(|window| window_start(window, at_ms) == at_ms)
+    };
+    let holds = |counter: &Counter| {
+        let at_ms = counter.window_start_ms;
+        at_ms == start || (soon.contains(&at_ms) && begins(at_ms))
+    };
+    counter.filter(holds).unwrap_or(Counter {
         window_start_ms: start,
-        count,
-    }
+        count: 0,
+    })
 }
 
 /// Decides whether `adding` more may happen at `now_ms`, given what was
@@ -346,22 +482,31 @@ pub fn reach_used<'a>(
     }
 }
 
+/// Whether a limit is counted at `place`, so that one may be stored there. It
+/// is asked before `place` is looked up, so the answer does not depend on
+/// whether there is such a conversation or person.
+pub fn check_place(spec: &LimitSpec, place: &LimitPlace) -> Result<(), &'static str> {
+    let counted_there = match place {
+        LimitPlace::Organization => true,
+        LimitPlace::Conversation { .. } => spec.per_conversation,
+        LimitPlace::Principal { .. } => spec.per_principal,
+        LimitPlace::Unknown => false,
+    };
+    counted_there.then_some(()).ok_or("not_counted_there")
+}
+
 /// Why a limit is not one that may be stored at `place`.
 pub fn check_limit(
     spec: &LimitSpec,
     place: &LimitPlace,
     limit: &Limit,
 ) -> Result<(), &'static str> {
-    let counted_there = match place {
-        LimitPlace::Organization => true,
-        LimitPlace::Conversation { .. } => spec.per_conversation,
-        LimitPlace::Principal { .. } => spec.per_principal,
-    };
-    if !counted_there {
-        return Err("not_counted_there");
+    check_place(spec, place)?;
+    if limit.max < spec.least {
+        return Err("too_low");
     }
     match (spec.default.window_ms, limit.window_ms) {
-        (Some(_), Some(window)) if (MIN_WINDOW_MS..=MAX_WINDOW_MS).contains(&window) => Ok(()),
+        (Some(_), Some(window)) if (MIN_WINDOW_MS..=spec.longest_ms).contains(&window) => Ok(()),
         (Some(_), Some(_)) => Err("window_out_of_range"),
         (Some(_), None) => Err("window_missing"),
         (None, Some(_)) => Err("window_not_counted"),
@@ -463,6 +608,15 @@ mod tests {
             Err("not_counted_there")
         );
         assert_eq!(check_limit(&AGENT_RUN, &general, &plain), Ok(()));
+        // At none, nobody could ever set it back: that is a change too.
+        let changes = |max| {
+            let limit = Limit {
+                max,
+                ..windowed(60_000)
+            };
+            check_limit(&MEMBER_CHANGES, &LimitPlace::Organization, &limit)
+        };
+        assert_eq!((changes(0), changes(1)), (Err("too_low"), Ok(())));
 
         assert_eq!(
             check_limit(&AGENT_POSTS, &bot, &plain),
