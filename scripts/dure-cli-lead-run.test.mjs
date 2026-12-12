@@ -133,12 +133,26 @@ describe("dure-lead guide merge policies", () => {
   it("fills the worker's merge step from the policy instead of hard-coding self-merge", () => {
     expect(brief).toContain("If it fails for a real reason, fix it and push. <MERGE>");
     const blocks = [...brief.matchAll(/```text\n([\s\S]*?)```/g)].map(([, body]) => body);
-    // auto variant, review variant, then the brief itself.
-    expect(blocks).toHaveLength(3);
-    expect(blocks[0]).toContain("gh pr merge <pr> --squash --delete-branch");
-    expect(blocks[1]).toContain("do not merge");
-    expect(blocks[1]).not.toContain("gh pr merge");
-    expect(blocks[2]).not.toContain("gh pr merge");
+    // auto variant, its merge queue variant, review variant, then the brief itself.
+    expect(blocks).toHaveLength(4);
+    const [auto, queue, review, worker] = blocks;
+    expect(auto).toContain("gh pr merge <pr> --squash --delete-branch");
+    expect(queue).toContain("enqueuePullRequest");
+    expect(queue).toContain("never use `gh pr merge`");
+    expect(review).toContain("do not merge");
+    expect(review).not.toContain("gh pr merge");
+    expect(worker).not.toContain("gh pr merge");
+  });
+
+  it("tells the lead how to find a merge queue and the worker how to see it give a pull request back", () => {
+    expect(guide).toContain("mergeQueue(branch: $branch) { url }");
+    // A pull request the queue removed stays open with green checks of its own,
+    // so the worker's query has to ask for the queue state and the reason.
+    const query = brief.match(/`gh api graphql [^\n]*query='query[^\n]*'`/)?.[0];
+    for (const field of ["--repo <REPO>", " state ", " isInMergeQueue ", "REMOVED_FROM_MERGE_QUEUE_EVENT", "reason", "beforeCommit"]) {
+      expect(query).toContain(field);
+    }
+    expect(brief).toContain("gh run list --repo <REPO> --event merge_group --commit <oid>");
   });
 
   it("names the approval signals and forbids the lead from approving its own way through", () => {

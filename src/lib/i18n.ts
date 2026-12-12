@@ -1,4 +1,5 @@
 import { en } from "@/locales/en";
+import { LANGUAGES } from "@/locales/languages";
 import { messageLanguage } from "@/lib/ui/messageLanguage";
 
 /** 다국어 처리 — 두 키 클래스가 각자 하나의 결정적 체인을 가진다.
@@ -38,8 +39,14 @@ import { messageLanguage } from "@/lib/ui/messageLanguage";
  *  legacy chain. i18nCoverage classifies catalog keys with this same test. */
 export const SEMANTIC_ID = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9_]*)+$/;
 
-export type Lang = "ko" | "en" | "zh" | "ja" | "es" | "fr" | "pt";
+export type Lang = (typeof LANGUAGES)[number]["id"];
 export type LangSetting = "system" | Lang;
+
+/** The language choice in a value from outside the types (saved state, a
+ *  select). Anything that is no language of the app means nothing was chosen. */
+export function langSettingFrom(value: unknown): LangSetting {
+  return LANGUAGES.find(({ id }) => id === value)?.id ?? "system";
+}
 
 let current: Lang = "ko";
 

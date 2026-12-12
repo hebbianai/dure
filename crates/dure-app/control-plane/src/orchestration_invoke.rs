@@ -177,6 +177,9 @@ pub(crate) async fn invoke_orchestration(
             )
             .map_err(|_| BackendDispatchError::from("orchestration_receipt_invalid"))?
         }
+        "interaction.wake.inspect" => {
+            orchestration_wake_inspection::inspect(state, envelope.body).await?
+        }
         "interaction.answer" => {
             let request = message_sender::answer_request(state, envelope.body).await?;
             serde_json::to_value(

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
-import type { TeamWatched } from "@/lib/team/client/contract";
+import type { TeamAnswer, TeamRefused, TeamWatched } from "@/lib/team/client/contract";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { PageVisibility } from "@/lib/team/client/readMarks";
@@ -339,13 +339,252 @@ describe("the store's reads and the watch together", () => {
 		expect(held()?.listed.get("cnv-design")).toMatchObject({ unread: 1, conversation: { lastSeq: 3 } });
 	});
 
+	it("reads one page of a conversation's members, and keeps that the host has more", async () => {
+		const [studio] = seed();
+		// 51 in all: one more than a page holds.
+		for (let index = 0; index < 49; index += 1)
+			studio.conversations[0].members.push(`prn-x${String(index).padStart(2, "0")}`);
+		const host = createFakeTeamHost([studio]);
+		const store = createTeamClientStore(host.client, { visibility: windowShown().visibility });
+		await store.start();
+		const held = () => store.getState().workspaces.get("org-studio");
+		const query = vi.spyOn(host.client, "query");
+		await store.show("org-studio", "cnv-design");
+		expect(query).toHaveBeenCalledWith("org-studio", { read: "channel_members", conversation: "cnv-design", limit: 50 });
+		expect(held()?.members.get("cnv-design")).toHaveLength(50);
+		// The next page goes on after the last one listed.
+		expect(held()?.moreMembers.get("cnv-design")).toBe("prn-x47");
+		expect(channelsSnapshot(store.getState(), "org-studio").moreMembers?.has("cnv-design")).toBe(true);
+	});
+
+	/** A store over one workspace whose channel has `extra` members past its
+	 * own two, in id order after them. */
+	const crowded = async (extra: number) => {
+		const [studio] = seed();
+		const late = Array.from({ length: extra }, (_, index) => `prn-x${String(index).padStart(3, "0")}`);
+		studio.conversations[0].members.push(...late);
+		const host = createFakeTeamHost([studio]);
+		/** What the host answers a members read with, or when, instead of its
+		 * own answer at once: `after` is where the page goes on from. */
+		const reads = {
+			answer: undefined as
+				| ((after: string | undefined) => TeamAnswer | TeamRefused | undefined | Promise<TeamAnswer | TeamRefused | undefined>)
+				| undefined,
+		};
+		const client: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				const own = () => host.client.query(organization, query);
+				return query.read === "channel_members" ? ((await reads.answer?.(query.after)) ?? own()) : own();
+			},
+		};
+		const store = createTeamClientStore(client, { retryMs: 5, visibility: windowShown().visibility });
+		await store.start();
+		await store.show("org-studio", "cnv-design");
+		const held = () => store.getState().workspaces.get("org-studio");
+		const members = () => held()?.members.get("cnv-design") ?? [];
+		/** A watch gap, until everything shown is read again. */
+		const gap = () =>
+			new Promise<void>((done) => {
+				let stale = false;
+				const stop = store.subscribe(() => {
+					if (held()?.stale) stale = true;
+					else if (stale) {
+						stop();
+						done();
+					}
+				});
+				host.restartLog("org-studio");
+			});
+		return { host, store, held, members, late, reads, gap };
+	};
+
+	it("shows a conversation's members a page more at a time, until all are there", async () => {
+		const { store, held, members, late } = await crowded(120);
+		expect(members()).toHaveLength(50);
+		expect(await store.showMoreMembers("org-studio", "cnv-design")).toEqual({ taken: true });
+		expect(members()).toHaveLength(100);
+		expect(held()?.moreMembers.has("cnv-design")).toBe(true);
+		expect(await store.showMoreMembers("org-studio", "cnv-design")).toEqual({ taken: true });
+		expect(members()).toHaveLength(122);
+		expect(new Set(members()).size).toBe(122);
+		expect(members()).toContain(late[119]);
+		expect(held()?.moreMembers.has("cnv-design")).toBe(false);
+	});
+
+	it("keeps every page of members shown through the read after a gap", async () => {
+		const { store, members, late, gap } = await crowded(170);
+		await store.showMoreMembers("org-studio", "cnv-design");
+		const sizes: number[] = [];
+		store.subscribe(() => sizes.push(members().length));
+		await gap();
+		// Never fewer on the way either: the pages are applied as one list.
+		expect(new Set(sizes)).toEqual(new Set([100]));
+		// And it goes on from its end.
+		await store.showMoreMembers("org-studio", "cnv-design");
+		expect(members()).toHaveLength(150);
+		expect(members()).toContain(late[147]);
+	});
+
+	/** Holds what it is given until it is let go. */
+	const held = <T,>() => {
+		let release: (value: T) => void = () => {};
+		const given = new Promise<T>((resolve) => {
+			release = resolve;
+		});
+		return { given, release };
+	};
+
+	it("brings a page asked for while everything is read again, where the first one now ends elsewhere", async () => {
+		const { host, store, members, reads, gap } = await crowded(120);
+		const from = store.getState().workspaces.get("org-studio")?.moreMembers.get("cnv-design");
+		const click = held<undefined>();
+		reads.answer = (after) => (after === from ? click.given : undefined);
+		const more = store.showMoreMembers("org-studio", "cnv-design");
+		// Someone who sorts before the rest entered: the pages move by one.
+		host.enter("org-studio", "cnv-design", "prn-a");
+		await gap();
+		expect(members()).toHaveLength(100);
+		// Brought already, it is not brought again while its own read hangs.
+		await gap();
+		expect(members()).toHaveLength(100);
+		click.release(undefined);
+		expect(await more).toEqual({ taken: true });
+		expect(members()).toHaveLength(100);
+		expect(members()).toContain("prn-a");
+		expect(new Set(members()).size).toBe(100);
+	});
+
+	it("brings a page asked for after a whole read asked for the first one", async () => {
+		const { store, members, reads, gap } = await crowded(120);
+		const first = held<undefined>();
+		const click = held<TeamRefused>();
+		let asked = false;
+		reads.answer = (after) => {
+			if (after === undefined) {
+				asked = true;
+				return first.given;
+			}
+			// The click's own read; the whole read's gets the host's answer.
+			const mine = reads.answer;
+			reads.answer = undefined;
+			return mine ? click.given : undefined;
+		};
+		const again = gap();
+		await vi.waitFor(() => expect(asked).toBe(true));
+		const more = store.showMoreMembers("org-studio", "cnv-design");
+		first.release(undefined);
+		await again;
+		expect(members()).toHaveLength(100);
+		// Refused in the end, it was brought all the same: nothing to say, and
+		// the next whole read keeps it.
+		click.release({ refused: { reason: "unavailable" } });
+		expect(await more).toEqual({ taken: true });
+		await gap();
+		expect(members()).toHaveLength(100);
+	});
+
+	it("asks once for a page pressed for twice", async () => {
+		const { store, members, reads, gap } = await crowded(170);
+		let asked = 0;
+		reads.answer = () => {
+			asked += 1;
+			return undefined;
+		};
+		const press = () => store.showMoreMembers("org-studio", "cnv-design");
+		expect(await Promise.all([press(), press()])).toEqual([{ taken: true }, { taken: true }]);
+		expect(asked).toBe(1);
+		expect(members()).toHaveLength(100);
+		await gap();
+		expect(members()).toHaveLength(100);
+	});
+
+	it("leaves out someone who left while the page that lists them was on its way", async () => {
+		const { host, store, members, late, reads } = await crowded(120);
+		const answer = held<undefined>();
+		const page = { answer: "channel_members", members: late.slice(48, 98), next: late[97] } as const;
+		reads.answer = () => answer.given.then(() => page);
+		const more = store.showMoreMembers("org-studio", "cnv-design");
+		host.leave("org-studio", "cnv-design", late[60]);
+		answer.release(undefined);
+		await more;
+		expect(members()).toHaveLength(99);
+		expect(members()).not.toContain(late[60]);
+	});
+
+	it("reads past a page that lists nobody, as a host gives one for people who can no longer read", async () => {
+		const { store, held, members, late, reads } = await crowded(120);
+		const from = held()?.moreMembers.get("cnv-design");
+		reads.answer = (after) =>
+			after === from ? { answer: "channel_members", members: [], next: late[97] } : undefined;
+		expect(await store.showMoreMembers("org-studio", "cnv-design")).toEqual({ taken: true });
+		expect(members()).toHaveLength(72);
+		expect(members()).toContain(late[119]);
+		expect(held()?.moreMembers.has("cnv-design")).toBe(false);
+	});
+
+	it("says why more members could not be read, and keeps the ones held", async () => {
+		const { store, members, reads, gap } = await crowded(120);
+		reads.answer = (after) => (after === undefined ? undefined : { refused: { reason: "denied" } });
+		expect(await store.showMoreMembers("org-studio", "cnv-design")).toEqual({ taken: false, notice: { reason: "denied" } });
+		expect(members()).toHaveLength(50);
+		reads.answer = undefined;
+		// The page refused is not one shown: a read after a gap leaves it.
+		await gap();
+		expect(members()).toHaveLength(50);
+		expect(await store.showMoreMembers("org-studio", "cnv-design")).toEqual({ taken: true });
+		expect(members()).toHaveLength(100);
+	});
+
+	it("finds someone to write to past the members page held, keeping no more of it", async () => {
+		const [studio] = seed();
+		for (let index = 0; index < 60; index += 1)
+			studio.conversations[0].members.push(`prn-x${String(index).padStart(2, "0")}`);
+		const host = createFakeTeamHost([studio]);
+		const store = createTeamClientStore(host.client, { visibility: windowShown().visibility });
+		await store.start();
+		expect(await store.sharedConversation("org-studio", "prn-x55")).toBe("cnv-design");
+		expect(await store.sharedConversation("org-studio", "prn-nobody")).toBeUndefined();
+		expect(store.getState().workspaces.get("org-studio")?.members.get("cnv-design")).toHaveLength(50);
+	});
+
+	it("reads a whole workspace a few reads at a time, as the device client lets it", async () => {
+		const [studio] = seed();
+		for (let index = 0; index < 6; index += 1) {
+			studio.conversations.push({
+				...structuredClone(studio.conversations[0]),
+				conversation: { ...studio.conversations[0].conversation, id: `cnv-more-${index}`, name: `more-${index}` },
+			});
+		}
+		const host = createFakeTeamHost([studio]);
+		let under = 0;
+		let most = 0;
+		const counting: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				under += 1;
+				most = Math.max(most, under);
+				await new Promise((resume) => setTimeout(resume, 1));
+				try {
+					return await host.client.query(organization, query);
+				} finally {
+					under -= 1;
+				}
+			},
+		};
+		const store = createTeamClientStore(counting, { visibility: windowShown().visibility });
+		await store.start();
+		expect(store.getState().workspaces.get("org-studio")?.conversationGrants.size).toBe(7);
+		expect(most).toBeLessThanOrEqual(4);
+	});
+
 	it("reads members again after a gap, since an entry it passed over may have changed them", async () => {
 		const { host, store, held } = await started();
 		await store.show("org-studio", "cnv-design");
 		const query = vi.spyOn(host.client, "query");
 		host.restartLog("org-studio");
 		await vi.waitFor(() =>
-			expect(query).toHaveBeenCalledWith("org-studio", { read: "members", conversation: "cnv-design" }),
+			expect(query).toHaveBeenCalledWith("org-studio", { read: "channel_members", conversation: "cnv-design", limit: 50 }),
 		);
 		await vi.waitFor(() => expect(held()?.stale).toBe(false));
 	});
@@ -370,6 +609,250 @@ describe("the store's reads and the watch together", () => {
 		reachable = true;
 		await vi.waitFor(() => expect(held()?.stale).toBe(false));
 		expect(held()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(3);
+	});
+
+	it("stays stale while the device client is too busy for some of a whole read", async () => {
+		const host = createFakeTeamHost(seed());
+		let busy = false;
+		let timelines = 0;
+		const crowded: TeamClient = {
+			...host.client,
+			query: (organization, query) => {
+				if (query.read !== "timeline") return host.client.query(organization, query);
+				if (busy) return Promise.resolve({ refused: { reason: "busy" } });
+				timelines += 1;
+				return host.client.query(organization, query);
+			},
+		};
+		const store = createTeamClientStore(crowded, { retryMs: 5, busyMs: 1 });
+		await store.start();
+		await store.show("org-studio", "cnv-design");
+		const held = () => store.getState().workspaces.get("org-studio");
+		const before = timelines;
+		busy = true;
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(held()?.stale).toBe(true));
+		await new Promise((resume) => setTimeout(resume, 30));
+		expect(held()?.stale).toBe(true);
+		busy = false;
+		await vi.waitFor(() => expect(held()?.stale).toBe(false));
+		// The timeline was read again once the client could.
+		expect(timelines).toBeGreaterThan(before);
+	});
+
+	it("asks the device client a few times at most, a host that is briefly busy once more after its wait, and a long busy host no more", async () => {
+		for (const [refusal, calls] of [
+			[{ reason: "busy" }, 4],
+			[{ reason: "busy", retryAfterMs: 20 }, 2],
+			[{ reason: "busy", retryAfterMs: 6_000 }, 1],
+		] as const) {
+			const host = createFakeTeamHost(seed());
+			const crowded: TeamClient = {
+				...host.client,
+				query: (organization, query) =>
+					query.read === "timeline"
+						? Promise.resolve({ refused: refusal })
+						: host.client.query(organization, query),
+			};
+			const query = vi.spyOn(crowded, "query");
+			const store = createTeamClientStore(crowded, { busyMs: 1 });
+			await store.start();
+			await store.show("org-studio", "cnv-design");
+			expect(query.mock.calls.filter(([, asked]) => asked.read === "timeline")).toHaveLength(calls);
+			store.stop();
+		}
+	});
+
+	it("applies no list of conversations read across a gap over the one read after it", async () => {
+		const host = createFakeTeamHost(seed());
+		let release: () => void = () => {};
+		const held = new Promise<void>((resume) => {
+			release = resume;
+		});
+		let first = true;
+		const slow: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				if (query.read !== "conversations" || !first) return host.client.query(organization, query);
+				first = false;
+				// Answered as the host was, handed over only later.
+				const answer = await host.client.query(organization, query);
+				await held;
+				return answer;
+			},
+		};
+		const store = createTeamClientStore(slow, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		const started = store.start();
+		const workspace = () => store.getState().workspaces.get("org-studio");
+		await vi.waitFor(() => expect(workspace()).toBeDefined());
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "later", mentions: [], clientId: "l" });
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(workspace()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(3));
+		release();
+		await started;
+		await vi.waitFor(() => expect(workspace()?.stale).toBe(false));
+		expect(workspace()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(3);
+	});
+
+	it("applies a list read across a gap while no later one was applied, as a watch that opens with a gap would", async () => {
+		const host = createFakeTeamHost(seed());
+		const held: (() => void)[] = [];
+		const slow: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				if (query.read !== "conversations") return host.client.query(organization, query);
+				const answer = await host.client.query(organization, query);
+				await new Promise<void>((resume) => held.push(resume));
+				return answer;
+			},
+		};
+		const store = createTeamClientStore(slow, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		const started = store.start();
+		const workspace = () => store.getState().workspaces.get("org-studio");
+		await vi.waitFor(() => expect(held).toHaveLength(1));
+		host.restartLog("org-studio");
+		// The gap's re-read asks for its own list, held too.
+		await vi.waitFor(() => expect(held).toHaveLength(2));
+		// A post after the gap, before either list landed: kept over the
+		// older list, which it came after.
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "since", mentions: [], clientId: "s" });
+		await new Promise((resume) => setTimeout(resume, 10));
+		held[0]();
+		await vi.waitFor(() => expect(workspace()?.listed.has("cnv-design")).toBe(true));
+		expect(workspace()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(3);
+		held[1]();
+		await started;
+		await vi.waitFor(() => expect(workspace()?.stale).toBe(false));
+	});
+
+	it("leaves a host that asks to be left far too long an hour at most, and never asks it in a loop", async () => {
+		const host = createFakeTeamHost(seed());
+		let busy = false;
+		let timelines = 0;
+		const crowded: TeamClient = {
+			...host.client,
+			query: (organization, query) => {
+				if (query.read !== "timeline" || !busy) return host.client.query(organization, query);
+				timelines += 1;
+				return Promise.resolve({ refused: { reason: "busy", retryAfterMs: 1e12 } });
+			},
+		};
+		const store = createTeamClientStore(crowded, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		await store.start();
+		await store.show("org-studio", "cnv-design");
+		busy = true;
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(timelines).toBe(1));
+		await new Promise((resume) => setTimeout(resume, 50));
+		expect(timelines).toBe(1);
+		store.stop();
+	});
+
+	it("shows the conversations a host listed even when it does not page through to the end", async () => {
+		const host = createFakeTeamHost(seed());
+		const looping: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				const answer = await host.client.query(organization, query);
+				// Always the same next page.
+				return query.read === "conversations" && "answer" in answer && answer.answer === "conversations"
+					? { ...answer, next: "cnv-design" }
+					: answer;
+			},
+		};
+		const store = createTeamClientStore(looping, { visibility: windowShown().visibility });
+		await store.start();
+		expect(store.getState().workspaces.get("org-studio")?.listed.has("cnv-design")).toBe(true);
+	});
+
+	it("keeps what a list cut off before its end did not read, and says the record does not hold when a page did", async () => {
+		const host = createFakeTeamHost(seed());
+		let loop = false;
+		const looping: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				const answer = await host.client.query(organization, query);
+				if (!loop || query.read !== "conversations" || !("answer" in answer) || answer.answer !== "conversations")
+					return answer;
+				// Lists nothing, says the record does not hold, and never ends.
+				return { ...answer, items: [], next: "cnv-a", checked: { memoryBroken: true } };
+			},
+		};
+		const store = createTeamClientStore(looping, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		await store.start();
+		const held = () => store.getState().workspaces.get("org-studio");
+		expect(held()?.listed.has("cnv-design")).toBe(true);
+		loop = true;
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(held()?.memoryBroken).toBe(true));
+		expect(held()?.listed.has("cnv-design")).toBe(true);
+		store.stop();
+	});
+
+	it("asks a read the device client was too busy for again, a moment later", async () => {
+		const host = createFakeTeamHost(seed());
+		let refusals = 2;
+		const crowded: TeamClient = {
+			...host.client,
+			query: (organization, query) =>
+				query.read === "timeline" && refusals-- > 0
+					? Promise.resolve({ refused: { reason: "busy" } })
+					: host.client.query(organization, query),
+		};
+		const query = vi.spyOn(crowded, "query");
+		const store = createTeamClientStore(crowded, { busyMs: 1 });
+		await store.start();
+		await store.show("org-studio", "cnv-design");
+		expect(store.getState().workspaces.get("org-studio")?.timelines.get("cnv-design")?.messages).toHaveLength(1);
+		expect(query.mock.calls.filter(([, asked]) => asked.read === "timeline")).toHaveLength(3);
+	});
+
+	it("keeps the whole list of conversations when a later page of it is refused, and reads it again", async () => {
+		const [studio] = seed();
+		for (let index = 0; index < 100; index += 1) {
+			studio.conversations.push({
+				...structuredClone(studio.conversations[0]),
+				conversation: { ...studio.conversations[0].conversation, id: `cnv-x${String(index).padStart(3, "0")}` },
+			});
+		}
+		const host = createFakeTeamHost([studio]);
+		let refuseLater = false;
+		const crowded: TeamClient = {
+			...host.client,
+			query: (organization, query) =>
+				refuseLater && query.read === "conversations" && query.after !== undefined
+					? Promise.resolve({ refused: { reason: "busy" } })
+					: host.client.query(organization, query),
+		};
+		const store = createTeamClientStore(crowded, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		await store.start();
+		const held = () => store.getState().workspaces.get("org-studio");
+		expect(held()?.listed.size).toBe(101);
+		refuseLater = true;
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(held()?.stale).toBe(true));
+		await new Promise((resume) => setTimeout(resume, 30));
+		expect(held()?.stale).toBe(true);
+		expect(held()?.listed.size).toBe(101);
+		refuseLater = false;
+		await vi.waitFor(() => expect(held()?.stale).toBe(false));
+		expect(held()?.listed.size).toBe(101);
+	});
+
+	it("says why it can't tell whether a conversation is shared, when a members read was refused", async () => {
+		const host = createFakeTeamHost(seed());
+		const unreachable: TeamClient = {
+			...host.client,
+			query: (organization, query) =>
+				query.read === "channel_members"
+					? Promise.resolve({ refused: { reason: "unavailable" } })
+					: host.client.query(organization, query),
+		};
+		const store = createTeamClientStore(unreachable, { visibility: windowShown().visibility });
+		await store.start();
+		expect(await store.sharedConversation("org-studio", "prn-ray")).toEqual({ refused: { reason: "unavailable" } });
+		const opened = await channelsActions(store).openDirectMessage("org-studio", "prn-ray");
+		expect(opened).toEqual({ taken: false, notice: { reason: "unavailable" } });
 	});
 
 	it("leaves no watch behind when stopped before it started", async () => {

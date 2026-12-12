@@ -138,7 +138,7 @@ describe("a status card whose agent is gone", () => {
 			t("sessions.recovery.ended"),
 		);
 		expect(usualHint()).toBeNull();
-		expect(button("terminal.largeView.openNotice")).toBeNull();
+		expect(button("terminal.largeView.open")).toBeNull();
 		expect(covers()).toEqual([]);
 		await act(async () => button("terminal.recovery.resume")?.click());
 		expect(resume).toHaveBeenCalledOnce();
@@ -150,7 +150,7 @@ describe("a status card whose agent is gone", () => {
 		view.rerender(<Card activity="waiting" />);
 		expect(screen.queryByRole("status")).toBeNull();
 		expect(usualHint()).toBeTruthy();
-		expect(button("terminal.largeView.openNotice")).toBeTruthy();
+		expect(button("terminal.largeView.open")).toBeTruthy();
 	});
 
 	it.each([

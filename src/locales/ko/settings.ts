@@ -507,7 +507,6 @@ export const settings: Record<string, string> = {
 	"settings.general.defaultProvider.title": "기본 에이전트",
 	"settings.general.defaultProvider.desc": "새 pane이 어떤 에이전트로 시작할지 정합니다. Auto는 설치된 첫 provider를 고릅니다.",
 	"settings.general.defaultProvider.auto": "자동",
-	"settings.language.korean": "한국어",
 	"settings.shortcuts.unassign": "할당 해제",
 	"settings.providers.wiring.notApplicable": "해당 없음",
 	"settings.permissions.notAllowed": "허용 안 됨",
