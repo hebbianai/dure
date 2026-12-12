@@ -435,6 +435,7 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
         .build()
         .unwrap();
     runtime.block_on(async {
+        use crate::opencode_session_client::SessionId;
         let (store, service, manager) = fixture(
             &root,
             false,
@@ -445,8 +446,12 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
         let agent = AgentIdV1::new("agent-opencode-scale-0").unwrap();
         let chat = fixture_settings();
         select_chat(&store, ManagedProviderKind::OpenCode, &agent, &chat).await;
+        let session = SessionId::parse("ses_dure_turn_ends").unwrap();
+        let (mut server, client) = terminal_server(&root.join("workspace-0")).await;
+        client.create(&session).await.unwrap();
+        server.kill().await.unwrap();
         let binding = manager
-            .open_runtime(open_request(&agent, None, &chat))
+            .open_runtime(open_request(&agent, Some(session.as_str().into()), &chat))
             .await
             .unwrap();
         for (prompt, stop_after, end, told) in [
