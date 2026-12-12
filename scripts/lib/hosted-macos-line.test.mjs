@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { decideTurn, FRONT_LIMIT_MS, lastMove, STALL_LIMIT_MS, TURN_JOB_NAME } from "./hosted-macos-line.mjs";
+import {
+  decideTurn,
+  FRONT_LIMIT_MS,
+  lastMove,
+  STALL_LIMIT_MS,
+  TURN_JOB_NAME,
+  UNREADABLE_MS,
+} from "./hosted-macos-line.mjs";
 
 const MINUTE = 60_000;
 const NOW = Date.parse("2026-12-12T19:00:00Z");
@@ -26,7 +33,9 @@ const skippedTurn = { name: TURN_JOB_NAME, labels: [], status: "completed", conc
 
 const state = (overrides = {}) => ({
   now: NOW,
+  askedAt: NOW,
   frontSince: NOW,
+  switchedOff: false,
   release: null,
   urgent: false,
   main: [],
@@ -166,13 +175,48 @@ describe("a queue that stands still", () => {
   });
 });
 
-describe("a state that can't be read", () => {
-  const broken = (minutes) => state({ problem: "HTTP 502", problemSince: NOW - minutes * MINUTE });
+describe("the rule switched off", () => {
+  const off = (overrides) => decideTurn(state({ switchedOff: true, askedAt: NOW - 10 * MINUTE, ...overrides }));
+  const busy = entry(1398, mac("queued"));
 
-  it("keeps the run waiting up to the limit, then lets it start", () => {
-    expect(decideTurn(broken(0))).toEqual({ start: false, run: null, reason: "The check failed: HTTP 502" });
-    expect(decideTurn(broken(89)).start).toBe(false);
-    expect(decideTurn(broken(90))).toEqual({ start: true, because: "unreadable" });
+  it("is the one before it: 90 minutes for main and its queue since the run asked, even if they move", () => {
+    expect(off({ main: [busy] })).toEqual({ start: false, run: busy.run, reason: "has hosted macOS jobs waiting for a runner" });
+    expect(off({ main: [busy], askedAt: NOW - 90 * MINUTE })).toEqual({ start: true, because: "switched off" });
+    expect(off({ main: [entry(1, mac("in_progress"))] })).toEqual({ start: true, because: "switched off" });
+  });
+
+  it("is five hours for a release, also since the run asked", () => {
+    const release = run(10);
+    expect(off({ release, askedAt: NOW - 299 * MINUTE })).toMatchObject({ start: false, run: release });
+    expect(off({ release, askedAt: NOW - 300 * MINUTE })).toEqual({ start: true, because: "switched off" });
+  });
+
+  it("waits for no run that had its turn before", () => {
+    const before = [entry(7, mac("queued")), entry(8, mac("queued"))];
+    expect(off({ ahead: before })).toEqual({ start: true, because: "switched off" });
+    expect(decideTurn(state({ ahead: before })).start).toBe(false);
+  });
+});
+
+describe("a state that can't be read", () => {
+  // Minutes since the run asked, and since GitHub stopped answering.
+  const broken = (asked, failing, overrides = {}) =>
+    decideTurn(state({ askedAt: NOW - asked * MINUTE, problem: "HTTP 502", problemSince: NOW - failing * MINUTE, ...overrides }));
+
+  it("keeps the run waiting up to the limit since it asked, then lets it start", () => {
+    expect(UNREADABLE_MS).toBe(10 * MINUTE);
+    expect(broken(0, 0)).toEqual({ start: false, run: null, reason: "The check failed: HTTP 502" });
+    expect(broken(89, 89).start).toBe(false);
+    expect(broken(90, 90)).toEqual({ start: true, because: "unreadable" });
+    // So the line does not stand still for another 90 minutes at each new front.
+    expect(broken(200, 10)).toEqual({ start: true, because: "unreadable" });
+    // A single failed look ends nobody's wait.
+    expect(broken(200, 9).start).toBe(false);
+  });
+
+  it("holds nobody who waited ten minutes while the rule is switched off", () => {
+    expect(broken(10, 0, { switchedOff: true })).toEqual({ start: true, because: "unreadable" });
+    expect(broken(9, 9, { switchedOff: true }).start).toBe(false);
   });
 });
 

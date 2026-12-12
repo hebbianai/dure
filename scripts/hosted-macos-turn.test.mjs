@@ -9,12 +9,14 @@ import { FRONT_LIMIT_MS, STALL_LIMIT_MS, TURN_JOB_NAME } from "./lib/hosted-maco
 import {
   API_RESERVE,
   isMainOrReleaseWork,
+  isSwitchedOff,
   isUrgent,
   LINE_LIMIT,
   lineFor,
   LINES,
   readState,
   RECHECK_MS,
+  SWITCH_LABEL,
   turnSummary,
   turnWarning,
   URGENT_LABEL,
@@ -97,14 +99,19 @@ describe("main and release work", () => {
   });
 });
 
-function fakeGitHub({ remaining = 1000, dispatches = [], pushes = [], groups = [], waiting = [], inLine = 0, jobs = {}, issues = {} } = {}) {
-  const state = { remaining, dispatches, pushes, groups, waiting, inLine, jobs, issues, fail: null };
+function fakeGitHub({ remaining = 1000, dispatches = [], pushes = [], groups = [], waiting = [], inLine = 0, jobs = {}, issues = {}, off = false } = {}) {
+  const state = { remaining, dispatches, pushes, groups, waiting, inLine, jobs, issues, off, fail: null };
   const requested = [];
   const listing = (query) => `repos/${repository}/actions/runs?${query}&exclude_pull_requests=true`;
   const api = (route) => {
     requested.push(route.replace(`repos/${repository}/`, ""));
     if (state.fail) throw state.fail;
     if (route === "rate_limit") return { resources: { core: { remaining: state.remaining } } };
+    if (route === `repos/${repository}/labels/${encodeURIComponent(SWITCH_LABEL)}`) {
+      if (state.off instanceof Error) throw state.off;
+      if (state.off) return { name: SWITCH_LABEL };
+      throw Object.assign(new Error("Command failed: gh api"), { stderr: "gh: Not Found (HTTP 404)\n" });
+    }
     if (route === listing("event=workflow_dispatch&per_page=50")) return { workflow_runs: state.dispatches };
     if (route === listing("event=push&per_page=50")) return { workflow_runs: state.pushes };
     if (route === listing("event=merge_group&per_page=50")) return { workflow_runs: state.groups };
@@ -126,8 +133,10 @@ describe("reading what GitHub knows", () => {
   it("decides from an unfinished release alone, without another request", () => {
     for (const status of ["pending", "requested", "queued", "waiting", "in_progress"]) {
       const github = fakeGitHub({ dispatches: [release(1, { status: "completed" }), release(2, { status })] });
-      expect(read(github), status).toEqual({ release: github.state.dispatches[1] });
-      expect(github.requested).toHaveLength(2);
+      for (const switchedOff of [false, true]) {
+        expect(read(github, { switchedOff }), status).toEqual({ release: github.state.dispatches[1] });
+      }
+      expect(github.requested).toHaveLength(4);
     }
   });
 
@@ -180,6 +189,38 @@ describe("reading what GitHub knows", () => {
   });
 });
 
+describe("the switch", () => {
+  const switchOf = (off) => isSwitchedOff({ api: fakeGitHub({ off }).api, repository });
+
+  it("is off while the label exists in the repository, in any letter case", () => {
+    expect(switchOf(false)).toBe(false);
+    expect(switchOf(true)).toBe(true);
+    expect(isSwitchedOff({ api: () => ({ name: "CI: macOS line off" }), repository })).toBe(true);
+  });
+
+  it("is not taken for on or off when GitHub gives no answer", () => {
+    expect(() => switchOf(new Error("HTTP 502"))).toThrow("HTTP 502");
+  });
+
+  it("leaves only main, the queue and a release to ask for", () => {
+    const github = fakeGitHub({ pushes: [run(4)], jobs: { 4: [mac("queued")] }, waiting: [pullRequest(9)] });
+    const state = read(github, { switchedOff: true });
+    expect(state).toEqual({ release: null, main: [{ run: run(4), jobs: [mac("queued")] }] });
+    // Not the pull request's labels, nor the runs before: reading those can fail.
+    expect(github.requested.filter((route) => /issues|status=queued/.test(route))).toEqual([]);
+  });
+
+  it("is described where maintainers look for it", () => {
+    const text = readFileSync(new URL("../docs/maintainers/ci-switches.md", import.meta.url), "utf8");
+    expect(text).toContain(`gh label create "${SWITCH_LABEL}" --repo ${repository}`);
+    expect(text).toContain(`gh label delete "${SWITCH_LABEL}" --repo ${repository}`);
+    expect(text).toContain("gh workflow disable merge-queue-cleanup.yml");
+    expect(existsSync(new URL("../.github/workflows/merge-queue-cleanup.yml", import.meta.url))).toBe(true);
+    // GitHub refuses a longer description.
+    expect(text.match(/--description "([^"]+)"/)[1].length).toBeLessThanOrEqual(100);
+  });
+});
+
 describe("the urgent label", () => {
   const urgent = (issue, overrides = {}) =>
     isUrgent({ api: fakeGitHub({ issues: { 7: issue } }).api, repository, workflow: PUBLIC_WORKFLOW, pullRequest: "7", ...overrides });
@@ -218,15 +259,17 @@ describe("waiting at the front of the line", () => {
 
   // Waits with one state per look (the last one repeats); an Error is a look that
   // failed. The run asked an hour before it came to the front.
-  async function wait(looks) {
+  async function wait(looks, asked = 60) {
     const clock = { now: NOW, sleeps: 0, logs: [] };
+    const look = () => looks[Math.min(clock.sleeps, looks.length - 1)];
     const result = await waitForTurn({
-      read: () => {
-        const look = looks[Math.min(clock.sleeps, looks.length - 1)];
-        if (look instanceof Error) throw look;
-        return { ...look, movedAt: look.stuckSince ?? clock.now };
+      readSwitch: () => look().switchedOff ?? false,
+      read: (switchedOff) => {
+        expect(switchedOff).toBe(look().switchedOff ?? false);
+        if (look() instanceof Error) throw look();
+        return { ...look(), movedAt: look().stuckSince ?? clock.now };
       },
-      askedAt: NOW - 60 * MINUTE,
+      askedAt: NOW - asked * MINUTE,
       now: () => clock.now,
       log: (line) => clock.logs.push(line),
       sleep: async (milliseconds) => {
@@ -275,6 +318,14 @@ describe("waiting at the front of the line", () => {
     expect(turnWarning(result)).toBeNull();
   });
 
+  it("lets the runs of the line go when the rule is switched off while they wait", async () => {
+    // This one asked an hour ago, so 30 minutes of the old rule are left.
+    const off = { switchedOff: true, release: null, main: held.main };
+    const { result } = await wait([held, off]);
+    expect(result).toMatchObject({ because: "switched off", waitedMs: 90 * MINUTE });
+    expect(turnSummary(result)).toContain(`\`${SWITCH_LABEL}\``);
+  });
+
   it("keeps waiting for a queue that moves, until GitHub would end the job", async () => {
     const { result } = await wait([held]);
     expect(result).toMatchObject({ because: "front", waitedMs: 60 * MINUTE + FRONT_LIMIT_MS });
@@ -290,11 +341,24 @@ describe("waiting at the front of the line", () => {
   it("waits on while GitHub can't be read, and starts after the limit instead of failing", async () => {
     const down = new Error("HTTP 502");
     const { result, logs } = await wait([down]);
-    expect(result).toMatchObject({ because: "unreadable", waitedMs: 60 * MINUTE + STALL_LIMIT_MS, heldBy: [] });
+    expect(result).toMatchObject({ because: "unreadable", waitedMs: STALL_LIMIT_MS, heldBy: [] });
     expect(logs[0]).toBe("The check failed: HTTP 502; checking again in 2m 00s.");
-    // One good answer starts that time again.
-    const recovered = await wait([...Array(40).fill(down), held, ...Array(40).fill(down), free]);
-    expect(recovered.result).toMatchObject({ because: "turn", waitedMs: 60 * MINUTE + 81 * RECHECK_MS });
+    // One that waited longer than that still gives GitHub ten minutes to answer.
+    expect((await wait([down], 300)).result.waitedMs).toBe(310 * MINUTE);
+    const recovered = await wait([...Array(4).fill(down), held, ...Array(4).fill(down), free], 300);
+    expect(recovered.result).toMatchObject({ because: "turn", waitedMs: 300 * MINUTE + 9 * RECHECK_MS });
+  });
+
+  it("lets the line go at once when it is switched off while GitHub answers only in part", async () => {
+    // The switch was read, and then a listing failed.
+    const partly = Object.assign(new Error("HTTP 502"), { switchedOff: true });
+    for (const asked of [100, 10]) {
+      expect((await wait([partly], asked)).result).toMatchObject({ because: "unreadable", waitedMs: asked * MINUTE });
+    }
+  });
+
+  it("never fails the checks, also when a state makes no sense", async () => {
+    expect((await wait([{ release: null }], 85)).result).toMatchObject({ because: "unreadable", waitedMs: 95 * MINUTE });
   });
 });
 
@@ -497,7 +561,12 @@ describe("hosted macOS turn wiring", () => {
       writeFileSync(
         join(directory, "gh"),
         `#!${process.execPath}\nconst route = process.argv[3];\n` +
+          `const { SWITCH } = process.env;\n` +
+          // As gh reports a label that does not exist.
+          `if (route.includes("/labels/") && !SWITCH) { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }\n` +
+          `if (SWITCH && !route.includes("/labels/")) { console.error("gh: Bad Gateway (HTTP 502)"); process.exit(1); }\n` +
           `const answer = route === "rate_limit" ? { resources: { core: { remaining: 1000 } } }\n` +
+          `  : route.includes("/labels/") ? { name: SWITCH }\n` +
           `  : route === ${JSON.stringify(issue)} ? { state: "open", labels: [{ name: ${JSON.stringify(URGENT_LABEL)} }] }\n` +
           `  : route.includes("event=workflow_dispatch") ? { workflow_runs: [] } : null;\n` +
           `if (!answer) process.exit(1);\nconsole.log(JSON.stringify(answer));\n`,
@@ -515,6 +584,10 @@ describe("hosted macOS turn wiring", () => {
         const waited = start(["wait"], { ...environment, ASKED_AT: String(Date.now()) });
         expect(waited.status, waited.stderr).toBe(0);
         expect(waited.stdout).toContain(`labelled \`${URGENT_LABEL}\``);
+        // Switched off while nothing but the label can be read.
+        const released = start(["wait"], { ...environment, SWITCH: SWITCH_LABEL, ASKED_AT: String(Date.now() - 20 * MINUTE) });
+        expect(released.status, released.stderr).toBe(0);
+        expect(released.stdout).toContain("::warning::Stopped waiting: GitHub could not be read");
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }

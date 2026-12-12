@@ -1,0 +1,53 @@
+# CI switches
+
+Two parts of the CI can be switched off at once, without a merge. Use them when
+the part misbehaves: a revert would have to pass the same checks, and for the
+first one it would wait in the very line it is meant to repair. They need write
+access; the decision is the lead's or a maintainer's.
+
+## The line for hosted macOS runners
+
+Runs outside `main`, its merge queue and releases stand in one line for hosted
+macOS runners and start one at a time, behind the merge queue
+([rule](../../CONTRIBUTING.md#checks-and-review),
+[decision](../../scripts/lib/hosted-macos-line.mjs)). While the repository has
+the label `ci: macos line off`, the rule before it applies: a run yields to a
+release for 5 hours and to `main` and the merge queue for 90 minutes, counted
+from when it asked, and to no other run.
+
+```sh
+# off
+gh label create "ci: macos line off" --repo hebbianai/dure \
+  --description "While this label exists, the line for hosted macOS runners is off (docs/maintainers/ci-switches.md)"
+# on again
+gh label delete "ci: macos line off" --repo hebbianai/dure --yes
+```
+
+The run at the front reads it every two minutes, before anything else, so it also
+works while GitHub answers only in part. Runs that asked more than 90 minutes ago
+then go one after the other, each in about a minute. The others still give `main`
+and the merge queue what is left of their 90 minutes. The label only has to exist;
+it is not put on anything. A repository variable can't do this: its value is fixed
+when a job starts, and a workflow's token may not read it again.
+
+To see why runs wait, look for the job `Hosted macOS turn / Wait for its turn` that
+is running, not pending. There is one at the front of each line: the ordinary one,
+the one for urgent pull requests, and a second ordinary one while more than 80
+runs wait. Its log names the run it waits for at every look.
+
+## Cancelling the runs of replaced merge queue entries
+
+When GitHub rebuilds merge queue entries,
+[merge-queue-cleanup.yml](../../.github/workflows/merge-queue-cleanup.yml) cancels
+the runs of the old ones. If it ever cancels a run that is still needed, its pull
+request leaves the queue with `failed checks`, although nothing failed.
+
+```sh
+# off
+gh workflow disable merge-queue-cleanup.yml --repo hebbianai/dure
+# on again
+gh workflow enable merge-queue-cleanup.yml --repo hebbianai/dure
+```
+
+Nothing else depends on it. While it is off, old runs keep their runners until
+they finish; `gh run cancel <run>` ends one by hand.

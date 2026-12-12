@@ -48,6 +48,11 @@ const MAIN_AND_RELEASE_WORK = Object.freeze({
 // (CONTRIBUTING.md). It is read at every check, so it also works on the run at
 // the front; urgent-pull-request.yml starts a run again that stands further back.
 export const URGENT_LABEL = "ci: urgent";
+// While the repository has this label, the rule of the line is switched off
+// (docs/maintainers/ci-switches.md). A label can be read at every look; the value
+// of a repository variable is fixed when a job starts, and the workflow's token
+// may not read it again.
+export const SWITCH_LABEL = "ci: macos line off";
 // The lines: urgent pull requests have their own, so that the runs in front of
 // them in the other one can't hold them up. GitHub cancels the run that would be
 // the 101st to wait in one, which would fail its checks, so from LINE_LIMIT on
@@ -88,6 +93,19 @@ export function isUrgent({ api, repository, workflow, pullRequest }) {
   return state === "open" && labels.some((label) => label.name === URGENT_LABEL);
 }
 
+/** Whether the rule of the line is switched off now. */
+export function isSwitchedOff({ api, repository }) {
+  try {
+    // GitHub finds a label in any letter case.
+    api(`repos/${repository}/labels/${encodeURIComponent(SWITCH_LABEL)}`);
+    return true;
+  } catch (error) {
+    // gh reports a missing label like this. Anything else is not an answer.
+    if (/HTTP 404/.test(`${error?.stderr ?? ""}${messageOf(error)}`)) return false;
+    throw error;
+  }
+}
+
 /** The line a run joins that is neither main nor release work. */
 export function lineFor({ api, repository, workflow, pullRequest }) {
   if (isUrgent({ api, repository, workflow, pullRequest })) return LINES.urgent;
@@ -97,8 +115,12 @@ export function lineFor({ api, repository, workflow, pullRequest }) {
   return waiting >= LINE_LIMIT ? LINES.overflow : LINES.ordinary;
 }
 
-/** The part of decideTurn's state that GitHub knows; throws when it can't be read. */
-export function readState({ api, repository, workflow, pullRequest, runId }) {
+/**
+ * The part of decideTurn's state that GitHub knows; throws when it can't be read.
+ * The switch is not part of it: waitForTurn reads that first and by itself, so
+ * that it works while the rest can't be read.
+ */
+export function readState({ api, repository, workflow, pullRequest, runId, switchedOff = false }) {
   const remaining = api("rate_limit")?.resources?.core?.remaining;
   if (!Number.isFinite(remaining)) throw new Error("the API budget is unreadable");
   if (remaining < API_RESERVE) throw new Error(`only ${remaining} API requests remain this hour`);
@@ -113,12 +135,14 @@ export function readState({ api, repository, workflow, pullRequest, runId }) {
   const dispatches = listRuns(`event=workflow_dispatch&per_page=${RUNS_PER_EVENT}`).filter(isPriorityRun);
   const release = dispatches.find((run) => run.path === RELEASE_WORKFLOW && UNFINISHED_RUN_STATUSES.has(run.status));
   if (release) return { release };
-  if (isUrgent({ api, repository, workflow, pullRequest })) return { release: null, urgent: true };
+  // The rule before knew no urgent pull requests and no run before.
+  if (!switchedOff && isUrgent({ api, repository, workflow, pullRequest })) return { release: null, urgent: true };
 
   const landings = ["push", "merge_group"].flatMap((event) =>
     listRuns(`event=${event}&per_page=${RUNS_PER_EVENT}`).filter(isPriorityRun),
   );
   const main = [...dispatches, ...landings].filter((run) => STARTED_RUN_STATUSES.has(run.status)).map(withJobs);
+  if (switchedOff) return { release: null, main };
   // GitHub calls a run "queued" while one of its jobs waits for a runner, and
   // "pending" while it stands in the line.
   const ahead = listRuns("status=queued&per_page=100")
@@ -131,25 +155,28 @@ const describe = ({ run, reason }) =>
   run ? `${run.name} run ${run.id} (${run.event} on ${run.head_branch}) ${reason}` : reason;
 
 /**
- * Asks decideTurn until the run at the front may start, with `read()` for what
- * GitHub knows. `askedAt` is when the run joined the line. Resolves with why it
- * starts, the time since it asked and the last reason of each run it waited for;
- * it never rejects.
+ * Asks decideTurn until the run at the front may start, with `readSwitch()` for
+ * whether the rule is switched off and `read(switchedOff)` for what else GitHub
+ * knows. `askedAt` is when the run joined the line. Resolves with why it starts,
+ * the time since it asked and the last reason of each run it waited for; it never
+ * rejects.
  */
-export async function waitForTurn({ read, askedAt, now = Date.now, sleep = delay, log = console.log }) {
+export async function waitForTurn({ readSwitch, read, askedAt, now = Date.now, sleep = delay, log = console.log }) {
   const frontSince = now();
   const heldBy = new Map();
   let problemSince = null;
   for (;;) {
-    let state;
+    const times = { now: now(), askedAt, frontSince };
+    let switchedOff = false;
+    let decision;
     try {
-      state = read();
+      switchedOff = readSwitch();
+      decision = decideTurn({ ...times, switchedOff, ...read(switchedOff) });
       problemSince = null;
     } catch (error) {
-      problemSince ??= now();
-      state = { problem: messageOf(error), problemSince };
+      problemSince ??= times.now;
+      decision = decideTurn({ ...times, switchedOff, problem: messageOf(error), problemSince });
     }
-    const decision = decideTurn({ now: now(), frontSince, ...state });
     if (decision.start) return { because: decision.because, waitedMs: now() - askedAt, heldBy: [...heldBy.values()] };
     if (decision.run) heldBy.set(decision.run.id, decision);
     log(`${describe(decision)}; checking again in ${formatDuration(RECHECK_MS)}.`);
@@ -180,6 +207,7 @@ export function turnSummary(result) {
     }
     lines.push("");
   }
+  if (result.because === "switched off") lines.push(`The rule of the line is switched off by the label \`${SWITCH_LABEL}\`.`, "");
   const warning = turnWarning(result);
   if (warning) lines.push(warning);
   return `${lines.join("\n").trimEnd()}\n`;
@@ -211,7 +239,9 @@ const MODES = Object.freeze({
     const askedAt = Number(process.env.ASKED_AT || Number.NaN);
     if (!Number.isFinite(askedAt)) throw new Error("ASKED_AT must be the time the first job reported");
     const result = await waitForTurn({
-      read: () => readState({ api: gitHubApi, repository, workflow, pullRequest, runId: process.env.GITHUB_RUN_ID }),
+      readSwitch: () => isSwitchedOff({ api: gitHubApi, repository }),
+      read: (switchedOff) =>
+        readState({ api: gitHubApi, repository, workflow, pullRequest, runId: process.env.GITHUB_RUN_ID, switchedOff }),
       askedAt,
     });
     const summary = turnSummary(result);

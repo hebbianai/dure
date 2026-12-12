@@ -11,6 +11,9 @@
 // same moment used to put 28 jobs in front of the merge queue's next entry.
 //
 // decideTurn() is pure. scripts/hosted-macos-turn.mjs reads the state it judges.
+// Maintainers can switch this rule off without a merge, back to the one before it
+// (docs/maintainers/ci-switches.md): a revert would have to wait in the very line
+// that it repairs.
 import { jobIsWaiting } from "./ci-queue-wait.mjs";
 
 // The public checks' job that calls the turn. Their plan skips it when the
@@ -20,8 +23,11 @@ export const TURN_JOB_NAME = "Hosted macOS turn";
 // Main's merge queue, main and a run that had its turn go first as long as
 // something moves. After this long without it, waiting helps nobody: GitHub has
 // left a job without a runner for more than two hours with no macOS job running
-// anywhere (v0.2.112). An unreadable state gets the same time.
+// anywhere (v0.2.112). An unreadable state gets the same time since the run asked.
 export const STALL_LIMIT_MS = 90 * 60_000;
+// One failed look says nothing about the runs ahead, so an unreadable state ends
+// no wait before it has lasted this long at the front.
+export const UNREADABLE_MS = 10 * 60_000;
 // The longest a run stands at the front. GitHub ends a job on a hosted runner
 // after six hours, which would fail the run's checks. The longest release since
 // the line exists (#1108) took 4 h 22 min.
@@ -68,6 +74,8 @@ export function lastMove({ runs, main }) {
  *
  * `state`:
  * - `now`, and `frontSince`, when the run came to the front;
+ * - `askedAt`, when it joined the line;
+ * - `switchedOff`, whether the rule is switched off, also next to a `problem`;
  * - `problem`, why GitHub could not be read, and `problemSince`, or else:
  * - `release`, the unfinished release, or null;
  * - `urgent`, whether the run's pull request carries the urgent label;
@@ -79,14 +87,26 @@ export function lastMove({ runs, main }) {
  * Answers { start: true, because } or { start: false, run, reason }, with run
  * null when no run is to blame. `because` is "turn" or "urgent", or the limit that
  * ended the wait: "front", "stalled" (main and its queue), "stuck" (the run
- * before) or "unreadable".
+ * before), "unreadable", or "switched off".
  */
 export function decideTurn(state) {
   const { now } = state;
   if (now - state.frontSince >= FRONT_LIMIT_MS) return { start: true, because: "front" };
   if (state.problem) {
-    if (now - state.problemSince >= STALL_LIMIT_MS) return { start: true, because: "unreadable" };
+    const lasted = now - state.problemSince >= UNREADABLE_MS;
+    // Switched off, the rule must not hold anyone for what can't be read.
+    const limit = state.switchedOff ? UNREADABLE_MS : STALL_LIMIT_MS;
+    if ((lasted || state.switchedOff) && now - state.askedAt >= limit) return { start: true, because: "unreadable" };
     return { start: false, run: null, reason: `The check failed: ${state.problem}` };
+  }
+  if (state.switchedOff) {
+    // The rule until #1598: yield to a release for 5 hours and to main and its
+    // queue for 90 minutes, both since the run asked, and to no other run.
+    const waited = now - state.askedAt;
+    const holder = state.release
+      ? waited < FRONT_LIMIT_MS && { run: state.release, reason: "has not finished" }
+      : waited < STALL_LIMIT_MS && state.main.map((entry) => ({ run: entry.run, reason: needOf(entry) })).find(({ reason }) => reason);
+    return holder ? { start: false, ...holder } : { start: true, because: "switched off" };
   }
   if (state.release) {
     // A release asks for hosted macOS runners in stages (verification, the build

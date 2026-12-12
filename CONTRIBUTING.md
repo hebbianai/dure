@@ -489,8 +489,9 @@ has its runners. So at most one run's jobs stand in front of the merge queue's.
 
 The wait can delay checks but never skips or fails them. It ends when neither
 `main` nor the merge queue has moved for 90 minutes and the run before has waited
-for a runner as long, when GitHub can't be read for that long, or after 5 hours at
-the front; its step summary says what the run waited for. Rerunning only failed jobs does not ask for a new turn, so rerun
+for a runner as long, when GitHub can't be read and the run has waited that long
+in all, or after 5 hours at the front; its step summary says what the run waited for. Maintainers can
+[switch this line off](docs/maintainers/ci-switches.md) without a merge. Rerunning only failed jobs does not ask for a new turn, so rerun
 hosted macOS jobs after the release.
 
 The label `ci: urgent` is for a fix that a release waits for. **Only the lead or a
@@ -518,7 +519,8 @@ dispatches, releases and schedules are never cancelled by a newer run. When an
 entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
 the entries behind it with new runs; the
 [merge queue cleanup](.github/workflows/merge-queue-cleanup.yml) then cancels the
-old ones, which nothing waits for.
+old ones, which nothing waits for. It has a [switch](docs/maintainers/ci-switches.md)
+as well.
 
 Contributors submit changes to `main` through pull requests. Merging requires
 passing checks and resolved review conversations.
