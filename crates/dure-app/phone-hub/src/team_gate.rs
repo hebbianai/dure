@@ -238,11 +238,13 @@ const _: () = assert!(
 /// Register `server_id`, this hub's name for team traffic, with the relay, and
 /// serve the members who come until `link` is stopped.
 ///
-/// The link runs for as long as the hub does and has such a name, whether or not
-/// an organization is hosted. A host that has none, or has hosting turned off,
-/// gives a gate that admits nobody and takes as long over it. Were the link
-/// stopped instead, the relay would say "offline", and anyone with the name could
-/// tell a computer that hosts nothing from one that does not know them.
+/// While team chat is on, the link runs for as long as the hub does and has such
+/// a name, whether or not an organization is hosted. A host that has none gives a
+/// gate that admits nobody and takes as long over it. Were the link stopped
+/// instead, the relay would say "offline", and anyone with the name could tell a
+/// computer that hosts nothing from one that does not know them. A person who
+/// turns team chat off does stop it: members find the computer offline, as when
+/// it sleeps (the lead's addendum to D0 3.4, #1286).
 pub fn start(
     link: &Arc<RelayLink>,
     endpoint: String,

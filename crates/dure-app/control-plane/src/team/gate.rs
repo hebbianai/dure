@@ -8,6 +8,7 @@
 //! runtime's worker, so the gate waits for the host there.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use dure_phone_hub::team_gate::{
@@ -32,6 +33,8 @@ pub(crate) struct Gate {
     /// sign over.
     fingerprint: HostFingerprint,
     runtime: Handle,
+    /// The link this gate served has stopped.
+    ended: Arc<AtomicBool>,
 }
 
 impl Gate {
@@ -40,7 +43,21 @@ impl Gate {
             host,
             fingerprint,
             runtime,
+            ended: Arc::default(),
         }
+    }
+
+    /// The link has stopped and closed its connections. A watch with nothing
+    /// to tell sleeps for seconds and would find that out only then, while
+    /// whoever stopped the link waits for it: it is woken, and ends.
+    pub(crate) fn end(&self) {
+        self.ended.store(true, Ordering::Release);
+        self.host.wake_every_watch();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
     }
 }
 
@@ -104,6 +121,7 @@ impl Gate {
             host: Arc::clone(&self.host),
             runtime: self.runtime.clone(),
             organization,
+            ended: Arc::clone(&self.ended),
         };
         Admission::Admitted(match admitted {
             Admitted::Device {
@@ -140,6 +158,8 @@ struct Connection {
     host: Arc<TeamHost>,
     runtime: Handle,
     organization: OrgId,
+    /// The gate's: the link this came by has stopped.
+    ended: Arc<AtomicBool>,
 }
 
 /// A member's device, for one connection.
@@ -396,7 +416,9 @@ impl TeamEvents for Watching {
                 return Reply::Frame(page);
             }
             let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            // Read after the count, as what is stored is: a link that stops
+            // from here on wakes the wait below.
+            if left.is_zero() || self.connection.ended.load(Ordering::Acquire) {
                 // Asked again just now, so the cursor is fresh.
                 let cursor = watched.cursor;
                 return frame(&FromHost::<(), ()>::Quiet { cursor });
