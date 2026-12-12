@@ -1498,12 +1498,29 @@ async fn listed(service: &PhoneHubService) -> Value {
     operation(service, STATUS, json!({ "schemaVersion": 1 })).await["features"].clone()
 }
 
+/// Puts `said` where the switch keeps its choice or a trial offer, readable
+/// by its owner alone as this backend writes it.
+fn say(dure_home: &Path, name: &str, said: &str) {
+    crate::private_record::write_bytes(&dure_home.join(name), said.as_bytes()).unwrap();
+}
+
+/// A yes of this version for `home`, with `more` fields.
+fn yes_for(home: &Path, version: u16, more: &str) -> String {
+    use std::os::unix::fs::MetadataExt as _;
+    let here = std::fs::metadata(home).unwrap();
+    format!(
+        r#"{{"team_switch_version":{version},"on":true,"home":{{"device":{},"inode":{}}}{more}}}"#,
+        here.dev(),
+        here.ino()
+    )
+}
+
 fn with_features(more: &[&str]) -> Value {
     json!([&FEATURES[..], more].concat())
 }
 
 /// A build that offers nothing shows no switch and takes no "on", also where
-/// a file says yes: a copied or older choice turns nothing on.
+/// the person chose it under one that did.
 #[tokio::test]
 async fn where_team_chat_is_not_offered_nothing_turns_it_on() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -1546,35 +1563,148 @@ async fn team_chat_is_off_until_the_person_turns_it_on_and_stays_as_chosen() {
     last.shutdown().await;
 }
 
-/// Anything the choice's file can say but a plain yes of this version is off,
-/// and the person can always choose again over it.
+/// Only a plain yes of this version, written for this very folder and
+/// readable by its owner alone, is on; over anything else the person can
+/// choose again.
 #[tokio::test]
-async fn a_choice_that_cannot_be_read_is_off_and_can_be_made_again() {
+async fn a_choice_that_is_no_plain_yes_is_off_and_can_be_made_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let dure_home = tempfile::tempdir().unwrap();
-    let file = dure_home.path().join("phone-hub-team.json");
+    let home = dure_home.path();
+    const CHOICE: &str = "phone-hub-team.json";
+    // Also where a debug run would start with it on.
+    let offers = Offers {
+        chosen_at_first: true,
+        ..OFFERED
+    };
+    let off = with_features(&["team_link_choice.v1"]);
+    let on = with_features(&["team_link_choice.v1", "team_link.v1", "team_host.v1"]);
+
+    say(home, CHOICE, &yes_for(home, 1, ""));
+    let service = hosting_offering(home, offers).await;
+    assert_eq!(listed(&service).await, on, "the plain yes itself");
+    service.shutdown().await;
+
+    let elsewhere = tempfile::tempdir().unwrap();
     for said in [
-        "",
-        "yes",
-        r#"{"team_switch_version":2,"on":true}"#,
-        r#"{"team_switch_version":1,"on":true,"until":5}"#,
-        r#"{"on":true}"#,
+        String::new(),
+        "yes".to_string(),
+        yes_for(home, 2, ""),
+        yes_for(home, 1, r#","until":5"#),
+        r#"{"team_switch_version":1,"on":true}"#.to_string(),
+        yes_for(elsewhere.path(), 1, ""),
     ] {
-        std::fs::write(&file, said).unwrap();
-        // Also where a debug run would start with it on.
-        let offers = Offers {
-            chosen_at_first: true,
-            ..OFFERED
-        };
-        let service = hosting_offering(dure_home.path(), offers).await;
-        assert_eq!(
-            listed(&service).await,
-            with_features(&["team_link_choice.v1"]),
-            "{said}"
-        );
-        switch(&service, true).await;
-        assert!(service.hosting.lock().await.as_ref().unwrap().switch.on());
+        say(home, CHOICE, &said);
+        let service = hosting_offering(home, offers).await;
+        assert_eq!(listed(&service).await, off, "{said}");
+        assert_eq!(switch(&service, true).await["features"], on);
         service.shutdown().await;
     }
+
+    // One another account could read or write says nothing.
+    say(home, CHOICE, &yes_for(home, 1, ""));
+    let open = std::fs::Permissions::from_mode(0o644);
+    std::fs::set_permissions(home.join(CHOICE), open).unwrap();
+    let service = hosting_offering(home, offers).await;
+    assert_eq!(listed(&service).await, off);
+    service.shutdown().await;
+}
+
+/// A Dure folder copied to another computer, or put back from a copy, carries
+/// neither the offer nor the choice: that computer was offered nothing, and
+/// turning its phone connection on starts no team link.
+#[tokio::test]
+async fn a_copied_folder_carries_neither_the_offer_nor_the_choice() {
+    let first = tempfile::tempdir().unwrap();
+    let endpoint = relay();
+    let service = hosting_offering(first.path(), TRIAL_ONLY).await;
+    let offer = json!({ "schemaVersion": 1, "offer": true });
+    operation(&service, TEAM_TRIAL, offer.clone()).await;
+    switch(&service, true).await;
+    turn_on(&service, &endpoint).await;
+    operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+    service.shutdown().await;
+
+    let copy = tempfile::tempdir().unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-Rp")
+        .arg(format!("{}/.", first.path().display()))
+        .arg(copy.path())
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    let service = hosting_offering(copy.path(), TRIAL_ONLY).await;
+    assert_eq!(listed(&service).await, with_features(&[]));
+    // "Turn on phone connection here?", which speaks only of phones.
+    turn_on(&service, &endpoint).await;
+    assert_eq!(listed(&service).await, with_features(&[]));
+    assert!(!team_link_runs(&service).await);
+    // Offered here, it is still this computer's person who chooses.
+    operation(&service, TEAM_TRIAL, offer).await;
+    assert_eq!(
+        listed(&service).await,
+        with_features(&["team_link_choice.v1"])
+    );
+    assert!(!team_link_runs(&service).await);
+    service.shutdown().await;
+}
+
+async fn team_link_runs(service: &PhoneHubService) -> bool {
+    let hosting = service.hosting.lock().await;
+    hosting.as_ref().unwrap().team_link.status().running
+}
+
+/// Turning it off, and taking the trial offer back, stop the link also where
+/// that can't be kept: the caller is told, since it comes back with the next
+/// backend. Turning it on, or offering it, then changes nothing: what was on
+/// stays on.
+#[tokio::test]
+async fn what_cannot_be_kept_still_stops_the_team_link() {
+    for (name, body, features) in [
+        (
+            TEAM_LINK_SET,
+            json!({ "schemaVersion": 1, "on": false }),
+            with_features(&["team_link_choice.v1"]),
+        ),
+        (
+            TEAM_TRIAL,
+            json!({ "schemaVersion": 1, "offer": false }),
+            with_features(&[]),
+        ),
+    ] {
+        let dure_home = tempfile::tempdir().unwrap();
+        let service = hosting_offering(dure_home.path(), TRIAL_ONLY).await;
+        let offer = json!({ "schemaVersion": 1, "offer": true });
+        operation(&service, TEAM_TRIAL, offer).await;
+        switch(&service, true).await;
+        turn_on(&service, &relay()).await;
+        operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+        assert!(team_link_runs(&service).await);
+
+        let mut again = body.clone();
+        again[if name == TEAM_LINK_SET { "on" } else { "offer" }] = json!(true);
+        let refused = read_only(dure_home.path(), service.dispatch(name, &again)).await;
+        assert_eq!(refused.unwrap_err().code, "team_switch_not_kept", "{name}");
+        assert!(team_link_runs(&service).await, "{name}");
+
+        let refused = read_only(dure_home.path(), service.dispatch(name, &body)).await;
+        assert_eq!(refused.unwrap_err().code, "team_switch_not_kept", "{name}");
+        assert!(!team_link_runs(&service).await, "{name}");
+        assert_eq!(listed(&service).await, features);
+        service.shutdown().await;
+    }
+
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_offering(dure_home.path(), OFFERED).await;
+    let on = json!({ "schemaVersion": 1, "on": true });
+    let refused = read_only(dure_home.path(), service.dispatch(TEAM_LINK_SET, &on)).await;
+    assert_eq!(refused.unwrap_err().code, "team_switch_not_kept");
+    assert_eq!(
+        listed(&service).await,
+        with_features(&["team_link_choice.v1"])
+    );
+    service.shutdown().await;
 }
 
 /// Off, members find this computer offline, as when it sleeps, while its
@@ -1611,17 +1741,40 @@ async fn turning_team_chat_off_takes_only_the_team_link_from_the_relay() {
         false
     };
     assert!(reachable().await, "members never reached the host");
+    // A phone and a member, each on the line as it is turned off.
+    let on_the_line = |server: String| {
+        let relay = relay.clone();
+        async move {
+            let dial = move || dure_phone_hub::test_phone::through_relay(&relay, &server);
+            tokio::task::spawn_blocking(dial).await.unwrap().unwrap()
+        }
+    };
+    let cut_off = |mut line: std::net::TcpStream| async move {
+        tokio::task::spawn_blocking(move || {
+            use std::io::Read as _;
+            line.set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            let waiting = [std::io::ErrorKind::WouldBlock, std::io::ErrorKind::TimedOut];
+            let read = line.read(&mut [0; 1]);
+            !matches!(read, Err(error) if waiting.contains(&error.kind()))
+        })
+        .await
+        .unwrap()
+    };
+    let (phone, member) = (
+        on_the_line(phones.clone()).await,
+        on_the_line(teams.clone()).await,
+    );
 
     switch(&service, false).await;
     let offline = reached(teams.clone()).await.unwrap_err();
     assert!(offline.contains("Offline"), "{offline}");
-    reached(phones.clone())
-        .await
-        .expect("the phones' link stays");
+    assert!(cut_off(member).await, "a member stayed on the line");
+    assert!(!cut_off(phone).await, "a phone was cut off");
+    reached(phones).await.expect("the phones' link stays");
 
     switch(&service, true).await;
     assert!(reachable().await, "members never came back");
-    reached(phones).await.unwrap();
     service.shutdown().await;
 }
 
@@ -1694,8 +1847,17 @@ async fn a_trial_offer_lets_one_computer_choose_until_it_is_taken_back() {
 #[tokio::test]
 async fn a_build_without_a_trial_takes_no_offer() {
     let dure_home = tempfile::tempdir().unwrap();
-    let file = dure_home.path().join("phone-hub-team-trial.json");
-    std::fs::write(&file, r#"{"team_switch_version":1,"on":true}"#).unwrap();
+    const TRIAL: &str = "phone-hub-team-trial.json";
+    let yes = yes_for(dure_home.path(), 1, "");
+    say(dure_home.path(), TRIAL, &yes);
+    let service = hosting_offering(dure_home.path(), TRIAL_ONLY).await;
+    assert_eq!(
+        listed(&service).await,
+        with_features(&["team_link_choice.v1"]),
+        "the offer itself"
+    );
+    service.shutdown().await;
+
     let service = hosting(dure_home.path()).await;
     assert_eq!(listed(&service).await, with_features(&[]));
     let offer = json!({ "schemaVersion": 1, "offer": true });
@@ -1703,7 +1865,7 @@ async fn a_build_without_a_trial_takes_no_offer() {
     assert_eq!(refused.code, "team_trial_unavailable");
     service.shutdown().await;
 
-    std::fs::write(&file, r#"{"team_switch_version":2,"on":true}"#).unwrap();
+    say(dure_home.path(), TRIAL, &yes_for(dure_home.path(), 2, ""));
     let service = hosting_offering(dure_home.path(), TRIAL_ONLY).await;
     assert_eq!(listed(&service).await, with_features(&[]));
     service.shutdown().await;

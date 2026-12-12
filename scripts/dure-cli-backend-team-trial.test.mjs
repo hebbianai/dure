@@ -1,18 +1,18 @@
 import fs from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { runBackendTeamTrialCommand } from "../cli/lib/backend-team-trial.mjs";
+import { BackendProfileError } from "../cli/lib/backend-profiles.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 
 const LOCAL = { profile: { id: "local", transport: { kind: "local" } }, transportOptions: {}, managedLocal: true };
 
 /** The command as `dure backend team-trial <args>`, over a backend that
  * answers `answer` (or throws it). */
-async function run(args, { answer, backend = LOCAL, environment = {}, json = false } = {}) {
+async function run(args, { answer, backend = LOCAL, environment = {}, json = false, selectBackend = vi.fn(async () => backend) } = {}) {
   const requestBackend = vi.fn(async () => {
     if (answer instanceof Error) throw answer;
     return { backend: {}, result: { schemaVersion: 1, ...answer } };
   });
-  const selectBackend = vi.fn(async () => backend);
   let out = "";
   let err = "";
   const exitCode = await runBackendTeamTrialCommand(
@@ -44,14 +44,17 @@ describe("dure backend team-trial", () => {
       body: { schemaVersion: 1, offer: true },
     });
     expect(out).toContain("internal trial");
-    expect(out).toContain("Settings → Workspaces");
+    expect(out).toContain("Nothing is on until it's turned on in Settings → Workspaces");
+    // Slice 2 brings the switch, and takes this line away.
+    expect(out).toContain("this version doesn't show that switch yet");
     expect(out).toContain("login keychain");
     expect(out).toContain("dure backend team-trial withdraw");
   });
 
   it("says that an offer made again turns on what was chosen before", async () => {
     const { out } = await run(["offer"], { answer: { offeredBy: "trial", chosen: true, on: true } });
-    expect(out).toContain("It is on now, as it was chosen before.");
+    expect(out).toContain("It's on now: it was turned on here before, and is as it was.");
+    expect(out).not.toContain("Nothing is on until");
   });
 
   it("takes the offer back, and says what stops and what stays", async () => {
@@ -83,7 +86,12 @@ describe("dure backend team-trial", () => {
       answer: OFFERED,
       environment: { DURE_BACKEND_PROFILE: "studio-server", HOME: "/h" },
     });
-    expect(selectBackend).toHaveBeenCalledWith({ cliScriptPath: "/opt/dure/dure.mjs", environment: { HOME: "/h" } });
+    // By its name: the catalog's default may be another computer's.
+    expect(selectBackend).toHaveBeenCalledWith({
+      cliScriptPath: "/opt/dure/dure.mjs",
+      environment: { HOME: "/h" },
+      explicitId: "local",
+    });
     const elsewhere = await run(["offer"], { answer: OFFERED, backend: { ...LOCAL, managedLocal: false } });
     expect(elsewhere.exitCode).toBe(2);
     expect(elsewhere.requestBackend).not.toHaveBeenCalled();
@@ -98,6 +106,26 @@ describe("dure backend team-trial", () => {
     expect(unavailable.err).toContain("Only a release of Dure for macOS");
     const older = await run(["offer"], { answer: refused("backend_operation_unsupported") });
     expect(older.err).toContain("Update Dure");
+  });
+
+  it("starts this computer's backend where none was set up yet", async () => {
+    const missing = new BackendProfileError("backend_profiles_config_missing");
+    const selectBackend = vi.fn(async ({ explicitId }) => {
+      if (explicitId) throw missing;
+      return LOCAL;
+    });
+    const { exitCode } = await run(["offer"], { answer: OFFERED, selectBackend });
+    expect(exitCode).toBe(0);
+    expect(selectBackend).toHaveBeenCalledTimes(2);
+  });
+
+  it("says what went wrong where the backend is starting, or could not keep it", async () => {
+    const refused = (code) => new BackendTransportError("backend_transport_remote_error", { details: { code } });
+    expect((await run(["status"], { answer: refused("phone_hub_not_hosted") })).err).toContain("still starting");
+    const notKept = await run(["withdraw"], { answer: refused("team_switch_not_kept") });
+    expect(notKept.exitCode).toBe(2);
+    expect(notKept.err).toContain("It's off now");
+    expect((await run(["offer"], { answer: refused("team_switch_not_kept") })).err).toContain("nothing changed");
   });
 
   it("refuses anything else it is given", async () => {

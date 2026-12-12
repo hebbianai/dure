@@ -9,14 +9,16 @@
 //!
 //! Both are kept beside the hub's home, in files of their own: the home's
 //! record refuses a field it does not know, so an older backend could not
-//! read its own home again. Whatever can't be read, or was written by a newer
-//! version, is a no.
+//! read its own home again. Each names the folder it was written in, so that
+//! one copied to another computer says nothing there: a maintainer offers the
+//! trial to one computer, and its person chooses for it. Whatever can't be
+//! read, was written by a newer version or for another folder is a no.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::home::HostLock;
+use super::home::{HomeIdentity, HostLock, home_identity};
 use crate::{ControlPlaneError, private_record};
 
 /// Whether every release build for macOS offers the switch. The founder
@@ -106,6 +108,8 @@ pub(super) struct SwitchHome {
 struct Said {
     team_switch_version: u16,
     on: bool,
+    /// The device and inode of the `DURE_HOME` it was written in.
+    home: HomeIdentity,
 }
 
 impl SwitchHome {
@@ -114,17 +118,21 @@ impl SwitchHome {
     }
 
     pub(super) fn read(&self, _lock: &HostLock) -> TeamSwitch {
-        let offered = if self.offers.build {
-            Some(OfferedBy::Build)
-        } else {
-            (self.offers.trial && self.said(TRIAL) == Some(true)).then_some(OfferedBy::Trial)
-        };
+        let offered = self.offered(self.said(TRIAL) == Some(true));
         let chosen = if self.dure_home.join(CHOICE).exists() {
             self.said(CHOICE) == Some(true)
         } else {
             self.offers.chosen_at_first
         };
         TeamSwitch { offered, chosen }
+    }
+
+    /// Who offers the switch, with a maintainer's offer or without.
+    pub(super) fn offered(&self, trial: bool) -> Option<OfferedBy> {
+        if self.offers.build {
+            return Some(OfferedBy::Build);
+        }
+        (self.offers.trial && trial).then_some(OfferedBy::Trial)
     }
 
     /// Keeps what the person chose, over whatever was there.
@@ -140,9 +148,10 @@ impl SwitchHome {
 
     fn said(&self, name: &str) -> Option<bool> {
         let bytes = private_record::read(&self.dure_home.join(name)).ok()??;
+        let here = home_identity(&self.dure_home).ok()?;
         serde_json::from_slice::<Said>(&bytes)
             .ok()
-            .filter(|said| said.team_switch_version == VERSION)
+            .filter(|said| said.team_switch_version == VERSION && said.home == here)
             .map(|said| said.on)
     }
 
@@ -152,6 +161,7 @@ impl SwitchHome {
             &Said {
                 team_switch_version: VERSION,
                 on,
+                home: home_identity(&self.dure_home)?,
             },
         )
     }

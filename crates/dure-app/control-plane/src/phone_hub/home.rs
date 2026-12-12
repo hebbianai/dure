@@ -489,7 +489,7 @@ fn installed_fingerprint(directory: &Path) -> Option<String> {
         .then(|| identity::fingerprint_of_der(&der))
 }
 
-fn home_identity(directory: &Path) -> Result<HomeIdentity, ControlPlaneError> {
+pub(super) fn home_identity(directory: &Path) -> Result<HomeIdentity, ControlPlaneError> {
     let metadata = fs::metadata(directory)?;
     Ok(HomeIdentity {
         device: metadata.dev(),

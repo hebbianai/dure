@@ -1,6 +1,6 @@
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { selectBackendProfileForRequest } from "./local-backend.mjs";
+import { LOCAL_PROFILE_ID, selectBackendProfileForRequest } from "./local-backend.mjs";
 
 // `dure backend team-trial`: a maintainer offers team chat to this one
 // computer for an internal trial, before any release offers it (#1286). It is
@@ -10,22 +10,33 @@ import { selectBackendProfileForRequest } from "./local-backend.mjs";
 const USAGE = "dure backend team-trial [offer|withdraw|status] [--json]";
 const OFFER = { offer: true, withdraw: false, status: undefined };
 
-const OFFERED_TEXT = `Team chat is now offered on this Mac, for an internal trial. It isn't a released feature.
+const offeredText = (on) => `Team chat is now offered on this Mac, for an internal trial. It isn't a released feature.
 
-  - Turn it on in Settings → Workspaces. Until then nothing changes.
+${
+  on
+    ? "  - It's on now: it was turned on here before, and is as it was."
+    : "  - Nothing is on until it's turned on in Settings → Workspaces (this version doesn't show that switch yet)."
+}
   - Its keys stay in this Mac's login keychain until #1441 moves them to the one only Dure can open.
   - To take the offer back: dure backend team-trial withdraw
     That stops the link to teammates. Workspaces, keys and history stay.
 `;
-const ON_AGAIN_TEXT = "\nIt is on now, as it was chosen before.\n";
 const WITHDRAWN_TEXT = `The trial offer is taken back, and team chat is off on this computer.
 Teammates find it offline. Workspaces, keys and history stay.
 `;
 
+/** What the backend refused, in words, by what was asked of it. */
 const REFUSALS = {
+  phone_hub_not_hosted: "Dure's backend on this computer is still starting. Try again in a few seconds.",
   team_trial_unavailable: "Only a release of Dure for macOS takes a trial offer. This build doesn't.",
   backend_operation_unsupported: "This computer's Dure backend is too old for the trial. Update Dure, then try again.",
   team_trial_not_local: "The trial is offered to this computer only, and this computer's own backend isn't the one in use.",
+};
+
+const NOT_KEPT = {
+  offer: "Dure couldn't save the offer on this computer, so nothing changed. Free some disk space, then try again.",
+  withdraw:
+    "Dure couldn't save that the offer is taken back. It's off now, but comes back when Dure's backend restarts. Free some disk space, then try again.",
 };
 
 function standing({ offeredBy, on }) {
@@ -35,9 +46,20 @@ function standing({ offeredBy, on }) {
 }
 
 function report(action, result) {
-  if (action === "offer") return OFFERED_TEXT + (result.on ? ON_AGAIN_TEXT : "");
+  if (action === "offer") return offeredText(result.on);
   // A build that offers it to everyone goes on offering it.
   return action === "withdraw" && !result.offeredBy ? WITHDRAWN_TEXT : standing(result);
+}
+
+/** This computer's backend by its name, since the catalog's default may be
+ * another's; set up where there is none yet. */
+async function thisComputers(selectBackend, request) {
+  try {
+    return await selectBackend({ ...request, explicitId: LOCAL_PROFILE_ID });
+  } catch (error) {
+    if (error?.code !== "backend_profiles_config_missing") throw error;
+    return await selectBackend(request);
+  }
 }
 
 /** Runs the command and gives its exit code. `context`: the CLI's `fail` and
@@ -60,7 +82,7 @@ export async function runBackendTeamTrialCommand(
   try {
     // This computer's, whichever backend this shell is pointed at.
     const { DURE_BACKEND_PROFILE: _elsewhere, ...own } = environment;
-    backend = await selectBackend({ cliScriptPath, environment: own });
+    backend = await thisComputers(selectBackend, { cliScriptPath, environment: own });
     if (!backend.managedLocal) throw Object.assign(new Error("not local"), { code: "team_trial_not_local" });
     const offer = OFFER[action];
     const { result } = await requestBackend(
@@ -82,8 +104,9 @@ export async function runBackendTeamTrialCommand(
   } catch (error) {
     // A backend's refusal comes inside the transport's error.
     const code = error?.details?.code ?? error?.code;
-    const failure = Object.hasOwn(REFUSALS, code ?? "")
-      ? { code, message: REFUSALS[code] }
+    const said = code === "team_switch_not_kept" ? NOT_KEPT[action] : REFUSALS[code];
+    const failure = said
+      ? { code, message: said }
       : backendRequestFailure(error, backend?.profile);
     if (opts.json) stdout.write(`${JSON.stringify({ schemaVersion: 1, kind: "dure.backend.team_trial", ok: false, error: failure })}\n`);
     else stderr.write(`\x1b[31m${failure.code}: ${failure.message}\x1b[0m\n`);

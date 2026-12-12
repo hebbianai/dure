@@ -1478,6 +1478,28 @@ async fn a_watch_tells_what_happens_and_waits_for_it() {
     harbor.host.close().await;
 }
 
+/// A watch with nothing to tell ends as the link it came by stops, rather
+/// than once its wait is up: whoever stopped the link waits for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_watch_ends_with_its_link() {
+    let harbor = harbor().await;
+    let token = harbor.credential(30);
+    let watching = watch_from(&harbor, &token, 30, None).await;
+    let (watching, _) = begun(watching.expect("watching")).await;
+    let long = std::time::Duration::from_secs(30);
+    let waiting = tokio::spawn(next(watching, long));
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let stopped = std::time::Instant::now();
+    harbor.gate.end();
+    let (watching, told) = waiting.await.unwrap();
+    quiet(&told);
+    // Nor does it begin another wait.
+    let (_, told) = next(watching, long).await;
+    quiet(&told);
+    assert!(stopped.elapsed() < std::time::Duration::from_secs(10));
+    harbor.host.close().await;
+}
+
 /// A cursor is the watcher's own, for ten minutes: one that was forged,
 /// another organization's, or older starts the watch from now, with a gap.
 #[tokio::test(flavor = "multi_thread")]

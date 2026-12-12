@@ -237,6 +237,8 @@ struct Hosting {
     /// started with, while it runs.
     team_link: Arc<RelayLink>,
     team_route: Option<dure_team::host::Route>,
+    /// Who the link's connections are let in by, while it runs.
+    team_gate: Option<Arc<team::Gate>>,
     /// The organizations whose stores failed to judge a member's hello, for
     /// as long as this hosting lasts.
     team_faults: Arc<dure_phone_hub::team_gate::TeamFaults>,
@@ -283,6 +285,22 @@ impl Hosting {
     async fn stop_link(&self) {
         let _held = self.screen.link.hold();
         stop_link(&self.link).await;
+    }
+
+    /// Stop the team organizations' link and wait for it: its connections are
+    /// closed first, so that a watch woken then finds its own gone.
+    async fn stop_team_link(&mut self) {
+        self.team.set_closer(None);
+        self.team_route = None;
+        let (link, gate) = (Arc::clone(&self.team_link), self.team_gate.take());
+        let _ = tokio::task::spawn_blocking(move || {
+            link.stop();
+            if let Some(gate) = gate {
+                gate.end();
+            }
+            link.join();
+        })
+        .await;
     }
 
     /// This box's sessions as a phone lists them, counted by `local`.
@@ -450,9 +468,7 @@ impl PhoneHubService {
         if serving == hosting.team_route && hosting.team_link.status().running {
             return;
         }
-        hosting.team.set_closer(None);
-        stop_link(&hosting.team_link).await;
-        hosting.team_route = None;
+        hosting.stop_team_link().await;
         let (Some(route), HomeState::Hosted(identity)) = (serving, &hosting.state) else {
             return;
         };
@@ -462,18 +478,19 @@ impl PhoneHubService {
         };
         let digest = sha2::Sha256::digest(&identity.certificate.der);
         let fingerprint = dure_team::identity::HostFingerprint::new(digest.into());
-        let gate = team::Gate::new(
+        let gate = Arc::new(team::Gate::new(
             Arc::clone(&hosting.team),
             fingerprint,
             tokio::runtime::Handle::current(),
-        );
+        ));
+        hosting.team_gate = Some(Arc::clone(&gate));
         dure_phone_hub::team_gate::start(
             &hosting.team_link,
             route.relay.clone(),
             route.server_id.clone(),
             Arc::clone(&identity.certificate),
             tls,
-            Arc::new(gate),
+            gate,
             Arc::clone(&hosting.team_faults),
         );
         // A removed device's connections end once the store has the removal
@@ -539,16 +556,17 @@ impl PhoneHubService {
             }
             TEAM_LINK_SET => {
                 let request: TeamLinkRequest = parse(body)?;
-                // Off is never refused.
+                // Off is never refused, and stops the link also where it can't
+                // be kept: the caller is told, since the next backend reads
+                // what was kept before. On is what the file says after.
                 if request.on && hosting.switch.offered.is_none() {
                     return Err(BackendDispatchError::from("team_link_not_offered"));
                 }
                 // Kept before the link follows it (`dispatch`), so that a
                 // stop in between comes back as it was chosen.
-                self.switch
-                    .choose(&hosting.lock, request.on)
-                    .map_err(storage_failure)?;
-                hosting.switch = self.switch.read(&hosting.lock);
+                let kept = self.switch.choose(&hosting.lock, request.on);
+                hosting.switch.chosen = request.on && self.switch.read(&hosting.lock).chosen;
+                kept.map_err(switch_not_kept)?;
                 Ok(status(hosting))
             }
             TEAM_TRIAL => {
@@ -557,10 +575,14 @@ impl PhoneHubService {
                     if offer && !self.switch.offers.trial {
                         return Err(BackendDispatchError::from("team_trial_unavailable"));
                     }
-                    self.switch
-                        .offer_trial(&hosting.lock, offer)
-                        .map_err(storage_failure)?;
-                    hosting.switch = self.switch.read(&hosting.lock);
+                    let kept = self.switch.offer_trial(&hosting.lock, offer);
+                    // As for the choice: taken back, it ends here anyway.
+                    hosting.switch.offered = if offer {
+                        self.switch.read(&hosting.lock).offered
+                    } else {
+                        self.switch.offered(false)
+                    };
+                    kept.map_err(switch_not_kept)?;
                 }
                 Ok(json!({
                     "schemaVersion": 1,
@@ -676,6 +698,7 @@ impl PhoneHubService {
             switch: self.switch.read(&lock),
             team_link: Arc::new(RelayLink::default()),
             team_route: None,
+            team_gate: None,
             team_faults: Arc::default(),
             lock,
             state: HomeState::Absent,
@@ -823,8 +846,7 @@ impl PhoneHubService {
         self.hold_alerting(None);
         hosting.screen.close();
         stop_link(&hosting.link).await;
-        hosting.team.set_closer(None);
-        stop_link(&hosting.team_link).await;
+        hosting.stop_team_link().await;
         hosting.team.close().await;
         let own_home = matches!(&hosting.state, HomeState::Hosted(identity) if !identity.copied);
         let alerts = Arc::clone(&hosting.alerts);
@@ -919,6 +941,11 @@ fn user_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
+}
+
+fn switch_not_kept(error: crate::ControlPlaneError) -> BackendDispatchError {
+    eprintln!("[phone-hub] Could not keep whether team chat is on: {error}");
+    BackendDispatchError::from("team_switch_not_kept")
 }
 
 fn storage_failure(error: crate::ControlPlaneError) -> BackendDispatchError {
