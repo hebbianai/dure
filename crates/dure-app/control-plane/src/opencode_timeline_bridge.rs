@@ -21,6 +21,7 @@ use crate::structured_provider_runtime::{
 };
 
 use crate::provider_timeline_journal::{ProviderTimelineJournal, digest, now_ms};
+use crate::provider_turn_boundary::TurnBoundary;
 
 mod history;
 mod projection;
@@ -32,6 +33,11 @@ struct Projection {
     turns: BTreeMap<String, TurnContext>,
     pending: BTreeMap<String, (PendingKind, Value)>,
     accepted_turn: Option<String>,
+    /// The end of a turn whose request outgrew the model's context. OpenCode
+    /// compacts the conversation and goes on in turns of its own, so the end
+    /// is recorded with the next turn's start: until then OpenCode still works,
+    /// and no reader is told of a failure it recovers from.
+    outgrown_turn_end: Option<AgentTimelineItemDraftV1>,
     /// When the oldest message of the history window the attach read was
     /// created.
     history_starts_at_ms: Option<i64>,
@@ -220,7 +226,13 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
         if projection.precedes_history(message) {
             return Ok(());
         }
-        let (items, completed_user) = message_items(message, &mut projection.turns)?;
+        let (mut items, completed_user) = message_items(message, &mut projection.turns)?;
+        let next_turn = |end: &mut AgentTimelineItemDraftV1| {
+            items.iter().any(|item| item.turn_id != end.turn_id)
+        };
+        if let Some(end) = projection.outgrown_turn_end.take_if(next_turn) {
+            items.insert(0, end);
+        }
         self.journal.append_once(items).await?;
         projection.observe_completion(completed_user.as_ref());
         Ok(())
@@ -305,16 +317,17 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
                 | "question.rejected",
             ) => self.sync_pending(&mut projection).await?,
             Some("session.error") => {
-                if let Some(user) = projection.accepted_turn.take() {
-                    if let Some(context) = projection.turns.get(&user) {
-                        let item = lifecycle(
-                            &user,
-                            context,
-                            None,
-                            AgentTimelineLifecycleStateV1::TurnFailed,
-                            now_ms()?,
-                        )?;
-                        self.journal.append_once(vec![item]).await?;
+                if let Some(user) = projection.accepted_turn.take()
+                    && let Some(context) = projection.turns.get(&user)
+                {
+                    let boundary = error_boundary(&properties["error"]);
+                    let end = lifecycle(&user, context, None, boundary, now_ms()?)?;
+                    if boundary
+                        == TurnBoundary::Failed(AgentTurnFailureReasonV1::ContextWindowExceeded)
+                    {
+                        projection.outgrown_turn_end = Some(end);
+                    } else {
+                        self.journal.append_once(vec![end]).await?;
                     }
                 }
             }

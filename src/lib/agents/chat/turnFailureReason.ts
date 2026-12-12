@@ -1,5 +1,5 @@
 /** The shared turn-failure vocabulary (dure_app::AgentTurnFailureReasonV1),
- * carried by both provider bridges as the `turn_failed` lifecycle detail.
+ * carried by every provider bridge as the `turn_failed` lifecycle detail.
  * Parsed once here; every surface keys copy and recovery on the parsed
  * reason and never on prose or on a generic failure token — the composer
  * once inferred "sign in again" from provider_failed and was removed twice

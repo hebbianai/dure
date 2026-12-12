@@ -62,19 +62,33 @@ pub(super) fn lifecycle(
     user: &str,
     context: &TurnContext,
     message: Option<&str>,
-    state: AgentTimelineLifecycleStateV1,
+    boundary: TurnBoundary,
     at: i64,
 ) -> Result<AgentTimelineItemDraftV1, CommandError> {
     item(
-        &format!("turn:{user}:{state:?}"),
+        &format!("turn:{user}:{}", boundary.row_name()),
         Some(context),
         message,
-        AgentTimelineItemBodyV1::Lifecycle {
-            state,
-            detail: None,
-        },
+        boundary.body(),
         at,
     )
+}
+
+/// How a turn ended on the `error` OpenCode records for it, by the error's
+/// own name and the status of the request that failed.
+pub(super) fn error_boundary(error: &Value) -> TurnBoundary {
+    match error.get("name").and_then(Value::as_str) {
+        Some("MessageAbortedError") => TurnBoundary::Canceled,
+        Some("ProviderAuthError") => {
+            TurnBoundary::Failed(AgentTurnFailureReasonV1::AuthenticationFailed)
+        }
+        Some("ContextOverflowError") => {
+            TurnBoundary::Failed(AgentTurnFailureReasonV1::ContextWindowExceeded)
+        }
+        _ => TurnBoundary::Failed(AgentTurnFailureReasonV1::from_http_status(
+            error.pointer("/data/statusCode").and_then(Value::as_u64),
+        )),
+    }
 }
 
 pub(super) fn message_items(
@@ -107,7 +121,7 @@ pub(super) fn message_items(
             user,
             context,
             Some(id),
-            AgentTimelineLifecycleStateV1::TurnStarted,
+            TurnBoundary::Started,
             created,
         )?);
         // Dure already journals its user input before the provider effect.
@@ -178,24 +192,24 @@ pub(super) fn message_items(
         items.push(item(&key, Some(context), Some(part_id), body, at)?);
     }
     let completed = info.pointer("/time/completed").and_then(Value::as_i64);
-    let terminal = if info.get("error").is_some_and(|error| !error.is_null()) {
-        Some(AgentTimelineLifecycleStateV1::TurnFailed)
+    let end = if let Some(error) = info.get("error").filter(|error| !error.is_null()) {
+        Some(error_boundary(error))
     } else if completed.is_some()
         && matches!(
             info.get("finish").and_then(Value::as_str),
             Some("stop" | "length" | "content-filter")
         )
     {
-        Some(AgentTimelineLifecycleStateV1::TurnCompleted)
+        Some(TurnBoundary::Completed)
     } else {
         None
     };
-    if let Some(state) = terminal {
+    if let Some(end) = end {
         items.push(lifecycle(
             user,
             context,
             Some(id),
-            state,
+            end,
             completed.unwrap_or(created),
         )?);
         return Ok((items, Some(user.into())));

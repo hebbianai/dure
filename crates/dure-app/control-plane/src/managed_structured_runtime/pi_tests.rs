@@ -1,5 +1,6 @@
 use super::conformance_support::*;
 use super::*;
+use crate::timeline_bridge_test_support::{told_failure, turn_ends};
 use dure_app::*;
 use serde_json::json;
 use tokio::time::{Duration, timeout};
@@ -302,6 +303,54 @@ fn live_pi_opens_a_terminal_conversation_with_shell_commands_in_chat() {
                 Some("DURE_PI_SHELL_CONTEXT continue after the shell commands."),
                 "a Chat prompt follows the shell commands"
             );
+            manager.stop_binding(&binding, false).await.unwrap();
+        });
+}
+
+/// The ways a Pi turn ends, as the fixture model makes it: refused, refused
+/// once and then answered when Pi retries by itself, and stopped while the
+/// model holds its answer. Only the turn Pi gave up on is a failure the
+/// person is told of.
+#[test]
+#[ignore = "requires isolated actual Pi, deterministic model backend and Hmux fixture"]
+fn live_pi_tells_only_a_turn_it_gave_up_on_as_a_failure() {
+    let root = env_path("DURE_QA_PI_RUNTIME_ROOT").join("ends");
+    tests::owner_directory(&root);
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (store, service, manager) = fixture(
+                &root,
+                false,
+                ManagedProviderKind::Pi,
+                env_path("DURE_QA_PI_BIN"),
+            )
+            .await;
+            let agent = AgentIdV1::new("agent-pi-scale-0").unwrap();
+            let chat = settings("fixture/model-a", "low");
+            select_chat(&store, &agent, &chat).await;
+            let binding = manager
+                .open_runtime(open_request(&agent, None, &chat))
+                .await
+                .unwrap();
+            for (prompt, stop, end, told) in [
+                ("DURE_PI_REFUSED", false, "TurnFailed provider_error", true),
+                ("DURE_PI_RETRIED", false, "TurnCompleted", false),
+                ("DURE_PI_STOPPED", true, "TurnCanceled", false),
+            ] {
+                let page = end_turn(&manager, &service, &binding, prompt, stop).await;
+                assert_eq!(
+                    turn_ends(&page).last().map(String::as_str),
+                    Some(end),
+                    "{prompt}"
+                );
+                assert_eq!(told_failure(&page).is_some(), told, "{prompt}");
+            }
+            let ends = turn_ends(&page(&service, &binding).await);
+            println!("Pi turns ended: {ends:?}");
+            assert_eq!(ends.len(), 3, "each turn ends once");
             manager.stop_binding(&binding, false).await.unwrap();
         });
 }

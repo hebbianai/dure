@@ -4,6 +4,7 @@ use serde_json::json;
 use tokio::time::{Duration, timeout};
 
 use super::conformance_support::*;
+use crate::timeline_bridge_test_support::{told_failure, turn_ends};
 
 #[test]
 #[ignore = "requires isolated OpenCode, fake LLM, and actual Hmux conformance fixture"]
@@ -335,27 +336,7 @@ fn live_opencode_opens_a_long_terminal_conversation_in_chat() {
         let session = SessionId::parse("ses_dure_terminal_history").unwrap();
         record_terminal_conversation(&root.join("workspace-0"), &session, 200).await;
         let agent_id = AgentIdV1::new("agent-opencode-scale-0").unwrap();
-        let settings = ProviderTurnSettings::new(
-            ProviderPermissionModeV1::Default,
-            Some(AgentSpawnModelSelectionV1::parse("fixture/fixture-model").unwrap()),
-            Some(AgentSpawnEffortSelectionV1::parse("low").unwrap()),
-        );
-        store
-            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
-                schema_version: 1,
-                agent_id: agent_id.clone(),
-                provider_id: ProviderIdV1::new("opencode").unwrap(),
-                interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-                execution_profile: AgentExecutionProfileV1::ProviderDefault,
-                permission_mode: settings.permission_mode.clone(),
-                model: settings.model.clone(),
-                effort: settings.effort.clone(),
-                revision: 1,
-                selected_by_operation_id: None,
-                updated_at_ms: 4,
-            })
-            .await
-            .unwrap();
+        let settings = select_chat(&store, &agent_id).await;
 
         let binding = manager
             .open_runtime(open_request(
@@ -447,6 +428,110 @@ fn live_opencode_opens_a_long_terminal_conversation_in_chat() {
 /// `scripts/qa/opencode-provider-conformance.mjs` asks for the same file.
 const LARGE_READ_BYTES: usize = 52_000_000;
 
+/// The ways an OpenCode turn ends, as the fixture model makes it: refused,
+/// refused once and then answered when OpenCode retries by itself, stopped
+/// while the model holds its answer, and over the model's context, after which
+/// OpenCode compacts the conversation and goes on. Only the refused turn is a
+/// failure the person is told of.
+#[test]
+#[ignore = "requires isolated OpenCode, fake LLM, and actual Hmux conformance fixture"]
+fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
+    let root =
+        PathBuf::from(std::env::var_os("DURE_QA_OPENCODE_RUNTIME_ROOT").unwrap()).join("ends");
+    tests::owner_directory(&root);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (store, service, manager) = fixture(
+            &root,
+            false,
+            ManagedProviderKind::OpenCode,
+            env_path("DURE_QA_OPENCODE_BIN"),
+        )
+        .await;
+        let agent = AgentIdV1::new("agent-opencode-scale-0").unwrap();
+        let chat = select_chat(&store, &agent).await;
+        let binding = manager
+            .open_runtime(open_request(&agent, None, &chat))
+            .await
+            .unwrap();
+        for (prompt, stop, end, told) in [
+            (
+                "DURE_QA_REFUSED",
+                false,
+                "TurnFailed authentication_failed",
+                true,
+            ),
+            ("DURE_QA_RETRIED", false, "TurnCompleted", false),
+            ("DURE_QA_STOPPED", true, "TurnCanceled", false),
+        ] {
+            let page = end_turn(&manager, &service, &binding, prompt, stop).await;
+            assert_eq!(
+                turn_ends(&page).last().map(String::as_str),
+                Some(end),
+                "{prompt}"
+            );
+            assert_eq!(told_failure(&page).is_some(), told, "{prompt}");
+        }
+        let ends = turn_ends(&page(&service, &binding).await);
+        println!("OpenCode turns ended: {ends:?}");
+        assert_eq!(ends.len(), 3, "each turn ends once");
+
+        let page = end_turn(&manager, &service, &binding, "DURE_QA_OVERFLOW", false).await;
+        assert!(told_failure(&page).is_none(), "OpenCode goes on by itself");
+        // The compaction and the turn that continues after it.
+        timeout(Duration::from_secs(20), async {
+            loop {
+                let page = conformance_support::page(&service, &binding).await;
+                assert!(told_failure(&page).is_none(), "OpenCode goes on by itself");
+                let ends = turn_ends(&page);
+                if ends.len() == 6 {
+                    break assert_eq!(
+                        ends[3..],
+                        [
+                            "TurnFailed context_window_exceeded",
+                            "TurnCompleted",
+                            "TurnCompleted"
+                        ]
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("OpenCode compacts the conversation and goes on");
+        manager.stop_binding(&binding, false).await.unwrap();
+    });
+}
+
+/// Selects Chat on the fixture model for the fixture's Agent.
+async fn select_chat(store: &SqliteDomainStore, agent_id: &AgentIdV1) -> ProviderTurnSettings {
+    let settings = ProviderTurnSettings::new(
+        ProviderPermissionModeV1::Default,
+        Some(AgentSpawnModelSelectionV1::parse("fixture/fixture-model").unwrap()),
+        Some(AgentSpawnEffortSelectionV1::parse("low").unwrap()),
+    );
+    store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+            provider_id: ProviderIdV1::new("opencode").unwrap(),
+            interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: settings.permission_mode.clone(),
+            model: settings.model.clone(),
+            effort: settings.effort.clone(),
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 4,
+        })
+        .await
+        .unwrap();
+    settings
+}
+
 /// A Terminal Agent's OpenCode conversation in which the model read a large
 /// PDF moves into Chat, and the model reads it again during a Chat turn.
 #[test]
@@ -484,27 +569,7 @@ fn live_opencode_reads_a_large_file_in_the_terminal_and_in_chat() {
         .await;
         server.kill().await.unwrap();
         let agent_id = AgentIdV1::new("agent-opencode-scale-0").unwrap();
-        let settings = ProviderTurnSettings::new(
-            ProviderPermissionModeV1::Default,
-            Some(AgentSpawnModelSelectionV1::parse("fixture/fixture-model").unwrap()),
-            Some(AgentSpawnEffortSelectionV1::parse("low").unwrap()),
-        );
-        store
-            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
-                schema_version: 1,
-                agent_id: agent_id.clone(),
-                provider_id: ProviderIdV1::new("opencode").unwrap(),
-                interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-                execution_profile: AgentExecutionProfileV1::ProviderDefault,
-                permission_mode: settings.permission_mode.clone(),
-                model: settings.model.clone(),
-                effort: settings.effort.clone(),
-                revision: 1,
-                selected_by_operation_id: None,
-                updated_at_ms: 4,
-            })
-            .await
-            .unwrap();
+        let settings = select_chat(&store, &agent_id).await;
         let reads = |page: &AgentTimelinePageV1| {
             page.rows
                 .iter()

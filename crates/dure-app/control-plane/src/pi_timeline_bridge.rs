@@ -17,6 +17,7 @@ use crate::pi_session_client::{Entries, HistoryWindowBounds, PiSessionClient};
 use crate::provider_timeline_journal::{
     ProviderTimelineJournal, evidence_value, now_ms, protocol_error, store_error,
 };
+use crate::provider_turn_boundary::TurnBoundary;
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
@@ -223,7 +224,7 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
         } else if !materialized && self.established.load(Ordering::SeqCst) {
             return Err(protocol_error("Pi lost its persisted conversation"));
         }
-        let mut history = project(&entries, &projection.anchors)?;
+        let mut history = project(&entries, &projection.anchors, !state.busy())?;
         let meets_timeline = self.journal.holds_any(&history.items).await;
         let items = history.take_items(meets_timeline, projection.holds_turns)?;
         projection.holds_turns |= items.iter().any(|item| item.turn_id.is_some());
@@ -264,9 +265,9 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
                             projection.anchors.remove(&active.client_message_id);
                         }
                         let end = if has_message || status["status"] == "rejected" {
-                            AgentTimelineLifecycleStateV1::TurnFailed
+                            TurnBoundary::Failed(AgentTurnFailureReasonV1::ProviderError)
                         } else {
-                            AgentTimelineLifecycleStateV1::TurnCompleted
+                            TurnBoundary::Completed
                         };
                         self.journal
                             .append_once(vec![lifecycle(&active, end, now_ms()?)?])
@@ -496,3 +497,6 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -80,26 +80,73 @@ pub(super) async fn wait_completed(
     binding: &AgentInteractionBindingV1,
     turn: &AgentTurnIdV1,
 ) {
+    wait_for_boundary(service, binding, turn, |state| {
+        *state == AgentTimelineLifecycleStateV1::TurnCompleted
+    })
+    .await;
+}
+
+/// The timeline once it holds a boundary of `turn` that is `expected`.
+async fn wait_for_boundary(
+    service: &AgentConversationService<SqliteDomainStore>,
+    binding: &AgentInteractionBindingV1,
+    turn: &AgentTurnIdV1,
+    expected: fn(&AgentTimelineLifecycleStateV1) -> bool,
+) -> AgentTimelinePageV1 {
     timeout(Duration::from_secs(20), async {
         loop {
             let page = page(service, binding).await;
             if page.rows.iter().any(|row| {
                 row.item.turn_id.as_ref() == Some(turn)
                     && matches!(
-                        row.item.body,
-                        AgentTimelineItemBodyV1::Lifecycle {
-                            state: AgentTimelineLifecycleStateV1::TurnCompleted,
-                            ..
-                        }
+                        &row.item.body,
+                        AgentTimelineItemBodyV1::Lifecycle { state, .. } if expected(state)
                     )
             }) {
-                break;
+                break page;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
-    .unwrap();
+    .unwrap()
+}
+
+/// Sends `prompt` in Chat, whose turn the provider fails, retries or never
+/// answers by itself, and returns the timeline once the turn ended. A turn to
+/// `stop` is interrupted as soon as the provider runs it.
+pub(super) async fn end_turn(
+    manager: &Manager,
+    service: &AgentConversationService<SqliteDomainStore>,
+    binding: &AgentInteractionBindingV1,
+    prompt: &str,
+    stop: bool,
+) -> AgentTimelinePageV1 {
+    let bridge = bridge(manager, binding).await;
+    let intent = turn_intent(binding, prompt, prompt);
+    service.start_turn(bridge.as_ref(), &intent).await.unwrap();
+    if stop {
+        let request = AgentInterruptTurnRequestV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: intent.turn_id.clone(),
+            client_message_id: intent.client_message_id.clone(),
+            interrupt_request_id: format!("stop-{prompt}"),
+            requested_at_ms: now_ms().unwrap(),
+        };
+        timeout(Duration::from_secs(20), async {
+            while bridge.interrupt_turn(binding, &request).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the provider runs the turn until it is stopped");
+    }
+    wait_for_boundary(service, binding, &intent.turn_id, |state| {
+        *state != AgentTimelineLifecycleStateV1::TurnStarted
+    })
+    .await
 }
 
 pub(super) async fn admit(

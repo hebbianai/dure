@@ -657,91 +657,17 @@ fn now_ms() -> Result<i64, AgentProviderCommandErrorV1> {
 
 #[cfg(test)]
 mod tests {
-    use dure_app::{
-        AgentExecutionProfileV1, AgentIdV1, AgentInteractionSessionIdV1,
-        AgentProviderRuntimeFenceV1, AgentRecordV1, AgentTimelineCursorV1, AgentTimelineEpochV1,
-        DomainStore, ProjectIdV1, ProjectRecordV1, ProviderIdV1, ProviderPermissionModeV1,
-        WorkspaceIdV1, WorkspaceRecordV1,
-    };
+    use dure_app::{AgentTimelineCursorV1, AgentTimelineEpochV1, ProviderPermissionModeV1};
     use futures_util::{SinkExt, StreamExt};
-    use tempfile::TempDir;
     use tokio::net::UnixListener;
     use tokio_tungstenite::{accept_async, tungstenite::Message};
 
     use super::*;
-
-    async fn conversation_fixture() -> (
-        TempDir,
-        Arc<AgentConversationService<crate::SqliteDomainStore>>,
-        AgentInteractionBindingV1,
-    ) {
-        let temporary = TempDir::new().unwrap();
-        let store = Arc::new(
-            crate::SqliteDomainStore::open(temporary.path().join("domain.sqlite"))
-                .await
-                .unwrap(),
-        );
-        let project_id = ProjectIdV1::new("project-history").unwrap();
-        let workspace_id = WorkspaceIdV1::new("workspace-history").unwrap();
-        let agent_id = AgentIdV1::new("agent-history").unwrap();
-        store
-            .upsert_project(&ProjectRecordV1 {
-                project_id: project_id.clone(),
-                root_path: temporary.path().to_string_lossy().into_owned(),
-                display_name: "History".into(),
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            })
-            .await
-            .unwrap();
-        store
-            .upsert_workspace(&WorkspaceRecordV1 {
-                workspace_id: workspace_id.clone(),
-                project_id,
-                root_path: temporary.path().to_string_lossy().into_owned(),
-                base_commit_sha: None,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            })
-            .await
-            .unwrap();
-        store
-            .upsert_agent(&AgentRecordV1 {
-                agent_id: agent_id.clone(),
-                workspace_id,
-                provider_id: ProviderIdV1::new("codex").unwrap(),
-                display_name: "History".into(),
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            })
-            .await
-            .unwrap();
-        let binding = AgentInteractionBindingV1 {
-            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: AgentInteractionSessionIdV1::new("interaction-history")
-                .unwrap(),
-            agent_id,
-            provider_id: ProviderIdV1::new("codex").unwrap(),
-            execution_profile: AgentExecutionProfileV1::ProviderDefault,
-            provider_conversation_ref: Some("thread-history".into()),
-            runtime: AgentProviderRuntimeFenceV1 {
-                runtime_generation: "runtime-history".into(),
-                provider_epoch: "provider-history".into(),
-            },
-            timeline_epoch: AgentTimelineEpochV1::new("timeline-history").unwrap(),
-            binding_revision: 1,
-            history_complete: false,
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        };
-        let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
-        service.create(&binding).await.unwrap();
-        (temporary, service, binding)
-    }
+    use crate::timeline_bridge_test_support::{conversation_fixture, newest_page};
 
     #[tokio::test]
     async fn large_history_and_runtime_catalog_commit_through_the_bounded_event_contract() {
-        let (temporary, service, binding) = conversation_fixture().await;
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let socket_path = temporary.path().join("app.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
         let server = tokio::spawn(async move {
@@ -979,19 +905,7 @@ mod tests {
         service: &AgentConversationService<crate::SqliteDomainStore>,
         binding: &AgentInteractionBindingV1,
     ) -> Vec<AgentTimelineRowV1> {
-        let read = service
-            .read(&AgentTimelineReadRequestV1 {
-                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                interaction_session_id: binding.interaction_session_id.clone(),
-                direction: AgentTimelineReadDirectionV1::Tail,
-                cursor: None,
-                limit: MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
-            })
-            .await
-            .unwrap();
-        let AgentTimelineReadV1::Page { page } = read else {
-            panic!("history timeline reset unexpectedly");
-        };
+        let page = newest_page(service, binding).await;
         assert!(!page.has_more);
         page.rows
     }
@@ -1019,7 +933,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_long_paged_thread_seeds_its_newest_turns_behind_a_history_boundary() {
-        let (temporary, service, binding) = conversation_fixture().await;
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let socket_path = temporary.path().join("app.sock");
         let (server, mut requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
@@ -1107,7 +1021,7 @@ mod tests {
     /// turn before the window: every turn shows once, in order.
     #[tokio::test]
     async fn a_windowed_thread_starts_its_history_where_its_oldest_turn_starts_in_the_rollout() {
-        let (temporary, service, binding) = conversation_fixture().await;
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let home = temporary.path().join("codex-home");
         let starts = rollout_home(&home, 1..=5);
         let socket_path = temporary.path().join("app.sock");
@@ -1165,7 +1079,7 @@ mod tests {
     /// boundary that only says older turns precede it.
     #[tokio::test]
     async fn a_window_without_its_turn_in_the_rollout_stays_unplaced() {
-        let (temporary, service, binding) = conversation_fixture().await;
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let home = temporary.path().join("codex-home");
         // The rollout starts after the window's oldest turn.
         rollout_home(&home, 3..=5);
@@ -1190,7 +1104,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_paged_thread_read_to_its_start_seeds_its_whole_history() {
-        let (temporary, service, binding) = conversation_fixture().await;
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let socket_path = temporary.path().join("app.sock");
         let (server, mut requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
@@ -1211,7 +1125,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_empty_paged_thread_seeds_nothing() {
-        let (temporary, service, binding) = conversation_fixture().await;
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let socket_path = temporary.path().join("app.sock");
         let (server, mut requests) = paged_thread_server(&socket_path, &[(None, &[], None)]);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
@@ -1237,7 +1151,7 @@ mod tests {
 
     #[tokio::test]
     async fn paging_back_stops_at_turns_the_timeline_already_holds() {
-        let (temporary, service, binding) = conversation_fixture().await;
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let socket_path = temporary.path().join("app.sock");
         let (server, mut requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
@@ -1293,7 +1207,7 @@ mod tests {
     /// has read it to its start, so automatic turns and recovery admit it.
     #[tokio::test]
     async fn a_thread_read_to_its_start_completes_the_moved_history() {
-        let (temporary, service, binding) = conversation_fixture().await;
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         assert!(!binding.history_complete);
         let socket_path = temporary.path().join("app.sock");
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
@@ -1311,7 +1225,7 @@ mod tests {
     /// the turns between out, so the history is no longer complete.
     #[tokio::test]
     async fn a_window_after_held_history_leaves_the_history_incomplete() {
-        let (temporary, service, binding) = conversation_fixture().await;
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let socket_path = temporary.path().join("app.sock");
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
@@ -1391,7 +1305,7 @@ mod tests {
     /// never the window's start back over the held turns.
     #[tokio::test]
     async fn a_window_after_held_turns_places_the_gap_between_them() {
-        let (temporary, service, binding) = conversation_fixture().await;
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let home = temporary.path().join("codex-home");
         let starts = rollout_home(&home, 1..=5);
         let socket_path = temporary.path().join("app.sock");
@@ -1438,7 +1352,7 @@ mod tests {
     /// it, where the Terminal's turns begin.
     #[tokio::test]
     async fn a_chat_turn_keeps_its_provider_turn_for_the_gap_after_it() {
-        let (temporary, service, binding) = conversation_fixture().await;
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let home = temporary.path().join("codex-home");
         let starts = rollout_home(&home, 1..=5);
         let socket_path = temporary.path().join("app.sock");
@@ -1523,7 +1437,7 @@ mod tests {
     /// turn starts without that reading.
     #[tokio::test]
     async fn a_limited_turn_keeps_the_reset_of_the_window_reported_full() {
-        let (temporary, service, binding) = conversation_fixture().await;
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let socket_path = temporary.path().join("app.sock");
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
@@ -1619,7 +1533,7 @@ mod tests {
     /// at no place rather than paging over held turns.
     #[tokio::test]
     async fn held_turns_that_do_not_name_their_provider_turn_keep_the_gap_unplaced() {
-        let (temporary, service, binding) = conversation_fixture().await;
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let home = temporary.path().join("codex-home");
         rollout_home(&home, 1..=5);
         let socket_path = temporary.path().join("app.sock");
@@ -1677,7 +1591,7 @@ mod tests {
 
     #[tokio::test]
     async fn steering_targets_the_active_provider_turn_without_replacing_its_identity() {
-        let (temporary, service, binding) = conversation_fixture().await;
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let socket_path = temporary.path().join("app.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
         let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
