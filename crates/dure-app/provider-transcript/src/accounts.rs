@@ -6,57 +6,25 @@
 //! process asking — the desktop, or `hmux mobile-gateway` on a server — is
 //! not told which one. The conversation id is the provider's own, so the
 //! exact conversation is looked for in the default root and in each of the
-//! provider's profiles under `<home>/.dure/accounts`, and the most recently
-//! written copy is read.
+//! provider's profiles, and the most recently written copy is read. Which
+//! profiles a caller trusts is its own input: the gateway lists them with
+//! [`account_profile_directories`], the desktop with the trust boundary its
+//! managed launches use.
 
 use crate::{
-    ConversationTurnRole, ProviderConversationTranscript, claude_turn, codex_turn,
-    find_claude_conversation, find_codex_conversation, find_pi_conversation, mtime, safe_id,
-    transcript_from_file,
+    ProviderConversationTranscript, TranscriptRoots, find_claude_conversation,
+    find_codex_conversation, find_pi_conversation, mtime, safe_id, transcript_from_file,
+    turn_parser,
 };
-use serde_json::Value;
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The most entries of the account root one lookup looks through, and the
-/// most profiles of one provider it searches.
-const MAX_ACCOUNT_ROOT_ENTRIES: usize = 256;
-const MAX_ACCOUNT_PROFILES: usize = 32;
-
-/// The provider's own default conversation roots for one user.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProviderStateRoots {
-    pub claude_projects: PathBuf,
-    pub codex_sessions: PathBuf,
-    /// Where Pi keeps its sessions, when the asker reads Pi's. Pi has no
-    /// account profiles: its sessions are where it keeps them.
-    pub pi_sessions: Option<PathBuf>,
-}
-
-impl ProviderStateRoots {
-    /// The roots the providers themselves would use: `CLAUDE_CONFIG_DIR` or
-    /// `~/.claude`, and `CODEX_HOME` or `~/.codex`. An empty override is no
-    /// override, as for the providers.
-    #[must_use]
-    pub fn resolve(
-        home: &Path,
-        claude_config_dir: Option<OsString>,
-        codex_home: Option<OsString>,
-    ) -> Self {
-        let root = |value: Option<OsString>, default: &str| {
-            value
-                .filter(|value| !value.is_empty())
-                .map_or_else(|| home.join(default), PathBuf::from)
-        };
-        Self {
-            claude_projects: root(claude_config_dir, ".claude").join("projects"),
-            codex_sessions: root(codex_home, ".codex").join("sessions"),
-            pi_sessions: None,
-        }
-    }
-}
+/// most profiles of one provider it searches, for every caller that lists
+/// the profiles.
+pub const MAX_ACCOUNT_ROOT_ENTRIES: usize = 256;
+pub const MAX_ACCOUNT_PROFILES: usize = 32;
 
 /// The provider's account profile directories a managed launch would accept:
 /// `<home>/.dure/accounts/<provider>-*`, each a real directory, as are the
@@ -104,36 +72,26 @@ pub fn account_profile_directories(
 /// Read one exact conversation from the most recently written copy across the
 /// default roots and `profiles`.
 pub fn read_newest(
-    roots: &ProviderStateRoots,
+    roots: &TranscriptRoots,
     profiles: &[PathBuf],
     provider: &str,
     conversation_id: &str,
 ) -> Result<ProviderConversationTranscript, String> {
-    let parse: fn(&Value) -> Option<(ConversationTurnRole, String)> = match provider {
-        "claude" => claude_turn,
-        "codex" => codex_turn,
-        _ => return Err("provider transcript export is unsupported".to_string()),
-    };
+    let parse = turn_parser(provider)
+        .ok_or_else(|| "provider transcript export is unsupported".to_string())?;
     let path = newest_conversation_file(roots, profiles, provider, conversation_id)?;
     transcript_from_file(&path, provider, conversation_id, parse)
 }
 
 /// The most recently written file of an exact conversation. A directory a
 /// profile link resolves to that was already searched is not searched again.
-/// Pi's sessions are searched only when `roots` names where they are.
+/// Pi has no account profiles: its sessions are where it keeps them.
 pub fn newest_conversation_file(
-    roots: &ProviderStateRoots,
+    roots: &TranscriptRoots,
     profiles: &[PathBuf],
     provider: &str,
     conversation_id: &str,
 ) -> Result<PathBuf, String> {
-    let pi_sessions = roots.pi_sessions.as_ref().filter(|_| provider == "pi");
-    if !matches!(provider, "claude" | "codex") && pi_sessions.is_none() {
-        return Err("provider transcript export is unsupported".to_string());
-    }
-    if !safe_id(conversation_id) {
-        return Err("provider conversation id is invalid".to_string());
-    }
     let directories: Vec<PathBuf> = match provider {
         "claude" => std::iter::once(roots.claude_projects.clone())
             .chain(profiles.iter().map(|profile| profile.join("projects")))
@@ -150,8 +108,12 @@ pub fn newest_conversation_file(
                 }))
                 .collect()
         }
-        _ => pi_sessions.into_iter().cloned().collect(),
+        "pi" => vec![roots.pi_sessions.clone()],
+        _ => return Err("provider transcript export is unsupported".to_string()),
     };
+    if !safe_id(conversation_id) {
+        return Err("provider conversation id is invalid".to_string());
+    }
     let mut searched = HashSet::new();
     let mut newest: Option<(u64, PathBuf)> = None;
     for directory in directories {
@@ -169,12 +131,13 @@ pub fn newest_conversation_file(
             }
             _ => find_codex_conversation(&canonical, conversation_id, 0, &mut 0),
         };
-        if found.as_ref().is_some_and(|(modified, _)| {
-            newest
+        if let Some((modified, path)) = found {
+            if newest
                 .as_ref()
-                .is_none_or(|(current, _)| modified > current)
-        }) {
-            newest = found;
+                .is_none_or(|(current, _)| modified > *current)
+            {
+                newest = Some((modified, path));
+            }
         }
     }
     newest

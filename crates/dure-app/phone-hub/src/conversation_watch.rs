@@ -247,10 +247,9 @@ mod tests {
     fn an_agent_without_a_conversation_has_nothing_to_follow() {
         let observed = ObservedAgent::from_host("terminal-1", None, None);
         let nowhere = TranscriptLocations {
-            roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+            roots: dure_provider_profile::transcript::TranscriptRoots::resolve(
                 std::path::Path::new("/nonexistent-home"),
-                None,
-                None,
+                |_| None,
             ),
             home: None,
         };

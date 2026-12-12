@@ -1,5 +1,4 @@
 use hebbian_bounded_process::{self as bounded_process, CommandSpec};
-use dure_provider_profile::transcript::claude_project_key;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,6 +9,9 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
+use dure_provider_profile::transcript::{
+    claude_project_key, codex_user_text, provider_context_injection, safe_id, text_content,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::login_shell::resolve_login_shell;
@@ -18,9 +20,12 @@ use crate::shell_words;
 mod claude_session_title;
 mod codex_rollout_files;
 mod codex_thread_index;
+#[cfg(all(test, unix))]
+mod picker_parity_tests;
 pub(crate) mod presentation_metadata;
 mod recent_sessions;
 pub(crate) mod remote_presentation_metadata;
+mod remote_provider_rules;
 mod stamped_cache;
 pub(crate) mod transcript_follow;
 pub use recent_sessions::{
@@ -157,79 +162,18 @@ fn list_claude_from_root(cwd: &str, root: &Path) -> Vec<Conversation> {
     out
 }
 
-fn codex_content_text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) if !text.trim().is_empty() => Some(text.clone()),
-        Value::Array(parts) => {
-            let text = parts
-                .iter()
-                .filter(|part| {
-                    matches!(
-                        part.get("type").and_then(Value::as_str),
-                        Some("input_text" | "text")
-                    )
-                })
-                .filter_map(|part| part.get("text").and_then(Value::as_str))
-                .collect::<String>();
-            (!text.trim().is_empty()).then_some(text)
-        }
-        _ => None,
-    }
-}
-
-/// Codex rollouts contain startup context in user-role records. Those records
-/// configure the client and are not a conversation title.
-fn codex_context_injection(text: &str) -> bool {
-    let text = text.trim_start();
-    [
-        "# AGENTS.md instructions for ",
-        "<environment_context>",
-        "<INSTRUCTIONS>",
-        "<permissions instructions>",
-        "<collaboration_mode>",
-        "<apps_instructions>",
-        "<plugins_instructions>",
-        "<skills_instructions>",
-    ]
-    .iter()
-    .any(|prefix| text.starts_with(prefix))
-}
-
-fn codex_user_text(record: &Value) -> Option<String> {
-    let payload = record.get("payload").unwrap_or(record);
-    if payload.get("type").and_then(Value::as_str) == Some("user_message") {
-        return payload
-            .get("message")
-            .and_then(Value::as_str)
-            .filter(|text| !text.trim().is_empty())
-            .map(str::to_string);
-    }
-    if payload.get("type").and_then(Value::as_str) == Some("message")
-        && payload.get("role").and_then(Value::as_str) == Some("user")
-    {
-        return payload.get("content").and_then(codex_content_text);
-    }
-    None
-}
-
-fn latest_title_codex(content: &str) -> Option<String> {
-    let mut latest = None;
-    for record in content
+/// The person's latest message in a Codex rollout, as a title: Codex's own
+/// context in user records is left out.
+fn latest_codex_title(content: &str) -> Option<String> {
+    content
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-    {
-        let Some(text) = codex_user_text(&record) else {
-            continue;
-        };
-        if codex_context_injection(&text) {
-            continue;
-        }
-        let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !title.is_empty() {
-            latest = Some(clip(&title));
-        }
-    }
-    latest
+        .filter_map(|value| codex_user_text(&value))
+        .filter(|text| !provider_context_injection(text))
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|text| !text.is_empty())
+        .map(|text| clip(&text))
+        .next_back()
 }
 
 /// 파일 끝쪽 max_bytes를 읽는다. 경계에서 잘린 앞부분의 불완전한 줄 하나는
@@ -294,8 +238,8 @@ fn collect_codex(dir: &Path, cwd: &str, out: &mut Vec<(Conversation, Option<Stri
                 // 보면 며칠 전 첫 질문이 제목이 된다. 꼬리에 사용자 발화가
                 // 없으면(짧은 파일은 꼬리=전체) 접두로 물러난다.
                 title: read_bounded_text_suffix(&p, MAX_SESSION_FILE_BYTES)
-                    .and_then(|tail| latest_title_codex(&tail))
-                    .or_else(|| latest_title_codex(&content))
+                    .and_then(|tail| latest_codex_title(&tail))
+                    .or_else(|| latest_codex_title(&content))
                     .unwrap_or_else(|| "Codex session".to_string()),
                 mtime: mtime_secs(&e),
             },
@@ -329,14 +273,6 @@ fn same_path(left: &Path, right: &Path) -> bool {
         return false;
     }
     canonical_path(left) == canonical_path(right)
-}
-
-fn safe_conversation_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "._:+-".contains(character))
 }
 
 pub(crate) fn exact_uuid_identity(value: &str) -> bool {
@@ -442,32 +378,10 @@ fn gemini_project_directories(cwd: &Path, root: &Path) -> Vec<PathBuf> {
     directories
 }
 
-fn text_content(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) if !text.trim().is_empty() => Some(text.clone()),
-        Value::Array(parts) => {
-            let joined = parts
-                .iter()
-                .filter_map(|part| {
-                    part.get("text")
-                        .and_then(Value::as_str)
-                        .or_else(|| part.as_str())
-                })
-                .collect::<String>();
-            (!joined.trim().is_empty()).then_some(joined)
-        }
-        Value::Object(object) => object
-            .get("text")
-            .and_then(Value::as_str)
-            .filter(|text| !text.trim().is_empty())
-            .map(str::to_string),
-        _ => None,
-    }
-}
-
+/// The person's first message in a Gemini chat record or session.
 fn gemini_user_title(value: &Value) -> Option<String> {
     if value.get("type").and_then(Value::as_str) == Some("user") {
-        return value.get("content").and_then(text_content).map(|text| clip(&text));
+        return value.get("content").and_then(text_content);
     }
     value
         .get("messages")
@@ -500,7 +414,7 @@ fn gemini_session(path: &Path) -> Option<Conversation> {
                 subagent = true;
             }
             if title.is_none() {
-                title = gemini_user_title(&record);
+                title = gemini_user_title(&record).map(|text| clip(&text));
             }
         }
     } else {
@@ -510,9 +424,9 @@ fn gemini_session(path: &Path) -> Option<Conversation> {
             .and_then(Value::as_str)
             .map(str::to_string);
         subagent = record.get("kind").and_then(Value::as_str) == Some("subagent");
-        title = gemini_user_title(&record);
+        title = gemini_user_title(&record).map(|text| clip(&text));
     }
-    let session_id = session_id.filter(|id| safe_conversation_id(id))?;
+    let session_id = session_id.filter(|id| safe_id(id))?;
     if subagent {
         return None;
     }
@@ -567,18 +481,7 @@ pub fn list_gemini(cwd: &str) -> Vec<Conversation> {
 }
 
 fn pi_sessions_root() -> PathBuf {
-    if let Some(root) =
-        std::env::var_os("PI_CODING_AGENT_SESSION_DIR").filter(|value| !value.is_empty())
-    {
-        return PathBuf::from(root);
-    }
-    let agent_root = std::env::var_os("PI_CODING_AGENT_DIR")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".pi/agent")
-        });
-    agent_root.join("sessions")
+    transcript_locations().roots.pi_sessions
 }
 
 fn pi_project_directory_name(cwd: &Path) -> String {
@@ -609,7 +512,7 @@ fn pi_session(path: &Path, cwd: &Path) -> Option<Conversation> {
     }
     let id = header.get("id").and_then(Value::as_str)?;
     let owner = header.get("cwd").and_then(Value::as_str)?;
-    if !safe_conversation_id(id) || !same_path(Path::new(owner), cwd) {
+    if !safe_id(id) || !same_path(Path::new(owner), cwd) {
         return None;
     }
 
@@ -720,10 +623,7 @@ fn grok_session(path: &Path, cwd: &Path) -> Option<Conversation> {
     let record = serde_json::from_str::<Value>(&content).ok()?;
     let id = record.pointer("/info/id").and_then(Value::as_str)?;
     let owner = record.pointer("/info/cwd").and_then(Value::as_str)?;
-    if !safe_conversation_id(id)
-        || !exact_uuid_identity(id)
-        || !same_path(Path::new(owner), cwd)
-    {
+    if !safe_id(id) || !exact_uuid_identity(id) || !same_path(Path::new(owner), cwd) {
         return None;
     }
     let hidden = record
@@ -813,7 +713,7 @@ fn parse_opencode_sessions(cwd: &Path, output: &[u8]) -> Vec<Conversation> {
         .filter_map(|record| {
             let id = record.get("id").and_then(Value::as_str)?;
             let directory = record.get("directory").and_then(Value::as_str)?;
-            if !safe_conversation_id(id) || !same_path(Path::new(directory), cwd) {
+            if !safe_id(id) || !same_path(Path::new(directory), cwd) {
                 return None;
             }
             let title = record
@@ -936,6 +836,7 @@ const REMOTE_LIST_SCRIPT: &str = r##"import glob,hashlib,itertools,json,os,re,su
 cwd=sys.argv[1]; prov=sys.argv[2]; home=os.path.expanduser("~"); profile=sys.argv[3] or None; claude_project=sys.argv[4]; out=[]
 profile_root=os.path.join(home,profile) if profile else None
 limit=1024*1024; safe_id=re.compile(r"^[A-Za-z0-9._:+-]{1,256}$")
+CODEX_TEXT_PARTS=__CODEX_TEXT_PARTS__; CODEX_CONTEXT_PREFIXES=__CODEX_CONTEXT_PREFIXES__
 def clip(value): return str(value).strip()[:64]
 def same(left,right):
   return isinstance(left,str) and isinstance(right,str) and bool(left) and bool(right) and os.path.realpath(left)==os.path.realpath(right)
@@ -949,12 +850,11 @@ def text(value):
 def codex_content_text(value):
   if isinstance(value,str): return value if value.strip() else None
   if isinstance(value,list):
-    joined="".join(part.get("text","") for part in value if isinstance(part,dict) and part.get("type") in ("input_text","text") and isinstance(part.get("text"),str))
+    joined="".join(part.get("text","") for part in value if isinstance(part,dict) and part.get("type") in CODEX_TEXT_PARTS and isinstance(part.get("text"),str))
     return joined if joined.strip() else None
   return None
 def codex_context_injection(value):
-  stripped=value.lstrip()
-  return stripped.startswith(("# AGENTS.md instructions for ","<environment_context>","<INSTRUCTIONS>","<permissions instructions>","<collaboration_mode>","<apps_instructions>","<plugins_instructions>","<skills_instructions>"))
+  return value.lstrip().startswith(CODEX_CONTEXT_PREFIXES)
 def codex_user_text(value):
   if not isinstance(value,dict): return None
   payload=value.get("payload",value)
@@ -1141,7 +1041,9 @@ pub fn remote_list_command(
     )?;
     Ok(format!(
         "python3 -c {} {} {} {} {} 2>/dev/null || echo '[]'",
-        shell_words::quote(REMOTE_LIST_SCRIPT),
+        shell_words::quote(&remote_provider_rules::with_provider_rules(
+            REMOTE_LIST_SCRIPT
+        )),
         shell_words::quote(cwd),
         shell_words::quote(provider),
         shell_words::quote(credential_profile_directory.unwrap_or_default()),
@@ -1500,12 +1402,12 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
         .join("\n");
 
         assert_eq!(
-            latest_title_codex(&content).as_deref(),
+            latest_codex_title(&content).as_deref(),
             Some("Resume conversation without replacing the live pane")
         );
         // 주입 컨텍스트뿐이면 제목이 없다 — 호출부가 "codex 세션"으로 물러난다.
         assert_eq!(
-            latest_title_codex(
+            latest_codex_title(
                 &serde_json::json!({
                     "type": "event_msg",
                     "payload": {
@@ -1524,74 +1426,7 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
         ]
         .map(|v| v.to_string())
         .join("\n");
-        assert_eq!(latest_title_codex(&two).as_deref(), Some("최근 질문"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn remote_codex_title_filter_matches_the_local_adapter() {
-        let temporary = tempfile::tempdir().unwrap();
-        let cwd = temporary.path().join("workspace");
-        let sessions = temporary.path().join(".codex/sessions/2026/07/30");
-        fs::create_dir_all(&cwd).unwrap();
-        fs::create_dir_all(&sessions).unwrap();
-        let rollout = sessions.join("rollout-conversation-1.jsonl");
-        fs::write(
-            &rollout,
-            [
-                serde_json::json!({
-                    "type": "session_meta",
-                    "payload": {"id": "conversation-1", "cwd": cwd},
-                }),
-                serde_json::json!({
-                    "type": "response_item",
-                    "payload": {
-                        "type": "message",
-                        "role": "user",
-                        "content": [{"type": "input_text", "text": "# AGENTS.md instructions for /workspace"}],
-                    },
-                }),
-                serde_json::json!({
-                    "type": "response_item",
-                    "payload": {
-                        "type": "message",
-                        "role": "developer",
-                        "content": [{"type": "input_text", "text": "developer text must stay hidden"}],
-                    },
-                }),
-                serde_json::json!({
-                    "type": "response_item",
-                    "payload": {
-                        "type": "message",
-                        "role": "user",
-                        "content": [
-                            {"type": "input_text", "text": "Resume this exact "},
-                            {"type": "text", "text": "conversation"},
-                        ],
-                    },
-                }),
-            ]
-            .into_iter()
-            .map(|record| record.to_string())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        )
-        .unwrap();
-
-        let output = std::process::Command::new("/bin/sh")
-            .args([
-                "-c",
-                &remote_list_command(&cwd.to_string_lossy(), "codex", None).unwrap(),
-            ])
-            .env("HOME", temporary.path())
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let conversations =
-            serde_json::from_slice::<Vec<Conversation>>(&output.stdout).unwrap();
-        assert_eq!(conversations.len(), 1);
-        assert_eq!(conversations[0].id, "conversation-1");
-        assert_eq!(conversations[0].title, "Resume this exact conversation");
+        assert_eq!(latest_codex_title(&two).as_deref(), Some("최근 질문"));
     }
 
     #[cfg(unix)]
@@ -2004,133 +1839,6 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
     #[test]
     fn unknown_provider_never_falls_back_to_claude_records() {
         assert!(list("/tmp", "unknown-provider", None).unwrap().is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn remote_gemini_adapter_handles_quoted_workspace_paths() {
-        let temporary = tempfile::tempdir().unwrap();
-        let cwd = temporary.path().join("work'space");
-        fs::create_dir_all(&cwd).unwrap();
-        let project = temporary.path().join(".gemini/tmp/workspace");
-        let chats = project.join("chats");
-        fs::create_dir_all(&chats).unwrap();
-        fs::write(project.join(".project_root"), cwd.to_string_lossy().as_bytes()).unwrap();
-        fs::write(
-            chats.join("session-remote.jsonl"),
-            concat!(
-                "{\"sessionId\":\"gemini-remote\",\"kind\":\"main\"}\n",
-                "{\"type\":\"user\",\"content\":\"remote resume\"}\n"
-            ),
-        )
-        .unwrap();
-
-        let output = std::process::Command::new("/bin/sh")
-            .args([
-                "-c",
-                &remote_list_command(&cwd.to_string_lossy(), "gemini", None).unwrap(),
-            ])
-            .env("HOME", temporary.path())
-            .env_remove("GEMINI_CLI_HOME")
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        assert_eq!(
-            serde_json::from_slice::<Vec<Conversation>>(&output.stdout).unwrap(),
-            vec![Conversation {
-                id: "gemini-remote".to_string(),
-                title: "remote resume".to_string(),
-                mtime: fs::metadata(chats.join("session-remote.jsonl"))
-                    .unwrap()
-                    .modified()
-                    .unwrap()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_secs(),
-            }]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn remote_pi_and_grok_adapters_handle_quoted_workspace_paths() {
-        let temporary = tempfile::tempdir().unwrap();
-        let cwd = temporary.path().join("work'space");
-        fs::create_dir_all(&cwd).unwrap();
-
-        let pi_file = temporary
-            .path()
-            .join(".pi/agent/sessions")
-            .join(pi_project_directory_name(&cwd))
-            .join("pi-remote.jsonl");
-        fs::create_dir_all(pi_file.parent().unwrap()).unwrap();
-        let mut pi_content = format!(
-            "{}\n{}\n",
-            serde_json::json!({
-                "type": "session",
-                "id": "pi-remote",
-                "timestamp": "2026-07-30T00:00:00Z",
-                "cwd": cwd,
-            }),
-            serde_json::json!({
-                "type": "message",
-                "message": {"role": "user", "content": "remote Pi resume"},
-            }),
-        );
-        pi_content.push_str(&"x".repeat(MAX_SESSION_FILE_BYTES as usize));
-        fs::write(&pi_file, pi_content).unwrap();
-
-        let grok_summary = temporary
-            .path()
-            .join(".grok/sessions")
-            .join(url_encode_component(&cwd.to_string_lossy()))
-            .join("019c10d2-8d16-7cc0-a44e-55847c4eb787/summary.json");
-        fs::create_dir_all(grok_summary.parent().unwrap()).unwrap();
-        fs::write(
-            &grok_summary,
-            serde_json::json!({
-                "info": {"id": "019c10d2-8d16-7cc0-a44e-55847c4eb787", "cwd": cwd},
-                "session_summary": "remote Grok resume",
-            })
-            .to_string(),
-        )
-        .unwrap();
-
-        for (provider, expected) in [
-            (
-                "pi",
-                Conversation {
-                    id: "pi-remote".to_string(),
-                    title: "remote Pi resume".to_string(),
-                    mtime: path_mtime_secs(&pi_file),
-                },
-            ),
-            (
-                "grok",
-                Conversation {
-                    id: "019c10d2-8d16-7cc0-a44e-55847c4eb787".to_string(),
-                    title: "remote Grok resume".to_string(),
-                    mtime: path_mtime_secs(&grok_summary),
-                },
-            ),
-        ] {
-            let output = std::process::Command::new("/bin/sh")
-                .args([
-                    "-c",
-                    &remote_list_command(&cwd.to_string_lossy(), provider, None).unwrap(),
-                ])
-                .env("HOME", temporary.path())
-                .env_remove("PI_CODING_AGENT_DIR")
-                .env_remove("PI_CODING_AGENT_SESSION_DIR")
-                .env_remove("GROK_HOME")
-                .output()
-                .unwrap();
-            assert!(output.status.success());
-            assert_eq!(
-                serde_json::from_slice::<Vec<Conversation>>(&output.stdout).unwrap(),
-                vec![expected],
-            );
-        }
     }
 
     #[cfg(unix)]
