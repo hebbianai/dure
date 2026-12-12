@@ -64,14 +64,15 @@ async function view(first: readonly string[]) {
 	const host = createFakeTeamHost(workspaces);
 	const told = new Map<string, (watched: TeamWatched) => void>();
 	let listed = first;
-	const newestFirst = { on: false };
+	/** The conversations as the host listed them last. */
+	let conversations: readonly string[] = [];
 	const client: TeamClient = {
 		...host.client,
 		query: async (organization, query) => {
 			const answer = await host.client.query(organization, query);
-			return newestFirst.on && "answer" in answer && answer.answer === "conversations"
-				? { ...answer, items: [...answer.items].reverse() }
-				: answer;
+			if ("answer" in answer && answer.answer === "conversations")
+				conversations = answer.items.map((each) => each.conversation.id);
+			return answer;
 		},
 		command: vi.fn(host.client.command),
 		resetMemory: vi.fn(host.client.resetMemory),
@@ -93,7 +94,7 @@ async function view(first: readonly string[]) {
 		host,
 		client,
 		told,
-		newestFirst,
+		conversations: () => conversations,
 		list: async (next: readonly string[]) => {
 			listed = next;
 			// Told that its person was removed there, the workspaces are listed again.
@@ -164,13 +165,15 @@ describe("a workspace or a conversation that comes to be listed first", () => {
 	});
 
 	it("stays so for a conversation the person never chose", async () => {
-		const { host, newestFirst } = await view(["org-a"]);
+		const { host, conversations } = await view(["org-a"]);
 		fireEvent.change(composer("harbor"), { target: { value: "half a thought" } });
-		// The host lists another channel before it from now on.
-		newestFirst.on = true;
-		host.act("org-a", "prn-me", { do: "create_channel", name: "aaa", visibility: "open", clientId: "new" });
-		act(() => host.restartLog("org-a"));
-		await settle(40);
+		// Another channel, which the host lists before it: by its id.
+		act(() => {
+			host.act("org-a", "prn-me", { do: "create_channel", name: "aaa", visibility: "open", clientId: "new" });
+			host.restartLog("org-a");
+		});
+		await vi.waitFor(() => expect(conversations()).toEqual(["cnv-new", "general"]));
+		await settle();
 		expect(screen.getByRole("button", { name: /aaa/ })).toBeTruthy();
 		expect(heading()).toBe("harbor-general");
 		expect(composer("harbor").value).toBe("half a thought");
