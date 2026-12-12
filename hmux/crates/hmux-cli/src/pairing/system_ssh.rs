@@ -59,6 +59,38 @@ pub(crate) struct SystemSsh {
     connect_timeout_seconds: u32,
 }
 
+/// How the key of the server a pairing command reaches is checked: the
+/// known_hosts name and files OpenSSH uses for that command, and the options
+/// that make `ssh` check the key where the SSH config would skip that, for
+/// `localhost` or behind a `ProxyCommand` (the desktop's own list, which names
+/// only options `ssh -G` reports turned on).
+#[derive(Debug)]
+pub(crate) struct KeyRoute {
+    pub(crate) known_host: KnownHost,
+    pub(crate) checks: Vec<&'static str>,
+}
+
+impl KeyRoute {
+    fn of(host: &InventoryHost, printed: &PrintedConfig) -> Self {
+        let connect = match &host.target {
+            HostTarget::Remote(SshInvocation::ConfigAlias(alias)) => {
+                ConnectCommand::to_alias(alias).as_user(&host.user)
+            }
+            HostTarget::Remote(SshInvocation::Explicit) | HostTarget::ThisLaptop => {
+                let endpoint = SshEndpoint {
+                    host: host.host.clone(),
+                    port: host.port,
+                };
+                ConnectCommand::to_address(&endpoint, &host.user).without_ssh_config()
+            }
+        };
+        Self {
+            known_host: printed.known_host(connect),
+            checks: printed.checks_again_with().to_vec(),
+        }
+    }
+}
+
 impl SystemSsh {
     pub(crate) fn from_environment(connect_timeout_seconds: u32) -> Self {
         Self {
@@ -72,13 +104,16 @@ impl SystemSsh {
     /// Input is deliberately withheld until OpenSSH has authenticated and sent
     /// the remote command, then `authorize` runs while that process is blocked
     /// on stdin. A rejected or unrecordable identity terminates this exact child
-    /// without mutating authorized_keys.
+    /// without mutating authorized_keys. `key_checks` are `-o` options that
+    /// make `ssh` check the server's key where the SSH config would skip that
+    /// ([`KeyRoute::checks`]).
     pub(crate) fn run_authenticated<F>(
         &self,
         host: &InventoryHost,
         remote_arguments: &[&str],
         input: &str,
         deadline: Option<Instant>,
+        key_checks: &[&str],
         authorize: F,
     ) -> Result<String, String>
     where
@@ -88,7 +123,7 @@ impl SystemSsh {
         pairing_time_remaining(deadline).map_err(str::to_owned)?;
         let debug_log = tempfile::NamedTempFile::new()
             .map_err(|error| format!("could not create the private OpenSSH debug log: {error}"))?;
-        let mut child = self.spawn(host, remote_arguments, Some(debug_log.path()))?;
+        let mut child = self.spawn(host, remote_arguments, Some(debug_log.path()), key_checks)?;
         let pin = match self.wait_for_command_host_key(&mut child, debug_log.path(), host, deadline)
         {
             Ok(pin) => pin,
@@ -127,23 +162,15 @@ impl SystemSsh {
         host: &InventoryHost,
         remote_arguments: &[&str],
         deadline: Option<Instant>,
-    ) -> Result<KnownHost, String> {
+    ) -> Result<KeyRoute, String> {
         let deadline = self.bounded(deadline);
+        let HostTarget::Remote(SshInvocation::ConfigAlias(alias)) = &host.target else {
+            let printed = self.print_config(host, remote_arguments, &[], deadline)?;
+            return Ok(KeyRoute::of(host, &printed));
+        };
         let endpoint = SshEndpoint {
             host: host.host.clone(),
             port: host.port,
-        };
-        let alias = match &host.target {
-            HostTarget::Remote(SshInvocation::ConfigAlias(alias)) => alias,
-            HostTarget::Remote(SshInvocation::Explicit) => {
-                let printed = self.print_config(host, remote_arguments, &[], deadline)?;
-                let connect =
-                    ConnectCommand::to_address(&endpoint, &host.user).without_ssh_config();
-                return Ok(printed.known_host(connect));
-            }
-            HostTarget::ThisLaptop => {
-                return Err("system ssh cannot target this laptop's in-process row".into());
-            }
         };
         let mut printed = self.print_config(host, remote_arguments, &[], deadline)?;
         if printed.canonicalizes() {
@@ -162,9 +189,9 @@ impl SystemSsh {
             // Pairing logs in with `BatchMode`, never with a password.
             sends_password: false,
         };
-        let known_host = printed.known_host(ConnectCommand::to_alias(alias).as_user(&host.user));
+        let route = KeyRoute::of(host, &printed);
         if printed.is_where_saved(saved) {
-            return Ok(known_host);
+            return Ok(route);
         }
         // OpenSSH writes an address literal in its standard form
         // (`2001:db8::5`, `127.0.0.1`), and a Host imported before the app
@@ -182,9 +209,21 @@ impl SystemSsh {
             .as_ref()
             .map(|endpoint| SavedHost { endpoint, ..saved });
         if as_written.is_some_and(|as_written| printed.is_where_saved(as_written)) {
-            return Ok(known_host);
+            return Ok(route);
         }
         Err(refusal(alias, &printed, saved, as_written))
+    }
+
+    /// [`KeyRoute`] for `host`'s command, from `ssh -G` with the same
+    /// arguments, wherever its SSH config alias leads now.
+    pub(crate) fn key_route(
+        &self,
+        host: &InventoryHost,
+        remote_arguments: &[&str],
+        deadline: Option<Instant>,
+    ) -> Result<KeyRoute, String> {
+        let printed = self.print_config(host, remote_arguments, &[], self.bounded(deadline))?;
+        Ok(KeyRoute::of(host, &printed))
     }
 
     /// What `ssh -G` prints for the saved coordinates dialled directly, as
@@ -211,7 +250,7 @@ impl SystemSsh {
         deadline: Instant,
     ) -> Result<PrintedConfig, String> {
         pairing_time_remaining(deadline).map_err(str::to_owned)?;
-        let invocation = self.command(host, remote_arguments, None)?;
+        let invocation = self.command(host, remote_arguments, None, &[])?;
         let mut child = Command::new(invocation.get_program())
             .arg("-G")
             .args(options)
@@ -255,8 +294,9 @@ impl SystemSsh {
         host: &InventoryHost,
         remote_arguments: &[&str],
         debug_log: Option<&Path>,
+        key_checks: &[&str],
     ) -> Result<Child, String> {
-        let mut command = self.command(host, remote_arguments, debug_log)?;
+        let mut command = self.command(host, remote_arguments, debug_log, key_checks)?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -270,6 +310,7 @@ impl SystemSsh {
         host: &InventoryHost,
         remote_arguments: &[&str],
         debug_log: Option<&Path>,
+        key_checks: &[&str],
     ) -> Result<Command, String> {
         let invocation = match &host.target {
             HostTarget::Remote(invocation) => invocation,
@@ -333,6 +374,9 @@ impl SystemSsh {
                 "RemoteCommand={}",
                 remote_command(remote_arguments)
             ));
+        for option in key_checks {
+            command.arg("-o").arg(option);
+        }
         if let Some(path) = debug_log {
             command.arg("-v").arg("-E").arg(path);
         }
@@ -701,8 +745,13 @@ mod tests {
                 &remote(SshInvocation::ConfigAlias("build-via-bastion".into())),
                 &["hmux", "pair", "apply-authorized-key"],
                 None,
+                &["NoHostAuthenticationForLocalhost=no"],
             )
             .unwrap(),
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-o", "NoHostAuthenticationForLocalhost=no"])
         );
 
         assert!(
@@ -732,6 +781,7 @@ mod tests {
                 &remote(SshInvocation::Explicit),
                 &["hmux", "pair", "apply-authorized-key"],
                 None,
+                &[],
             )
             .unwrap(),
         );

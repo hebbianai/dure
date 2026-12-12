@@ -10,6 +10,7 @@ fn authentication_cannot_reset_the_fleet_deadline_to_a_per_host_timeout() {
         &["unused"],
         "public key\n",
         Some(started + Duration::from_millis(100)),
+        &[],
         |_| panic!("an unauthenticated connection must not be authorized"),
     );
     assert!(result.unwrap_err().contains("pairing_deadline_elapsed"));
@@ -35,6 +36,7 @@ printf '%s' "$payload" > "$(dirname "$0")/mutated"
         &["unused"],
         "public key\n",
         Some(deadline),
+        &[],
         |_| {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
             Ok(())
@@ -55,6 +57,7 @@ fn expired_deadline_does_not_spawn_the_next_ssh_process() {
         &["unused"],
         "public key\n",
         Some(Instant::now()),
+        &[],
         |_| panic!("an expired exchange must not begin authentication"),
     );
     assert!(result.unwrap_err().contains("pairing_deadline_elapsed"));

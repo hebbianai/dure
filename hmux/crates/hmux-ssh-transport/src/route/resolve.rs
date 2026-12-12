@@ -174,6 +174,15 @@ impl PrintedConfig {
         })
     }
 
+    /// The `-o` options that make `ssh` check the server's key where this
+    /// configuration would skip that check, as [`KnownHost::connect`] names
+    /// them. Only an option `ssh -G` reports turned on is among them, so the
+    /// client knows every one.
+    #[must_use]
+    pub fn checks_again_with(&self) -> &[&'static str] {
+        &self.resolution.checks_again_with
+    }
+
     /// Where OpenSSH looks up the key of the machine this command reaches,
     /// with `connect` for the command a person trusts a new key with.
     #[must_use]

@@ -18,7 +18,7 @@ esac"#
     ))
 }
 
-fn check(ssh: &SystemSsh, host: &InventoryHost) -> Result<KnownHost, String> {
+fn check(ssh: &SystemSsh, host: &InventoryHost) -> Result<KeyRoute, String> {
     ssh.require_saved_destination(host, &PAIRING, None)
 }
 
@@ -32,7 +32,7 @@ printf 'user dev\nhostname db.example\nport 2222\ncanonicalizehostname false\n'"
     check(&ssh, &alias()).unwrap();
 
     let asked = std::fs::read_to_string(directory.path().join("argv")).unwrap();
-    let pairing = ssh.command(&alias(), &PAIRING, None).unwrap();
+    let pairing = ssh.command(&alias(), &PAIRING, None, &[]).unwrap();
     let expected: Vec<String> = std::iter::once("-G".to_owned())
         .chain(
             pairing
@@ -41,6 +41,20 @@ printf 'user dev\nhostname db.example\nport 2222\ncanonicalizehostname false\n'"
         )
         .collect();
     assert_eq!(asked.lines().collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn the_key_is_checked_where_the_ssh_config_would_skip_that() {
+    let (_directory, ssh) = printing(
+        "user dev\nhostname db.example\nport 2222\nnohostauthenticationforlocalhost yes\n",
+    );
+    assert_eq!(
+        check(&ssh, &alias()).unwrap().checks,
+        ["NoHostAuthenticationForLocalhost=no"]
+    );
+    let (_directory, ssh) =
+        printing("user dev\nhostname db.example\nport 2222\nnohostauthenticationforlocalhost no\n");
+    assert!(check(&ssh, &alias()).unwrap().checks.is_empty());
 }
 
 #[test]
@@ -195,8 +209,10 @@ fn explicit_coordinates_are_asked_without_the_ssh_config() {
 printf 'user dev\nhostname db.example\nport 2222\nuserknownhostsfile /k/known_hosts\n'"#,
     );
 
-    let known_host = check(&ssh, &host(SshInvocation::Explicit)).unwrap();
+    let route = check(&ssh, &host(SshInvocation::Explicit)).unwrap();
+    let known_host = route.known_host;
 
+    assert!(route.checks.is_empty());
     assert_eq!(known_host.entry, "[db.example]:2222");
     assert_eq!(known_host.user_files, [PathBuf::from("/k/known_hosts")]);
     assert_eq!(

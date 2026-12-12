@@ -1309,6 +1309,23 @@ impl AliasLaptop {
     /// Points `target-via-jump` at `destination`, whose key is trusted under
     /// `trust_name`.
     fn point_alias_at(&self, destination: &SshdLab, trust_name: &str) {
+        self.reach_target(
+            destination,
+            &format!(
+                "ProxyJump jump-for-target\n\
+                 HostKeyAlias {trust_name}\n\
+                 StrictHostKeyChecking yes\n\
+                 RemoteCommand false\n\
+                 SessionType none\n\
+                 StdinNull yes\n\
+                 ForkAfterAuthentication yes\n"
+            ),
+        );
+    }
+
+    /// Writes the SSH config: the jump host, and `target-via-jump` reaching
+    /// `destination` with `options` besides its address, account and key.
+    fn reach_target(&self, destination: &SshdLab, options: &str) {
         std::fs::write(
             &self.config,
             format!(
@@ -1327,14 +1344,8 @@ impl AliasLaptop {
              User {user}\n\
              IdentityFile \"{target_key}\"\n\
              IdentitiesOnly yes\n\
-             ProxyJump jump-for-target\n\
-             HostKeyAlias {trust_name}\n\
              UserKnownHostsFile \"{known_hosts}\"\n\
-             StrictHostKeyChecking yes\n\
-             RemoteCommand false\n\
-             SessionType none\n\
-             StdinNull yes\n\
-             ForkAfterAuthentication yes\n",
+             {options}",
                 jump_port = self.jump_port,
                 target_port = destination.port,
                 user = current_username(),
@@ -1351,10 +1362,23 @@ impl AliasLaptop {
         .unwrap();
     }
 
+    /// Trusts `lab`'s host key under `name`, as accepting it would.
+    fn trust(&self, name: &str, lab: &SshdLab) {
+        let key = std::fs::read_to_string(lab.path("host_key.pub")).unwrap();
+        let mut known_hosts = std::fs::read_to_string(&self.known_hosts).unwrap();
+        known_hosts.push_str(&format!("{name} {}\n", key.trim()));
+        std::fs::write(&self.known_hosts, known_hosts).unwrap();
+    }
+
     /// Pairs `phone_key` with the one Host the app saved as `target-via-jump`
     /// at `saved`'s address, its key filed under [`TARGET_TRUST`], and returns
     /// the phone's answer.
     fn pair(&self, saved: &SshdLab, phone_key: &str) -> serde_json::Value {
+        self.pair_known_as(saved, TARGET_TRUST, phone_key)
+    }
+
+    /// [`Self::pair`] for a Host saved with its key filed under `known_as`.
+    fn pair_known_as(&self, saved: &SshdLab, known_as: &str, phone_key: &str) -> serde_json::Value {
         let laptop_home = self.home.path();
         let inventory = laptop_home.join("inventory.json");
         std::fs::write(
@@ -1367,7 +1391,7 @@ impl AliasLaptop {
                     "id": "target",
                     "name": "target through jump",
                     "sshConfigAlias": "target-via-jump",
-                    "knownHostsName": TARGET_TRUST,
+                    "knownHostsName": known_as,
                     // The coordinates the phone is given. The laptop installs
                     // through the alias above, which must lead here.
                     "host": "127.0.0.1",
@@ -1544,6 +1568,42 @@ fn pairing_refuses_a_host_whose_alias_now_leads_to_another_machine() {
         !installed.contains("hmux-pairing:"),
         "nothing may be installed on the machine the alias leads to now: {installed}"
     );
+}
+
+#[test]
+fn pairing_and_revoke_check_the_key_where_the_ssh_config_would_not() {
+    let jump = SshdLab::start();
+    let target = SshdLab::start();
+    let substitute = SshdLab::start();
+    target.authorize_line(&target.public_key());
+    let laptop = AliasLaptop::new(&jump, &target, &substitute);
+    laptop.reach_target(&target, "NoHostAuthenticationForLocalhost yes\n");
+    let known_as = format!("[127.0.0.1]:{}", target.port);
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    let failure = answer["hosts"][0]["failure"].as_str().unwrap();
+    assert!(
+        failure.starts_with(&format!(
+            "{known_as} has no enrolled known_hosts key. Connect once"
+        )),
+        "{answer}"
+    );
+    assert_eq!(answer["hosts"][0]["installed"], false, "{answer}");
+    assert!(!laptop.installed_keys().contains("hmux-pairing:"));
+
+    laptop.trust(&known_as, &target);
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
+    assert_eq!(
+        answer["hosts"][0]["host_key_fingerprint"],
+        public_key_fingerprint(&target.path("host_key.pub")),
+        "{answer}"
+    );
+    assert!(laptop.installed_keys().contains("hmux-pairing:"));
+
+    let device_id = answer["device_id"].as_str().unwrap();
+    assert!(laptop.revoke(device_id).success());
+    assert!(!laptop.installed_keys().contains("hmux-pairing:"));
 }
 
 fn public_key_fingerprint(path: &Path) -> String {

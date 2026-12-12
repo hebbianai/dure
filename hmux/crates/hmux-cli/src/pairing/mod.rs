@@ -873,16 +873,50 @@ fn report_answer(answer: &PairedAnswer, json: bool) -> CommandResult {
     Ok(())
 }
 
-/// Lists paired devices and where their keys were installed.
+/// Lists paired devices and where their keys were installed, and says where
+/// a server's recorded key is not one known_hosts holds for it now.
 pub(crate) fn list(json: bool) -> CommandResult {
     let registry = DeviceRegistry::load(DeviceRegistry::default_path()?)?;
+    let home = dirs::home_dir().ok_or_else(|| {
+        CliError("listing could not resolve this account's home directory".into())
+    })?;
+    let installer = SshExecInstaller::new(home, installer::DEFAULT_REMOTE_HMUX.into(), None);
+    // Why a server's recorded key cannot be checked now, for each installed one.
+    let unchecked = |host: &PairedHostRecord| {
+        (host.installed && !host.this_laptop)
+            .then(|| {
+                installer
+                    .recorded_pin_route(
+                        &revocation_host(host, None),
+                        host.host_key_fingerprint.as_deref(),
+                    )
+                    .err()
+            })
+            .flatten()
+    };
     if json {
+        let mut devices = serde_json::to_value(registry.devices())
+            .map_err(|error| CliError(error.to_string()))?;
+        for (device, value) in registry
+            .devices()
+            .iter()
+            .zip(devices.as_array_mut().into_iter().flatten())
+        {
+            for (host, value) in device
+                .hosts
+                .iter()
+                .zip(value["hosts"].as_array_mut().into_iter().flatten())
+            {
+                value["key_unchecked"] =
+                    unchecked(host).map_or(serde_json::Value::Null, Into::into);
+            }
+        }
         cli_println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "schemaVersion": 1,
                 "registry": registry.path().display().to_string(),
-                "devices": registry.devices(),
+                "devices": devices,
             }))
             .map_err(|error| CliError(error.to_string()))?
         )?;
@@ -915,6 +949,11 @@ pub(crate) fn list(json: bool) -> CommandResult {
                     .map(|failure| format!(" — {failure}"))
                     .unwrap_or_default()
             )?;
+            if let Some(reason) = unchecked(host) {
+                cli_println!(
+                    "               {reason}. `hmux pair revoke` says how to remove this key by hand"
+                )?;
+            }
         }
     }
     Ok(())

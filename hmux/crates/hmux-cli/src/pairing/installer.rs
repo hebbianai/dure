@@ -34,8 +34,8 @@
 
 use super::authorized_keys::{AppliedChange, AuthorizedKeysFile};
 use super::inventory::{HostTarget, InventoryHost};
-use super::system_ssh::SystemSsh;
-use hmux_ssh_transport::{KnownHost, trusted_fingerprints};
+use super::system_ssh::{KeyRoute, SystemSsh};
+use hmux_ssh_transport::{KnownHost, trusted_fingerprints, types_of};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -170,24 +170,30 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
         .map_err(|error| format!("could not encode the install request: {error}"))?;
         let remote_arguments = [self.remote_hmux.as_str(), "pair", "apply-authorized-key"];
         // The phone is given the saved address, so the key goes there or
-        // nowhere. Revoking needs no such check: the recorded pin fences it.
-        let known_host = self
+        // nowhere. Revoking needs no such check: the recorded pin, checked
+        // against known_hosts, fences it.
+        let route = self
             .ssh
             .require_saved_destination(host, &remote_arguments, deadline)?;
-        let trusted = trusted_keys(&known_host)?;
-        let stdout =
-            self.ssh
-                .run_authenticated(host, &remote_arguments, &request, deadline, |pin| {
-                    if !trusted.iter().any(|key| key == pin.as_str()) {
-                        return Err(format!(
-                            "ssh reported the key {} for {}, which is not one known_hosts holds \
-                             for it. Nothing was installed",
-                            pin.as_str(),
-                            known_host.entry
-                        ));
-                    }
-                    before_mutation(pin.as_str())
-                })?;
+        let trusted = trusted_keys(&route.known_host)?;
+        let stdout = self.ssh.run_authenticated(
+            host,
+            &remote_arguments,
+            &request,
+            deadline,
+            &route.checks,
+            |pin| {
+                if !trusted.iter().any(|key| key == pin.as_str()) {
+                    return Err(format!(
+                        "ssh reported the key {} for {}, which is not one known_hosts holds for \
+                         it. Nothing was installed",
+                        pin.as_str(),
+                        route.known_host.entry
+                    ));
+                }
+                before_mutation(pin.as_str())
+            },
+        )?;
         parse_receipt(&stdout, host).map(|receipt| receipt.installed)
     }
 
@@ -205,22 +211,69 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
             entry: entry.to_string(),
         })
         .map_err(|error| format!("could not encode the revoke request: {error}"))?;
+        // A key is reported removed only from the machine it was installed on.
+        let (route, expected) = self
+            .recorded_pin_route(host, expected_host_key_fingerprint)
+            .map_err(|reason| {
+                format!(
+                    "{reason}. Nothing was removed there. If that server holds this device's key, \
+                     remove the line ending `{}` from its authorized_keys by hand, or trust the \
+                     server's key and revoke again",
+                    entry.split_whitespace().last().unwrap_or(entry)
+                )
+            })?;
         let remote_arguments = [self.remote_hmux.as_str(), "pair", "remove-authorized-key"];
         let stdout = self.ssh.run_authenticated(
             host,
             &remote_arguments,
             &format!("{request}\n"),
             None,
-            |observed| match expected_host_key_fingerprint {
-                Some(expected) if observed.as_str() != expected => Err(format!(
+            &route.checks,
+            |observed| {
+                if observed.as_str() == expected {
+                    return Ok(());
+                }
+                Err(format!(
                     "refusing to revoke from {} because its SSH host key changed from {expected} to {}",
                     host.name,
                     observed.as_str()
-                )),
-                Some(_) | None => Ok(()),
+                ))
             },
         )?;
         Ok(parse_receipt(&stdout, host)?.installed)
+    }
+}
+
+impl SshExecInstaller {
+    /// How `host`'s server is checked to be the machine whose key `pin`
+    /// names: `pin` is a key known_hosts holds for it now, under the name
+    /// OpenSSH looks it up by for pairing's command, and the keys held there
+    /// can all be one machine's. Otherwise, why not.
+    pub(crate) fn recorded_pin_route<'pin>(
+        &self,
+        host: &InventoryHost,
+        pin: Option<&'pin str>,
+    ) -> Result<(KeyRoute, &'pin str), String> {
+        let remote_arguments = [self.remote_hmux.as_str(), "pair", "remove-authorized-key"];
+        let route = self.ssh.key_route(host, &remote_arguments, None)?;
+        let name = &route.known_host.entry;
+        let pin = pin.ok_or_else(|| format!("no host key was recorded for {}", host.name))?;
+        let trusted = trusted_fingerprints(&route.known_host)
+            .map_err(|untrusted| untrusted.reason(name, &route.known_host))?;
+        if !trusted.iter().any(|key| key == pin) {
+            return Err(format!(
+                "the key recorded for {} ({pin}) is not among the keys known_hosts holds for {name}",
+                host.name
+            ));
+        }
+        // With two keys of one type, as for a pool of servers, they are not
+        // one machine's.
+        if types_of(&trusted, || {}).len() < trusted.len() {
+            return Err(format!(
+                "known_hosts holds the keys of more than one machine for {name}"
+            ));
+        }
+        Ok((route, pin))
     }
 }
 

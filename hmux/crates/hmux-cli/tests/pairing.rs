@@ -723,6 +723,85 @@ fn revoking_a_device_removes_its_exact_line_from_every_recorded_host() {
 }
 
 #[test]
+fn a_recorded_key_known_hosts_no_longer_holds_is_listed_and_left_to_remove_by_hand() {
+    let fixture = Fixture::new();
+    let pairing = fixture.start_pairing();
+    let answer = pairing.request(&pairing.signed_request("lost phone", &sample_public_key(4)));
+    let device_id = answer["device_id"].as_str().unwrap().to_string();
+    pairing.finish();
+    assert!(
+        String::from_utf8_lossy(&read(&fixture.remote_authorized_keys()))
+            .contains(&format!("hmux-pairing:{device_id}"))
+    );
+    // known_hosts now holds another key for both servers.
+    let other_key = sample_public_key(REMOTE_WIRE_PUBLIC_KEY_SEED + 1);
+    let other_key = other_key.rsplit_once(' ').unwrap().0;
+    std::fs::write(
+        fixture.known_hosts(),
+        format!("build.example {other_key}\nunreachable.example {other_key}\n"),
+    )
+    .unwrap();
+    let unchecked = format!(
+        "the key recorded for build box ({}) is not among the keys known_hosts holds for \
+         build.example",
+        fixture.remote_wire_fingerprint()
+    );
+
+    let listed = fixture.command().args(["pair", "list"]).output().unwrap();
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert!(
+        listed.contains(&format!(
+            "{unchecked}. `hmux pair revoke` says how to remove this key by hand"
+        )),
+        "{listed}"
+    );
+    let listed = fixture
+        .command()
+        .args(["--json", "pair", "list"])
+        .output()
+        .unwrap();
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let hosts = listed["devices"][0]["hosts"].as_array().unwrap();
+    let by_id = |id: &str| hosts.iter().find(|host| host["id"] == id).unwrap();
+    assert_eq!(
+        by_id("build")["key_unchecked"],
+        unchecked.as_str(),
+        "{listed}"
+    );
+    assert_eq!(
+        by_id("this-laptop")["key_unchecked"],
+        serde_json::Value::Null,
+        "{listed}"
+    );
+
+    let revoked = fixture
+        .command()
+        .args(["pair", "revoke", &device_id])
+        .output()
+        .unwrap();
+    assert!(!revoked.status.success());
+    let report = String::from_utf8(revoked.stdout).unwrap();
+    assert!(
+        report.contains(&format!(
+            "{unchecked}. Nothing was removed there. If that server holds this device's key, \
+             remove the line ending `hmux-pairing:{device_id}` from its authorized_keys by hand"
+        )),
+        "{report}"
+    );
+    assert!(
+        String::from_utf8_lossy(&read(&fixture.remote_authorized_keys()))
+            .contains(&format!("hmux-pairing:{device_id}")),
+        "that server was not connected to"
+    );
+    let still_listed = fixture.command().args(["pair", "list"]).output().unwrap();
+    assert!(
+        String::from_utf8(still_listed.stdout)
+            .unwrap()
+            .contains(&device_id)
+    );
+}
+
+#[test]
 fn revocation_uses_the_current_credential_for_the_same_recorded_endpoint() {
     let fixture = Fixture::new();
     let old_key = fixture.path("old-key.pem");
