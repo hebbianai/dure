@@ -63,15 +63,15 @@ impl Roots {
             std::fs::create_dir_all(path).unwrap();
         }
         // One scenario to a root: a second would find the first one's
-        // backend and organizations in its home. The runner makes a root for
-        // each cargo invocation, so each scenario runs in one of its own.
+        // backend and organizations in its home. The runner runs each
+        // scenario alone, in a root of its own.
         let taken = root.join("scenario");
         let this = std::thread::current()
             .name()
             .unwrap_or("a scenario")
             .to_owned();
         if let Ok(earlier) = std::fs::read_to_string(&taken) {
-            panic!("this root was used by {earlier}: run {this} in a cargo invocation of its own");
+            panic!("this root was used by {earlier}: run {this} through the runner, which gives it its own");
         }
         std::fs::write(&taken, &this).unwrap();
         Self {
