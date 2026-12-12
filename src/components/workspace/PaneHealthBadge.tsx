@@ -17,8 +17,9 @@ const WORD = {
  * The pane's title says which pane this is, so below 460px the word gives way
  * to it and only the glyph stays, bare like the header's git warning. At that
  * width the longest word ("Erreur de connexion") still leaves the title about
- * 100px; a narrow pane needs the frame's few pixels too. The word leads the
- * hover title and is always there for a screen reader. */
+ * 100px; a narrow pane needs the frame's few pixels too, all but a gap to the
+ * glyph that may stand before it. The word leads the hover title and is always
+ * there for a screen reader. */
 export function PaneHealthBadge({
 	chip,
 	detail,
@@ -31,7 +32,7 @@ export function PaneHealthBadge({
 		// Our badge geometry (h22, r8) on an opaque achromatic face. A failure is a
 		// sentence plus a glyph, never a coloured fill.
 		<Titled title={`${word} · ${detail}`}>
-			<span className="flex h-[22px] max-w-40 shrink-0 items-center gap-2 truncate rounded-md border border-glass-hairline bg-glass-pane px-2 text-meta leading-4 font-medium text-muted-foreground @max-[460px]/pane-chrome:border-0 @max-[460px]/pane-chrome:bg-transparent @max-[460px]/pane-chrome:px-0">
+			<span className="flex h-[22px] max-w-40 shrink-0 items-center gap-2 truncate rounded-md border border-glass-hairline bg-glass-pane px-2 text-meta leading-4 font-medium text-muted-foreground @max-[460px]/pane-chrome:border-0 @max-[460px]/pane-chrome:bg-transparent @max-[460px]/pane-chrome:pr-0 @max-[460px]/pane-chrome:pl-1">
 				{/* The 5px dot belongs to session activity; inside a chip it would
 				    blur that vocabulary. A hard problem reads as a warning glyph, a
 				    transient one as a spinner. */}
