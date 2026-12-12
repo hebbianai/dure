@@ -149,7 +149,7 @@ describe("recent session history resource", () => {
 		const scopeKey = recentSessionHistoryScopeKey(hosts);
 
 		// Nothing is known yet, so one source alone is not enough.
-		await resource.refresh(hosts, "local");
+		await resource.refresh(hosts, new Set(["local"]));
 		expect(load).toHaveBeenLastCalledWith(
 			hosts,
 			undefined,
@@ -157,12 +157,8 @@ describe("recent session history resource", () => {
 		);
 
 		const everything = resource.refresh(hosts);
-		await resource.refresh(hosts, "local");
-		expect(load).toHaveBeenLastCalledWith(
-			hosts,
-			"local",
-			expect.any(Function),
-		);
+		await resource.refresh(hosts, new Set(["local"]));
+		expect(load).toHaveBeenLastCalledWith(hosts, "local", expect.any(Function));
 		expect(resource.getSnapshot(scopeKey)).toEqual({
 			entries: [renamed, remote],
 			loadState: "loading",
@@ -177,7 +173,7 @@ describe("recent session history resource", () => {
 			loadState: "ready",
 		});
 
-		await resource.refresh(hosts, "local");
+		await resource.refresh(hosts, new Set(["local"]));
 		expect(resource.getSnapshot(scopeKey).entries).toEqual([]);
 	});
 
@@ -210,7 +206,7 @@ describe("recent session history resource", () => {
 		await resource.refresh(hosts);
 
 		asleep = true;
-		await resource.refresh(hosts, "ssh:build");
+		await resource.refresh(hosts, new Set(["ssh:build"]));
 		await resource.refresh(hosts);
 		expect(resource.getSnapshot(scopeKey)).toEqual({
 			entries: [conversation, remote],
@@ -221,7 +217,7 @@ describe("recent session history resource", () => {
 		asleep = false;
 		onBuild = [later];
 		load.mockClear();
-		await resource.refresh(hosts, "local");
+		await resource.refresh(hosts, new Set(["local"]));
 		await vi.waitFor(() =>
 			expect(resource.getSnapshot(scopeKey)).toEqual({
 				entries: [later, conversation],
@@ -231,7 +227,7 @@ describe("recent session history resource", () => {
 		expect(asked()).toEqual(["local", "ssh:build"]);
 
 		// It answered, so it is left alone again.
-		await resource.refresh(hosts, "local");
+		await resource.refresh(hosts, new Set(["local"]));
 		expect(asked()).toEqual(["local", "ssh:build", "local"]);
 	});
 
@@ -257,7 +253,7 @@ describe("recent session history resource", () => {
 		const resource = createRecentSessionHistoryResource(load);
 		const hosts: SshHostConfig[] = [];
 		const first = resource.refresh(hosts);
-		await resource.refresh(hosts, "ssh:build");
+		await resource.refresh(hosts, new Set(["ssh:build"]));
 		answer();
 		await first;
 
@@ -297,25 +293,88 @@ describe("recent session history resource", () => {
 			await new Promise((resolve) => setTimeout(resolve));
 		};
 
-		const changes = ["local", "local", "ssh:build", "local"].map((key) =>
-			resource.refresh(hosts, key),
-		);
+		const change = (...keys: string[]) =>
+			resource.refresh(hosts, new Set(keys));
+		const changes = [change("local"), change("local", "ssh:build")];
+		changes.push(change("local"));
 		expect(asked).toEqual(["local", "ssh:build"]);
 		await end();
-		// The host was not asked again for itself, only by what changed here.
 		expect(asked).toEqual(["local", "ssh:build", "local"]);
 		await end();
 		await Promise.all(changes);
-		expect(asked).toEqual(["local", "ssh:build", "local", "ssh:build"]);
 
-		// A change on the host while it is asked again waits for that read.
-		const onHost = resource.refresh(hosts, "ssh:build");
-		expect(asked).toHaveLength(4);
-		await end();
+		// The next change asks the host again. One on the host itself while it
+		// is asked waits for that read.
+		const here = change("local");
+		expect(asked.slice(3)).toEqual(["local", "ssh:build"]);
+		const onHost = change("ssh:build");
 		expect(asked).toHaveLength(5);
 		await end();
-		await onHost;
-		expect(asked).toHaveLength(5);
+		expect(asked.slice(5)).toEqual(["ssh:build"]);
+		await end();
+		await Promise.all([here, onHost]);
+		expect(asked).toHaveLength(6);
+	});
+
+	it("asks each host that cannot be read once for every change", async () => {
+		const asked: (string | undefined)[] = [];
+		const hosts: SshHostConfig[] = [];
+		const asleep = ["ssh:a", "ssh:b", "ssh:c"];
+		const resource = createRecentSessionHistoryResource(
+			async (_hosts, sourceKey, onUnread) => {
+				asked.push(sourceKey);
+				for (const key of sourceKey === undefined ? asleep : [sourceKey]) {
+					// Each gives up at another moment.
+					await Promise.resolve();
+					if (key !== "local") onUnread(key);
+				}
+				return sourceKey === "local" ? [conversation] : [];
+			},
+		);
+		const settled = () => new Promise((resolve) => setTimeout(resolve));
+		await resource.refresh(hosts);
+		for (const keys of [["local"], ["local", ...asleep], ["ssh:b"]]) {
+			asked.length = 0;
+			await resource.refresh(hosts, new Set(keys));
+			await settled();
+			expect([...asked].sort()).toEqual(
+				[...new Set([...keys, ...asleep])].sort(),
+			);
+		}
+	});
+
+	it("does not bring back what a later read of everything no longer found", async () => {
+		const gone = {
+			...conversation,
+			id: "conversation-gone",
+			executionLocation: "ssh" as const,
+			hostId: "build",
+		};
+		let endSlow!: () => void;
+		const load = vi
+			.fn()
+			.mockReturnValueOnce(
+				new Promise((resolve) => {
+					endSlow = () => resolve([conversation, gone]);
+				}),
+			)
+			.mockResolvedValueOnce([conversation])
+			.mockImplementationOnce(async (_hosts, sourceKey, onUnread) => {
+				onUnread(sourceKey);
+				return [];
+			});
+		const resource = createRecentSessionHistoryResource(load);
+		const hosts: SshHostConfig[] = [];
+		const slow = resource.refresh(hosts);
+		await resource.refresh(hosts);
+		await resource.refresh(hosts, new Set(["ssh:build"]));
+		endSlow();
+		await slow;
+
+		expect(resource.getSnapshot(recentSessionHistoryScopeKey(hosts))).toEqual({
+			entries: [conversation],
+			loadState: "ready",
+		});
 	});
 
 	it("counts freshness from the read that answers, not from one it replaced", async () => {

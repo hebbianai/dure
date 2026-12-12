@@ -182,8 +182,9 @@ describe("startRecentSessionHistoryLiveRefresh", () => {
 				sshHosts: [savedHost("build"), savedHost("spare")],
 			};
 			const store = fakeStore(state(known));
-			const refresh = vi.fn((_hosts: readonly unknown[], _sourceKey: string) =>
-				Promise.resolve(),
+			const refresh = vi.fn(
+				(_hosts: readonly unknown[], _sourceKeys: ReadonlySet<string>) =>
+					Promise.resolve(),
 			);
 			startRecentSessionHistoryLiveRefresh({ store, refresh, debounceMs: 100 });
 			let at = 0;
@@ -201,7 +202,8 @@ describe("startRecentSessionHistoryLiveRefresh", () => {
 					}),
 				);
 				vi.advanceTimersByTime(100);
-				return refresh.mock.calls.map((call) => call[1]).sort();
+				expect(refresh).toHaveBeenCalledTimes(1);
+				return [...(refresh.mock.calls[0]?.[1] ?? [])].sort();
 			};
 
 			expect(listedAfter("local-a", "local-b")).toEqual(["local"]);

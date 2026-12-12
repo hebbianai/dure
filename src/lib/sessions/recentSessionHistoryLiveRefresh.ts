@@ -96,7 +96,7 @@ export function startRecentSessionHistoryLiveRefresh({
 	store: RecentSessionHistoryLiveStore;
 	refresh: (
 		hosts: readonly SshHostConfig[],
-		sourceKey: string,
+		sourceKeys: ReadonlySet<string>,
 	) => Promise<void>;
 	debounceMs?: number;
 	setTimeout?: (
@@ -121,11 +121,10 @@ export function startRecentSessionHistoryLiveRefresh({
 		if (pending !== null) cancel(pending);
 		pending = schedule(() => {
 			pending = null;
-			for (const sourceKey of changed) {
-				// The resource records its own load error and keeps what it knew.
-				void refresh(store.getState().sshHosts, sourceKey).catch(() => {});
-			}
+			const sourceKeys = new Set(changed);
 			changed.clear();
+			// The resource records its own load error and keeps what it knew.
+			void refresh(store.getState().sshHosts, sourceKeys).catch(() => {});
 		}, debounceMs);
 	});
 	return () => {

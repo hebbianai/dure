@@ -22,10 +22,13 @@ export interface RecentSessionHistoryResource {
 	getSnapshot(scopeKey: string): RecentSessionHistorySnapshot;
 	ensureLoaded(hosts: readonly SshHostConfig[]): Promise<void>;
 	/** Lists every source again, and never waits for an earlier request. Or
-	 * lists only the source named, never twice at once: what is asked while it
-	 * is read is read once more after that. Then the sources that could not be
-	 * read last time are asked again too. */
-	refresh(hosts: readonly SshHostConfig[], sourceKey?: string): Promise<void>;
+	 * lists only the sources named, none twice at once: what is asked while one
+	 * is read is read once more after that. The sources that could not be read
+	 * last time are then asked again too. */
+	refresh(
+		hosts: readonly SshHostConfig[],
+		sourceKeys?: ReadonlySet<string>,
+	): Promise<void>;
 }
 
 /** What a source last said, and since when it has not answered. */
@@ -154,7 +157,7 @@ export function createRecentSessionHistoryResource(
 			if (unread.has(key)) {
 				// It keeps what it said, and an earlier request may still answer.
 				scope.sources.set(key, {
-					requestId: before?.requestId ?? 0,
+					requestId: before?.requestId ?? scope.readEverything,
 					records: before?.records ?? [],
 					failedBy: Math.max(failedBy, requestId),
 				});
@@ -244,28 +247,27 @@ export function createRecentSessionHistoryResource(
 		return run.done;
 	};
 
-	const refresh = (
+	const refresh = async (
 		hosts: readonly SshHostConfig[],
-		sourceKey?: string,
+		sourceKeys?: ReadonlySet<string>,
 	): Promise<void> => {
 		const scope = scopeState(recentSessionHistoryScopeKey(hosts));
-		// One source alone is no history to show: the first request lists all.
-		if (sourceKey === undefined || scope.lastAttemptAt === null) {
+		// Some sources alone are no history to show: the first request lists all.
+		if (sourceKeys === undefined || scope.lastAttemptAt === null) {
 			return read(scope, hosts, undefined);
 		}
-		return readSource(scope, hosts, sourceKey).then(() => {
-			// A host that slept is asked again whenever something happens.
-			for (const [key, source] of scope.sources) {
-				if (
-					source.failedBy > source.requestId &&
-					key !== sourceKey &&
-					!scope.running.has(key) &&
-					!scope.inFlight
-				) {
-					void readSource(scope, hosts, key);
-				}
-			}
-		});
+		// A host that slept is asked again whenever something happens, once.
+		const unanswered = [...scope.sources].filter(
+			([key, source]) =>
+				source.failedBy > source.requestId &&
+				!sourceKeys.has(key) &&
+				!scope.running.has(key),
+		);
+		const asked = [...sourceKeys].map((key) => readSource(scope, hosts, key));
+		if (!scope.inFlight) {
+			for (const [key] of unanswered) void readSource(scope, hosts, key);
+		}
+		await Promise.all(asked);
 	};
 
 	return {
@@ -306,9 +308,9 @@ export function ensureRecentSessionHistory(hosts: readonly SshHostConfig[]) {
 
 export function refreshRecentSessionHistory(
 	hosts: readonly SshHostConfig[],
-	sourceKey?: string,
+	sourceKeys?: ReadonlySet<string>,
 ) {
-	return sharedResource.refresh(hosts, sourceKey);
+	return sharedResource.refresh(hosts, sourceKeys);
 }
 
 /** Test-only: all resource consumers must be unmounted before resetting. A
