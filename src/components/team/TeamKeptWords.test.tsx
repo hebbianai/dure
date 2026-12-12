@@ -368,8 +368,9 @@ describe("what the host refused", () => {
 		let slow = false;
 		const { host } = await view((client) => ({
 			tryAgain: async (organization, message) => {
+				const held = slow;
 				const reply = await client.tryAgain(organization, message);
-				if (slow) await new Promise<void>((done) => { answer = done; });
+				if (held) await new Promise<void>((done) => { answer = done; });
 				return reply;
 			},
 		}));
