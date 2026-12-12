@@ -425,9 +425,10 @@ queue, and manual dispatches.
 Documentation-only changes run change classification and documentation checks;
 code suites are skipped. Code, dependency and CI changes, uncertain comparisons,
 and manual dispatches run the complete public checks, except that the Hmux job
-runs only when Hmux, a crate it links or the terminal-state protocol is affected,
+runs only when Hmux, a crate it links, the terminal-state protocol or the one CLI
+command its tests run is affected,
 the app core job only when the app core, a crate it links or a file its tests
-read is affected, the desktop job only when `src-tauri` or
+read, such as a module of the `dure` CLI, is affected, the desktop job only when `src-tauri` or
 a crate it links or tests against is affected, the relay job only when the
 relay or the shared protocol it routes is affected, and the shared-protocol job
 only when that protocol, the hub client, the team scenarios or a crate they
