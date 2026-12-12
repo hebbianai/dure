@@ -44,7 +44,7 @@ const HANDOVER_MS: u64 = 60_000;
 /// How many episodes may wait for a phone at once, the newest.
 const MAX_PENDING: usize = 64;
 /// A finished turn is news only while it is fresh: its push expires then.
-const TURN_FINISHED_LIFETIME_MS: u64 = 5 * 60 * 1000;
+pub(super) const TURN_FINISHED_LIFETIME_MS: u64 = 5 * 60 * 1000;
 /// The waits before a phone the service did not take an episode for is
 /// tried again: the first, and the longest they grow to.
 const FIRST_RETRY_MS: u64 = 5_000;
@@ -79,6 +79,18 @@ struct Record {
     /// What the watch heard of each agent it reads, by the agent's phone key.
     #[serde(default)]
     agents: BTreeMap<String, AgentHeard>,
+    /// [`Self::seeded`] for the chat agents, which the watch reads from their
+    /// conversations since a later build: what they waited on then was told
+    /// before, by the app.
+    #[serde(default)]
+    chats_seeded: bool,
+    /// Written with `closed_at_ms`: it says as much of the chat agents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    chats_current: bool,
+    /// What the watch heard of each chat agent, by agent id. Apart from
+    /// `agents`, so that neither source drops what the other heard.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    chats: BTreeMap<String, AgentHeard>,
     /// The person's rules, as the screen last told them. Off until a screen
     /// does.
     #[serde(default)]
@@ -124,19 +136,20 @@ impl Record {
         while self.sent.len() > MAX_SENT {
             self.sent.pop_front();
         }
-        for heard in self.agents.values_mut() {
-            let extra = heard.waits.len().saturating_sub(HEARD_WAITS);
-            heard.waits.drain(..extra);
-        }
-        if self.agents.len() > MAX_AGENTS {
-            let mut newest: Vec<(u64, String)> = self
-                .agents
-                .iter()
-                .map(|(key, heard)| (heard.changed_ms, key.clone()))
-                .collect();
-            newest.sort_unstable_by(|left, right| right.cmp(left));
-            for (_, key) in newest.split_off(MAX_AGENTS) {
-                self.agents.remove(&key);
+        for agents in [&mut self.agents, &mut self.chats] {
+            for heard in agents.values_mut() {
+                let extra = heard.waits.len().saturating_sub(HEARD_WAITS);
+                heard.waits.drain(..extra);
+            }
+            if agents.len() > MAX_AGENTS {
+                let mut newest: Vec<(u64, String)> = agents
+                    .iter()
+                    .map(|(key, heard)| (heard.changed_ms, key.clone()))
+                    .collect();
+                newest.sort_unstable_by(|left, right| right.cmp(left));
+                for (_, key) in newest.split_off(MAX_AGENTS) {
+                    agents.remove(&key);
+                }
             }
         }
         while self.pending.len() > MAX_PENDING {
@@ -163,6 +176,32 @@ impl Record {
     }
 }
 
+/// Which runtime an agent of the hub's own runs on. The watch reads each from
+/// a source of its own, and the record keeps them apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Runtime {
+    /// In a terminal, under its Hmux session.
+    Terminal,
+    /// On chat, under its agent id.
+    Chat,
+}
+
+impl Record {
+    fn heard(&self, runtime: Runtime) -> &BTreeMap<String, AgentHeard> {
+        match runtime {
+            Runtime::Terminal => &self.agents,
+            Runtime::Chat => &self.chats,
+        }
+    }
+
+    fn heard_mut(&mut self, runtime: Runtime) -> &mut BTreeMap<String, AgentHeard> {
+        match runtime {
+            Runtime::Terminal => &mut self.agents,
+            Runtime::Chat => &mut self.chats,
+        }
+    }
+}
+
 struct State {
     record: Record,
     /// After the host lock went: nothing more is written.
@@ -181,6 +220,12 @@ struct State {
     /// each complete pass.
     current_at_ms: Option<u64>,
     look: Look,
+    /// `seed` for the chat agents.
+    chats_seed: bool,
+    /// The record holds everything the watch heard of the chat agents: it
+    /// did as the last host closed it, or the watch here went through them.
+    chats_current: bool,
+    chats_look: Look,
     /// The watch ended a complete pass here and has not stopped since.
     watching: bool,
     /// Who waits for the watch's next look at a phone key
@@ -315,17 +360,20 @@ impl AlertOwner {
         let path = home.join(FILE);
         let (mut record, found) = read(&path);
         let current_at_ms = record.closed_at_ms.take();
+        let chats_current = std::mem::take(&mut record.chats_current);
         let mut on_disk = found == Found::Read;
         if found == Found::SetAside {
             // A record nobody could read is not no record, for the next host
             // either: it compares too.
             record.seeded = true;
+            record.chats_seeded = true;
             match private_record::write(&path, &record) {
                 Ok(()) => on_disk = true,
                 Err(error) => eprintln!("[phone-hub] Could not record the phone alerts: {error}"),
             }
         }
         let seed = !record.seeded;
+        let chats_seed = !record.chats_seeded;
         Arc::new(Self {
             path,
             state: Mutex::new(State {
@@ -337,6 +385,9 @@ impl AlertOwner {
                 seed,
                 current_at_ms,
                 look: Look::default(),
+                chats_seed,
+                chats_current,
+                chats_look: Look::default(),
                 watching: false,
                 awaiting: HashMap::new(),
             }),
@@ -571,6 +622,10 @@ impl AlertOwner {
         state.current_at_ms = None;
         state.look = Look::default();
         state.look.start(FirstLook::Seed);
+        state.chats_seed = true;
+        state.chats_current = false;
+        state.chats_look = Look::default();
+        state.chats_look.start(FirstLook::Seed);
         if state.record.rules != AlertRules::default() {
             state.unwritten = true;
             self.write(&mut state);
@@ -589,6 +644,7 @@ impl AlertOwner {
         let mut state = self.state();
         if keep && state.on_disk && !state.closed {
             state.record.closed_at_ms = state.current_at_ms.filter(|_| state.look.owes_nothing());
+            state.record.chats_current = state.chats_current && state.chats_look.owes_nothing();
             if let Err(error) = private_record::write(&self.path, &state.record) {
                 eprintln!("[phone-hub] Could not record the phone alerts: {error}");
             }
@@ -602,17 +658,18 @@ impl AlertOwner {
     pub(crate) fn watch_starts(&self) {
         let now = (self.now_ms)();
         let mut state = self.state();
-        let kind = if state.seed {
-            FirstLook::Seed
-        } else if state
+        let handed_over = state
             .current_at_ms
-            .is_some_and(|at| now.saturating_sub(at) <= HANDOVER_MS)
-        {
-            FirstLook::Record
-        } else {
-            FirstLook::WaitsOnly
+            .is_some_and(|at| now.saturating_sub(at) <= HANDOVER_MS);
+        let kind = |seed: bool, current: bool| match (seed, current) {
+            (true, _) => FirstLook::Seed,
+            (false, true) => FirstLook::Record,
+            (false, false) => FirstLook::WaitsOnly,
         };
-        state.look.start(kind);
+        let terminals = kind(state.seed, handed_over);
+        let chats = kind(state.chats_seed, handed_over && state.chats_current);
+        state.look.start(terminals);
+        state.chats_look.start(chats);
     }
 
     /// Whether the watch runs here: it ended a complete pass and has not
@@ -668,26 +725,34 @@ impl AlertOwner {
     }
 
     /// How the watch compares `agent` now.
-    pub(crate) fn first_look(&self, agent: &AgentIdV1) -> FirstLook {
-        self.state().look.of(agent)
+    pub(crate) fn first_look(&self, runtime: Runtime, agent: &AgentIdV1) -> FirstLook {
+        let state = self.state();
+        match runtime {
+            Runtime::Terminal => state.look.of(agent),
+            Runtime::Chat => state.chats_look.of(agent),
+        }
     }
 
     /// What the watch heard of the agent `key`.
-    pub(crate) fn heard(&self, key: &str) -> Option<Heard> {
-        self.state().record.agents.get(key).map(|heard| Heard {
+    pub(crate) fn heard(&self, runtime: Runtime, key: &str) -> Option<Heard> {
+        let state = self.state();
+        state.record.heard(runtime).get(key).map(|heard| Heard {
             epoch: heard.epoch.clone(),
             turns: heard.turns,
             waits: heard.waits.clone(),
         })
     }
 
-    /// The watch heard `heard` of `agent`, bound to the session `key`. It is
-    /// written with the record's next change, or as the pass ends.
-    pub(crate) fn hear(&self, key: &str, agent: &AgentIdV1, heard: Heard) {
+    /// The watch heard `heard` of `agent`, under its phone key. It is written
+    /// with the record's next change, or as the pass ends.
+    pub(crate) fn hear(&self, runtime: Runtime, key: &str, agent: &AgentIdV1, heard: Heard) {
         let now = (self.now_ms)();
         let mut state = self.state();
-        state.look.heard(agent);
-        let same = state.record.agents.get(key).is_some_and(|known| {
+        match runtime {
+            Runtime::Terminal => state.look.heard(agent),
+            Runtime::Chat => state.chats_look.heard(agent),
+        }
+        let same = state.record.heard(runtime).get(key).is_some_and(|known| {
             known.epoch == heard.epoch && known.turns == heard.turns && known.waits == heard.waits
         });
         if same {
@@ -698,7 +763,7 @@ impl AlertOwner {
             turns,
             waits,
         } = heard;
-        state.record.agents.insert(
+        state.record.heard_mut(runtime).insert(
             key.to_string(),
             AgentHeard {
                 epoch,
@@ -708,6 +773,12 @@ impl AlertOwner {
             },
         );
         state.unwritten = true;
+    }
+
+    /// Whether `event_id` was raised here and some phone is still to be sent
+    /// it.
+    pub(crate) fn is_pending(&self, event_id: &str) -> bool {
+        self.state().record.pending.contains_key(event_id)
     }
 
     /// Whether every phone has dealt with `event_id`.
@@ -750,6 +821,60 @@ impl AlertOwner {
             }
         }
         self.record(|_| {}).await;
+    }
+}
+
+/// What the chat agents' feed listed at once.
+#[derive(Debug)]
+pub(crate) struct ListedChats {
+    pub(crate) agents: BTreeSet<AgentIdV1>,
+    /// No chat agent was left out.
+    pub(crate) complete: bool,
+}
+
+/// The chat agents' side of the record.
+impl AlertOwner {
+    /// The watch went through every chat agent `listed` held. It ends the
+    /// first look of them all, and drops what was heard of an agent a
+    /// complete list does not hold.
+    pub(crate) async fn end_chats(self: &Arc<Self>, listed: ListedChats) {
+        {
+            let mut state = self.state();
+            if listed.complete {
+                let before = state.record.chats.len();
+                let here: HashSet<&str> = listed.agents.iter().map(AgentIdV1::as_str).collect();
+                state
+                    .record
+                    .chats
+                    .retain(|key, _| here.contains(key.as_str()));
+                state.unwritten |= state.record.chats.len() != before;
+            }
+            state.chats_look.end_pass(&listed.agents);
+            state.unwritten |= !state.record.chats_seeded;
+            state.record.chats_seeded = true;
+            state.chats_seed = false;
+            state.chats_current = true;
+        }
+        self.keep_heard().await;
+    }
+
+    /// Whether the watch went through the chat agents since it started.
+    #[cfg(test)]
+    pub(crate) fn went_through_the_chats(&self) -> bool {
+        self.state().chats_look.pending.is_none()
+    }
+
+    /// The watch saw `agent`, which does not run now: there is nothing to hear
+    /// of it, and its first look is over.
+    pub(crate) fn chat_rests(&self, agent: &AgentIdV1) {
+        self.state().chats_look.heard(agent);
+    }
+
+    /// `agent` left the chat runtime. Should it come back, it is new there.
+    pub(crate) fn chat_left(&self, agent: &AgentIdV1) {
+        let mut state = self.state();
+        let heard = state.record.chats.remove(agent.as_str());
+        state.unwritten |= heard.is_some();
     }
 }
 

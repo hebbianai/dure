@@ -203,6 +203,12 @@ where
         self.notifications.subscribe()
     }
 
+    /// How many follow the changes.
+    #[cfg(test)]
+    pub(crate) fn readers(&self) -> usize {
+        self.notifications.receiver_count()
+    }
+
     pub async fn create(
         &self,
         binding: &AgentInteractionBindingV1,

@@ -1,5 +1,5 @@
 use dure_app::{
-    DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOncePromptActivityRequestV1,
+    AgentIdV1, DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOncePromptActivityRequestV1,
     DelegateOncePromptClaimRequestV1, DelegateOncePromptOutcomeRequestV1, DelegateOnceReceiptV1,
     DelegateOnceRequestV1, DelegateOnceSessionBindingRequestV1, DelegateOnceStartFailureRequestV1,
     DispatchIdV1, DomainStoreErrorV1, ProviderIdV1, RunIdV1, TaskIdV1, WorkflowDispatchStateV1,
@@ -808,6 +808,32 @@ pub(crate) async fn launched_worker_in(
     .fetch_one(pool)
     .await
     .map_err(|error| map_sqlx("read_delegate_once_worker_session", error))
+}
+
+/// Whether a delegate-once Dispatch launched `agent_id` as its worker: in a
+/// runtime Session the Agent ran in, however often it moved since.
+pub(crate) async fn launched_worker(
+    pool: &SqlitePool,
+    agent_id: &AgentIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM agent_runtime_session_history AS history
+            JOIN workflow_dispatch_launches AS launch
+                ON launch.session_id = history.session_id
+                AND launch.workspace_id = history.runtime_workspace_id
+            JOIN workflow_delegate_once_receipts AS receipt
+                ON receipt.dispatch_id = launch.dispatch_id
+            WHERE history.agent_id = ?1
+        )
+        "#,
+    )
+    .bind(agent_id.as_str())
+    .fetch_one(pool)
+    .await
+    .map_err(|error| map_sqlx("read_delegate_once_worker_agent", error))
 }
 
 pub(crate) async fn receipt_for_exact_dispatch(

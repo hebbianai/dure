@@ -195,7 +195,7 @@ pub(crate) async fn read(
         }
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
             let page: Option<AgentTimelinePageV1> =
-                read_tail(state, binding, MAX_AGENT_TIMELINE_PAGE_ITEMS_V1)
+                read_tail(&state.store, binding, MAX_AGENT_TIMELINE_PAGE_ITEMS_V1)
                     .await
                     .map_err(|_| BackendDispatchError::from("agent_final_response_unavailable"))?;
             page.and_then(|page| chat_answer(&ConversationOutcome::from_page(&page)))

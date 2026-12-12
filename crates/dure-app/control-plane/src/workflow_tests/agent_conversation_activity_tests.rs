@@ -86,7 +86,7 @@ fn reading(
 }
 
 async fn next_change(feed: &mut ActivityFeed, state: &ServiceState) -> AgentActivityV1 {
-    match tokio::time::timeout(Duration::from_secs(5), feed.next(state))
+    match tokio::time::timeout(Duration::from_secs(5), feed.next(&state.store))
         .await
         .expect("a change is reported")
         .unwrap()
@@ -105,7 +105,7 @@ async fn next_change(feed: &mut ActivityFeed, state: &ServiceState) -> AgentActi
 
 async fn assert_quiet(feed: &mut ActivityFeed, state: &ServiceState) {
     assert!(
-        tokio::time::timeout(Duration::from_millis(200), feed.next(state))
+        tokio::time::timeout(Duration::from_millis(200), feed.next(&state.store))
             .await
             .is_err(),
         "nothing a subscriber shows changed"
@@ -118,7 +118,7 @@ async fn a_chat_agent_reports_each_state_once_without_a_pane_and_exits_only_when
     let state = &chat.state;
     let binding = &chat.binding;
     let (mut feed, snapshot) = ActivityFeed::open_with(
-        state,
+        &state.store,
         state.agent_conversations.notifications(),
         Duration::ZERO,
     )
@@ -307,7 +307,7 @@ async fn dropped_announcements_are_answered_with_a_fresh_snapshot() {
     let chat = chat_agent().await;
     let state = &chat.state;
     let (sender, receiver) = broadcast::channel(1);
-    let (mut feed, _) = ActivityFeed::open_with(state, receiver, Duration::ZERO)
+    let (mut feed, _) = ActivityFeed::open_with(&state.store, receiver, Duration::ZERO)
         .await
         .unwrap();
     let mut conversation = ChatConversation {
@@ -336,7 +336,7 @@ async fn dropped_announcements_are_answered_with_a_fresh_snapshot() {
             .unwrap();
     }
     assert_eq!(
-        feed.next(state).await.unwrap(),
+        feed.next(&state.store).await.unwrap(),
         ActivityEvent::Snapshot(vec![reading(
             &chat.binding,
             ActivityLifecycle::Running,
@@ -356,4 +356,101 @@ async fn a_chat_agent_whose_runtime_is_changing_is_starting() {
     assert_eq!(snapshot.len(), 1);
     assert_eq!(snapshot[0].agent_id, agent_id);
     assert_eq!(snapshot[0].lifecycle, ActivityLifecycle::Starting);
+}
+
+fn announces(
+    binding: &AgentInteractionBindingV1,
+    kind: crate::agent_conversation::AgentConversationNotificationKindV1,
+) -> crate::agent_conversation::AgentConversationNotificationV1 {
+    crate::agent_conversation::AgentConversationNotificationV1 {
+        interaction_session_id: binding.interaction_session_id.clone(),
+        timeline_cursor: dure_app::AgentTimelineCursorV1 {
+            epoch: binding.timeline_epoch.clone(),
+            sequence: 1,
+        },
+        kinds: vec![kind],
+    }
+}
+
+/// A conversation that could not be read as it changed may wait on a person
+/// and change no more. It is read again soon, whether nothing else happens
+/// or another one streams.
+#[tokio::test]
+async fn a_conversation_that_could_not_be_read_is_read_again() {
+    for streaming in [false, true] {
+        let chat = chat_agent().await;
+        let state = &chat.state;
+        let (sender, receiver) = broadcast::channel(1024);
+        let (mut feed, _) = ActivityFeed::open_with(&state.store, receiver, Duration::ZERO)
+            .await
+            .unwrap();
+        let mut conversation = ChatConversation {
+            binding: chat.binding.clone(),
+            sequence: 0,
+        };
+        let ask = conversation.ask("permission-1", AgentPendingRequestKindV1::Permission);
+        conversation.write_unannounced(state, vec![ask]).await;
+        feed.fail_to_read(&chat.binding.interaction_session_id);
+        let text = announces(
+            &chat.binding,
+            crate::agent_conversation::AgentConversationNotificationKindV1::LiveText,
+        );
+        let others = tokio::spawn(async move {
+            loop {
+                if streaming && sender.send(text.clone()).is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        let change = tokio::time::timeout(Duration::from_secs(60), feed.next(&state.store))
+            .await
+            .expect("it is read again")
+            .unwrap();
+        others.abort();
+        let waits = reading(
+            &chat.binding,
+            ActivityLifecycle::Running,
+            "waiting",
+            "approval_required",
+            Some("permission-1"),
+            "0",
+        );
+        assert_eq!(
+            change,
+            ActivityEvent::Changes {
+                changes: vec![waits],
+                removed: Vec::new(),
+            },
+            "streaming: {streaming}"
+        );
+    }
+}
+
+/// Streamed text is taken as it comes, also while changes are gathered: left
+/// in the channel it would fill it, and cost a fresh snapshot.
+#[tokio::test]
+async fn streamed_text_is_taken_as_it_comes() {
+    let chat = chat_agent().await;
+    let (sender, receiver) = broadcast::channel(4);
+    let store = Arc::clone(&chat.state.store);
+    let (mut feed, _) = ActivityFeed::open_with(&store, receiver, Duration::from_secs(1))
+        .await
+        .unwrap();
+    // Time stands still while the test yields, so a window would stay open.
+    tokio::time::pause();
+    let reads = tokio::spawn(async move { feed.next(&store).await });
+    for _ in 0..16 {
+        let text = announces(
+            &chat.binding,
+            crate::agent_conversation::AgentConversationNotificationKindV1::LiveText,
+        );
+        sender.send(text).unwrap();
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(sender.len(), 0);
+    }
+    assert!(!reads.is_finished());
+    reads.abort();
 }
