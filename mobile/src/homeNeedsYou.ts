@@ -16,7 +16,7 @@ import {
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
 import { needsPersonText } from "./agentRowText";
 import type { ApprovalAnswer } from "./chat";
-import { element } from "./dom";
+import { element, withMessageLang } from "./dom";
 import { homeCardHead, homeCardSection } from "./homeCard";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
@@ -153,7 +153,10 @@ function renderCard(
 	item.append(ask);
 	if (approval.request.summary)
 		item.append(
-			element("pre", "needs-you__summary", approval.request.summary),
+			withMessageLang(
+				element("pre", "needs-you__summary", approval.request.summary),
+				approval.request.summary,
+			),
 		);
 	const answer = answers[approval.attentionId];
 	if (answer?.problem) {

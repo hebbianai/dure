@@ -35,7 +35,7 @@ import {
   resolveLifecycleHookPayload,
 } from "../cli/lib/orchestration-lifecycle.mjs";
 import { handleMcpRequest } from "../cli/lib/orchestration-mcp-server.mjs";
-import { deferredWake } from "../cli/lib/deferred-wake.mjs";
+import { deferredWake, inboxReadWakeNotice } from "../cli/lib/deferred-wake.mjs";
 import { artifactDigest } from "../cli/lib/dure-cli-channel-launcher.mjs";
 import { parseNextWorkCandidates } from "../cli/lib/orchestration-next-work.mjs";
 
@@ -2767,6 +2767,65 @@ with open(lock_path, "a+") as lock:
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  it("names this Session as who answers only to a backend profile that records it", async () => {
+    const root = fixture();
+    const { environment, context, receiptPath } = currentMcpContextFixture(root);
+    const writeProfile = (capabilities) => fs.writeFileSync(path.join(root, "backend-profiles.json"), JSON.stringify({
+      schemaVersion: 1, kind: "dure.backend_profiles", profiles: [{
+        id: "local", default: true,
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: path.join(root, "local.sock") } },
+        auth: { kind: "peer" }, trust: { kind: "local_peer" },
+        expected: {
+          backendId: "dure-local", generation: "generation-local",
+          protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+          capabilities: ["orchestration.invoke", ...capabilities],
+        },
+      }],
+    }), { mode: 0o600 });
+    const sent = [];
+    const request = (endpoint, semantic, options) => requestOrchestrationThroughBackendProfile(endpoint, semantic, {
+      ...options,
+      performRequest: async (profile, operation) => {
+        sent.push({ profile: profile.id, body: operation.body.body });
+        return { result: { receipt: { dispatchState: "active", idempotent: false } } };
+      },
+    });
+    const answer = (env) => handleMcpRequest(
+      mcpToolCall("orchestration_decision_answer", decisionAnswerBody(context, "answer-with-sender")),
+      env, { receiptPath, request },
+    );
+    const lead = { sessionId: "lead-session", workspaceId: "lead-workspace" };
+    const fromLead = { ...environment, HMUX_SESSION_ID: lead.sessionId, HMUX_WORKSPACE_ID: lead.workspaceId };
+
+    writeProfile(["orchestration.interaction.answer_sender_v1"]);
+    await answer(fromLead);
+    const withSender = { ...decisionAnswerBody(context, "answer-with-sender"), sender: { session: lead } };
+    expect(sent.at(-1)).toEqual({ profile: "local", body: withSender });
+    // The CLI fallback the skill names answers the same way.
+    await runOrchestrationInvokeFromCli({
+      arguments_: ["interaction.answer", JSON.stringify(decisionAnswerBody(context, "answer-with-sender"))],
+      environment: fromLead, request, output: () => {},
+    });
+    expect(sent.at(-1)).toEqual({ profile: "local", body: withSender });
+    // Outside a Session there is no one to name.
+    const outside = { ...fromLead };
+    delete outside.HMUX_SESSION_ID;
+    await answer(outside);
+    expect(sent.at(-1).body).not.toHaveProperty("sender");
+    // An older backend refuses fields it does not know, so it is sent none.
+    writeProfile([]);
+    await answer(fromLead);
+    expect(sent.at(-1).body).toEqual(decisionAnswerBody(context, "answer-with-sender"));
+    expect(sent).toHaveLength(4);
+
+    // The answer's author cannot name a sender; only this Session can be named.
+    const named = { ...decisionAnswerBody(context, "answer-naming-sender"), sender: { session: lead } };
+    const error = await handleMcpRequest(mcpToolCall("orchestration_decision_answer", named),
+      fromLead, { receiptPath, request }).catch((rejection) => rejection);
+    expect(error).toMatchObject({ code: "orchestration_request_invalid", disposition: "terminal" });
+    expect(sent).toHaveLength(4);
+  });
+
   it("names each misplaced field of a flat interaction.answer body before contacting the backend", async () => {
     const { environment, context, receiptPath } = currentMcpContextFixture(fixture());
     const body = {
@@ -3530,6 +3589,36 @@ with open(lock_path, "a+") as lock:
     const eventRead = tools.find((tool) => tool.name === "orchestration_events_read");
     expect(eventRead.inputSchema.properties.includeInteractions).toMatchObject({ type: "boolean" });
     expect(eventRead.description).toContain("includeInteractions");
+  });
+
+  it("explains to the reader why messages it reads during a turn have no wake line yet", async () => {
+    const { receiptPath, environment, context } = currentMcpContextFixture(fixture());
+    const read = async (wakes) => {
+      const receipt = {
+        events: wakes.map((_, index) => ({ cursor: index + 1 })),
+        deliveries: wakes.map((wake, index) => ({ eventCursor: index + 1, state: "observed", wake })),
+        nextCursor: wakes.length,
+      };
+      const request = vi.fn(async (_endpoint, operation) =>
+        operation.method === "dispatch.context.get"
+          ? { receipt: context }
+          : { apiVersion: "dure.orchestration/v1", method: "events.read", receipt },
+      );
+      const result = await handleMcpRequest(
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "orchestration_events_read", arguments: { limit: 1 } } },
+        environment,
+        { receiptPath, request },
+      );
+      expect(result.structuredContent.receipt).toEqual(receipt);
+      return result.content.slice(1).map((entry) => entry.text);
+    };
+    const busy = { state: "queued_until_next_turn", reasonCode: "hmux_agent_prompt_runtime_changed", updatedAtMs: 1_600 };
+    const triggered = { state: "triggered", effectRef: "effect", updatedAtMs: 1_600 };
+    const notes = await read([busy, triggered, busy]);
+    expect(notes).toEqual([inboxReadWakeNotice([{ wake: busy }, { wake: triggered }, { wake: busy }])]);
+    expect(notes[0]).toMatch(/^2 of these messages have no wake line yet/);
+    expect(await read([triggered])).toEqual([]);
+    expect(await read([])).toEqual([]);
   });
 
   it("reads newest first or by sender as one backend selection", async () => {

@@ -4,6 +4,7 @@
 #[cfg(not(unix))]
 compile_error!("dure-control-plane builds only for Unix targets");
 
+mod agent_change_feed;
 mod agent_checkpoint_binding;
 pub mod agent_conversation;
 mod agent_conversation_activity;
@@ -13,6 +14,7 @@ mod agent_conversation_outcome;
 mod agent_conversation_recover;
 mod agent_dispatch_stop_apply;
 mod agent_final_response;
+mod agent_manager;
 mod agent_operation_lock;
 mod agent_runtime_api;
 mod agent_runtime_changes;
@@ -35,6 +37,7 @@ mod agent_spawn_preview;
 mod agent_spawn_worktree;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 mod agent_goal;
+mod agent_inbox;
 mod agent_recovery;
 mod agent_spawn_apply;
 mod agent_spawn_records;
@@ -61,7 +64,9 @@ mod dispatch_deadlines;
 #[cfg(test)]
 mod fixture_executable;
 mod hmux_session_inspection;
+mod host_pass;
 mod hub_run_record;
+mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
 pub mod managed_claude_hook;
@@ -84,6 +89,7 @@ mod orchestration_event_inspection;
 mod orchestration_invoke;
 mod orchestration_session_observation;
 mod owner_write_access;
+mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
 mod pi_timeline_bridge;
@@ -104,13 +110,19 @@ mod provider_model_catalog;
 mod provider_permission;
 mod provider_timeline_journal;
 mod provider_turn_settings;
+mod pull_requests;
 mod request_execution;
+mod run_links;
 mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
 mod service_lifecycle;
+mod storage_api;
+mod storage_pressure;
+mod storage_warning;
 mod structured_provider_composition;
 mod structured_provider_runtime;
+mod team;
 mod work_claim;
 mod workspace_git;
 
@@ -178,7 +190,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::process::Command;
-use tokio::sync::{Mutex, Notify, Semaphore};
+use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
 
 use project_catalog::{
@@ -223,7 +235,10 @@ const MAX_PROJECT_QUERY_ITEMS: usize = 128;
 const MAX_SESSION_ITEMS: usize = 128;
 const MAX_SESSION_READ_LINES: usize = 512;
 const MAX_SESSION_PROBE_BUDGET_MS: u64 = 10_000;
-const MAX_LOCAL_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
+/// The largest file the backend accepts as an executable identity. It
+/// resolves its own executable as one at startup, so a build of the backend
+/// over this cannot start.
+pub const MAX_LOCAL_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
 const HMUX_QUERY_TIMEOUT: Duration = Duration::from_millis(2_500);
 #[cfg(test)]
 static HMUX_TEST_QUERY_LOCK: Mutex<()> = Mutex::const_new(());
@@ -685,6 +700,7 @@ struct ServiceState {
     scope_id: String,
     browser: browser_service::BrowserService,
     slack: slack_connector::SlackConnectorService,
+    phone_hub: phone_hub::PhoneHubService,
     descriptor: ServiceDescriptor,
     canonical_descriptor_path: PathBuf,
     hmux_identity: HmuxToolchainIdentity,
@@ -697,6 +713,7 @@ struct ServiceState {
     workflow_prompt_deliverer: Arc<dyn WorkflowPromptDeliverer>,
     workflow_prompt_activity_observer: Arc<dyn WorkflowPromptActivityObserver>,
     workspace_acquirer: Arc<dyn workspace_git::WorkspaceAcquirer>,
+    pull_requests: pull_requests::PullRequestService,
     store: Arc<SqliteDomainStore>,
     credential_profiles:
         Arc<provider_credential_profile::ProviderCredentialProfileRegistry<SqliteDomainStore>>,
@@ -704,14 +721,21 @@ struct ServiceState {
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
-    agent_runtime_changes: agent_runtime_changes::AgentRuntimeChanges,
+    /// Each parent-linked Run, shared by child results and the disk warning.
+    run_links: run_links::RunLinks,
+    agent_runtime_changes: agent_change_feed::AgentChangeTopic,
+    agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_runtime_recovery_wake: Notify,
+    /// The runtimes an account switch started that recovery waits on.
+    native_recovery_watches: agent_recovery::TargetWatches,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     managed_rehost_recovery_wake: Notify,
     goal_wakeup: Notify,
     runtime_idle: agent_runtime_transition_apply::deferred::idle::IdleRuntime,
     project_catalog_lock: Mutex<()>,
     workflow_lock: Mutex<()>,
+    /// Serializes `agent_manager.choose`, so crossing moves can't store a loop.
+    agent_manager_lock: Mutex<()>,
     request_slots: Arc<Semaphore>,
     subscription_slots: Arc<Semaphore>,
     connection_slots: Arc<Semaphore>,
@@ -739,6 +763,33 @@ impl ServiceState {
             }
         }
         error
+    }
+
+    /// One of `slots` to run `operation` in, for every client: the socket's
+    /// and the phone hub's. Only the mutation authority changes agents; a
+    /// backend that is being replaced still answers what reads durable state.
+    fn admit_request(
+        &self,
+        operation: &str,
+        slots: &Arc<Semaphore>,
+    ) -> Result<OwnedSemaphorePermit, BackendDispatchError> {
+        if !matches!(
+            operation,
+            "backend.ping" | "backend.release" | "backend.shutdown"
+        ) && !dure_app::is_durable_agent_observation(operation)
+            && !self.is_mutation_authority()
+        {
+            return Err(BackendDispatchError::retry_same(
+                "recovering",
+                "backend authority is switching generations",
+            ));
+        }
+        Arc::clone(slots).try_acquire_owned().map_err(|_| {
+            BackendDispatchError::retry_same(
+                "backend_busy",
+                "backend request capacity is exhausted",
+            )
+        })
     }
 
     async fn wait_for_mutation_authority(&self) {
@@ -829,6 +880,16 @@ struct BackendDispatchError {
 }
 
 impl BackendDispatchError {
+    /// Nothing is known to have changed: the same request may be sent again.
+    fn retry_same(code: &str, message: &str) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            details: None,
+            disposition: BackendFailureDispositionV1::RetrySame,
+        }
+    }
+
     fn terminal(code: &str) -> Self {
         Self::from(code).with_disposition(BackendFailureDispositionV1::Terminal)
     }
@@ -942,13 +1003,6 @@ fn descriptor_hmux_identity(descriptor: &ServiceDescriptor) -> Option<HmuxToolch
         discovery_device: descriptor.hmux_discovery_device.clone()?,
         discovery_inode: descriptor.hmux_discovery_inode.clone()?,
     })
-}
-
-fn descriptor_hmux_identity_matches(
-    descriptor: &ServiceDescriptor,
-    identity: &HmuxToolchainIdentity,
-) -> bool {
-    descriptor_hmux_identity(descriptor).as_ref() == Some(identity)
 }
 
 fn control_plane_build_sequence(build_id: &str) -> Option<u64> {
@@ -1173,13 +1227,14 @@ fn resolve_executable_identity(executable: &Path) -> Result<ExecutableIdentity, 
     }
     let path = fs::canonicalize(executable)?;
     let metadata = fs::metadata(&path)?;
-    if !metadata.is_file()
-        || metadata.mode() & 0o111 == 0
-        || metadata.len() == 0
-        || metadata.len() > MAX_LOCAL_EXECUTABLE_BYTES
-    {
+    if !metadata.is_file() || metadata.mode() & 0o111 == 0 || metadata.len() == 0 {
         return Err(ControlPlaneError::Invalid(
             "executable identities must reference executable regular files",
+        ));
+    }
+    if metadata.len() > MAX_LOCAL_EXECUTABLE_BYTES {
+        return Err(ControlPlaneError::Invalid(
+            "executable identities must not exceed 256 MiB",
         ));
     }
     let mut file = File::open(&path)?;
@@ -2183,14 +2238,20 @@ async fn apply_agent_spawn(
                 }
                 let provider = state
                     .agent_providers
-                    .session_launch_plan(
-                        &receipt.plan.request.provider_id,
-                        &receipt.plan.request.permission_mode,
-                        receipt.plan.request.model.as_ref(),
-                        receipt.plan.request.effort.as_ref(),
-                        receipt.plan.request.provider_conversation_ref.as_option(),
-                        hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-                    )
+                    .session_launch_plan(dure_app::AgentProviderSessionLaunchRequestV1 {
+                        provider_id: &receipt.plan.request.provider_id,
+                        permission_mode: &receipt.plan.request.permission_mode,
+                        model: receipt.plan.request.model.as_ref(),
+                        effort: receipt.plan.request.effort.as_ref(),
+                        provider_conversation_ref: receipt
+                            .plan
+                            .request
+                            .provider_conversation_ref
+                            .as_option(),
+                        conversation_placeholder:
+                            hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                        account_moved: receipt.plan.request.resumes_on_chosen_account(),
+                    })
                     .map_err(|error| {
                         state.provider_preflight_failure(
                             agent_spawn_api::PROVIDER_PREFLIGHT_FAILED,
@@ -2245,6 +2306,9 @@ async fn apply_agent_spawn(
         validate_agent_spawn_source_authority(state, &receipt).await?;
     }
     let applied = agent_spawn_apply::apply(&state.store, receipt, &body, execution).await?;
+    if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
+        state.pull_requests.run_changed();
+    }
     Ok(json!({ "schemaVersion": 1, "receipt": applied }))
 }
 
@@ -2429,14 +2493,15 @@ async fn workflow_launch_request(
         provider_defaults.resolve_permission_mode(&request.provider_id, Some(permission_override));
     let plan = state
         .agent_providers
-        .session_launch_plan(
-            &request.provider_id,
-            &permission_mode,
-            None,
-            None,
-            None,
-            hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-        )
+        .session_launch_plan(dure_app::AgentProviderSessionLaunchRequestV1 {
+            provider_id: &request.provider_id,
+            permission_mode: &permission_mode,
+            model: None,
+            effort: None,
+            provider_conversation_ref: None,
+            conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+            account_moved: false,
+        })
         .map_err(|error| {
             state
                 .provider_preflight_failure(
@@ -3398,6 +3463,8 @@ async fn answer_exact_session_decision(
             reply_capability: context.coordinator_reply_capability.clone(),
             answer: body.answer,
             answered_at_ms: body.answered_at_ms,
+            // The app names no person, so its answers stay answers.
+            sender: None,
         })
         .await
         .map_err(exact_decision_error)?;
@@ -3803,6 +3870,10 @@ async fn dispatch_authorized(
     if request.operation == browser_service::OPERATION {
         return boxed_operation(|| state.browser.dispatch(&state.store, &request.body)).await;
     }
+    if phone_hub::OPERATIONS.contains(&request.operation.as_str()) {
+        return boxed_operation(|| state.phone_hub.dispatch(&request.operation, &request.body))
+            .await;
+    }
     if let Some(result) = boxed_operation(|| {
         state
             .agent_conversations
@@ -3820,7 +3891,9 @@ async fn dispatch_authorized(
         | "provider_recovery.put"
         | "provider_recovery.observe_usage"
         | "agent_recovery.read"
-        | "agent_recovery.waits" => {
+        | "agent_recovery.waits"
+        | provider_recovery_api::PIN_GET_OPERATION
+        | provider_recovery_api::PIN_PUT_OPERATION => {
             boxed_operation(|| {
                 provider_recovery_api::invoke(state, &request.operation, &request.body)
             })
@@ -3837,6 +3910,9 @@ async fn dispatch_authorized(
         "work_claim.put" | "work_claim.list" | "work_claim.release" => {
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body)).await
         }
+        storage_api::INSPECT_OPERATION | storage_api::RECLAIM_OPERATION => {
+            boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
+        }
         child_result_policy::GET_OPERATION | child_result_policy::PUT_OPERATION => {
             boxed_operation(|| {
                 child_result_policy::invoke(state, &request.operation, &request.body)
@@ -3845,6 +3921,12 @@ async fn dispatch_authorized(
         }
         agent_final_response::READ_OPERATION => {
             boxed_operation(|| agent_final_response::read(state, &request.body)).await
+        }
+        agent_manager::LINKS_OPERATION => {
+            boxed_operation(|| agent_manager::links(state, &request.body)).await
+        }
+        agent_manager::CHOOSE_OPERATION => {
+            boxed_operation(|| agent_manager::choose(state, &request.body)).await
         }
         "backend.scope" => {
             if request.body != json!({ "schemaVersion": 1 }) {
@@ -3905,9 +3987,11 @@ async fn dispatch_authorized(
             let body: agent_spawn_api::AgentSpawnListBody =
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_list_request_invalid".to_string())?;
-            boxed_operation(|| agent_spawn_api::list(&state.store, body))
-                .await
-                .map_err(Into::into)
+            boxed_operation(|| {
+                agent_spawn_api::list(&state.store, state.pull_requests.observations(), body)
+            })
+            .await
+            .map_err(Into::into)
         }
         agent_spawn_children::OPERATION => {
             boxed_operation(|| agent_spawn_children::list(state, &request.body)).await
@@ -3975,6 +4059,7 @@ async fn dispatch_authorized(
         | "agent_runtime.repair_intent.inspect.v1"
         | "agent_runtime.inspect"
         | "agent_runtime.projection.inspect"
+        | "agent_runtime.conversation_account.inspect"
         | "agent_runtime.native_session.resolve.v1"
         | "agent_runtime.native.read"
         | "agent_runtime.native.input"
@@ -4331,53 +4416,42 @@ fn backend_error_body(error: BackendDispatchError) -> Value {
     })
 }
 
+/// What became of an executed request, in the codes every client knows.
+fn execution_result(
+    outcome: request_execution::RequestExecutionOutcome<Result<Value, BackendDispatchError>>,
+) -> Result<Value, BackendDispatchError> {
+    use request_execution::RequestExecutionOutcome;
+    match outcome {
+        RequestExecutionOutcome::Completed(result) => result,
+        RequestExecutionOutcome::ResponseDeadlineExceeded => Err(BackendDispatchError::retry_same(
+            "backend_request_deadline_exceeded",
+            "backend request deadline exceeded",
+        )),
+        RequestExecutionOutcome::WorkerFailed => Err(BackendDispatchError::retry_same(
+            "backend_request_worker_failed",
+            "backend request worker failed",
+        )),
+    }
+}
+
 fn backend_request_response(
     descriptor: &ServiceDescriptor,
     request_id: &str,
-    outcome: request_execution::RequestExecutionOutcome<Result<Value, BackendDispatchError>>,
+    result: Result<Value, BackendDispatchError>,
 ) -> Value {
-    match outcome {
-        request_execution::RequestExecutionOutcome::ResponseDeadlineExceeded => json!({
-            "schemaVersion": 1,
-            "apiVersion": BACKEND_PROTOCOL_API,
-            "kind": BACKEND_ERROR_KIND,
-            "requestId": request_id,
-            "backend": backend_observation(descriptor),
-            "error": {
-                "code": "backend_request_deadline_exceeded",
-                "message": "backend request deadline exceeded",
-                "details": { "disposition": "retry_same" }
-            },
-        }),
-        request_execution::RequestExecutionOutcome::Completed(Ok(result)) => json!({
-            "schemaVersion": 1,
-            "apiVersion": BACKEND_PROTOCOL_API,
-            "kind": BACKEND_RESPONSE_KIND,
-            "requestId": request_id,
-            "backend": backend_observation(descriptor),
-            "result": result,
-        }),
-        request_execution::RequestExecutionOutcome::Completed(Err(error)) => json!({
-            "schemaVersion": 1,
-            "apiVersion": BACKEND_PROTOCOL_API,
-            "kind": BACKEND_ERROR_KIND,
-            "requestId": request_id,
-            "backend": backend_observation(descriptor),
-            "error": backend_error_body(error),
-        }),
-        request_execution::RequestExecutionOutcome::WorkerFailed => json!({
-            "schemaVersion": 1,
-            "apiVersion": BACKEND_PROTOCOL_API,
-            "kind": BACKEND_ERROR_KIND,
-            "requestId": request_id,
-            "backend": backend_observation(descriptor),
-            "error": {
-                "code": "backend_request_worker_failed",
-                "message": "backend request worker failed",
-                "details": { "disposition": "retry_same" }
-            },
-        }),
-    }
+    let (kind, field, value) = match result {
+        Ok(result) => (BACKEND_RESPONSE_KIND, "result", result),
+        Err(error) => (BACKEND_ERROR_KIND, "error", backend_error_body(error)),
+    };
+    let mut response = json!({
+        "schemaVersion": 1,
+        "apiVersion": BACKEND_PROTOCOL_API,
+        "kind": kind,
+        "requestId": request_id,
+        "backend": backend_observation(descriptor),
+    });
+    response[field] = value;
+    response
 }
 
 async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::Result<()> {
@@ -4418,6 +4492,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         if request.operation == agent_runtime_changes::SUBSCRIBE_OPERATION {
             return agent_runtime_changes::handle_subscription(state, reader, request).await;
         }
+        if request.operation == agent_manager::SUBSCRIBE_OPERATION {
+            return agent_manager::handle_subscription(state, reader, request).await;
+        }
         let request_id = request.request_id.clone();
         let request_operation = request.operation.clone();
         let request_persistent = requests_persistent_connection(&request);
@@ -4426,53 +4503,27 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         let result = validate_request(&request, &state);
         let response = match result {
-            Ok(_)
-                if !matches!(
-                    request_operation.as_str(),
-                    "backend.ping" | "backend.release" | "backend.shutdown"
-                ) && !dure_app::is_durable_agent_observation(&request_operation)
-                    && !state.is_mutation_authority() =>
-            {
-                json!({
-                    "schemaVersion": 1,
-                    "apiVersion": BACKEND_PROTOCOL_API,
-                    "kind": BACKEND_ERROR_KIND,
-                    "requestId": request_id,
-                    "backend": backend_observation(&state.descriptor),
-                    "error": {
-                        "code": "recovering",
-                        "message": "backend authority is switching generations",
-                        "details": { "disposition": "retry_same" }
-                    },
-                })
+            Ok(authority) => {
+                let dispatched = match state.admit_request(&request_operation, &state.request_slots)
+                {
+                    Err(refused) => Err(refused),
+                    Ok(permit) => {
+                        let policy = request_execution::policy_for(
+                            &request_operation,
+                            REQUEST_DEADLINE,
+                            WORKFLOW_REQUEST_DEADLINE,
+                        );
+                        let dispatch_state = Arc::clone(&state);
+                        execution_result(
+                            request_execution::execute(policy, permit, async move {
+                                dispatch_authorized(&dispatch_state, authority, &request).await
+                            })
+                            .await,
+                        )
+                    }
+                };
+                backend_request_response(&state.descriptor, &request_id, dispatched)
             }
-            Ok(authority) => match Arc::clone(&state.request_slots).try_acquire_owned() {
-                Err(_) => json!({
-                    "schemaVersion": 1,
-                    "apiVersion": BACKEND_PROTOCOL_API,
-                    "kind": BACKEND_ERROR_KIND,
-                    "requestId": request_id,
-                    "backend": backend_observation(&state.descriptor),
-                    "error": {
-                        "code": "backend_busy",
-                        "message": "backend request capacity is exhausted",
-                        "details": { "disposition": "retry_same" }
-                    },
-                }),
-                Ok(permit) => {
-                    let policy = request_execution::policy_for(
-                        &request_operation,
-                        REQUEST_DEADLINE,
-                        WORKFLOW_REQUEST_DEADLINE,
-                    );
-                    let dispatch_state = Arc::clone(&state);
-                    let dispatched = request_execution::execute(policy, permit, async move {
-                        dispatch_authorized(&dispatch_state, authority, &request).await
-                    })
-                    .await;
-                    backend_request_response(&state.descriptor, &request_id, dispatched)
-                }
-            },
             Err(code) => json!({
                 "schemaVersion": 1,
                 "apiVersion": BACKEND_PROTOCOL_API,

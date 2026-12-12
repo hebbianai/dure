@@ -134,6 +134,14 @@ export type IdleScenario = "none" | "few" | "many";
  */
 export type HeldScenario = "none" | "few" | "many";
 
+/**
+ * How many agents wait for their usage limit to reset on their own account
+ * (#1329): none, a few that recovery keeps there (pinned, or no other account
+ * in their organization), or many, with a plain wait, the provider's default
+ * account, a long account name and a reset on another day beside them.
+ */
+export type RecoveryScenario = "none" | "few" | "many";
+
 const HOUR = 60 * 60 * 1000;
 
 /** A row the desktop reports in `displayState`, last active `hours` ago. */
@@ -185,6 +193,43 @@ function withHeld(sessions: HubProbeSession[], scenario: HeldScenario): HubProbe
 	return rows;
 }
 
+/** Agents whose computer's recovery waits for their usage limit to reset,
+ * each with the switch that keeps it on its account. */
+function withRecovery(sessions: HubProbeSession[], scenario: RecoveryScenario): HubProbeSession[] {
+	if (scenario === "none") return sessions;
+	const at = (hours: number) => Date.now() + hours * HOUR;
+	const waits: [number, HubProbeSession["presentation"]][] = [
+		[16, { continuesAtMs: at(2), heldReason: "other_organization", heldAccount: "Work" }],
+		[18, { continuesAtMs: at(3), heldReason: "pinned", heldAccount: "Work backup", recoveryPinned: true }],
+	];
+	if (scenario === "many")
+		waits.push(
+			[20, { continuesAtMs: at(1) }],
+			[22, { continuesAtMs: at(4), heldReason: "pinned", recoveryPinned: true }],
+			[24, {
+				continuesAtMs: at(30),
+				heldReason: "other_organization",
+				heldAccount: "Personal Max (team-research@example.com)",
+			}],
+		);
+	const rows = [...sessions];
+	for (const [index, presentation] of waits)
+		rows[index] = {
+			...rows[index],
+			ready: true,
+			lifecycle: "ready",
+			presentation: {
+				...rows[index].presentation,
+				displayState: "error",
+				agentId: `qa-agent-${index}`,
+				agentSettings: ["notifications_muted", "recovery_pinned"],
+				account: { label: presentation?.heldAccount },
+				...presentation,
+			},
+		};
+	return rows;
+}
+
 function withEnded(scenario: EndedScenario): HubProbeSession[] {
 	if (scenario === "few") return sessions;
 	if (scenario === "none")
@@ -204,8 +249,9 @@ export function createHomeFixture(
 	scenario: EndedScenario = "few",
 	idle: IdleScenario = "none",
 	held: HeldScenario = "none",
+	recovery: RecoveryScenario = "none",
 ): CensusModel {
-	const sessions = withHeld(withIdle(withEnded(scenario), idle), held);
+	const sessions = withRecovery(withHeld(withIdle(withEnded(scenario), idle), held), recovery);
 	return {
 		census: [],
 		hubs: [{ hubId: "qa", hubLabel: "QA Mac", reachable: true, sessions }],

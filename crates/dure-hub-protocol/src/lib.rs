@@ -42,10 +42,12 @@ pub mod hello;
 pub mod launch_offer;
 pub mod offer;
 pub mod push;
+pub mod redemption;
 pub mod relay;
 pub mod session_account;
 pub mod session_file;
 pub mod start_agent;
+pub mod team;
 #[cfg(feature = "tls")]
 pub mod tls;
 pub mod watch;
@@ -59,4 +61,4 @@ pub use git_status::{
     HUB_GIT_STATUS_VERSION, HubGitStatusResult,
 };
 pub use hello::{HUB_HELLO_VERSION, HubHello, HubHelloAck, HubRequest};
-pub use offer::{HubOffer, OfferError, PAIRING_SCHEME};
+pub use offer::{HubOffer, OfferError, OfferGrant};

@@ -1,0 +1,503 @@
+{
+  "comment": "Whose request an agent's turn belongs to (design 9.3). Mina owns every agent here; Theo and Zoe are teammates. Each step names what it expects.",
+  "scenarios": [
+    {
+      "name": "a delivery gives the turn it starts its requester",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"acts": "lead", "onBehalfOf": "theo"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"acts": "lead", "onBehalfOf": "theo"},
+        {"ended": "lead", "released": []},
+        {"acts": "lead", "onBehalfOf": "theo"}
+      ]
+    },
+    {
+      "name": "after a teammate's request, an agent's own later turns stay that teammate's until its owner speaks",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"ended": "lead", "released": []},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"acts": "lead", "onBehalfOf": "theo"},
+        {"ended": "lead", "released": []},
+        {"started": {"agent": "lead", "cause": "owner"}},
+        {"acts": "lead", "onBehalfOf": null},
+        {"ended": "lead", "released": []},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"acts": "lead", "onBehalfOf": null}
+      ]
+    },
+    {
+      "name": "the owner sees whom an agent is acting for, and may clear it between turns",
+      "agents": {"lead": {}},
+      "steps": [
+        {"actingFor": {"agent": "lead", "requester": null}},
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"actingFor": {"agent": "lead", "requester": "theo"}},
+        {"clear": "lead", "expect": "turn_in_progress"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"clear": "lead", "expect": "turn_in_progress"},
+        {"ended": "lead", "released": []},
+        {"actingFor": {"agent": "lead", "requester": "theo"}},
+        {"clear": "lead", "expect": "cleared"},
+        {"actingFor": {"agent": "lead", "requester": null}},
+        {"acts": "lead", "onBehalfOf": null},
+        {"clear": "lead", "expect": "unchanged"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"acts": "lead", "onBehalfOf": null}
+      ]
+    },
+    {
+      "name": "an agent working on its owner's own mention is acting for nobody else",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "mina", "thread": 10}, "expect": "taken"},
+        {"actingFor": {"agent": "lead", "requester": null}},
+        {"acts": "lead", "onBehalfOf": "mina"}
+      ]
+    },
+    {
+      "name": "a delivery from another person waits until the turn ends",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"deliver": {"id": "d2", "to": "lead", "from": "zoe", "thread": 10}, "expect": "held"},
+        {"acts": "lead", "onBehalfOf": "theo"},
+        {"ended": "lead", "released": ["d2"]},
+        {"acts": "lead", "onBehalfOf": "zoe"}
+      ]
+    },
+    {
+      "name": "another thread of the same person waits too, and a follow-up in the same thread does not",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"deliver": {"id": "d2", "to": "lead", "from": "theo", "thread": 11}, "expect": "held"},
+        {"deliver": {"id": "d3", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"deliver": {"id": "d4", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"ended": "lead", "released": ["d2"]}
+      ]
+    },
+    {
+      "name": "the same person's request by another way is another request",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "mina", "thread": 10}, "expect": "taken"},
+        {"deliver": {"id": "d2", "to": "lead", "from": "mina", "thread": 10, "through": ["theo"]}, "expect": "held"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"actingFor": {"agent": "lead", "requester": null}},
+        {"ended": "lead", "released": ["d2"]},
+        {"actingFor": {"agent": "lead", "requester": "mina"}}
+      ]
+    },
+    {
+      "name": "a teammate's delivery waits while the owner's own turn runs",
+      "agents": {"lead": {}},
+      "steps": [
+        {"started": {"agent": "lead", "cause": "owner"}},
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "held"},
+        {"acts": "lead", "onBehalfOf": null},
+        {"ended": "lead", "released": ["d1"]},
+        {"acts": "lead", "onBehalfOf": "theo"}
+      ]
+    },
+    {
+      "name": "the owner's delivery waits while a teammate's turn runs",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"deliver": {"id": "d2", "to": "lead", "from": "mina", "thread": 10}, "expect": "held"},
+        {"acts": "lead", "onBehalfOf": "theo"},
+        {"ended": "lead", "released": ["d2"]},
+        {"acts": "lead", "onBehalfOf": "mina"}
+      ]
+    },
+    {
+      "name": "a delivery already in the inbox makes the next turn its own, even when the owner starts it",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "owner"}},
+        {"acts": "lead", "onBehalfOf": "theo"}
+      ]
+    },
+    {
+      "name": "deliveries that waited are released one request at a time, oldest first",
+      "agents": {"lead": {}},
+      "steps": [
+        {"started": {"agent": "lead", "cause": "owner"}},
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "held"},
+        {"deliver": {"id": "d2", "to": "lead", "from": "zoe", "thread": 10}, "expect": "held"},
+        {"deliver": {"id": "d3", "to": "lead", "from": "theo", "thread": 10}, "expect": "held"},
+        {"holds": {"agent": "lead", "count": 3}},
+        {"ended": "lead", "released": ["d1", "d3"]},
+        {"holds": {"agent": "lead", "count": 1}},
+        {"acts": "lead", "onBehalfOf": "theo"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"ended": "lead", "released": ["d2"]},
+        {"holds": {"agent": "lead", "count": 0}},
+        {"acts": "lead", "onBehalfOf": "zoe"}
+      ]
+    },
+    {
+      "name": "for a teammate's request an agent starts no other agent without its owner's standing permission",
+      "agents": {"lead": {}, "worker": {"manager": "lead"}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"startChild": {"agent": "lead", "child": "worker"}, "expect": "start_needs_owner"}
+      ]
+    },
+    {
+      "name": "a started agent keeps the requester on every turn, until its owner speaks to it",
+      "agents": {"lead": {"startsForOthers": true}, "worker": {"manager": "lead"}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"startChild": {"agent": "lead", "child": "worker"}, "expect": "inherits", "requester": "theo"},
+        {"acts": "worker", "onBehalfOf": "theo"},
+        {"actingFor": {"agent": "worker", "requester": "theo"}},
+        {"started": {"agent": "worker", "cause": "unattributed"}},
+        {"acts": "worker", "onBehalfOf": "theo"},
+        {"ended": "worker", "released": []},
+        {"started": {"agent": "worker", "cause": "unattributed"}},
+        {"acts": "worker", "onBehalfOf": "theo"},
+        {"ended": "worker", "released": []},
+        {"started": {"agent": "worker", "cause": "owner"}},
+        {"acts": "worker", "onBehalfOf": null},
+        {"ended": "worker", "released": []},
+        {"started": {"agent": "worker", "cause": "unattributed"}},
+        {"acts": "worker", "onBehalfOf": null}
+      ]
+    },
+    {
+      "name": "an owner's own mention also returns a started agent to its owner",
+      "agents": {"lead": {"startsForOthers": true}, "worker": {"manager": "lead"}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"startChild": {"agent": "lead", "child": "worker"}, "expect": "inherits", "requester": "theo"},
+        {"deliver": {"id": "d2", "to": "worker", "from": "mina", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "worker", "cause": "unattributed"}},
+        {"acts": "worker", "onBehalfOf": "mina"},
+        {"ended": "worker", "released": []},
+        {"started": {"agent": "worker", "cause": "unattributed"}},
+        {"acts": "worker", "onBehalfOf": "mina"},
+        {"actingFor": {"agent": "worker", "requester": null}}
+      ]
+    },
+    {
+      "name": "an agent started for its owner's request inherits that request",
+      "agents": {"lead": {}, "worker": {"manager": "lead"}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "mina", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"startChild": {"agent": "lead", "child": "worker"}, "expect": "inherits", "requester": "mina"},
+        {"acts": "worker", "onBehalfOf": "mina"}
+      ]
+    },
+    {
+      "name": "an agent working for nobody starts others under its owner's authority",
+      "agents": {"lead": {}, "worker": {"manager": "lead"}},
+      "steps": [
+        {"started": {"agent": "lead", "cause": "owner"}},
+        {"startChild": {"agent": "lead", "child": "worker"}, "expect": "direct"},
+        {"acts": "worker", "onBehalfOf": null}
+      ]
+    },
+    {
+      "name": "what a turn produces carries that turn's requester: a child's result does not wake its lead with the owner's authority",
+      "agents": {"lead": {"startsForOthers": true}, "worker": {"manager": "lead"}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"startChild": {"agent": "lead", "child": "worker"}, "expect": "inherits", "requester": "theo"},
+        {"ended": "lead", "released": []},
+        {"started": {"agent": "lead", "cause": "owner"}},
+        {"ended": "lead", "released": []},
+        {"acts": "lead", "onBehalfOf": null},
+        {"started": {"agent": "worker", "cause": "unattributed"}},
+        {"produced": {"id": "i1", "to": "lead", "from": "worker"}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"acts": "lead", "onBehalfOf": "theo"}
+      ]
+    },
+    {
+      "name": "what a turn produces for another request waits like a delivery",
+      "agents": {"lead": {"startsForOthers": true}, "worker": {"manager": "lead"}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"startChild": {"agent": "lead", "child": "worker"}, "expect": "inherits", "requester": "theo"},
+        {"ended": "lead", "released": []},
+        {"started": {"agent": "lead", "cause": "owner"}},
+        {"started": {"agent": "worker", "cause": "unattributed"}},
+        {"produced": {"id": "i1", "to": "lead", "from": "worker"}, "expect": "held"},
+        {"produced": {"id": "i1", "to": "lead", "from": "worker"}, "expect": "duplicate"},
+        {"holds": {"agent": "lead", "count": 1}},
+        {"acts": "lead", "onBehalfOf": null},
+        {"ended": "lead", "released": ["i1"]},
+        {"holds": {"agent": "lead", "count": 0}},
+        {"acts": "lead", "onBehalfOf": "theo"}
+      ]
+    },
+    {
+      "name": "what a turn produces for the request the other agent is working on joins it",
+      "agents": {"lead": {"startsForOthers": true}, "worker": {"manager": "lead"}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"startChild": {"agent": "lead", "child": "worker"}, "expect": "inherits", "requester": "theo"},
+        {"started": {"agent": "worker", "cause": "unattributed"}},
+        {"produced": {"id": "i1", "to": "lead", "from": "worker"}, "expect": "taken"},
+        {"holds": {"agent": "lead", "count": 0}},
+        {"acts": "lead", "onBehalfOf": "theo"}
+      ]
+    },
+    {
+      "name": "what an agent working for nobody produces starts a turn under the owner's authority",
+      "agents": {"lead": {}, "worker": {"manager": "lead"}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"ended": "lead", "released": []},
+        {"started": {"agent": "worker", "cause": "unattributed"}},
+        {"produced": {"id": "i1", "to": "lead", "from": "worker"}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"acts": "lead", "onBehalfOf": null}
+      ]
+    },
+    {
+      "name": "the owner's own work for an agent waits while it runs a teammate's turn",
+      "agents": {"lead": {}, "worker": {"manager": "lead"}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"started": {"agent": "worker", "cause": "owner"}},
+        {"produced": {"id": "i1", "to": "lead", "from": "worker"}, "expect": "held"},
+        {"deliver": {"id": "d2", "to": "lead", "from": "zoe", "thread": 10}, "expect": "held"},
+        {"ended": "lead", "released": ["i1"]},
+        {"acts": "lead", "onBehalfOf": null},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"ended": "lead", "released": ["d2"]},
+        {"acts": "lead", "onBehalfOf": "zoe"}
+      ]
+    },
+    {
+      "name": "a turn that ended unseen is ended when the next one is seen",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed", "turn": "t-1"}},
+        {"deliver": {"id": "d2", "to": "lead", "from": "zoe", "thread": 10}, "expect": "held"},
+        {"started": {"agent": "lead", "cause": "unattributed", "turn": "t-2"}, "released": ["d2"]},
+        {"holds": {"agent": "lead", "count": 0}},
+        {"acts": "lead", "onBehalfOf": "zoe"}
+      ]
+    },
+    {
+      "name": "a second report of the same turn changes nothing",
+      "agents": {"lead": {}},
+      "steps": [
+        {"started": {"agent": "lead", "cause": "owner", "turn": "t-1"}},
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "held"},
+        {"started": {"agent": "lead", "cause": "unattributed", "turn": "t-1"}, "released": []},
+        {"holds": {"agent": "lead", "count": 1}},
+        {"acts": "lead", "onBehalfOf": null}
+      ]
+    },
+    {
+      "name": "a report that no turn runs, when none was recorded, changes nothing",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"ended": "lead", "released": []},
+        {"acts": "lead", "onBehalfOf": "theo"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"acts": "lead", "onBehalfOf": "theo"}
+      ]
+    },
+    {
+      "name": "an agent that is gone lets go of everything that waited for it",
+      "agents": {"lead": {}, "worker": {"manager": "lead"}},
+      "steps": [
+        {"started": {"agent": "lead", "cause": "owner"}},
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "held"},
+        {"started": {"agent": "worker", "cause": "owner"}},
+        {"produced": {"id": "i1", "to": "lead", "from": "worker"}, "expect": "taken"},
+        {"deliver": {"id": "d2", "to": "lead", "from": "zoe", "thread": 10}, "expect": "held"},
+        {"holds": {"agent": "lead", "count": 2}},
+        {"exited": "lead", "dropped": ["d1", "d2"]},
+        {"holds": {"agent": "lead", "count": 0}},
+        {"acts": "lead", "onBehalfOf": null},
+        {"exited": "lead", "dropped": []}
+      ]
+    },
+    {
+      "name": "an agent that exits in a teammate's turn is still acting for that teammate",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"exited": "lead", "dropped": []},
+        {"actingFor": {"agent": "lead", "requester": "theo"}},
+        {"clear": "lead", "expect": "cleared"},
+        {"actingFor": {"agent": "lead", "requester": null}}
+      ]
+    },
+    {
+      "name": "an agent that exits before reading a delivery reads it in its next turn",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"exited": "lead", "dropped": []},
+        {"started": {"agent": "lead", "cause": "owner"}},
+        {"acts": "lead", "onBehalfOf": "theo"}
+      ]
+    },
+    {
+      "name": "once an agent is gone, its owner may clear the claim of what it has not read",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"clear": "lead", "expect": "turn_in_progress"},
+        {"exited": "lead", "dropped": []},
+        {"actingFor": {"agent": "lead", "requester": "theo"}},
+        {"clear": "lead", "expect": "cleared"},
+        {"actingFor": {"agent": "lead", "requester": null}},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"acts": "lead", "onBehalfOf": null}
+      ]
+    },
+    {
+      "name": "an agent that comes back keeps the claim of what it has not read",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"exited": "lead", "dropped": []},
+        {"ended": "lead", "released": []},
+        {"clear": "lead", "expect": "turn_in_progress"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"acts": "lead", "onBehalfOf": "theo"}
+      ]
+    },
+    {
+      "name": "a delivery for an agent already gone keeps its claim until the session host says again that the agent is gone",
+      "agents": {"lead": {}},
+      "steps": [
+        {"exited": "lead", "dropped": []},
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"clear": "lead", "expect": "turn_in_progress"},
+        {"exited": "lead", "dropped": []},
+        {"clear": "lead", "expect": "cleared"},
+        {"acts": "lead", "onBehalfOf": null}
+      ]
+    },
+    {
+      "name": "a request bounded by more people than a request may be is refused",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10, "through": ["o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8"]}, "expect": "too_many_hops"},
+        {"deliver": {"id": "d2", "to": "lead", "from": "theo", "thread": 10, "through": ["o1", "o1", "o1", "o1", "o1", "o1", "o1", "o1", "o1"]}, "expect": "too_many_hops"},
+        {"deliver": {"id": "d3", "to": "lead", "from": "theo", "thread": 10, "through": ["o1", "o2", "o3", "o4", "o5", "o6", "o7"]}, "expect": "taken"},
+        {"actingFor": {"agent": "lead", "requester": "theo"}}
+      ]
+    },
+    {
+      "name": "an agent that acts without asking its owner takes mentions from its owner only",
+      "agents": {"lead": {"skipsPrompts": true}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "owner_only"},
+        {"deliver": {"id": "d2", "to": "lead", "from": "mina", "thread": 10}, "expect": "taken"}
+      ]
+    },
+    {
+      "name": "its owner may open such an agent to the members of its conversations",
+      "agents": {"lead": {"skipsPrompts": true, "mentions": "members"}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"}
+      ]
+    },
+    {
+      "name": "an owner may close an agent to everyone but herself, or to everyone",
+      "agents": {"lead": {"mentions": "owner_only"}, "worker": {"mentions": "off"}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "owner_only"},
+        {"deliver": {"id": "d2", "to": "lead", "from": "mina", "thread": 10}, "expect": "taken"},
+        {"deliver": {"id": "d3", "to": "worker", "from": "mina", "thread": 10}, "expect": "mentions_off"}
+      ]
+    },
+    {
+      "name": "a request relayed through someone else's agent is not the owner's own",
+      "agents": {"lead": {"mentions": "owner_only"}, "open": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "mina", "thread": 10, "through": ["theo"]}, "expect": "owner_only"},
+        {"deliver": {"id": "d2", "to": "lead", "from": "mina", "thread": 10, "through": ["mina", "theo"]}, "expect": "owner_only"},
+        {"deliver": {"id": "d3", "to": "open", "from": "mina", "thread": 10, "through": ["theo"]}, "expect": "taken", "byOwner": false},
+        {"started": {"agent": "open", "cause": "unattributed"}},
+        {"actingFor": {"agent": "open", "requester": "mina"}},
+        {"startChild": {"agent": "open", "child": "lead"}, "expect": "start_needs_owner"}
+      ]
+    },
+    {
+      "name": "a request that passed only through the owner's own agents is still the owner's",
+      "agents": {"lead": {"mentions": "owner_only"}, "worker": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "mina", "thread": 10, "through": ["mina"]}, "expect": "taken", "byOwner": true},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"startChild": {"agent": "lead", "child": "worker"}, "expect": "inherits", "requester": "mina"}
+      ]
+    },
+    {
+      "name": "a delivery received twice is taken once",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "duplicate"},
+        {"started": {"agent": "lead", "cause": "unattributed"}},
+        {"deliver": {"id": "d2", "to": "lead", "from": "zoe", "thread": 10}, "expect": "held"},
+        {"deliver": {"id": "d2", "to": "lead", "from": "zoe", "thread": 10}, "expect": "duplicate"},
+        {"holds": {"agent": "lead", "count": 1}},
+        {"ended": "lead", "released": ["d2"]}
+      ]
+    },
+    {
+      "name": "a delivery that waited is dropped if its owner has since closed the agent to it",
+      "agents": {"lead": {}},
+      "steps": [
+        {"started": {"agent": "lead", "cause": "owner"}},
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "held"},
+        {"settings": {"agent": "lead", "mentions": "owner_only"}},
+        {"ended": "lead", "released": [], "dropped": ["d1"]},
+        {"holds": {"agent": "lead", "count": 0}},
+        {"acts": "lead", "onBehalfOf": null}
+      ]
+    },
+    {
+      "name": "a delivery for an agent this backend does not run, or of another organization, is refused",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "ghost", "from": "theo", "thread": 10}, "expect": "unknown_agent"},
+        {"deliver": {"id": "d2", "to": "lead", "from": "theo", "thread": 10, "organization": "org-elsewhere"}, "expect": "wrong_organization"}
+      ]
+    },
+    {
+      "name": "a delivery that names the agent as a principal it is not is refused, also after waiting",
+      "agents": {"lead": {}},
+      "steps": [
+        {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10, "principal": "prn-somebody-else"}, "expect": "wrong_agent"},
+        {"started": {"agent": "lead", "cause": "owner"}},
+        {"deliver": {"id": "d2", "to": "lead", "from": "theo", "thread": 10}, "expect": "held"},
+        {"registered": {"agent": "lead", "principal": "prn-lead-again"}},
+        {"ended": "lead", "released": [], "dropped": ["d2"]},
+        {"holds": {"agent": "lead", "count": 0}}
+      ]
+    }
+  ]
+}

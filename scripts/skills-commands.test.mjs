@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { BACKEND_MODULE_COMMAND_NAMES } from "../cli/lib/backend-module-commands.mjs";
 import { scriptTestEnvironment } from "./lib/script-test-environment.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -35,7 +36,7 @@ afterEach(() => {
  *  `cmd === "x"` guards that run before the registry loads, plus the labels
  *  of the one `switch (cmd)` that handles the rest. */
 function dispatchedCommands(source) {
-	const names = new Set();
+	const names = new Set(BACKEND_MODULE_COMMAND_NAMES);
 	for (const match of source.matchAll(/\bcmd === "([^"]+)"/g)) names.add(match[1]);
 	const switchStart = source.indexOf("switch (cmd) {");
 	if (switchStart < 0) throw new Error("cli/dure.mjs no longer has a switch (cmd) dispatch");

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use hmux_client::{
     ClientError, ConnectionRecord, FrameBody, RetryDirective, SessionDescriptor, SessionSelector,
-    TerminalSurfaceAccess, TerminalSurfaceAttachment, TerminalSurfaceDetachHandle,
+    TerminalSurfaceAttachment, TerminalSurfaceDetachHandle,
     project_agent_identity as project_agent_identity_descriptor,
     project_agent_runtime_state as project_agent_runtime_state_descriptor,
     project_provider_conversation_identity as project_provider_conversation_identity_descriptor,
@@ -22,7 +22,9 @@ use tauri::{
     Manager, State, WebviewWindow,
 };
 
-use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
+use crate::structured_terminal_access::{
+    RequestedTerminalSurfaceAccess, StructuredTerminalDelivery,
+};
 use crate::AppState;
 
 use super::{
@@ -421,7 +423,7 @@ pub(crate) async fn hmux_structured_terminal_attach(
     let mut receipt = tauri::async_runtime::spawn_blocking(move || {
         let reservation =
             hmux.reserve_structured_terminal(observer_id, surface_id, webview)?;
-        hmux.attach_structured_terminal(reservation, session_id, workspace_id, access.into())
+        hmux.attach_structured_terminal(reservation, session_id, workspace_id, access)
     })
     .await
     .map_err(|error| {
@@ -613,6 +615,7 @@ struct StructuredTerminalPull {
     stop: Arc<AtomicBool>,
     ended: Arc<AtomicBool>,
     conversation_generation: Option<StructuredTerminalGenerationProof>,
+    delivery: StructuredTerminalDelivery,
 }
 
 struct StructuredTerminalPullState {
@@ -722,7 +725,7 @@ impl StructuredTerminalPull {
                 "hmux_structured_pull_retired: terminal surface is detached".to_string(),
             )
         })?;
-        match surface.read_delivery_record() {
+        match self.delivery.read(surface) {
             Ok(ConnectionRecord::TerminalState(record)) => Ok(StructuredTerminalPullRecord {
                 encoded: record,
                 terminal: false,
@@ -982,7 +985,7 @@ impl HmuxManager {
         reservation: StructuredTerminalReservation,
         session_id: String,
         workspace_id: Option<String>,
-        access: TerminalSurfaceAccess,
+        access: RequestedTerminalSurfaceAccess,
     ) -> Result<StructuredTerminalAttachReceipt, StructuredTerminalAttachFailure> {
         let validation = (|| {
             validate_identifier("session id", &session_id)?;
@@ -1030,11 +1033,9 @@ impl HmuxManager {
                         .into(),
                 );
             }
-            let connection = session
-                .connect_with_options(TerminalSurfaceAttachment::connection_options(
-                    access,
-                    None,
-                ))?;
+            let connection = session.connect_with_options(
+                TerminalSurfaceAttachment::connection_options(access.surface_access(), None),
+            )?;
             let surface = TerminalSurfaceAttachment::from_connection(connection).map_err(|error| {
                 reservation.fail_cleanup(format!(
                     "hmux_structured_attach_negotiation_unconfirmed: {}: {error}",
@@ -1045,6 +1046,7 @@ impl HmuxManager {
             self.attach_structured_terminal_surface(
                 &reservation,
                 surface,
+                access.delivery(),
                 pane_attachment,
                 Some(StructuredTerminalGenerationProof::new(session_descriptor)),
                 Some(session_summary),
@@ -1063,7 +1065,7 @@ impl HmuxManager {
         reservation: StructuredTerminalReservation,
         fence: SessionFence,
         ssh: SshExecConfig,
-        access: TerminalSurfaceAccess,
+        access: RequestedTerminalSurfaceAccess,
         on_host_attach: impl FnOnce() -> Result<(), String>,
     ) -> Result<StructuredTerminalAttachReceipt, StructuredTerminalAttachFailure> {
         let attach_guard = match reservation.begin_attach() {
@@ -1089,7 +1091,7 @@ impl HmuxManager {
                 fence.session_id.clone(),
                 fence.workspace_id.clone(),
             );
-            let surface = attach_terminal_surface_over_ssh(ssh, fence, access)
+            let surface = attach_terminal_surface_over_ssh(ssh, fence, access.surface_access())
             .map_err(|error| {
                 reservation.fail_cleanup(format!(
                     "hmux_structured_remote_attach_unconfirmed: {}: {error}",
@@ -1107,6 +1109,7 @@ impl HmuxManager {
             self.attach_structured_terminal_surface(
                 &reservation,
                 surface,
+                access.delivery(),
                 pane_attachment,
                 None,
                 None,
@@ -1124,6 +1127,7 @@ impl HmuxManager {
         &self,
         reservation: &StructuredTerminalReservation,
         surface: TerminalSurfaceAttachment,
+        delivery: StructuredTerminalDelivery,
         pane_attachment: PaneAttachmentIdentity,
         generation_proof: Option<StructuredTerminalGenerationProof>,
         session: Option<SessionSummary>,
@@ -1160,7 +1164,7 @@ impl HmuxManager {
                     },
                 )?);
             }
-            initial_records.extend(surface.initial_delivery_records().iter().cloned());
+            initial_records.extend(delivery.initial_terminal_records(&surface).iter().cloned());
             let upstream_handles = surface.upstream_handles();
             let interrupt = surface
                 .interrupt_handle()
@@ -1203,6 +1207,7 @@ impl HmuxManager {
             stop: Arc::clone(&stop),
             ended: Arc::new(AtomicBool::new(false)),
             conversation_generation: generation_proof.clone(),
+            delivery,
         };
         let failed_registry = Arc::downgrade(&self.structured_terminals);
         let failed_slot = reservation.slot.clone();
@@ -1772,6 +1777,7 @@ mod tests {
                     revision: 9,
                     preview: "fix the flaky test".into(),
                 }),
+                senders: Vec::new(),
             }),
             ..agent_runtime_state_projection(7)
         };
@@ -1909,7 +1915,7 @@ mod tests {
                     terminal_epoch: "terminal-1".into(),
                 },
                 ssh,
-                TerminalSurfaceAccess::Writer,
+                RequestedTerminalSurfaceAccess::Writer,
                 || Ok(()),
             )
             .unwrap_err();
@@ -2024,6 +2030,7 @@ mod tests {
             stop,
             ended: Arc::new(AtomicBool::new(false)),
             conversation_generation: None,
+            delivery: StructuredTerminalDelivery::Viewport,
         }
     }
 

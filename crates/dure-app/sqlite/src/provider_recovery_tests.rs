@@ -29,6 +29,7 @@ fn policy() -> ProviderRecoveryPolicyPutV1 {
             })
             .collect(),
         continue_after_reset: false,
+        groups: Vec::new(),
     }
 }
 

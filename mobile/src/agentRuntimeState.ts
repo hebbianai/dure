@@ -64,6 +64,12 @@ export interface AgentRuntimeState {
    * this build does not know.
    */
   readonly programStatus?: ProgramStatusState;
+  /**
+   * The agent's turn ended, but background work it started (child agents,
+   * shells, monitors, scheduled wakeups) keeps it working. Only beside
+   * `working`; missing from older computers.
+   */
+  readonly backgroundWork?: true;
 }
 
 /**
@@ -141,6 +147,7 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
     attention === "approval_required" ? parseApprovalRequest(payload.approval_request) : undefined;
   const startupGate = parseStartupGate({ lifecycle, attention, startupGate: payload.startup_gate });
   const programStatus = parseProgramStatus(payload.program_status);
+  const backgroundWork = payload.background_work === true && activity === "working";
   const heldPrompts = lifecycle === "running" ? parseHeldPrompts(payload.held_prompts) : undefined;
   const inputReason = parseInputReason({ attention, inputReason: payload.input_reason }, heldPrompts);
 
@@ -156,6 +163,7 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
     ...(inputReason ? { inputReason } : {}),
     ...(heldPrompts ? { heldPrompts } : {}),
     ...(programStatus ? { programStatus } : {}),
+    ...(backgroundWork ? { backgroundWork } : {}),
   };
 }
 

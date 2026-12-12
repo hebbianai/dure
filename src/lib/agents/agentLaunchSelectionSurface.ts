@@ -4,14 +4,17 @@ import {
 	isProviderPermissionMode,
 } from "@/lib/ipc/dureAgentRuntime";
 import { isRecord, nonEmptyString } from "@/lib/payloadGuards";
+import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import type { AgentRuntimeLaunchSelectionView } from "./agentRuntimeLaunchSelection";
 import type { agentRuntimeSettingActions } from "./agentRuntimeSettingActions";
 
-/** One menu entry of a launch pill. */
+/** One menu entry of a launch pill. With an `unavailableReason` it is shown
+ * with that reason and can't be chosen. */
 interface AgentLaunchSelectionOptionV1 {
 	readonly value: string;
 	readonly label: string;
 	readonly tone?: "danger";
+	readonly unavailableReason?: string;
 }
 
 /** Everything the launch pills (model, effort, permissions) present, computed
@@ -41,6 +44,9 @@ export interface AgentLaunchSelectionPresentationV1 {
 		readonly status: "idle" | "loading" | "failed";
 	};
 	readonly modelOptions: readonly AgentLaunchSelectionOptionV1[];
+	/** The model menu's footer when a model needs a newer runtime: what this
+	 * Chat runs, offered with an update check. */
+	readonly modelRuntimeNote?: string;
 	readonly effortOptions: readonly AgentLaunchSelectionOptionV1[];
 	readonly permissionOptions: readonly AgentLaunchSelectionOptionV1[];
 }
@@ -50,6 +56,7 @@ type AgentLaunchSelectionField = (typeof SELECTION_FIELDS)[number];
 const PLAIN_COMMANDS = [
 	"apply_pending",
 	"cancel_pending",
+	"check_for_updates",
 	"load_catalog",
 	"retry_hydration",
 	"dismiss_error",
@@ -90,14 +97,12 @@ export function agentLaunchSelectionPresentation({
 		value,
 		label,
 		tone,
-	}: {
-		value: string;
-		label: string;
-		tone?: "danger";
-	}): AgentLaunchSelectionOptionV1 => ({
+		unavailableReason,
+	}: AgentLaunchSelectionOptionV1): AgentLaunchSelectionOptionV1 => ({
 		value,
 		label,
 		...(tone ? { tone } : {}),
+		...(unavailableReason !== undefined ? { unavailableReason } : {}),
 	});
 	return {
 		loaded: launch.loaded,
@@ -128,6 +133,9 @@ export function agentLaunchSelectionPresentation({
 		observedModel,
 		catalog,
 		modelOptions: settings.modelOptions.map(option),
+		...(settings.modelRuntimeNote !== undefined
+			? { modelRuntimeNote: settings.modelRuntimeNote }
+			: {}),
 		effortOptions: settings.effortOptions.map(option),
 		permissionOptions: settings.permissionOptions.map(option),
 	};
@@ -164,6 +172,9 @@ export function agentLaunchSelectionCommandRunner(
 			case "load_catalog":
 				await actions["settings.catalog"]();
 				return;
+			case "check_for_updates":
+				checkForAppUpdatesInSettings();
+				return;
 			case "retry_hydration":
 				launch.retryHydration();
 				return;
@@ -196,13 +207,18 @@ function parseOptions(
 			!nonEmptyString(candidate.value) ||
 			!text(candidate.value) ||
 			!text(candidate.label) ||
-			(candidate.tone !== undefined && candidate.tone !== "danger")
+			(candidate.tone !== undefined && candidate.tone !== "danger") ||
+			(candidate.unavailableReason !== undefined &&
+				!text(candidate.unavailableReason))
 		)
 			return undefined;
 		options.push({
 			value: candidate.value,
 			label: candidate.label,
 			...(candidate.tone ? { tone: candidate.tone } : {}),
+			...(candidate.unavailableReason !== undefined
+				? { unavailableReason: candidate.unavailableReason }
+				: {}),
 		});
 	}
 	return options;
@@ -242,6 +258,12 @@ export function parseAgentLaunchSelectionPresentation(
 	const pending =
 		value.pending === undefined ? undefined : parsePending(value.pending);
 	const modelOptions = parseOptions(value.modelOptions);
+	const modelRuntimeNote =
+		value.modelRuntimeNote === undefined
+			? undefined
+			: text(value.modelRuntimeNote)
+				? value.modelRuntimeNote
+				: null;
 	const effortOptions = parseOptions(value.effortOptions);
 	const permissionOptions = parseOptions(value.permissionOptions);
 	if (
@@ -260,6 +282,7 @@ export function parseAgentLaunchSelectionPresentation(
 			catalog.status !== "loading" &&
 			catalog.status !== "failed") ||
 		!modelOptions ||
+		modelRuntimeNote === null ||
 		!effortOptions ||
 		!permissionOptions
 	)
@@ -279,6 +302,7 @@ export function parseAgentLaunchSelectionPresentation(
 		observedModel: value.observedModel,
 		catalog: { offered: catalog.offered, status: catalog.status },
 		modelOptions,
+		...(modelRuntimeNote !== undefined ? { modelRuntimeNote } : {}),
 		effortOptions,
 		permissionOptions,
 	};

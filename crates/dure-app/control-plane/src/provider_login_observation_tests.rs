@@ -66,6 +66,7 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
                 ..LoginUsageV1::default()
             },
             account: Some("account-work".into()),
+            organization: None,
             signed_in: None,
         }
     );
@@ -450,6 +451,13 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
                 ..LoginUsageV1::default()
             },
             account: Some("chatgpt-work".into()),
+            // A token that is not a JWT names no plan.
+            organization: Some(ProviderOrganizationV1 {
+                id: "chatgpt-work".into(),
+                name: None,
+                plan: None,
+                kind: None,
+            }),
             signed_in: None,
         }
     );
@@ -518,6 +526,12 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
                 error: Some("claude_usage_rate_limited".into()),
             }),
             paid_usage: true,
+        }),
+        organization: Some(ProviderOrganizationV1 {
+            id: "org-work".into(),
+            name: Some("Example Team".into()),
+            plan: Some("claude_team".into()),
+            kind: Some(ProviderOrganizationKindV1::Company),
         }),
     };
     let served: Value = serde_json::from_str(include_str!(
@@ -695,4 +709,122 @@ fn the_listing_shows_sign_in_from_the_stored_login_and_the_provider() {
             "{stored:?} {status:?}"
         );
     }
+}
+
+/// The organization a login signs in to and whose its plan makes it, from
+/// each provider's own record of the login: Claude's `oauthAccount`, and the
+/// plan claim of the ID token Codex stored. A plan Dure does not know has no
+/// kind, and a name unfit to show is left out.
+#[test]
+fn each_provider_reports_its_logins_organization_and_plan() {
+    use base64::Engine as _;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let application_home = home.join(".dure");
+    let claude = |name: &str, account: Value| {
+        let profile = application_home.join(format!("accounts/claude-{name}"));
+        write(
+            &profile.join(".claude.json"),
+            &json!({ "oauthAccount": account }),
+        );
+        observe(
+            "claude",
+            &ProviderLoginLocationV1 {
+                application_home: &application_home,
+                platform_home: home,
+                profile_directory: Some(&profile),
+                reference_ids: &[],
+            },
+            NOW_MS,
+        )
+        .organization
+    };
+    let organization = |id: &str, name: Option<&str>, plan: Option<&str>, kind| {
+        Some(ProviderOrganizationV1 {
+            id: id.into(),
+            name: name.map(str::to_owned),
+            plan: plan.map(str::to_owned),
+            kind,
+        })
+    };
+    assert_eq!(
+        claude(
+            "max",
+            json!({"accountUuid": "a", "organizationUuid": "org-max",
+                "organizationName": "  Personal  ", "organizationType": "claude_max"})
+        ),
+        organization(
+            "org-max",
+            Some("Personal"),
+            Some("claude_max"),
+            Some(ProviderOrganizationKindV1::Personal)
+        )
+    );
+    assert_eq!(
+        claude(
+            "team",
+            json!({"organizationUuid": "org-team", "organizationName": "Line\nbreak",
+                "organizationType": "claude_enterprise"})
+        ),
+        organization(
+            "org-team",
+            None,
+            Some("claude_enterprise"),
+            Some(ProviderOrganizationKindV1::Company)
+        )
+    );
+    assert_eq!(
+        claude(
+            "console",
+            json!({"organizationUuid": "org-api", "organizationType": "api_console"})
+        ),
+        organization("org-api", None, Some("api_console"), None)
+    );
+    assert_eq!(claude("no-org", json!({"accountUuid": "a"})), None);
+
+    let codex = |name: &str, plan: Option<&str>| {
+        let profile = application_home.join(format!("accounts/codex-{name}"));
+        let claims = json!({"https://api.openai.com/auth": {"chatgpt_plan_type": plan}});
+        let token = format!(
+            "header.{}.signature",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        write(
+            &profile.join("auth.json"),
+            &json!({"tokens": {"account_id": format!("workspace-{name}"), "id_token": token}}),
+        );
+        observe(
+            "codex",
+            &ProviderLoginLocationV1 {
+                application_home: &application_home,
+                platform_home: home,
+                profile_directory: Some(&profile),
+                reference_ids: &[],
+            },
+            NOW_MS,
+        )
+        .organization
+    };
+    assert_eq!(
+        codex("plus", Some("plus")),
+        organization(
+            "workspace-plus",
+            None,
+            Some("plus"),
+            Some(ProviderOrganizationKindV1::Personal)
+        )
+    );
+    assert_eq!(
+        codex("business", Some("business")),
+        organization(
+            "workspace-business",
+            None,
+            Some("business"),
+            Some(ProviderOrganizationKindV1::Company)
+        )
+    );
+    assert_eq!(
+        codex("unknown", None),
+        organization("workspace-unknown", None, None, None)
+    );
 }

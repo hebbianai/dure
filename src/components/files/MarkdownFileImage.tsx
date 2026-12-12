@@ -1,13 +1,16 @@
 import { ImageOff } from "lucide-react";
 import { useEffect, useState } from "react";
+import { RemoteImagePlaceholder } from "@/components/common/RemoteImagePlaceholder";
 import { fileDocumentIO } from "@/lib/files/fileDocumentIO";
 import type { FileTarget } from "@/lib/files/fileTarget";
 import { resolveMarkdownAssetPath } from "@/lib/files/markdownAssets";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
 
 type Loaded = { path: string; uri?: string; failed?: boolean };
 
 /** A Markdown `img` in the file viewer. A reference to a file is read beside the
- * document through its local or SSH route; URLs stay with the webview. */
+ * document through its local or SSH route; a URL is a remote image the app
+ * does not fetch. */
 export function MarkdownFileImage({
 	document,
 	src,
@@ -41,7 +44,7 @@ export function MarkdownFileImage({
 		};
 	}, [assetPath, source, hostId, sessionId]);
 
-	if (!assetPath) return <img src={src} alt={alt} title={title} />;
+	if (!assetPath) return <RemoteImagePlaceholder src={src} alt={alt} onOpenExternal={openExternalUrl} />;
 	const current = loaded?.path === assetPath ? loaded : undefined;
 	if (current?.failed) {
 		return (

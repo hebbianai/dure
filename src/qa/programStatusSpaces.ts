@@ -2,6 +2,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { hmux, homeDir } from "@/lib/ipc";
 import { qaLog } from "@/lib/qa/qaLog";
+import { runningProvider } from "@/lib/sessions/runtime/runningProvider";
 import {
 	DEFAULT_SPACES_VIEW_OPTIONS,
 	type SpacesGrouping,
@@ -85,7 +86,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 			),
 			observers: state.sessionAgentRuntimeObservers[session.sessionId] ?? null,
 			storeRuntime: runtime() ?? null,
-			sessionAgent: state.sessionAgent[session.sessionId] ?? null,
+			sessionAgent: runningProvider(session.sessionId, state),
 			hostInspection: inspected ?? null,
 		};
 	};

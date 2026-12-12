@@ -46,6 +46,7 @@ import {
 import { sameTerminalEnvironment } from "@/lib/terminal/terminalEnvironmentEquality";
 import { currentTerminalDefaultColors } from "@/lib/theme/themePreference";
 import { supportsStandaloneManagedPromotion } from "@/lib/sessions/managed/managedProviderCapabilities";
+import { runningProvider } from "@/lib/sessions/runtime/runningProvider";
 import { useStore } from "@/store";
 import type { Agent, Provider, TerminalEnvironment } from "@/types";
 
@@ -226,10 +227,8 @@ export async function inspectHmuxSessionConversion(
 	}
 	const providerId =
 		agent?.provider ??
-		state.sessionAgentPin[sourceBinding.sessionId] ??
-		state.sessionAgent[sourceBinding.sessionId] ??
-		state.sessionAgentPin[paneBinding.sessionId] ??
-		state.sessionAgent[paneBinding.sessionId];
+		runningProvider(sourceBinding.sessionId, state) ??
+		runningProvider(paneBinding.sessionId, state);
 	if (!providerId || !supportsStandaloneManagedPromotion(providerId)) {
 		throw new PaneCommandError(
 			"invalid_request",

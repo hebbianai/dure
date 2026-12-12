@@ -1,0 +1,21 @@
+[package]
+name = "dure-hub-conversation"
+version = "0.1.0"
+edition = "2024"
+# As dure-provider-transcript, whose transcript pages this answers from.
+rust-version = "1.87"
+license = "Apache-2.0"
+publish = false
+description = "The rules the Dure desktop hub and hmux mobile-gateway answer a phone's Chat by"
+
+# Deliberately lean: the phone's wire documents, the provider transcript
+# reader's types and the Hmux Host's observation. The desktop links this, and
+# `hmux mobile-gateway` links it on every server the phone reads a conversation
+# from, so anything added here ships there too.
+[dependencies]
+# Without `tls`: the gateway speaks the documents over SSH and links no TLS
+# stack.
+dure-hub-protocol = { path = "../../dure-hub-protocol", default-features = false }
+dure-provider-transcript = { path = "../provider-transcript", features = ["hub"] }
+# Only the Host's descriptors and the inspection's health: no local runtime.
+hmux-client = { path = "../../../hmux/crates/hmux-client", default-features = false }

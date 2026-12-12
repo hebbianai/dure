@@ -1,11 +1,12 @@
 use agent_orchestration::contract::{
     DeliveryReceipt, DeliveryWakeState, DeliveryWakeTransition, DispatchContextReceipt,
-    TransitionDeliveryWakeReceipt, TransitionDeliveryWakeRequest,
+    InboxBacklog, TransitionDeliveryWakeReceipt, TransitionDeliveryWakeRequest,
 };
-use agent_orchestration::domain::{CapabilityRef, WakeEffectRef, WakeReasonCode};
+use agent_orchestration::domain::{CapabilityRef, SenderSelector, WakeEffectRef, WakeReasonCode};
 use dure_app::{
-    AccountRecoveryCauseV1, AgentRuntimeTransitionStore, RuntimeKindIdV1,
-    WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
+    AccountRecoveryCauseV1, AgentRuntimeTransitionStore, HeldMessagesSenderV1, HeldMessagesV1,
+    RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1,
+    WorkflowSessionGenerationV1,
 };
 use dure_app_sqlite::QueuedOrchestrationWakeV1;
 use sha2::{Digest, Sha256};
@@ -127,20 +128,22 @@ async fn claim_and_deliver(
             wake_reference(claim.delivery.receipt_id.as_str())
         ),
     };
-    let request = match prepare_wake_request(state, session, &claim.delivery, handoff).await {
-        Ok(request) => request,
-        Err(reason_code) => {
-            return record_queued_wake(
-                state,
-                context,
-                &claim.delivery,
-                wake_capability,
-                reason_code,
-                claimed_at_ms,
-            )
-            .await;
-        }
-    };
+    let held_messages = claim.backlog.as_ref().and_then(held_messages);
+    let request =
+        match prepare_wake_request(state, session, &claim.delivery, handoff, held_messages).await {
+            Ok(request) => request,
+            Err(reason_code) => {
+                return record_queued_wake(
+                    state,
+                    context,
+                    &claim.delivery,
+                    wake_capability,
+                    reason_code,
+                    claimed_at_ms,
+                )
+                .await;
+            }
+        };
     match state.workflow_prompt_deliverer.deliver(request).await {
         Ok(evidence) => {
             let effect_ref = wake_effect_ref(evidence.delivery_identity_parts())?;
@@ -209,6 +212,7 @@ async fn prepare_wake_request(
     session: &WorkflowSessionGenerationV1,
     delivery: &DeliveryReceipt,
     handoff: String,
+    held_messages: Option<HeldMessagesV1>,
 ) -> Result<WorkflowPromptDeliveryRequestV1, &'static str> {
     let run_authority = state
         .store
@@ -246,10 +250,53 @@ async fn prepare_wake_request(
         intent: WorkflowPromptDeliveryIntentV1::AgentMessage {
             provider_conversation_id,
             limit_resets_at_ms,
+            held_messages,
         },
         handoff,
     };
     Ok(request)
+}
+
+/// The most senders a wake names to the Host; the rest are summed into the
+/// count. The Host's own bound.
+const HELD_MESSAGE_SENDERS: usize = 5;
+
+/// The distinct messages waiting behind the worker's prompt, by sender, as
+/// a wake tells the Host: the backlog's held Messages by sender and its held
+/// answers to the worker's own Decisions, most first, the five most frequent
+/// named and the rest summed into the count. Senders come from the inbox's
+/// own records, never from a message's text.
+fn held_messages(backlog: &InboxBacklog) -> Option<HeldMessagesV1> {
+    let mut senders: Vec<HeldMessagesSenderV1> = backlog
+        .held
+        .iter()
+        .map(|entry| {
+            let (agent_id, label) = match &entry.sender {
+                SenderSelector::Agent(agent) => (Some(agent.as_str().to_owned()), None),
+                SenderSelector::Label(label) => (None, Some(label.clone())),
+                SenderSelector::Unknown => (None, None),
+            };
+            HeldMessagesSenderV1 {
+                agent_id,
+                label,
+                decision_answer: false,
+                messages: entry.messages as u64,
+            }
+        })
+        .collect();
+    if backlog.held_answers > 0 {
+        senders.push(HeldMessagesSenderV1 {
+            agent_id: None,
+            label: None,
+            decision_answer: true,
+            messages: backlog.held_answers as u64,
+        });
+    }
+    // Stable: answers follow the senders of as many messages.
+    senders.sort_by_key(|sender| std::cmp::Reverse(sender.messages));
+    let count: u64 = senders.iter().map(|sender| sender.messages).sum();
+    senders.truncate(HELD_MESSAGE_SENDERS);
+    (count != 0).then_some(HeldMessagesV1 { count, senders })
 }
 
 /// When the limit the Session's provider stopped at resets, as this host's
@@ -506,4 +553,84 @@ async fn retry_queued_wake(
     )
     .await
     .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_orchestration::contract::SenderBacklog;
+    use agent_orchestration::domain::{DeliveryReceiptId, EventCursor, SenderAgentRef};
+
+    fn backlog(held: Vec<(SenderSelector, usize)>) -> InboxBacklog {
+        InboxBacklog {
+            messages: 40,
+            oldest_recorded_at_ms: 1_000,
+            through: EventCursor::new(40),
+            senders: Vec::new(),
+            named: DeliveryReceiptId::new("delivery-0123456789abcdef").unwrap(),
+            held: held
+                .into_iter()
+                .map(|(sender, messages)| SenderBacklog { sender, messages })
+                .collect(),
+            held_answers: 0,
+        }
+    }
+
+    fn agent(id: &str) -> SenderSelector {
+        SenderSelector::Agent(SenderAgentRef::new(id).unwrap())
+    }
+
+    fn sender(
+        agent_id: Option<&str>,
+        label: Option<&str>,
+        decision_answer: bool,
+        messages: u64,
+    ) -> HeldMessagesSenderV1 {
+        HeldMessagesSenderV1 {
+            agent_id: agent_id.map(str::to_owned),
+            label: label.map(str::to_owned),
+            decision_answer,
+            messages,
+        }
+    }
+
+    #[test]
+    fn a_wake_tells_the_host_the_distinct_held_messages_and_the_five_most_frequent_senders() {
+        let mut held = backlog(vec![
+            (agent("agent-lead"), 8),
+            (SenderSelector::Label("nightly".into()), 3),
+            (SenderSelector::Unknown, 2),
+            (agent("agent-a"), 1),
+            (agent("agent-b"), 1),
+        ]);
+        held.held_answers = 2;
+        let held = held_messages(&held).unwrap();
+        assert_eq!(
+            held.count, 17,
+            "every held message and answer, the unnamed senders' too"
+        );
+        assert_eq!(
+            held.senders,
+            vec![
+                sender(Some("agent-lead"), None, false, 8),
+                sender(None, Some("nightly"), false, 3),
+                sender(None, None, false, 2),
+                sender(None, None, true, 2),
+                sender(Some("agent-a"), None, false, 1),
+            ],
+            "answers are their own kind, after the senders of as many"
+        );
+
+        let mut answers_only = backlog(Vec::new());
+        answers_only.held_answers = 1;
+        assert_eq!(
+            held_messages(&answers_only).map(|held| held.senders),
+            Some(vec![sender(None, None, true, 1)])
+        );
+        assert_eq!(
+            held_messages(&backlog(Vec::new())),
+            None,
+            "a backlog with nothing held says nothing"
+        );
+    }
 }

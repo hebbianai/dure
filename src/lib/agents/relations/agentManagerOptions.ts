@@ -1,10 +1,15 @@
 // Who a person can put agents under, read from the relation forest: the
-// other agents of their project, never one below any of them. Likely managers
-// come first, and each candidate carries what tells it apart from the others.
-// A choice named from outside the menu (`dure runs parent`) is checked by the
-// same rule. The module imports no store, i18n or React.
+// other agents of their project that can hold the link (on the backend that
+// runs them, or, for agents no backend runs, another such agent), never one
+// below any of them. Likely managers come first, and each candidate carries
+// what tells it apart from the others. The backend that runs them checks and
+// records the choice (agentManagerChoiceState.ts). The module imports no
+// store, i18n or React.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
+import {
+	type AgentManagerChoiceV1,
+	overridesRunParent,
+} from "@/lib/agents/relations/agentManagerChoice";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import { pathBasename } from "@/lib/files/paths";
 
@@ -12,6 +17,7 @@ import { pathBasename } from "@/lib/files/paths";
 interface CandidateAgent {
 	readonly id: string;
 	readonly projectId: string;
+	readonly managerChoice?: AgentManagerChoiceV1;
 }
 
 export interface AgentManagerCandidates<A> {
@@ -24,6 +30,9 @@ export interface AgentManagerCandidates<A> {
 	readonly manager: string | undefined;
 	/** Whether every one of them is at the top level already. */
 	readonly topLevel: boolean;
+	/** Whether a person put any of them somewhere other than under the
+	 * parent its Run recorded, so they can be put back. */
+	readonly overridden: boolean;
 	/** Likely managers, in start order: agents that already manage others,
 	 * the current manager among them, and working agents. */
 	readonly likely: readonly A[];
@@ -31,25 +40,29 @@ export interface AgentManagerCandidates<A> {
 	readonly rest: readonly A[];
 }
 
-/** The Agents they can be put under: the others in their one project, except
+/** The Agents they can be put under: the others in their one project that
+ * `backendOf` puts on their one backend (or on none, as they are), except
  * those below any of them, which would close a cycle. Agents of different
- * projects have none. */
+ * projects or backends have none. */
 export function agentManagerCandidates<A extends CandidateAgent>(
 	agentIds: readonly string[],
 	agents: readonly A[],
 	relations: AgentRelations,
 	displayStates: Readonly<Record<string, AgentDisplayState | undefined>>,
+	backendOf: (agent: A) => string | undefined = () => undefined,
 ): AgentManagerCandidates<A> {
 	const asked = new Set(agentIds);
 	const moving = agents.filter((agent) => asked.has(agent.id));
-	const projects = new Set(moving.map((agent) => agent.projectId));
+	const places = new Set(
+		moving.map((agent) => JSON.stringify([agent.projectId, backendOf(agent)])),
+	);
 	const managers = new Set(
 		moving.map((agent) => relations.managerOf(agent.id)),
 	);
 	const likely: A[] = [];
 	const rest: A[] = [];
-	if (projects.size === 1) {
-		const [projectId] = projects;
+	if (places.size === 1) {
+		const [place] = places;
 		// The forest has no cycles; an agent below two moving ones is one
 		// visit.
 		const below = new Set(moving.map((agent) => agent.id));
@@ -62,7 +75,12 @@ export function agentManagerCandidates<A extends CandidateAgent>(
 			}
 		}
 		for (const agent of agents) {
-			if (agent.projectId !== projectId || below.has(agent.id)) continue;
+			if (
+				JSON.stringify([agent.projectId, backendOf(agent)]) !== place ||
+				below.has(agent.id)
+			) {
+				continue;
+			}
 			const manages = relations.managedBy(agent.id).length > 0;
 			(manages || displayStates[agent.id] === "working" ? likely : rest).push(
 				agent,
@@ -75,50 +93,10 @@ export function agentManagerCandidates<A extends CandidateAgent>(
 		topLevel: moving.every(
 			(agent) => relations.managerOf(agent.id) === undefined,
 		),
+		overridden: moving.some((agent) => overridesRunParent(agent.managerChoice)),
 		likely,
 		rest,
 	};
-}
-
-/** Why a choice the menu would never offer can't place these agents: one of
- * them is no Agent, or the manager is no Agent, is one of them, works in
- * another project or is below one of them. */
-export type AgentManagerChoiceRefusal =
-	| "agent_not_found"
-	| "manager_not_found"
-	| "manager_is_moving"
-	| "manager_other_project"
-	| "manager_below";
-
-/** Whether a person's choice places these agents by the rule the menu offers
- * candidates by; undefined when it does. Every Agent can go to the top
- * level. */
-export function agentManagerChoiceRefusal<A extends CandidateAgent>(
-	agentIds: readonly string[],
-	choice: AgentManagerChoiceV1,
-	agents: readonly A[],
-	relations: AgentRelations,
-): AgentManagerChoiceRefusal | undefined {
-	const { moving, likely, rest } = agentManagerCandidates(
-		agentIds,
-		agents,
-		relations,
-		{},
-	);
-	if (moving.length === 0 || moving.length < new Set(agentIds).size) {
-		return "agent_not_found";
-	}
-	if (!("agentId" in choice)) return undefined;
-	const manager = agents.find((agent) => agent.id === choice.agentId);
-	if (!manager) return "manager_not_found";
-	if (moving.includes(manager.id)) return "manager_is_moving";
-	if (likely.includes(manager) || rest.includes(manager)) return undefined;
-	return agents.some(
-		(agent) =>
-			moving.includes(agent.id) && agent.projectId !== manager.projectId,
-	)
-		? "manager_other_project"
-		: "manager_below";
 }
 
 /** What a candidate's row shows muted beside its title, to tell it apart:

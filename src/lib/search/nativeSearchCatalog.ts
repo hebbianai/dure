@@ -20,6 +20,7 @@ import {
 	type Provider,
 	type SshHostConfig,
 } from "@/types";
+import { runningProvider } from "@/lib/sessions/runtime/runningProvider";
 import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntimeDisplayState";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 
@@ -54,7 +55,6 @@ export interface NativeSearchCatalogInput {
 	>;
 	sessionCwd: Readonly<Record<string, string>>;
 	sessionAgent: Readonly<Record<string, Provider | null>>;
-	sessionAgentPin: Readonly<Record<string, Provider>>;
 	sessionTitle: Readonly<Record<string, string>>;
 	sessionActivity: Readonly<Record<string, { text: string; at?: number }>>;
 }
@@ -236,8 +236,7 @@ export function buildNativeSearchCatalog(
 		const cwd =
 			input.sessionCwd[sessionId] ?? stringField(panel.params, "cwd") ?? "";
 		const hostId = binding?.source === "ssh" ? binding.hostId : stringField(panel.params, "hostId");
-		const provider =
-			input.sessionAgentPin[sessionId] ?? input.sessionAgent[sessionId];
+		const provider = runningProvider(sessionId, input);
 		const title =
 			input.sessionActivity[sessionId]?.text ??
 			input.sessionTitle[sessionId] ??

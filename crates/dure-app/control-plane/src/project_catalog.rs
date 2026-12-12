@@ -108,6 +108,10 @@ impl ProjectCatalog {
             .collect()
     }
 
+    pub(crate) fn projects(&self) -> impl Iterator<Item = ProjectAuthority> + '_ {
+        self.projects.iter().map(ProjectAuthority::from)
+    }
+
     pub(crate) fn project(&self, project_id: &str) -> Option<ProjectAuthority> {
         self.projects
             .iter()
@@ -375,6 +379,17 @@ fn valid_identity(value: &str, prefix: &str) -> bool {
         && value[prefix.len() + 1..]
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+/// The folder of the repository `root` is checked out from: for a linked
+/// worktree, its main checkout's. None when `root` holds no checkout, or its
+/// repository has no main checkout.
+pub(crate) fn repository_folder(root: &Path) -> Option<PathBuf> {
+    let common = common_git_directory(&git_directory(root).ok()?).ok()?;
+    if common.file_name()? != ".git" {
+        return None;
+    }
+    common.parent().map(Path::to_path_buf)
 }
 
 fn observed_repository_id(root: &Path) -> Option<String> {

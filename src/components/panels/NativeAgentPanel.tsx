@@ -10,6 +10,7 @@ import {
 } from "@/lib/agents/chatHandoverRuntime";
 import { RetiredLegacyPane } from "@/components/terminal/RetiredLegacyPane";
 import { TerminalView } from "@/components/terminal/TerminalView";
+import { useHmuxPaneHealthLifetime } from "@/components/terminal/useHmuxPaneHealthLifetime";
 import { usePaneVisible } from "@/components/workspace/usePaneVisible";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
 import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
@@ -53,6 +54,7 @@ import {
   hmuxPaneConversationId,
   isHmuxPaneBinding,
 } from "@/lib/terminal/terminalBinding";
+import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import type {
   TerminalAttachRecovery,
   TerminalAttachSignInRecovery,
@@ -60,6 +62,8 @@ import type {
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
+import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
@@ -115,6 +119,7 @@ export function NativeAgentPanel({
     terminalTitle,
     activity,
     exitedAtSignIn,
+    conversationPeers,
     setAgentActivity,
     accounts,
     sshHosts,
@@ -132,6 +137,11 @@ export function NativeAgentPanel({
   const paneVisible = usePaneVisible(props.api);
   const paneProvider = agent?.provider;
   const paneDesktopId = useWorkspaceRuntimeDesktopId();
+  // TerminalView does the same for the pane while it presents the terminal.
+  useHmuxPaneHealthLifetime(
+    statusCard ? hmuxPaneHealthId(paneDesktopId, paneId) : undefined,
+    isHmux ? binding : undefined,
+  );
   useEffect(() => {
     // 삭제된/미해석 에이전트는 계측하지 않는다 — 'agent:unknown' 고아 샘플 방지.
     if (!paneProvider) return;
@@ -179,6 +189,7 @@ export function NativeAgentPanel({
   // from what the pane publishes and runs their commands here.
   const launchControls = useAgentLaunchSelectionOwner({
     provider: agent.provider,
+    runtime: "terminal",
     launch: backendManaged ? launchSelection : undefined,
     catalogSource: agentProviderCatalogSource(agent, project, accounts),
     busy: runtimeTransitioning || !!agent.pendingCredentialSwitch,
@@ -367,6 +378,7 @@ export function NativeAgentPanel({
   const recoveryConversationId = (
     hmuxPaneConversationId(binding) ?? agent.conversationId
   )?.trim();
+  const continuingAgent = conversationPeers[0];
   // Attach failure and clean exit share this one action authority. The action
   // starts a new Host directly; presentation state never admits or rejects it.
   const attachRecovery: TerminalAttachRecovery = {
@@ -375,6 +387,14 @@ export function NativeAgentPanel({
     intent: recoveryConversationId ? "resume" : "start_fresh",
     worktree: managedAgentWorktreeRecovery(agent, project),
     ...(signInRecovery ? { signIn: signInRecovery } : {}),
+    ...(continuingAgent
+      ? {
+          continuation: {
+            agentName: agentDisplayName(continuingAgent),
+            show: () => void revealAgent(continuingAgent.id),
+          },
+        }
+      : {}),
     resume: async () => {
       setConversationFailure(undefined);
       setResuming(true);

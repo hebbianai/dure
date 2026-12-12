@@ -1,0 +1,143 @@
+//! What the desktop keeps as a hub's screen, from one attachment to the next.
+//!
+//! The main window publishes when something changes, not when the app attaches.
+//! So a new attachment is told what was published before it, and nothing when
+//! that was nothing: an empty sidebar would replace the one the hub kept. The
+//! person's alert rules go only to a hub that takes them.
+//!
+//! The other way round the hub tells the phones' terminal widths. When it is
+//! gone its phones are too, and no terminal may stay at a phone's width.
+
+use super::screen::Attachment;
+use crate::alerts::AlertRules;
+use crate::layout::{LayoutState, SidebarLayout};
+use crate::start_agent::LaunchOfferState;
+use crate::terminal_width::Snapshot;
+use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+#[derive(Default)]
+pub struct DesktopScreen(Mutex<State>);
+
+#[derive(Default)]
+struct State {
+    /// What the main window has published since the app started.
+    layout_published: bool,
+    offer_published: bool,
+    /// The person's alert rules, once the app read them.
+    alert_rules: Option<AlertRules>,
+    /// The task that decides who hosts owns it.
+    attachment: Weak<Attachment>,
+    /// Whether its hub takes the alert rules.
+    takes_alert_rules: bool,
+    /// How many attachments there were. The last one's number names it.
+    attachments: u64,
+    /// The widths of the last attachment, once it was told any.
+    widths: Option<Snapshot>,
+}
+
+impl DesktopScreen {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// The main window published its sidebar: keep it in `layout`, and tell the
+    /// hub this app is attached to.
+    pub fn publish_layout(&self, layout: &LayoutState, published: SidebarLayout) {
+        let mut state = self.state();
+        layout.set(published.clone());
+        state.layout_published = true;
+        if let Some(attachment) = state.attachment.upgrade() {
+            attachment.publish_layout(published);
+        }
+    }
+
+    /// The same for where a phone may start an agent.
+    pub fn publish_launch_offer(&self, offer: &LaunchOfferState, published: HubLaunchOffer) {
+        let mut state = self.state();
+        offer.set(published.clone());
+        state.offer_published = true;
+        if let Some(attachment) = state.attachment.upgrade() {
+            attachment.publish_launch_offer(published);
+        }
+    }
+
+    /// The same for the person's alert rules, to a hub that takes them.
+    pub fn publish_alert_rules(&self, rules: AlertRules) {
+        let mut state = self.state();
+        state.alert_rules = Some(rules);
+        if let Some(attachment) = state.attachment.upgrade()
+            && state.takes_alert_rules
+        {
+            attachment.publish_alert_rules(rules);
+        }
+    }
+
+    /// An attachment is about to begin. Its number goes with everything it is
+    /// told.
+    pub fn attaching(&self) -> u64 {
+        let mut state = self.state();
+        state.attachments += 1;
+        state.attachments
+    }
+
+    /// It began: tell the hub what was published before, and from now on.
+    /// The alert rules only when its hub takes them (`takes_alert_rules`).
+    pub fn attached(
+        &self,
+        attachment: &Arc<Attachment>,
+        layout: &LayoutState,
+        offer: &LaunchOfferState,
+        takes_alert_rules: bool,
+    ) {
+        let mut state = self.state();
+        if state.layout_published {
+            attachment.publish_layout(layout.get());
+        }
+        if state.offer_published {
+            attachment.publish_launch_offer(offer.get());
+        }
+        if let Some(rules) = state.alert_rules.filter(|_| takes_alert_rules) {
+            attachment.publish_alert_rules(rules);
+        }
+        state.attachment = Arc::downgrade(attachment);
+        state.takes_alert_rules = takes_alert_rules;
+    }
+
+    /// The hub told attachment `number` the widths. Returns them as the windows
+    /// take them, or None when that attachment is over.
+    ///
+    /// A window takes a later revision of one generation and never one it has
+    /// left, so each attachment is a generation of its own.
+    pub fn widths_are(&self, number: u64, mut widths: Snapshot) -> Option<Snapshot> {
+        widths.generation = format!("{}-{number}", widths.generation);
+        self.show(number, widths)
+    }
+
+    /// Attachment `number` is over: no phone has a width. As `widths_are`.
+    pub fn detached(&self, number: u64) -> Option<Snapshot> {
+        self.show(
+            number,
+            Snapshot {
+                generation: format!("detached-{number}"),
+                revision: "0".into(),
+                observations: Vec::new(),
+            },
+        )
+    }
+
+    fn show(&self, number: u64, widths: Snapshot) -> Option<Snapshot> {
+        let mut state = self.state();
+        if state.attachments != number {
+            return None;
+        }
+        state.widths = Some(widths.clone());
+        Some(widths)
+    }
+
+    /// The widths a window starts from. None when this app never was a screen.
+    #[must_use]
+    pub fn widths(&self) -> Option<Snapshot> {
+        self.state().widths.clone()
+    }
+}

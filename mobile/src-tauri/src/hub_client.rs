@@ -26,6 +26,7 @@ use dure_hub_protocol::frame;
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
 use dure_hub_protocol::offer;
+use dure_hub_protocol::redemption::{self, RedemptionId};
 use dure_hub_protocol::relay::{
     RelayAnswer, RelayHello, RelayRole, RelayUnavailable, MAX_RELAY_FRAME_BYTES,
     RELAY_PROTOCOL_VERSION,
@@ -67,6 +68,10 @@ pub enum HubClientError {
     Protocol(String),
     /// 허브가 이 기기를 받아들이지 않고 끊었다.
     Refused,
+    /// The computer did not take a one-time pairing code. It does not say why
+    /// (`dure_hub_protocol::redemption`), and for the person every reason has
+    /// one way on: a new code.
+    OfferSpent,
     /// 릴레이는 이 컴퓨터를 알지만 지금 붙어 있지 않다.
     ///
     /// 다른 실패와 뭉치지 않는다. 사용자가 **고칠 수 있는** 유일한 실패이고,
@@ -98,6 +103,11 @@ impl std::fmt::Display for HubClientError {
                 "이 기기가 컴퓨터에서 취소되었거나 등록되어 있지 않습니다. 다시 \
                  페어링하세요"
             ),
+            Self::OfferSpent => write!(
+                formatter,
+                "This pairing code has expired or was already used. Show a new code on the \
+                 computer and try again"
+            ),
             Self::ComputerOffline => write!(
                 formatter,
                 "컴퓨터가 꺼져 있거나 인터넷에 연결되어 있지 않습니다"
@@ -122,6 +132,7 @@ impl HubClientError {
             Self::NotThisMachine(_) => "hub_not_this_machine",
             Self::Protocol(_) => "hub_protocol",
             Self::Refused => "hub_refused",
+            Self::OfferSpent => "hub_offer_spent",
             Self::ComputerOffline => "hub_computer_offline",
             Self::RelayRequired => "hub_relay_required",
         }
@@ -131,10 +142,13 @@ impl HubClientError {
 impl From<HelloError> for HubClientError {
     fn from(error: HelloError) -> Self {
         match error {
-            // 허브는 받아들이지 않은 기기에 **아무 말도 하지 않고** 끊는다
-            // (그쪽 `listener` 모듈 주석: 이유를 나누면 붙어 보는 것만으로 어떤
-            // 기기가 등록돼 있는지 알 수 있다). 한 바이트도 오지 않은 채 닫힌
-            // 것은 그러므로 **거절**이다.
+            // A clean close before any answer is the hub's TLS `close_notify`
+            // (`end_unaccepted` in its listener), sent with no reason. For a
+            // device token it comes only for a token the hub removed, and only
+            // because this phone's greeting asks (`removal_notice`). For a
+            // one-time code it means the code is spent (`redeem_offer`). Every
+            // other refusal ends the connection without it, which reads as
+            // `Truncated` below.
             HelloError::Frame(FrameError::Closed) => Self::Refused,
             // 시간 초과와 중간 끊김은 거절이 아니다. 여기를 `Refused` 로 뭉치면,
             // 핸드셰이크 직후 와이파이를 벗어난 사용자에게 "이 기기가
@@ -407,7 +421,9 @@ pub fn handshake_for<S: Read + Write>(
     token: &str,
     request: HubRequest,
 ) -> Result<HubHelloAck, HubClientError> {
-    let framed = hello::encode_hello_for(token, request)
+    // The phone's greeting: a computer that removed this phone may say so
+    // (`take_back_grant` acts on it).
+    let framed = hello::encode_phone_hello_for(token, request)
         .map_err(|error| HubClientError::Protocol(error.to_string()))?;
     stream
         .write_all(&framed)
@@ -640,6 +656,42 @@ pub fn send_agent_setting(
     let _ack = handshake_for(&mut tls, token, request)?;
     dure_hub_protocol::agent_setting::read(&mut tls)
         .map_err(|error| HubClientError::Protocol(error.to_string()))
+}
+
+/// Redeems a one-time pairing code: the computer registers this phone under
+/// `device_label` and answers with the device token it takes from then on.
+///
+/// `redemption_id` names this redemption, so asking again after a lost answer
+/// gets the same token instead of registering a second device.
+///
+/// # Errors
+/// [`HubClientError::OfferSpent`] when the computer does not take the code. An
+/// answer lost after it did is [`HubClientError::Unreachable`]: asking again
+/// is then the right thing to do.
+pub fn redeem_offer(
+    endpoint: &str,
+    relay: Option<(&str, &str)>,
+    pinned_fingerprint: &str,
+    secret: &str,
+    redemption_id: RedemptionId,
+    device_label: String,
+) -> Result<String, HubClientError> {
+    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
+    let request = HubRequest::RedeemOfferV1 {
+        redemption_id,
+        device_label,
+    };
+    handshake_for(&mut tls, secret, request).map_err(|error| match error {
+        // A clean close, which only the computer can send.
+        HubClientError::Refused => HubClientError::OfferSpent,
+        other => other,
+    })?;
+    redemption::read(&mut tls).map_err(|error| match error {
+        HelloError::Frame(FrameError::Closed) => HubClientError::Unreachable(
+            "The computer closed the connection before it finished pairing".to_string(),
+        ),
+        other => other.into(),
+    })
 }
 
 pub(crate) fn dial_tls(
@@ -875,10 +927,14 @@ mod tests {
         // 보낸 바이트가 허브의 읽는 쪽에 그대로 먹혀야 한다.
         let sent = hello::read_hello(&mut stream.written.as_slice()).expect("허브가 읽는다");
         assert_eq!(sent.token, "token-1");
+        // This phone drops only what a computer granted when it says the
+        // phone was removed (`unpair::take_back_grant`), so it may be told.
+        assert!(sent.removal_notice);
     }
 
-    /// 허브는 등록되지 않은 기기에 이유를 말하지 않고 끊는다. 그 침묵이
-    /// "형식 오류" 로 번역되면 사용자는 네트워크를 보러 간다.
+    /// A hub that removed this phone closes cleanly before any answer and says
+    /// no more. Read as a broken format, that close would send the person to
+    /// look at the network.
     #[test]
     fn a_hub_that_closes_without_answering_reads_as_a_refusal() {
         let mut stream = Duplex::new(Vec::new());

@@ -6,6 +6,7 @@ import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useAgentRowTitles } from "@/components/agents/useAgentRowFacts";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
 	type AgentManagerCandidateDetail,
@@ -28,8 +29,15 @@ export function useAgentManagerOptions(
 	const agents = useStore((state) => state.agents);
 	const relations = useAgentRelations();
 	const displayStates = useAgentAttention((state) => state.displayStates);
-	const { moving, manager, topLevel, likely, rest } = useMemo(
-		() => agentManagerCandidates(agentIds, agents, relations, displayStates),
+	const { moving, manager, topLevel, overridden, likely, rest } = useMemo(
+		() =>
+			agentManagerCandidates(
+				agentIds,
+				agents,
+				relations,
+				displayStates,
+				agentManagerBackendProfileId,
+			),
 		[agentIds, agents, relations, displayStates],
 	);
 	const candidates = useMemo(() => [...likely, ...rest], [likely, rest]);
@@ -58,6 +66,7 @@ export function useAgentManagerOptions(
 			moving,
 			manager,
 			topLevel,
+			overridden,
 			likely: likely.map(option),
 			rest: rest.map(option),
 		};
@@ -65,6 +74,7 @@ export function useAgentManagerOptions(
 		moving,
 		manager,
 		topLevel,
+		overridden,
 		likely,
 		rest,
 		candidates,

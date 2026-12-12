@@ -84,7 +84,8 @@ function barrelReexportExcessByFile(root) {
 // 새 파일은 useStore를 직접 읽는 대신 클러스터 훅/셀렉터를 경유한다. 기존
 // 73개 파일은 baseline 부채로 등재되어 자유롭게 수정되지만, 목록 밖의 새
 // 결합 파일은 이 게이트가 막는다 — 전역 store fan-in(286)이 컴포넌트 재사용
-// 성과 테스트 격리를 갉아먹는 것을 파일 단위에서 멈춘다. 줄이는 것은 자유.
+// 성과 테스트 격리를 갉아먹는 것을 파일 단위에서 멈춘다. Removing a
+// coupling also removes its allowance (pnpm architecture:ratchet).
 function componentStoreCouplingByFile(root) {
   const coupled = {};
   // Value imports only — `import type`은 런타임 결합이 아니다. 테스트는
@@ -224,17 +225,100 @@ export function scanArchitecture(root) {
   };
 }
 
-function compareBaseline(rule, current, baseline, unit = "site(s)") {
-  const violations = [];
-  for (const [filename, count] of Object.entries(current)) {
-    const allowed = baseline?.[filename] ?? 0;
-    if (count > allowed) {
-      violations.push(
-        `${rule}: ${filename} has ${count} ${unit}, baseline allows ${allowed}`,
-      );
+// How a baseline section's allowances follow the code they describe.
+//
+// Exact: an allowance equals the current count. Removing debt must remove its
+// allowance in the same change, so the freed headroom cannot hide the next
+// regression. `ratchetTo` returns the allowance to keep (null removes the key)
+// and never raises one.
+const EXACT_ALLOWANCE = Object.freeze({
+  isStale: (allowed, count) => allowed > count,
+  ratchetTo: (allowed, count) => {
+    if (count >= allowed) return allowed;
+    return count > 0 ? count : null;
+  },
+});
+// Milestone: god-file allowances drop only when `pnpm architecture:ratchet`
+// runs, and only by a meaningful step, so shrinking a god file never forces a
+// baseline edit. CI's growth check against the change base stops net growth
+// meanwhile. An allowance is stale once its key names no file the gate counts.
+const MILESTONE_ALLOWANCE = Object.freeze({
+  isStale: (allowed, count) => count === 0,
+  ratchetTo: (allowed, count) => {
+    if (count > 0 && allowed - count < GOD_FILE_RATCHET_MINIMUM_REDUCTION) {
+      return allowed;
     }
-  }
-  return violations;
+    return count > GOD_FILE_LINE_THRESHOLD ? count : null;
+  },
+});
+
+// Every section of scripts/architecture-fitness-baseline.json, in file order.
+// `measure` reads the current count behind one baseline key; god files are
+// re-read because the scan records only files over the threshold.
+const BASELINE_SECTIONS = Object.freeze([
+  { rule: "directTauriInvoke", unit: "site(s)", allowance: EXACT_ALLOWANCE },
+  { rule: "concreteProviderBranch", unit: "site(s)", allowance: EXACT_ALLOWANCE },
+  { rule: "concreteRuntimeBranch", unit: "site(s)", allowance: EXACT_ALLOWANCE },
+  {
+    rule: "godFileLines",
+    unit: "line(s)",
+    allowance: MILESTONE_ALLOWANCE,
+    measure: godFileLineCount,
+  },
+  {
+    rule: "flatRootFiles",
+    unit: "file(s)",
+    advice: "new files belong in existing src/components/ or src/lib/ domain folders",
+    allowance: EXACT_ALLOWANCE,
+  },
+  {
+    rule: "componentStoreCoupling",
+    unit: "direct @/store import",
+    advice: "new components read through cluster hooks/selectors",
+    allowance: EXACT_ALLOWANCE,
+  },
+  {
+    rule: "barrelReexportExcess",
+    unit: "re-export(s) beyond the free budget of 2",
+    advice: "split the module instead of growing a barrel",
+    allowance: EXACT_ALLOWANCE,
+  },
+]);
+const BASELINE_KEYS = new Set([
+  "schemaVersion",
+  ...BASELINE_SECTIONS.map(({ rule }) => rule),
+]);
+
+function sortedEntries(record) {
+  return Object.entries(record ?? {}).sort(([left], [right]) =>
+    left.localeCompare(right),
+  );
+}
+
+function measured(section, root, current, key) {
+  return section.measure
+    ? section.measure(root, key)
+    : (current[section.rule]?.[key] ?? 0);
+}
+
+function sectionViolations(section, root, baseline, current) {
+  const { rule, unit, advice, allowance } = section;
+  const allowances = baseline[rule] ?? {};
+  const grown = Object.entries(current[rule] ?? {})
+    .filter(([key, count]) => count > (allowances[key] ?? 0))
+    .map(
+      ([key, count]) =>
+        `${rule}: ${key} has ${count} ${unit}, baseline allows ${allowances[key] ?? 0}${advice ? ` — ${advice}` : ""}`,
+    );
+  const stale = sortedEntries(allowances).flatMap(([key, allowed]) => {
+    const count = measured(section, root, current, key);
+    return allowance.isStale(allowed, count)
+      ? [
+          `${rule}: baseline allows ${allowed} ${unit} in ${key}, which now has ${count} — run pnpm architecture:ratchet to lower the stale allowance`,
+        ]
+      : [];
+  });
+  return [...grown, ...stale];
 }
 
 function versionlessDtoViolations(root) {
@@ -290,44 +374,11 @@ export function evaluateArchitectureFitness(
     return [`baseline: unsupported schemaVersion ${baseline.schemaVersion}`];
   }
   return [
-    ...compareBaseline(
-      "directTauriInvoke",
-      current.directTauriInvoke,
-      baseline.directTauriInvoke,
-    ),
-    ...compareBaseline(
-      "concreteProviderBranch",
-      current.concreteProviderBranch,
-      baseline.concreteProviderBranch,
-    ),
-    ...compareBaseline(
-      "concreteRuntimeBranch",
-      current.concreteRuntimeBranch,
-      baseline.concreteRuntimeBranch,
-    ),
-    ...compareBaseline(
-      "godFileLines",
-      current.godFileLines,
-      baseline.godFileLines,
-      "line(s)",
-    ),
-    ...compareBaseline(
-      "barrelReexportExcess",
-      current.barrelReexportExcess,
-      baseline.barrelReexportExcess,
-      "re-export(s) beyond the free budget of 2 — split the module instead of growing a barrel",
-    ),
-    ...compareBaseline(
-      "componentStoreCoupling",
-      current.componentStoreCoupling,
-      baseline.componentStoreCoupling,
-      "direct @/store import — new components read through cluster hooks/selectors",
-    ),
-    ...compareBaseline(
-      "flatRootFiles",
-      current.flatRootFiles,
-      baseline.flatRootFiles,
-      "file(s) — new files belong in existing src/components/ or src/lib/ domain folders",
+    ...Object.keys(baseline)
+      .filter((key) => !BASELINE_KEYS.has(key))
+      .map((key) => `baseline: unknown section ${key}`),
+    ...BASELINE_SECTIONS.flatMap((section) =>
+      sectionViolations(section, root, baseline, current),
     ),
     ...versionlessDtoViolations(root),
   ];
@@ -368,20 +419,21 @@ export function planArchitectureRatchet(root, baseline) {
 
   const nextBaseline = JSON.parse(JSON.stringify(baseline));
   const changes = [];
-  for (const [filename, allowed] of Object.entries(
-    baseline.godFileLines ?? {},
-  ).sort(([left], [right]) => left.localeCompare(right))) {
-    const count = godFileLineCount(root, filename);
-    const reduction = allowed - count;
-    if (reduction < GOD_FILE_RATCHET_MINIMUM_REDUCTION) continue;
+  const current = scanArchitecture(root);
+  for (const section of BASELINE_SECTIONS) {
+    const { rule, allowance } = section;
+    for (const [filename, allowed] of sortedEntries(baseline[rule])) {
+      const count = measured(section, root, current, filename);
+      const nextAllowed = allowance.ratchetTo(allowed, count);
+      if (nextAllowed === allowed) continue;
 
-    const nextAllowed = count > GOD_FILE_LINE_THRESHOLD ? count : null;
-    if (nextAllowed === null) {
-      delete nextBaseline.godFileLines[filename];
-    } else {
-      nextBaseline.godFileLines[filename] = nextAllowed;
+      if (nextAllowed === null) {
+        delete nextBaseline[rule][filename];
+      } else {
+        nextBaseline[rule][filename] = nextAllowed;
+      }
+      changes.push({ rule, filename, previousAllowed: allowed, nextAllowed, count });
     }
-    changes.push({ filename, previousAllowed: allowed, nextAllowed, count });
   }
   return { baseline: nextBaseline, changes };
 }

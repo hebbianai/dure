@@ -13,6 +13,7 @@ import { installWindowPerformanceReporter } from "@/lib/workspace/performance/wi
 import { installAppRestartParticipant } from "@/lib/workspace/window/appRestart";
 import { currentWindowRole } from "@/lib/workspace/window/windowRole";
 import { installQa } from "./qa";
+import { TeamSpaceRoot } from "@/components/team/TeamSpaceRoot";
 
 removeRetiredInteractionInboxProjection();
 installQa();
@@ -123,7 +124,9 @@ const imePreeditQa =
 const renderAppRoot = () =>
 	root.render(
 		<AppErrorBoundary label="app">
-			<App />
+			<TeamSpaceRoot>
+				<App />
+			</TeamSpaceRoot>
 		</AppErrorBoundary>,
 	);
 // Design Mode B단계 실기 프로브 — qa.autorun에 designmode가 있을 때만 돈다.
@@ -141,6 +144,16 @@ if (import.meta.env.DEV) {
 	if (qaParams.has("qaProgramStatusSpaces")) {
 		void import("./qa/programStatusSpaces").then((probe) =>
 			probe.runProgramStatusSpacesProbe(),
+		);
+	}
+	if (qaParams.has("qaContentSecurityPolicy")) {
+		void import("./qa/contentSecurityPolicy").then((probe) =>
+			probe.runContentSecurityPolicyProbe(),
+		);
+	}
+	if (qaParams.has("qaStorageSettings")) {
+		void import("./qa/storageSettings").then((probe) =>
+			probe.runStorageSettingsProbe(),
 		);
 	}
 	if (qaParams.has("qaWorkDetailLayout")) {
@@ -182,6 +195,11 @@ if (import.meta.env.DEV) {
 	if (qaParams.has("qaRunNameTitles")) {
 		void import("./qa/runNameTitles").then((probe) =>
 			probe.runRunNameTitlesProbe(),
+		);
+	}
+	if (qaParams.has("qaWorkLargeWindow")) {
+		void import("./qa/workLargeWindow").then((probe) =>
+			probe.runWorkLargeWindowProbe(),
 		);
 	}
 	if (qaParams.has("qaWorkViewWindows")) {
@@ -249,6 +267,16 @@ if (import.meta.env.DEV) {
 	if (qaParams.has("qaChatProviderExit")) {
 		void import("./qa/chatProviderExit").then((probe) =>
 			probe.runChatProviderExitProbe(),
+		);
+	}
+	if (qaParams.has("qaChatTurnFailure")) {
+		void import("./qa/chatTurnFailure").then((probe) =>
+			probe.runChatTurnFailureProbe(),
+		);
+	}
+	if (qaParams.has("qaChatHeldPrompt")) {
+		void import("./qa/chatHeldPrompt").then((probe) =>
+			probe.runChatHeldPromptProbe(),
 		);
 	}
 	if (
@@ -362,6 +390,29 @@ if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 } else if (import.meta.env.DEV && qaParams.has("qaSpacesPaneMove")) {
 	import("./qa/spacesPaneMove")
 		.then(({ SpacesPaneMoveQaRoot }) => root.render(<SpacesPaneMoveQaRoot />))
+		.catch((error) => renderEntryFailure(error));
+} else if (import.meta.env.DEV && qaParams.has("qaTeamChannels")) {
+	Promise.all([import("./qa/teamChannels"), import("./qa/teamChannelsFixture")])
+		.then(([{ TeamChannelsQaRoot }, { teamChannelsScenario }]) =>
+			root.render(
+				<TeamChannelsQaRoot
+					scenario={teamChannelsScenario(qaParams.get("qaTeamChannels"))}
+				/>,
+			),
+		)
+		.catch((error) => renderEntryFailure(error));
+} else if (import.meta.env.DEV && qaParams.has("qaTeamFlows")) {
+	Promise.all([import("./qa/teamFlows"), import("./qa/teamFlowsFixture")])
+		.then(([{ TeamFlowsQaRoot }, { teamFlowsSeed }]) =>
+			root.render(
+				<TeamFlowsQaRoot
+					seed={teamFlowsSeed(qaParams.get("qaTeamFlows"))}
+					dialog={qaParams.get("dialog")}
+					settings={qaParams.get("settings")}
+					notice={qaParams.get("notice")}
+				/>,
+			),
+		)
 		.catch((error) => renderEntryFailure(error));
 } else if (import.meta.env.DEV && qaParams.has("qaRepositoryQuickStart")) {
 	import("./qa/repositoryQuickStart")

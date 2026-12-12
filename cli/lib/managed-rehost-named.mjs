@@ -12,7 +12,7 @@ import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { recoverAgentConversation } from "./agent-conversation-recover.mjs";
 import { ManagedRuntimeRecoveryIncompleteError, wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
 
-export const MANAGED_REHOST_RUNNING_GUIDANCE =
+const MANAGED_REHOST_RUNNING_GUIDANCE =
   "Hmux is still applying this rehost; nothing new was submitted. Run Finish to wait for it again and publish it once, or check Status until it reports completed, then run Publish once. Do not start another operation.";
 
 const REHOST_FINISH_HELP =

@@ -26,6 +26,7 @@ function backendEntry({ backendProfileId, report }) {
     source: report.source,
     inventoryComplete: report.inventoryComplete,
     observationComplete: report.observationComplete,
+    aliveComplete: report.aliveComplete,
     truncation: report.truncation,
     ...(report.pagination ? { pagination: report.pagination } : {}),
     ...(report.backendRelease ? { release: report.backendRelease } : {}),
@@ -46,6 +47,8 @@ function mergeBackendReports(results, startedAt) {
     complete,
     inventoryComplete: complete && listed.every(({ report }) => report.inventoryComplete),
     observationComplete: listed.every(({ report }) => report.observationComplete),
+    // An unreachable backend may run live Sessions nobody could list.
+    aliveComplete: complete && listed.every(({ report }) => report.aliveComplete),
     partial: !complete || listed.some(({ report }) => report.partial),
     observedAtMs: Date.now(),
     durationMs: Math.max(0, Date.now() - startedAt),

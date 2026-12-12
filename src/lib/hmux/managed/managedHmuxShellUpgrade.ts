@@ -4,8 +4,13 @@ import {
 	HMUX_LOCAL_SHELL_WORKSPACE_ID,
 	isHmuxLocalShellBinding,
 } from "@/lib/hmux/identity/hmuxProviderSessionSource";
-import { type HmuxManagedStopFenceV1, hmux, homeDir } from "@/lib/ipc";
+import { type HmuxManagedStopFenceV1, hmux } from "@/lib/ipc";
+import { sessionHasAgent } from "@/lib/sessions/runtime/runningProvider";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
+import {
+	shellReplacementDigest,
+	shellReplacementFolder,
+} from "@/lib/terminal/shellReplacement";
 import {
 	type HmuxManagedPaneBindingV1,
 	hmuxManagedBinding,
@@ -55,17 +60,6 @@ function marker(value: unknown): ManagedShellUpgradeMarkerV1 | undefined {
 		typeof candidate.targetWorkspaceId === "string"
 		? (candidate as ManagedShellUpgradeMarkerV1)
 		: undefined;
-}
-
-async function identityDigest(parts: readonly string[]): Promise<string> {
-	const encoded = new TextEncoder().encode(parts.join("\0"));
-	const bytes = new Uint8Array(
-		await globalThis.crypto.subtle.digest("SHA-256", encoded),
-	);
-	return [...bytes]
-		.slice(0, 16)
-		.map((value) => value.toString(16).padStart(2, "0"))
-		.join("");
 }
 
 async function clearMarker(
@@ -204,11 +198,7 @@ export async function tryUpgradeManagedHmuxShell(
 		);
 	}
 	const state = useStore.getState();
-	if (
-		state.sessionAgentPin[sourceBinding.sessionId] !== undefined ||
-		state.sessionAgent[sourceBinding.sessionId] !== undefined ||
-		state.agents.some((agent) => agent.sessionId === sourceBinding.sessionId)
-	) {
+	if (sessionHasAgent(sourceBinding.sessionId, state)) {
 		throw new PaneCommandError(
 			"invalid_request",
 			"managed Agent panes must use conversation-preserving rehost",
@@ -278,15 +268,18 @@ export async function tryUpgradeManagedHmuxShell(
 	}
 	if (!(await claimRequest())) return null;
 
-	const cwd =
-		(typeof initialParams.cwd === "string" && initialParams.cwd) ||
-		state.sessionCwd[sourceBinding.sessionId] ||
-		(await homeDir());
-	const digest = await identityDigest([
+	const cwd = await shellReplacementFolder(
+		initialParams,
+		state.sessionCwd[sourceBinding.sessionId],
+	);
+	const digest = await shellReplacementDigest([
 		"managed-shell-build-upgrade-v1",
 		sourceBinding.workspaceId,
 		sourceBinding.sessionId,
 		sourceStopFence.terminalEpoch,
+		// Hmux binds a Session to its first create request for good, and the
+		// pane's folder follows its shell: a retry after a `cd` is another one.
+		cwd,
 	]);
 	const operationId = `upgrade_shell_${digest}`;
 	const targetSessionId = `managed_shell_${digest}`;

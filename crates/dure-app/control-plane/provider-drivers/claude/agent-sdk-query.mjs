@@ -8,6 +8,7 @@ import {
 } from "./claude-runtime-artifact.mjs";
 import { createClaudeRelaySpawner } from "./relay-spawned-process.mjs";
 import { fitsSharedClaudeSdkHostEvent } from "./shared-sdk-host.mjs";
+import { createTurnPrompts, PROMPT_WAITING_AFTER_MS } from "./turn-prompts.mjs";
 
 const DEFAULT_INITIALIZATION_TIMEOUT_MS = 30_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
@@ -24,7 +25,15 @@ const MAX_CANONICAL_STREAM_TEXT_BYTES = 256 * 1024;
 const MAX_STREAM_DELTA_BYTES = 2 * 1024 * 1024;
 const MAX_TRACE_CONTEXT_BYTES = 4 * 1024;
 const SDK_ENTRYPOINT = "sdk-ts";
-const SDK_ADDED_ENVIRONMENT_KEYS = new Set(["TRACEPARENT", "TRACESTATE"]);
+// What the pinned SDK adds to the Claude process environment on its own:
+// trace context (any bounded value) and its fixed runtime flags (exact value).
+const SDK_ADDED_ENVIRONMENT = new Map([
+	["TRACEPARENT", null],
+	["TRACESTATE", null],
+	["BUN_ENABLE_CRASH_REPORTING", "0"],
+	["CLAUDE_CODE_SDK_READS_SESSION_STATE", "1"],
+	["CLAUDE_CODE_SDK_READS_STARTUP_MARKS", "1"],
+]);
 const SAFE_OPERATION_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const MAX_PROVIDER_COMMANDS = 96;
 const MAX_COMMAND_ALIASES = 4;
@@ -164,6 +173,57 @@ function turnFailureReason(message, assistantError, usageLimitPrefixes) {
 	if (status === 401 || status === 403) return "authentication_failed";
 	if (status === 429) return "rate_limit";
 	return "provider_error";
+}
+
+// Claude's words for a failed turn are a sentence or two; longer text is
+// clipped, never refused, so the failure still records its cause.
+const MAX_FAILURE_WORDS_CHARS = 1_000;
+const PROVIDER_ERROR_CLASS = /^[a-z0-9_]{1,64}$/u;
+
+// Error text can quote a proxy URL or a request header; the credential in
+// it never leaves the driver.
+const CREDENTIAL_PATTERNS = Object.freeze([
+	[/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/giu, "$1***@"],
+	[/\b(sk-ant-)[A-Za-z0-9_-]+/gu, "$1***"],
+	[/\b(bearer\s+)[A-Za-z0-9._~+/=-]+/giu, "$1***"],
+	[/\b((?:api[_-]?key|token|password|secret)=)[^\s&]+/giu, "$1***"],
+]);
+
+function withoutCredentials(text) {
+	return CREDENTIAL_PATTERNS.reduce(
+		(redacted, [pattern, replacement]) => redacted.replace(pattern, replacement),
+		text,
+	);
+}
+
+// The provider refuses a model the pinned Claude Code is too old for, in
+// these words (Claude Code 2.1.234, #1230). The runtime is Dure's, so the
+// fix is Dure's too; only the version it names crosses, as a fact.
+const RUNTIME_TOO_OLD =
+	/does not support this model; version (\d{1,4}\.\d{1,4}\.\d{1,6}) or newer is required/u;
+
+/** What Claude itself reported for a failed turn: its error class, the HTTP
+ * status of the request that failed, its own words, and the Claude Code
+ * version the provider required when it refused the model for the pinned
+ * one. Each is null when Claude gave none. The SDK's class can be just
+ * `unknown`, so the rest is what tells the person the real cause. */
+function turnFailureCause(message, assistantError) {
+	const status = message.api_error_status;
+	const words =
+		typeof message.result === "string"
+			? message.result
+			: Array.isArray(message.errors)
+				? message.errors.filter((entry) => typeof entry === "string").join(" ")
+				: "";
+	return Object.freeze({
+		error:
+			typeof assistantError === "string" && PROVIDER_ERROR_CLASS.test(assistantError)
+				? assistantError
+				: null,
+		message: clippedText(withoutCredentials(words), MAX_FAILURE_WORDS_CHARS),
+		requiredRuntimeVersion: RUNTIME_TOO_OLD.exec(words)?.[1] ?? null,
+		status: Number.isSafeInteger(status) && status >= 100 && status <= 599 ? status : null,
+	});
 }
 
 function object(value, reason) {
@@ -400,7 +460,11 @@ function validateLaunchEnvironment(value, expected) {
 	}
 	for (const [key, entry] of Object.entries(value)) {
 		const addedBySdk = !Object.hasOwn(expected, key);
-		if (addedBySdk && !SDK_ADDED_ENVIRONMENT_KEYS.has(key)) {
+		const sdkValue = SDK_ADDED_ENVIRONMENT.get(key);
+		if (
+			addedBySdk &&
+			(sdkValue === undefined || (sdkValue !== null && entry !== sdkValue))
+		) {
 			throw adapterError("spawn_environment_mismatch");
 		}
 		if (
@@ -514,7 +578,7 @@ function providerInitiatedResult(message, turn) {
 		return false;
 	}
 	if (!turn) return true;
-	return !turn.promptIds.has(message.user_message_uuid) && turn.waitingPromptIds.size > 0;
+	return !turn.prompts.has(message.user_message_uuid) && turn.prompts.someWaiting();
 }
 
 function mainToolResultBlocks(message) {
@@ -569,6 +633,7 @@ export function createClaudeAgentSdkQueryFactory({
 	closeTimeoutMs,
 	createRelaySpawner = createClaudeRelaySpawner,
 	initializationTimeoutMs,
+	promptWaitingAfterMs,
 	runtimeArtifact,
 	sdkVersion,
 	startup,
@@ -590,6 +655,11 @@ export function createClaudeAgentSdkQueryFactory({
 		"initialization_timeout_invalid",
 	);
 	closeTimeoutMs = timeout(closeTimeoutMs, DEFAULT_CLOSE_TIMEOUT_MS, "close_timeout_invalid");
+	promptWaitingAfterMs = timeout(
+		promptWaitingAfterMs,
+		PROMPT_WAITING_AFTER_MS,
+		"prompt_waiting_after_invalid",
+	);
 	if (typeof startup !== "function") throw adapterError("startup_export_required");
 	if (typeof createRelaySpawner !== "function") throw adapterError("relay_spawner_required");
 
@@ -640,6 +710,7 @@ export function createClaudeAgentSdkQueryFactory({
 			if (!activeTurn) return;
 			const turn = activeTurn;
 			activeTurn = undefined;
+			turn.prompts.close();
 			turn.reject(error);
 		};
 		const deliverTerminal = (value) => {
@@ -977,17 +1048,14 @@ export function createClaudeAgentSdkQueryFactory({
 				// The SDK's per-message error enum is the strongest signal for why
 				// the turn is about to fail; the result message repeats none of it.
 				// Only the main thread's newest message counts: a subagent's or an
-				// earlier retried failure must not label an unrelated stop.
+				// earlier retried failure must not label an unrelated stop. The
+				// turn's failure carries it with Claude's words, not this message.
 				if (activeTurn && parentToolUseId === null) {
 					activeTurn.lastAssistantError =
 						typeof message.error === "string" ? message.error : undefined;
 				}
 				emit("assistant_message_completed", {
 					blockCount: providerMessage.content.length,
-					error:
-						message.error === undefined
-							? null
-							: boundedString(message.error, "assistant_error_invalid"),
 					parentToolUseId,
 					providerMessageId,
 					providerSessionId,
@@ -1034,12 +1102,14 @@ export function createClaudeAgentSdkQueryFactory({
 			// Claude reports each prompt it queued as started once it folds the
 			// prompt into the running turn or begins a turn for it, or as
 			// cancelled; either way that prompt is no longer owed a turn of its own.
-			if (
-				message.type === "command_lifecycle" &&
-				activeTurn &&
-				message.state !== "queued"
-			) {
-				activeTurn.waitingPromptIds.delete(message.command_uuid);
+			if (message.type === "command_lifecycle" && activeTurn) {
+				if (message.state === "queued") activeTurn.prompts.queued(message.command_uuid);
+				else {
+					activeTurn.prompts.settle(
+						message.command_uuid,
+						message.state === "cancelled" ? "canceled" : "started",
+					);
+				}
 			}
 			if (message.type === "result" && providerInitiatedResult(message, activeTurn)) {
 				// Claude's own turn ended before it took up every host prompt; its
@@ -1051,13 +1121,13 @@ export function createClaudeAgentSdkQueryFactory({
 				const turn = activeTurn;
 				if (
 					message.user_message_uuid !== undefined &&
-					!turn.promptIds.has(message.user_message_uuid)
+					!turn.prompts.has(message.user_message_uuid)
 				) {
 					throw adapterError("result_message_identity_mismatch");
 				}
 				// Claude takes prompts up in order, and only its own turns run
 				// ahead of them: any other result comes after the turn's prompt.
-				turn.waitingPromptIds.delete(turn.sdkUserMessageId);
+				turn.prompts.settle(turn.sdkUserMessageId, "started");
 				const summary = resultSummary(
 					message,
 					turn.sdkUserMessageId,
@@ -1081,14 +1151,13 @@ export function createClaudeAgentSdkQueryFactory({
 						});
 						emit("assistant_message_completed", {
 							blockCount: 1,
-							error: null,
 							parentToolUseId: null,
 							providerMessageId,
 							providerSessionId,
 						});
 					}
 				}
-				if (turn.waitingPromptIds.size > 0) {
+				if (turn.prompts.someWaiting()) {
 					// A steer that reached Claude after the turn's last tool
 					// boundary is answered in a turn Claude runs right after this
 					// result. It was sent into this host turn, so the turn stays
@@ -1102,6 +1171,7 @@ export function createClaudeAgentSdkQueryFactory({
 				if (summary.isError) {
 					const failure = adapterError("turn_failed");
 					failure.reason = summary.failureReason;
+					failure.providerCause = turnFailureCause(message, turn.lastAssistantError);
 					if (failure.reason === "usage_limit" || failure.reason === "rate_limit") {
 						failure.resetsAtMs = usageLimitResetsAtMs(message, turn.rejectedResetsAtMs);
 					}
@@ -1330,8 +1400,7 @@ export function createClaudeAgentSdkQueryFactory({
 						uuid: sdkUserMessageId,
 					}),
 				);
-				activeTurn.promptIds.add(sdkUserMessageId);
-				activeTurn.waitingPromptIds.add(sdkUserMessageId);
+				activeTurn.prompts.add(sdkUserMessageId, clientMessageId);
 				emitUserMessage(clientMessageId, sdkUserMessageId);
 			},
 			startTurn({ clientMessageId, input: turnInput }) {
@@ -1341,19 +1410,23 @@ export function createClaudeAgentSdkQueryFactory({
 				if (typeof turnInput !== "string") throw adapterError("turn_input_invalid");
 				const completion = deferred();
 				const sdkUserMessageId = sdkPromptUuid(binding.identity, clientMessageId);
-				activeTurn = {
+				const turn = {
 					...completion,
 					clientMessageId,
 					finalAssistantTextBlock: null,
 					// Every prompt sent into this turn, its own and each steer;
-					// Claude's results for the turn name one of them.
-					promptIds: new Set([sdkUserMessageId]),
-					// The prompts Claude has not folded into a turn or begun one for
-					// yet. The turn ends at a result only once none is left.
-					waitingPromptIds: new Set([sdkUserMessageId]),
+					// Claude's results for the turn name one of them. The turn
+					// ends at a result only once Claude has taken up each of them.
+					prompts: createTurnPrompts({
+						emit,
+						isCurrent: () => activeTurn === turn && !closing && !terminalDelivered,
+						waitingAfterMs: promptWaitingAfterMs,
+					}),
 					sdkUserMessageId,
 					tools: new Map(),
 				};
+				turn.prompts.add(sdkUserMessageId, clientMessageId);
+				activeTurn = turn;
 				try {
 					input.push(
 						Object.freeze({

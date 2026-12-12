@@ -1,11 +1,12 @@
-import { ExternalLink, ImageOff } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { type CSSProperties, memo, useMemo } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MarkdownCodeBlock } from "@/components/common/MarkdownCodeBlock";
 import { MarkdownList } from "@/components/common/MarkdownList";
+import { RemoteImagePlaceholder } from "@/components/common/RemoteImagePlaceholder";
 import { Button } from "@/components/ui/button";
-import { t } from "@/lib/i18n";
+import { messageLang } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 function containsImageNode(value: unknown): boolean {
@@ -60,37 +61,22 @@ export const SafeMarkdown = memo(function SafeMarkdown({
 					</Button>
 				);
 			},
-			img: ({ src, alt }) => {
-				const safeSource =
-					typeof src === "string" && /^https?:\/\//i.test(src)
-						? src
-						: undefined;
-				return (
-					<span className="my-2 flex items-center gap-2 rounded-lg border border-border bg-muted/40 p-2 text-xs text-muted-foreground">
-						<ImageOff className="size-4" />
-						<span className="min-w-0 flex-1 truncate">
-							{alt || t("common.remoteImage")}
-						</span>
-						{safeSource && onOpenExternal ? (
-							<Button
-								type="button"
-								size="xs"
-								variant="outline"
-								aria-label={t("common.openRemoteImage")}
-								onClick={() => onOpenExternal(safeSource)}
-							>
-								{t("common.open")}
-							</Button>
-						) : null}
-					</span>
-				);
-			},
+			img: ({ src, alt }) => (
+				<RemoteImagePlaceholder
+					src={typeof src === "string" ? src : undefined}
+					alt={alt}
+					onOpenExternal={onOpenExternal}
+				/>
+			),
 		}),
 		[onOpenExternal],
 	);
 	return (
 		<div
 			data-selectable
+			// The text's own language where the window's would wrap it wrong
+			// (line-breaking.css).
+			lang={messageLang(markdown)}
 			className={cn(
 				"prose-terminal max-w-none text-sm text-foreground",
 				className,

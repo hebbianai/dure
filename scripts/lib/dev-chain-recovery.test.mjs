@@ -415,21 +415,12 @@ describe("executeDevChainColdBootstrap", () => {
     const channel = "dev-live-cold-fixture";
     const sourceGeneration = "e".repeat(64);
     const operationId = "3".repeat(64);
-    mkdirSync(join(root, "hmux"), { recursive: true });
-    mkdirSync(join(root, "crates", "hebbian-process-sampler"), {
-      recursive: true,
-    });
-    writeFileSync(
-      join(root, "hmux", "Cargo.toml"),
-      '[workspace.package]\nversion = "0.1.4"\n',
-    );
-    writeFileSync(join(root, "hmux", "fixture.rs"), "fixture\n");
-    writeFileSync(
-      join(root, "crates", "hebbian-process-sampler", "fixture.rs"),
-      "fixture\n",
-    );
     for (const input of HMUX_DEV_RUNTIME_INPUTS) {
-      if (input.recursive) continue;
+      if (input.recursive) {
+        mkdirSync(join(root, input.path), { recursive: true });
+        writeFileSync(join(root, input.path, "fixture.rs"), "fixture\n");
+        continue;
+      }
       const pathname = join(root, input.path);
       mkdirSync(dirname(pathname), { recursive: true });
       writeFileSync(
@@ -439,6 +430,10 @@ describe("executeDevChainColdBootstrap", () => {
           : `${input.path}\n`,
       );
     }
+    writeFileSync(
+      join(root, "hmux", "Cargo.toml"),
+      '[workspace.package]\nversion = "0.1.4"\n',
+    );
     const paths = devHmuxToolPaths(fixtureHome, channel);
     const buildId = targetDevHmuxBuildId({ root, home: fixtureHome });
     const version = join(paths.installRoot, "versions", buildId);

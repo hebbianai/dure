@@ -360,16 +360,12 @@ function addColdBootstrapBuildInputs(upstream, live) {
     join(upstream, "hmux", "Cargo.toml"),
     '[workspace.package]\nversion = "0.1.4"\n',
   );
-  writeFileSync(join(upstream, "hmux", "fixture.rs"), "fixture\n");
-  mkdirSync(join(upstream, "crates", "hebbian-process-sampler"), {
-    recursive: true,
-  });
-  writeFileSync(
-    join(upstream, "crates", "hebbian-process-sampler", "fixture.rs"),
-    "fixture\n",
-  );
   for (const input of HMUX_DEV_RUNTIME_INPUTS) {
-    if (input.recursive) continue;
+    if (input.recursive) {
+      mkdirSync(join(upstream, input.path), { recursive: true });
+      writeFileSync(join(upstream, input.path, "fixture.rs"), "fixture\n");
+      continue;
+    }
     const pathname = join(upstream, input.path);
     if (existsSync(pathname)) continue;
     mkdirSync(dirname(pathname), { recursive: true });

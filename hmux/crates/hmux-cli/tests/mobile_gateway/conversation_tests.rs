@@ -249,6 +249,9 @@ fn a_server_session_is_read_by_its_fence_from_an_account_profile() {
         fixture.descriptor.terminal_epoch
     );
     assert_eq!(answer["cursor"]["conversation_id"], CONVERSATION);
+    // This box reads the transcript whole: the cursor names no position for
+    // the phone to ask what was appended after.
+    assert_eq!(answer["cursor"].get("transcript"), None, "{answer}");
 
     // The shared native reader decodes the real gateway's bytes.
     let home = fixture.home();

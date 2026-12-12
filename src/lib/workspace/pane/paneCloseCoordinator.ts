@@ -31,6 +31,9 @@ import {
 import { removePanePreservingSizes } from "@/lib/workspace/pane/paneMutationSizing";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import type { HmuxPaneDepartureReceipt } from "@/lib/ipc";
+import { agentRelationFactsOf } from "@/lib/agents/relations/agentRelationFacts";
+import { rearrangeWorkerColumn } from "@/lib/workspace/dock/workerColumnPlacement";
+import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
 import { useStore } from "@/store";
 
 export interface ClosePanelReceipt {
@@ -196,6 +199,7 @@ async function closeMountedPanel(
     publishLayoutPush([desktopId]);
     removePanePreservingSizes(api, panel);
     clearPaneCloseIntent(intent);
+    rearrangeClosedWorkerColumn(desktopId, api, panel.params);
     return {
       desktopId,
       mode: "live" as const,
@@ -209,6 +213,25 @@ async function closeMountedPanel(
     if (mountedCloseRequests.get(panel)?.result === result) {
       mountedCloseRequests.delete(panel);
     }
+  }
+}
+
+/** A person closed a worker's pane: its lead's column is laid out again for
+ * the workers left (workerColumnPlacement). The close has already happened,
+ * so a layout that fails is reported, not returned as a failed close. */
+function rearrangeClosedWorkerColumn(
+  desktopId: string,
+  api: DockviewApi,
+  params: unknown,
+): void {
+  const agentId = agentIdFromPaneParameters(params);
+  const state = useStore.getState();
+  const agent = state.agents.find((candidate) => candidate.id === agentId);
+  if (!agent) return;
+  try {
+    rearrangeWorkerColumn(desktopId, api, agent, agentRelationFactsOf(state));
+  } catch (error) {
+    console.error(`[pane close:${desktopId}] worker column layout failed`, error);
   }
 }
 

@@ -154,7 +154,12 @@ pub(super) fn background_work_in_projects(
         return None;
     }
     let (_, file) = find_claude_conversation(projects, conversation_id)?;
-    let mut running = read_claude_background_work(&file, since_unix_ms);
+    // A refusal names what stopping the session would interrupt, so not the
+    // work that already ended.
+    let mut running = BackgroundWorkList {
+        ended: Vec::new(),
+        ..read_claude_background_work(&file, since_unix_ms)
+    };
     let mut scheduled = read_claude_scheduled_prompts(&file, since_unix_ms);
     if running.items.is_empty() && scheduled.is_empty() {
         return None;
@@ -314,6 +319,33 @@ mod tests {
             background_work_in_projects(&projects, CONVERSATION, Some(STARTED + 30_000)),
             None
         );
+    }
+
+    #[test]
+    fn a_refusal_names_only_the_work_a_stop_would_interrupt() {
+        let home = tempfile::tempdir().unwrap();
+        let projects = home.path().join("projects");
+        let mut lines = Vec::new();
+        background_shell(&mut lines, STARTED, 1, "Still running");
+        background_shell(&mut lines, STARTED + 1_000, 2, "Failed already");
+        lines.push(
+            json!({"type": "queue-operation", "operation": "enqueue",
+                "timestamp": iso(STARTED + 5_000),
+                "content": "<task-notification>\n<task-id>shell-2</task-id>\n<tool-use-id>tool-2</tool-use-id>\n<status>failed</status>\n</task-notification>"})
+            .to_string(),
+        );
+        write_conversation(&projects, &lines);
+
+        let work = background_work_in_projects(&projects, CONVERSATION, Some(STARTED)).unwrap();
+        let details = source_busy(AgentBusyReason::BackgroundWork, Some(&work))
+            .details
+            .unwrap();
+
+        let named = &details["backgroundWork"];
+        assert_eq!(named["items"].as_array().unwrap().len(), 1);
+        assert_eq!(named["items"][0]["id"], "shell-1");
+        assert!(named.get("ended").is_none(), "{named}");
+        assert!(!named.to_string().contains("Failed already"), "{named}");
     }
 
     #[test]

@@ -96,7 +96,8 @@ describe("managed reboot recovery classification", () => {
 					},
 				},
 				visibleDesktopIds: new Set(["desktop-1"]),
-				claimedSessionIds: new Set<string>(),
+				agents: [],
+				sessionAgent: {},
 			};
 			const select =
 				sessionClass === "managed"
@@ -121,6 +122,14 @@ describe("managed reboot recovery classification", () => {
 				).toEqual([]);
 			}
 			expect(select({ ...snapshot, sessions: [session] })).toHaveLength(1);
+			// An agent's shell stays as it is, whichever kind it is.
+			expect(
+				select({
+					...snapshot,
+					sessionAgent: { [binding.sessionId]: "claude" },
+					sessions: [session],
+				}),
+			).toEqual([]);
 			snapshot.layouts["desktop-1"].panels[panelId].contentComponent =
 				"launcher";
 			expect(select({ ...snapshot, sessions: [session] })).toEqual([]);
@@ -241,7 +250,8 @@ describe("managed reboot recovery classification", () => {
 					}),
 				],
 				visibleDesktopIds: new Set(["desktop-1"]),
-				claimedSessionIds: new Set(),
+				agents: [],
+				sessionAgent: { "shell-1": null },
 			}),
 		).toEqual([
 			{

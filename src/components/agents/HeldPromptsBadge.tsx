@@ -3,8 +3,14 @@ import { useEffect, useState } from "react";
 import { useNowTick } from "@/components/spaces/useNowTick";
 import { Button } from "@/components/ui/button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
-import { type HeldDraft, heldPromptsOf } from "@/lib/agents/heldPrompts";
-import { t } from "@/lib/i18n";
+import { useHeldSenderAgentNames } from "@/components/agents/useHeldSenderAgentNames";
+import {
+	type HeldDraft,
+	heldPromptsOf,
+	heldSendersBadge,
+	heldSendersLine,
+} from "@/lib/agents/heldPrompts";
+import { messageLang, t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
@@ -17,11 +23,13 @@ import {
 } from "@/lib/workspace/pane/paneHeldDraft";
 
 /** Messages the Host could not hand to this agent because unsent text stands
- * at its prompt, from the Host's own count. The badge opens the text itself
- * and the person's two choices about it, Send and Clear, each confirmed in
- * place (#1036). Dure never decides for the person: both are the person's
- * keys, written only on the draft they saw. A row that says the text holds
- * messages opens this pane with the popover open (`requestHeldDraftReview`). */
+ * at its prompt, from the Host's own count of distinct messages, and who
+ * sent the most of them; the popover names every sender. The badge opens
+ * the text itself and the person's two choices about it, Send and Clear,
+ * each confirmed in place (#1036). Dure never decides for the person: both
+ * are the person's keys, written only on the draft they saw. A row that says
+ * the text holds messages opens this pane with the popover open
+ * (`requestHeldDraftReview`). */
 export function HeldPromptsBadge({
 	runtime,
 	paneId,
@@ -39,6 +47,7 @@ export function HeldPromptsBadge({
 	const [open, setOpen] = useState(false);
 	const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
 	const reviewRequested = useHeldDraftReviewRequested(agentId);
+	const agentName = useHeldSenderAgentNames(held?.senders);
 	useEffect(() => {
 		if (held && reviewRequested && takeHeldDraftReview(agentId)) setOpen(true);
 	}, [held, reviewRequested, agentId]);
@@ -47,6 +56,7 @@ export function HeldPromptsBadge({
 		held.count === 1
 			? t("agents.heldPrompts.status.one")
 			: t("agents.heldPrompts.status.other", { n: held.count });
+	const senders = heldSendersBadge(held, agentName);
 	return (
 		<Popover.Root open={open} onOpenChange={setOpen}>
 			<Popover.Trigger asChild>
@@ -54,9 +64,17 @@ export function HeldPromptsBadge({
 					ref={setTrigger}
 					type="button"
 					data-slot="held-prompts-badge"
-					className="shrink-0 rounded-sm text-meta leading-none text-status-warn outline-none focus-visible:ring-1 focus-visible:ring-ring"
+					className="inline-flex shrink-0 items-baseline gap-1 rounded-sm text-meta leading-none text-status-warn outline-none focus-visible:ring-1 focus-visible:ring-ring"
 				>
-					{status}
+					<span>{status}</span>
+					{senders ? (
+						<span
+							data-slot="held-prompts-senders"
+							className="max-w-32 truncate"
+						>
+							{senders}
+						</span>
+					) : null}
 				</button>
 			</Popover.Trigger>
 			<Popover.Portal container={trigger?.ownerDocument.body}>
@@ -74,6 +92,7 @@ export function HeldPromptsBadge({
 					<HeldDraftDecision
 						count={held.count}
 						age={formatRelativeAge(held.sinceUnixMs, now)}
+						from={heldSendersLine(held, agentName)}
 						draft={draft}
 						resolve={resolve}
 						onWritten={() => setOpen(false)}
@@ -94,12 +113,15 @@ const PROBLEM_TEXT: Record<Problem, string> = {
 function HeldDraftDecision({
 	count,
 	age,
+	from,
 	draft,
 	resolve,
 	onWritten,
 }: {
 	count: number;
 	age: string;
+	/** Who sent the held messages, when the Host named them. */
+	from: string | undefined;
 	draft: HeldDraft | undefined;
 	resolve: HeldDraftResolver | undefined;
 	onWritten: () => void;
@@ -131,6 +153,14 @@ function HeldDraftDecision({
 						? t("agents.row.heldPrompts.one")
 						: t("agents.row.heldPrompts.other", { n: count })}
 				</p>
+				{from ? (
+					<p
+						data-slot="held-prompts-from"
+						className="text-meta text-muted-foreground"
+					>
+						{from}
+					</p>
+				) : null}
 				<p className="text-meta text-muted-foreground">
 					{t("agents.heldPrompts.description", { age })}
 				</p>
@@ -138,6 +168,7 @@ function HeldDraftDecision({
 			{draft ? (
 				<blockquote
 					data-slot="held-draft-preview"
+					lang={messageLang(draft.preview)}
 					aria-label={t("agents.heldPrompts.draftLabel")}
 					className="max-h-28 overflow-y-auto rounded-md bg-muted px-2.5 py-2 text-[13px] leading-[18px] whitespace-pre-wrap break-words text-foreground"
 				>

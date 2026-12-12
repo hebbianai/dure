@@ -29,7 +29,6 @@ import {
 } from "./lib/dev-server-profile.mjs";
 import { assertHeadroom } from "./lib/build-storage-admission.mjs";
 import { exposeBuildStorageReservation } from "./lib/build-storage-reservation.mjs";
-import { buildStorageBudget } from "./lib/disk-space.mjs";
 import {
   assertDevParentNodeRuntime,
   devParentSourceGeneration,
@@ -336,7 +335,7 @@ export async function runDevApp({
       cwd: worktreeRoot,
       label: "app:dev",
       log: (message) => process.stderr.write(`${message}\n`),
-      requestedBytes: buildStorageBudget("dev"),
+      buildClass: "dev",
     });
     storageReservation = headroom.reservation;
     if (storageReservation) {

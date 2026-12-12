@@ -9,12 +9,14 @@ import {
 	type CliManagedRunPresentationRequest,
 	type CliManagedRunPresentationState,
 	parseCliManagedRunPresentationRequest,
+	parseManagedRunProjectionInput,
 	projectManagedRunPresentationAgent,
 	requireManagedRunPresentationGeneration,
 } from "@/lib/cli/managedRunPresentationModel";
 import { refreshManagedRunProjection } from "@/lib/cli/refreshManagedRunProjection";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { hmuxManagedBinding } from "@/lib/terminal/terminalBinding";
+import { WORKER_COLUMN_FULL } from "@/lib/workspace/dock/workerColumnPlacement";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Agent, Project } from "@/types";
 
@@ -154,6 +156,26 @@ describe("managed Run presentation request", () => {
 				}),
 			).toThrow(CliManagedRunPresentationError);
 		}
+	});
+
+	it("reads a worker column floor only as the pane's own field", () => {
+		const floored = { ...request, workerColumnFloor: true };
+		expect(parseCliManagedRunPresentationRequest(floored)).toEqual(floored);
+		for (const workerColumnFloor of [false, "readable", 1]) {
+			expect(() =>
+				parseCliManagedRunPresentationRequest({
+					...request,
+					workerColumnFloor,
+				}),
+			).toThrow("workerColumnFloor is invalid");
+		}
+		const { spaceId, windowLabel, referencePanelId, ...projection } = request;
+		expect(() =>
+			parseManagedRunProjectionInput({
+				...projection,
+				workerColumnFloor: true,
+			}),
+		).toThrow(CliManagedRunPresentationError);
 	});
 
 	it("rejects a replacement Host generation", () => {
@@ -596,7 +618,9 @@ describe("managed Run Agent projection", () => {
 
 function handlerFixture(referenceSpaceId = request.spaceId) {
 	let current = state();
-	const openAgent = vi.fn(() => "presented-pane");
+	const openAgent = vi.fn<CliManagedRunPresentationDependencies["openAgent"]>(
+		() => "presented-pane",
+	);
 	const waitForAttachment = vi.fn(async () => ({ state: "attached" }));
 	const ensureProject = vi.fn(async () => project);
 	const dependencies: CliManagedRunPresentationDependencies = {
@@ -797,6 +821,7 @@ describe("managed Run pane transaction", () => {
 			expect.objectContaining({ id: request.agentId, started: true }),
 			undefined,
 			request.referencePanelId,
+			"always",
 		);
 		expect(fixture.dependencies.requestSpaceMount).toHaveBeenCalledWith(
 			request.spaceId,
@@ -808,6 +833,34 @@ describe("managed Run pane transaction", () => {
 			workspaceId: request.workspaceId,
 		});
 		expect(fixture.readState().agents).toHaveLength(1);
+	});
+
+	it("projects a worker its lead's column has no readable cell for, with no pane and no attachment wait", async () => {
+		const fixture = handlerFixture();
+		fixture.openAgent.mockReturnValueOnce(WORKER_COLUMN_FULL);
+
+		const result = await handleCliManagedRunPresentation(
+			{ ...request, workerColumnFloor: true },
+			"request-1",
+			fixture.dependencies,
+		);
+
+		expect(result).toEqual({
+			ok: true,
+			reason: "worker_column_full",
+			agent: { agentId: request.agentId, sessionId: request.sessionId },
+		});
+		expect(fixture.openAgent).toHaveBeenCalledWith(
+			request.spaceId,
+			expect.objectContaining({ id: request.agentId }),
+			undefined,
+			request.referencePanelId,
+			"readable",
+		);
+		expect(fixture.waitForAttachment).not.toHaveBeenCalled();
+		expect(fixture.readState().agents).toEqual([
+			expect.objectContaining({ id: request.agentId }),
+		]);
 	});
 
 	it("uses the full in-app drop placement without reducing it to a right split", async () => {
@@ -824,6 +877,7 @@ describe("managed Run pane transaction", () => {
 			expect.objectContaining({ id: request.agentId }),
 			panePosition,
 			undefined,
+			"always",
 		);
 		expect(fixture.dependencies.resolveReference).not.toHaveBeenCalled();
 	});

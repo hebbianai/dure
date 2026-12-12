@@ -38,7 +38,11 @@ import type { PaneSplitPaneParams } from "@/lib/workspace/pane/paneSplitTarget";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { retargetMovedHiddenPanes } from "@/lib/workspace/pane/paneVisibility";
 import { getDragState, setDragState } from "@/lib/workspace/pane/paneDragState";
-import { openAgentPanelOnDockview } from "@/lib/workspace/dock/openAgentPanel";
+import { presentAgentPanelOnDockview } from "@/lib/workspace/dock/openAgentPanel";
+import type {
+  WorkerColumnAdmission,
+  WorkerPaneUnplaced,
+} from "@/lib/workspace/dock/workerColumnPlacement";
 import { createLocalTerminal } from "@/lib/workspace/dock/terminalOpen";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 
@@ -551,17 +555,32 @@ export function openAgentPanel(
   position?: PanelPosition,
   preferredPanelId?: string,
 ): string | false {
+  const opened = openRunAgentPanel(desktopId, agent, position, preferredPanelId);
+  return typeof opened === "string" ? opened : false;
+}
+
+/** Open an Agent's pane for a Run presentation. With `"readable"`, a new
+ * worker whose lead's column has no readable cell left gets no pane, and the
+ * answer says so (#1304). */
+export function openRunAgentPanel(
+  desktopId: string,
+  agent: Agent,
+  position?: PanelPosition,
+  preferredPanelId?: string,
+  admission: WorkerColumnAdmission = "always",
+): string | WorkerPaneUnplaced | false {
   const api = registry.get(desktopId);
-  return api
-    ? openAgentPanelOnDockview({
-        desktopId,
-        api,
-        agent,
-        position,
-        preferredPanelId,
-        relationFacts: agentRelationFactsOf(useStore.getState()),
-      })
-    : false;
+  if (!api) return false;
+  const presented = presentAgentPanelOnDockview({
+    desktopId,
+    api,
+    agent,
+    position,
+    preferredPanelId,
+    relationFacts: agentRelationFactsOf(useStore.getState()),
+    admission,
+  });
+  return presented && "panel" in presented ? presented.panel.id : presented;
 }
 
 /** 비활성(언마운트) 데스크탑을 대상으로 pane을 열 때: 그 데스크탑을 활성화하고

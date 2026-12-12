@@ -19,8 +19,8 @@ vi.mock("@/lib/agents/managedAgentSemanticObserverRuntime", () => ({
 vi.mock("@/lib/agents/providerConversationMetadataRuntime", () => ({
 	installProviderConversationMetadataRuntime: () => () => undefined,
 }));
-vi.mock("@/lib/agents/agentRunParentSync", () => ({
-	installAgentRunParentSync: () => () => undefined,
+vi.mock("@/lib/agents/agentManagerLinkSync", () => ({
+	installAgentManagerLinkSync: () => () => undefined,
 }));
 vi.mock("@/lib/maintenance/discoveryStateGcService", () => ({
 	installDiscoveryStateGcService: () => () => undefined,

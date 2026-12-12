@@ -1,7 +1,6 @@
-use crate::{
-    CliError, managed_mutation_failure, parse_expected_fence, resolve_readable_session,
-    semantic_keys,
-};
+use crate::session_resolution::{parse_expected_fence, resolve_readable_session};
+use crate::terminal_mutation::managed_mutation_failure;
+use crate::{CliError, semantic_keys};
 use clap::Args;
 use hmux_client::{
     ClientError, LocalSessionCatalog, SessionClass, SessionSelector, TerminalCommandInputReceipt,
@@ -158,7 +157,7 @@ pub(super) fn execute(
         report["sessionId"] = session.descriptor().session_id.clone().into();
         report["workspaceId"] = session.descriptor().workspace_id.clone().into();
         if json {
-            crate::output::writeln(format_args!("{}", serde_json::to_string(&report)?))?;
+            cli_println!("{}", serde_json::to_string(&report)?)?;
         }
         if report["ok"] != true {
             return Err(Box::new(CliError(format!(
@@ -192,7 +191,7 @@ pub(super) fn execute(
     };
     let _ = surface.detach();
     if json {
-        crate::output::writeln(format_args!(
+        cli_println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "schemaVersion": 1,
@@ -202,7 +201,7 @@ pub(super) fn execute(
                 "workspaceId": session.descriptor().workspace_id,
                 "receipt": command_input_receipt_json(&receipt, draft_guard.is_some()),
             }))?
-        ))?;
+        )?;
     }
     Ok(())
 }
@@ -249,7 +248,7 @@ fn send_fresh_agent_prompt(
     match sent {
         Ok(receipt) => {
             if json {
-                crate::output::writeln(format_args!(
+                cli_println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "schemaVersion": 1,
@@ -259,7 +258,7 @@ fn send_fresh_agent_prompt(
                             "agentRuntimeRevision": receipt.admitted_agent_runtime_revision(),
                         },
                     }))?
-                ))?;
+                )?;
             }
             Ok(())
         }
@@ -303,6 +302,204 @@ fn command_input_receipt_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_resolution::ensure_expected_fence;
+    use crate::test_support::descriptor;
+    use crate::{Cli, Command};
+    use clap::Parser;
+    use hmux_host::local_protocol::SessionFence;
+
+    #[test]
+    fn parses_semantic_named_key_batch() {
+        let parsed = Cli::try_parse_from([
+            "hmux",
+            "command-input",
+            "--target",
+            "session-1",
+            "--key",
+            "C-c",
+            "--key",
+            "Up",
+            "--key",
+            "Enter",
+        ]);
+        assert!(
+            parsed.is_ok(),
+            "semantic named keys were rejected: {parsed:?}"
+        );
+        for text_option in ["--text", "--submit"] {
+            let mut args = vec![
+                "hmux",
+                "command-input",
+                "--target",
+                "session-1",
+                "--key",
+                "Enter",
+                text_option,
+            ];
+            if text_option == "--text" {
+                args.push("literal");
+            }
+            assert!(
+                Cli::try_parse_from(args).is_err(),
+                "mixed text/key input was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_a_bounded_draft_guard_for_command_input() {
+        let cli = Cli::try_parse_from([
+            "hmux",
+            "command-input",
+            "--target",
+            "session-1",
+            "--text",
+            "lane report",
+            "--submit",
+            "--draft-guard-wait-ms",
+            "30000",
+        ])
+        .unwrap();
+        let Command::AutomationInput(args) = cli.command else {
+            panic!("expected command-input")
+        };
+        assert_eq!(args.draft_guard_wait_ms, Some(30_000));
+        // A key batch takes the same guard.
+        let cli = Cli::try_parse_from([
+            "hmux",
+            "command-input",
+            "--target",
+            "session-1",
+            "--key",
+            "Down",
+            "--key",
+            "Enter",
+            "--draft-guard-wait-ms",
+            "0",
+        ])
+        .unwrap();
+        let Command::AutomationInput(args) = cli.command else {
+            panic!("expected command-input")
+        };
+        assert_eq!((args.keys.len(), args.draft_guard_wait_ms), (2, Some(0)));
+        for rejected in [
+            vec!["--draft-guard-wait-ms", "60001"],
+            vec!["--draft-guard-wait-ms", "-1"],
+        ] {
+            let mut arguments = vec!["hmux", "command-input", "--target", "session-1"];
+            arguments.extend(rejected);
+            assert!(
+                Cli::try_parse_from(&arguments).is_err(),
+                "accepted {arguments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_a_bounded_fresh_agent_prompt_only_with_its_fence() {
+        let fence = r#"{"workspace_id":"w"}"#;
+        let cli = Cli::try_parse_from([
+            "hmux",
+            "command-input",
+            "--target",
+            "session-1",
+            "--expected-fence-json",
+            fence,
+            "--text",
+            "the brief",
+            "--fresh-agent-prompt-ms",
+            "20000",
+        ])
+        .unwrap();
+        let Command::AutomationInput(args) = cli.command else {
+            panic!("expected command-input")
+        };
+        assert_eq!(args.fresh_agent_prompt_ms, Some(20_000));
+        for rejected in [
+            vec!["--fresh-agent-prompt-ms", "20000"],
+            vec![
+                "--expected-fence-json",
+                fence,
+                "--fresh-agent-prompt-ms",
+                "0",
+            ],
+            vec![
+                "--expected-fence-json",
+                fence,
+                "--fresh-agent-prompt-ms",
+                "60001",
+            ],
+            vec![
+                "--expected-fence-json",
+                fence,
+                "--fresh-agent-prompt-ms",
+                "20000",
+                "--submit",
+            ],
+            vec![
+                "--expected-fence-json",
+                fence,
+                "--fresh-agent-prompt-ms",
+                "20000",
+                "--draft-guard-wait-ms",
+                "100",
+            ],
+            vec![
+                "--expected-fence-json",
+                fence,
+                "--fresh-agent-prompt-ms",
+                "20000",
+                "--key",
+                "Enter",
+            ],
+        ] {
+            let mut arguments = vec!["hmux", "command-input", "--target", "session-1"];
+            arguments.extend(rejected);
+            assert!(
+                Cli::try_parse_from(&arguments).is_err(),
+                "accepted {arguments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_generation_fenced_semantic_command_input() {
+        let descriptor = descriptor();
+        let expected = SessionFence {
+            workspace_id: descriptor.workspace_id.clone(),
+            session_id: descriptor.session_id.clone(),
+            runner_principal: descriptor.runner_principal.clone(),
+            runner_instance: descriptor.runner_instance.clone(),
+            channel_epoch: descriptor.channel_epoch.parse().unwrap(),
+            host_instance_id: descriptor.host_instance_id.clone(),
+            terminal_epoch: descriptor.terminal_epoch.clone(),
+        };
+        let expected_json = serde_json::to_string(&expected).unwrap();
+        let cli = Cli::try_parse_from([
+            "hmux",
+            "--json",
+            "command-input",
+            "--target",
+            descriptor.session_id.as_str(),
+            "--workspace",
+            descriptor.workspace_id.as_str(),
+            "--expected-fence-json",
+            expected_json.as_str(),
+            "--text",
+            "first\nsecond",
+            "--submit",
+        ])
+        .unwrap();
+        assert!(cli.json);
+        let Command::AutomationInput(args) = cli.command else {
+            panic!("expected command-input")
+        };
+        assert_eq!(args.text, "first\nsecond");
+        assert!(args.submit);
+        assert_eq!(args.workspace.as_deref(), Some("workspace-1"));
+        let parsed = parse_expected_fence(args.expected_fence_json.as_deref().unwrap()).unwrap();
+        ensure_expected_fence(&descriptor, &parsed).unwrap();
+    }
 
     #[test]
     fn invalid_batches_fail_before_resolving_any_session() {

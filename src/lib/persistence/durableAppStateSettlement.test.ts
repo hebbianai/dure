@@ -74,7 +74,6 @@ describe("settleDurableAppState", () => {
 			sessionAgent: { "session-old": "codex" },
 			sessionTitle: { "session-old": "Old session" },
 			sessionActivity: { "session-old": true },
-			sessionAgentPin: { "session-old": true },
 		};
 	});
 
