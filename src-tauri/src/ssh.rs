@@ -715,6 +715,22 @@ pub fn upload_once(opts: &SshOptions, path: &str, data: Vec<u8>) -> Result<Strin
 mod tests {
     use super::*;
 
+    /// A parked session belongs to one machine, also where two share an
+    /// address behind their own jump hosts.
+    #[test]
+    fn a_parked_session_is_kept_for_the_machine_it_reached() {
+        let key = |alias: &str, name: &str| {
+            let opts = serde_json::json!({
+                "host": "10.0.0.5", "user": "ops",
+                "sshConfigAlias": alias, "knownHostsName": name,
+            });
+            PoolKey::of(&serde_json::from_value(opts).unwrap())
+        };
+        assert_eq!(key("db", "site-a"), key("db", "site-a"));
+        assert_ne!(key("db", "site-a"), key("db", "site-b"));
+        assert_ne!(key("db", "site-a"), key("web", "site-a"));
+    }
+
     #[test]
     fn transient_nonblocking_io_remains_pending() {
         let pending = io_step::<usize>(Err(io::ErrorKind::WouldBlock.into())).unwrap();

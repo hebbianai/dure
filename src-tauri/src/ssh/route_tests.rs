@@ -977,6 +977,27 @@ fn two_nodes_under_one_known_hosts_name_are_two_machines() {
     }
 }
 
+/// Such as another machine that got its address for a while.
+#[test]
+fn a_stranger_at_the_saved_address_does_not_become_the_saved_machine() {
+    let (lab, stranger) = (Lab::start(), Lab::start());
+    lab.trust(&[("box", "host_key")]);
+    let opts = lab.options("127.0.0.1", stranger.port, &current_username(), Some("named"));
+    let saved = known_as(opts, "box");
+    configure_named(&lab, "127.0.0.1", stranger.port, "box");
+    for refusal in [
+        lab.run(&saved).unwrap_err(),
+        lab.run_russh(&saved, vec![lab.pin("host_key")]).unwrap_err(),
+    ] {
+        assert!(refusal.contains("host key that is not trusted for it"), "{refusal}");
+    }
+    // The machine itself, at its new address.
+    configure_named(&lab, "127.0.0.1", lab.port, "box");
+    assert_eq!(lab.run(&saved).unwrap(), "routed");
+    let pins = vec![lab.pin("host_key")];
+    assert_eq!(lab.run_russh(&saved, pins).unwrap(), "routed");
+}
+
 /// Saving the Host again accepts where the alias leads now.
 #[test]
 fn an_alias_that_leads_elsewhere_is_dialled_once_the_host_is_saved_again() {

@@ -489,15 +489,19 @@ fn require_saved_machine(
     let Some(alias) = config.route.alias() else {
         return Ok(());
     };
-    destination.place(alias).record_presented(fingerprint);
     let saved = Saved::of(config);
     let saved = saved.host();
     let policy = &config.host_key;
+    let where_saved = destination.is_where_saved(saved);
+    // A stranger that answers where the Host was saved is not its machine.
+    if !where_saved || policy.accepts(fingerprint) {
+        destination.place(alias).record_presented(fingerprint);
+    }
     let is_saved_machine = || {
         policy.accepts(fingerprint)
             && policy.tells_saved_machine(saved.place(alias).presented().as_deref(), fingerprint)
     };
-    if destination.is_where_saved(saved) || is_saved_machine() {
+    if where_saved || is_saved_machine() {
         return Ok(());
     }
     Err(destination.moved(alias, saved))

@@ -177,10 +177,12 @@ impl Attached {
             .host_key()
             .ok_or_else(|| "ssh host key is unavailable after handshake".to_string())?;
         let fingerprint = super::host_key_fingerprint(key);
-        if let Some(place) = &self.place {
+        let pinned = self.pins.contains(&fingerprint);
+        // A stranger that answers where the Host was saved is not its machine.
+        if let Some(place) = self.place.as_ref().filter(|_| pinned || self.moved.is_some()) {
             place.record_presented(&fingerprint);
         }
-        if self.pins.contains(&fingerprint) {
+        if pinned {
             return Ok(());
         }
         if let Some(moved) = &self.moved {

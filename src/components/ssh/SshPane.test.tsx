@@ -351,13 +351,18 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     expect(host.sshConfigAlias).toBeUndefined();
   });
 
-  it("sends a typed password only to the address that was shown", async () => {
+  it.each([
+    ["address", { host: "10.0.0.8" }],
+    ["server at that address", { host: "10.0.0.7", knownHostsName: "site-b" }],
+  ])("sends a typed password only to the %s that was shown", async (_, later) => {
     const draft = {
       ...sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser),
       auth: "password" as const,
     };
-    mocks.routeCheck.mockImplementationOnce(leadsTo({ host: "10.0.0.7" }));
-    mocks.routeCheck.mockImplementation(leadsTo({ host: "10.0.0.8" }));
+    const shown = { host: "10.0.0.7", knownHostsName: "site-a" };
+    mocks.routeCheck.mockImplementationOnce(leadsTo(shown));
+    // The config changes before the person adds the Host.
+    mocks.routeCheck.mockImplementation(leadsTo(later));
     const onClose = vi.fn();
     render(<AddSshHostDialog prefill={draft} onClose={onClose} />);
     await waitFor(() =>

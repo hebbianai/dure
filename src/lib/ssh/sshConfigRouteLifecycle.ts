@@ -2,7 +2,7 @@ import { t } from "@/lib/i18n";
 import { resolveSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import {
 	type SshConfigHostDraft,
-	sameSshHostAddress,
+	sameSshHostPlace,
 } from "@/lib/ssh/sshConfigRegistration";
 import {
 	createSshHostDurably,
@@ -42,8 +42,8 @@ export async function registerSshConfigHostDurably(
 	password?: string,
 ): Promise<SshHostRegistrationResult> {
 	const address = (await resolveSshConfigAlias(draft.sshConfigAlias))?.address;
-	// A password was typed for the address that was shown.
-	if (password && address && !sameSshHostAddress(address, draft)) {
+	// A password was typed for the server that was shown.
+	if (password && address && !sameSshHostPlace(address, draft)) {
 		throw new Error(t("ssh.hostDialog.changedDuringSave"));
 	}
 	const resolved = { ...draft, ...address };
