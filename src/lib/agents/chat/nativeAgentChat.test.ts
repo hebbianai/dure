@@ -752,6 +752,14 @@ describe("native conversation refresh and pending prompt", () => {
 		]);
 		expect(sent().reads(read()).live()).toEqual(["Third question"]);
 		expect(sent().reads(read(["Third  question\n"])).live()).toEqual([]);
+		// The reader writes a shell command with a space after its mark.
+		expect(
+			surface()
+				.reads(read())
+				.sends("!git status")
+				.reads(read(["! git status"]))
+				.live(),
+		).toEqual([]);
 		expect(sent().reads(read([], "10")).live()).toEqual([]);
 		// What someone else said is not this prompt.
 		expect(sent().reads(read(["typed in the terminal"])).live()).toEqual([
@@ -812,8 +820,14 @@ describe("native conversation refresh and pending prompt", () => {
 		expect(queued.reads(read(["Also check the logs"])).live()).toEqual([
 			"/review the build",
 		]);
+		// Nor does the turn's end, while its Stop hooks run before the command.
 		expect(
-			queued.reads(read(["Also check the logs", "/review the build"])).live(),
+			queued.reads(read(["Also check the logs"], "3")).live(),
+		).toEqual(["/review the build"]);
+		expect(
+			queued
+				.reads(read(["Also check the logs", "/review the build"], "3"))
+				.live(),
 		).toEqual([]);
 	});
 
@@ -832,23 +846,6 @@ describe("native conversation refresh and pending prompt", () => {
 		).toEqual(["fourth"]);
 		// The turn that runs what was left queued has ended too.
 		expect(queued().reads(read([], "4")).live()).toEqual([]);
-	});
-
-	it("drops an input that leaves no entry once a later prompt shows past that end", () => {
-		const status = () => surface().reads(read()).sends("/status");
-		expect(
-			status()
-				.sends("Also check the logs")
-				.reads(read(["Also check the logs"]))
-				.live(),
-		).toEqual(["/status"]);
-		expect(
-			status()
-				.reads(read([], "3"))
-				.sends("next", { turnCompletedCountAtSend: "3" })
-				.reads(read(["next"], "3"))
-				.live(),
-		).toEqual([]);
 	});
 
 	it("looks for a prompt sent before any transcript loaded once one has", () => {

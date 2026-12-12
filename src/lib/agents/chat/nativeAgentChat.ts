@@ -96,9 +96,9 @@ export function nativeAgentChatPendingAfterSend(
  * others are looked for past it from now on. A prompt shows as an entry with
  * its text, one entry for one prompt, wherever it stands among the new ones:
  * a command waits for the turn to end while the messages sent after it are
- * taken up. The transcript reader gives back what was sent, commands and
- * pastes too. One sent before any read cannot be told from an earlier
- * message (`nativeAgentChatPendingEchoed`). */
+ * taken up. The transcript reader gives back the words that were sent, of
+ * commands and pastes too. One sent before any read cannot be told from an
+ * earlier message (`nativeAgentChatPendingEchoed`). */
 export function nativeAgentChatPendingAfterRead(
 	pending: readonly NativeAgentChatPendingPrompt[],
 	snapshot: NativeAgentChatSnapshot | undefined,
@@ -233,9 +233,10 @@ export function nativeAgentChatPendingIdleDeadline(
 				NATIVE_AGENT_PENDING_IDLE_GRACE_MS;
 }
 
-/** Text as a comparison sees it: whitespace runs collapsed, ends trimmed. */
+/** Text as a comparison sees it: without whitespace, which a provider trims
+ * and the transcript reader adds to a shell command (`! git status`). */
 function comparableText(text: string): string {
-	return text.replace(/\s+/gu, " ").trim();
+	return text.replace(/\s+/gu, "");
 }
 
 /** What the person said in `transcript`, oldest first, as it was recorded. */
@@ -291,20 +292,18 @@ function turnsCompletedSince(
  * showed, until the turns that could have run them are over. For a prompt
  * that started a turn that is the one. A queued one may outlast the turn it
  * was sent into: the Host counts that end while the provider's Stop hooks
- * still run, before the prompt is recorded. It is over with the next turn, or
- * once a prompt sent after it showed, as an input that leaves no entry
- * (`/status`) never does. */
+ * still run, before the prompt is recorded. It is over with the next one. */
 export function nativeAgentChatLivePending(
 	pending: readonly NativeAgentChatPendingPrompt[],
 	snapshot: NativeAgentChatSnapshot | undefined,
 ): readonly NativeAgentChatPendingPrompt[] {
-	const live = pending.filter((prompt, index) => {
-		if (prompt.shown) return false;
-		if (!snapshot) return true;
-		const turns = turnsCompletedSince(prompt, snapshot);
-		const passed = pending.slice(index + 1).some(({ shown }) => shown);
-		return turns < (prompt.whileWorking && !passed ? 2n : 1n);
-	});
+	const live = pending.filter(
+		(prompt) =>
+			!prompt.shown &&
+			(!snapshot ||
+				turnsCompletedSince(prompt, snapshot) <
+					(prompt.whileWorking ? 2n : 1n)),
+	);
 	return live.length === pending.length ? pending : live;
 }
 
