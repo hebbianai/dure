@@ -46,7 +46,7 @@ export function promptLine(prompt: string): string {
 
 /** The last thing an agent was told: a prompt's line, or the inbox wake Dure
  * typed, whose words are in the message it names (`inboxWakeLine`). */
-type LastPrompt =
+export type LastPrompt =
 	| { readonly kind: "line"; readonly line: string }
 	| { readonly kind: "inbox_wake"; readonly wake: InboxWakeV1 };
 

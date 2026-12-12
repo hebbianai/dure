@@ -122,8 +122,27 @@ describe("an inbox wake on one line", () => {
 		);
 	});
 
+	it("is the answer to the agent's own question, not that question", () => {
+		const answer: InboxWakeMessageV1 = {
+			...message,
+			kind: "answer",
+			title: "Which branch should I ship?",
+			text: "Ship main\nand tag it",
+		};
+		expect(inboxWakeLine(one, { messages: [answer], total: 1 })).toBe(
+			"Ship main and tag it",
+		);
+	});
+
+	it("says a message came when its title says nothing to a person", () => {
+		const hidden = { ...message, text: "<system-reminder>\nnot theirs" };
+		expect(inboxWakeLine(one, { messages: [hidden], total: 1 })).toBe(
+			t("agents.chat.inbox.message"),
+		);
+	});
+
 	it("says a message came, or how many, when no single one can be named", () => {
-		expect(inboxWakeLine(one, undefined)).toBe(
+		expect(inboxWakeLine(one)).toBe(
 			t("agents.chat.inbox.message"),
 		);
 		expect(inboxWakeLine(one, { messages: [], total: 0 })).toBe(

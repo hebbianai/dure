@@ -1,7 +1,7 @@
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
 import { publishConversationMetadata } from "@/lib/agents/chat/conversationPresentationState";
 import { nativeAgentPromptBackendProfileId } from "@/lib/agents/chat/nativeAgentChat";
-import { lastPrompt, promptLine } from "@/lib/agents/promptLine";
+import { type LastPrompt, lastPrompt } from "@/lib/agents/promptLine";
 import { inboxWakeLine } from "@/lib/interactions/inboxWakePresentation";
 import {
 	type InboxWakeReads,
@@ -162,7 +162,10 @@ function groupByHost(targets: readonly AgentMetadataTarget[]): HostGroup[] {
  * unchanged transcript is answered by one stat on the host instead of a
  * bounded re-read, and what was read before stands. */
 interface Observation {
-	readonly metadata: ProviderConversationMetadata;
+	readonly title: string | null;
+	readonly activityAt: string | null;
+	readonly last?: LastPrompt;
+	readonly observed?: string;
 	/** The last inbox wake the agent's backend named, and its line. */
 	named?: { readonly reference: string; readonly line: string };
 }
@@ -196,14 +199,13 @@ export function installProviderConversationMetadataRuntime(
 	 * answer, and when there is none. A digest's line only counts its
 	 * messages, so it asks nothing. */
 	const publish = (target: AgentMetadataTarget, observation: Observation) => {
-		const { title, activityAt, recentPrompts = [] } = observation.metadata;
+		const { title, activityAt, last } = observation;
 		const publishLine = (prompt: string | undefined) =>
 			deps.publish(target.agentId, target.lookup.conversationId, {
 				title,
 				activityAt,
 				prompt,
 			});
-		const last = lastPrompt(recentPrompts);
 		if (last?.kind !== "inbox_wake") {
 			publishLine(last?.line);
 			return;
@@ -213,7 +215,7 @@ export function installProviderConversationMetadataRuntime(
 			publishLine(observation.named.line);
 			return;
 		}
-		publishLine(inboxWakeLine(wake, undefined));
+		publishLine(inboxWakeLine(wake));
 		if (wake.messages > 1) return;
 		void deps.wakes
 			.read(target.backendProfileId, wake)
@@ -226,7 +228,7 @@ export function installProviderConversationMetadataRuntime(
 					!currentTargetKeys().has(key)
 				)
 					return;
-				const line = promptLine(inboxWakeLine(wake, receipt));
+				const line = inboxWakeLine(wake, receipt);
 				observation.named = { reference: wake.reference, line };
 				publishLine(line);
 			});
@@ -240,10 +242,18 @@ export function installProviderConversationMetadataRuntime(
 		for (const [index, target] of batch.entries()) {
 			const key = targetKey(target);
 			const answer = answers[index];
+			if (!answer || !current.has(key)) continue;
 			const previous = observations.get(key);
-			const metadata = answer?.unchanged ? previous?.metadata : answer;
-			if (!metadata || !current.has(key)) continue;
-			const observation = { metadata, named: previous?.named };
+			const observation = answer.unchanged
+				? previous
+				: {
+						title: answer.title,
+						activityAt: answer.activityAt,
+						last: lastPrompt(answer.recentPrompts ?? []),
+						observed: answer.observed,
+						named: previous?.named,
+					};
+			if (!observation) continue;
 			observations.set(key, observation);
 			publish(target, observation);
 		}
@@ -258,7 +268,7 @@ export function installProviderConversationMetadataRuntime(
 				metadata = await deps.load(
 					batch.map((target) => {
 						const observed = group.host
-							? observations.get(targetKey(target))?.metadata.observed
+							? observations.get(targetKey(target))?.observed
 							: undefined;
 						return observed !== undefined
 							? { ...target.lookup, observed }

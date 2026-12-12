@@ -1,4 +1,5 @@
 import { splitDureSendHeader } from "@/lib/agents/dureSendHeader";
+import { promptLine } from "@/lib/agents/promptLine";
 import type { InboxWakeV1 } from "@/lib/interactions/inboxWakeReads";
 import { t } from "@/lib/i18n";
 import type {
@@ -95,15 +96,21 @@ export function inboxWakeLabel(count: number): string {
 		: t("agents.chat.inbox.digest", { n: count });
 }
 
-/** What a wake told its agent, in a few words: its message's title, or how
- * many messages a digest stands for. A wake whose message the backend can't
- * name says only that one arrived. */
+/** What a wake told its agent, as the line a list of agents shows
+ * (`promptLine`): its message's title, or the answer to a question the agent
+ * asked, whose title is that question. A digest says how many messages it
+ * stands for, and a wake whose message the backend can't name only that one
+ * arrived. */
 export function inboxWakeLine(
 	wake: InboxWakeV1,
-	receipt: InboxWakeReceiptV1 | undefined,
+	receipt?: InboxWakeReceiptV1,
 ): string {
-	const { count, messages } = presentInboxWake(wake, receipt, () => undefined);
-	return (count === 1 && messages[0]?.title) || inboxWakeLabel(count);
+	const message = wake.messages === 1 ? receipt?.messages[0] : undefined;
+	const told =
+		message?.kind === "answer"
+			? message.text
+			: message && presentInboxMessage(message, () => undefined).title;
+	return (told && promptLine(told)) || inboxWakeLabel(wake.messages);
 }
 
 /** What a wake's row says. A wake for one message is that message's, the
