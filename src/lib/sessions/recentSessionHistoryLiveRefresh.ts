@@ -84,9 +84,8 @@ function conversationSourceKeys(
 }
 
 /** Subscribe the shared history resource to title-changing transitions. Only
- * the source a transition happened in is listed again, and never twice at
- * once: what changes meanwhile is listed when that read is done. One
- * subscription per app; the returned function stops it. */
+ * the source a transition happened in is listed again. One subscription per
+ * app; the returned function stops it. */
 export function startRecentSessionHistoryLiveRefresh({
 	store,
 	refresh,
@@ -109,18 +108,6 @@ export function startRecentSessionHistoryLiveRefresh({
 	let previous = store.getState();
 	let pending: ReturnType<typeof setTimeout> | null = null;
 	const changed = new Set<string>();
-	const waiting = new Set<string>();
-	const running = new Set<string>();
-
-	const list = async (sourceKey: string) => {
-		waiting.delete(sourceKey);
-		running.add(sourceKey);
-		// The resource records its own load error and keeps what it knew.
-		await refresh(store.getState().sshHosts, sourceKey).catch(() => {});
-		running.delete(sourceKey);
-		if (waiting.has(sourceKey)) void list(sourceKey);
-	};
-
 	const unsubscribe = store.subscribe(() => {
 		const next = store.getState();
 		const sessions = recentSessionHistoryTitleTransitions(previous, next);
@@ -135,8 +122,8 @@ export function startRecentSessionHistoryLiveRefresh({
 		pending = schedule(() => {
 			pending = null;
 			for (const sourceKey of changed) {
-				waiting.add(sourceKey);
-				if (!running.has(sourceKey)) void list(sourceKey);
+				// The resource records its own load error and keeps what it knew.
+				void refresh(store.getState().sshHosts, sourceKey).catch(() => {});
 			}
 			changed.clear();
 		}, debounceMs);
@@ -145,6 +132,5 @@ export function startRecentSessionHistoryLiveRefresh({
 		unsubscribe();
 		if (pending !== null) cancel(pending);
 		pending = null;
-		waiting.clear();
 	};
 }

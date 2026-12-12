@@ -165,7 +165,7 @@ describe("startRecentSessionHistoryLiveRefresh", () => {
 		}
 	});
 
-	it("lists only the source an agent worked in, one read at a time", async () => {
+	it("lists only the places the changed sessions' conversations are kept in", () => {
 		vi.useFakeTimers();
 		try {
 			const known = {
@@ -182,64 +182,40 @@ describe("startRecentSessionHistoryLiveRefresh", () => {
 				sshHosts: [savedHost("build"), savedHost("spare")],
 			};
 			const store = fakeStore(state(known));
-			const finish: (() => void)[] = [];
-			const refresh = vi.fn(
-				(_hosts: readonly unknown[], _sourceKey: string) =>
-					new Promise<void>((resolve) => {
-						finish.push(resolve);
-					}),
+			const refresh = vi.fn((_hosts: readonly unknown[], _sourceKey: string) =>
+				Promise.resolve(),
 			);
-			const stop = startRecentSessionHistoryLiveRefresh({
-				store,
-				refresh,
-				debounceMs: 100,
-			});
-			const sources = () => refresh.mock.calls.map((call) => call[1]);
+			startRecentSessionHistoryLiveRefresh({ store, refresh, debounceMs: 100 });
 			let at = 0;
-			const prompt = async (...sessionIds: string[]) => {
+			const listedAfter = (...sessionIds: string[]) => {
+				refresh.mockClear();
 				at += 1;
+				const prompts = sessionIds.map((id) => [id, { text: "go", at }]);
 				store.set(
 					state({
 						...known,
 						sessionActivity: {
 							...store.getState().sessionActivity,
-							...Object.fromEntries(
-								sessionIds.map((id) => [id, { text: "go", at }]),
-							),
+							...Object.fromEntries(prompts),
 						},
 					}),
 				);
-				await vi.advanceTimersByTimeAsync(100);
+				vi.advanceTimersByTime(100);
+				return refresh.mock.calls.map((call) => call[1]).sort();
 			};
 
-			await prompt("local-a", "local-b");
-			expect(sources()).toEqual(["local"]);
-
-			// Two more changes while that read runs need one more, not two; the
-			// other source does not wait for it.
-			await prompt("local-a");
-			await prompt("local-b", "remote-a");
-			expect(sources()).toEqual(["local", "ssh:build"]);
-			finish[0]?.();
-			await vi.advanceTimersByTimeAsync(0);
-			expect(sources()).toEqual(["local", "ssh:build", "local"]);
-			for (const done of finish) done();
-			await prompt("chat-a");
-			expect(sources().slice(3)).toEqual(["ssh:build"]);
-
-			// A shell in which somebody started a CLI may be anywhere. The host
-			// that is being read is read again only after that.
-			await prompt("a-shell");
-			expect(sources().slice(4)).toEqual(["local", "ssh:spare"]);
-			finish[3]?.();
-			await vi.advanceTimersByTimeAsync(0);
-			expect(sources().slice(6)).toEqual(["ssh:build"]);
-
-			await prompt("remote-a");
-			stop();
-			for (const done of finish) done();
-			await vi.advanceTimersByTimeAsync(200);
-			expect(refresh).toHaveBeenCalledTimes(7);
+			expect(listedAfter("local-a", "local-b")).toEqual(["local"]);
+			expect(listedAfter("remote-a", "local-b")).toEqual([
+				"local",
+				"ssh:build",
+			]);
+			expect(listedAfter("chat-a")).toEqual(["ssh:build"]);
+			// A shell in which somebody started a CLI may be anywhere.
+			expect(listedAfter("a-shell", "chat-a")).toEqual([
+				"local",
+				"ssh:build",
+				"ssh:spare",
+			]);
 		} finally {
 			vi.useRealTimers();
 		}

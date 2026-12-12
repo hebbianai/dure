@@ -21,23 +21,35 @@ export interface RecentSessionHistoryResource {
 	subscribe(listener: () => void): () => void;
 	getSnapshot(scopeKey: string): RecentSessionHistorySnapshot;
 	ensureLoaded(hosts: readonly SshHostConfig[]): Promise<void>;
-	/** Lists every source again, or only the one named and those that could not
-	 * be read last time. Never waits for an earlier request. */
+	/** Lists every source again, and never waits for an earlier request. Or
+	 * lists only the source named, never twice at once: what is asked while it
+	 * is read is read once more after that. Then the sources that could not be
+	 * read last time are asked again too. */
 	refresh(hosts: readonly SshHostConfig[], sourceKey?: string): Promise<void>;
 }
 
-/** What the last request that listed a source found. */
+/** What a source last said, and since when it has not answered. */
 interface SourceRead {
+	/** The request that found its conversations. */
 	requestId: number;
-	/** Its conversations. A read that failed keeps the ones known before. */
 	records: readonly ProviderConversationRecord[];
-	failed: boolean;
+	/** The newest request that could not read it. */
+	failedBy: number;
+}
+
+/** A source being read by itself. */
+interface SourceRun {
+	/** It was asked for again meanwhile. */
+	again: boolean;
+	done: Promise<void>;
 }
 
 interface ScopeState {
 	snapshot: RecentSessionHistorySnapshot;
 	sources: Map<string, SourceRead>;
-	/** The newest request for every source that ended. */
+	running: Map<string, SourceRun>;
+	/** The newest request for every source that ended. A source it did not name
+	 * had no conversations then. */
 	readEverything: number;
 	/** When every source was last asked for, which freshness counts from. */
 	lastAttemptAt: number | null;
@@ -102,6 +114,7 @@ export function createRecentSessionHistoryResource(
 			lastRequestId: 0,
 			pending: new Map(),
 			sources: new Map(),
+			running: new Map(),
 			readEverything: 0,
 			inFlight: null,
 		};
@@ -137,16 +150,19 @@ export function createRecentSessionHistoryResource(
 		let taken = false;
 		for (const key of asked) {
 			const before = scope.sources.get(key);
-			if (Math.max(before?.requestId ?? 0, scope.readEverything) > requestId) {
-				continue;
+			const failedBy = before?.failedBy ?? 0;
+			if (unread.has(key)) {
+				// It keeps what it said, and an earlier request may still answer.
+				scope.sources.set(key, {
+					requestId: before?.requestId ?? 0,
+					records: before?.records ?? [],
+					failedBy: Math.max(failedBy, requestId),
+				});
+			} else if ((before?.requestId ?? scope.readEverything) < requestId) {
+				const records = found.get(key) ?? [];
+				scope.sources.set(key, { requestId, records, failedBy });
+				taken = true;
 			}
-			const failed = unread.has(key);
-			scope.sources.set(key, {
-				requestId,
-				records: (failed ? before?.records : found.get(key)) ?? [],
-				failed,
-			});
-			taken = true;
 		}
 		if (sourceKey === undefined) {
 			scope.readEverything = Math.max(scope.readEverything, requestId);
@@ -206,6 +222,28 @@ export function createRecentSessionHistoryResource(
 		return operation;
 	};
 
+	const readSource = (
+		scope: ScopeState,
+		hosts: readonly SshHostConfig[],
+		sourceKey: string,
+	): Promise<void> => {
+		const running = scope.running.get(sourceKey);
+		if (running) {
+			running.again = true;
+			return running.done;
+		}
+		const run: SourceRun = { again: false, done: Promise.resolve() };
+		scope.running.set(sourceKey, run);
+		run.done = (async () => {
+			do {
+				run.again = false;
+				await read(scope, hosts, sourceKey);
+			} while (run.again);
+			scope.running.delete(sourceKey);
+		})();
+		return run.done;
+	};
+
 	const refresh = (
 		hosts: readonly SshHostConfig[],
 		sourceKey?: string,
@@ -215,20 +253,19 @@ export function createRecentSessionHistoryResource(
 		if (sourceKey === undefined || scope.lastAttemptAt === null) {
 			return read(scope, hosts, undefined);
 		}
-		// A host that slept is asked again whenever something happens, as long
-		// as nobody is waiting for it already.
-		const awaited = new Set(scope.pending.values());
-		for (const [key, source] of scope.sources) {
-			if (
-				source.failed &&
-				key !== sourceKey &&
-				!awaited.has(key) &&
-				!awaited.has(undefined)
-			) {
-				void read(scope, hosts, key);
+		return readSource(scope, hosts, sourceKey).then(() => {
+			// A host that slept is asked again whenever something happens.
+			for (const [key, source] of scope.sources) {
+				if (
+					source.failedBy > source.requestId &&
+					key !== sourceKey &&
+					!scope.running.has(key) &&
+					!scope.inFlight
+				) {
+					void readSource(scope, hosts, key);
+				}
 			}
-		}
-		return read(scope, hosts, sourceKey);
+		});
 	};
 
 	return {
