@@ -157,7 +157,7 @@ export const workspace: Record<string, string> = {
 	"workspace.backendSkew.detail": "フロント {front} / バックエンド {back} — アプリを再起動すると整合します。この状態ではターミナル接続・pane の移動が不安定になることがあります。",
 	"workspace.backendRelease.app": "このアプリは Dure {app} です。古いリリースのバックエンド:",
 	"workspace.backendRelease.version": "{backend}: Dure {version}",
-	"workspace.backendRelease.unreported": "{backend}: バージョン未報告",
+	"workspace.backendRelease.unreported": "{backend}: 古いためバージョンを報告できません",
 	"workspace.backendRelease.action": "クリックすると更新手順を開きます。",
 	"workspace.paneDrop.insertRow": "行として挿入",
 	"workspace.rehost.success": "現在の Hmux ビルドで再ホストしました",

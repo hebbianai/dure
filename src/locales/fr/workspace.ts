@@ -157,7 +157,7 @@ export const workspace: Record<string, string> = {
 	"workspace.backendSkew.detail": "Frontend {front} / backend {back} — redémarrez l'application pour les resynchroniser. Dans cet état, les connexions au terminal et les déplacements de pane peuvent être instables.",
 	"workspace.backendRelease.app": "Cette application exécute Dure {app}. Backends sur une version antérieure :",
 	"workspace.backendRelease.version": "{backend} : Dure {version}",
-	"workspace.backendRelease.unreported": "{backend} : version non communiquée",
+	"workspace.backendRelease.unreported": "{backend} : trop ancien pour communiquer sa version",
 	"workspace.backendRelease.action": "Cliquez pour ouvrir les étapes de mise à jour.",
 	"workspace.paneDrop.insertRow": "Insérer comme ligne",
 	"workspace.rehost.success": "Réhébergé sur le build Hmux actuel",

@@ -82,8 +82,8 @@ function verify(phase, facts, started) {
     return;
   }
   const backends = stage === "versions"
-    ? ["build-vm: Dure 0.2.63", "gpu-box: Dure 0.2.80", "staging: version not reported"]
-    : OLDER[stage].map((id) => `${id}: version not reported`);
+    ? ["build-vm: Dure 0.2.63", "gpu-box: Dure 0.2.80", "staging: too old to report its version"]
+    : OLDER[stage].map((id) => `${id}: too old to report its version`);
   const lines = [`This app runs Dure ${app}. Backends on an older release:`, ...backends];
   assert.equal(facts.chip?.tag, "BUTTON", `${phase}: the notice does not open the update steps`);
   assert.equal(facts.chip.label, "Backend outdated", `${phase}: wrong label`);

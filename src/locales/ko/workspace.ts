@@ -157,7 +157,7 @@ export const workspace: Record<string, string> = {
 	"workspace.backendSkew.detail": "프론트 {front} / 백엔드 {back} — 앱을 재시작하면 정합됩니다. 이 상태에서는 터미널 연결·pane 이동이 불안정할 수 있습니다.",
 	"workspace.backendRelease.app": "이 앱은 Dure {app}입니다. 더 오래된 릴리스의 백엔드:",
 	"workspace.backendRelease.version": "{backend}: Dure {version}",
-	"workspace.backendRelease.unreported": "{backend}: 버전을 알리지 않음",
+	"workspace.backendRelease.unreported": "{backend}: 너무 오래되어 버전을 알리지 못함",
 	"workspace.backendRelease.action": "클릭하면 업데이트 방법을 엽니다.",
 	"workspace.paneDrop.insertRow": "행으로 삽입",
 	"workspace.rehost.success": "현재 Hmux 빌드로 재호스트했습니다",

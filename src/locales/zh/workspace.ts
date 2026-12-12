@@ -157,7 +157,7 @@ export const workspace: Record<string, string> = {
 	"workspace.backendSkew.detail": "前端 {front} / 后端 {back} — 重启应用即可对齐版本。在此状态下，终端连接与窗格移动可能不稳定。",
 	"workspace.backendRelease.app": "此应用为 Dure {app}。运行较旧版本的后端：",
 	"workspace.backendRelease.version": "{backend}：Dure {version}",
-	"workspace.backendRelease.unreported": "{backend}：未报告版本",
+	"workspace.backendRelease.unreported": "{backend}：版本太旧，无法报告版本号",
 	"workspace.backendRelease.action": "点击查看更新步骤。",
 	"workspace.paneDrop.insertRow": "作为行插入",
 	"workspace.rehost.success": "已在当前 Hmux 构建上重新托管",

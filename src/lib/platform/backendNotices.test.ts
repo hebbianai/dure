@@ -47,7 +47,7 @@ describe("backendNotices", () => {
 			detail: [
 				"This app runs Dure 0.2.86. Backends on an older release:",
 				"build-vm: Dure 0.2.63",
-				"old-vm: version not reported",
+				"old-vm: too old to report its version",
 			],
 			tone: "warning",
 			action: {

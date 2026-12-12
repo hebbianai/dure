@@ -160,7 +160,7 @@ export const workspaceEnglishTranslations = {
 	"workspace.backendSkew.detail": "Frontend {front} / backend {back} — restart the app to realign. Terminal connections and pane moves can be unstable in this state.",
 	"workspace.backendRelease.app": "This app runs Dure {app}. Backends on an older release:",
 	"workspace.backendRelease.version": "{backend}: Dure {version}",
-	"workspace.backendRelease.unreported": "{backend}: version not reported",
+	"workspace.backendRelease.unreported": "{backend}: too old to report its version",
 	"workspace.backendRelease.action": "Click for the update steps.",
 	"workspace.paneDrop.insertRow": "Insert Row",
 	"workspace.rehost.success": "Rehosted on the current Hmux build",
