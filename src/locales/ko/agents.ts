@@ -276,7 +276,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.inbox.label": "수신함",
 	"agents.chat.inbox.message": "수신함 메시지",
 	"agents.chat.inbox.digest": "수신함 · 메시지 {n}개",
-	"agents.chat.inbox.from": "{sender} 보냄",
+	"agents.chat.inbox.from": "{sender}",
 	"agents.chat.inbox.more.one": "읽지 않은 메시지 1개 더",
 	"agents.chat.inbox.more.other": "읽지 않은 메시지 {n}개 더",
 	"agents.chat.dureSend.fromAgent": "{name}에서 dure send로 보냄",

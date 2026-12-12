@@ -43,7 +43,8 @@ function MessageText({ message }: { message: InboxMessagePresentation }) {
 
 const LINE = "flex items-center gap-1";
 
-/** A line that opens onto what is behind it. */
+/** A line that opens onto what is behind it, or just the line when nothing
+ * is. */
 function InboxDisclosure({
 	disclosureKey,
 	line,
@@ -51,8 +52,9 @@ function InboxDisclosure({
 }: {
 	disclosureKey: string;
 	line: ReactNode;
-	children: ReactNode;
+	children?: ReactNode;
 }) {
+	if (!children) return <p className={LINE}>{line}</p>;
 	return (
 		<ChatDisclosure disclosureKey={disclosureKey} className="w-full">
 			{(expanded) => (
@@ -111,7 +113,7 @@ export function ChatInboxWake({
 						</>
 					}
 				>
-					<MessageText message={first} />
+					{first.text ? <MessageText message={first} /> : null}
 				</InboxDisclosure>
 			) : (
 				<InboxDisclosure
@@ -130,7 +132,7 @@ export function ChatInboxWake({
 									disclosureKey={`inbox:${rowKey}:${message.key}`}
 									line={<MessageLine message={message} />}
 								>
-									<MessageText message={message} />
+									{message.text ? <MessageText message={message} /> : null}
 								</InboxDisclosure>
 							</li>
 						))}

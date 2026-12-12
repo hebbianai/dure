@@ -15,47 +15,73 @@ type ReadWake = (
 	reference: string,
 ) => Promise<InboxWakeReceiptV1>;
 
-/** The most wakes whose messages stay read for rows shown again. */
+/** What a read found: the messages, or nothing (the backend refused or
+ * could not be reached). */
+type Answer = InboxWakeReceiptV1 | undefined;
+
+interface Kept {
+	readonly answer: Answer;
+	/** When to ask again: never for a wake whose messages are all recorded. */
+	readonly staleAtMs: number;
+}
+
+/** The most wakes whose answers stay kept for rows shown again. */
 const KEPT_WAKES = 256;
+/** How long an answer that may still change is kept: a refusal (an older
+ * backend, one restarting) or a digest still missing messages. Rows a
+ * timeline shows again within it ask nothing. */
+const RETRY_AFTER_MS = 60_000;
 
-/** What inbox wakes told agents about, read once per wake from the agent's
- * backend and kept for rows the timeline shows again. A written wake's
- * messages never change, so a kept answer stays right. */
+/** What inbox wakes told agents about, read from the agent's backend once
+ * per wake and kept for rows the timeline shows again. A written wake's
+ * messages never change, so a complete answer is kept for good. */
 export class InboxWakeReads {
-	/** Least recently shown first. */
-	private readonly kept = new Map<string, InboxWakeReceiptV1>();
-	private readonly reading = new Map<string, Promise<InboxWakeReceiptV1>>();
+	/** Least recently kept first. */
+	private readonly kept = new Map<string, Kept>();
+	private readonly reading = new Map<string, Promise<Answer>>();
 
-	constructor(private readonly readWake: ReadWake) {}
+	constructor(
+		private readonly readWake: ReadWake,
+		private readonly now: () => number = Date.now,
+	) {}
 
-	/** The messages already read, so a row shown again starts with them. */
-	known(
-		profileId: string,
-		{ reference }: InboxWakeV1,
-	): InboxWakeReceiptV1 | undefined {
-		return this.kept.get(wakeKey(profileId, reference));
+	/** The answer already read, so a row shown again starts with it. */
+	known(profileId: string, { reference }: InboxWakeV1): Answer {
+		return this.kept.get(wakeKey(profileId, reference))?.answer;
 	}
 
-	/** The wake's messages. A failed read is not kept, so a row shown again
-	 * may try once more. */
-	read(profileId: string, wake: InboxWakeV1): Promise<InboxWakeReceiptV1> {
+	/** The wake's messages, or undefined when the backend gives none. */
+	read(profileId: string, wake: InboxWakeV1): Promise<Answer> {
 		const key = wakeKey(profileId, wake.reference);
-		const known = this.kept.get(key);
-		if (known) return Promise.resolve(known);
+		const kept = this.kept.get(key);
+		if (kept && this.now() < kept.staleAtMs) {
+			return Promise.resolve(kept.answer);
+		}
 		const started = this.reading.get(key);
 		if (started) return started;
 		const reading = this.readWake(profileId, wake.reference)
-			.then((receipt) => {
-				if (complete(wake, receipt)) this.keep(key, receipt);
-				return receipt;
+			.then(
+				(receipt): Answer => receipt,
+				(): Answer => undefined,
+			)
+			.then((answer) => {
+				this.keep(key, {
+					answer,
+					staleAtMs:
+						answer && complete(wake, answer)
+							? Number.POSITIVE_INFINITY
+							: this.now() + RETRY_AFTER_MS,
+				});
+				return answer;
 			})
 			.finally(() => this.reading.delete(key));
 		this.reading.set(key, reading);
 		return reading;
 	}
 
-	private keep(key: string, receipt: InboxWakeReceiptV1) {
-		this.kept.set(key, receipt);
+	private keep(key: string, kept: Kept) {
+		this.kept.delete(key);
+		this.kept.set(key, kept);
 		for (const oldest of this.kept.keys()) {
 			if (this.kept.size <= KEPT_WAKES) return;
 			this.kept.delete(oldest);

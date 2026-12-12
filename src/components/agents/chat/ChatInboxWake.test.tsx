@@ -34,8 +34,8 @@ const message = (
 	...overrides,
 });
 
-function showWake(messages: number) {
-	const page = nativeAgentChatPage({
+function wakePage(messages: number, wakeReference = reference) {
+	return nativeAgentChatPage({
 		source: {
 			kind: "local",
 			agentId: "agent-worker",
@@ -51,16 +51,19 @@ function showWake(messages: number) {
 				{
 					role: "user",
 					text: prompt,
-					origin: { kind: "inbox_wake", reference, messages },
+					origin: { kind: "inbox_wake", reference: wakeReference, messages },
 				},
 			],
 		},
 		terminalEpoch: "epoch-1",
 		working: false,
 	});
+}
+
+function showWake(messages: number) {
 	return render(
 		<TranscriptContents
-			page={page}
+			page={wakePage(messages)}
 			loadingOlder={false}
 			onLoadOlder={async () => {}}
 		/>,
@@ -111,15 +114,35 @@ describe("an inbox wake in the conversation", () => {
 
 		open(row()?.querySelector("details"));
 		expect(row()?.textContent).toContain("The details of #1573.");
+		expect(row()?.textContent?.split("#1573 is merged.")).toHaveLength(2);
 	});
 
 	it("says only that a message arrived when the backend cannot name it", async () => {
-		mocks.read.mockRejectedValue(new Error("orchestration_method_unsupported"));
+		mocks.read.mockResolvedValue(undefined);
 		showWake(1);
 		await vi.waitFor(() => expect(mocks.read).toHaveBeenCalled());
 		expect(row()?.textContent).toBe(t("agents.chat.inbox.message"));
 		expect(row()?.querySelector("details")).toBeNull();
 		expect(document.body.textContent).not.toContain(prompt);
+	});
+
+	it("never shows another wake's message in a row the timeline reuses", async () => {
+		let answer: (receipt: unknown) => void = () => {};
+		mocks.read
+			.mockResolvedValueOnce({ messages: [message("#1")], total: 1 })
+			.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+		const view = showWake(1);
+		await screen.findByText("#1 is merged.");
+		view.rerender(
+			<TranscriptContents
+				page={wakePage(1, "ba9876543210")}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		expect(row()?.textContent).toBe(t("agents.chat.inbox.message"));
+		answer({ messages: [message("#2")], total: 1 });
+		await screen.findByText("#2 is merged.");
 	});
 
 	it("counts a digest and opens onto each message, then what else was unread", async () => {
@@ -135,6 +158,11 @@ describe("an inbox wake in the conversation", () => {
 		open(row()?.querySelector("details"));
 		expect(screen.getByText("#1 is merged.")).toBeTruthy();
 		expect(screen.getByText("#2 is merged.")).toBeTruthy();
+		for (const item of row()?.querySelectorAll("li details") ?? []) {
+			open(item as HTMLDetailsElement);
+		}
+		expect(screen.getByText("The details of #1.")).toBeTruthy();
+		expect(screen.getAllByText("#1 is merged.")).toHaveLength(1);
 		expect(
 			screen.getByText(t("agents.chat.inbox.more.other", { n: 3 })),
 		).toBeTruthy();

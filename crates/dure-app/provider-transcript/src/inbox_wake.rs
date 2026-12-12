@@ -13,8 +13,27 @@ const ONE_MESSAGE: &str = "Read and acknowledge it with the installed dure-orche
 const STANDS_FOR: &str = "This wake stands for ";
 const UNREAD_SINCE: &str = " unread messages since ";
 const NOTHING_LOST: &str = ". Nothing was dropped or marked read.";
+/// The digest's third line names its senders.
+const FROM: &str = "From: ";
+/// How a digest tells tools that read only in order to read the backlog.
+const OLDEST_FIRST: &str = "Read them oldest first with orchestration_events_read, up to 128 at a time, and acknowledge each page once you have handled it.";
+/// How it tells tools that read newest first or by sender.
+const NEWEST_FIRST: &str = r#"Newest first: orchestration_events_read {"order":"newest_first","includeInteractions":true}"#;
+const ONE_SENDER: &str = r#"One sender: orchestration_events_read {"sender":"#;
+const ONE_SENDER_END: &str = r#","includeInteractions":true}"#;
+const SELECTED_READS: &str = "Selected reads don't acknowledge; acknowledge with an ordinary in-order read once you've handled the backlog.";
 /// More than any reference Dure has written: `delivery-` and a SHA-256.
 const MAX_REFERENCE_BYTES: usize = 160;
+
+/// How a digest tells the worker to read its backlog.
+#[derive(Clone, Copy, Debug)]
+pub enum DigestReads<'a> {
+    /// The worker's tools read only in order.
+    OldestFirst,
+    /// They read newest first or by sender: the read of one sender names
+    /// the sender of the most messages, as JSON.
+    Selected { top_sender_json: &'a str },
+}
 
 /// What a wake says of the messages it stands for.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,10 +52,31 @@ impl InboxWake {
         format!("{PREFIX}{reference}\n{ONE_MESSAGE}")
     }
 
-    /// The lines every digest starts with; what follows them is the writer's.
+    /// The one wake a backlog of `messages` gets: since when they wait
+    /// (`since`), from whom (`from`, the writer's list of senders) and how
+    /// to read them.
     #[must_use]
-    pub fn digest_heading(reference: &str, messages: usize, since: &str) -> String {
-        format!("{PREFIX}{reference}\n{STANDS_FOR}{messages}{UNREAD_SINCE}{since}{NOTHING_LOST}")
+    pub fn digest(
+        reference: &str,
+        messages: usize,
+        since: &str,
+        from: &str,
+        reads: DigestReads<'_>,
+    ) -> String {
+        let mut lines = vec![
+            format!("{PREFIX}{reference}"),
+            format!("{STANDS_FOR}{messages}{UNREAD_SINCE}{since}{NOTHING_LOST}"),
+            format!("{FROM}{from}."),
+        ];
+        match reads {
+            DigestReads::OldestFirst => lines.push(OLDEST_FIRST.to_owned()),
+            DigestReads::Selected { top_sender_json } => lines.extend([
+                NEWEST_FIRST.to_owned(),
+                format!("{ONE_SENDER}{top_sender_json}{ONE_SENDER_END}"),
+                SELECTED_READS.to_owned(),
+            ]),
+        }
+        lines.join("\n")
     }
 
     /// The wake `text` is, when Dure wrote it. Any other text, a person's
@@ -65,15 +105,35 @@ fn named(reference: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
 }
 
-/// How many messages a digest's text after its named reference counts.
+/// How many messages a digest's text after its named reference counts. A
+/// digest is read whole, so text a person added to one is no wake.
 fn digest_messages(rest: &str) -> Option<u64> {
-    let (count, since) = rest
-        .lines()
-        .next()?
+    let lines: Vec<&str> = rest.split('\n').collect();
+    let [stands_for, from, reads @ ..] = lines.as_slice() else {
+        return None;
+    };
+    let (count, since) = stands_for
         .strip_prefix(STANDS_FOR)?
         .strip_suffix(NOTHING_LOST)?
         .split_once(UNREAD_SINCE)?;
-    if since.is_empty() || !count.bytes().all(|byte| byte.is_ascii_digit()) {
+    let senders = from.strip_prefix(FROM)?.strip_suffix('.')?;
+    let reads_known = match reads {
+        [only] => *only == OLDEST_FIRST,
+        [newest, one_sender, selected] => {
+            *newest == NEWEST_FIRST
+                && *selected == SELECTED_READS
+                && one_sender
+                    .strip_prefix(ONE_SENDER)
+                    .and_then(|line| line.strip_suffix(ONE_SENDER_END))
+                    .is_some_and(|sender| !sender.is_empty())
+        }
+        _ => false,
+    };
+    if !reads_known
+        || senders.is_empty()
+        || since.is_empty()
+        || !count.bytes().all(|byte| byte.is_ascii_digit())
+    {
         return None;
     }
     count.parse().ok().filter(|messages| *messages > 0)
@@ -95,11 +155,19 @@ mod tests {
                 })
             );
         }
-        let heading = InboxWake::digest_heading("abcdef012345", 624, "2026-11-30 10:02 UTC");
-        for digest in [
-            heading.clone(),
-            format!("{heading}\nFrom: unknown sender 624."),
+        for reads in [
+            DigestReads::OldestFirst,
+            DigestReads::Selected {
+                top_sender_json: r#"{"agent":"agent-lead"}"#,
+            },
         ] {
+            let digest = InboxWake::digest(
+                "abcdef012345",
+                624,
+                "2026-11-30 10:02 UTC",
+                "unknown sender 624",
+                reads,
+            );
             assert_eq!(
                 InboxWake::read(&digest),
                 Some(InboxWake {
@@ -113,6 +181,22 @@ mod tests {
 
     #[test]
     fn a_persons_text_is_no_wake() {
+        let digest = InboxWake::digest(
+            "abcdef012345",
+            7,
+            "2026-11-30 10:02 UTC",
+            "unknown sender 7",
+            DigestReads::OldestFirst,
+        );
+        let heading = digest.lines().take(2).collect::<Vec<_>>().join("\n");
+        for text in [
+            format!("{heading}\nWhy haven't you read these?"),
+            format!("{digest}\nWhy haven't you read these?"),
+            digest.replace("From: unknown sender 7.", "From: ."),
+            heading,
+        ] {
+            assert_eq!(InboxWake::read(&text), None, "{text}");
+        }
         for text in [
             "Dure inbox message: abcdef012345",
             "Dure inbox message: abcdef012345\nPlease look at this.",

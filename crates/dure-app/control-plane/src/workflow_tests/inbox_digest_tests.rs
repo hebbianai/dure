@@ -210,4 +210,20 @@ async fn a_wake_no_delivery_has_stands_for_nothing_here() {
     let woken = woken_by(&state, "woken-unknown", &unknown).await;
     assert_eq!(woken["total"], 0);
     assert_eq!(woken["messages"], json!([]));
+    // Only a reference a wake names is read: never a prefix that would
+    // search the inbox.
+    for reference in ["f", "ffff", "delivery-ff"] {
+        let refused = dispatch(
+            &state,
+            &orchestration_backend_request(
+                &state,
+                &format!("woken-{reference}"),
+                "interaction.wake.inspect",
+                json!({ "schemaVersion": 1, "reference": reference }),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "orchestration_request_invalid", "{reference}");
+    }
 }

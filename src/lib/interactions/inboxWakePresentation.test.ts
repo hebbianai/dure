@@ -9,6 +9,7 @@ const names = (id: string) => (id === "agent-lead" ? "lead" : undefined);
 function said(overrides: Partial<InboxWakeMessageV1>): {
 	sender?: string;
 	title: string;
+	text: string;
 } {
 	const message: InboxWakeMessageV1 = {
 		interactionId: "message.1",
@@ -23,7 +24,11 @@ function said(overrides: Partial<InboxWakeMessageV1>): {
 		{ messages: [message], total: 1 },
 		names,
 	).messages;
-	return { sender: shown?.sender, title: shown?.title ?? "" };
+	return {
+		sender: shown?.sender,
+		title: shown?.title ?? "",
+		text: shown?.text ?? "",
+	};
 }
 
 describe("an inbox wake's row", () => {
@@ -31,6 +36,7 @@ describe("an inbox wake's row", () => {
 		expect(said({ agentId: "agent-lead" })).toEqual({
 			sender: "lead",
 			title: "Review the plan",
+			text: "Please review it.",
 		});
 	});
 
@@ -41,7 +47,19 @@ describe("an inbox wake's row", () => {
 				title: "[dure send · from old-name]",
 				text: "\n---\n## **#1573** is merged\n\nDetails.",
 			}),
-		).toEqual({ sender: "lead", title: "#1573 is merged" });
+		).toEqual({ sender: "lead", title: "#1573 is merged", text: "Details." });
+	});
+
+	it("never repeats the title as the body's first line", () => {
+		expect(
+			said({ title: "Ship it", text: "**Ship it**\n\nThe checks are green." })
+				.text,
+		).toBe("The checks are green.");
+		expect(said({ title: "[dure send · from lead]", text: "Done." })).toEqual({
+			sender: "lead",
+			title: "Done.",
+			text: "",
+		});
 	});
 
 	it("falls back to the name sent with the message, then the sender's label", () => {

@@ -13,6 +13,7 @@ export interface InboxMessagePresentation {
 	/** Absent when the sender is unknown. */
 	readonly sender?: string;
 	readonly title: string;
+	/** The message below its title; empty when the title says it all. */
 	readonly text: string;
 }
 
@@ -26,16 +27,26 @@ export interface InboxWakePresentation {
 /** How Markdown opens a heading, a quote or a list item. */
 const LINE_MARKER = /^(?:#{1,6}|>|[-*+]|\d+[.)])\s+/u;
 
-/** The first line of `text` that says something, without its Markdown. */
-function firstLine(text: string): string {
-	for (const line of text.split("\n")) {
+/** The first line of `text` that says something, without its Markdown, and
+ * the text after it. */
+function opening(text: string): { line: string; rest: string } {
+	const lines = text.split("\n");
+	for (const [index, line] of lines.entries()) {
 		const words = line
 			.trim()
 			.replace(LINE_MARKER, "")
 			.replace(/\*\*|`/gu, "");
-		if (/[\p{L}\p{N}]/u.test(words)) return words;
+		if (/[\p{L}\p{N}]/u.test(words)) {
+			return {
+				line: words,
+				rest: lines
+					.slice(index + 1)
+					.join("\n")
+					.trim(),
+			};
+		}
 	}
-	return "";
+	return { line: "", rest: text };
 }
 
 /** Who sent a message: this app's name for the Agent the backend recorded,
@@ -59,20 +70,21 @@ function senderName(
 }
 
 /** `dure send` titles a message with only its header, so such a message is
- * titled by its own first line. */
+ * titled by its own first line. A body that opens with its title shows from
+ * the next line, so the title never reads twice. */
 function presentInboxMessage(
 	message: InboxWakeMessageV1,
 	agentName: (agentId: string) => string | undefined,
 ): InboxMessagePresentation {
 	const header = splitDureSendHeader(message.title);
 	const sender = senderName(message, header, agentName);
-	const title =
-		(header ? header.body : message.title).trim() || firstLine(message.text);
+	const body = opening(message.text);
+	const title = (header ? header.body : message.title).trim() || body.line;
 	return {
 		key: message.interactionId,
 		...(sender ? { sender } : {}),
 		title: title || t("agents.chat.inbox.message"),
-		text: message.text,
+		text: body.line && body.line === title ? body.rest : message.text,
 	};
 }
 

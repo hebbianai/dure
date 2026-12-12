@@ -1513,9 +1513,12 @@ fn a_pasted_claude_prompt_reads_as_it_was_sent() {
 #[test]
 fn an_inbox_wake_names_its_origin_and_a_persons_message_none() {
     let wake = InboxWake::for_message("02cd4ff143f1");
-    let digest = format!(
-        "{}\nFrom: unknown sender 7.",
-        InboxWake::digest_heading("0123456789ab", 7, "2026-12-12 10:02 UTC")
+    let digest = InboxWake::digest(
+        "0123456789ab",
+        7,
+        "2026-12-12 10:02 UTC",
+        "unknown sender 7",
+        inbox_wake::DigestReads::OldestFirst,
     );
     let pasted =
         format!("\n\n<pasted_content id=\"49de\">\n{digest}\n</pasted_content id=\"49de\">\n");

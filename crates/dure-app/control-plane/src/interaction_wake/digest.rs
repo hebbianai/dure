@@ -19,7 +19,7 @@
 //! messages the digest covered (`InboxWake::read`).
 use agent_orchestration::contract::{DispatchContextReceipt, InboxBacklog};
 use agent_orchestration::domain::SenderSelector;
-use dure_provider_profile::transcript::inbox_wake::InboxWake;
+use dure_provider_profile::transcript::inbox_wake::{DigestReads, InboxWake};
 
 /// A backlog of five or more gets one digest instead of a wake naming one
 /// message. Five is the count at which the Host raises "Unsent text is
@@ -45,31 +45,21 @@ pub(super) fn reads_by_selection(context: &DispatchContextReceipt) -> bool {
 }
 
 pub(super) fn handoff(backlog: &InboxBacklog, reads_by_selection: bool) -> String {
-    let mut lines = vec![
-        InboxWake::digest_heading(
-            super::wake_reference(backlog.named.as_str()),
-            backlog.messages,
-            &utc_minute(backlog.oldest_recorded_at_ms),
-        ),
-        format!("From: {}.", senders(backlog)),
-    ];
-    match backlog.senders.first() {
-        Some(top) if reads_by_selection => {
-            let sender = serde_json::to_string(&top.sender).unwrap_or_default();
-            lines.extend([
-                r#"Newest first: orchestration_events_read {"order":"newest_first","includeInteractions":true}"#.to_owned(),
-                format!(
-                    r#"One sender: orchestration_events_read {{"sender":{sender},"includeInteractions":true}}"#
-                ),
-                "Selected reads don't acknowledge; acknowledge with an ordinary in-order read once you've handled the backlog.".to_owned(),
-            ]);
-        }
-        _ => lines.push(
-            "Read them oldest first with orchestration_events_read, up to 128 at a time, and acknowledge each page once you have handled it."
-                .to_owned(),
-        ),
-    }
-    lines.join("\n")
+    let top_sender = backlog
+        .senders
+        .first()
+        .filter(|_| reads_by_selection)
+        .map(|top| serde_json::to_string(&top.sender).unwrap_or_default());
+    InboxWake::digest(
+        super::wake_reference(backlog.named.as_str()),
+        backlog.messages,
+        &utc_minute(backlog.oldest_recorded_at_ms),
+        &senders(backlog),
+        match &top_sender {
+            Some(top_sender_json) => DigestReads::Selected { top_sender_json },
+            None => DigestReads::OldestFirst,
+        },
+    )
 }
 
 fn senders(backlog: &InboxBacklog) -> String {

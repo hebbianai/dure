@@ -356,12 +356,35 @@ async fn observe_session(
     .filter(|observed| observed.provider_id == session.provider_id.as_str())
 }
 
+/// A delivery's receipt ID: this prefix and a SHA-256 in lowercase hex.
+const RECEIPT_PREFIX: &str = "delivery-";
+/// How many characters of that digest a wake prompt names.
+const WAKE_REFERENCE_LEN: usize = 12;
+
 /// The short delivery reference a wake prompt names. Agents read the inbox
-/// itself; only Codex progress echoes this back, and `dure wait --message`
-/// matches it to the delivery's receipt.
+/// itself; Codex progress echoes this back, `dure wait --message` matches it
+/// to the delivery's receipt, and a view reads the wake's messages by it.
 fn wake_reference(receipt_id: &str) -> &str {
-    let digest = receipt_id.strip_prefix("delivery-").unwrap_or(receipt_id);
-    digest.get(..12).unwrap_or(digest)
+    let digest = receipt_id
+        .strip_prefix(RECEIPT_PREFIX)
+        .unwrap_or(receipt_id);
+    digest.get(..WAKE_REFERENCE_LEN).unwrap_or(digest)
+}
+
+/// Whether `reference` is one a wake prompt names: what `wake_reference`
+/// writes, or the whole receipt ID that wakes from older builds named.
+/// Nothing shorter names one delivery.
+pub(crate) fn names_one_delivery(reference: &str) -> bool {
+    let lower_hex = |text: &str, len: usize| {
+        text.len() == len
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    };
+    lower_hex(reference, WAKE_REFERENCE_LEN)
+        || reference
+            .strip_prefix(RECEIPT_PREFIX)
+            .is_some_and(|digest| lower_hex(digest, 64))
 }
 
 fn wake_effect_ref<'a>(
@@ -574,6 +597,23 @@ mod tests {
             label: label.map(str::to_owned),
             decision_answer,
             messages,
+        }
+    }
+
+    #[test]
+    fn a_wake_reference_is_what_a_prompt_names_and_nothing_shorter() {
+        let receipt = format!("delivery-{}", "0a".repeat(32));
+        assert!(names_one_delivery(wake_reference(&receipt)));
+        assert!(names_one_delivery(&receipt));
+        for other in [
+            "a",
+            "0a0a0a0a0a0",
+            "0A0A0A0A0A0A",
+            "0a0a0a0a0a0g",
+            "0a0a0a0a0a0a0",
+            "delivery-0a0a0a0a0a0a",
+        ] {
+            assert!(!names_one_delivery(other), "{other}");
         }
     }
 

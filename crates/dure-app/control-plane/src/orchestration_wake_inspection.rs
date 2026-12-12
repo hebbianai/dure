@@ -2,7 +2,9 @@
 //! about. A conversation holds only the wake's prompt, which names one
 //! delivery; a view reads the messages behind it here to show them as the
 //! system row they are. It marks nothing read. Like the conversation itself,
-//! any client of this backend may read them.
+//! any client of this backend may read them, but only by a reference a wake
+//! names (`names_one_delivery`): one delivery and the messages its prompt
+//! was written for, never a search of the inbox.
 use agent_orchestration::domain::{
     DecisionAnswer, InteractionRecord, InteractionSender, ResponseSpec,
 };
@@ -10,11 +12,15 @@ use dure_app_sqlite::WokenInteractionV1;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{BackendDispatchError, ServiceState, orchestration_store_error, valid_token};
+use super::{BackendDispatchError, ServiceState, orchestration_store_error};
+use crate::interaction_wake::names_one_delivery;
 
-/// The most text one answer carries. The messages past it are only counted;
-/// one message is far smaller, so there is always at least one.
-const MAX_TEXT_BYTES: usize = 256 * 1024;
+/// What one answer carries: at most this many messages, together at most
+/// this many bytes as sent, so it stays well inside a client's response
+/// bound. The rest are only counted. One message is far smaller, so an
+/// answer that names any holds the first.
+const MAX_MESSAGES: usize = 50;
+const MAX_MESSAGE_BYTES: usize = 512 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -31,7 +37,7 @@ pub(super) async fn inspect(
     let invalid = || BackendDispatchError::terminal("orchestration_request_invalid");
     let request: InspectWakeRequest = serde_json::from_value(body).map_err(|_| invalid())?;
     if request.schema_version != agent_orchestration::domain::INTERACTION_SCHEMA_VERSION
-        || !valid_token(&request.reference)
+        || !names_one_delivery(&request.reference)
     {
         return Err(invalid());
     }
@@ -41,15 +47,15 @@ pub(super) async fn inspect(
         .await
         .map_err(orchestration_store_error)?;
     let total = woken.len();
-    let mut text_bytes = 0;
+    let mut sent_bytes = 0;
     let messages: Vec<Value> = woken
         .iter()
-        .map(|woken| (text_of(woken), woken))
-        .take_while(|(text, _)| {
-            text_bytes += text.len();
-            text_bytes <= MAX_TEXT_BYTES
+        .take(MAX_MESSAGES)
+        .map(message)
+        .take_while(|message| {
+            sent_bytes += message.to_string().len();
+            sent_bytes <= MAX_MESSAGE_BYTES
         })
-        .map(|(text, woken)| message(woken, &text))
         .collect();
     Ok(json!({
         "schemaVersion": request.schema_version,
@@ -59,7 +65,7 @@ pub(super) async fn inspect(
     }))
 }
 
-fn message(woken: &WokenInteractionV1, text: &str) -> Value {
+fn message(woken: &WokenInteractionV1) -> Value {
     let common = woken.interaction.common();
     let sender = if woken.answered {
         woken
@@ -73,7 +79,7 @@ fn message(woken: &WokenInteractionV1, text: &str) -> Value {
         "interactionId": common.id,
         "kind": if woken.answered { "answer" } else { "message" },
         "title": common.title,
-        "text": text,
+        "text": text_of(woken),
         "recordedAtMs": woken.recorded_at_ms,
     });
     if let Some(InteractionSender { agent, label, .. }) = sender {

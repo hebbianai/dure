@@ -27,26 +27,31 @@ describe("inbox wake reads", () => {
 		expect(readWake).toHaveBeenCalledTimes(2);
 	});
 
-	it("tries again after a failed read", async () => {
-		const readWake = vi
-			.fn<() => Promise<InboxWakeReceiptV1>>()
-			.mockRejectedValueOnce(new Error("orchestration_method_unsupported"))
-			.mockResolvedValue(receipt(1));
-		const reads = new InboxWakeReads(readWake);
-		const wake = { reference: "aaaaaaaaaaaa", messages: 1 };
-		await expect(reads.read("local", wake)).rejects.toThrow();
-		await expect(reads.read("local", wake)).resolves.toEqual(receipt(1));
-	});
-
-	it("keeps no answer the backend may still add to", async () => {
-		const answers = [receipt(0), receipt(1), receipt(4)];
-		const readWake = vi.fn(async () => answers.shift() as InboxWakeReceiptV1);
-		const reads = new InboxWakeReads(readWake);
+	it("asks again about a refusal or an incomplete digest only after a while", async () => {
+		let now = 0;
+		const answers: Array<() => Promise<InboxWakeReceiptV1>> = [
+			async () => {
+				throw new Error("orchestration_method_unsupported");
+			},
+			async () => receipt(1),
+			async () => receipt(4),
+		];
+		const readWake = vi.fn(() =>
+			(answers.shift() as () => Promise<InboxWakeReceiptV1>)(),
+		);
+		const reads = new InboxWakeReads(readWake, () => now);
 		const digest = { reference: "aaaaaaaaaaaa", messages: 5 };
+		await expect(reads.read("local", digest)).resolves.toBeUndefined();
 		await reads.read("local", digest);
+		expect(readWake).toHaveBeenCalledTimes(1);
+		now += 60_000;
+		await expect(reads.read("local", digest)).resolves.toEqual(receipt(1));
 		await reads.read("local", digest);
-		expect(reads.known("local", digest)).toBeUndefined();
+		expect(reads.known("local", digest)).toEqual(receipt(1));
+		expect(readWake).toHaveBeenCalledTimes(2);
+		now += 60_000;
 		await reads.read("local", digest);
+		now += 3_600_000;
 		await reads.read("local", digest);
 		expect(readWake).toHaveBeenCalledTimes(3);
 		expect(reads.known("local", digest)?.total).toBe(4);
