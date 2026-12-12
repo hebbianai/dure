@@ -607,6 +607,20 @@ fn who_is_in_is_read_to_the_hosts_end_each_time_a_window_asks() {
     assert_eq!(asked().unwrap(), after);
 }
 
+/// Nobody is never an answer: a log that does not hold from its start names
+/// no one, and the window is told so rather than shown an empty workspace.
+#[test]
+fn who_is_in_is_never_nobody() {
+    let organization = Organization::new();
+    // The host leaves the first entry out: nothing after it holds.
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log[1..]))],
+    );
+    let told = people_now(&device(&organization, &host), &organization.member.kept);
+    assert_eq!(told, Err(TeamError::code(HOST_ERROR)));
+}
+
 /// Read then, the log may show the window's person removed: it is told so.
 #[test]
 fn who_is_in_read_the_first_time_may_show_its_person_removed() {

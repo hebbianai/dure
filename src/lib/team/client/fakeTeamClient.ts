@@ -487,7 +487,7 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		admit: (organization, person) => {
 			const org = held(organization);
 			if (!org) return;
-			org.people = [...org.people, person];
+			org.people = [...org.people.filter((each) => each.id !== person.id), person];
 			append(org, { event: "members" });
 		},
 		leave: (organization, conversation, principal) => {

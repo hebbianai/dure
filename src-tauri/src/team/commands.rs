@@ -1165,14 +1165,25 @@ async fn people<R: Runtime>(
 /// first: a window asks as soon as it opens, when this process may have read
 /// nothing, and again when the host tells only that the membership changed
 /// (D0 9.3). What the app followed before would leave out whoever came
-/// since. A host that is not reached is an error, and the window keeps what
-/// it shows; a reading that stops short shows who the app knew before, or
-/// nobody when it never read to the end.
+/// since. A reading that stops short shows who the app knew before.
+///
+/// Nobody is never an answer: its reader is always in an organization. The
+/// window keeps what it shows over an error, and asks again after one that
+/// says the host was not reached. So is another reading that saved its own
+/// between this one and its people; a log that does not hold is the host's
+/// fault, and asking again soon would not help.
 fn people_now(device: &Device, kept: &Kept) -> Result<Vec<TeamPerson>, TeamError> {
-    if device.client.follow(kept).map_err(TeamError::from)? == Reading::Removed {
+    let reading = device.client.follow(kept).map_err(TeamError::from)?;
+    if reading == Reading::Removed {
         return Err(TeamError::code(REMOVED));
     }
     let people = device.client.people(kept).map_err(TeamError::from)?;
+    if people.is_empty() {
+        return Err(match reading {
+            Reading::Read { .. } => TeamError::unreachable(),
+            _ => TeamError::code(HOST_ERROR),
+        });
+    }
     Ok(people.into_iter().map(TeamPerson::of).collect())
 }
 

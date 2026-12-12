@@ -55,6 +55,9 @@ export interface TeamPerson extends PrincipalCommon {
 	/** As the log this app followed has it. A role this build has no word
 	 * for reads as a member's. */
 	role?: TeamRole;
+	/** No longer in the organization: named on what they wrote, and in no
+	 * list of who is in. */
+	gone?: true;
 }
 
 export interface TeamAgent extends PrincipalCommon {

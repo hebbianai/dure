@@ -223,7 +223,7 @@ describe("readReplied", () => {
 });
 
 describe("readPeople", () => {
-	it("shows the people still in, by a name it can read or their handle, with their roles in the log", () => {
+	it("reads people by a name it can read or their handle, with their roles in the log and whether they are gone", () => {
 		expect(
 			readPeople([
 				{ principal: "prn-mina", name: "Mina Park", handle: "mina", role: "organization.owner" },
@@ -239,6 +239,7 @@ describe("readPeople", () => {
 			{ kind: "person", id: "prn-theo", name: "theo", handle: "theo", role: "member" },
 			{ kind: "person", id: "prn-ann", name: "ann", handle: "ann", role: "viewer" },
 			{ kind: "person", id: "prn-max", name: "max", handle: "max", role: "member" },
+			{ kind: "person", id: "prn-zoe", name: "Zoe", handle: "zoe", role: "member", gone: true },
 		]);
 	});
 });

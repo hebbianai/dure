@@ -447,17 +447,18 @@ const ROLES: ReadonlyMap<string, TeamRole> = new Map([
 ]);
 
 /** People as the device client reads them from the log it followed, with
- * their roles there. */
+ * their roles there, and whoever is gone: what they wrote still names them. */
 export function readPeople(value: unknown): readonly TeamPrincipal[] {
 	return each(value, (item) => {
 		const doc = record(item);
-		if (!doc || !text(doc.principal) || !text(doc.handle) || doc.gone === true) return undefined;
+		if (!doc || !text(doc.principal) || !text(doc.handle)) return undefined;
 		return {
 			kind: "person" as const,
 			id: doc.principal,
 			name: text(doc.name) ? doc.name : doc.handle,
 			handle: doc.handle,
 			role: (text(doc.role) && ROLES.get(doc.role)) || "member",
+			...(doc.gone === true ? { gone: true as const } : {}),
 		};
 	});
 }

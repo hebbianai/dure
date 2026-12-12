@@ -84,7 +84,7 @@ export const team: Record<string, string> = {
 	"team.members.collapse": "隐藏 {name} 管理的代理",
 	"team.members.stateCount": "{state} {count}",
 	"team.composer.placeholder": "发消息到 {name}",
-	"team.composer.placeholderUnnamed": "发送消息",
+	"team.composer.placeholderUnnamed": "输入消息",
 	"team.composer.replyPlaceholder": "回复",
 	"team.composer.readOnly": "你可以阅读此对话，但不能在其中发言。",
 	"team.composer.attach": "附加文件",
