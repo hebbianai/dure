@@ -6,10 +6,12 @@
 //! function calls, and nothing else passes between the two stores.
 
 use super::{MemoryHome, MemoryHost};
-use crate::home::{HomeRefusal, InboxItem, Receipt, act, chain, receive};
+use crate::home::{
+    HomeRefusal, InboxItem, Moved, Receipt, act, chain, for_person, outgoing, receive,
+};
 use crate::host::{Answer, Caller, Command, Query, Refusal, Reply, Settlement};
 use crate::id::{AgentRef, PrincipalId};
-use crate::policy::{Context, Policy};
+use crate::policy::{Attested, Context, Policy};
 
 /// One person's backend linked to one organization's host.
 pub struct Link<'a> {
@@ -17,7 +19,8 @@ pub struct Link<'a> {
     pub host: &'a mut MemoryHost,
     pub home: &'a mut MemoryHome,
     /// The backend's person, as the organization knows them. A link proves
-    /// its person and its backend and nothing more: it is never attested.
+    /// its person and its backend. Only what the person asks themselves can
+    /// be confirmed ([`Link::as_person`]).
     pub person: PrincipalId,
 }
 
@@ -39,7 +42,7 @@ impl Link<'_> {
             acting: None,
             context: Context {
                 now_ms,
-                attested: false,
+                attested: Attested::No,
             },
         }
     }
@@ -56,6 +59,26 @@ impl Link<'_> {
         })
     }
 
+    /// Sends a person's command through their backend. A backend proves its
+    /// person and itself, and never that they confirmed something: that is
+    /// their device's to prove, on its own connection. What the backend
+    /// knows of its own agents is filled in from its own records
+    /// ([`for_person`]).
+    pub fn as_person(&mut self, command: &Command, now_ms: i64) -> Result<Reply, LinkRefusal> {
+        let organization = self.host.organization().clone();
+        let commands =
+            for_person(&*self.home, &organization, command).map_err(LinkRefusal::Home)?;
+        let caller = self.caller(now_ms);
+        let mut reply = Reply::Done;
+        for command in &commands {
+            reply = self
+                .host
+                .run(self.policy, &caller, command)
+                .map_err(LinkRefusal::Host)?;
+        }
+        Ok(reply)
+    }
+
     /// Sends a command of one of the backend's agents.
     pub fn as_agent(
         &mut self,
@@ -64,8 +87,9 @@ impl Link<'_> {
         now_ms: i64,
     ) -> Result<Reply, LinkRefusal> {
         let caller = self.agent_caller(agent, now_ms)?;
+        let command = outgoing(command).map_err(LinkRefusal::Home)?;
         self.host
-            .run(self.policy, &caller, command)
+            .run(self.policy, &caller, &command)
             .map_err(LinkRefusal::Host)
     }
 
@@ -116,19 +140,42 @@ impl Link<'_> {
                 }
                 Receipt::Held { changes } => {
                     self.home.apply(changes);
-                    Settlement::Taken
+                    Settlement::Held
                 }
-                Receipt::Duplicate => Settlement::Taken,
+                // The host sends again what it has no word of. It is told
+                // what is so now.
+                Receipt::Duplicate { settlement } => settlement,
                 Receipt::Refused(_) => Settlement::Refused,
             };
             let settle = Command::Settle {
                 delivery: deliver.delivery.id.clone(),
                 settlement,
             };
-            // A settlement the host refuses leaves the delivery pending, and
-            // it is carried again next time.
+            // A settlement the host never hears leaves the delivery pending,
+            // and it is carried again next time. One that the host withdrew
+            // meanwhile is not: whatever carries settlements says this one
+            // again until it is heard.
             let _ = self.host.run(self.policy, &self.caller(now_ms), &settle);
         }
         inbox
+    }
+
+    /// Tells the host what became of its deliveries that waited at this
+    /// backend, once a turn's end or an agent's exit moved them: taken, or
+    /// dropped. A backend does this each time it brings an agent's turn
+    /// record in step.
+    pub fn report(&mut self, moved: &Moved, now_ms: i64) {
+        for settled in &moved.settled {
+            if &settled.organization != self.host.organization() {
+                continue;
+            }
+            let settle = Command::Settle {
+                delivery: settled.delivery.clone(),
+                settlement: settled.settlement,
+            };
+            // As with a first settlement: one the host refuses is not lost
+            // to it, since the host still holds the delivery as it was.
+            let _ = self.host.run(self.policy, &self.caller(now_ms), &settle);
+        }
     }
 }

@@ -250,6 +250,20 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
+/** What the pane says while its replacement session is being made. */
+function observeHealthDuringRecovery(healthId: string) {
+	let observed: ReturnType<typeof getHmuxPaneHealth>;
+	const { getMockImplementation } = mocks.executeUnavailableRecovery;
+	const replace = getMockImplementation.call(mocks.executeUnavailableRecovery);
+	mocks.executeUnavailableRecovery.mockImplementationOnce(
+		async (...args: unknown[]) => {
+			observed = getHmuxPaneHealth(healthId);
+			return replace?.(...args);
+		},
+	);
+	return () => observed;
+}
+
 describe("automatic managed rehost service", () => {
 	it.each(["pane-current", "agent:previous"])(
 		"rehosts only the observed idle Agent in %s after the existing dwell",
@@ -397,7 +411,9 @@ describe("automatic managed rehost service", () => {
 					},
 				},
 			});
-			clearHmuxPaneHealth(`desktop-1:${panelId}`);
+			const healthId = `desktop-1:${panelId}`;
+			clearHmuxPaneHealth(healthId);
+			const duringRecovery = observeHealthDuringRecovery(healthId);
 			if (socketOwnerAbsent)
 				mocks.inspectSessionsExact.mockResolvedValue([
 					{
@@ -433,9 +449,12 @@ describe("automatic managed rehost service", () => {
 			expect(
 				emitCallsFor(mocks.emit, MANAGED_AGENT_REHOSTED_EVENT),
 			).toHaveLength(1);
-			expect(getHmuxPaneHealth(`desktop-1:${panelId}`)?.state).toBe(
-				"recovering",
-			);
+			expect(duringRecovery()).toMatchObject({
+				state: "recovering",
+				reason: "automatic_reboot_recovery",
+			});
+			// This pane has no terminal attached, so no frame would end it.
+			expect(getHmuxPaneHealth(healthId)).toBeUndefined();
 		},
 	);
 
@@ -471,6 +490,7 @@ describe("automatic managed rehost service", () => {
 			}),
 		);
 		clearHmuxPaneHealth(healthId);
+		const duringRecovery = observeHealthDuringRecovery(healthId);
 		const dispose = installAutomaticManagedRehostService();
 		try {
 			await vi.advanceTimersByTimeAsync(2_300);
@@ -509,7 +529,11 @@ describe("automatic managed rehost service", () => {
 			expect(useStore.getState().agents[0].sessionId).toBe(
 				"session-after-reboot",
 			);
-			expect(getHmuxPaneHealth(healthId)?.state).toBe("recovering");
+			expect(duringRecovery()).toMatchObject({
+				state: "recovering",
+				reason: "restore_all",
+			});
+			expect(getHmuxPaneHealth(healthId)).toBeUndefined();
 			expect(getRestoreAllState()).toMatchObject({
 				phase: "report",
 				restored: [{ agentId: "agent-reboot", name: "reboot-pane" }],
@@ -634,7 +658,7 @@ describe("automatic managed rehost service", () => {
 	);
 
 	it.each(["rejected", "deferred"])(
-		"keeps completed replacement recovering when synchronization is %s, then reconciles without replacing again",
+		"does not call a completed replacement failed when synchronization is %s, then reconciles without replacing again",
 		async (outcome) => {
 			const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
 			if (outcome === "rejected") {
@@ -648,9 +672,9 @@ describe("automatic managed rehost service", () => {
 			try {
 				await vi.advanceTimersByTimeAsync(2_300);
 				expect(mocks.executeUnavailableRecovery).toHaveBeenCalledOnce();
-				expect(getHmuxPaneHealth("desktop-1:agent:agent-reboot")?.state).toBe(
-					"recovering",
-				);
+				expect(
+					getHmuxPaneHealth("desktop-1:agent:agent-reboot"),
+				).toBeUndefined();
 				expect(emitCallsFor(mocks.emit, MANAGED_AGENT_REHOSTED_EVENT)).toEqual(
 					[],
 				);
@@ -700,7 +724,7 @@ describe("automatic managed rehost service", () => {
 			try {
 				await vi.advanceTimersByTimeAsync(2_300);
 				expect(getHmuxPaneHealth("desktop-1:agent:agent-reboot")?.state).toBe(
-					liveFrame ? "live" : "recovering",
+					liveFrame ? "live" : undefined,
 				);
 				expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
 				expect(emitCallsFor(mocks.emit, MANAGED_AGENT_REHOSTED_EVENT)).toEqual(

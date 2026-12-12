@@ -61,7 +61,10 @@ beforeEach(() => {
 	setLang("en");
 	useStore.setState({ accounts: [], terminalFontSize: 10 });
 	mocks.usage.mockResolvedValue(null);
-	mocks.accounts.mockResolvedValue([{ id: "work", name: "Team Work" }]);
+	mocks.accounts.mockResolvedValue({
+		choices: [{ id: "work", name: "Team Work" }],
+		choiceOf: (id: string) => id,
+	});
 	mocks.switchAccount.mockResolvedValue({
 		interactionProfile: "structured_protocol",
 		interactionSessionId: "replacement",
@@ -168,6 +171,25 @@ it("offers account switching without an IDE pane and sends retained input only o
 	expect(mocks.session.send).not.toHaveBeenCalled();
 	fireEvent.click(screen.getByRole("button", { name: "Resend last message" }));
 	expect(mocks.session.send).toHaveBeenCalledWith("Retained request");
+});
+it("marks and keeps the conversation's login when it runs on another ID of it", async () => {
+	// The CLI and the app registered one folder: one login, two IDs.
+	mocks.session.page!.binding.executionProfile = {
+		kind: "credential_reference",
+		reference_id: "claude-work",
+		credential_generation: "generation-work",
+	};
+	mocks.accounts.mockResolvedValue({
+		choices: [{ id: "work", name: "Team Work" }],
+		choiceOf: (id: string) => (id === "claude-work" ? "work" : id),
+	});
+	render(<SharedAgentConversation target={target} />);
+	fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
+	const choice = await screen.findByRole("menuitem", { name: /Team Work/ });
+	expect(choice.querySelector(".text-status-run")).not.toBeNull();
+	fireEvent.click(choice);
+	await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+	expect(mocks.switchAccount).not.toHaveBeenCalled();
 });
 it("keeps the failure and conversation after a refused switch", async () => {
 	mocks.switchAccount.mockRejectedValue(

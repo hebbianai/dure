@@ -9,6 +9,11 @@ import { Sidebar } from "@/components/sidebar/Sidebar";
 import { BriefToasts, Toaster } from "@/components/Toaster";
 import { WorkspaceTitleBar } from "@/components/workspace/WindowTitleBar";
 import { WorkspaceDeck } from "@/components/workspace/WorkspaceDeck";
+import {
+  TeamChannelsMainArea,
+  TeamFlowsDialogsHost,
+} from "@/components/team/flows/TeamFlowsEntry";
+import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
 import { WorkMain } from "@/components/work/WorkMain";
 import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
@@ -86,7 +91,12 @@ import { useHubSidebarLayout } from "@/components/hub/useHubSidebarLayout";
 import { useHubStartAgent } from "@/components/hub/useHubStartAgent";
 import { useHubSessionAccount } from "@/components/hub/useHubSessionAccount";
 import { useHubAgentSetting } from "@/components/hub/useHubAgentSetting";
-import { hubPublishLaunchOffer, hubSetSidebarLayout } from "@/lib/ipc/system";
+import { publishHubAlertRules } from "@/lib/hub/alertRules";
+import {
+  hubPublishAlertRules,
+  hubPublishLaunchOffer,
+  hubSetSidebarLayout,
+} from "@/lib/ipc/system";
 
 function useBackendCompatibility() {
   // 일회성 검사가 아니라 주기 감시 — dev에선 프론트만 리로드되어 skew가
@@ -152,7 +162,11 @@ export default function App() {
   const activeSpaceId = useStore((s) => s.activeSpaceId);
   const activeVisible = visibleActiveDesktopId(spaces, activeSpaceId);
   const sidebarOpen = useWindowSidebarStore((state) => state.open);
-  const mainView = useWindowMainView();
+  const storedMainView = useWindowMainView();
+  // Channels is the main view only while the team space shows.
+  const channelsShown = useChannelsTabShown();
+  const mainView =
+    storedMainView === "channels" && !channelsShown ? "spaces" : storedMainView;
   // 언어: 모듈 전역에 반영하고 루트 key 리마운트로 전체 UI에 전파.
   // bare-root 창들도 같은 훅을 써야 한다 — 창마다 i18n 전역이 별개다.
   const lang = useAppLanguage();
@@ -165,6 +179,11 @@ export default function App() {
   // 접어 둔 채로 세션을 옮긴 사람의 폰이 옛 묶음을 계속 보게 되기 때문이다.
   useHubSidebarLayout(hubSetSidebarLayout);
   useHubLaunchOffer(hubPublishLaunchOffer);
+  // The alert rule the backend's hub follows while the app is closed.
+  useEffect(
+    () => (isMainWindow() ? publishHubAlertRules(hubPublishAlertRules) : undefined),
+    [],
+  );
   useHubStartAgent();
   useHubSessionAccount();
   useHubAgentSetting();
@@ -463,9 +482,10 @@ export default function App() {
               <WorkspaceDeck
                 spaces={spaces}
                 activeSpaceId={activeVisible}
-                occluded={mainView === "work"}
+                occluded={mainView === "work" || mainView === "channels"}
               />
               {mainView === "work" && <WorkMain />}
+              {mainView === "channels" && <TeamChannelsMainArea />}
               {/* Brief toasts centre on the workspace, not the window. */}
               <BriefToasts className="absolute inset-x-0 bottom-4" />
             </main>
@@ -473,6 +493,7 @@ export default function App() {
         </div>
       </div>
       <AgentRemovalDialogHost />
+      <TeamFlowsDialogsHost />
       <SshRegistrationDialog />
       <LazyNativeSearchDialog />
       <LazyQuickDispatchOverlay />

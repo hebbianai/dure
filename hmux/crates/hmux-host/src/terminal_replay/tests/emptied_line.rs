@@ -3,9 +3,8 @@
 //! that is not the line, or moved by a resize (#1385). The screens are
 //! Claude Code 2.1.337's in a real Hmux Host.
 use super::super::line_reading::{COUNTED_TEXT_GONE, LINE_SETTLE};
+use super::line_steps::{assert_released, draws, holds_a_message, ticks_for, ticks_from, types};
 use super::*;
-
-const MESSAGE: &[u8] = b"Dure inbox message: 0123";
 
 /// Claude's screen, `columns` wide and `rows` high: its input box holding
 /// `lines` above the status row, with the cursor after the last of them.
@@ -51,19 +50,6 @@ fn after_a_turn() -> TerminalReplay {
     replay
 }
 
-fn draws(replay: &mut TerminalReplay, screen: &[u8]) {
-    replay.ingest_output(screen).unwrap();
-}
-
-fn types(replay: &mut TerminalReplay, text: &str) {
-    replay
-        .record_controller_draft_edit(
-            ControllerDraftEdit::inserted(text),
-            ProgramStatusRead::Unsettled,
-        )
-        .unwrap();
-}
-
 /// An arrow, Page Up or another key whose effect the Host cannot count.
 fn presses_uncounted_key(replay: &mut TerminalReplay) {
     replay
@@ -72,52 +58,6 @@ fn presses_uncounted_key(replay: &mut TerminalReplay) {
             ProgramStatusRead::Unsettled,
         )
         .unwrap();
-}
-
-fn holds_a_message(replay: &mut TerminalReplay) {
-    replay
-        .hold_agent_prompt(AgentPromptKey::of(MESSAGE), 1_000)
-        .unwrap()
-        .expect("the unsent input holds the message");
-}
-
-/// The Host's periodic ticks over the next `duration`; what the last one
-/// that published says.
-fn ticks_for(
-    replay: &mut TerminalReplay,
-    duration: Duration,
-) -> Option<AgentRuntimeStateProjection> {
-    ticks_from(replay, Instant::now(), duration)
-}
-
-/// `ticks_for`, from `start`.
-fn ticks_from(
-    replay: &mut TerminalReplay,
-    start: Instant,
-    duration: Duration,
-) -> Option<AgentRuntimeStateProjection> {
-    let interval = Duration::from_millis(750);
-    let mut published = None;
-    let mut elapsed = Duration::ZERO;
-    while elapsed <= duration {
-        let projection = replay.expire_agent_runtime_state(start + elapsed).unwrap();
-        published = projection.or(published);
-        elapsed += interval;
-    }
-    published
-}
-
-fn assert_released(replay: &TerminalReplay, published: Option<AgentRuntimeStateProjection>) {
-    assert_eq!(
-        published.expect("the release is published").held_prompts,
-        None
-    );
-    assert!(!replay.has_unsubmitted_controller_draft());
-    assert!(!replay.has_pending_controller_input());
-    assert_eq!(
-        replay.agent_prompt_admission(&existing_conversation_prompt_target()),
-        AgentPromptAdmission::Eligible
-    );
 }
 
 #[test]

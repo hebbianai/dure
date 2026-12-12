@@ -41,6 +41,7 @@ export function InlineConfirmRow({
 	return (
 		<div
 			role="alertdialog"
+			data-slot="inline-confirm"
 			aria-label={question}
 			className={cn(
 				"flex min-w-0 items-center gap-2 rounded-md bg-glass-tint px-3 py-1.5",

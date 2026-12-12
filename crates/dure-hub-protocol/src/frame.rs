@@ -36,6 +36,11 @@ pub enum FrameError {
     /// 않은 상대에게 아무 말도 하지 않고 끊는다. 그러니 이것은 흔히 **거절**의
     /// 모양이고, 네트워크 문제와 같은 문장으로 보고하면 사용자를 와이파이를
     /// 보러 보낸다 — 또는 그 반대로, 잠깐 끊긴 사람에게 재페어링을 시킨다.
+    ///
+    /// Over TLS a clean close is `close_notify`. The hub sends it for a device
+    /// token only when it removed that token and the phone's greeting asked
+    /// (`HubHello::removal_notice`), and for a one-time code it refuses
+    /// (`redemption.rs`). A session that merely ends is [`Self::Truncated`].
     Closed,
     /// 기다리다 마감을 넘겼다. 상대는 아직 살아 있을 수 있다.
     TimedOut,
@@ -72,6 +77,12 @@ impl std::error::Error for FrameError {}
 /// 만들어 보내게 되고, 그 실패는 받는 쪽 로그에만 남는다.
 pub fn encode<T: Serialize>(value: &T, limit: usize) -> Result<Vec<u8>, FrameError> {
     let body = serde_json::to_vec(value).map_err(|_| FrameError::Malformed("직렬화 실패"))?;
+    encode_bytes(&body, limit)
+}
+
+/// Put bytes another contract wrote into the envelope, exactly as they are.
+/// [`read_bytes`] gives the same bytes back.
+pub fn encode_bytes(body: &[u8], limit: usize) -> Result<Vec<u8>, FrameError> {
     if body.is_empty() || body.len() > limit {
         return Err(FrameError::OutOfRange {
             length: body.len(),
@@ -87,7 +98,7 @@ pub fn encode<T: Serialize>(value: &T, limit: usize) -> Result<Vec<u8>, FrameErr
     })?;
     let mut framed = Vec::with_capacity(4 + body.len());
     framed.extend_from_slice(&length.to_be_bytes());
-    framed.extend_from_slice(&body);
+    framed.extend_from_slice(body);
     Ok(framed)
 }
 

@@ -47,6 +47,7 @@ const mocks = vi.hoisted(() => ({
 	ensureProjectForPath: vi.fn(),
 	beginManagedRuntimeEnsure: vi.fn(),
 	prepareRemoteAccountLogin: vi.fn(),
+	registeredAccountSync: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -120,6 +121,10 @@ vi.mock("@/lib/agents/remoteAccountOverlay", async (original) => ({
 vi.mock("@/lib/agents/agentInstalls", async (original) => ({
 	...(await original<typeof import("@/lib/agents/agentInstalls")>()),
 	useAvailableProviders: () => ["claude", "codex"],
+}));
+// The registry read is its own module's subject; these tests count requests.
+vi.mock("@/lib/agents/registeredAccountSync", () => ({
+	useRegisteredAccountSync: mocks.registeredAccountSync,
 }));
 
 import { AddAgentBody } from "@/components/agents/addAgent/AddAgentBody";
@@ -1550,6 +1555,12 @@ describe("고급 · 워크트리 위치", () => {
 });
 
 describe("고급 · 자격 증명", () => {
+	it("offers the logins registered from the CLI by reading the registry when it opens", async () => {
+		renderBody();
+		await screen.findByRole("button", { name: /고급/ });
+		expect(mocks.registeredAccountSync).toHaveBeenCalledWith();
+	});
+
 	it("고른 계정을 재개 가능한 생성 요청에 고정한다", async () => {
 		renderBody();
 		fireEvent.click(await screen.findByRole("button", { name: /고급/ }));

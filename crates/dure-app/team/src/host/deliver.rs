@@ -7,7 +7,7 @@ use super::{Change, Host};
 use crate::conversation::{Delivery, DeliveryState};
 use crate::id::OrgId;
 use crate::names::action;
-use crate::policy::Context;
+use crate::policy::{Attested, Context};
 
 /// What a host tells an agent's home: one message for one of its agents.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -21,7 +21,8 @@ pub struct Deliver {
 pub enum Dispatch {
     Send(Deliver),
     /// The sender or the agent lost their place since the message was
-    /// posted: nothing is sent, and the delivery is closed.
+    /// posted, or the message was deleted or swept away: nothing is sent,
+    /// and the delivery is closed.
     Cancel(Change),
 }
 
@@ -31,26 +32,29 @@ pub enum Dispatch {
 pub fn dispatch(host: &Host<'_>, delivery: &Delivery, now_ms: i64) -> Dispatch {
     let context = Context {
         now_ms,
-        attested: false,
+        attested: Attested::No,
     };
     let place = host.conversation_ref(&delivery.conversation);
     // The sender as it was when it sent, and the agent under the agents
     // that manage it now: unseating a manager closes what is below it.
     let reaching = host.sent_as(&delivery.sender);
     let recipient = host.standing(&delivery.principal);
-    let still_reaches = host.allows(
-        &reaching,
-        action::of(action::MENTION_AGENT),
-        &place,
-        &context,
-    );
+    // A person is asked about on any device of theirs: the delivery does
+    // not say which one they wrote from.
+    let still_reaches = host.allows_anywhere(&reaching, action::MENTION_AGENT, &place, now_ms);
     let still_seated = host.allows(
         &recipient,
         action::of(action::CONVERSATION_READ),
         &place,
         &context,
     );
-    if still_reaches && still_seated {
+    // A message deleted or swept away before it was delivered is not
+    // delivered: its text is no longer anyone's to read.
+    let still_there = host
+        .facts
+        .message(&delivery.conversation, delivery.seq)
+        .is_some_and(|message| message.deleted_at_ms.is_none());
+    if still_reaches && still_seated && still_there {
         Dispatch::Send(Deliver {
             organization: host.organization.clone(),
             delivery: delivery.clone(),

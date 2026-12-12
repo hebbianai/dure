@@ -44,4 +44,72 @@ describe("accountProfilesStoreSlice", () => {
 		expect("claude" in host.state.activeAccounts).toBe(false);
 	});
 
+	it("keeps one entry per login directory", () => {
+		const host = harness();
+		const first = host.state.addAccount({
+			provider: "claude",
+			name: "work",
+			dir: "/root/accounts/claude-work",
+		});
+		const again = host.state.addAccount({
+			provider: "claude",
+			name: "Work",
+			dir: "/root/accounts/claude-work",
+		});
+		// The legacy root reaches the same folder under another path.
+		const legacy = host.state.addAccount({
+			provider: "claude",
+			name: "work",
+			dir: "/legacy-root/accounts/claude-work/",
+		});
+		expect(again).toBe(first);
+		expect(legacy).toBe(first);
+		expect(host.state.accounts).toEqual([first]);
+		// Another provider's folder of that name is another login.
+		host.state.addAccount({
+			provider: "codex",
+			name: "work",
+			dir: "/root/accounts/claude-work",
+		});
+		expect(host.state.accounts).toHaveLength(2);
+	});
+
+	it("adds the registry's logins the list lacks, once", () => {
+		const host = harness();
+		const registry = {
+			providerId: "claude" as const,
+			profiles: [
+				{
+					schemaVersion: 1 as const,
+					providerId: "claude",
+					referenceId: "claude-cli",
+					credentialGeneration: "generation-cli",
+				},
+			],
+			policy: null,
+			accountsRoot: "/root/accounts",
+		};
+		host.state.addRegisteredLogins(registry);
+		const listed = host.state.accounts;
+		expect(listed).toEqual([
+			{
+				id: "claude-cli",
+				provider: "claude",
+				name: "cli",
+				dir: "/root/accounts/claude-cli",
+			},
+		]);
+		host.state.addRegisteredLogins(registry);
+		// Nothing new leaves the list itself untouched.
+		expect(host.state.accounts).toBe(listed);
+		// Adding the same directory in the app returns the listed login.
+		expect(
+			host.state.addAccount({
+				provider: "claude",
+				name: "cli",
+				dir: "/root/accounts/claude-cli",
+			}).id,
+		).toBe("claude-cli");
+		expect(host.state.accounts).toHaveLength(1);
+	});
 });

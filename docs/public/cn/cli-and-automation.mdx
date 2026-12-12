@@ -152,7 +152,7 @@ dure schedule runs daily-review
 3. 在你的计算机上，用应用中的 SSH 主机 ID 运行 `dure profiles add <ID> --host <HOST>`，再用 `dure profiles test <ID>` 检查。
 4. 对要在该后端使用的每个项目，运行 `dure projects register <project-id> --path <主机上的绝对路径> --backend <ID>` 进行注册。
 
-要在已在应用中注册为 SSH 主机的 Linux 计算机（x86_64 或 ARM64，64 位用户空间，glibc 2.34 或更高版本，例如 Ubuntu 22.04 或 Debian 12）上设置后端，请在你的计算机上运行 `dure backend install <ID> --host <HOST>`。它先在不改动主机的情况下读取主机信息，并拒绝无法设置的主机：其他系统、musl 或更旧的 glibc、32 位用户空间、主目录可用空间不足，或比你的版本更新的 Dure 版本（加上 `--allow-downgrade` 仍会安装你的版本）。它安装你的计算机正在运行的 Dure 版本：下载该版本的 Linux 安装包，用版本记录的摘要和 Dure 的发布签名进行校验，无需 root 即可把 Dure CLI 安装到主机用户的主目录并启动其后端。如果新后端没有启动，它会恢复主机上原有的 Dure 命令。随后它像 `dure profiles add` 一样添加后端配置 `<ID>`，在主机上下载 Claude 聊天运行时，并列出那里尚未就绪的内容以及要运行的命令。终端会话 Run 仍需要该主机上有 Dure 应用；聊天 Run 不需要。在主机上，如果下载 Claude 聊天运行时那一步失败，`dure backend prepare` 会重新下载，`dure doctor` 会显示缺少的内容。
+要在已在应用中注册为 SSH 主机的 Linux 计算机（x86_64 或 ARM64，64 位用户空间，glibc 2.34 或更高版本，例如 Ubuntu 22.04 或 Debian 12）上设置后端，请在你的计算机上运行 `dure backend install <ID> --host <HOST>`。它先在不改动主机的情况下读取主机信息，并拒绝无法设置的主机：其他系统、musl 或更旧的 glibc、32 位用户空间、主目录可用空间不足，或比你的版本更新的 Dure 版本（加上 `--allow-downgrade` 仍会安装你的版本）。它安装你的计算机正在运行的 Dure 版本：下载该版本的 Linux 安装包，用版本记录的摘要和 Dure 的发布签名进行校验，无需 root 即可把 Dure CLI 安装到主机用户的主目录并启动其后端。如果新后端没有启动，它会恢复主机上原有的 Dure 命令。在运行 systemd 的主机上，主机重启后后端也会自动启动，无需任何人登录。有些主机只允许管理员开启这一功能；此时命令会说明这一点，在主机上运行 `sudo loginctl enable-linger $USER` 即可开启。随后它像 `dure profiles add` 一样添加后端配置 `<ID>`，在主机上下载 Claude 聊天运行时，并列出那里尚未就绪的内容以及要运行的命令。终端会话 Run 仍需要该主机上有 Dure 应用；聊天 Run 不需要。在主机上，如果下载 Claude 聊天运行时那一步失败，`dure backend prepare` 会重新下载，`dure doctor` 会显示缺少的内容。
 
 ## 选择远程后端
 

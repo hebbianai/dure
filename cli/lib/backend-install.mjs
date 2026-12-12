@@ -1,6 +1,7 @@
 import { createReadStream, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BOOT_SERVICE_ID } from "./backend-boot-service.mjs";
 import {
   HOST_FACTS_SCRIPT,
   HOST_INSTALL_COMMAND,
@@ -37,8 +38,9 @@ import {
 // 3. Install it the way a source install does (`dure install --global`, then
 //    `dure backend activate`), keeping the global commands it replaces. If
 //    that fails, or the backend now running is not this build, put them back.
-// 4. Pin the profile; only then prefetch the Claude chat runtime and ask the
-//    host's `dure doctor` what is not ready yet, which cannot fail the install.
+// 4. Pin the profile; only then set the host up to start the backend when it
+//    boots, prefetch the Claude chat runtime and ask the host's `dure doctor`
+//    what is not ready yet, which cannot fail the install.
 //
 // Running it again installs this CLI's release again, which is how an
 // app-less host follows an update.
@@ -245,11 +247,15 @@ function readinessLines({ checked, missing, incomplete }, hostId) {
   if (!checked) {
     return [
       `The backend is installed, but checking what ${hostId} still misses did not finish (${incomplete}).`,
-      "  Run dure backend prepare and dure doctor there.",
+      "  Run dure backend install again to finish.",
     ];
   }
-  if (missing.length === 0) return [`${hostId} is ready.`];
+  const boots = missing.some((item) => item.id === BOOT_SERVICE_ID)
+    ? []
+    : [`${hostId} starts its backend again when it restarts.`];
+  if (missing.length === 0) return [...boots, `${hostId} is ready.`];
   return [
+    ...boots,
     `Not ready yet on ${hostId} (run the commands there):`,
     ...missing.map((item) => `  ✗ ${item.label} — ${item.guidance ?? item.fixCommand ?? item.state}`),
   ];

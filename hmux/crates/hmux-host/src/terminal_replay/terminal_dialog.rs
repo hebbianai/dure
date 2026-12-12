@@ -39,7 +39,7 @@ pub(super) const TERMINAL_DIALOG_GRACE: Duration = Duration::from_secs(3);
 /// "Login successful. Press Enter to continue"), which its program status
 /// does not report as a dialog. Any newer report of a sign-in opens it,
 /// whether it ends the gate the provider was stopped at or a person ran the
-/// sign-in themselves (Claude Code's `/login`). Like `provider_prompt_open`,
+/// sign-in themselves (Claude Code's `/login`). Like `ProviderPrompt`,
 /// only its episode's idle reports keep it; any other report, a completed
 /// turn included, means the provider moved past it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "unopenedDesktop": "열리지 않은 에이전트",
+  "kept": {
+    "placements": {
+      "session-open": {
+        "desktop": "Workspace",
+        "project": "dure",
+        "title": "Open lead",
+        "order": 0,
+        "presentation": { "kind": "agent", "agentId": "agent-open" }
+      }
+    },
+    "desktop_order": ["Workspace"]
+  },
+  "unplaced": [
+    {
+      "key": "session-started-closed",
+      "agentId": "agent-terminal",
+      "title": "Fix the build",
+      "project": "dure",
+      "provider": "claude",
+      "managerAgentId": "agent-open"
+    },
+    {
+      "key": "agent-chat",
+      "agentId": "agent-chat",
+      "title": "Plan the release",
+      "project": "dure",
+      "provider": "codex"
+    }
+  ],
+  "catalogLayout": {
+    "placements": {
+      "session-open": { "desktop": "Workspace", "project": "dure", "order": 0 },
+      "session-started-closed": { "desktop": "열리지 않은 에이전트", "project": "dure", "order": 0 },
+      "agent-chat": { "desktop": "열리지 않은 에이전트", "project": "dure", "order": 1 }
+    },
+    "desktop_order": ["Workspace", "열리지 않은 에이전트"]
+  },
+  "rows": [
+    { "key": "session-open", "kind": "terminal" },
+    { "key": "session-started-closed", "kind": "terminal" },
+    { "key": "agent-chat", "kind": "chat" }
+  ]
+}

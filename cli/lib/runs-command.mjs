@@ -117,7 +117,9 @@ Chat/Terminal mode for Claude and Codex, on local and SSH backends, without an a
 A closed, stopped Agent restarts with the selected account and its retained conversation.
 The preview's source is running or stopped. A running Agent's provider process
 restarts: background work it started (shells, subagents or workflows) ends with it
-and is not resumed, so let that work finish before you apply.
+and is not resumed, so let that work finish before you apply. Naming the account ID
+and sign-in a running Agent already uses is unchanged: nothing restarts; resume a
+stopped provider with resume --confirm-restart.
 If a local Terminal provider exits as it starts on the new account, --confirm-restart
 restarts that conversation once through the same recovery as resume --confirm-restart.
 If the provider does not start on the new account and the switch reports
@@ -188,6 +190,17 @@ export function parseRunsOptions(args) {
 }
 
 const PARENT_OPTIONS = new Set(["parent", "no-parent", "run-parent", "backend", "json"]);
+
+/** Retry the same action with one exact Agent ID. Execution flags are left
+ * out so the retry previews first and returns its own exact Apply command. */
+function exactRunRetry({ action, agentId, opts, backendId }) {
+  return ["runs", action, agentId,
+    ...(["notify", "recovery"].includes(action) ? opts.rest.slice(2) : []),
+    ...(action === "switch-account" ? ["--account", opts.account] : []),
+    ...(action === "open" ? ["--space", opts.space] : []),
+    ...(action === "move" ? ["--project", opts.project] : []),
+    "--backend", backendId];
+}
 // Actions whose optional third word sets a value.
 const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recovery: RECOVERY_SWITCHES });
 // What a person types to select one Agent or registered account: a name or ID.
@@ -253,7 +266,8 @@ export async function collectRunsCommand({
       return error ? failure(error) : { ...base, ok: true, backend: listedBackend, ...page,
         runs: page.runs.map((entry) => withSelector(registry, entry)) };
     }
-    const resolved = await resolveRunAgent({ selector, action, opts, registry, backend, requestBackend });
+    const resolved = await resolveRunAgent({ selector, registry, backend, requestBackend,
+      retry: (agentId) => exactRunRetry({ action, agentId, opts, backendId: backend.profile.id }) });
     if (resolved.error) return failure(resolved.error);
     // App-launched, resumed and imported Agents have no spawn receipt; the
     // backend runtime projection still owns their account and recovery.

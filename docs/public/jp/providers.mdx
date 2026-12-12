@@ -52,7 +52,7 @@ Beta では Claude Code、Codex、OpenCode、Pi に構造化チャットの統�
 
 アカウント切り替えでは、プロバイダープロセスの再起動と会話の再開が行われる場合があります。切り替え案内とログイン要求を確認してください。ペインの移動ではアカウントは変わりません。リモートプロジェクトでは[リモートホスト](/jp/remote-and-ssh)にも設定が必要です。
 
-ヘッドレスサーバーでは、そのホスト上でプロバイダーのCLIを使ってサインインします。`~/.dure/accounts`配下の`codex-work`のようなディレクトリを指定し、両方のフォルダーを他のユーザーから閉じてください（`chmod 700`）。そのあと`dure accounts register codex --dir codex-work --backend SERVER`を実行します。ディレクトリ名がアカウントIDになり、コマンドを再実行しても同じIDのままです。そのあと`dure accounts list --backend SERVER`で、登録済みの各ログインと、そのホストでサインインしているかどうか、使用量を確認できます。Dureはサインインを代行せず、マシン間で認証情報をコピーしません。この方法で登録したアカウントは、まだデスクトップのアカウント一覧には表示されません。正確なサインインコマンドは`dure accounts help`で確認できます。サーバーのプロバイダー既定のログインを登録なしで使うには、`dure runs switch-account RUN --account default --confirm-restart`を実行します。
+ヘッドレスサーバーでは、そのホスト上でプロバイダーのCLIを使ってサインインします。`~/.dure/accounts`配下の`codex-work`のようなディレクトリを指定し、両方のフォルダーを他のユーザーから閉じてください（`chmod 700`）。そのあと`dure accounts register codex --dir codex-work --backend SERVER`を実行します。ディレクトリ名がアカウントIDになり、コマンドを再実行しても同じIDのままです。そのあと`dure accounts list --backend SERVER`で、登録済みの各ログインと、そのホストでサインインしているかどうか、使用量を確認できます。Dureはサインインを代行せず、マシン間で認証情報をコピーしません。デスクトップアプリが動いているコンピューターのバックエンドに登録したログインは、**Settings → AI provider accounts**、新しいエージェントのダイアログ、またはエージェントのアカウントメニューを開くと、そのアプリのアカウント一覧にも加わります。別のサーバーに登録したログインは、まだ表示されません。正確なサインインコマンドは`dure accounts help`で確認できます。サーバーのプロバイダー既定のログインを登録なしで使うには、`dure runs switch-account RUN --account default --confirm-restart`を実行します。
 
 ## 使用量と上限を確認する
 
@@ -66,6 +66,6 @@ Claude と Codex の使用量コントロールは、プロバイダーが返し
 
 最近の使用量に余裕があるアカウントを優先しますが、使用量が不明または古くても許可したアカウントは試行できます。失敗や結果不明の試行は表示され、無条件に再送されません。後から届いた人の入力が優先されます。手動切り替えは引き続き利用でき、認証の失敗には対応が必要です。
 
-`dure recovery get codex --backend SERVER --json`で設定と登録済みアカウントを、`dure recovery status AGENT_ID --backend SERVER --json`で復旧結果を、`dure recovery waits --backend SERVER`でリセットを待っているエージェントを確認できます。`dure ls`の`CONTINUES`列には、待っているエージェントがいつ再開するかが表示されます。リビジョンを指定する設定変更や使用量の送信については`dure recovery help`を参照してください。コマンドは選択したサーバーに直接接続します。
+`dure recovery get codex --backend SERVER --json`で設定と登録済みアカウントを、`dure recovery status NAME --backend SERVER --json`で復旧結果を、`dure recovery waits --backend SERVER`でリセットを待っているエージェントを確認できます。`dure ls`の`CONTINUES`列には、待っているエージェントがいつ再開するかが表示されます。リビジョンを指定する設定変更や使用量の送信については`dure recovery help`を参照してください。コマンドは選択したサーバーに直接接続します。
 
 既定のプロバイダーと権限は **Settings → General** で選べます。実際のタスクに合わせて設定してください。[worktree はサンドボックスではありません](/jp/current-limits#ファイル分離と権限)。

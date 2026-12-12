@@ -23,6 +23,8 @@ describe("window role", () => {
 
 	it.each<[string, WindowRole]>([
 		["?desktop=desk-2", { kind: "desktop", desktopId: "desk-2" }],
+		// As the native app writes a full window's page (src-tauri full_window.rs).
+		["?desktop=a+b%26c%3Dd", { kind: "desktop", desktopId: "a b&c=d" }],
 		["?popout=desk-3", { kind: "popout", desktopId: "desk-3" }],
 		["?diff=agent-1", { kind: "diff", agentId: "agent-1" }],
 		["?panel=source-control", { kind: "panel", panel: "source-control" }],

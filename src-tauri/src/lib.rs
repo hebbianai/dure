@@ -7,6 +7,7 @@ mod agent_notice;
 mod agent_registry;
 mod app_channel;
 mod app_instance;
+mod app_run_record;
 mod worktree_release;
 mod app_home;
 mod app_state_snapshot;
@@ -37,6 +38,7 @@ mod existing_worktree;
 mod external_workspace;
 mod feedback_capture;
 mod files;
+mod full_window;
 mod presented_media;
 mod local_directories;
 mod ghx;
@@ -114,6 +116,10 @@ mod server;
 mod share;
 mod shell_corner;
 mod shell_words;
+// A team member device: its keys, where they are kept and what it records of
+// each organization (#1422). The device client and the team commands are its
+// callers; until they land, this surface is the library's.
+pub mod team;
 mod telemetry;
 mod traffic_lights;
 mod window_resize;
@@ -2036,6 +2042,9 @@ pub fn run() {
     // First, while this is the only thread: everything the app starts inherits
     // this environment, including the updater's relaunch.
     launch_environment::remove_terminal_scoped_variables();
+    // Room for the phone hub's links beside everything else this app opens.
+    // macOS starts an app with 256, which the hub alone can use up.
+    dure_phone_hub::open_files::raise_at_startup();
     // A retained backup copy must not claim the channel or republish shared
     // integration files from its own bundle; the installed app owns them.
     #[cfg(target_os = "macos")]
@@ -2076,6 +2085,7 @@ pub fn run() {
             return;
         }
     };
+    let mut app_run = app_run_record::AppRunRecord::begin(&app_instance.channel().control_dir);
     #[cfg(target_os = "macos")]
     migrate_legacy_app_identity_data();
     #[cfg(target_os = "macos")]
@@ -2138,11 +2148,14 @@ pub fn run() {
     let builder = dure_backend_transport::subscription::configure_window_lifecycle(builder);
     let builder = mobile_simulator::live::configure_window_lifecycle(builder);
     let builder = conv::transcript_follow::configure_window_lifecycle(builder);
+    let builder = builder.plugin(team::commands::plugin());
     let builder = presented_media::configure(builder);
+    let builder = full_window::configure(builder);
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
         mobile_simulator::live::close_window(webview.label());
         dure_agent_transcripts::follow::end_page(webview.label(), true);
+        team::commands::end_page(webview.app_handle(), webview.label());
         let retired_plugin_subscribers = webview
             .app_handle()
             .state::<plugin_issue_tracker::DureIssueTrackerState>()
@@ -2171,8 +2184,16 @@ pub fn run() {
     webview_storage::apply_dev(&mut context).expect("invalid dev WebView data-store identity");
     let app = builder
         .setup(move |app| {
+            // Tauri has built the configured windows by now.
+            full_window::main_opened(app.handle());
             #[cfg(target_os = "macos")]
-            macos_notification_center::register_app_handle(app.handle());
+            {
+                macos_notification_center::register_app_handle(app.handle());
+                let main = objc2::MainThreadMarker::new().expect("app setup runs on the main thread");
+                if let Err(error) = durable_window_exit::quit_request::observe(main) {
+                    eprintln!("[quit-request] quit requests will not name their sender: {error}");
+                }
+            }
             let notification_click_qa = notification_click_qa::bootstrap(app.handle())?;
             #[cfg(debug_assertions)]
             qa::configure_activation_policy(app.handle())?;
@@ -2206,6 +2227,14 @@ pub fn run() {
             hub::commands::hub_resume,
             hub::commands::hub_terminal_widths,
             hub::commands::hub_devices,
+            hub::commands::hub_team_space,
+            hub::team_commands::hub_team_create,
+            hub::team_commands::hub_team_delete,
+            hub::team_commands::hub_team_list,
+            hub::team_commands::hub_team_freeze,
+            hub::team_commands::hub_team_unfreeze,
+            hub::team_commands::hub_team_forgettable,
+            hub::team_commands::hub_team_forget,
             hub::commands::hub_device_revoke,
             hub::commands::hub_push_agent_notification,
             hub::commands::hub_pairing_offer,
@@ -2235,6 +2264,7 @@ pub fn run() {
             hmux_convert_session,
             app_caps,
             webview_storage::webview_storage_options,
+            full_window::open_desktop_window,
             dure_backend_transport::dure_backend_profiles,
             dure_backend_transport::dure_backend_request,
             dure_backend_transport::dure_backend_route_assert,
@@ -2296,6 +2326,7 @@ pub fn run() {
             remote_hmux::remote_hmux_initial_agent_prompt,
             hub::commands::hub_remote_git_status,
             hub::commands::hub_publish_launch_offer,
+            hub::commands::hub_publish_alert_rules,
             hub::commands::hub_start_agent_result,
             hub::commands::hub_session_account_result,
             hub::commands::hub_agent_setting_result,
@@ -2471,7 +2502,12 @@ pub fn run() {
         // Every window is already closed at `Exit`; a bounded final flush
         // blocks no UI and the worker cannot keep the process alive.
         if matches!(event, tauri::RunEvent::Exit) {
+            app_run.end(durable_exit.exit_cause());
             app.state::<telemetry::TelemetryRuntime>().shutdown();
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(event, tauri::RunEvent::Reopen { .. }) {
+            return full_window::main_rebuilt_by(app, || durable_exit.handle(app, event));
         }
         durable_exit.handle(app, event)
     });

@@ -27,12 +27,21 @@ import "./toast.css";
 
 type ToastTone = "neutral" | "destructive";
 
-export interface ToastModel {
-  readonly tone: ToastTone;
+export interface Notice {
   /** What happened, or what did not. */
   readonly title: string;
-  /** A second line — which machine, what to look at. Optional. */
+  /** A second, muted line — which machine, what to look at, the code support
+   * asks for. Optional. */
   readonly detail?: string;
+}
+
+export interface ToastModel extends Notice {
+  readonly tone: ToastTone;
+}
+
+/** A plain sentence is a notice with one line. */
+export function asNotice(notice: string | Notice): Notice {
+  return typeof notice === "string" ? { title: notice } : notice;
 }
 
 export function renderToast(
