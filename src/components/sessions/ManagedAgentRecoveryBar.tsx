@@ -1,5 +1,6 @@
 import { Play, RefreshCw, SquareTerminal, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { StatusCardMessage } from "@/components/common/StatusCardMessage";
 import { useManagedAgentRecoveryBarState } from "@/components/sessions/useManagedAgentRecoveryBarState";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -24,6 +25,7 @@ import {
 	hmuxPaneConversationId,
 } from "@/lib/terminal/terminalBinding";
 import { showToast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 import { invokePaneAction } from "@/lib/workspace/pane/paneActionRegistry";
 
 interface RecoveryFailure {
@@ -33,6 +35,14 @@ interface RecoveryFailure {
 function recoveryFailure(error: unknown): RecoveryFailure {
 	return { message: error instanceof Error ? error.message : String(error) };
 }
+
+const PLACEMENT = {
+	// A fixed element on the opaque pane, not an overlay above it — the pane's
+	// own face plus a hairline, no blur.
+	pane: "absolute inset-x-0 bottom-0 z-20 max-h-[50%] overflow-y-auto border-t border-glass-hairline bg-glass-pane py-2",
+	// The card is what scrolls, and it has its own insets.
+	card: "",
+} as const;
 
 export function ManagedAgentRecoveryBar({
 	agentId,
@@ -46,6 +56,7 @@ export function ManagedAgentRecoveryBar({
 	onAvailabilityChange,
 	forceConversationSelection = false,
 	onDismissSelection,
+	placement = "pane",
 	fallback = null,
 }: {
 	agentId: string;
@@ -62,6 +73,9 @@ export function ManagedAgentRecoveryBar({
 	forceConversationSelection?: boolean;
 	/** Withdraws that request, the only reason the panel covers a live pane. */
 	onDismissSelection?(): void;
+	/** Docked over the pane's lower edge, or a part of its status card. */
+	placement?: keyof typeof PLACEMENT;
+	/** What shows while this has nothing to offer. */
 	fallback?: ReactNode;
 }) {
 	const { agent, metadata, paneHealth, activity, accounts, conversationPeers } =
@@ -237,7 +251,6 @@ export function ManagedAgentRecoveryBar({
 		});
 	};
 
-	if (rehosting) return null;
 	if (!agent || !binding || !visible) return fallback;
 	const conversationId =
 		selectedConversationId ||
@@ -253,30 +266,40 @@ export function ManagedAgentRecoveryBar({
 		</div>
 	) : null;
 
+	const reconnectingText = t("sessions.recovery.reconnecting");
+	const refreshButton = (
+		<Button
+			size="xs"
+			variant="outline"
+			title={
+				refreshConversationId
+					? t("workspace.refresh.description")
+					: t("workspace.refresh.identityUnavailable")
+			}
+			disabled={actionDisabled || !refreshConversationId}
+			onClick={() => void refreshHost()}
+		>
+			<RefreshCw className="size-3" /> {t("common.refresh")}
+		</Button>
+	);
+	if (placement === "card" && reconnectingNotice) {
+		return (
+			<StatusCardMessage text={reconnectingText} actions={refreshButton}>
+				{failureNotice}
+			</StatusCardMessage>
+		);
+	}
+
 	return (
-		// A fixed element on the opaque pane, not an overlay above it — the
-		// pane's own face plus a hairline, no blur.
-		<div className="@container/managed-recovery absolute inset-x-0 bottom-0 z-20 max-h-[50%] overflow-y-auto border-t border-glass-hairline bg-glass-pane px-3 py-2">
+		<div className={cn("@container/managed-recovery px-3", PLACEMENT[placement])}>
 			<div className="flex flex-col gap-2">
 				{reconnectingNotice && (
 					<div className="flex flex-col gap-1 text-xs">
 						<div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
 							<span role="status" className="min-w-0 flex-1 text-muted-foreground">
-								{t("sessions.recovery.reconnecting")}
+								{reconnectingText}
 							</span>
-							<Button
-								size="xs"
-								variant="outline"
-								title={
-									refreshConversationId
-										? t("workspace.refresh.description")
-										: t("workspace.refresh.identityUnavailable")
-								}
-								disabled={actionDisabled || !refreshConversationId}
-								onClick={() => void refreshHost()}
-							>
-								<RefreshCw className="size-3" /> {t("common.refresh")}
-							</Button>
+							{refreshButton}
 						</div>
 						{failureNotice}
 					</div>

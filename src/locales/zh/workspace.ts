@@ -136,6 +136,7 @@ export const workspace: Record<string, string> = {
 	"workspace.window.keepOnTop": "保持在最前",
 	"workspace.statusCard.enlargeForTerminal": "将此窗格调大即可查看其终端",
 	"workspace.statusCard.enlargeForConversation": "将此窗格调大即可查看其对话",
+	"workspace.statusCard.sessionEnded": "会话已结束，对话安然无恙。",
 	"workspace.desktopClose.terminatesSessions": "将终止 {n} 个普通终端 / SSH 会话，已注册的代理会话将被保留。",
 	"workspace.desktopClose.terminateFailed": "部分会话无法终止，因此保留了该桌面。\n{error}",
 	"workspace.rehost.failed": "重新托管失败：{error}",

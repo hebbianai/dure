@@ -12,6 +12,9 @@ export interface HmuxPaneHealthPresentation {
 	readonly terminalEpoch: HmuxPaneHealth["terminalEpoch"];
 	readonly receivedSequence: HmuxPaneHealth["receivedSequence"];
 	readonly presentedSequence: HmuxPaneHealth["presentedSequence"];
+	/** Something outside the pane's own view is bringing its session back right
+	 * now. An attachment that reconnects reads `recovering` too, without this. */
+	readonly recoveryRunning: boolean;
 }
 
 /** A recovery that replaces the pane's session from outside its attachment. */
@@ -37,6 +40,7 @@ const presentationListeners = new Map<string, Set<() => void>>();
 
 function projectPresentation(
 	health: HmuxPaneHealth,
+	recoveryRunning: boolean,
 ): HmuxPaneHealthPresentation {
 	return {
 		state: health.state,
@@ -46,6 +50,7 @@ function projectPresentation(
 			health.state === "live" ? undefined : health.receivedSequence,
 		presentedSequence:
 			health.state === "live" ? undefined : health.presentedSequence,
+		recoveryRunning,
 	};
 }
 
@@ -102,8 +107,14 @@ function commitHealth(paneHealthId: string, facts: HmuxPaneHealthFacts): void {
 		return;
 	}
 	const previous = paneHealth.get(paneHealthId)?.presentation;
-	const next = projectPresentation(health);
-	const unchanged = previous !== undefined && sameHmuxPaneHealth(previous, next);
+	const next = projectPresentation(
+		health,
+		runningRecovery(facts) !== undefined,
+	);
+	const unchanged =
+		previous !== undefined &&
+		previous.recoveryRunning === next.recoveryRunning &&
+		sameHmuxPaneHealth(previous, next);
 	paneHealth.set(paneHealthId, {
 		...facts,
 		presentation: unchanged ? previous : next,

@@ -27,6 +27,7 @@ import type { StructuredAgentPaneSurface } from "@/lib/agents/chat/structuredAge
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { setAgentSessionSourceOpen } from "@/lib/workspace/window/agentSessionWindowSource";
+import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
@@ -158,12 +159,15 @@ vi.mock("@/components/agents/AccountsDialog", () => ({
 vi.mock("@/components/agents/AgentStatusCard", () => ({
 	AgentStatusCard: ({
 		view,
+		message,
 		children,
 	}: {
 		view: string;
+		message: (usual: ReactNode) => ReactNode;
 		children?: ReactNode;
 	}) => (
 		<div data-testid="agent-status-card" data-view={view}>
+			{message(<span data-testid="usual-line" />)}
 			{children}
 		</div>
 	),
@@ -379,6 +383,70 @@ describe("StructuredAgentPanel mount", () => {
 			onRuntimeInvalidated,
 		);
 		expect(workspacePerformance.beginPaneOpen).toHaveBeenCalledOnce();
+	});
+
+	it("says on its card that the session is gone, and resumes it from there", async () => {
+		const resumeProvider = vi.fn(async () => {});
+		const exited = qaChatSessionView({
+			identity: {
+				agentId: agent.id,
+				backendProfileId: "local",
+				interactionSessionId: "interaction-1",
+			},
+			rows: [
+				{
+					cursor: { epoch: "qa-timeline", sequence: 1 },
+					item: {
+						itemId: "exit-1",
+						turnId: null,
+						clientMessageId: null,
+						providerMessageId: null,
+						createdAtMs: 1,
+						body: { type: "lifecycle", state: "session_exited", detail: null },
+					},
+				},
+			],
+		});
+		mocks.chatHook.mockReturnValue({ ...exited, resumeProvider });
+		const props = {
+			agent,
+			profile,
+			panelProps,
+			launchSelection,
+			onRuntimeInvalidated: vi.fn(),
+			switchCredential: vi.fn(),
+			switchToNativeTerminal: vi.fn(),
+			statusCard: true,
+		};
+		const view = render(<StructuredAgentPanel {...props} />);
+		const card = within(screen.getByTestId("agent-status-card"));
+		expect(card.getByRole("status").textContent).toContain(
+			t("workspace.statusCard.sessionEnded"),
+		);
+		expect(card.queryByTestId("usual-line")).toBeNull();
+		const resume = () =>
+			card.getByRole("button", {
+				name: t("agents.chat.resumeSession"),
+			}) as HTMLButtonElement;
+		await act(async () => resume().click());
+		expect(resumeProvider).toHaveBeenCalledOnce();
+
+		// The pane is replacing the runtime itself.
+		view.rerender(
+			<StructuredAgentPanel
+				{...props}
+				launchSelection={{ ...launchSelection, switching: true }}
+			/>,
+		);
+		expect(resume().disabled).toBe(true);
+
+		mocks.chatHook.mockReturnValue(qaChatSessionView({
+			identity: exited.draftIdentity,
+			rows: [],
+		}));
+		view.rerender(<StructuredAgentPanel {...props} />);
+		expect(card.queryByRole("status")).toBeNull();
+		expect(card.getByTestId("usual-line")).toBeTruthy();
 	});
 
 	it("hands its conversation to the large window while staying the session's owner", () => {

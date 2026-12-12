@@ -303,12 +303,15 @@ vi.mock("@/components/agents/DelegateTaskControl", () => ({
 vi.mock("@/components/agents/AgentStatusCard", () => ({
 	AgentStatusCard: ({
 		view,
+		message,
 		children,
 	}: {
 		view: string;
+		message: (usual: ReactNode) => ReactNode;
 		children?: ReactNode;
 	}) => (
 		<div data-testid="agent-status-card" data-view={view}>
+			{message(<span data-testid="usual-line" />)}
 			{children}
 		</div>
 	),
@@ -1436,15 +1439,25 @@ describe("NativeAgentPanel mount", () => {
 		// longer sizes the PTY for the large window or the phone.
 		expect(screen.queryByTestId("terminal-view")).toBeNull();
 		expect(screen.queryByTestId("credential-switch")).toBeNull();
-		// Exit recovery stays a panel concern, and the pane menu's history
-		// entry still has its control to open.
-		expect(screen.getByTestId("agent-exited-recovery")).toBeTruthy();
+		// Exit recovery stays a panel concern, but a card has one message: it
+		// is the card's own, in place of its usual line, and never a cover.
+		expect(screen.getAllByTestId("agent-exited-recovery")).toHaveLength(1);
+		expect(
+			screen
+				.getByTestId("agent-status-card")
+				.contains(screen.getByTestId("agent-exited-recovery")),
+		).toBe(true);
+		expect(mocks.exitedProps).toMatchObject({ placement: "card" });
+		expect(mocks.exitedProps?.fallback).toBeTruthy();
+		// The pane menu's history entry still has its control to open.
 		expect(mocks.historyProps?.panelId).toBe(`agent:${agent.id}`);
 		// A card paints no terminal, so it never opens a pane-open sample.
 		expect(workspacePerformance.beginPaneOpen).not.toHaveBeenCalled();
 
 		view.rerender(<NativeAgentPanel {...props} statusCard={false} />);
 		expect(screen.queryByTestId("agent-status-card")).toBeNull();
+		expect(screen.getAllByTestId("agent-exited-recovery")).toHaveLength(1);
+		expect(mocks.exitedProps?.placement).toBeUndefined();
 		expect(screen.getByTestId("terminal-view")).toBeTruthy();
 		expect(screen.getByTestId("credential-switch")).toBeTruthy();
 		expect(workspacePerformance.beginPaneOpen).toHaveBeenCalledOnce();
@@ -1497,7 +1510,7 @@ describe("NativeAgentPanel mount", () => {
 		view.unmount();
 	});
 
-	it("brings the toolbar back over a card while the recovery cover's account menu is open", () => {
+	it("brings the toolbar back over a card while its message's account menu is open", () => {
 		useStore.setState((state) => ({
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
 		}));

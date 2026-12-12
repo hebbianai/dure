@@ -1,5 +1,6 @@
 import { definePaneAction } from "@/lib/workspace/pane/paneAction";
 import {
+	type ReactNode,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
@@ -7,19 +8,19 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { CopyFailureDetailsButton } from "@/components/common/FailureDetails";
 import {
-	CopyFailureDetailsButton,
-	FailureDetailsPanel,
-	ViewFailureDetailsButton,
-} from "@/components/common/FailureDetails";
-import { PanelStatus } from "@/components/common/PanelStatus";
-import { Titled } from "@/components/ui/tooltip";
+	type SessionRecoveryAction,
+	SessionRecoveryMessage,
+	type SessionRecoveryPlacement,
+	SessionRecoveryProgress,
+} from "@/components/terminal/structured/SessionRecoveryMessage";
+import { usePaneRecoveryRunning } from "@/components/terminal/usePaneRecoveryRunning";
 import { Alert } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
 import { t } from "@/lib/i18n";
-import { cn } from "@/lib/utils";
+import { sessionRecoveryCopy } from "@/lib/terminal/sessionRecoveryCopy";
 import type { TerminalFailureMessageId } from "@/lib/terminal/state/terminalFailurePresentation";
 import type {
 	TerminalAttachRecovery,
@@ -44,19 +45,10 @@ interface StructuredTerminalRecoveryStatusProps {
 	 *  self-healing. */
 	readonly signInRequired?: boolean;
 	readonly onPresentationChange?: (visible: boolean) => void;
-	/** The surface the covered pane paints, so the cover paints the same one
-	 *  and the pane does not change colour when its session drops: a terminal
-	 *  pane paints surface-terminal (VisibilityRetainedStructuredTerminal), an
-	 *  agent chat pane the dockview group's surface-pane. Painting the terminal
-	 *  surface over a chat pane drew a tinted box inside it (owner report
-	 *  2026-09-14, the second time this cover wore the wrong colour). */
-	readonly surface?: "terminal" | "pane";
+	readonly placement?: SessionRecoveryPlacement;
+	/** What the place shows while there is nothing to say. */
+	readonly fallback?: ReactNode;
 }
-
-const COVER_SURFACE = {
-	terminal: "bg-surface-terminal",
-	pane: "bg-surface-pane",
-} as const;
 
 /** Owns the user-visible recovery lifecycle without participating in transport. */
 export function StructuredTerminalRecoveryStatus({
@@ -68,7 +60,8 @@ export function StructuredTerminalRecoveryStatus({
 	attachRecovery,
 	signInRequired = false,
 	onPresentationChange,
-	surface = "terminal",
+	placement = "terminal",
+	fallback = null,
 }: StructuredTerminalRecoveryStatusProps) {
 	const [resumeState, setResumeState] = useState<
 		"idle" | "resuming" | "recreating" | "failed"
@@ -87,7 +80,6 @@ export function StructuredTerminalRecoveryStatus({
 	const startsFresh = attachRecovery?.intent === "start_fresh";
 	const reconnects = attachRecovery?.intent === "reconnect";
 	const continuation = attachRecovery?.continuation;
-	const primaryActionName = attachRecovery?.intent ?? "resume";
 	const rehosting = usePaneActionPending(paneId ?? "", "rehost");
 	const replacing = rehosting || attachRecovery?.transitioning === true;
 	const recoveryVisible = Boolean(!replacing && error && attachRecovery);
@@ -103,8 +95,15 @@ export function StructuredTerminalRecoveryStatus({
 				worktreeStatus === "occupied" ||
 				worktreeStatus === "unavailable"),
 	);
+	// The app brings the session back by itself, or a person has asked for it.
+	// A cover gets out of the way of a replacement, which the pane under it
+	// shows; a card has nothing under it, so the card says it.
+	const broughtBack = usePaneRecoveryRunning(paneId);
+	const card = placement === "card";
 	const recovering =
 		automaticResumeReady ||
+		broughtBack ||
+		(card && replacing) ||
 		resumeState === "resuming" ||
 		resumeState === "recreating";
 	useLayoutEffect(() => {
@@ -154,9 +153,7 @@ export function StructuredTerminalRecoveryStatus({
 		}, async () => ({ outcome: "pending", value: await resumeAction() })),
 		[resumeAction],
 	);
-	const onRecoveryResume = useCallback(() => {
-		void (reconnects ? reconnectAction() : resumeAction()).catch(() => {});
-	}, [reconnects, reconnectAction, resumeAction]);
+	const recoveryAction = reconnects ? reconnectAction : resumeAction;
 	const recreateWorktreeAction = useCallback(async () => {
 		const worktree = attachRecovery?.worktree;
 		if (!attachRecovery || !worktree) {
@@ -181,17 +178,70 @@ export function StructuredTerminalRecoveryStatus({
 			throw cause;
 		}
 	}, [attachRecovery]);
-	const onRecreateWorktree = useCallback(() => {
-		void recreateWorktreeAction().catch(() => {});
-	}, [recreateWorktreeAction]);
 
-	// The button's exact handler doubles as the pane's named action so UI and
-	// `dure client pane act` stay one authority with honest action semantics.
 	const worktreeMissing = worktreeStatus === "missing" && !continuation;
 	const signInVisible = signInRequired && !worktreeMissing && !continuation;
 	const signInRecovery = signInVisible ? attachRecovery?.signIn : undefined;
 	const signInAction = signInRecovery?.signIn;
 	const switchAccountAction = signInRecovery?.switchAccount;
+	// Each button's exact handler doubles as the pane's named action so UI and
+	// `dure client pane act` stay one authority with honest action semantics.
+	const actions: readonly SessionRecoveryAction[] = continuation
+		? [
+				{
+					name: "show_agent",
+					label: (
+						<span className="max-w-60 truncate">
+							{t("terminal.recovery.showAgent", {
+								name: continuation.agentName,
+							})}
+						</span>
+					),
+					run: async () => continuation.show(),
+				},
+			]
+		: [
+				...(worktreeMissing
+					? [
+							{
+								name: "recreate_worktree",
+								label: t("terminal.recovery.recreateWorktree"),
+								run: recreateWorktreeAction,
+							},
+						]
+					: []),
+				...(signInAction
+					? [
+							{
+								name: "sign_in",
+								label: t("agents.chat.recovery.signIn"),
+								run: async () => signInAction(),
+							},
+						]
+					: []),
+				...(switchAccountAction
+					? [
+							{
+								name: "switch_account",
+								label: t("agents.chat.recovery.chooseAccount"),
+								run: async () => switchAccountAction(),
+							},
+						]
+					: []),
+				{
+					name: attachRecovery?.intent ?? "resume",
+					label: t(
+						startsFresh
+							? "agents.conversation.startFresh"
+							: worktreeMissing
+								? "terminal.recovery.resumeWithoutWorktree"
+								: reconnects
+									? "terminal.recovery.reconnect"
+									: "terminal.recovery.resume",
+					),
+					run: recoveryAction,
+				},
+			];
 	usePaneActions(
 		JSON.stringify([attachRecovery?.ownerKey, attachRecovery?.intent, worktreePath, worktreeBranch]),
 		paneId ? {
@@ -201,20 +251,7 @@ export function StructuredTerminalRecoveryStatus({
 			...(attachRecovery?.context ? { context: attachRecovery.context } : {}),
 			actions:
 				recoveryVisible && !recovering
-					? continuation
-						? { show_agent: async () => continuation.show() }
-						: {
-							[primaryActionName]: reconnects ? reconnectAction : resumeAction,
-							...(worktreeMissing
-								? { recreate_worktree: recreateWorktreeAction }
-								: {}),
-							...(signInAction
-								? { sign_in: async () => signInAction() }
-								: {}),
-							...(switchAccountAction
-								? { switch_account: async () => switchAccountAction() }
-								: {}),
-						}
+					? Object.fromEntries(actions.map(({ name, run }) => [name, run]))
 					: {},
 		} : undefined,
 	);
@@ -232,8 +269,8 @@ export function StructuredTerminalRecoveryStatus({
 			return;
 		}
 		autoResumeAttemptedRef.current = true;
-		onRecoveryResume();
-	}, [error, automaticResumeReady, onRecoveryResume, replacing]);
+		void recoveryAction().catch(() => {});
+	}, [error, automaticResumeReady, recoveryAction, replacing]);
 
 	const errorDetails = [
 		attachRecovery?.context,
@@ -246,7 +283,7 @@ export function StructuredTerminalRecoveryStatus({
 		.filter(Boolean)
 		.join("\n");
 
-	if (!error || replacing) return null;
+	if (!error || (replacing && !card)) return fallback;
 	if (!attachRecovery) {
 		const visibleError = errorMessageId ? t(errorMessageId) : error;
 		// Only the failure owner can acknowledge an operation notice. A
@@ -267,138 +304,37 @@ export function StructuredTerminalRecoveryStatus({
 
 	if (recovering) {
 		return (
-			<PanelStatus
-				role="status"
-				size="xs"
-				className={cn("absolute inset-0 z-10 p-4", COVER_SURFACE[surface])}
-			>
-				<p>
-					{t(
-						resumeState === "recreating"
-							? "terminal.recovery.recreatingWorktree"
-							: startsFresh
-								? "common.restarting"
-								: reconnects ? "terminal.recovery.reconnecting" : "terminal.recovery.resuming",
-					)}
-				</p>
-			</PanelStatus>
+			<SessionRecoveryProgress
+				placement={placement}
+				text={t(
+					resumeState === "recreating"
+						? "terminal.recovery.recreatingWorktree"
+						: startsFresh
+							? "common.restarting"
+							: reconnects
+								? "terminal.recovery.reconnecting"
+								: "terminal.recovery.resuming",
+				)}
+			/>
 		);
 	}
 
-	// The pane has no terminal content while detached, so recovery is an
-	// inline empty state. It stays centered when it fits and scrolls when short.
 	return (
-		// The cover paints the surface of the pane it covers (`surface`).
-		// surface-pane derives from the app's glass pane and surface-terminal
-		// from the scheme's own background: under the default theme the two sit
-		// within a hair of each other and a swap is invisible, but under a
-		// scheme they are two colours and the pane changed colour the moment
-		// its session dropped (owner report 2026-09-14).
-		<div className={cn("absolute inset-0 z-10 flex overflow-y-auto", COVER_SURFACE[surface])}>
-			<PanelStatus
-				role="status"
-				size="xs"
-				className="m-auto h-auto w-full max-w-md min-w-0 gap-2.5 p-4"
-			>
-				<p className="text-sm font-medium text-foreground">
-					{t(
-						worktreeMissing
-							? "terminal.recovery.worktreeMissingTitle"
-							: signInVisible
-								? "terminal.recovery.signInTitle"
-								: reconnects ? "terminal.failure.connection" : "terminal.recovery.title",
-					)}
-				</p>
-				<p className="text-center text-xs leading-5 text-muted-foreground">
-					{continuation
-						? t("terminal.recovery.continuesBody", {
-								name: continuation.agentName,
-							})
-						: worktreeMissing
-						? t("terminal.recovery.worktreeMissingBody", {
-								branch: attachRecovery.worktree?.branch ?? "",
-							})
-						: signInVisible
-							? signInRecovery?.accountName
-								? t("terminal.recovery.signInBody", {
-										account: signInRecovery.accountName,
-									})
-								: t("terminal.recovery.signInBodyUnnamed")
-							: t(
-									startsFresh
-										? "agents.conversation.sessionEnded"
-										: reconnects ? "terminal.recovery.connectionBody" : "terminal.recovery.body",
-								)}
-				</p>
-				{worktreeMissing && attachRecovery.worktree && (
-					<Titled title={attachRecovery.worktree.path}>
-						<code
-							className="max-w-full truncate rounded bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground"
-						>
-							{attachRecovery.worktree.path}
-						</code>
-					</Titled>
-				)}
-				<div className="mt-0.5 flex flex-wrap items-center justify-center gap-1.5">
-					{worktreeMissing && (
-						<Button size="sm" onClick={onRecreateWorktree}>
-							{t("terminal.recovery.recreateWorktree")}
-						</Button>
-					)}
-					{signInAction && (
-						<Button size="sm" onClick={signInAction}>
-							{t("agents.chat.recovery.signIn")}
-						</Button>
-					)}
-					{switchAccountAction && (
-						<Button
-							size="sm"
-							variant={signInAction ? "outline" : "default"}
-							onClick={switchAccountAction}
-						>
-							{t("agents.chat.recovery.chooseAccount")}
-						</Button>
-					)}
-					{continuation ? (
-						<Button size="sm" onClick={continuation.show}>
-							<span className="max-w-60 truncate">
-								{t("terminal.recovery.showAgent", {
-									name: continuation.agentName,
-								})}
-							</span>
-						</Button>
-					) : (
-						<Button
-							size="sm"
-							variant={
-								worktreeMissing || signInAction || switchAccountAction
-									? "outline"
-									: "default"
-							}
-							onClick={onRecoveryResume}
-						>
-							{t(
-								startsFresh
-									? "agents.conversation.startFresh"
-									: worktreeMissing
-										? "terminal.recovery.resumeWithoutWorktree"
-										: reconnects ? "terminal.recovery.reconnect" : "terminal.recovery.resume",
-							)}
-						</Button>
-					)}
-					<CopyFailureDetailsButton details={errorDetails} />
-					<ViewFailureDetailsButton
-						open={errorDetailsOpen}
-						onToggle={() => setErrorDetailsOpen((open) => !open)}
-					/>
-				</div>
-				{resumeState === "failed" && !continuation && (
-					<p className="text-xs text-muted-foreground">
-						{t(terminalRecoveryFailureMessageId(actionFailure, reconnects))}
-					</p>
-				)}
-				{errorDetailsOpen && <FailureDetailsPanel details={errorDetails} />}
-			</PanelStatus>
-		</div>
+		<SessionRecoveryMessage
+			placement={placement}
+			actions={actions}
+			details={errorDetails}
+			detailsOpen={errorDetailsOpen}
+			onDetailsOpenChange={setErrorDetailsOpen}
+			copy={sessionRecoveryCopy(attachRecovery, {
+				worktreeMissing,
+				signInRequired: signInVisible,
+			})}
+			failure={
+				resumeState === "failed" && !continuation
+					? t(terminalRecoveryFailureMessageId(actionFailure, reconnects))
+					: undefined
+			}
+		/>
 	);
 }

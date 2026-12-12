@@ -5,6 +5,7 @@ import {
 	AgentConversationHistoryControl,
 } from "@/components/agents/AgentConversationHistoryControl";
 import { AgentStatusCard } from "@/components/agents/AgentStatusCard";
+import { ChatStatusCardMessage } from "@/components/agents/chat/ChatStatusCardMessage";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/useApprovedPlanPermissionSelection";
 import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions";
@@ -604,7 +605,18 @@ export function StructuredAgentPanel({
 		// The pane menu's history entry opens the pane's own hidden control,
 		// so it moves into the card with the pane's status.
 		return (
-			<AgentStatusCard agent={agent} paneId={paneId} view="conversation">
+			<AgentStatusCard
+				agent={agent}
+				paneId={paneId}
+				view="conversation"
+				message={(usual) => (
+					<ChatStatusCardMessage
+						session={session}
+						locked={chatInputLocked || launchSelection.switching}
+						fallback={usual}
+					/>
+				)}
+			>
 				{paneStatus}
 				<AgentConversationHistoryControl
 					{...history}

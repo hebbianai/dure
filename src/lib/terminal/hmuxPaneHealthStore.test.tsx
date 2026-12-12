@@ -168,6 +168,32 @@ describe("a recovery beside the pane's attachment", () => {
 		expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
 	});
 
+	it("tells a recovery that runs from an attachment that reconnects", () => {
+		const { result } = renderHook(() =>
+			useHmuxPaneHealthPresentation(paneHealthId),
+		);
+		// The same words from both: only who says them differs.
+		act(() =>
+			observe({ kind: "connection", state: "recovering", reason: "reboot" }),
+		);
+		expect(result.current?.recoveryRunning).toBe(false);
+		let recovery!: ReturnType<typeof beginHmuxPaneRecovery>;
+		act(() => {
+			recovery = beginHmuxPaneRecovery(paneHealthId, "reboot");
+		});
+		expect(result.current?.recoveryRunning).toBe(true);
+		act(() => recovery.end());
+		expect(result.current).toMatchObject({
+			state: "recovering",
+			recoveryRunning: false,
+		});
+		act(() => beginHmuxPaneRecovery(paneHealthId, "reboot").fail("refused"));
+		expect(result.current).toMatchObject({
+			state: "error",
+			recoveryRunning: false,
+		});
+	});
+
 	it("gives the pane back to its attachment when it ends", () => {
 		observe(frame);
 		const attached = getHmuxPaneHealth(paneHealthId);

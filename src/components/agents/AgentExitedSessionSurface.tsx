@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { ManagedAgentRecoveryBar } from "@/components/sessions/ManagedAgentRecoveryBar";
+import type { SessionRecoveryPlacement } from "@/components/terminal/structured/SessionRecoveryMessage";
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
+import { usePaneRecoveryRunning } from "@/components/terminal/usePaneRecoveryRunning";
 import { sameHmuxManagedLaunchBinding } from "@/lib/terminal/managedBindingEquality";
 import {
 	type HmuxManagedPaneBindingV1,
@@ -11,6 +13,9 @@ import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecove
 import { subscribeManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
 import type { AgentActivity } from "@/types";
 
+/** What an agent's pane says while its session is gone, unreachable or on its
+ * way back, and the ways on. It says one thing at a time: over the pane's
+ * terminal, or in place of the usual line of the pane's status card. */
 export function AgentExitedSessionSurface({
 	agentId,
 	panelId,
@@ -22,6 +27,8 @@ export function AgentExitedSessionSurface({
 	resuming,
 	structuredAttachRecoveryVisible,
 	signInRequired = false,
+	placement = "pane",
+	fallback = null,
 	onTransitioningChange,
 	onRecoveryAvailabilityChange,
 }: {
@@ -37,9 +44,17 @@ export function AgentExitedSessionSurface({
 	/** The exited session's typed failure says its provider stopped at the
 	 *  sign-in screen. */
 	signInRequired?: boolean;
+	placement?: Exclude<SessionRecoveryPlacement, "terminal">;
+	/** What the pane shows here while there is nothing to say. */
+	fallback?: ReactNode;
 	onTransitioningChange?(transitioning: boolean): void;
 	onRecoveryAvailabilityChange?(available: boolean, deadInput: boolean): void;
 }) {
+	const card = placement === "card";
+	// A card has no attachment that would report the exit, so a recovery the
+	// app runs for the session is enough to speak of it.
+	const broughtBack = usePaneRecoveryRunning(panelId);
+	const sessionGone = activity === "exited" || (card && broughtBack);
 	const managedBinding = isLocalHmuxManagedBinding(binding)
 		? binding
 		: undefined;
@@ -75,14 +90,19 @@ export function AgentExitedSessionSurface({
 	);
 
 	return (
-		<div hidden={resuming}>
+		// The terminal under a cover shows how a replacement goes; a card has
+		// only this to say it.
+		<div hidden={resuming && !card}>
 			{!structuredAttachRecoveryVisible && (
 				<ManagedAgentRecoveryBar
 					agentId={agentId}
 					panelId={panelId}
 					binding={managedBinding}
+					placement={placement}
 					inspectConfirmedExit={false}
-					inspectUnknownExit={!authoritativeExit}
+					// A card has no room for the choice of conversations: an exited
+					// agent gets its one line and Resume.
+					inspectUnknownExit={!authoritativeExit && !card}
 					forceConversationSelection={recoveryRequested}
 					onDismissSelection={() => setRecoveryRequestedFor(undefined)}
 					disabled={resuming}
@@ -90,16 +110,18 @@ export function AgentExitedSessionSurface({
 					onTransitioningChange={onTransitioningChange}
 					onAvailabilityChange={handleRecoveryAvailability}
 					fallback={
-						activity === "exited" && attachRecovery ? (
+						sessionGone && attachRecovery ? (
 							<StructuredTerminalRecoveryStatus
 								paneId={panelId}
 								error="session_exited"
 								attachRecovery={attachRecovery}
 								signInRequired={signInRequired}
-								// The chat pane paints the group's surface, not the terminal's.
-								surface="pane"
+								placement={placement}
+								fallback={fallback}
 							/>
-						) : null
+						) : (
+							fallback
+						)
 					}
 				/>
 			)}

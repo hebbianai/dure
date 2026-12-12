@@ -29,20 +29,26 @@ function useStatusCardPlacement(agent: Agent): AgentRowPlacement {
 
 /** What an agent pane too small to read shows instead of its terminal or
  * conversation: the agent's row, a way to its large window, and how to get
- * the live view back. The pane keeps its runtime, hooks and recovery; only
- * the live presentation is gone, so nothing here reads transcripts, leases a
+ * the live view back. Below the row it says one thing: while the agent's
+ * session is gone or unreachable, `message` says so in place of the usual
+ * line. The pane keeps its runtime, hooks and recovery; only the live
+ * presentation is gone, so nothing here reads transcripts, leases a
  * conversation or runs a timer. `children` are the pane's own hidden
  * controls (the pane menu's history and delegate entries open them). */
 export function AgentStatusCard({
 	agent,
 	paneId,
 	view,
+	message,
 	children,
 }: {
 	agent: Agent;
 	paneId: string;
 	/** What making the pane larger brings back. */
 	view: "terminal" | "conversation";
+	/** What the card says about the agent's session, or `usual` while there is
+	 * nothing to say. */
+	message?: (usual: ReactNode) => ReactNode;
 	children?: ReactNode;
 }) {
 	const facts = useAgentRowFacts(agent.id, useStatusCardPlacement(agent));
@@ -59,6 +65,23 @@ export function AgentStatusCard({
 					desktopId ? `${desktopId}:${paneId}` : undefined,
 				)
 		: undefined;
+	const usual = (
+		<div className="flex flex-col items-start gap-1 px-1">
+			{openLargeWindow && (
+				<Button variant="ghost" size="xs" onClick={openLargeWindow}>
+					<Expand />
+					{largeView
+						? t("terminal.largeView.bringToFront")
+						: t("terminal.largeView.openNotice")}
+				</Button>
+			)}
+			<p className="px-2 text-meta leading-4 text-muted-foreground">
+				{view === "terminal"
+					? t("workspace.statusCard.enlargeForTerminal")
+					: t("workspace.statusCard.enlargeForConversation")}
+			</p>
+		</div>
+	);
 	return (
 		<div
 			data-slot="agent-status-card"
@@ -71,21 +94,7 @@ export function AgentStatusCard({
 					onSelect={openLargeWindow}
 				/>
 			)}
-			<div className="flex flex-col items-start gap-1 px-1">
-				{openLargeWindow && (
-					<Button variant="ghost" size="xs" onClick={openLargeWindow}>
-						<Expand />
-						{largeView
-							? t("terminal.largeView.bringToFront")
-							: t("terminal.largeView.openNotice")}
-					</Button>
-				)}
-				<p className="px-2 text-meta leading-4 text-muted-foreground">
-					{view === "terminal"
-						? t("workspace.statusCard.enlargeForTerminal")
-						: t("workspace.statusCard.enlargeForConversation")}
-				</p>
-			</div>
+			{message ? message(usual) : usual}
 			{children && (
 				<div className="flex flex-wrap items-center gap-1 px-1 empty:hidden">
 					{children}

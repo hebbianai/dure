@@ -1,5 +1,5 @@
 import type { HmuxSessionSummary } from "@/lib/ipc";
-import type { HmuxPaneHealth } from "@/lib/terminal/terminalHealth";
+import type { HmuxPaneHealthPresentation } from "@/lib/terminal/hmuxPaneHealthStore";
 import type { AgentActivity } from "@/types";
 
 /** `reconnecting` is a census that could not reach a Host nobody has seen die:
@@ -82,13 +82,17 @@ export function managedAgentRecoveryEntry({
 	activity: AgentActivity;
 	metadata?: Pick<HmuxSessionSummary, "lifecycle" | "health" | "inputAllowed"> &
 		Partial<Pick<HmuxSessionSummary, "hostProcessAlive">>;
-	paneHealth?: Pick<HmuxPaneHealth, "state">;
+	paneHealth?: Pick<HmuxPaneHealthPresentation, "state"> &
+		Partial<Pick<HmuxPaneHealthPresentation, "recoveryRunning">>;
 	credentialSwitchTransition?: boolean;
 	inspectConfirmedExit?: boolean;
 	inspectUnknownExit?: boolean;
 }): ManagedAgentRecoveryEntry {
 	if (!hasAgent || !hasBinding) return HIDDEN_ENTRY;
 	if (credentialSwitchTransition) return HIDDEN_ENTRY;
+	// The app is bringing this session back by itself; a second way to replace
+	// it would compete with that one.
+	if (paneHealth?.recoveryRunning) return HIDDEN_ENTRY;
 	if (metadata?.lifecycle === "exited" || metadata?.health === "exited") {
 		return inspectConfirmedExit
 			? { visible: true, posture: "exited" }

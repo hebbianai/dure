@@ -3,6 +3,13 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ManagedCreateRetrySameError } from "@/lib/hmux/managed/managedCreateResolution";
 import { t } from "@/lib/i18n";
+import {
+	beginHmuxPaneRecovery,
+	clearHmuxPaneHealth,
+	type HmuxPaneRecovery,
+	publishHmuxPaneHealthObservation,
+} from "@/lib/terminal/hmuxPaneHealthStore";
+import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { paneActionSnapshot } from "@/lib/workspace/pane/paneActionRegistry";
 import { StructuredTerminalRecoveryStatus } from "./StructuredTerminalRecoveryStatus";
 
@@ -45,9 +52,9 @@ it.each(["committed", "failed"])(
 );
 
 it.each([
-	{ surface: undefined, paints: "bg-surface-terminal" },
-	{ surface: "pane" as const, paints: "bg-surface-pane" },
-])("the detached cover paints its host's surface ($paints)", ({ surface, paints }) => {
+	{ placement: undefined, paints: "bg-surface-terminal" },
+	{ placement: "pane" as const, paints: "bg-surface-pane" },
+])("the detached cover paints its host's surface ($paints)", ({ placement, paints }) => {
 	render(
 		<StructuredTerminalRecoveryStatus
 			paneId="agent:cover"
@@ -60,7 +67,7 @@ it.each([
 				automatic: false,
 				transitioning: false,
 			}}
-			surface={surface}
+			placement={placement}
 		/>,
 	);
 	const cover = screen.getByRole("status").closest(".absolute.inset-0") as HTMLElement;
@@ -100,7 +107,7 @@ it.each([
 					automatic: true,
 					transitioning: false,
 				}}
-				surface="pane"
+				placement="pane"
 			/>,
 		);
 		expect(await screen.findByText(t(shown))).toBeTruthy();
@@ -115,6 +122,52 @@ it.each([
 		).toContain("session_exited");
 	},
 );
+
+it("says the session is being reopened while the app does that itself, and offers nothing beside it", async () => {
+	const resume = vi.fn(async () => {});
+	render(
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:unattended"
+			error="session_exited"
+			attachRecovery={{
+				intent: "resume" as const,
+				ownerKey: "fixture-runtime",
+				context: "pane=agent:unattended",
+				resume,
+			}}
+		/>,
+	);
+	const healthId = hmuxPaneHealthId(undefined, "agent:unattended");
+	const actions = () => [...(paneActionSnapshot("agent:unattended")?.actions ?? [])];
+	const resumeButton = () =>
+		screen.queryByRole("button", { name: t("terminal.recovery.resume") });
+	// The attachment's own retries change nothing here: nobody else is at it.
+	act(() =>
+		publishHmuxPaneHealthObservation(healthId, {
+			kind: "connection",
+			state: "recovering",
+			reason: "transport_closed",
+		}),
+	);
+	expect(resumeButton()).toBeTruthy();
+	expect(actions()).toEqual(["resume"]);
+
+	let recovery!: HmuxPaneRecovery;
+	act(() => {
+		recovery = beginHmuxPaneRecovery(healthId, "automatic_reboot_recovery");
+	});
+	expect(screen.getByRole("status").textContent).toBe(
+		t("terminal.recovery.resuming"),
+	);
+	expect(screen.queryByRole("button")).toBeNull();
+	expect(actions()).toEqual([]);
+
+	act(() => recovery.fail("automatic_reboot_recovery_failed"));
+	expect(resumeButton()).toBeTruthy();
+	expect(actions()).toEqual(["resume"]);
+	expect(resume).not.toHaveBeenCalled();
+	act(() => clearHmuxPaneHealth(healthId));
+});
 
 it("a sign-in exit does not self-heal and offers the pane's sign-in recovery", async () => {
 	const resume = vi.fn(async () => {});

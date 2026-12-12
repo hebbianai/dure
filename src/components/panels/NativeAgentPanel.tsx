@@ -1,5 +1,5 @@
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
-import { useEffect, useState } from "react";
+import { type ComponentProps, useEffect, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { t } from "@/lib/i18n";
@@ -515,7 +515,25 @@ export function NativeAgentPanel({
     </>
   );
 
-  // The recovery cover's account choice opens the toolbar's account menu, so
+  // What this pane says about a session that is gone: over the terminal, or
+  // as the status card's own message.
+  const exitedSession = {
+    agentId: agent.id,
+    panelId: props.api.id,
+    binding,
+    activity,
+    authoritativeExit: terminalFallback.authoritativeExit,
+    attachRecovery,
+    onOpenShell: terminalFallback.onOpenShell,
+    resuming: runtimeTransitioning,
+    structuredAttachRecoveryVisible,
+    signInRequired: exitedAtSignIn,
+    onTransitioningChange: setResuming,
+    onRecoveryAvailabilityChange: (_available, deadInput) =>
+      setStaleManagedRecoveryVisible(deadInput),
+  } satisfies ComponentProps<typeof AgentExitedSessionSurface>;
+
+  // The recovery message's account choice opens the toolbar's account menu, so
   // a card brings the toolbar back for as long as that menu is open. The
   // pane's own controls live in whichever of the two is shown.
   const toolbarShown = !statusCard || accountMenuOpen;
@@ -563,7 +581,18 @@ export function NativeAgentPanel({
         onKeyDownCapture={terminalFallback.onTerminalKeyDown}
       >
         {statusCard ? (
-          <AgentStatusCard agent={agent} paneId={paneId} view="terminal">
+          <AgentStatusCard
+            agent={agent}
+            paneId={paneId}
+            view="terminal"
+            message={(usual) => (
+              <AgentExitedSessionSurface
+                {...exitedSession}
+                placement="card"
+                fallback={usual}
+              />
+            )}
+          >
             {!toolbarShown && (
               <>
                 {paneStatus}
@@ -628,22 +657,7 @@ export function NativeAgentPanel({
             <span className="min-w-0 flex-1">{conversationFailure}</span>
           </Alert>
         )}
-        <AgentExitedSessionSurface
-          agentId={agent.id}
-          panelId={props.api.id}
-          binding={binding}
-          activity={activity}
-          authoritativeExit={terminalFallback.authoritativeExit}
-          attachRecovery={attachRecovery}
-          onOpenShell={terminalFallback.onOpenShell}
-          resuming={runtimeTransitioning}
-          structuredAttachRecoveryVisible={structuredAttachRecoveryVisible}
-          signInRequired={exitedAtSignIn}
-          onTransitioningChange={setResuming}
-          onRecoveryAvailabilityChange={(_available, deadInput) =>
-            setStaleManagedRecoveryVisible(deadInput)
-          }
-        />
+        {!statusCard && <AgentExitedSessionSurface {...exitedSession} />}
       </div>
     </div>
   );
