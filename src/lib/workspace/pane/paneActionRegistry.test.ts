@@ -71,6 +71,40 @@ describe("paneActionRegistry", () => {
 		}
 	});
 
+	it.each(["attached", "attach_failed"] as const)(
+		"lets a mounted terminal's %s speak for a pane that stands detached",
+		(status) => {
+			const paneId = "agent:standing";
+			const terminal = registerPaneActions({ owner: {}, paneId, status, actions: {} });
+			// The pane registers after the terminal inside it, and again on updates.
+			const standing = registerPaneActions({ owner: {},
+				paneId,
+				status: "detached",
+				context: "pane=agent:standing",
+				actions: {},
+			});
+			const header = registerPaneActions({ owner: {},
+				paneId,
+				actions: { refresh: async () => {} },
+			});
+			try {
+				expect(paneActionSnapshot(paneId)?.status).toBe(status);
+				terminal();
+				expect(paneActionSnapshot(paneId)).toEqual({
+					paneId,
+					status: "detached",
+					context: "pane=agent:standing",
+					actions: ["refresh"],
+				});
+			} finally {
+				header();
+				standing();
+				terminal();
+			}
+			expect(paneActionSnapshot(paneId)).toBeUndefined();
+		},
+	);
+
 	it("composes an action-only surface without replacing pane status", () => {
 		const status = registerPaneActions({ owner: {},
 			paneId: "term:composed",
@@ -134,8 +168,32 @@ describe("paneActionRegistry", () => {
 			expect(result.ok).toBe(false);
 			if (!result.ok) {
 				expect(result.error.code).toBe("pane_action_unavailable");
-				expect(result.error.nextAction).toContain("resume");
+				expect(result.error.execution).toBe("not_started");
+				expect(result.error.nextAction).toBe("available actions: resume");
 			}
+		} finally {
+			unregister();
+		}
+	});
+
+	it("says how a detached pane gets its terminal's actions back", async () => {
+		const unregister = registerPaneActions({ owner: {},
+			paneId: "agent:detached",
+			status: "detached",
+			actions: { refresh: async () => {} },
+		});
+		try {
+			const result = await invokePaneAction("agent:detached", "terminal.input");
+			expect(result).toMatchObject({
+				ok: false,
+				error: {
+					code: "pane_action_unavailable",
+					execution: "not_started",
+					nextAction: expect.stringMatching(
+						/^available actions: refresh\..*larger.*new idempotency key/,
+					),
+				},
+			});
 		} finally {
 			unregister();
 		}
