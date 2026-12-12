@@ -98,6 +98,38 @@ describe("a pane in another window", () => {
 		expect(second.says()).toBe("recovering: reboot");
 	});
 
+	it("says why a recovery gave up before its beginning was published", async () => {
+		const { main, second, settle } = await twoWindows();
+		const superseded = main.beginHmuxPaneRecovery(PANE, "reboot");
+		await settle();
+		superseded.end();
+		main.beginHmuxPaneRecovery(PANE, "restore_all").fail("worktree_missing");
+		await settle();
+		expect(second.says()).toBe("error: worktree_missing");
+
+		// The main window goes on naming it; the pane has moved on.
+		second.publishHmuxPaneHealthObservation(PANE, frame("resumed"));
+		main.beginHmuxPaneRecovery(OTHER_PANE, "reboot");
+		await settle();
+		expect(second.says()).toContain("live");
+	});
+
+	it("doesn't hear an old failure again from a main window that stayed open", async () => {
+		const { main, second, settle } = await twoWindows();
+		main.beginHmuxPaneRecovery(PANE, "reboot").fail("refused");
+		main.beginHmuxPaneRecovery(OTHER_PANE, "reboot");
+		await settle();
+		second.publishHmuxPaneHealthObservation(PANE, frame("resumed"));
+
+		// Its close withdrew what it vouched for, then failed.
+		window.dispatchEvent(new Event("pagehide"));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(second.says(OTHER_PANE)).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(REPEAT_MS + 400);
+		expect(second.says(OTHER_PANE)).toBe("recovering: reboot");
+		expect(second.says()).toContain("live");
+	});
+
 	it("goes by its own frame while the main window still settles", async () => {
 		const { main, second, settle } = await twoWindows();
 		const recovery = main.beginHmuxPaneRecovery(PANE, "reboot");

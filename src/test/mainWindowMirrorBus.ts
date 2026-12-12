@@ -33,5 +33,13 @@ export function mainWindowMirrorBus<Fact>() {
 	const destroyMain = () => {
 		for (const listener of destroyedListeners) listener();
 	};
-	return { transport, published, deliver, destroyMain, requestListeners };
+	return {
+		transport,
+		published,
+		deliver,
+		destroyMain,
+		factListeners,
+		requestListeners,
+		destroyedListeners,
+	};
 }

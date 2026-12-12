@@ -1,9 +1,8 @@
 // The main window's pane recoveries, shown by every other window.
 //
-// Dure brings lost sessions back from the main window only, for the Spaces any
-// window shows. Every other window holds each running recovery as one of its
-// own, so its pane says so from the same record as a pane in the main window
-// (#1614).
+// Dure brings lost sessions back from the main window only. Every other window
+// holds each recovery as one of its own, so its pane says so from the same
+// record as a pane in the main window (#1614).
 
 import {
 	beginHmuxPaneRecovery,
@@ -34,27 +33,38 @@ function isRecoveryReport(value: unknown): value is HmuxPaneRecoveryReport {
 	);
 }
 
-/** Holds each running recovery until the main window says how it went. One
- * that had already given up says nothing here: what this window's pane has
- * shown since is newer. */
+/** Holds each recovery until the main window says how it went. */
 function holdPaneRecoveries(): MainWindowFactHolder<PaneRecoveries> {
-	const held = new Map<string, HmuxPaneRecovery>();
+	/** Every recovery the latest publication names, without a hold on one that
+	 * had given up before this window followed: what its pane has shown since
+	 * is newer. */
+	const known = new Map<string, HmuxPaneRecovery | undefined>();
+	let following = false;
 	const apply = (reports: PaneRecoveries) => {
 		const named = new Set(reports.map(({ recoveryId }) => recoveryId));
-		for (const [recoveryId, recovery] of held) {
+		for (const [recoveryId, recovery] of known) {
 			if (named.has(recoveryId)) continue;
-			recovery.end();
-			held.delete(recoveryId);
+			recovery?.end();
+			known.delete(recoveryId);
 		}
 		for (const { paneHealthId, recoveryId, reason, running } of reports) {
-			const recovery = held.get(recoveryId);
-			if (!running) recovery?.fail(reason);
-			else if (!recovery) {
-				held.set(recoveryId, beginHmuxPaneRecovery(paneHealthId, reason));
+			if (!known.has(recoveryId)) {
+				known.set(
+					recoveryId,
+					running || following
+						? beginHmuxPaneRecovery(paneHealthId, reason)
+						: undefined,
+				);
 			}
+			if (!running) known.get(recoveryId)?.fail(reason);
 		}
+		following = true;
 	};
-	return { apply, releaseAll: () => apply([]) };
+	const releaseAll = () => {
+		apply([]);
+		following = false;
+	};
+	return { apply, releaseAll };
 }
 
 export const paneRecoveryWindowMirror = createMainWindowMirror<PaneRecoveries>({
@@ -69,7 +79,8 @@ export const paneRecoveryWindowMirror = createMainWindowMirror<PaneRecoveries>({
 				running === right[index]?.running,
 		),
 	vouches: (reports) => reports.some(({ running }) => running),
-	withdrawn: () => [],
+	// How a recovery gave up stays true; nothing goes on with the others.
+	withdrawn: (reports) => reports.filter(({ running }) => !running),
 	parse: (payload) =>
 		Array.isArray(payload) && payload.every(isRecoveryReport)
 			? payload

@@ -16,7 +16,7 @@ export interface HmuxPaneHealthPresentation {
 
 /** A recovery that replaces the pane's session from outside its attachment. */
 interface HmuxPaneRecoveryRecord {
-	/** Tells this recovery from the pane's next one, in any window. */
+	/** Tells this recovery from the pane's next one. */
 	readonly id: string;
 	readonly health: HmuxPaneHealth & { readonly reason: string };
 	/** The operation that still runs; absent once it failed. */

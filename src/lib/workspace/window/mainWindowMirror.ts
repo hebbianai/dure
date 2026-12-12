@@ -106,6 +106,7 @@ function publishFact<Fact>(
 	fact: MainWindowFact<Fact>,
 	transport: MainWindowMirrorTransport,
 ): () => void {
+	/** What the other windows were last told; absent until that reached them. */
 	let published: Fact | undefined;
 	let pending: ReturnType<typeof setTimeout> | undefined;
 	const send = async (reading: Fact) => {
@@ -116,6 +117,7 @@ function publishFact<Fact>(
 			await transport.emitFact(reading);
 		} catch {
 			// The next change or repeat publishes again.
+			if (published === reading) published = undefined;
 		}
 	};
 	const schedule = () => {
@@ -133,7 +135,7 @@ function publishFact<Fact>(
 	const stopAnswering = disposableListener(transport.listenRequests(schedule));
 	const repeat = setMaintenanceLaneInterval(
 		() => {
-			if (fact.vouches(fact.read())) schedule();
+			if (published === undefined || fact.vouches(fact.read())) schedule();
 		},
 		MAIN_WINDOW_MIRROR_REPEAT_MS,
 		`main-window-mirror:${fact.event}`,
