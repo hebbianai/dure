@@ -359,6 +359,14 @@ describe("messages that could not be checked", () => {
 			{ answer: "messages", messages: [], more: false },
 			{ read: "thread", conversation: "c", root: 1, range: "latest" },
 		);
+		// One that does not reach the newest message: a later read brings what
+		// is missing there, at its place.
+		const older = withAnswer(
+			workspace(),
+			{ answer: "messages", messages: [message(3)], more: true },
+			{ read: "timeline", conversation: "c", range: { after: 2 } },
+		);
+		expect(missing(told(older))).toBeUndefined();
 		const inThread = told(thread, 1);
 		expect(inThread.threads.get(threadKey("c", 1))?.missing).toBe(9);
 		expect(missing(inThread)).toBeUndefined();

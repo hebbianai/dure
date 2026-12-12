@@ -1211,11 +1211,18 @@ describe("a host that shows something else than this app held", () => {
 	});
 
 	it("says that a conversation is left out, when the app can't show it as it was", async () => {
-		const { store, organization, otherwise } = await checking((query) =>
-			query.read === "conversations" ? { placeConflicts: [{ id: "cnv-gone", told: "private" }] } : undefined,
+		let altered = true;
+		const { host, store, organization, otherwise } = await checking((query) =>
+			altered && query.read === "conversations"
+				? { placeConflicts: [{ id: "cnv-gone", told: "private" }] }
+				: undefined,
 		);
 		expect(otherwise()).toEqual([]);
 		expect(organization().leftOut).toBe(true);
+		// Gone from the list altogether, and no longer told otherwise.
+		altered = false;
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(organization().leftOut).toBeUndefined());
 		store.stop();
 	});
 

@@ -21,6 +21,8 @@ describe("a conversation the host tells of as another place", () => {
 		const held = withPlaceConflicts(NONE, told("open"));
 		expect(notice(held, PRIVATE)).toBe("closed");
 		expect(notice(held, DIRECT)).toBe("closed");
+		// Between two people, whatever else it says of itself.
+		expect(notice(held, { kind: "dm", visibility: "open" })).toBe("closed");
 		expect(notice(held, OPEN)).toBe("told");
 		expect(notice(NONE)).toBeUndefined();
 	});

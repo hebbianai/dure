@@ -594,6 +594,10 @@ fn a_window_is_told_whether_the_host_shows_another_membership() {
     let mina = *organization.owner.1.device();
     organization.certify("prn-mina", mina, "organization.member", "mina");
     let whole = organization.log.clone();
+    // Two more, of which the host serves only the later one.
+    organization.certify("prn-bob", mina, "organization.member", "bob");
+    organization.certify("prn-kim", mina, "organization.member", "kim");
+    let later = organization.log[4].clone();
     let host = TestHost::new(&organization.member.organizations, []);
     let mut hellos = 0;
     let mut told = |served: &[_]| {
@@ -603,8 +607,8 @@ fn a_window_is_told_whether_the_host_shows_another_membership() {
         (told.people.len(), told.membership_conflict)
     };
     assert_eq!(told(&whole), (3, Some(false)));
-    // An entry it served before, again: it does not hold there.
-    assert_eq!(told(&whole[1..2]), (3, None));
+    // One with another before it that the host leaves out: it does not hold.
+    assert_eq!(told(&[later]), (3, None));
     // The app starts again, and the host went back to before Mina, whom this
     // app saw come in. Nobody is named by a log it did not follow to there,
     // and the window is told why all the same.
