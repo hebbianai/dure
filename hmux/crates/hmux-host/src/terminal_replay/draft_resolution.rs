@@ -98,23 +98,15 @@ impl TerminalReplay {
     /// the prompt it was pressed at, if a rule closes it there.
     ///
     /// A line that left an empty prompt with its Enter, whether that write
-    /// carried its text or there was none, starts where the cursor stands. An
-    /// Enter alone after one nothing acknowledged yet may find that earlier
-    /// line still drawn, so it marks no start.
+    /// carried its text or there was none, starts where the cursor stands.
     pub(super) fn enter_reached_line(&mut self, write: SubmitWrite) -> Option<PromptFrame> {
         let left_empty_prompt = self.unsubmitted_controller_draft.is_empty();
-        let alone = left_empty_prompt && write == SubmitWrite::OrdinaryEnter;
-        let follows_another = self
-            .pending_controller_input
-            .unacknowledged_submit()
-            .is_some();
-        let start = (left_empty_prompt && !(alone && follows_another))
-            .then(|| self.line_anchor_now())
-            .flatten();
-        if alone {
-            return self.line_view.entered_empty(start);
+        let start = left_empty_prompt.then(|| self.line_anchor_now()).flatten();
+        let ordinary = write == SubmitWrite::OrdinaryEnter;
+        if left_empty_prompt && ordinary {
+            return self.line_view.submitted_nothing(start);
         }
-        let cleared = write == SubmitWrite::OrdinaryEnter
+        let cleared = ordinary
             && self
                 .cursor_row()
                 .is_ok_and(|row| self.line_view.shows_empty(&row));
@@ -240,6 +232,8 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.record_controller_write();
         self.record_unfollowed_draft_key();
+        // Ctrl+C or the Host's own answer may have closed a dialog.
+        self.program_status.dialog_may_be_answered();
         self.republish_presentation(Instant::now())
     }
 

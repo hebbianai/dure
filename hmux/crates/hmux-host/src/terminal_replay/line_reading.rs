@@ -294,11 +294,11 @@ impl LineView {
         self.prompt.submitted.as_ref().and_then(PromptFrame::around)
     }
 
-    /// An Enter was pressed at `start` with no text the Host knows of. Such an
-    /// Enter starts no turn, so the next one teaches no prompt: text the Host
-    /// stopped following may stand before the cursor. Returns the prompt it
-    /// was pressed at, if a rule closes it there.
-    pub(super) fn entered_empty(&mut self, start: Option<LineAnchor>) -> Option<PromptFrame> {
+    /// An Enter at `start`, or a key a dialog took as its answer, submitted no
+    /// text the Host knows of. A turn that follows proves no prompt: text the
+    /// Host stopped following may stand before the cursor. Returns the prompt
+    /// an Enter was pressed at, if a rule closes it there.
+    pub(super) fn submitted_nothing(&mut self, start: Option<LineAnchor>) -> Option<PromptFrame> {
         self.prompt.submitted = None;
         self.empty_since = None;
         start.as_ref().and_then(PromptFrame::around)
