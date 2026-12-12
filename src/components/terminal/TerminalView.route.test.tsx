@@ -24,6 +24,7 @@ import {
 	remoteHmuxStandaloneBinding,
 	type TerminalPaneBindingV1,
 } from "@/lib/terminal/terminalBinding";
+import { GONE_UNDER_MESSAGE } from "@/lib/ui/terminalMessage";
 import { setAgentSessionSourceOpen } from "@/lib/workspace/window/agentSessionWindowSource";
 
 const structuredLifecycle = vi.hoisted(() => ({
@@ -147,11 +148,10 @@ describe("TerminalView presentation route", () => {
 				onAttachRecoveryPresentationChange={onAttachRecoveryPresentationChange}
 			/>,
 		);
-		// The live text and its retained copy sit under this surface; the copy
-		// takes the text layer's classes with it.
-		const surface = screen
-			.getByTestId("terminal-presentation-snapshot")
-			.closest('[data-pane-surface="own"]') as HTMLElement;
+		// The live text and its retained copy both sit under this surface.
+		const retained = screen.getByTestId("terminal-presentation-snapshot");
+		expect(retained.className).toContain(GONE_UNDER_MESSAGE);
+		const surface = retained.closest('[data-pane-surface="own"]') as HTMLElement;
 		expect(surface.contains(screen.getByTestId("structured-terminal"))).toBe(true);
 		expect(surface.className).toContain("group/terminal");
 		expect(surface.className).toContain("bg-surface-terminal");
@@ -683,6 +683,10 @@ describe("TerminalView presentation route", () => {
 				);
 			}
 			expect(screen.queryByTestId("structured-terminal")).toBeNull();
+			// Its notice gives way to a message about the session like the text.
+			expect(
+				document.querySelector("[data-agent-session-window-proxy]")?.className,
+			).toContain(GONE_UNDER_MESSAGE);
 			expect(screen.getByTestId("pane-health").textContent).toBe("unobserved");
 			expect(getHmuxPaneHealth(source.paneOwnerId)).toBeUndefined();
 			publishFirstPaint = true;

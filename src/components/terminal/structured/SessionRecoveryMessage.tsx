@@ -11,15 +11,28 @@ import { Titled } from "@/components/ui/tooltip";
 import type { SessionRecoveryCopy } from "@/lib/terminal/sessionRecoveryCopy";
 import type { PaneActionHandler } from "@/lib/workspace/pane/paneAction";
 
-/** Where the message about a lost session sits: over a terminal, or as what a
- * status card says.
- *
- * Over a terminal it paints nothing, and the terminal's text is hidden while it
- * is there (`data-message` on its `group/terminal`). The pane's surfaces let
- * what is behind them through, so a cover that paints one mixes both texts
- * (#1623), and one that paints another, or none of it translucent, changes the
- * pane's colour the moment its session drops (owner report 2026-09-14). */
+/** Where the message about a lost session sits: over a terminal, whose text
+ * goes meanwhile (terminalMessage.ts), or as what a status card says. */
 export type SessionRecoveryPlacement = "pane" | "card";
+
+/** The message over a pane. It stays centered when it fits and scrolls when
+ * the pane is short. */
+function RecoveryCover({ children }: { children: ReactNode }) {
+	return (
+		<div
+			data-recovery-message=""
+			className="absolute inset-0 z-10 flex overflow-y-auto"
+		>
+			<PanelStatus
+				role="status"
+				size="xs"
+				className="m-auto h-auto w-full max-w-md min-w-0 gap-2.5 p-4"
+			>
+				{children}
+			</PanelStatus>
+		</div>
+	);
+}
 
 /** One way on, offered as a button and as the pane's action of that name. */
 export interface SessionRecoveryAction {
@@ -38,13 +51,9 @@ export function SessionRecoveryProgress({
 }) {
 	if (placement === "card") return <StatusCardMessage text={text} />;
 	return (
-		<PanelStatus
-			role="status"
-			size="xs"
-			className="absolute inset-0 z-10 p-4"
-		>
+		<RecoveryCover>
 			<p>{text}</p>
-		</PanelStatus>
+		</RecoveryCover>
 	);
 }
 
@@ -103,32 +112,24 @@ export function SessionRecoveryMessage({
 		);
 	}
 	const { title, body, path } = copy;
-	// The pane has no terminal content while detached, so recovery is an
-	// inline empty state. It stays centered when it fits and scrolls when short.
 	return (
-		<div className="absolute inset-0 z-10 flex overflow-y-auto">
-			<PanelStatus
-				role="status"
-				size="xs"
-				className="m-auto h-auto w-full max-w-md min-w-0 gap-2.5 p-4"
-			>
-				<p className="text-sm font-medium text-foreground">{title}</p>
-				<p className="text-center text-xs leading-5 text-muted-foreground">
-					{body}
-				</p>
-				{path && (
-					<Titled title={path}>
-						<code className="max-w-full truncate rounded bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground">
-							{path}
-						</code>
-					</Titled>
-				)}
-				<div className="mt-0.5 flex flex-wrap items-center justify-center gap-1.5">
-					{controls}
-				</div>
-				{failure && <p className="text-xs text-muted-foreground">{failure}</p>}
-				{detailsPanel}
-			</PanelStatus>
-		</div>
+		<RecoveryCover>
+			<p className="text-sm font-medium text-foreground">{title}</p>
+			<p className="text-center text-xs leading-5 text-muted-foreground">
+				{body}
+			</p>
+			{path && (
+				<Titled title={path}>
+					<code className="max-w-full truncate rounded bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground">
+						{path}
+					</code>
+				</Titled>
+			)}
+			<div className="mt-0.5 flex flex-wrap items-center justify-center gap-1.5">
+				{controls}
+			</div>
+			{failure && <p className="text-xs text-muted-foreground">{failure}</p>}
+			{detailsPanel}
+		</RecoveryCover>
 	);
 }

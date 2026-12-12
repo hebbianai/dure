@@ -1077,11 +1077,14 @@
 }
 /* A pane that paints its own surface (a terminal's palette background, the
    app floor under the GitHub pane) marks its root data-pane-surface="own";
-   the group under it then paints nothing, for the same single-layer reason.
-   While that content is hidden because it is being replaced
-   (PaneRehostBoundary), its surface is too, and the group paints again. */
-.dockview-theme-abyss .dv-groupview:has([data-pane-surface="own"]:not([data-replaced] *)) {
+   the group under it then paints nothing, for the same single-layer reason. */
+.dockview-theme-abyss .dv-groupview:has([data-pane-surface="own"]) {
     --dv-group-view-background-color: transparent;
+}
+/* A terminal hidden because it is being replaced (PaneRehostBoundary) takes its
+   surface with it, so the group paints that one for it. */
+.dockview-theme-abyss .dv-groupview:has([data-replaced] [data-pane-surface="own"]) {
+    --dv-group-view-background-color: var(--surface-terminal);
 }
 /* 링은 pane 바깥에 앉는다 — 안쪽 1px을 먹으면 탭 스트립과 터미널 첫 줄을
    덮는다(사용자 지시 2026-08-10). 바깥은 box-shadow가 그린다: 그룹에

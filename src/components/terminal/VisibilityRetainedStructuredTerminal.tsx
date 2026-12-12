@@ -7,6 +7,8 @@ import {
 	useWorkspaceTerminalPresentationHover,
 } from "@/components/workspace/WorkspaceRuntimeContext";
 import { cloneTerminalPresentationSnapshot } from "@/lib/terminal/presentation/terminalPresentationSnapshot";
+import { GONE_UNDER_MESSAGE } from "@/lib/ui/terminalMessage";
+import { cn } from "@/lib/utils";
 
 const readDocumentVisibility = () => document.visibilityState === "visible";
 const readServerDocumentVisibility = () => true;
@@ -71,8 +73,8 @@ export function VisibilityRetainedStructuredTerminal({
 		props.onFirstPaint?.();
 	}, [clearSnapshot, props.onFirstPaint]);
 
-	// A message about the lost session stands where the text is. The text goes,
-	// live or retained, and the terminal's surface stays.
+	// A message about the lost session stands where the text is: live or
+	// retained, it goes, and the terminal's surface stays.
 	const [messageShown, setMessageShown] = useState(false);
 	const { onAttachRecoveryPresentationChange } = props;
 	const onMessageChange = useCallback(
@@ -95,7 +97,10 @@ export function VisibilityRetainedStructuredTerminal({
 				ref={snapshotHostRef}
 				aria-hidden="true"
 				data-testid="terminal-presentation-snapshot"
-				className="pointer-events-none absolute inset-0 z-[1] size-full select-none overflow-hidden"
+				className={cn(
+					"pointer-events-none absolute inset-0 z-[1] size-full select-none overflow-hidden",
+					GONE_UNDER_MESSAGE,
+				)}
 			/>
 			{documentVisible || !workspaceActive ? (
 				<div ref={liveHostRef} className="absolute inset-0 size-full">

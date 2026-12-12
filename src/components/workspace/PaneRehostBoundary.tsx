@@ -8,7 +8,7 @@ import { t } from "@/lib/i18n";
  * replacement is pending, and show only that. The pane's surfaces let what is
  * behind them through, so a cover alone would mix both texts; opacity is the
  * one way to hide what is there that no child can undo for itself. A terminal
- * takes its own surface with it, so the pane's group paints one again
+ * takes its own surface with it, so the pane's group paints that for it
  * (`data-replaced` in index.css). */
 export function PaneRehostBoundary({
 	paneId,

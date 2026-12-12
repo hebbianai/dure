@@ -3,6 +3,8 @@ import { useCallback, useSyncExternalStore } from "react";
 import { Titled } from "@/components/ui/tooltip";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
 import { t } from "@/lib/i18n";
+import { GONE_UNDER_MESSAGE } from "@/lib/ui/terminalMessage";
+import { cn } from "@/lib/utils";
 import {
 	agentSessionSourceIsOpen,
 	subscribeAgentSessionSourcePresence,
@@ -69,7 +71,10 @@ export function AgentLargeViewSourceProxy({
 		<Titled title={label}>
 			<button
 				type="button"
-				className="flex h-full w-full cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring"
+				className={cn(
+					"flex h-full w-full cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring",
+					GONE_UNDER_MESSAGE,
+				)}
 				data-agent-session-window-proxy=""
 				aria-label={label}
 				onClick={() =>

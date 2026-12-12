@@ -78,6 +78,21 @@ describe("chatCardMessage", () => {
 		}
 	});
 
+	it("offers to load a conversation again that a Resume could not read back", () => {
+		const relaunched = session(exitedRows, {
+			exitItemId: "lifecycle-2",
+			state: "relaunched",
+			runtime: { runtimeGeneration: "runtime-2", providerEpoch: "query-2" },
+		});
+		expect(chatCardMessage(relaunched)).toEqual({
+			text: t("terminal.recovery.resuming"),
+		});
+		expect(chatCardMessage({ ...relaunched, phase: "error" })).toEqual({
+			text: t("agents.chat.loadFailed"),
+			action: { run: "retryConnection", label: t("common.retry") },
+		});
+	});
+
 	it("says that it reconnects while it does, also for an exited session", () => {
 		const reconnecting = { text: t("agents.chat.reconnecting") };
 		expect(chatCardMessage({ ...ready, reconnecting: true })).toEqual(reconnecting);

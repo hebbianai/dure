@@ -23,8 +23,11 @@ export function chatCardMessage(
 ): ChatCardMessage | undefined {
 	const exit = currentProviderExit(session);
 	const ended = exit && presentProviderExit(exit, session.providerResume);
-	// Resume reads the conversation again as it goes; that is not another event.
-	if (ended?.pending) return { text: t("terminal.recovery.resuming") };
+	// Resume reads the conversation again as it goes; that is not another event
+	// until it fails.
+	if (ended?.pending && session.phase !== "error") {
+		return { text: t("terminal.recovery.resuming") };
+	}
 	const reconnecting = session.reconnecting
 		? t("agents.chat.reconnecting")
 		: undefined;

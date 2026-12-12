@@ -1429,10 +1429,15 @@ describe("StructuredTerminalView resize transaction", () => {
 			).toBeTruthy(),
 		);
 		expect(onAttachRecoveryPresentationChange).toHaveBeenCalledWith(true);
-		// The text goes while its surface shows a message (data-message).
+		// The host lets all its children go but this one (HOST_GONE_UNDER_MESSAGE).
+		const host = view
+			.getByTestId("structured-terminal-presentation")
+			.closest(".terminal-host");
 		expect(
-			view.getByTestId("structured-terminal-presentation").className,
-		).toContain("group-data-message/terminal:opacity-0");
+			view
+				.getByRole("status")
+				.closest("[data-recovery-message]")?.parentElement,
+		).toBe(host);
 		fireEvent.click(view.getByRole("button", { name: "오류 상세 보기" }));
 		expect(view.getByText(/Provider has exited/)).toBeTruthy();
 

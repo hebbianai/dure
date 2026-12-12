@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 import { TerminalViewChrome } from "./TerminalViewChrome";
 import { setLang } from "@/lib/i18n";
+import { HOST_GONE_UNDER_MESSAGE } from "@/lib/ui/terminalMessage";
 import { registerPaneQuickCommandTarget } from "@/lib/workspace/pane/paneQuickCommandTarget";
 import { useStore } from "@/store";
 
@@ -28,6 +29,20 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+it("lets all a terminal draws go under a message, whatever host it is given", () => {
+	render(
+		<TerminalViewChrome
+			containerRef={createRef()}
+			containerClassName="terminal-host relative"
+		>
+			<span>text</span>
+		</TerminalViewChrome>,
+	);
+	expect(screen.getByText("text").parentElement?.className).toBe(
+		`terminal-host relative ${HOST_GONE_UNDER_MESSAGE}`,
+	);
+});
 
 describe("terminal Quick Commands", () => {
 	it("reorders saved commands in Manage and retains their order in the reopened menu", async () => {

@@ -11,6 +11,8 @@ import { usePaneQuickCommands } from "@/components/workspace/usePaneQuickCommand
 import { QuickCommandDialog } from "@/components/workspace/QuickCommandDialog";
 import { Alert } from "@/components/ui/alert";
 import { t } from "@/lib/i18n";
+import { HOST_GONE_UNDER_MESSAGE } from "@/lib/ui/terminalMessage";
+import { cn } from "@/lib/utils";
 import { balanceActiveSpacePanes } from "@/lib/workspace/pane/paneShortcuts";
 
 export interface TerminalKillActionProps {
@@ -42,7 +44,7 @@ export function TerminalViewChrome({
 		<div className="relative h-full w-full">
 			<div
 				ref={containerRef}
-				className={containerClassName}
+				className={cn(containerClassName, HOST_GONE_UNDER_MESSAGE)}
 			>
 				{children}
 			</div>

@@ -461,8 +461,8 @@ export function NativeAgentPanel({
     }
   };
 
-  const responseViewDisabled =
-    runtimeTransitioning ||
+  // The terminal's own recovery speaks: no other view may take its place.
+  const recoverySpeaks =
     structuredAttachRecoveryVisible ||
     exitMessageShown ||
     staleManagedRecoveryVisible;
@@ -556,8 +556,7 @@ export function NativeAgentPanel({
             surface: "pane",
             transitioning: runtimeTransitioning,
             setTransitioning: setResuming,
-            conversationViewDisabled:
-              structuredAttachRecoveryVisible || staleManagedRecoveryVisible,
+            conversationViewDisabled: recoverySpeaks,
             presentFork: (forkedAgent) =>
               presentForkInAgentPanelDesktop(
                 { desktopId: paneDesktopId, panelId: paneId },
@@ -616,7 +615,7 @@ export function NativeAgentPanel({
         ) : (
           <NativeAgentResponseView
             agent={agent}
-            disabled={responseViewDisabled}
+            disabled={runtimeTransitioning || recoverySpeaks}
             shown={paneVisible}
             paneId={paneId}
             setView={viewPort.setView}
