@@ -21,6 +21,7 @@ mod claude_project;
 pub mod hub;
 mod image_size;
 mod images;
+pub mod inbox_wake;
 mod pi;
 mod tools;
 mod transcript_file;
@@ -36,6 +37,7 @@ pub use images::{
     ProviderTranscriptAttachment, TranscriptImage, TranscriptImageReference,
     transcript_record_images, transcript_record_images_within,
 };
+use inbox_wake::InboxWake;
 pub use pi::{find_pi_conversation, pi_turn};
 pub use tools::{
     ActivitySize, MAX_TOOL_CALLS, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, NewerCursor,
@@ -81,9 +83,47 @@ pub struct ProviderTranscriptEntry {
     /// reads a message's images with [`transcript_record_images`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<ProviderTranscriptAttachment>,
+    /// Who wrote a user message that the person did not; absent for theirs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<TranscriptEntryOrigin>,
+}
+
+/// What wrote a message the provider records as the user's.
+#[derive(Serialize, Clone, Debug, Eq, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TranscriptEntryOrigin {
+    /// Dure woke the agent to read its inbox (see [`inbox_wake`]).
+    InboxWake { reference: String, messages: u64 },
 }
 
 impl ProviderTranscriptEntry {
+    /// A message of `role`, with its origin read from what it says.
+    #[must_use]
+    pub fn new(
+        role: ConversationTurnRole,
+        text: String,
+        attachments: Vec<ProviderTranscriptAttachment>,
+    ) -> Self {
+        let origin = (role == ConversationTurnRole::User)
+            .then(|| InboxWake::read(&text))
+            .flatten()
+            .map(
+                |InboxWake {
+                     reference,
+                     messages,
+                 }| TranscriptEntryOrigin::InboxWake {
+                    reference,
+                    messages,
+                },
+            );
+        Self {
+            role,
+            text,
+            attachments,
+            origin,
+        }
+    }
+
     /// What the entry costs a read's output bound.
     pub(crate) fn output_bytes(&self) -> usize {
         self.text.len() + self.attachments.len() * images::ATTACHMENT_REFERENCE_BYTES
@@ -782,11 +822,7 @@ fn read_window(
                 } else {
                     Vec::new()
                 };
-                entry = Some(ProviderTranscriptEntry {
-                    role,
-                    text,
-                    attachments,
-                });
+                entry = Some(ProviderTranscriptEntry::new(role, text, attachments));
             }
         }
         let events = tool_events.map_or_else(Vec::new, |tool_events| tool_events(&value));

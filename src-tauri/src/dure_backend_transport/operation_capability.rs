@@ -50,6 +50,7 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "agent_runtime.native.input" => Some("agent_runtime.native.input"),
         "agent_runtime.native.answer" => Some("agent_runtime.native.answer"),
         "backend.scope" => Some("backend.scope.v1"),
+        "backend.release" => Some("backend.release.v1"),
         "workspace_environment.invoke" => Some("workspace_environment.v1"),
         "agent_goal.get" | "agent_goal.put" => Some("agent_goal.v1"),
         "agent_manager.links" | "agent_manager.choose" => Some("agent_manager.v1"),

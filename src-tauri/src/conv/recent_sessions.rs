@@ -3024,26 +3024,26 @@ mod tests {
         assert_eq!(
             transcript.entries,
             vec![
-                ProviderTranscriptEntry {
-                    role: ConversationTurnRole::User,
-                    text: "Fix the menu".to_string(),
-                    attachments: Vec::new(),
-                },
-                ProviderTranscriptEntry {
-                    role: ConversationTurnRole::User,
-                    text: "Fix the menu".to_string(),
-                    attachments: Vec::new(),
-                },
-                ProviderTranscriptEntry {
-                    role: ConversationTurnRole::User,
-                    text: "<div>Keep literal markup prompts</div>".to_string(),
-                    attachments: Vec::new(),
-                },
-                ProviderTranscriptEntry {
-                    role: ConversationTurnRole::Agent,
-                    text: "Done".to_string(),
-                    attachments: Vec::new(),
-                },
+                ProviderTranscriptEntry::new(
+                    ConversationTurnRole::User,
+                    "Fix the menu".to_string(),
+                    Vec::new(),
+                ),
+                ProviderTranscriptEntry::new(
+                    ConversationTurnRole::User,
+                    "Fix the menu".to_string(),
+                    Vec::new(),
+                ),
+                ProviderTranscriptEntry::new(
+                    ConversationTurnRole::User,
+                    "<div>Keep literal markup prompts</div>".to_string(),
+                    Vec::new(),
+                ),
+                ProviderTranscriptEntry::new(
+                    ConversationTurnRole::Agent,
+                    "Done".to_string(),
+                    Vec::new(),
+                ),
             ]
         );
 

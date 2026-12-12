@@ -1,7 +1,7 @@
 import { PanelLeft } from "lucide-react";
 import { NextUpChip } from "@/components/agents/NextUpChip";
 import { PaneHistoryNav } from "@/components/workspace/PaneHistoryNav";
-import { BackendSkewChip } from "@/components/workspace/BackendSkewChip";
+import { BackendNoticeChips } from "@/components/workspace/BackendNoticeChips";
 import { PinpointButton } from "@/components/design/PinpointButton";
 import { windowChromeDragHandler } from "@/components/workspace/SecondaryWindowShell";
 import { IconButton } from "@/components/ui/icon-button";
@@ -118,7 +118,9 @@ export function WorkspaceTitleBar({
         {/* Pinpoint는 pane이 아니라 앱 전역 모드라 창 chrome에 둔다 —
             PinpointButton 헤더 참조. */}
         <PinpointButton />
-        <BackendSkewChip />
+        {/* A backend out of step with this app, its own or a configured
+            profile's, draws a chip only while it is (BackendNoticeChips). */}
+        <BackendNoticeChips />
       </div>
     </div>
   );
