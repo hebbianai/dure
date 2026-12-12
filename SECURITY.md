@@ -38,12 +38,11 @@ Advisories against third-party packages are tracked in the repository, not
 answered case by case. The public CI workflow's **Dependency advisories** job
 ([`.github/workflows/public-repository.yml`](.github/workflows/public-repository.yml))
 runs `cargo audit` against the shipped Cargo lockfiles (`src-tauri`,
-`crates/dure-app`, `hmux` and `mobile/src-tauri`) on every code change; an
-advisory that does not apply is ignored there by id, next to its reason.
-`pnpm audit --prod` is kept free of critical and high findings for the npm
-trees that ship or build the product (the repository root, `mobile/` and the
-control-plane claude driver), and the pull request that last refreshed a
-lockfile records what remained and why. [Dependabot](.github/dependabot.yml)
+`crates/dure-app`, `hmux` and `mobile/src-tauri`) on every code change. It also
+runs `pnpm audit --prod` against the npm trees that ship or build the product
+(the repository root, `mobile/` and the control-plane claude driver) and fails
+on a critical or high finding. An advisory that does not apply is ignored there
+per lockfile, by id, next to its reason. [Dependabot](.github/dependabot.yml)
 opens weekly, grouped update pull requests for npm, Cargo and GitHub Actions,
 and the repository's Dependabot alerts list any open advisory against a
 tracked lockfile. A dependency vulnerability with user impact is still

@@ -581,6 +581,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: corepack enable
       - name: Install the pinned cargo-audit
         uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
@@ -619,6 +625,26 @@ jobs:
           audit crates/dure-app/Cargo.lock --ignore RUSTSEC-2026-0459
           audit hmux/Cargo.lock --ignore RUSTSEC-2023-0071
           audit mobile/src-tauri/Cargo.lock --ignore RUSTSEC-2023-0071
+          exit "$status"
+      - name: Audit the shipped npm packages
+        # Also reports when a Cargo lockfile failed above.
+        if: ${{ !cancelled() }}
+        # The npm trees that ship or build the product: the desktop app, the
+        # phone app and the Claude driver staged with the CLI. The CLI and the
+        # push service ship no npm packages (scripts/public-ci.test.mjs). Reads
+        # the lockfiles, so nothing is installed. An advisory is ignored only
+        # per lockfile, by id, with the reason it does not reach the shipped
+        # product or cannot be fixed yet, as above. None is today.
+        run: |
+          status=0
+          audit() {
+            echo "::group::pnpm audit $1"
+            node scripts/audit-shipped-npm-packages.mjs "$@" || status=1
+            echo "::endgroup::"
+          }
+          audit .
+          audit mobile
+          audit crates/dure-app/control-plane/provider-drivers/claude
           exit "$status"
 
   public-repository:

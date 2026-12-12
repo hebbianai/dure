@@ -1,2 +1,10 @@
 ignoredOptionalDependencies:
   - '@anthropic-ai/claude-agent-sdk-*'
+# The Agent SDK names its peers for their type definitions only. The driver
+# ships with its node_modules, so it installs nothing that it never loads.
+autoInstallPeers: false
+peerDependencyRules:
+  ignoreMissing:
+    - '@anthropic-ai/sdk'
+    - '@modelcontextprotocol/sdk'
+    - zod

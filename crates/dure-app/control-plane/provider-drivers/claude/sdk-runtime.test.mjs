@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -53,4 +54,27 @@ test("the pinned Agent SDK module is loaded once and exposes immutable host meta
 			startupExportPresent: true,
 		},
 	);
+});
+
+// The driver is staged into the app and the CLI with its node_modules.
+test("the driver installs only packages that it loads", () => {
+	const lockfile = fs.readFileSync(new URL("./pnpm-lock.yaml", import.meta.url), "utf8");
+	const installed = [...lockfile.split(/^packages:$/mu)[1].split(/^snapshots:$/mu)[0]
+		.matchAll(/^ {2}'?((?:@[^/\s]+\/)?[^@\s]+)@[^\s]+:$/gmu)].map(([, name]) => name);
+	const loaded = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "--eval", `
+		import { registerHooks } from "node:module";
+		const loaded = new Set();
+		registerHooks({
+			load(url, context, nextLoad) {
+				const name = /.*\\/node_modules\\/((?:@[^/]+\\/)?[^/]+)\\//u.exec(url)?.[1];
+				if (name) loaded.add(name);
+				return nextLoad(url, context);
+			},
+		});
+		const { loadPinnedClaudeSdkRuntime } = await import("./sdk-runtime.mjs");
+		await loadPinnedClaudeSdkRuntime();
+		console.log(JSON.stringify([...loaded]));
+	`], { cwd: import.meta.dirname, encoding: "utf8" }));
+	assert.deepEqual(installed.sort(), loaded.sort());
+	assert.ok(loaded.includes(SDK_PACKAGE));
 });

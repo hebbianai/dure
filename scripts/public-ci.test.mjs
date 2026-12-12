@@ -721,7 +721,7 @@ describe("public CI dependency advisories", () => {
   it("audits every shipped Cargo lockfile that Dependabot keeps updated", () => {
     expect(job.needs).toBe("plan");
     expect(job.if).toBe("${{ needs.plan.outputs.run_code_checks == 'true' }}");
-    const audit = job.steps.at(-1).run;
+    const audit = job.steps.find((step) => step.run?.includes("cargo-audit audit")).run;
     const workspaces = [...audit.matchAll(/(\S+)\/Cargo\.lock/g)].map(([, workspace]) => workspace);
     expect(workspaces).toEqual(["src-tauri", "crates/dure-app", "hmux", "mobile/src-tauri"]);
     for (const workspace of workspaces) {
@@ -733,6 +733,48 @@ describe("public CI dependency advisories", () => {
     expect(directories("cargo")).toEqual(
       expect.arrayContaining(workspaces.map((workspace) => `/${workspace}`)),
     );
+  });
+
+  it("audits every npm tree that ships or builds the product", () => {
+    const step = job.steps.at(-1);
+    const trees = [...step.run.matchAll(/^audit (\S+)/gm)].map(([, tree]) => tree);
+    expect(trees).toEqual([".", "mobile", "crates/dure-app/control-plane/provider-drivers/claude"]);
+    // A failed Cargo audit must not hide what this one finds.
+    expect(step.if).toBe("${{ !cancelled() }}");
+    expect(step.run).toMatch(/\|\| status=1/);
+    expect(step.run.trim().endsWith('exit "$status"')).toBe(true);
+    // Every other tracked tree is named here with why it needs no audit.
+    const unshipped = ["tools/media-capture/compositor/remotion"]; // renders release media
+    const lockfiles = execFileSync("git", ["ls-files", "*pnpm-lock.yaml"], {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+      env: withoutLocalGitOverrides(),
+    });
+    expect([...trees, ...unshipped].sort()).toEqual(
+      lockfiles.trim().split("\n").map((lockfile) => dirname(lockfile)).sort(),
+    );
+    expect(directories("npm")).toEqual(
+      expect.arrayContaining(trees.map((tree) => (tree === "." ? "/" : `/${tree}`))),
+    );
+  });
+
+  it("finds no npm package in the CLI or the push service, which have no tree to audit", () => {
+    const cli = JSON.parse(readFileSync(resolve(repositoryRoot, "cli/package.json"), "utf8"));
+    expect(cli.dependencies).toBeUndefined();
+    const dockerfile = readFileSync(
+      resolve(repositoryRoot, "mobile/push-service/Dockerfile"),
+      "utf8",
+    );
+    const sources = [...dockerfile.matchAll(/mobile\/push-service\/[\w-]+\.mjs/g)].map(String);
+    expect(sources).toContain("mobile/push-service/main.mjs");
+    for (const source of sources) {
+      const imports = readFileSync(resolve(repositoryRoot, source), "utf8").matchAll(
+        /^(?:import|export)\s(?:[^"';]*\sfrom\s)?["']([^"']+)["']/gm,
+      );
+      for (const [, specifier] of imports) {
+        expect(specifier, source).toMatch(/^(?:node:|\.{1,2}\/)/);
+      }
+    }
   });
 
   it("keeps every Cargo lockfile under one Dependabot update", () => {
