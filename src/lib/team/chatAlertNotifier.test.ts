@@ -5,6 +5,7 @@ import {
 	type ChatAlertPorts,
 	createChatAlertNotifier,
 	GATHER_MS,
+	MAX_GATHER_MS,
 	NAME_WAIT_MS,
 } from "@/lib/team/chatAlertNotifier";
 import type { TeamEvent } from "@/lib/team/client/contract";
@@ -131,6 +132,37 @@ describe("createChatAlertNotifier", () => {
 		expect(sent.map((notice) => notice.body)).toEqual([
 			"4 new messages in one conversation",
 		]);
+	});
+
+	it("gathers a burst that arrives over a moment into one summary", async () => {
+		const { notifier, sent } = harness();
+		let held = workspace();
+		for (const seq of [1, 2, 3, 4]) {
+			const batch = applied(held, posted(message(seq)));
+			notifier.observe(batch);
+			held = batch.after;
+			// Each one before the last has waited its whole quiet time.
+			await vi.advanceTimersByTimeAsync(GATHER_MS - 200);
+		}
+		expect(sent).toEqual([]);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent.map((notice) => notice.body)).toEqual([
+			"4 new messages in one conversation",
+		]);
+	});
+
+	it("still alerts a steady stream once the longest gathering is over", async () => {
+		const { notifier, sent } = harness();
+		let held = workspace();
+		const every = GATHER_MS / 2;
+		for (let seq = 1; seq * every <= MAX_GATHER_MS + every; seq += 1) {
+			const batch = applied(held, posted(message(seq)));
+			notifier.observe(batch);
+			held = batch.after;
+			await vi.advanceTimersByTimeAsync(every);
+		}
+		// The stream never paused, yet what came first went out.
+		expect(sent.length).toBeGreaterThan(0);
 	});
 
 	it("sends nothing for a message the person is looking at, then or by the time it is due", async () => {

@@ -31,16 +31,22 @@ export interface ChatAlertPorts {
 	now?(): number;
 }
 
-/** How long alerts that came together are gathered, so a burst goes out as
- * one summary. */
-export const GATHER_MS = 500;
+/** Alerts are gathered until none came for this long, so a burst that
+ * arrives over a moment goes out as one summary... */
+export const GATHER_MS = 1_000;
+/** ...but no longer than this from the first: a steady stream still alerts. */
+export const MAX_GATHER_MS = 4_000;
 /** How long an alert waits for its author's name before it is let go: an
  * id is never shown in its place. */
 export const NAME_WAIT_MS = 10_000;
 
 export function createChatAlertNotifier(
 	ports: ChatAlertPorts,
-	{ gatherMs = GATHER_MS, nameWaitMs = NAME_WAIT_MS } = {},
+	{
+		gatherMs = GATHER_MS,
+		maxGatherMs = MAX_GATHER_MS,
+		nameWaitMs = NAME_WAIT_MS,
+	} = {},
 ) {
 	const now = () => ports.now?.() ?? Date.now();
 	let unnamed: { candidate: ChatAlertCandidate; until: number }[] = [];
@@ -49,11 +55,16 @@ export function createChatAlertNotifier(
 	 * each one is asked for once and a new one is asked for again. */
 	const asked = new Set<string>();
 	let gathering: ReturnType<typeof setTimeout> | undefined;
+	/** When the alerts gathered now began, and how many the wait is for. */
+	let gatheredSince: number | undefined;
+	let gatheredCount = 0;
 	let expiring: ReturnType<typeof setTimeout> | undefined;
 	let stopped = false;
 
 	const send = async () => {
 		gathering = undefined;
+		gatheredSince = undefined;
+		gatheredCount = 0;
 		const due = named;
 		named = [];
 		if (stopped || !ports.wanted()) return;
@@ -94,8 +105,14 @@ export function createChatAlertNotifier(
 			const first = Math.min(...waiting.map((entry) => entry.until));
 			expiring = setTimeout(settle, Math.max(0, first - at));
 		}
-		if (named.length > 0 && gathering === undefined)
-			gathering = setTimeout(() => void send(), gatherMs);
+		// Each newly named alert waits for the burst it may be part of.
+		if (named.length > gatheredCount) {
+			gatheredSince ??= at;
+			gatheredCount = named.length;
+			clearTimeout(gathering);
+			const wait = Math.min(gatherMs, gatheredSince + maxGatherMs - at);
+			gathering = setTimeout(() => void send(), Math.max(0, wait));
+		}
 	};
 
 	return {
