@@ -45,6 +45,16 @@ impl FullWindows {
         }
     }
 
+    /// A full window open now: main while it is, otherwise one torn out of
+    /// it. A request every window hears needs only one to reach them.
+    pub(crate) fn any_open(&self) -> Option<String> {
+        let opened = self.opened();
+        if opened.contains(MAIN_WINDOW_LABEL) {
+            return Some(MAIN_WINDOW_LABEL.to_owned());
+        }
+        opened.iter().min().cloned()
+    }
+
     fn next_label(&self) -> String {
         minted_label(
             SystemTime::now()

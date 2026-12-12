@@ -125,6 +125,13 @@ impl Serialize for CapabilityFeatures {
         serializer.collect_map(self.0.iter().copied())
     }
 }
+/// Whether the window that shows the app's alerts claims `action`
+/// (`src/lib/workspace/window/alertingWindow.ts`): main while it is open,
+/// otherwise the full window torn out first.
+fn claimed_by_alerting_window(action: &str) -> bool {
+    action == "agent.notify"
+}
+
 fn claimed_request_timeout(action: &str) -> Duration {
     match action {
         "agent.present" | "browser.present" | "hmux.attach" | "pane.act" | "pane.open"
@@ -1489,8 +1496,22 @@ fn serve_frontend_route(
             return;
         }
     };
+    // Every window hears the request. One the alerting window claims still
+    // reaches a torn-out window a person went on in after closing main.
+    let window_label = match app.try_state::<crate::full_window::FullWindows>() {
+        Some(full_windows)
+            if claimed_by_alerting_window(action)
+                && params.get("windowLabel").is_none()
+                && app.get_webview_window(window_label).is_none() =>
+        {
+            full_windows
+                .any_open()
+                .unwrap_or_else(|| window_label.to_owned())
+        }
+        _ => window_label.to_owned(),
+    };
     if dispatch {
-        let Some(layout_coordinator) = app.get_webview_window(window_label) else {
+        let Some(layout_coordinator) = app.get_webview_window(&window_label) else {
             broker.cancel(&req_id);
             let _ = req.respond(json_response(
                 503,
@@ -2353,6 +2374,10 @@ mod tests {
             frontend_action(&Method::Post, "/agent/notify"),
             Some(("agent.notify", true))
         );
+        // `dure notify` follows the window that shows the app's alerts; other
+        // routes keep the window they name, or main.
+        assert!(claimed_by_alerting_window("agent.notify"));
+        assert!(!claimed_by_alerting_window("pane.open"));
         assert_eq!(
             required_scope(&Method::Post, "/hooks/claude"),
             Some(RouteScope::Report)
