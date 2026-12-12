@@ -1,14 +1,16 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { activityLabel } from "@/components/agents/StatusBits";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
+import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { TeamSidePanel } from "@/components/team/TeamSidePanel";
+import { Button } from "@/components/ui/button";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { t } from "@/lib/i18n";
 import { type AgentNode, memberTree, membersShown, subtreeStates } from "@/lib/team/memberTree";
-import { principalName, type TeamPrincipal } from "@/lib/team/teamModel";
-import { agentDisplayState } from "@/lib/team/teamNotices";
+import { principalName, type TeamChannelsActions, type TeamNotice, type TeamPrincipal } from "@/lib/team/teamModel";
+import { agentDisplayState, settle } from "@/lib/team/teamNotices";
 import { cn } from "@/lib/utils";
 
 /** A list of members, under its heading when there is more than one. */
@@ -114,6 +116,36 @@ function AgentBranch({ node, depth }: { node: AgentNode; depth: number }) {
 	);
 }
 
+/** Under the members listed, while the host has more: lists the next ones. */
+function ShowMore({ onShow }: { onShow(): ReturnType<TeamChannelsActions["showMoreMembers"]> }) {
+	const [busy, setBusy] = useState(false);
+	const [refused, setRefused] = useState<TeamNotice>();
+	return (
+		<div className="flex flex-col items-start gap-1 px-2 pb-3">
+			<Button
+				type="button"
+				size="xs"
+				variant="ghost"
+				className="text-muted-foreground"
+				disabled={busy}
+				onClick={async () => {
+					setBusy(true);
+					const outcome = await settle(onShow);
+					setBusy(false);
+					setRefused(outcome.taken ? undefined : outcome.notice);
+				}}
+			>
+				{t("team.members.showMore")}
+			</Button>
+			{refused && (
+				<div className="px-2">
+					<TeamInlineNotice notice={refused} />
+				</div>
+			)}
+		</div>
+	);
+}
+
 /** A conversation's members: people, then agents as the tree their manager
  * links make, with each agent's live state on its mark. */
 export function TeamMemberList({
@@ -125,9 +157,19 @@ export function TeamMemberList({
 	title: string;
 	onClose(): void;
 }) {
-	const { snapshot } = useTeamChannels();
+	const { snapshot, actions } = useTeamChannels();
 	const members = snapshot.members.get(conversation);
 	const tree = useMemo(() => memberTree(snapshot, members ?? []), [snapshot, members]);
+	const shown = membersShown(snapshot, conversation);
+	const hostHasMore = shown !== undefined && snapshot.moreMembers?.has(conversation) === true;
+	// Show more goes with the last page: focus stays with the list it was in.
+	const list = useRef<HTMLDivElement>(null);
+	const asked = useRef(false);
+	useEffect(() => {
+		if (hostHasMore || !asked.current) return;
+		asked.current = false;
+		if (document.activeElement === document.body) list.current?.focus({ preventScroll: true });
+	}, [hostHasMore]);
 	return (
 		<TeamSidePanel
 			title={t("team.members.title")}
@@ -136,28 +178,39 @@ export function TeamMemberList({
 			onClose={onClose}
 		>
 			<ScrollArea className="min-h-0 flex-1">
-				{tree.people.length > 0 && (
-					// People alone need no heading: it comes with an Agents one.
-					<Section label={tree.agents.length > 0 ? t("team.members.people") : undefined}>
-						{tree.people.map((person) => (
-							<li key={person.id}>
-								<MemberRow
-									principal={person}
-									secondary={person.id === snapshot.viewer ? t("team.members.you") : undefined}
-								/>
-							</li>
-						))}
-					</Section>
-				)}
-				{tree.agents.length > 0 && (
-					<Section label={t("team.members.agents")}>
-						{tree.agents.map((node) => (
-							<AgentBranch key={node.agent.id} node={node} depth={0} />
-						))}
-					</Section>
-				)}
-				{membersShown(snapshot, conversation).more && (
-					<p className="m-0 px-4 pb-3 text-meta text-muted-foreground">{t("team.members.more")}</p>
+				<div ref={list} tabIndex={-1} className="outline-none">
+					{tree.people.length > 0 && (
+						// People alone need no heading: it comes with an Agents one.
+						<Section label={tree.agents.length > 0 ? t("team.members.people") : undefined}>
+							{tree.people.map((person) => (
+								<li key={person.id}>
+									<MemberRow
+										principal={person}
+										secondary={person.id === snapshot.viewer ? t("team.members.you") : undefined}
+									/>
+								</li>
+							))}
+						</Section>
+					)}
+					{tree.agents.length > 0 && (
+						<Section label={t("team.members.agents")}>
+							{tree.agents.map((node) => (
+								<AgentBranch key={node.agent.id} node={node} depth={0} />
+							))}
+						</Section>
+					)}
+				</div>
+				{hostHasMore ? (
+					<ShowMore
+						onShow={() => {
+							asked.current = true;
+							return actions.showMoreMembers(conversation);
+						}}
+					/>
+				) : (
+					shown?.more && (
+						<p className="m-0 px-4 pb-3 text-meta text-muted-foreground">{t("team.members.more")}</p>
+					)
 				)}
 			</ScrollArea>
 		</TeamSidePanel>

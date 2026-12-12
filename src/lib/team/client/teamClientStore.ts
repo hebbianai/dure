@@ -38,8 +38,11 @@ const PAGE = 50;
 const LIST_PAGE = 100;
 const LIST_PAGES = 64;
 /** How many members one read asks for: the most a host lists on a page
- * (`MAX_PAGE_ITEMS`). Past them the view says more follow. */
+ * (`MAX_PAGE_ITEMS`). Past them the view offers the next page. */
 const MEMBERS_PAGE = 50;
+/** How many pages that list nobody are read past for one that does: a host
+ * leaves out who can no longer read the conversation. */
+const EMPTY_PAGES = 20;
 /** How many pages of members past those held a search for someone to
  * write to reads in all, keeping none. */
 const MEMBERS_SEARCHED = 20;
@@ -136,8 +139,12 @@ export function createTeamClientStore(
 	let generation = 0;
 	/** Started and not stopped since: only then does a refresh list again. */
 	let running = false;
-	/** What the view shows, read again after a watch gap. */
-	const shown = new Map<OrganizationId, { conversations: Set<ConversationId>; threads: Set<string> }>();
+	/** What the view shows, read again after a watch gap: with how many
+	 * pages of a conversation's members, where more than the first. */
+	const shown = new Map<
+		OrganizationId,
+		{ conversations: Set<ConversationId>; threads: Set<string>; memberPages: Map<ConversationId, number> }
+	>();
 
 	const stopWatching = () => {
 		for (const watch of watching.values()) watch.stop();
@@ -155,7 +162,7 @@ export function createTeamClientStore(
 	const shownIn = (organization: OrganizationId) => {
 		let entry = shown.get(organization);
 		if (!entry) {
-			entry = { conversations: new Set(), threads: new Set() };
+			entry = { conversations: new Set(), threads: new Set(), memberPages: new Map() };
 			shown.set(organization, entry);
 		}
 		return entry;
@@ -316,12 +323,48 @@ export function createTeamClientStore(
 			{ read: "thread", conversation, root, range: "latest", limit: PAGE },
 			{ read: "thread", conversation, root, range: "latest" },
 		);
-	const readMembers = (organization: OrganizationId, conversation: ConversationId) =>
-		read(
-			organization,
-			{ read: "channel_members", conversation, limit: MEMBERS_PAGE },
-			{ read: "channel_members", conversation },
-		);
+	/** The page of members that goes on after `after`, or the first one,
+	 * past any that lists nobody. */
+	const askMembers = async (
+		organization: OrganizationId,
+		conversation: ConversationId,
+		after?: PrincipalId,
+	): Promise<TeamAnswer | TeamRefused> => {
+		let from = after;
+		for (let empty = 0; ; empty += 1) {
+			const answer = await ask(organization, {
+				read: "channel_members",
+				conversation,
+				...(from === undefined ? {} : { after: from }),
+				limit: MEMBERS_PAGE,
+			});
+			if ("refused" in answer || answer.answer !== "channel_members") return answer;
+			const { members, next } = answer;
+			if (members.length > 0 || next === undefined || next === from || empty === EMPTY_PAGES) return answer;
+			from = next;
+		}
+	};
+	const memberPages = (organization: OrganizationId, conversation: ConversationId) =>
+		shownIn(organization).memberPages.get(conversation) ?? 1;
+	/** A conversation's members from the start: every page the view shows,
+	 * applied as one list once all are read, so it never shrinks meanwhile
+	 * and a page refused leaves it as it was. */
+	const readMembers = async (organization: OrganizationId, conversation: ConversationId) => {
+		const when = askedAt(organization);
+		const asked = { read: "channel_members", conversation } as const;
+		const members: PrincipalId[] = [];
+		let after: PrincipalId | undefined;
+		for (let page = 1; ; page += 1) {
+			const answer = await askMembers(organization, conversation, after);
+			if ("refused" in answer || answer.answer !== "channel_members")
+				return answered(organization, answer, asked, when);
+			members.push(...answer.members);
+			// Asked each time: the person may show more while these are read.
+			if (answer.next === undefined || answer.next === after || page >= memberPages(organization, conversation))
+				return answered(organization, { ...answer, members }, asked, when);
+			after = answer.next;
+		}
+	};
 	/** Everything the workspace shows, read from the start: on joining it,
 	 * and after a watch gap. Not reached when the host could not be
 	 * reached, or was too busy, for some of it; then how long it asked to be
@@ -669,6 +712,25 @@ export function createTeamClientStore(
 				view.threads.add(threadKey(conversation, root));
 				if (!held?.threads.has(threadKey(conversation, root))) await readThread(organization, conversation, root);
 			}
+		},
+		/** Shows a page more of a conversation's members, and keeps it shown
+		 * when they are read again. */
+		async showMoreMembers(organization: OrganizationId, conversation: ConversationId): Promise<TeamOutcome> {
+			const after = state.workspaces.get(organization)?.moreMembers.get(conversation);
+			if (after === undefined) return { taken: true };
+			// Counted first, so a whole read under way brings it too.
+			const { memberPages: pages } = shownIn(organization);
+			pages.set(conversation, memberPages(organization, conversation) + 1);
+			const when = askedAt(organization);
+			const answer = answered(
+				organization,
+				await askMembers(organization, conversation, after),
+				{ read: "channel_members", conversation, after },
+				when,
+			);
+			if (!("refused" in answer)) return { taken: true };
+			pages.set(conversation, memberPages(organization, conversation) - 1);
+			return { taken: false, notice: answer.refused };
 		},
 		/** Resets this app's record of what it checked in `organization`, which
 		 * does not hold. Once taken, everything shown is read again through

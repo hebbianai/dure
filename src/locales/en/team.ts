@@ -76,6 +76,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.members.show": "Members: {count}",
 	"team.members.people": "People",
 	"team.members.agents": "Agents",
+	"team.members.showMore": "Show more",
 	"team.members.more": "More members aren't listed here.",
 	"team.members.you": "you",
 	"team.members.outside": "managed by {manager}, outside this tree",

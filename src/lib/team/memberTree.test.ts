@@ -79,6 +79,22 @@ describe("membersShown", () => {
 		expect(membersShown(snapshot(["mina", "ray", "lead", "mina"]), "c")).toEqual({ count: 3, more: false });
 		expect(membersShown(snapshot(["mina", "ray"], true), "c")).toEqual({ count: 2, more: true });
 		expect(membersShown(snapshot(["mina", "zed"]), "c")).toEqual({ count: 1, more: true });
-		expect(membersShown(snapshot([]), "other")).toEqual({ count: 0, more: false });
+	});
+
+	it("gives no count until the members are read and someone among them can be named", () => {
+		const snapshot = (known: typeof directory, more = false) => ({
+			directory: known,
+			members: new Map([["c", ["mina", "ray"]]]),
+			moreMembers: new Set(more ? ["c"] : []),
+		});
+		expect(membersShown(snapshot(directory), "other")).toBeUndefined();
+		// The members came before the people who say their names.
+		expect(membersShown(snapshot(new Map()), "c")).toBeUndefined();
+		expect(membersShown(snapshot(new Map(), true), "c")).toBeUndefined();
+		expect(membersShown(snapshot(directory), "c")).toEqual({ count: 2, more: false });
+		// A host's page may list nobody and go on.
+		const empty = { directory, members: new Map([["c", []]]) };
+		expect(membersShown({ ...empty, moreMembers: new Set(["c"]) }, "c")).toBeUndefined();
+		expect(membersShown(empty, "c")).toEqual({ count: 0, more: false });
 	});
 });

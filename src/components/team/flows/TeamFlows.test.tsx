@@ -123,6 +123,7 @@ function channelActions(): TeamChannelsActions {
 		resetMemory: vi.fn(async () => ({ taken: true as const })),
 		tryAgain: vi.fn(async () => ({ taken: true as const })),
 		tryAllAgain: vi.fn(async () => ({ taken: true as const })),
+		showMoreMembers: vi.fn(async () => ({ taken: true as const })),
 		takeDown: vi.fn(async () => ({ taken: true as const })),
 	};
 }

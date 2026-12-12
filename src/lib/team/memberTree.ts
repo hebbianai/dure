@@ -75,15 +75,20 @@ export function memberTree(
 }
 
 /** How many of a conversation's members its list shows, and whether it
- * has more than it shows: the host has more to list than its page, or
- * lists someone this app can't name. */
+ * has more than it shows: the host has more to list than was read, or
+ * lists someone this app can't name. Undefined while that says nothing:
+ * the members are not read yet, or none of them can be named, as before
+ * the people are read. */
 export function membersShown(
 	snapshot: Pick<TeamChannelsSnapshot, "directory" | "members" | "moreMembers">,
 	conversation: ConversationId,
-): { count: number; more: boolean } {
-	const ids = new Set(snapshot.members.get(conversation) ?? []);
+): { count: number; more: boolean } | undefined {
+	const members = snapshot.members.get(conversation);
+	if (!members) return undefined;
+	const ids = new Set(members);
 	const count = [...ids].filter((id) => snapshot.directory.has(id)).length;
-	return { count, more: count < ids.size || (snapshot.moreMembers?.has(conversation) ?? false) };
+	const more = count < ids.size || (snapshot.moreMembers?.has(conversation) ?? false);
+	return count === 0 && more ? undefined : { count, more };
 }
 
 /** Whether hanging `node` under `manager` would make the tree a ring. */

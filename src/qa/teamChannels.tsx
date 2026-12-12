@@ -319,6 +319,8 @@ export function fixtureActions(
 			}));
 			return { taken: true };
 		},
+		// The fixture lists everyone at once: there is never more to show.
+		showMoreMembers: async () => TAKEN,
 		tryAllAgain: async () => {
 			update((snapshot) => ({ ...snapshot, unsent: new Map() }));
 			return { taken: true };
