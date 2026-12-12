@@ -10,6 +10,8 @@ mod app_instance;
 mod app_run_record;
 mod worktree_release;
 mod app_home;
+#[cfg(test)]
+mod test_environment;
 mod app_state_snapshot;
 mod account_usage_collector;
 mod claude_collector;
@@ -1706,49 +1708,16 @@ mod tests {
     #[cfg(target_os = "macos")]
     use super::macos_permissions;
 
-    struct ScopedAccountHome {
-        home: Option<std::ffi::OsString>,
-        dure_home: Option<std::ffi::OsString>,
-        _guard: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl ScopedAccountHome {
-        fn set(home: &std::path::Path, dure_home: &std::path::Path) -> Self {
-            let guard = crate::app_home::ENVIRONMENT_TEST_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let previous_home = std::env::var_os("HOME");
-            let previous_dure_home = std::env::var_os("DURE_HOME");
-            std::env::set_var("HOME", home);
-            std::env::set_var("DURE_HOME", dure_home);
-            Self {
-                home: previous_home,
-                dure_home: previous_dure_home,
-                _guard: guard,
-            }
-        }
-    }
-
-    impl Drop for ScopedAccountHome {
-        fn drop(&mut self) {
-            match self.home.take() {
-                Some(previous) => std::env::set_var("HOME", previous),
-                None => std::env::remove_var("HOME"),
-            }
-            match self.dure_home.take() {
-                Some(previous) => std::env::set_var("DURE_HOME", previous),
-                None => std::env::remove_var("DURE_HOME"),
-            }
-        }
-    }
-
     #[test]
     fn account_profile_creation_honors_dure_home_override() {
         let temporary = tempfile::tempdir().unwrap();
         let home = temporary.path().join("home");
         let dure_home = temporary.path().join("portable-dure");
         std::fs::create_dir(&home).unwrap();
-        let _environment = ScopedAccountHome::set(&home, &dure_home);
+        let _environment = crate::test_environment::TestEnvironment::set([
+            ("HOME", &home),
+            ("DURE_HOME", &dure_home),
+        ]);
 
         let profile = create_account_dir("codex".into(), "work".into()).unwrap();
 

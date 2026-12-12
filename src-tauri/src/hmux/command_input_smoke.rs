@@ -8,12 +8,12 @@ mod key_input_smoke;
 // Real CLI-to-Host semantic input proof. Kept outside the production command
 // adapter so test orchestration cannot grow its runtime surface.
 use super::{HmuxManager, ManagedCreateLaunch};
+use crate::test_environment::TestEnvironment;
 use hmux_client::{
     LocalSession, LocalSessionCatalog, PermissionMode, ProviderStateEnvironment, SessionSelector,
     TerminalEnvironment,
 };
 use marker_probe::{observer_cpu_contention, wait_for_exact_markers};
-use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -37,7 +37,7 @@ fn native_managed_dure_command_preserves_semantic_submit() {
         .expect("HMUX_CLI must point to the repository hmux CLI");
     let state = tempfile::tempdir().expect("create isolated command-input state");
     let discovery_root = state.path().join("discovery");
-    let _discovery = ScopedEnvironment::set("HMUX_DISCOVERY_ROOT", &discovery_root);
+    let _environment = TestEnvironment::set([("HMUX_DISCOVERY_ROOT", &discovery_root)]);
     let app = tauri::test::mock_app();
     let manager = Arc::new(HmuxManager::default());
     let cwd = std::env::current_dir().expect("resolve current directory");
@@ -393,26 +393,4 @@ fn read_screen(session: &LocalSession) -> Result<Vec<u8>, String> {
         .read_screen(None)
         .map(|snapshot| snapshot.repaint_bytes)
         .map_err(|error| format!("read Hmux screen: {error}"))
-}
-
-struct ScopedEnvironment {
-    key: &'static str,
-    previous: Option<OsString>,
-}
-
-impl ScopedEnvironment {
-    fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for ScopedEnvironment {
-    fn drop(&mut self) {
-        match self.previous.take() {
-            Some(previous) => std::env::set_var(self.key, previous),
-            None => std::env::remove_var(self.key),
-        }
-    }
 }

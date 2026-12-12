@@ -12,9 +12,6 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
-pub(crate) static ENVIRONMENT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// Resolve under the explicit home without reading ambient environment.
 /// Fixtures must retain their supplied isolation boundary. Callers validate or
 /// create this canonical path and fail closed on unsafe entries; legacy state
@@ -96,23 +93,16 @@ pub fn account_home() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_environment::TestEnvironment;
 
     #[test]
     fn the_account_root_does_not_follow_home() {
-        let _environment = ENVIRONMENT_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         // A container's uid may have no entry, and then there is no account
         // root at all, which is as far from `HOME` as it gets.
         let before = account_app_root();
         let temporary = tempfile::tempdir().unwrap();
-        let home = std::env::var_os("HOME");
-        std::env::set_var("HOME", temporary.path());
+        let _environment = TestEnvironment::set([("HOME", temporary.path())]);
         let during = account_app_root();
-        match home {
-            Some(home) => std::env::set_var("HOME", home),
-            None => std::env::remove_var("HOME"),
-        }
         assert_eq!(during, before);
         assert_ne!(during, Some(app_root_under(temporary.path())));
     }
