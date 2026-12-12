@@ -50,6 +50,8 @@ jobs:
       run_app_checks: ${{ steps.plan.outputs.run_app_checks }}
       run_desktop_checks: ${{ steps.plan.outputs.run_desktop_checks }}
       run_relay_checks: ${{ steps.plan.outputs.run_relay_checks }}
+      run_shared_protocol_checks: ${{ steps.plan.outputs.run_shared_protocol_checks }}
+      run_macos_turn: ${{ steps.plan.outputs.run_macos_turn }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -360,11 +362,13 @@ jobs:
 
   # Pull request jobs on hosted macOS wait here while push, merge queue and
   # dispatch runs need those runners first (#836). The matrix's other runners
-  # wait with them.
+  # wait with them. A change that needs no hosted macOS job skips the turn, and
+  # other runs then know from its result that this one needs none (the name is
+  # TURN_JOB_NAME in scripts/hosted-macos-turn.mjs).
   macos-turn:
     name: Hosted macOS turn
     needs: plan
-    if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
+    if: ${{ needs.plan.outputs.run_macos_turn == 'true' }}
     permissions:
       actions: read
       contents: read
@@ -373,7 +377,7 @@ jobs:
   shared-protocol:
     name: Shared protocol (${{ matrix.os }})
     needs: [plan, macos-turn]
-    if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
+    if: ${{ needs.plan.outputs.run_shared_protocol_checks == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -655,6 +659,8 @@ jobs:
           RUN_APP_CHECKS: ${{ needs.plan.outputs.run_app_checks }}
           RUN_DESKTOP_CHECKS: ${{ needs.plan.outputs.run_desktop_checks }}
           RUN_RELAY_CHECKS: ${{ needs.plan.outputs.run_relay_checks }}
+          RUN_SHARED_PROTOCOL_CHECKS: ${{ needs.plan.outputs.run_shared_protocol_checks }}
+          RUN_MACOS_TURN: ${{ needs.plan.outputs.run_macos_turn }}
           DOCUMENTATION_RESULT: ${{ needs.documentation.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           SCRIPTS_VITEST_RESULT: ${{ needs.scripts-vitest.result }}

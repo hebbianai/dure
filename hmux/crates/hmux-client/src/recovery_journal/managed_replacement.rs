@@ -58,8 +58,9 @@ impl PreparedReplacement {
     }
 }
 
-/// Pending execution retains its complete launch, until a request names another
-/// conversation: that request re-plans it, and the runtime retires the frozen
+/// Pending execution retains its complete launch, until a request asks for
+/// another one: another conversation, or the same conversation under another
+/// launch policy. That request re-plans it, and the runtime retires the frozen
 /// target first, which no one holds because the replacement completes only
 /// with it. A completed operation retains target identity while allowing new
 /// launch policy for ordinary replay/advance. This read neither reserves
@@ -92,13 +93,11 @@ pub fn replay_request(
     let prepared =
         PreparedReplacement::from_payload(&checkpoint.canonical_payload, &expected.recovery_id)?;
     if !completed {
-        return Ok(Some(
-            if names_another_conversation(&prepared.request, request) {
-                request.clone()
-            } else {
-                prepared.request
-            },
-        ));
+        return Ok(Some(if replans(&prepared.request, request) {
+            request.clone()
+        } else {
+            prepared.request
+        }));
     }
     if request.provider_id() != prepared.request.provider_id()
         || request.conversation_identity().is_some()
@@ -116,13 +115,14 @@ pub fn replay_request(
     Ok(Some(request))
 }
 
-/// A reconnect that only lost its hints names no conversation and resumes the
-/// saved launch; a request for another conversation is a new intent.
-fn names_another_conversation(
-    frozen: &ManagedCreateRequest,
-    incoming: &ManagedCreateRequest,
-) -> bool {
-    incoming
-        .conversation_identity()
-        .is_some_and(|conversation| frozen.conversation_identity() != Some(conversation))
+/// A request re-plans a pending replacement when it launches something else:
+/// another conversation, or another launch policy such as the provider path,
+/// account, permission mode or model. A reconnect that lost its conversation
+/// hint resumes the saved launch; presentation alone never re-plans.
+fn replans(frozen: &ManagedCreateRequest, incoming: &ManagedCreateRequest) -> bool {
+    if incoming.conversation_identity().is_none() && frozen.conversation_identity().is_some() {
+        return false;
+    }
+    incoming.canonical_create_identity_json().ok() != frozen.canonical_create_identity_json().ok()
+        || incoming.managed_rehost_recipe() != frozen.managed_rehost_recipe()
 }

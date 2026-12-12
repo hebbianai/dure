@@ -14,6 +14,7 @@ import {
   RECHECK_MS,
   RELEASE_WAIT_LIMIT_MS,
   reasonToWait,
+  TURN_JOB_NAME,
   turnSummary,
   turnWarning,
   waitForHostedMacosTurn,
@@ -56,6 +57,9 @@ const mac = (status, overrides) => job("macos-15", status, overrides);
 const queueBranch = (number) => `gh-readonly-queue/main/pr-${number}-${"b".repeat(40)}`;
 const queued = (id, overrides = {}) => run(id, { event: "merge_group", head_branch: queueBranch(id), ...overrides });
 const skippedMac = mac("completed", { conclusion: "skipped", runner_name: null });
+// A run whose plan selects no hosted macOS job skips the turn itself, and GitHub
+// then lists the calling job under its own name, without labels or a runner.
+const skippedTurn = { name: TURN_JOB_NAME, labels: [], status: "completed", conclusion: "skipped", runner_name: null };
 
 function holdFor({ dispatches = [], pushes = [], groups = [], jobs = {}, settled = new Set() }) {
   const listed = [];
@@ -204,12 +208,27 @@ describe("which main and release runs pull request work yields its hosted macOS 
     expect(rerun.hold.reason).toBe("has hosted macOS jobs waiting for a runner");
   });
 
-  it("holds for a run without a started hosted macOS job until it finishes", () => {
-    // A documentation-only main push skips its macOS jobs and ends in seconds.
+  it("holds for a run without a started hosted macOS job while it may still queue one", () => {
+    // GitHub lists a stage's jobs one by one, so a skipped one says nothing about
+    // the next.
     const { hold } = holdFor({
       pushes: [run(8)],
       jobs: { 8: [plan("completed"), skippedMac, job("ubuntu-24.04", "in_progress")] },
     });
+    expect(hold.reason).toBe("has not started its hosted macOS jobs yet");
+  });
+
+  it("lets pull requests go at once when a main or queue run needs no hosted macOS job", () => {
+    // A frontend change still runs its Linux checks for ten minutes.
+    const jobs = [plan("completed"), skippedTurn, skippedMac, job("ubuntu-24.04", "in_progress")];
+    for (const runs of [{ pushes: [run(8)] }, { groups: [queued(8)] }]) {
+      const first = holdFor({ ...runs, jobs: { 8: jobs } });
+      expect(first.hold).toBeNull();
+      expect(holdFor({ ...runs, jobs: { 8: jobs }, settled: first.settled }).read).toEqual([]);
+    }
+    // The check job of a turn that does run is listed as "<name> / <check>".
+    const skippedWait = { ...skippedTurn, name: `${TURN_JOB_NAME} / Wait for main and release runs` };
+    const { hold } = holdFor({ pushes: [run(8)], jobs: { 8: [plan("completed"), skippedWait] } });
     expect(hold.reason).toBe("has not started its hosted macOS jobs yet");
   });
 });
@@ -485,6 +504,11 @@ describe("hosted macOS turn wiring", () => {
       "release-build-rehearsal-build.yml build",
       "windows-desktop.yml supply",
     ]);
+  });
+
+  it("finds a skipped turn under the name the public checks give it", () => {
+    const turns = Object.values(workflows["public-repository.yml"].jobs).filter((job) => job.uses === TURN);
+    expect(turns.map((job) => job.name)).toEqual([TURN_JOB_NAME]);
   });
 
   it("keeps every workflow but the release to one stage of hosted macOS jobs", () => {

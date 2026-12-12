@@ -34,6 +34,10 @@ const RUNS_PER_EVENT = 50;
 const ACTIVE_RUN_STATUSES = new Set(["pending", "requested", "queued", "waiting", "in_progress"]);
 const RELEASE_WORKFLOW = ".github/workflows/release.yml";
 const TURN_WORKFLOW = ".github/workflows/hosted-macos-turn.yml";
+// The public checks' job that calls that workflow. Their plan skips it when the
+// change needs no hosted macOS job, and GitHub then lists it under this name; a
+// turn that runs is listed as "<name> / <job>" instead.
+export const TURN_JOB_NAME = "Hosted macOS turn";
 // GitHub checks each entry of main's merge queue on its own branch under this
 // prefix, and then puts exactly that commit on main.
 const MERGE_QUEUE_BRANCH_PREFIX = "gh-readonly-queue/main/";
@@ -80,6 +84,7 @@ export function workflowPath(workflowRef) {
 const isHostedMacos = (job) =>
   Array.isArray(job?.labels) && job.labels.some((label) => /^macos-/i.test(label));
 const reachedRunner = (job) => Boolean(job?.runner_name);
+const turnSkipped = (job) => job?.name === TURN_JOB_NAME && job.conclusion === "skipped";
 
 // Why other work still yields its hosted macOS jobs to an unfinished
 // main or release run: the first rule whose `matches` accepts the run decides,
@@ -97,12 +102,15 @@ export const YIELD_RULES = Object.freeze([
   }),
   Object.freeze({
     // Every other workflow queues all its hosted macOS jobs at once (the wiring
-    // test checks this), so other work yields until each has a runner.
+    // test checks this), so other work yields until each has a runner, or until
+    // the run skips its turn because it has none.
     matches: () => true,
     limitMs: MAIN_WAIT_LIMIT_MS,
     hold: (jobs, run) => {
       if (run.status === "pending") return "waits for the main run ahead of it, then needs hosted macOS runners";
-      const macos = jobs().filter(isHostedMacos);
+      const listed = jobs();
+      if (listed.some(turnSkipped)) return null;
+      const macos = listed.filter(isHostedMacos);
       if (macos.some(jobIsWaiting)) return "has hosted macOS jobs waiting for a runner";
       if (!macos.some(reachedRunner)) return "has not started its hosted macOS jobs yet";
       return null;

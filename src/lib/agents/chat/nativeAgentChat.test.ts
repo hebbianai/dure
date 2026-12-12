@@ -64,6 +64,13 @@ const conversation = transcript([
 	{ role: "agent", text: "Second answer" },
 ]);
 
+/** Dure's prompt telling the agent to read its inbox, as the reader gives it. */
+const inboxWake: ProviderConversationTranscriptV1["entries"][number] = {
+	role: "user",
+	text: "Dure inbox message: 02cd4ff143f1\nRead and acknowledge it with the installed dure-orchestration tools.",
+	origin: { kind: "inbox_wake", reference: "02cd4ff143f1", messages: 1 },
+};
+
 function blocks(page: ReturnType<typeof nativeAgentChatPage>) {
 	return projectAgentChatTranscript(page.rows).map((block) =>
 		block.kind === "turn"
@@ -444,6 +451,36 @@ describe("native conversation timeline", () => {
 		]);
 	});
 
+	it("shows Dure's inbox wake as its own row that opens a turn, not as the person's message", () => {
+		const page = nativeAgentChatPage({
+			source,
+			transcript: transcript([
+				{ role: "user", text: "Start" },
+				{ role: "agent", text: "Done." },
+				inboxWake,
+				{ role: "agent", text: "Read it." },
+			]),
+			terminalEpoch: "epoch-1",
+			working: false,
+		});
+		expect(blocks(page).map((block) => block.messages)).toEqual([
+			["user:Start", "assistant:Done."],
+			["assistant:Read it."],
+		]);
+		expect(
+			page.rows.flatMap(({ item }) =>
+				item.body.type === "inbox_wake" ? [item.body] : [],
+			),
+		).toEqual([
+			{
+				type: "inbox_wake",
+				agentId: "agent-one",
+				reference: "02cd4ff143f1",
+				messages: 1,
+			},
+		]);
+	});
+
 	it("refuses a transcript for another conversation or provider", () => {
 		for (const mismatched of [
 			transcript([], { conversationId: "conversation-two" }),
@@ -704,6 +741,30 @@ describe("native conversation refresh and pending prompt", () => {
 				{ transcript: conversation, turnCompletedCount: "0" },
 			),
 		).toBe(false);
+	});
+
+	it("stays pending when an inbox wake lands before the prompt", () => {
+		const pending: NativeAgentChatPendingPrompt = {
+			text: "Second question",
+			draft: { text: "Second question", attachments: [] },
+			sentAtMs: 1,
+			userEntriesAtSend: 1,
+			turnCompletedCountAtSend: "1",
+		};
+		const read = (...entries: ProviderConversationTranscriptV1["entries"]) => ({
+			transcript: transcript([
+				{ role: "user", text: "First question" },
+				...entries,
+			]),
+			turnCompletedCount: "1",
+		});
+		expect(nativeAgentChatPendingSettled(pending, read(inboxWake))).toBe(false);
+		expect(
+			nativeAgentChatPendingSettled(
+				pending,
+				read(inboxWake, { role: "user", text: "Second question" }),
+			),
+		).toBe(true);
 	});
 
 	it("holds a sent prompt live only until the newest read settles it", () => {
