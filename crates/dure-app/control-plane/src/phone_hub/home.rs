@@ -113,7 +113,7 @@ impl HomeIdentity {
     /// not get and a restart does not change. A whole disk cloned block by
     /// block keeps it; two computers then share one hub's identity, which the
     /// hub's redial waits are for (`relay_dial::redial`, #1428).
-    fn is(self, directory: HomeIdentity) -> bool {
+    pub(super) fn is(self, directory: HomeIdentity) -> bool {
         self.inode == directory.inode
     }
 }

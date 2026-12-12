@@ -1525,13 +1525,14 @@ fn say(dure_home: &Path, name: &str, said: &str) {
     crate::private_record::write_bytes(&dure_home.join(name), said.as_bytes()).unwrap();
 }
 
-/// A yes of this version for `home`, with `more` fields.
+/// A yes of this version for `home`, with `more` fields, from before its
+/// volume got the device number it has now: a restart may change that.
 fn yes_for(home: &Path, version: u16, more: &str) -> String {
     use std::os::unix::fs::MetadataExt as _;
     let here = std::fs::metadata(home).unwrap();
     format!(
         r#"{{"team_switch_version":{version},"on":true,"home":{{"device":{},"inode":{}}}{more}}}"#,
-        here.dev(),
+        here.dev().wrapping_add(1),
         here.ino()
     )
 }
@@ -1787,7 +1788,15 @@ async fn turning_team_chat_off_takes_only_the_team_link_from_the_relay() {
         on_the_line(teams.clone()).await,
     );
 
+    let gate = {
+        let hosting = service.hosting.lock().await;
+        Arc::clone(hosting.as_ref().unwrap().team_gate.as_ref().unwrap())
+    };
+    assert!(!gate.has_ended());
+
     switch(&service, false).await;
+    // So an idle watch ends now, and not once its wait is up.
+    assert!(gate.has_ended());
     let offline = reached(teams.clone()).await.unwrap_err();
     assert!(offline.contains("Offline"), "{offline}");
     assert!(cut_off(member).await, "a member stayed on the line");

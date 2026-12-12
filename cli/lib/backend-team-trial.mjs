@@ -34,7 +34,7 @@ const REFUSALS = {
 };
 
 const NOT_KEPT = {
-  offer: "Dure couldn't save the offer on this computer, so nothing changed. Free some disk space, then try again.",
+  offer: "Dure couldn't save the offer on this computer. Free some disk space, then try again. To see how it stands: dure backend team-trial status",
   withdraw:
     "Dure couldn't save that the offer is taken back. It's off now, but comes back when Dure's backend restarts. Free some disk space, then try again.",
 };

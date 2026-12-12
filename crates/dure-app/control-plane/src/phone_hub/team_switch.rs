@@ -108,7 +108,7 @@ pub(super) struct SwitchHome {
 struct Said {
     team_switch_version: u16,
     on: bool,
-    /// The device and inode of the `DURE_HOME` it was written in.
+    /// The `DURE_HOME` it was written in.
     home: HomeIdentity,
 }
 
@@ -151,7 +151,7 @@ impl SwitchHome {
         let here = home_identity(&self.dure_home).ok()?;
         serde_json::from_slice::<Said>(&bytes)
             .ok()
-            .filter(|said| said.team_switch_version == VERSION && said.home == here)
+            .filter(|said| said.team_switch_version == VERSION && said.home.is(here))
             .map(|said| said.on)
     }
 

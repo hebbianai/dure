@@ -54,6 +54,11 @@ impl Gate {
         self.ended.store(true, Ordering::Release);
         self.host.wake_every_watch();
     }
+
+    #[cfg(test)]
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
+    }
 }
 
 /// The least time a hello that proves nobody is answered in, counted from

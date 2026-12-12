@@ -125,7 +125,7 @@ describe("dure backend team-trial", () => {
     const notKept = await run(["withdraw"], { answer: refused("team_switch_not_kept") });
     expect(notKept.exitCode).toBe(2);
     expect(notKept.err).toContain("It's off now");
-    expect((await run(["offer"], { answer: refused("team_switch_not_kept") })).err).toContain("nothing changed");
+    expect((await run(["offer"], { answer: refused("team_switch_not_kept") })).err).toContain("dure backend team-trial status");
   });
 
   it("refuses anything else it is given", async () => {
