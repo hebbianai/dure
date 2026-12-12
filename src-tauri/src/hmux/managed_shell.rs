@@ -310,10 +310,14 @@ pub struct ManagedShellPromotionSummary {
 #[cfg(test)]
 mod tests {
     use super::managed_shell_create_request;
+    use crate::test_environment::TestEnvironment;
     use hmux_client::{PresentationCheckpointPredecessor, TerminalEnvironment};
 
     #[test]
     fn ordinary_managed_shell_request_is_neutral_and_predecessor_fenced() {
+        // The shell's SSH shim is kept under the app root.
+        let app_root = tempfile::tempdir().unwrap();
+        let _environment = TestEnvironment::set([("DURE_HOME", app_root.path())]);
         let cwd = std::env::temp_dir();
         let predecessor = PresentationCheckpointPredecessor::new(
             "standalone-source",

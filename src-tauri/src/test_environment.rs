@@ -44,7 +44,7 @@ impl Drop for TestEnvironment {
     }
 }
 
-#[allow(clippy::disallowed_methods)] // Only called under the lock.
+#[expect(clippy::disallowed_methods, reason = "only called under the lock")]
 fn change(key: &str, value: Option<&OsStr>) {
     match value {
         Some(value) => std::env::set_var(key, value),
