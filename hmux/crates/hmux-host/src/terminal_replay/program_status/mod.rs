@@ -20,9 +20,10 @@
 //!   than folded into it (see `terminal_dialog`);
 //! - a question or approval the provider reported is left when the program
 //!   closes its dialog after key input reached it, or when key input
-//!   interrupted the program's work, and the program then being `idle` ends
-//!   its attention. The end of its turn ends it too, unless the program
-//!   still reports a dialog open (see `provider_prompt`).
+//!   interrupted the program, and the program then being `idle` ends its
+//!   attention. One reported just after that interrupt is never raised. The
+//!   end of its turn ends it too, unless the program still reports a dialog
+//!   open (see `provider_prompt`).
 //!
 //! When the Host sees an agent start, it keeps only the records that agent
 //! can call its own (see `attribution`).
@@ -38,7 +39,7 @@ use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
     ProgramStatusProjection, ProgramStatusState,
 };
-use interrupt::WorkInterrupt;
+use interrupt::Interrupt;
 use records::ProgramStatusRecords;
 use report::ProgramStatusCommand;
 use std::time::Instant;
@@ -67,14 +68,16 @@ pub(super) struct ProgramStatus {
     records: ProgramStatusRecords,
     /// The dialog the root record reports open, while it does.
     open_dialog: Option<OpenDialog>,
-    interrupt: WorkInterrupt,
+    interrupt: Interrupt,
 }
 
-/// One dialog the program reports open: of which kind, and since when.
+/// One dialog the program reports open: of which kind, since when, and
+/// whether key input reached the terminal while it was.
 #[derive(Clone, Copy, Debug)]
 struct OpenDialog {
     kind: Option<ProgramStatusBlockedKind>,
     since: Instant,
+    keys_reached: bool,
 }
 
 impl Default for ProgramStatus {
@@ -83,7 +86,7 @@ impl Default for ProgramStatus {
             scanner: OscScanner::new(FILTERS),
             records: ProgramStatusRecords::default(),
             open_dialog: None,
-            interrupt: WorkInterrupt::default(),
+            interrupt: Interrupt::default(),
         }
     }
 }
@@ -114,9 +117,10 @@ impl ProgramStatus {
         let mut changed = |records: &ProgramStatusRecords, changed: bool| {
             if changed {
                 ingest.records_changed = true;
-                let dialog_closed = follow_blocked(records, open_dialog, now);
-                ingest.dialog_closed |= dialog_closed;
-                interrupt.follow(records.root_state(), dialog_closed, now);
+                let closed = follow_blocked(records, open_dialog, now);
+                ingest.dialog_closed |= closed.is_some();
+                let untouched_dialog_closed = closed.is_some_and(|dialog| !dialog.keys_reached);
+                interrupt.follow(records.root_state(), untouched_dialog_closed, now);
             }
         };
         let mut probe_reply_owed = None;
@@ -200,7 +204,7 @@ impl ProgramStatus {
         // A dialog that closes here was an earlier command's, not one the
         // agent closed.
         let _ = follow_blocked(&self.records, &mut self.open_dialog, now);
-        self.interrupt = WorkInterrupt::default();
+        self.interrupt = Interrupt::default();
         removed
     }
 
@@ -224,11 +228,13 @@ impl ProgramStatus {
 
     /// Key input reached the terminal.
     pub(super) fn key_reached_terminal(&mut self) {
+        if let Some(dialog) = &mut self.open_dialog {
+            dialog.keys_reached = true;
+        }
         self.interrupt.key_reached(self.records.root_state());
     }
 
-    /// Since when the program is `idle` because key input interrupted its
-    /// work.
+    /// Since when the program is `idle` because key input interrupted it.
     pub(super) fn interrupted_since(&self) -> Option<Instant> {
         self.interrupt.since()
     }
@@ -237,27 +243,31 @@ impl ProgramStatus {
     /// record was removed.
     pub(super) fn clear(&mut self) -> bool {
         self.open_dialog = None;
-        self.interrupt = WorkInterrupt::default();
+        self.interrupt = Interrupt::default();
         self.records.clear_all()
     }
 }
 
 /// Follows the root record after one change: the dialog it reports open,
-/// dated from its first report and from any change of kind. Returns whether
-/// the change closed it.
+/// dated from its first report and from any change of kind. Returns the
+/// dialog the change closed.
 fn follow_blocked(
     records: &ProgramStatusRecords,
     open_dialog: &mut Option<OpenDialog>,
     now: Instant,
-) -> bool {
+) -> Option<OpenDialog> {
     let kind = records
         .root()
         .filter(|root| root.state == ProgramStatusState::Blocked)
         .map(|root| root.blocked_kind);
-    let closed = open_dialog.is_some() && kind.is_none();
+    let closed = open_dialog.filter(|_| kind.is_none());
     *open_dialog = kind.map(|kind| match *open_dialog {
         Some(open) if open.kind == kind => open,
-        _ => OpenDialog { kind, since: now },
+        _ => OpenDialog {
+            kind,
+            since: now,
+            keys_reached: false,
+        },
     });
     closed
 }

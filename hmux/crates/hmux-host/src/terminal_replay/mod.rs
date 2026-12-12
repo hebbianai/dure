@@ -648,8 +648,8 @@ pub struct TerminalReplay {
     // `attention_response_admitted`.
     attention_input_since_raised: bool,
     // The question or approval prompt the provider last reported: open, left
-    // by key input that closed its dialog or interrupted the program's work,
-    // or closed. Host-owned and not on the wire: it follows the attention
+    // by key input that closed its dialog or interrupted the program, or
+    // closed. Host-owned and not on the wire: it follows the attention
     // episode like the projected startup gate, except that a completed turn
     // closes it. The projection keeps that episode's attention through the
     // completion unless it may be answered (`attention_may_be_answered`),
@@ -1595,11 +1595,13 @@ impl TerminalReplay {
     /// Folds one external agent state report as a `provider_event`
     /// observation, applying the provider-authority rules that cannot be
     /// expressed as a plain observation: exited epochs drop the report before
-    /// any observation exists, lifecycle is never changed by a report, a
-    /// `none` attention preserves the current attention episode unless the
-    /// turn ended and it may be answered, background work alone never ends a
-    /// limit or a sign-in, and `turn_completed` bypasses no-op suppression so
-    /// completion counts always reach subscribers.
+    /// any observation exists, so is a question or approval dropped that the
+    /// person's keys interrupted before its report arrived, lifecycle is
+    /// never changed by a report, a `none` attention preserves the current
+    /// attention episode unless the turn ended and it may be answered,
+    /// background work alone never ends a limit or a sign-in, and
+    /// `turn_completed` bypasses no-op suppression so completion counts
+    /// always reach subscribers.
     pub fn apply_agent_state_report(
         &mut self,
         report: AgentStateReportObservation,
@@ -1621,7 +1623,6 @@ impl TerminalReplay {
         now: Instant,
         arrival: ReportArrival,
     ) -> Result<AgentStateReportFold, TerminalReplayError> {
-        let report = self.without_interrupted_prompt(report, now);
         let delivered = arrival == ReportArrival::Delivered;
         if !self.agent_state_report_observation_matches(report.expected_observation.as_ref()) {
             return Ok(AgentStateReportFold::NoOp);
@@ -1645,6 +1646,9 @@ impl TerminalReplay {
             .is_some_and(|current| current.lifecycle == AgentRuntimeLifecycle::Exited)
         {
             return Ok(AgentStateReportFold::DroppedExited);
+        }
+        if self.reports_interrupted_prompt(&report, now) {
+            return Ok(AgentStateReportFold::NoOp);
         }
         if report
             .turn_completion_id

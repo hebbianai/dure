@@ -701,7 +701,7 @@ impl TerminalReplay {
     /// submit, Escape or any other keypress, but not focus or pointer
     /// reports. While an attention is raised, that input may have answered
     /// it, so no attention response is admitted for it any more. While the
-    /// program is busy, it may interrupt its work (see `provider_prompt`).
+    /// program is busy, it may interrupt it (see `provider_prompt`).
     pub fn record_controller_key_input(&mut self) {
         self.program_status.key_reached_terminal();
         if self

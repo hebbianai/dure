@@ -651,15 +651,16 @@ fn an_approval_answered_in_the_terminal_ends_with_its_turn() {
 
 /// The person's own hook approves the request (#1595), so no key reaches
 /// the terminal: the program closes its dialog and works on. The turn's Stop
-/// ends the approval and counts, whether the program reports its turn done
-/// before that or after, and whether or not it then shows a dialog of its
-/// own.
+/// ends the approval and counts, whether the program closes its dialog and
+/// reports its turn done before that or while it settles, and whether or not
+/// it then shows a dialog of its own.
 #[test]
 fn an_approval_a_hook_answered_ends_with_its_turn() {
     for (before_the_stop, while_it_settles) in [
         (&[WORKING, DONE][..], &[][..]),
         (&[WORKING], &[DONE]),
         (&[WORKING], &[DONE, DIALOG_OPEN]),
+        (&[], &[WORKING, DONE]),
     ] {
         let (mut replay, now) = approval_asked_in_a_turn();
         for status in before_the_stop {

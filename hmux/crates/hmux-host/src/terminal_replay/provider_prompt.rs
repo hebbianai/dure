@@ -18,11 +18,11 @@
 //!   person's keys, or the Host's own answer), the program closing its dialog
 //!   means those keys answered or dismissed the prompt: it is left, and the
 //!   keys no longer go to it;
-//! - key input that interrupted the program's work leaves the prompt too,
-//!   even when it came before the attention was raised: the program was past
-//!   its dialog, which may be gone before the provider's report of it
-//!   arrives. A prompt whose report arrives just after the interrupt never
-//!   opens (`without_interrupted_prompt`);
+//! - key input that interrupted the program leaves the prompt too, even when
+//!   it came before the attention was raised: the dialog may be gone before
+//!   the provider's report of it arrives. A prompt whose report arrives just
+//!   after the interrupt never opens, and its report is dropped
+//!   (`reports_interrupted_prompt`);
 //! - a left prompt ends its episode once the program is `idle`, with no turn
 //!   counted. A turn the program reports `done` or `error` is the provider's
 //!   to report;
@@ -40,8 +40,8 @@ use crate::local_protocol::{
 };
 use std::time::{Duration, Instant};
 
-/// How long after key input interrupted the program's work a prompt that
-/// work asked may still be reported: the time Claude Code gives Dure's hook.
+/// How long after key input interrupted the program a prompt it asked before
+/// may still be reported: the time Claude Code gives Dure's hook.
 const LATE_PROMPT_REPORT: Duration = Duration::from_secs(3);
 
 /// The question or approval the provider last reported, as the terminal
@@ -54,7 +54,7 @@ pub(super) enum ProviderPrompt {
     /// It waits for the person: text and Enter written now would answer it.
     Open,
     /// Key input reached it and the program then closed its dialog, or
-    /// interrupted the work the program went on to, so it no longer waits.
+    /// interrupted the program, so it no longer waits.
     /// The provider has reported nothing since; its attention stands until it
     /// does or the program is `idle`.
     Left,
@@ -104,32 +104,22 @@ impl TerminalReplay {
         })
     }
 
-    /// Whether key input interrupted the program's work so recently that a
-    /// prompt reported now is one that work asked.
-    fn work_just_interrupted(&self, now: Instant) -> bool {
+    /// Whether key input interrupted the program so recently that a prompt
+    /// reported now is one it asked before.
+    fn just_interrupted(&self, now: Instant) -> bool {
         self.program_status
             .interrupted_since()
             .is_some_and(|at| now.saturating_duration_since(at) < LATE_PROMPT_REPORT)
     }
 
-    /// The report as it still holds: a question or approval of work that was
-    /// just interrupted is over, which leaves a provider that waits.
-    pub(super) fn without_interrupted_prompt(
+    /// Whether `report` asks what the person's keys already interrupted: the
+    /// prompt was over before its report arrived.
+    pub(super) fn reports_interrupted_prompt(
         &self,
-        report: AgentStateReportObservation,
+        report: &AgentStateReportObservation,
         now: Instant,
-    ) -> AgentStateReportObservation {
-        if !asks(report.attention)
-            || report.startup_gate.is_some()
-            || !self.work_just_interrupted(now)
-        {
-            return report;
-        }
-        AgentStateReportObservation {
-            attention: AgentRuntimeAttention::None,
-            approval_request: None,
-            ..report
-        }
+    ) -> bool {
+        asks(report.attention) && report.startup_gate.is_none() && self.just_interrupted(now)
     }
 
     /// Whether the current attention may be answered already, so the end of
@@ -156,7 +146,7 @@ impl TerminalReplay {
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let keys_ended_it =
-            (dialog_closed && self.attention_input_since_raised) || self.work_just_interrupted(now);
+            (dialog_closed && self.attention_input_since_raised) || self.just_interrupted(now);
         if keys_ended_it && self.has_open_provider_prompt() && self.agent_startup_gate().is_none() {
             self.provider_prompt = ProviderPrompt::Left;
         }
