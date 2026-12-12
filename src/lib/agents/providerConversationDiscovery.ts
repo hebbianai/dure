@@ -1,8 +1,9 @@
 import {
+	listedConversationHosts,
 	MAX_DISCOVERED_SESSIONS,
 	newestProviderConversations,
 	providerConversationSourceKey,
-} from "@/lib/agents/providerConversationRecords";
+} from "@/lib/agents/providerConversationSources";
 import {
 	getProviderConversationDetails,
 	getRemoteProviderConversationDetails,
@@ -10,10 +11,8 @@ import {
 	listProviderConversationRecords,
 	listRemoteProviderConversationRecords,
 } from "@/lib/ipc";
-import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import type { Provider, SshHostConfig } from "@/types";
 
-const MAX_AUTOMATIC_REMOTE_HOSTS = 8;
 
 export interface ProviderConversationRecord {
 	provider: Provider;
@@ -85,12 +84,6 @@ export interface ProviderConversationDiscoverySnapshot {
 	complete: boolean;
 }
 
-function canScanWithoutInteraction(host: SshHostConfig): boolean {
-	if (host.auth === "password") return Boolean(sshHostSecretId(host));
-	if (host.auth === "key") return Boolean(host.keyPath?.trim());
-	return host.auth === "auto";
-}
-
 interface ProviderConversationSource
 	extends Pick<
 		ProviderConversationDiscoverySource,
@@ -99,25 +92,18 @@ interface ProviderConversationSource
 	list: () => Promise<ProviderConversationRecord[]>;
 }
 
-/** This computer and the saved hosts that can be read without asking the
- * person anything. */
 function providerConversationSources(
 	hosts: readonly SshHostConfig[],
 ): ProviderConversationSource[] {
-	const sources = new Map<string, ProviderConversationSource>();
-	for (const host of hosts) {
-		if (sources.size >= MAX_AUTOMATIC_REMOTE_HOSTS) break;
-		const hostId = host.id.trim();
-		const key = providerConversationSourceKey({
-			executionLocation: "ssh",
-			hostId,
-		});
-		if (!hostId || sources.has(key) || !canScanWithoutInteraction(host)) {
-			continue;
-		}
-		sources.set(key, {
-			key,
-			kind: "ssh",
+	return [
+		{
+			key: providerConversationSourceKey({ executionLocation: "local" }),
+			kind: "local",
+			list: () => listProviderConversationRecords<ProviderConversationRecord>(),
+		},
+		...[...listedConversationHosts(hosts)].map(([hostId, host]) => ({
+			key: providerConversationSourceKey({ executionLocation: "ssh", hostId }),
+			kind: "ssh" as const,
 			label: host.name.trim() || hostId,
 			hostId,
 			list: () =>
@@ -125,15 +111,7 @@ function providerConversationSources(
 					hostId,
 					hostToOpts(host),
 				),
-		});
-	}
-	return [
-		{
-			key: providerConversationSourceKey({ executionLocation: "local" }),
-			kind: "local",
-			list: () => listProviderConversationRecords<ProviderConversationRecord>(),
-		},
-		...sources.values(),
+		})),
 	];
 }
 
@@ -198,24 +176,26 @@ export async function discoverProviderConversationsProgressively(
 /** Read bounded provider-owned histories from this device and eligible saved
  * SSH hosts, or from the one source named. Remote failures are isolated per
  * host: a sleeping machine must never hide usable local or other-host records.
- * No provider CLI is invoked. */
+ * `onUnread` names each source that could not be read. No provider CLI is
+ * invoked. */
 export async function listProviderConversations(
 	hosts: readonly SshHostConfig[] = [],
 	sourceKey?: string,
+	onUnread?: (sourceKey: string) => void,
 ): Promise<ProviderConversationRecord[]> {
-	const sources = providerConversationSources(hosts).filter(
-		(source) => sourceKey === undefined || source.key === sourceKey,
+	const listed = await Promise.all(
+		providerConversationSources(hosts)
+			.filter((source) => sourceKey === undefined || source.key === sourceKey)
+			.map(async ({ key, list }) => {
+				try {
+					return (await list()).slice(0, MAX_DISCOVERED_SESSIONS);
+				} catch {
+					onUnread?.(key);
+					return [];
+				}
+			}),
 	);
-	const listed = await Promise.allSettled(
-		sources.map(async ({ list }) =>
-			(await list()).slice(0, MAX_DISCOVERED_SESSIONS),
-		),
-	);
-	return newestProviderConversations(
-		listed.flatMap((source) =>
-			source.status === "fulfilled" ? source.value : [],
-		),
-	);
+	return newestProviderConversations(listed.flat());
 }
 
 function remoteTargetHost(

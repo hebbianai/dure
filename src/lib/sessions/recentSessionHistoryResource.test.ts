@@ -150,11 +150,19 @@ describe("recent session history resource", () => {
 
 		// Nothing is known yet, so one source alone is not enough.
 		await resource.refresh(hosts, "local");
-		expect(load).toHaveBeenLastCalledWith(hosts, undefined);
+		expect(load).toHaveBeenLastCalledWith(
+			hosts,
+			undefined,
+			expect.any(Function),
+		);
 
 		const everything = resource.refresh(hosts);
 		await resource.refresh(hosts, "local");
-		expect(load).toHaveBeenLastCalledWith(hosts, "local");
+		expect(load).toHaveBeenLastCalledWith(
+			hosts,
+			"local",
+			expect.any(Function),
+		);
 		expect(resource.getSnapshot(scopeKey)).toEqual({
 			entries: [renamed, remote],
 			loadState: "loading",
@@ -171,6 +179,91 @@ describe("recent session history resource", () => {
 
 		await resource.refresh(hosts, "local");
 		expect(resource.getSnapshot(scopeKey).entries).toEqual([]);
+	});
+
+	it("keeps what a host said while it cannot be read, and asks it again", async () => {
+		const remote = {
+			...conversation,
+			id: "conversation-remote",
+			executionLocation: "ssh" as const,
+			hostId: "build",
+		};
+		const later = { ...remote, id: "conversation-later", mtime: 2 };
+		let asleep = false;
+		let onBuild = [remote];
+		const load = vi.fn(
+			async (
+				_hosts: readonly SshHostConfig[],
+				sourceKey: string | undefined,
+				onUnread: (key: string) => void,
+			) => {
+				if (sourceKey === "local") return [conversation];
+				if (asleep) onUnread("ssh:build");
+				const build = asleep ? [] : onBuild;
+				return sourceKey === undefined ? [conversation, ...build] : build;
+			},
+		);
+		const resource = createRecentSessionHistoryResource(load);
+		const hosts: SshHostConfig[] = [];
+		const scopeKey = recentSessionHistoryScopeKey(hosts);
+		const asked = () => load.mock.calls.map((call) => call[1]);
+		await resource.refresh(hosts);
+
+		asleep = true;
+		await resource.refresh(hosts, "ssh:build");
+		await resource.refresh(hosts);
+		expect(resource.getSnapshot(scopeKey)).toEqual({
+			entries: [conversation, remote],
+			loadState: "ready",
+		});
+
+		// It wakes up. The next change anywhere asks it too.
+		asleep = false;
+		onBuild = [later];
+		load.mockClear();
+		await resource.refresh(hosts, "local");
+		await vi.waitFor(() =>
+			expect(resource.getSnapshot(scopeKey)).toEqual({
+				entries: [later, conversation],
+				loadState: "ready",
+			}),
+		);
+		expect(asked()).toEqual(["ssh:build", "local"]);
+
+		// It answered, so it is left alone again.
+		await resource.refresh(hosts, "local");
+		expect(asked()).toEqual(["ssh:build", "local", "local"]);
+	});
+
+	it("counts freshness from the read that answers, not from one it replaced", async () => {
+		let now = 1_000;
+		const ends: (() => void)[] = [];
+		const load = vi.fn(
+			() =>
+				new Promise<readonly (typeof conversation)[]>((resolve) => {
+					ends.push(() => resolve([conversation]));
+				}),
+		);
+		const resource = createRecentSessionHistoryResource(load, {
+			now: () => now,
+			staleAfterMs: 30_000,
+		});
+		const hosts: SshHostConfig[] = [];
+		const slow = resource.refresh(hosts);
+		const answer = resource.refresh(hosts);
+		ends[1]?.();
+		await answer;
+		const shown = resource.getSnapshot(recentSessionHistoryScopeKey(hosts));
+		now += 29_000;
+		ends[0]?.();
+		await slow;
+		expect(resource.getSnapshot(recentSessionHistoryScopeKey(hosts))).toBe(
+			shown,
+		);
+
+		now += 2_000;
+		void resource.ensureLoaded(hosts);
+		expect(load).toHaveBeenCalledTimes(3);
 	});
 
 	it("does not retain plaintext SSH passwords in cache scope identities", () => {

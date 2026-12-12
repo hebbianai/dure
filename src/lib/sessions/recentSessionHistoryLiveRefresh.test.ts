@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import type { SshHostConfig } from "@/types";
 import {
 	type RecentSessionHistoryLiveState,
 	recentSessionHistoryTitleTransitions,
@@ -29,6 +30,7 @@ function state(
 		sessionActivity: {},
 		sessionAgentRuntimeState: {},
 		agents: [],
+		projects: [],
 		sshHosts: [],
 		...overrides,
 	};
@@ -41,6 +43,7 @@ function agentOn(
 ): RecentSessionHistoryLiveState["agents"][number] {
 	return {
 		sessionId,
+		projectId: "project",
 		runtimeBinding: {
 			schemaVersion: 1,
 			runtime: "hmux_managed_v1",
@@ -49,6 +52,17 @@ function agentOn(
 			sessionId,
 			workspaceId: "workspace",
 		} as RecentSessionHistoryLiveState["agents"][number]["runtimeBinding"],
+	};
+}
+
+function savedHost(id: string): SshHostConfig {
+	return {
+		id,
+		name: id,
+		host: `${id}.test`,
+		port: 22,
+		user: "agent",
+		auth: "auto",
 	};
 }
 
@@ -154,15 +168,23 @@ describe("startRecentSessionHistoryLiveRefresh", () => {
 	it("lists only the source an agent worked in, one read at a time", async () => {
 		vi.useFakeTimers();
 		try {
-			const agents: RecentSessionHistoryLiveState["agents"] = [
-				agentOn("local-a", "local", "local"),
-				agentOn("local-b", "local", "local"),
-				agentOn("remote-a", "ssh", "build"),
-			];
-			const store = fakeStore(state({ agents }));
+			const known = {
+				agents: [
+					agentOn("local-a", "local", "local"),
+					agentOn("local-b", "local", "local"),
+					agentOn("remote-a", "ssh", "build"),
+					// A chat agent has no terminal; its project says where it works.
+					{ sessionId: "chat-a", projectId: "on-build" },
+				],
+				projects: [
+					{ id: "on-build", kind: "ssh" as const, sshHostId: "build" },
+				],
+				sshHosts: [savedHost("build"), savedHost("spare")],
+			};
+			const store = fakeStore(state(known));
 			const finish: (() => void)[] = [];
 			const refresh = vi.fn(
-				(_hosts: readonly unknown[], _sourceKey?: string) =>
+				(_hosts: readonly unknown[], _sourceKey: string) =>
 					new Promise<void>((resolve) => {
 						finish.push(resolve);
 					}),
@@ -178,7 +200,7 @@ describe("startRecentSessionHistoryLiveRefresh", () => {
 				at += 1;
 				store.set(
 					state({
-						agents,
+						...known,
 						sessionActivity: {
 							...store.getState().sessionActivity,
 							...Object.fromEntries(
@@ -201,15 +223,23 @@ describe("startRecentSessionHistoryLiveRefresh", () => {
 			finish[0]?.();
 			await vi.advanceTimersByTimeAsync(0);
 			expect(sources()).toEqual(["local", "ssh:build", "local"]);
+			for (const done of finish) done();
+			await prompt("chat-a");
+			expect(sources().slice(3)).toEqual(["ssh:build"]);
 
-			// A shell in which somebody started a CLI may be anywhere.
-			await prompt("a-shell", "remote-a");
-			expect(sources()).toEqual(["local", "ssh:build", "local", undefined]);
+			// A shell in which somebody started a CLI may be anywhere. The host
+			// that is being read is read again only after that.
+			await prompt("a-shell");
+			expect(sources().slice(4)).toEqual(["local", "ssh:spare"]);
+			finish[3]?.();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(sources().slice(6)).toEqual(["ssh:build"]);
 
+			await prompt("remote-a");
 			stop();
 			for (const done of finish) done();
 			await vi.advanceTimersByTimeAsync(200);
-			expect(refresh).toHaveBeenCalledTimes(4);
+			expect(refresh).toHaveBeenCalledTimes(7);
 		} finally {
 			vi.useRealTimers();
 		}

@@ -586,6 +586,7 @@ describe("RecentWorkSection in the Sessions pane", () => {
 		expect(mocks.listProviderConversations).toHaveBeenCalledWith(
 			[remoteHost],
 			undefined,
+			expect.any(Function),
 		);
 		expect(mocks.loadProviderConversationDetails).toHaveBeenCalledWith(
 			{

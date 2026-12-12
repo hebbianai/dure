@@ -1,6 +1,10 @@
-import { providerConversationSourceKey } from "@/lib/agents/providerConversationRecords";
+import {
+	listedConversationSourceKeys,
+	providerConversationSourceKey,
+} from "@/lib/agents/providerConversationSources";
+import { providerConversationLocation } from "@/lib/agents/providerConversationTarget";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
-import type { Agent, SshHostConfig } from "@/types";
+import type { Agent, Project, SshHostConfig } from "@/types";
 
 /** Quiet time after the last observed event before one refresh runs. */
 const RECENT_SESSION_HISTORY_LIVE_DEBOUNCE_MS = 1_500;
@@ -8,7 +12,11 @@ const RECENT_SESSION_HISTORY_LIVE_DEBOUNCE_MS = 1_500;
 export interface RecentSessionHistoryLiveState {
 	readonly sessionActivity: Record<string, { text: string; at?: number }>;
 	readonly sessionAgentRuntimeState: Record<string, HmuxAgentRuntimeState>;
-	readonly agents: readonly Pick<Agent, "sessionId" | "runtimeBinding">[];
+	readonly agents: readonly Pick<
+		Agent,
+		"sessionId" | "projectId" | "runtimeBinding"
+	>[];
+	readonly projects: readonly Pick<Project, "id" | "kind" | "sshHostId">[];
 	readonly sshHosts: readonly SshHostConfig[];
 }
 
@@ -54,23 +62,25 @@ export function recentSessionHistoryTitleTransitions(
 	return [...sessions];
 }
 
-/** Where a session's provider keeps its conversation, or `undefined` for every
- * source when the session is no agent with a known place, such as a shell in
- * which somebody started a CLI. */
-function conversationSource(
+/** The sources that can hold a session's conversation: its agent's place, or
+ * all of them when the session is no agent with a known place, such as a shell
+ * in which somebody started a CLI. */
+function conversationSourceKeys(
 	state: RecentSessionHistoryLiveState,
 	sessionId: string,
-): string | undefined {
-	const binding = state.agents.find(
-		(agent) => agent.sessionId === sessionId,
-	)?.runtimeBinding;
-	return (
-		binding &&
-		providerConversationSourceKey({
-			executionLocation: binding.source,
-			hostId: binding.hostId,
-		})
+): string[] {
+	const agent = state.agents.find(
+		(candidate) => candidate.sessionId === sessionId,
 	);
+	const location =
+		agent &&
+		providerConversationLocation(
+			agent,
+			state.projects.find((project) => project.id === agent.projectId),
+		);
+	return location
+		? [providerConversationSourceKey(location)]
+		: listedConversationSourceKeys(state.sshHosts);
 }
 
 /** Subscribe the shared history resource to title-changing transitions. Only
@@ -87,7 +97,7 @@ export function startRecentSessionHistoryLiveRefresh({
 	store: RecentSessionHistoryLiveStore;
 	refresh: (
 		hosts: readonly SshHostConfig[],
-		sourceKey?: string,
+		sourceKey: string,
 	) => Promise<void>;
 	debounceMs?: number;
 	setTimeout?: (
@@ -98,20 +108,15 @@ export function startRecentSessionHistoryLiveRefresh({
 }): () => void {
 	let previous = store.getState();
 	let pending: ReturnType<typeof setTimeout> | null = null;
-	// `undefined` stands for every source at once.
-	const changed = new Set<string | undefined>();
-	const waiting = new Set<string | undefined>();
-	const running = new Set<string | undefined>();
+	const changed = new Set<string>();
+	const waiting = new Set<string>();
+	const running = new Set<string>();
 
-	const list = async (sourceKey: string | undefined) => {
+	const list = async (sourceKey: string) => {
 		waiting.delete(sourceKey);
 		running.add(sourceKey);
-		try {
-			await refresh(store.getState().sshHosts, sourceKey);
-		} catch {
-			// The resource records its own load error; a failed refresh keeps
-			// the previous snapshot on screen.
-		}
+		// The resource records its own load error and keeps what it knew.
+		await refresh(store.getState().sshHosts, sourceKey).catch(() => {});
 		running.delete(sourceKey);
 		if (waiting.has(sourceKey)) void list(sourceKey);
 	};
@@ -122,12 +127,14 @@ export function startRecentSessionHistoryLiveRefresh({
 		previous = next;
 		if (sessions.length === 0) return;
 		for (const sessionId of sessions) {
-			changed.add(conversationSource(next, sessionId));
+			for (const sourceKey of conversationSourceKeys(next, sessionId)) {
+				changed.add(sourceKey);
+			}
 		}
 		if (pending !== null) cancel(pending);
 		pending = schedule(() => {
 			pending = null;
-			for (const sourceKey of changed.has(undefined) ? [undefined] : changed) {
+			for (const sourceKey of changed) {
 				waiting.add(sourceKey);
 				if (!running.has(sourceKey)) void list(sourceKey);
 			}

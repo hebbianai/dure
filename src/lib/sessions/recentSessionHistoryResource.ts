@@ -5,7 +5,7 @@ import {
 import {
 	newestProviderConversations,
 	providerConversationSourceKey,
-} from "@/lib/agents/providerConversationRecords";
+} from "@/lib/agents/providerConversationSources";
 import { createBroadcast } from "@/lib/state/broadcast";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import type { SshHostConfig } from "@/types";
@@ -21,22 +21,30 @@ export interface RecentSessionHistoryResource {
 	subscribe(listener: () => void): () => void;
 	getSnapshot(scopeKey: string): RecentSessionHistorySnapshot;
 	ensureLoaded(hosts: readonly SshHostConfig[]): Promise<void>;
-	/** Lists every source again, or only the one named. Never waits for an
-	 * earlier request. */
+	/** Lists every source again, or only the one named and those that could not
+	 * be read last time. Never waits for an earlier request. */
 	refresh(hosts: readonly SshHostConfig[], sourceKey?: string): Promise<void>;
+}
+
+/** What the last request that listed a source found. */
+interface SourceRead {
+	requestId: number;
+	/** Its conversations. A read that failed keeps the ones known before. */
+	records: readonly ProviderConversationRecord[];
+	failed: boolean;
 }
 
 interface ScopeState {
 	snapshot: RecentSessionHistorySnapshot;
+	sources: Map<string, SourceRead>;
+	/** The newest request for every source that ended. */
+	readEverything: number;
 	/** When every source was last asked for, which freshness counts from. */
 	lastAttemptAt: number | null;
 	lastRequestId: number;
 	/** Requests no later one covers, by id, with the one source each lists;
 	 * `undefined` stands for every source. */
 	pending: Map<number, string | undefined>;
-	/** The newest request that listed a source, or every source. An earlier
-	 * one that ends later does not replace what it said. */
-	listedBy: Map<string | undefined, number>;
 	inFlight: Promise<void> | null;
 }
 
@@ -71,7 +79,8 @@ export function recentSessionHistoryScopeKey(
 export function createRecentSessionHistoryResource(
 	load: (
 		hosts: readonly SshHostConfig[],
-		sourceKey?: string,
+		sourceKey: string | undefined,
+		onUnread: (sourceKey: string) => void,
 	) => Promise<readonly ProviderConversationRecord[]>,
 	options: {
 		now?: () => number;
@@ -92,7 +101,8 @@ export function createRecentSessionHistoryResource(
 			lastAttemptAt: null,
 			lastRequestId: 0,
 			pending: new Map(),
-			listedBy: new Map(),
+			sources: new Map(),
+			readEverything: 0,
 			inFlight: null,
 		};
 		scopes.set(scopeKey, created);
@@ -104,13 +114,51 @@ export function createRecentSessionHistoryResource(
 		changed.publish();
 	};
 
-	const refresh = (
+	/** Takes over what a request found, except where a later one already did.
+	 * Returns whether it said anything new. */
+	const take = (
+		scope: ScopeState,
+		requestId: number,
+		sourceKey: string | undefined,
+		records: readonly ProviderConversationRecord[],
+		unread: ReadonlySet<string>,
+	): boolean => {
+		const found = new Map<string, ProviderConversationRecord[]>();
+		for (const record of records) {
+			const key = providerConversationSourceKey(record);
+			const known = found.get(key);
+			if (known) known.push(record);
+			else found.set(key, [record]);
+		}
+		const asked =
+			sourceKey === undefined
+				? new Set([...scope.sources.keys(), ...found.keys(), ...unread])
+				: [sourceKey];
+		let taken = false;
+		for (const key of asked) {
+			const before = scope.sources.get(key);
+			if (Math.max(before?.requestId ?? 0, scope.readEverything) > requestId) {
+				continue;
+			}
+			const failed = unread.has(key);
+			scope.sources.set(key, {
+				requestId,
+				records: (failed ? before?.records : found.get(key)) ?? [],
+				failed,
+			});
+			taken = true;
+		}
+		if (sourceKey === undefined) {
+			scope.readEverything = Math.max(scope.readEverything, requestId);
+		}
+		return taken;
+	};
+
+	const read = (
+		scope: ScopeState,
 		hosts: readonly SshHostConfig[],
-		onlySource?: string,
+		sourceKey: string | undefined,
 	): Promise<void> => {
-		const scope = scopeState(recentSessionHistoryScopeKey(hosts));
-		// One source alone is no history to show: the first request lists all.
-		const sourceKey = scope.lastAttemptAt === null ? undefined : onlySource;
 		const requestId = ++scope.lastRequestId;
 		for (const [id, covered] of scope.pending) {
 			if (sourceKey === undefined || covered === sourceKey) {
@@ -123,44 +171,30 @@ export function createRecentSessionHistoryResource(
 			entries: scope.snapshot.entries,
 			loadState: "loading",
 		});
-		const settle = (
-			entries: readonly ProviderConversationRecord[],
-			loadState: "ready" | "error",
-		) => {
-			scope.pending.delete(requestId);
+		const settle = (loadState: "ready" | "error", taken: boolean) => {
+			// A later request covers this one, and may already have ended.
+			const awaited = scope.pending.delete(requestId);
+			if (!awaited && !taken) return;
+			if (awaited && sourceKey === undefined) scope.lastAttemptAt = now();
 			publish(scope, {
-				entries,
+				entries: taken
+					? newestProviderConversations(
+							[...scope.sources.values()].flatMap((source) => source.records),
+						)
+					: scope.snapshot.entries,
 				loadState: scope.pending.size > 0 ? "loading" : loadState,
 			});
 		};
 		const operation = (async () => {
+			const unread = new Set<string>();
 			try {
-				const records = await load(hosts, sourceKey);
+				const records = await load(hosts, sourceKey, (key) => unread.add(key));
 				if (!Array.isArray(records)) {
 					throw new Error("invalid_provider_conversation_list_response");
 				}
-				const replaces = (record: ProviderConversationRecord) => {
-					const key = providerConversationSourceKey(record);
-					return (
-						(sourceKey === undefined || key === sourceKey) &&
-						requestId > (scope.listedBy.get(key) ?? 0) &&
-						requestId > (scope.listedBy.get(undefined) ?? 0)
-					);
-				};
-				const entries = newestProviderConversations([
-					...scope.snapshot.entries.filter((record) => !replaces(record)),
-					...records.filter(replaces),
-				]);
-				scope.listedBy.set(
-					sourceKey,
-					Math.max(requestId, scope.listedBy.get(sourceKey) ?? 0),
-				);
-				if (sourceKey === undefined) scope.lastAttemptAt = now();
-				settle(entries, "ready");
+				settle("ready", take(scope, requestId, sourceKey, records, unread));
 			} catch {
-				if (scope.pending.has(requestId)) {
-					settle(scope.snapshot.entries, "error");
-				}
+				settle("error", false);
 			}
 		})();
 		if (sourceKey === undefined) {
@@ -170,6 +204,31 @@ export function createRecentSessionHistoryResource(
 			});
 		}
 		return operation;
+	};
+
+	const refresh = (
+		hosts: readonly SshHostConfig[],
+		sourceKey?: string,
+	): Promise<void> => {
+		const scope = scopeState(recentSessionHistoryScopeKey(hosts));
+		// One source alone is no history to show: the first request lists all.
+		if (sourceKey === undefined || scope.lastAttemptAt === null) {
+			return read(scope, hosts, undefined);
+		}
+		// A host that slept is asked again whenever something happens, as long
+		// as nobody is waiting for it already.
+		const awaited = new Set(scope.pending.values());
+		for (const [key, source] of scope.sources) {
+			if (
+				source.failed &&
+				key !== sourceKey &&
+				!awaited.has(key) &&
+				!awaited.has(undefined)
+			) {
+				void read(scope, hosts, key);
+			}
+		}
+		return read(scope, hosts, sourceKey);
 	};
 
 	return {
