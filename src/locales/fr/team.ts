@@ -126,6 +126,8 @@ export const team: Record<string, string> = {
 	"team.notice.memoryHolds": "Le registre de Dure est de nouveau valide : il n’y a rien à réinitialiser.",
 	"team.unsent.post": "Pas encore envoyé, l’hôte n’a pas répondu :",
 	"team.unsent.refused": "Non envoyé.",
+	"team.unsent.refusedEdit": "Votre modification n’a pas été envoyée.",
+	"team.unsent.refusedDelete": "Ce message n’a pas été supprimé.",
 	"team.unsent.edit": "Votre modification n’est pas encore envoyée : l’hôte n’a pas répondu.",
 	"team.unsent.delete": "La suppression n’est pas encore envoyée : l’hôte n’a pas répondu.",
 	"team.unsent.tryAgain": "Réessayer",

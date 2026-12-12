@@ -758,8 +758,9 @@ function refusedFixture(): Written {
 				[
 					open,
 					[
-						{ ...edit, notice: { reason: "denied" } },
+						{ ...edit, id: "fixture-refused-1", notice: { reason: "unknown_message" } },
 						{
+							id: "fixture-refused-2",
 							change: "post",
 							message: "fixture-refused-post",
 							body: `The Windows build fails for me, here is the whole log:\n${log.join("\n")}`,

@@ -252,7 +252,7 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 		tryAgain: (key, message) =>
 			inConversation(key, (organization) => store.tryAgain(organization, message)),
 		tryAllAgain: (organization) => store.tryAllAgain(organization),
-		closeRefused: (key, message) => store.closeRefused(conversationOf(key).organization, message),
+		closeRefused: (key, id) => store.closeRefused(conversationOf(key).organization, id),
 		openDirectMessage: async (organization, principal) => {
 			const via = await store.sharedConversation(organization, principal);
 			if (via === undefined) return { taken: false, notice: { reason: "not_shared" } };

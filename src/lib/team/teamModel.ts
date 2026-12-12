@@ -281,6 +281,8 @@ export interface TeamUnsent {
  * refused: it is kept no longer, so its words stay here until the person
  * takes them back or closes it. */
 export interface TeamRefusedChange extends TeamUnsent {
+	/** This refusal: one message can have several. */
+	id: string;
 	notice: TeamNotice;
 }
 
@@ -381,9 +383,9 @@ export interface TeamChannelsActions {
 	/** Sends every change the person made in `organization` that the host has
 	 * not answered again, in order. */
 	tryAllAgain(organization: OrganizationId): Promise<TeamOutcome>;
-	/** Closes what the host refused of the person's `message`: they took its
-	 * words back, or need them no more. */
-	closeRefused(conversation: ConversationKey, message: string): void;
+	/** Closes the refusal `id`: the person took its words back, or needs them
+	 * no more. */
+	closeRefused(conversation: ConversationKey, id: string): void;
 	/** Resets this app's record of what it checked in `organization`, which
 	 * no longer holds: what it remembered goes, and it checks everything
 	 * again. Changes not sent yet stay. */

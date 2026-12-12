@@ -126,6 +126,8 @@ export const team: Record<string, string> = {
 	"team.notice.memoryHolds": "O registro do Dure voltou a valer, então não há nada para redefinir.",
 	"team.unsent.post": "Ainda não enviado, o host não respondeu:",
 	"team.unsent.refused": "Não enviado.",
+	"team.unsent.refusedEdit": "Sua edição não foi enviada.",
+	"team.unsent.refusedDelete": "Isto não foi excluído.",
 	"team.unsent.edit": "Sua edição ainda não foi enviada: o host não respondeu.",
 	"team.unsent.delete": "A exclusão ainda não foi enviada: o host não respondeu.",
 	"team.unsent.tryAgain": "Tentar de novo",

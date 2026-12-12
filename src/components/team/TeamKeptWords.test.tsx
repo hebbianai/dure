@@ -37,7 +37,7 @@ const harbor = (): FakeOrganization => ({
 		{ kind: "person", id: "prn-ray", name: "Ray", handle: "ray" },
 	],
 	conversations: ["plans", "random"].map((id) => ({
-		conversation: { id, kind: "channel" as const, visibility: "open" as const, name: id, lastSeq: 1 },
+		conversation: { id, kind: "channel" as const, visibility: "open" as const, name: id, lastSeq: 2 },
 		members: ["prn-me", "prn-ray"],
 		messages: [
 			{
@@ -49,10 +49,22 @@ const harbor = (): FakeOrganization => ({
 				mentions: [],
 				clientId: `${id}-c1`,
 				createdAtMs: 1,
+				replies: 1,
+			},
+			{
+				id: `${id}-2`,
+				conversation: id,
+				seq: 2,
+				author: "prn-me",
+				body: `second in ${id}`,
+				mentions: [],
+				clientId: `${id}-c2`,
+				createdAtMs: 2,
 				replies: 0,
+				threadRoot: 1,
 			},
 		],
-		lastReadSeq: 1,
+		lastReadSeq: 2,
 		granted: GRANTED,
 	})),
 });
@@ -87,6 +99,7 @@ const press = async (element: HTMLElement) => {
 const open = (channel: string) => press(screen.getByRole("button", { name: new RegExp(channel) }));
 /** The message box under the messages, not the one a message is edited in. */
 const composer = () => screen.getAllByRole("textbox").slice(-1)[0] as HTMLTextAreaElement;
+const composerOfChannel = () => screen.getByPlaceholderText(t("team.composer.placeholder", { name: "#plans" })) as HTMLTextAreaElement;
 const write = async (words: string) => {
 	fireEvent.change(composer(), { target: { value: words, selectionStart: words.length } });
 	fireEvent.keyDown(composer(), { key: "Enter" });
@@ -94,6 +107,18 @@ const write = async (words: string) => {
 };
 const kept = () => [...document.querySelectorAll<HTMLElement>('[data-slot="team-unsent"]')];
 const refused = () => [...document.querySelectorAll<HTMLElement>('[data-slot="team-refused"]')];
+const inThread = () => {
+	const [, field] = screen.getAllByRole("textbox");
+	return field as HTMLTextAreaElement;
+};
+const openThread = () => press(screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) }));
+const editMessage = async (words: string) => {
+	await press(screen.getAllByRole("button", { name: t("team.message.edit") })[0]);
+	const [field] = screen.getAllByRole("textbox") as HTMLTextAreaElement[];
+	fireEvent.change(field, { target: { value: words } });
+	fireEvent.keyDown(field, { key: "Enter" });
+	await settle();
+};
 const tryAgain = () => press(screen.getByRole("button", { name: t("team.unsent.tryAgain") }));
 const LONG = "x".repeat(20_000);
 
@@ -281,6 +306,155 @@ describe("a message the host refused after it was kept", () => {
 		expect(within(refused()[0]).queryByRole("button", { name: t("team.message.edit") })).toBeNull();
 		await press(within(refused()[0]).getByRole("button", { name: t("common.copy") }));
 		expect(clipboard.copied).toEqual([LONG]);
+	});
+});
+
+describe("what the host refused", () => {
+	/** A long post, refused once the host was back. */
+	async function withRefused(change?: Parameters<typeof view>[0]) {
+		const shown = await view(change);
+		shown.host.away(ORG, true);
+		await write(LONG);
+		shown.host.away(ORG, false);
+		await tryAgain();
+		expect(refused()).toHaveLength(1);
+		return shown;
+	}
+
+	it("is not taken back into a message under way, which would go with it", async () => {
+		let answer = () => {};
+		let slow = false;
+		const { posted } = await withRefused((client) => ({
+			command: async (organization, command) => {
+				if (slow) await new Promise<void>((done) => { answer = done; });
+				return client.command(organization, command);
+			},
+		}));
+		slow = true;
+		await write("something new");
+		const edit = within(refused()[0]).getByRole("button", { name: t("team.message.edit") }) as HTMLButtonElement;
+		expect(edit.disabled).toBe(true);
+		fireEvent.click(edit);
+		answer();
+		await settle();
+		expect(await posted()).toEqual(["first in plans", "something new"]);
+		expect(refused()).toHaveLength(1);
+		await press(edit);
+		expect(composer().value).toBe(LONG);
+	});
+
+	it("stands for each time, also of one message, and under no other", async () => {
+		const { host } = await view();
+		await write("another of mine");
+		for (const words of [LONG, `again ${LONG}`]) {
+			host.away(ORG, true);
+			await editMessage(words);
+			host.away(ORG, false);
+			await tryAgain();
+		}
+		expect(refused()).toHaveLength(2);
+		await press(within(refused()[0]).getByRole("button", { name: t("common.close") }));
+		expect(refused().map((row) => row.querySelector("[data-selectable]")?.textContent)).toEqual([`again ${LONG}`]);
+		// Once a change to the message went through, the older ones are past.
+		await editMessage("shorter");
+		expect(refused()).toEqual([]);
+	});
+
+	it("says what wasn't done: the message itself stays sent", async () => {
+		const { host } = await view();
+		host.away(ORG, true);
+		await editMessage(LONG);
+		// Its new words are only there: the message still shows the old ones.
+		expect(kept()[0].querySelector("[data-selectable]")?.textContent).toBe(LONG);
+		host.away(ORG, false);
+		await tryAgain();
+		expect(refused()[0].querySelector('[role="status"]')?.textContent?.startsWith(t("team.unsent.refusedEdit"))).toBe(true);
+	});
+
+	it("shows where it was written and nowhere else", async () => {
+		const { host } = await view();
+		await openThread();
+		host.away(ORG, true);
+		fireEvent.change(inThread(), { target: { value: LONG } });
+		fireEvent.keyDown(inThread(), { key: "Enter" });
+		await settle();
+		expect(kept()).toHaveLength(1);
+		host.away(ORG, false);
+		await tryAgain();
+		expect(refused()).toHaveLength(1);
+		const panel = inThread().closest("form")?.parentElement?.parentElement;
+		expect(panel?.contains(refused()[0])).toBe(true);
+		await press(within(refused()[0]).getByRole("button", { name: t("team.message.edit") }));
+		expect(inThread().value).toBe(LONG);
+		expect(composerOfChannel().value).toBe("");
+	});
+
+	it("still shows where the message it answered was taken down", async () => {
+		const { host } = await view();
+		await openThread();
+		host.away(ORG, true);
+		fireEvent.change(inThread(), { target: { value: LONG } });
+		fireEvent.keyDown(inThread(), { key: "Enter" });
+		await settle();
+		host.away(ORG, false);
+		act(() => host.takeDown(ORG, "plans", 1));
+		await settle(60);
+		expect(screen.getAllByRole("textbox")).toHaveLength(1);
+		expect(kept()).toHaveLength(1);
+		await tryAgain();
+		expect(within(refused()[0]).getByRole("button", { name: t("common.copy") })).toBeTruthy();
+	});
+
+	it("is kept also where this device's list can't be read as the refusal comes", async () => {
+		let broken = false;
+		const { host } = await view((client) => ({
+			unsent: async (organization) => {
+				if (broken) throw new Error("not now");
+				return client.unsent(organization);
+			},
+		}));
+		host.away(ORG, true);
+		await write(LONG);
+		host.away(ORG, false);
+		broken = true;
+		await tryAgain();
+		expect(refused()).toHaveLength(1);
+		expect(kept()).toEqual([]);
+	});
+
+	it("is nothing the device still keeps", async () => {
+		const { host } = await view((client) => ({
+			tryAgain: async () => ({ refused: { reason: "unavailable" } }),
+			unsent: client.unsent,
+		}));
+		host.away(ORG, true);
+		await write("is anyone there?");
+		await tryAgain();
+		expect(refused()).toEqual([]);
+		expect(kept()).toHaveLength(1);
+	});
+
+	it("leaves the keyboard where the person goes on", async () => {
+		const { host } = await view();
+		host.away(ORG, true);
+		await write("is anyone there?");
+		await write(LONG);
+		const first = () => screen.getAllByRole("button", { name: t("team.unsent.tryAgain") })[0];
+		first().focus();
+		await press(first());
+		// Still not answered: they may press it again.
+		expect(document.activeElement).toBe(first());
+		host.away(ORG, false);
+		await press(first());
+		expect(document.activeElement).toBe(composer());
+		first().focus();
+		await press(first());
+		const close = within(refused()[0]).getByRole("button", { name: t("common.close") });
+		// Which one it closes is told, too.
+		expect(document.getElementById(close.getAttribute("aria-describedby") ?? "")?.textContent).toBe(LONG);
+		close.focus();
+		await press(close);
+		expect(document.activeElement).toBe(composer());
 	});
 });
 

@@ -126,6 +126,8 @@ export const team: Record<string, string> = {
 	"team.notice.memoryHolds": "Dure 的记录已恢复有效，无需重置。",
 	"team.unsent.post": "主机没有回应，尚未发送：",
 	"team.unsent.refused": "未发送。",
+	"team.unsent.refusedEdit": "你的编辑未发送。",
+	"team.unsent.refusedDelete": "未能删除。",
 	"team.unsent.edit": "主机没有回应，你的编辑尚未发送。",
 	"team.unsent.delete": "主机没有回应，删除尚未发送。",
 	"team.unsent.tryAgain": "重新发送",

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { TeamAttachments } from "@/components/team/TeamAttachments";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
@@ -43,7 +43,7 @@ function alreadyTakenDown(outcome: TeamOutcome): TeamOutcome {
  * its word, unverified. Where the message was, and nothing of it: no author,
  * no thread, no controls. It is the same element as the row it replaces,
  * so focus on that row stays. Never grouped, it always opens a run. */
-function removedRow(rowRef: React.RefObject<HTMLElement | null>) {
+function removedRow(rowRef: React.RefObject<HTMLElement | null>, unsettled: ReactNode) {
 	return (
 		<article
 			ref={rowRef}
@@ -56,6 +56,7 @@ function removedRow(rowRef: React.RefObject<HTMLElement | null>) {
 			<p className={cn("col-start-2 m-0 text-meta text-muted-foreground", ITALIC_CLASS)}>
 				{t("team.message.removed")}
 			</p>
+			<div className="col-start-2">{unsettled}</div>
 		</article>
 	);
 }
@@ -183,7 +184,15 @@ export function TeamMessageRow({
 	};
 	const { seq } = message;
 
-	if (message.shownAs === "removed") return removedRow(rowRef);
+	const focusRow = () => rowRef.current?.focus();
+	const unsettled = (
+		<>
+			{unsentChange && <TeamUnsentChangeLine conversation={conversation} kept={unsentChange} onGone={focusRow} />}
+			<TeamRefusedChanges conversation={conversation} refused={refusedChanges} onGone={focusRow} />
+		</>
+	);
+
+	if (message.shownAs === "removed") return removedRow(rowRef, unsettled);
 	return (
 		<article
 			ref={rowRef}
@@ -277,8 +286,7 @@ export function TeamMessageRow({
 						}
 					/>
 				)}
-				{unsentChange && <TeamUnsentChangeLine conversation={conversation} kept={unsentChange} />}
-				<TeamRefusedChanges conversation={conversation} refused={refusedChanges} />
+				{unsettled}
 				{mode === "confirmTakeDown" && takeDownQuestion && (
 					<InlineConfirmRow
 						question={takeDownQuestion}

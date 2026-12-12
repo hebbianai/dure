@@ -126,6 +126,8 @@ export const team: Record<string, string> = {
 	"team.notice.memoryHolds": "Dure의 기록이 다시 유효하므로 초기화할 것이 없습니다.",
 	"team.unsent.post": "호스트가 응답하지 않아 아직 보내지 못함:",
 	"team.unsent.refused": "보내지 못했습니다.",
+	"team.unsent.refusedEdit": "수정한 내용을 보내지 못했습니다.",
+	"team.unsent.refusedDelete": "삭제하지 못했습니다.",
 	"team.unsent.edit": "호스트가 응답하지 않아 수정한 내용을 아직 보내지 못했습니다.",
 	"team.unsent.delete": "호스트가 응답하지 않아 삭제를 아직 보내지 못했습니다.",
 	"team.unsent.tryAgain": "다시 보내기",

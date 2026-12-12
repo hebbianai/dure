@@ -126,6 +126,8 @@ export const team: Record<string, string> = {
 	"team.notice.memoryHolds": "Dure の記録は有効に戻ったため、リセットするものはありません。",
 	"team.unsent.post": "ホストから応答がなく、まだ送信されていません:",
 	"team.unsent.refused": "送信できませんでした。",
+	"team.unsent.refusedEdit": "編集を送信できませんでした。",
+	"team.unsent.refusedDelete": "削除できませんでした。",
 	"team.unsent.edit": "ホストから応答がなく、編集はまだ送信されていません。",
 	"team.unsent.delete": "ホストから応答がなく、削除はまだ送信されていません。",
 	"team.unsent.tryAgain": "もう一度送信",

@@ -1,7 +1,7 @@
 import { AtSign, Paperclip } from "lucide-react";
 import { broughtFiles } from "@/components/team/broughtFiles";
 import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNotice";
-import { TeamRefusedChanges, TeamUnsentPosts } from "@/components/team/TeamUnsent";
+import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
 import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -66,14 +66,6 @@ export function TeamComposer({
 	const [notice, setNotice] = useState<TeamNotice>();
 	const { organization } = useChannelsSelection();
 	const place = usePlaceNotice(conversation);
-	// The person's posts here the host has not answered yet.
-	const keptPosts = (snapshot.unsent?.get(conversation) ?? []).filter(
-		(kept) => kept.change === "post" && kept.thread === threadRoot,
-	);
-	// Those it refused since, with their words.
-	const refusedPosts = (snapshot.refused?.get(conversation) ?? []).filter(
-		(refused) => refused.change === "post" && refused.thread === threadRoot,
-	);
 	const [sending, setSending] = useState(false);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -157,21 +149,19 @@ export function TeamComposer({
 		const mentioned = (refused.mentions ?? []).flatMap((id) => snapshot.directory.get(id) ?? []);
 		setChosen((list) => [...list, ...mentioned.filter((principal) => !list.includes(principal))]);
 		setNotice(undefined);
-		actions.closeRefused(conversation, refused.message);
+		actions.closeRefused(conversation, refused.id);
 		inputRef.current?.focus();
 	};
 	const unsettled = (editable: boolean) => (
-		<>
-			<TeamRefusedChanges
-				conversation={conversation}
-				refused={refusedPosts}
-				className="mb-1.5 px-2"
-				onEdit={editable ? takeBack : undefined}
-			/>
-			<TeamUnsentPosts conversation={conversation} kept={keptPosts} />
-		</>
+		<TeamUnsettledPosts
+			conversation={conversation}
+			threadRoot={threadRoot}
+			// What is under way clears the field as it goes out.
+			busy={sending}
+			onEdit={editable ? takeBack : undefined}
+			onGone={() => inputRef.current?.focus()}
+		/>
 	);
-
 	if (!controls.write) {
 		return (
 			<div className={CHAT_COMPOSER_INSET}>
@@ -221,7 +211,10 @@ export function TeamComposer({
 										variant="attention"
 										onClick={async () => {
 											const outcome = await settle(() => actions.tryAllAgain(organization.id));
-											setNotice(outcome.taken ? undefined : outcome.notice);
+											if (outcome.taken) setNotice(undefined);
+											else if (outcome.notice.reason !== NOT_SENT) setNotice(outcome.notice);
+											// Fewer are left than before: there is room for this one.
+											else setNotice((outcome.notice.count ?? 0) < (notice.count ?? 0) ? undefined : notice);
 										}}
 									>
 										{t("team.unsent.tryAllAgain")}

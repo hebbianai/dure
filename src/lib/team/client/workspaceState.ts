@@ -74,7 +74,7 @@ export interface WorkspaceState {
 	/** The person's changes the host has not answered, oldest first. */
 	unsent: readonly TeamUnsentChange[];
 	/** Those of them the host refused since, which the device keeps no longer. */
-	refused: readonly (TeamUnsentChange & { notice: TeamNotice })[];
+	refused: readonly (TeamUnsentChange & { id: string; notice: TeamNotice })[];
 }
 
 export const threadKey = (conversation: ConversationId, root: number) => `${conversation}\u0000${root}`;
