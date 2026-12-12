@@ -629,7 +629,10 @@ describe("the chat view", () => {
       state: "written_to_pty",
       record_id: "r-9",
     }));
-    const { container } = open({ answerApproval });
+    let terminal = "terminal-2";
+    const fetch = vi.fn(async () => ({ ...TRANSCRIPT, cursor: { ...CURSOR, terminal_epoch: terminal } }));
+    const { container } = open({ answerApproval, fetch });
+    await vi.advanceTimersByTimeAsync(0);
     const ask = (attentionId: string) =>
       controller?.observe(
         runtime({
@@ -661,6 +664,18 @@ describe("the chat view", () => {
     pointer("click", 1);
     await vi.advanceTimersByTimeAsync(0);
     expect(answerApproval.mock.calls.map(([attentionId]) => attentionId)).toEqual(["attention-4"]);
+
+    // The next terminal counts its ids anew: that request is another one.
+    const again = { attention: "approval_required", attentionId: "attention-4" } as const;
+    const approvalRequest = { toolName: "Bash", choices: ["approve", "deny"], dialogName: "approve Bash: ls" } as const;
+    controller?.observe(runtime({ ...again, approvalRequest }));
+    expect(container.querySelector<HTMLElement>(".chat__approval")?.hidden).toBe(true);
+    terminal = "terminal-3";
+    controller?.setVisible(false);
+    controller?.setVisible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(container.querySelector<HTMLElement>(".chat__approval")?.hidden).toBe(false);
+    expect(allow().disabled).toBe(true);
   });
 
   it("shows a request that is answered in the terminal without answers", () => {

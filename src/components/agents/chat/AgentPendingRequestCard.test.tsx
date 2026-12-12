@@ -183,9 +183,8 @@ describe("AgentPendingRequestCard", () => {
 			/>
 		);
 		const allow = () =>
-			screen.getByRole("button", {
-				name: t("agents.chat.allow"),
-			}) as HTMLButtonElement;
+			screen.getByRole("button", { name: t("agents.chat.allow") });
+		const held = () => allow().getAttribute("aria-disabled") === "true";
 		const press = (button: HTMLElement) => {
 			fireEvent.pointerDown(button);
 			fireEvent.click(button, { detail: 1 });
@@ -215,7 +214,7 @@ describe("AgentPendingRequestCard", () => {
 			// Its card goes, and the next request's comes up in its place.
 			card.rerender(<div />);
 			card.rerender(asks("request-b"));
-			expect(allow().disabled).toBe(true);
+			expect(held()).toBe(true);
 			press(allow());
 			expect(onAnswer.mock.calls.map(([request]) => request)).toEqual([
 				"request-a",
@@ -230,14 +229,102 @@ describe("AgentPendingRequestCard", () => {
 		it("answers nothing for a card that just moved up", () => {
 			const card = render(asks("request-b", ["request-a", "request-b"]));
 			letItStand();
-			expect(allow().disabled).toBe(false);
+			expect(held()).toBe(false);
 			card.rerender(asks("request-b", ["request-b"]));
-			expect(allow().disabled).toBe(true);
+			expect(held()).toBe(true);
 			press(allow());
 			expect(onAnswer).not.toHaveBeenCalled();
 			letItStand();
 			press(allow());
 			expect(onAnswer).toHaveBeenCalledOnce();
+		});
+
+		it("answers nothing for a press that began while it was held", () => {
+			render(asks("request-a"));
+			act(() => vi.advanceTimersByTime(450));
+			fireEvent.pointerDown(allow());
+			act(() => vi.advanceTimersByTime(100));
+			expect(held()).toBe(false);
+			fireEvent.click(allow(), { detail: 1 });
+			expect(onAnswer).not.toHaveBeenCalled();
+			press(allow());
+			expect(onAnswer).toHaveBeenCalledOnce();
+		});
+
+		it("holds again when the cards change and change back at once", () => {
+			const both = ["request-a", "request-b"];
+			const card = render(asks("request-b", both));
+			letItStand();
+			card.rerender(asks("request-b", ["request-b"]));
+			card.rerender(asks("request-b", both));
+			press(allow());
+			expect(onAnswer).not.toHaveBeenCalled();
+		});
+
+		it("keeps the focus and what is typed while the cards change", () => {
+			const question = (stack: string[]) => (
+				<AgentPendingRequestCard
+					pending={pending(
+						"question",
+						{
+							input: {
+								questions: [
+									{ id: "q", isOther: true, options: [], question: "Which?" },
+								],
+							},
+						},
+						"request-a",
+					)}
+					busy={false}
+					onAnswer={onAnswer}
+					stack={stack}
+				/>
+			);
+			const card = render(question(["request-a"]));
+			letItStand();
+			const other = screen.getByRole("textbox");
+			other.focus();
+			fireEvent.change(other, { target: { value: "half a" } });
+			card.rerender(question(["request-a", "request-b"]));
+			expect((other as HTMLInputElement).disabled).toBe(false);
+			expect(document.activeElement).toBe(other);
+			fireEvent.change(other, { target: { value: "half a sentence" } });
+			fireEvent.submit(other.closest("form") as HTMLFormElement);
+			expect(onAnswer).not.toHaveBeenCalled();
+			letItStand();
+			fireEvent.submit(other.closest("form") as HTMLFormElement);
+			expect(onAnswer).toHaveBeenCalledOnce();
+
+			cleanup();
+			const permission = render(asks("request-b", ["request-b"]));
+			allow().focus();
+			permission.rerender(asks("request-b", ["request-b", "request-c"]));
+			expect(document.activeElement).toBe(allow());
+		});
+
+		it("is another card in another terminal", () => {
+			const inTerminal = (runtimeGeneration: string) => {
+				const asked = pending("permission", { toolName: "Bash" }, "attention-7");
+				return (
+					<AgentPendingRequestCard
+						pending={{
+							...asked,
+							runtime: { ...asked.runtime, runtimeGeneration },
+						}}
+						busy={false}
+						onAnswer={onAnswer}
+					/>
+				);
+			};
+			const card = render(inTerminal("epoch-1"));
+			letItStand();
+			const before = allow();
+			fireEvent.pointerDown(before);
+			card.rerender(inTerminal("epoch-2"));
+			expect(allow()).not.toBe(before);
+			letItStand();
+			fireEvent.click(allow(), { detail: 1 });
+			expect(onAnswer).not.toHaveBeenCalled();
 		});
 
 		it("takes a key, and a held one only once", () => {

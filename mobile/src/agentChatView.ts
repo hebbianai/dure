@@ -305,10 +305,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     };
     const deny = element("button", "pair-button pair-button--outline", t("agentChat.permission.deny"));
     deny.type = "button";
-    presses.wire(deny, pending.request_id, answering !== undefined, () => decide(false));
+    presses.wire(deny, pending.request_id, () => answering !== undefined, () => decide(false));
     const allow = element("button", "pair-button pair-button--solid", t("agentChat.permission.allow"));
     allow.type = "button";
-    presses.wire(allow, pending.request_id, answering !== undefined, () => decide(true));
+    presses.wire(allow, pending.request_id, () => answering !== undefined, () => decide(true));
     actions.append(deny, allow);
     card.append(actions);
     return card;
@@ -324,9 +324,21 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const submit = element("button", "pair-button pair-button--solid", t("agentChat.question.submit"));
     submit.type = "button";
     const ready = () => questionAnswers(pending.questions, draft.selections, draft.others);
-    const refreshSubmit = () => {
-      submit.disabled = answering !== undefined || ready() === undefined;
-    };
+    const refreshSubmit = presses.wire(
+      submit,
+      pending.request_id,
+      () => answering !== undefined || ready() === undefined,
+      () => {
+        const answers = ready();
+        if (!answers) return;
+        void answer(pending, {
+          kind: "answer",
+          actionId: actionId(),
+          requestId: pending.request_id,
+          answer: { kind: "question", answers },
+        });
+      },
+    );
     pending.questions.forEach((question, index) => {
       if (question.header) card.append(element("p", "agent-chat__card-hint", question.header));
       card.append(
@@ -361,17 +373,6 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         card.append(other);
       }
     });
-    submit.addEventListener("click", () => {
-      const answers = ready();
-      if (!answers) return;
-      void answer(pending, {
-        kind: "answer",
-        actionId: actionId(),
-        requestId: pending.request_id,
-        answer: { kind: "question", answers },
-      });
-    });
-    refreshSubmit();
     const actions = element("div", "agent-chat__card-actions");
     actions.append(submit);
     card.append(actions);

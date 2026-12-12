@@ -354,8 +354,8 @@ afterEach(() => {
 async function allowOnceItStood(conversation: HTMLElement) {
 	const allow = within(conversation).getByRole("button", {
 		name: t("agents.chat.allow"),
-	}) as HTMLButtonElement;
-	await waitFor(() => expect(allow.disabled).toBe(false));
+	});
+	await waitFor(() => expect(allow.getAttribute("aria-disabled")).toBeNull());
 	fireEvent.click(allow);
 }
 

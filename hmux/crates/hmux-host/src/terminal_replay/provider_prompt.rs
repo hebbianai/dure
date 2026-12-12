@@ -581,6 +581,9 @@ impl TerminalReplay {
                 .or(published);
             self.provider_prompt = ProviderPrompt::default();
             self.interrupt_requested = false;
+        } else if status.state == ProgramStatusState::Idle && !self.provider_prompt.is_open() {
+            // An interrupted turn has no other end.
+            self.provider_prompt.turn_ended();
         }
         Ok(published)
     }

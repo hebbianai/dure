@@ -110,13 +110,28 @@ describe("StructuredAgentChatSurface", () => {
 		render(<StructuredAgentChatSurface session={value} />);
 		const allow = screen.getByRole("button", { name: t("agents.chat.allow") });
 		await waitFor(() =>
-			expect((allow as HTMLButtonElement).disabled).toBe(false),
+			expect(allow.getAttribute("aria-disabled")).toBeNull(),
 		);
 		fireEvent.click(allow);
 
 		expect(value.answerPending).toHaveBeenCalledWith("request-1", {
 			decision: "allow",
 		});
+	});
+
+	it("holds a card that moves up as the one above it goes", async () => {
+		const both = session([pending("request-1"), pending("request-2")]);
+		const surface = render(<StructuredAgentChatSurface session={both} />);
+		const allows = () =>
+			screen.getAllByRole("button", { name: t("agents.chat.allow") });
+		await waitFor(() =>
+			expect(allows()[1].getAttribute("aria-disabled")).toBeNull(),
+		);
+		surface.rerender(
+			<StructuredAgentChatSurface session={session([pending("request-2")])} />,
+		);
+		expect(allows()).toHaveLength(1);
+		expect(allows()[0].getAttribute("aria-disabled")).toBe("true");
 	});
 
 	it("projects the controller's one busy lane across every pending card", () => {

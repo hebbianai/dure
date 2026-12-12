@@ -1,33 +1,35 @@
 /**
  * The answer buttons of request cards that are drawn anew as things change.
  *
- * A press answers the request it began on, and a card that just came to where
- * it stands takes none yet: it may have been meant for what stood there
- * before. Keys follow the same rules. The desktop's card has the same ones
+ * A press answers the request it began on, and a card that is new or may have
+ * moved takes no press yet: it may be one meant for what stood there before.
+ * Keys follow the same rules. The desktop's card has the same ones
  * (`AgentPendingRequestCard`).
  */
 
-/** How long a card takes no answer once it is new or may have moved. */
+/** How long a card takes no press once it is new or may have moved. */
 export const NEW_CARD_HOLD_MS = 500;
 
 export interface RequestPresses {
 	/** The cards as they are drawn now. When they change, any may have moved. */
 	place(keys: readonly string[]): void;
-	/** Makes `button` answer for the card `key`, unless it is `busy`. */
+	/** Makes `button` answer for the card `key`. It is off while the card is
+	 * held or `off` says so; call what this returns when that changes. */
 	wire(
 		button: HTMLButtonElement,
 		key: string,
-		busy: boolean,
+		off: () => boolean,
 		answer: () => void,
-	): void;
+	): () => void;
 }
 
-export function createRequestPresses(
-	now: () => number = () => Date.now(),
-): RequestPresses {
+export function createRequestPresses(): RequestPresses {
+	// A clock nobody sets.
+	const now = () => performance.now();
 	let placed = "";
 	let placedAt = now();
-	let beganOn: string | undefined;
+	/** The card the last press began on, or null for one that was held. */
+	let beganOn: string | null | undefined;
 	const heldFor = () => placedAt + NEW_CARD_HOLD_MS - now();
 	return {
 		place(keys) {
@@ -36,27 +38,31 @@ export function createRequestPresses(
 			placed = cards;
 			placedAt = now();
 		},
-		wire(button, key, busy, answer) {
+		wire(button, key, off, answer) {
+			const refresh = () => {
+				button.disabled = off() || heldFor() > 0;
+			};
+			const begin = () => {
+				beganOn = heldFor() > 0 ? null : key;
+			};
+			refresh();
 			const held = heldFor();
-			button.disabled = busy || held > 0;
-			if (!busy && held > 0) {
-				setTimeout(() => {
-					button.disabled = false;
-				}, held);
-			}
-			button.addEventListener("pointerdown", () => {
-				beganOn = key;
-			});
+			if (held > 0) setTimeout(refresh, Math.ceil(held));
+			button.addEventListener("pointerdown", begin);
 			button.addEventListener("keydown", (event) => {
+				if (event.key !== "Enter" && event.key !== " ") return;
+				if (!event.repeat) begin();
 				// A key held down answers once, not every card that follows.
-				if (event.repeat && event.key === "Enter") event.preventDefault();
+				else if (event.key === "Enter") event.preventDefault();
 			});
 			button.addEventListener("click", (event) => {
-				// Keys and assistive technology click without a pointer.
-				const began = event.detail === 0 || beganOn === key;
+				// Assistive technology clicks without a pointer or a key.
+				const began =
+					beganOn === key || (beganOn === undefined && event.detail === 0);
 				beganOn = undefined;
-				if (began && heldFor() <= 0) answer();
+				if (began && heldFor() <= 0 && !off()) answer();
 			});
+			return refresh;
 		},
 	};
 }

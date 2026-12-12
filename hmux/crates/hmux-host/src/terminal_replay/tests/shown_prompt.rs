@@ -949,6 +949,13 @@ fn a_forgotten_request_keeps_its_name() {
     let mut replay = forgotten(true);
     replay.ingest_output(IDLE).unwrap();
     assert_asks(&asked_again(replay, 6), 2);
+    // Also an interrupted turn, after work that no prompt stood beside.
+    let mut replay = forgotten(false);
+    replay
+        .apply_agent_state_report(event(5, working()))
+        .unwrap();
+    replay.ingest_output(IDLE).unwrap();
+    assert_asks(&asked_again(replay, 6), 2);
 }
 
 /// A request is shown only by a dialog that opened at most three seconds

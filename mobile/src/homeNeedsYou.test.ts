@@ -26,6 +26,7 @@ import { renderHomeScreen, type CensusModel } from "./censusView";
 import { recoveryText } from "./agentRowText";
 import { homeRows, needsYou, type NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
+import { needsYouKey } from "./homeNeedsYou";
 import type { PushActivation } from "./pushActivation";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import {
@@ -241,6 +242,14 @@ describe("needsYou", () => {
 	});
 });
 
+const buttonIn = (card: Element, label: string) => {
+	const found = [...card.querySelectorAll("button")].find(
+		(button) => button.textContent === label,
+	);
+	if (!found) throw new Error(`Missing ${label}: ${card.textContent}`);
+	return found;
+};
+
 describe("the Needs you section on home", () => {
 	afterEach(() => vi.useRealTimers());
 
@@ -271,13 +280,6 @@ describe("the Needs you section on home", () => {
 		return { open, openTerminal, info, answerApproval };
 	}
 	const section = () => document.querySelector(".needs-you");
-	const buttonIn = (card: Element, label: string) => {
-		const found = [...card.querySelectorAll("button")].find(
-			(button) => button.textContent === label,
-		);
-		if (!found) throw new Error(`Missing ${label}: ${card.textContent}`);
-		return found;
-	};
 
 	it("is absent while nothing waits, and the list below keeps its rows", () => {
 		draw([session("working", "working"), session("idle", "waiting")]);
@@ -338,6 +340,41 @@ describe("the Needs you section on home", () => {
 		pointer("pointerdown");
 		pointer("click", 1);
 		expect(below.answerApproval).toHaveBeenCalledOnce();
+	});
+
+	it("keeps apart two agents' approvals that count to the same id", () => {
+		vi.useFakeTimers();
+		const asks = (id: string, epoch = "t") =>
+			session(id, "blocked", { terminal_epoch: epoch, presentation: { approval } });
+		const cards = () =>
+			[...document.querySelectorAll<HTMLElement>(".needs-you__card")].map((card) => [
+				card.dataset.needsYou,
+				card.querySelector(".needs-you__problem")?.textContent,
+			]);
+		const [one] = cardsOf([asks("one")]);
+		const failed = { attentionId: "attention-7", state: "failed", problem: "chat.approval.failed" } as const;
+		draw([asks("one"), asks("two")], { [needsYouKey(one)]: failed });
+		expect(cards()).toEqual([
+			["one", t("chat.approval.failed")],
+			["two", undefined],
+		]);
+		const sent = { [needsYouKey(one)]: { attentionId: "attention-7", state: "sent" } } as const;
+		draw([asks("one"), asks("two")], sent);
+		expect(cards()).toEqual([["two", undefined]]);
+		// The same agent in its next terminal.
+		draw([asks("one", "t2")], sent);
+		expect(cards()).toEqual([["one", undefined]]);
+
+		// A press that began on one does not answer the other.
+		const allow = () =>
+			buttonIn(document.querySelector(".needs-you__card")!, t("home.needsYou.approve"));
+		draw([asks("one")]);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		allow().dispatchEvent(new Event("pointerdown"));
+		const { answerApproval } = draw([asks("two")]);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		allow().dispatchEvent(new MouseEvent("click", { detail: 1 }));
+		expect(answerApproval).not.toHaveBeenCalled();
 	});
 
 	it("shows the agent, its project and the approval it asks, with Allow once and Deny", () => {
@@ -462,12 +499,13 @@ describe("the Needs you section on home", () => {
 
 	it("holds the buttons while an answer is out, names a refusal, and leaves once one landed", () => {
 		const sessions = [session("approve-me", "blocked", { presentation: { approval } })];
-		draw(sessions, { [approval.attentionId]: { attentionId: approval.attentionId, state: "sending" } });
+		const key = needsYouKey(cardsOf(sessions)[0]);
+		draw(sessions, { [key]: { attentionId: approval.attentionId, state: "sending" } });
 		const card = document.querySelector(".needs-you__card")!;
 		expect(buttonIn(card, t("home.needsYou.approve")).disabled).toBe(true);
 
 		draw(sessions, {
-			[approval.attentionId]: {
+			[key]: {
 				attentionId: approval.attentionId,
 				state: "failed",
 				problem: "chat.approval.changed",
@@ -477,7 +515,7 @@ describe("the Needs you section on home", () => {
 			t("chat.approval.changed"),
 		);
 
-		draw(sessions, { [approval.attentionId]: { attentionId: approval.attentionId, state: "sent" } });
+		draw(sessions, { [key]: { attentionId: approval.attentionId, state: "sent" } });
 		expect(section()).toBeNull();
 	});
 });
@@ -572,6 +610,28 @@ describe("answering from home", () => {
 		await vi.advanceTimersByTimeAsync(2_000);
 		expect(root.querySelector(".needs-you")).toBeNull();
 		expect(root.querySelector('[data-session-id="approve-me"]')).not.toBeNull();
+	});
+
+	it("asks for Face ID and answers for each of two agents whose approvals count to the same id", async () => {
+		native.hubOpen.mockResolvedValue(
+			probe([waiting, session("approve-too", "blocked", { presentation: { approval } })]),
+		);
+		dispose = startApp(root);
+		await settle();
+		press(t("home.needsYou.approve"));
+		await settle();
+		expect(card()).toBeNull();
+		const other = root.querySelector('[data-needs-you="approve-too"]');
+		expect(other).not.toBeNull();
+
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		buttonIn(other!, t("home.needsYou.deny")).click();
+		await settle();
+		expect(biometric.authenticate).toHaveBeenCalledTimes(2);
+		expect(native.hubAgentApprovalAnswer.mock.calls.map((call) => [call[1].sessionId, call[4]])).toEqual([
+			["approve-me", "approve"],
+			["approve-too", "deny"],
+		]);
 	});
 
 	it("sends nothing when the sheet is cancelled, and says so", async () => {

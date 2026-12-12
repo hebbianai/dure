@@ -145,6 +145,7 @@ import * as commandHistory from "./commandHistory";
 import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
+import { needsYouKey } from "./homeNeedsYou";
 import { type NeedsYouCard, nextHomeRests, projectHome } from "./homeProjection";
 import { createFinalResponseReader } from "./finalResponses";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
@@ -4274,11 +4275,11 @@ export function startApp(root: HTMLElement): () => void {
     const source = card.view.row.source;
     const approval = card.approval;
     if (source.kind !== "hub" || !approval) return;
-    const { attentionId } = approval;
-    if (state.homeApprovals[attentionId]?.state === "sending") return;
+    const { attentionId } = approval, key = needsYouKey(card);
+    if (state.homeApprovals[key]?.state === "sending") return;
     const settle = (answer: ApprovalAnswer | undefined) => {
-      const { [attentionId]: _settled, ...others } = state.homeApprovals;
-      setState({ homeApprovals: answer ? { ...others, [attentionId]: answer } : others });
+      const { [key]: _settled, ...others } = state.homeApprovals;
+      setState({ homeApprovals: answer ? { ...others, [key]: answer } : others });
     };
     settle({ attentionId, state: "sending" });
     const session = source.session;
@@ -4288,7 +4289,7 @@ export function startApp(root: HTMLElement): () => void {
       homeApprovalGate ??= newApprovalGate();
       const gate = homeApprovalGate;
       const result = await throughGate(
-        (run, dropped) => gate.answer(attentionId, run, dropped),
+        (run, dropped) => gate.answer(key, run, dropped),
         () => ipc.hubAgentApprovalAnswer(source.hubId, target, session.terminal_epoch, attentionId, choice),
       );
       const problem = result && approvalAnswerProblem(result);

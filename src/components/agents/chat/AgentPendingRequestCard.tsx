@@ -30,12 +30,15 @@ function PendingQuestionForm({
 	questions,
 	requestId,
 	busy,
+	held,
 	onAnswer,
 }: {
 	questions: ReturnType<typeof parsePendingQuestions>;
 	requestId: string;
 	busy: boolean;
-	onAnswer(value: unknown, press?: { readonly detail: number }): void;
+	/** Nothing is answered yet; the person can already choose and type. */
+	held: boolean;
+	onAnswer(value: unknown, click?: { readonly detail: number }): void;
 }) {
 	const formId = useId();
 	const [selections, setSelections] = useState<Record<number, Set<number>>>({});
@@ -48,7 +51,8 @@ function PendingQuestionForm({
 					size="sm"
 					variant="outline"
 					disabled={busy}
-					onClick={(press) => onAnswer({ decision: "deny" }, press)}
+					{...heldButton(held)}
+					onClick={(click) => onAnswer({ decision: "deny" }, click)}
 				>
 					{t("agents.chat.declineQuestion")}
 				</Button>
@@ -67,7 +71,8 @@ function PendingQuestionForm({
 						size="sm"
 						variant="outline"
 						disabled={busy}
-						onClick={(press) => onAnswer({ decision: "deny" }, press)}
+						{...heldButton(held)}
+						onClick={(click) => onAnswer({ decision: "deny" }, click)}
 					>
 						{t("agents.chat.declineQuestion")}
 					</Button>
@@ -220,16 +225,30 @@ function PendingQuestionForm({
 					size="sm"
 					variant="outline"
 					disabled={busy}
-					onClick={(press) => onAnswer({ decision: "deny" }, press)}
+					{...heldButton(held)}
+					onClick={(click) => onAnswer({ decision: "deny" }, click)}
 				>
 					{t("agents.chat.declineQuestion")}
 				</Button>
-				<Button type="submit" size="sm" disabled={busy || !answers}>
+				<Button
+					type="submit"
+					size="sm"
+					disabled={busy || !answers}
+					{...heldButton(held)}
+				>
 					{t("agents.chat.submitAnswer")}
 				</Button>
 			</div>
 		</form>
 	);
+}
+
+/** An answer's button while its card is held: off, but it keeps the focus. */
+function heldButton(held: boolean) {
+	return {
+		"aria-disabled": held || undefined,
+		className: held ? "opacity-50" : undefined,
+	};
 }
 
 /** A permission answer a card can offer. */
@@ -281,27 +300,35 @@ function useStoodAWhile(stack: readonly string[] | undefined): boolean {
 	const [stoodIn, setStoodIn] = useState<string>();
 	useEffect(() => {
 		const timer = setTimeout(() => setStoodIn(place), NEW_CARD_HOLD_MS);
-		return () => clearTimeout(timer);
+		return () => {
+			clearTimeout(timer);
+			setStoodIn(undefined);
+		};
 	}, [place]);
 	return stoodIn === place;
 }
 
 function RequestCard({
 	pending,
-	busy: answering,
+	busy,
 	onAnswer: give,
 	permissionDecisions = DEFAULT_PERMISSION_DECISIONS,
 	notice,
 	stack,
 }: AgentPendingRequestCardProps) {
-	const busy = !useStoodAWhile(stack) || answering;
-	const pressBegan = useRef(false);
-	// A pointer's click counts only when the pointer went down on this card.
-	// Keys and assistive technology click without one.
-	const onAnswer = (answer: unknown, press?: { readonly detail: number }) => {
-		if (busy || (press && press.detail > 0 && !pressBegan.current)) return;
-		pressBegan.current = false;
-		give(answer);
+	const held = !useStoodAWhile(stack);
+	// Where the last press began: on this card, or on it while it was held.
+	// Assistive technology clicks without beginning one.
+	const press = useRef<"card" | "held">(undefined);
+	const begin = () => {
+		press.current = held ? "held" : "card";
+	};
+	const onAnswer = (answer: unknown, click?: { readonly detail: number }) => {
+		const began =
+			press.current === "card" ||
+			(press.current === undefined && !(click && click.detail > 0));
+		press.current = undefined;
+		if (began && !held && !busy) give(answer);
 	};
 	const headingId = useId();
 	const [detailsExpanded, setDetailsExpanded] = useState(false);
@@ -342,12 +369,12 @@ function RequestCard({
 	);
 	return (
 		<section
-			onPointerDownCapture={() => {
-				pressBegan.current = true;
-			}}
-			// A key held down answers once, not every card that follows.
+			onPointerDownCapture={begin}
 			onKeyDownCapture={(event) => {
-				if (event.repeat && event.key === "Enter") event.preventDefault();
+				if (event.key !== "Enter" && event.key !== " ") return;
+				if (!event.repeat) begin();
+				// A key held down answers once, not every card that follows.
+				else if (event.key === "Enter") event.preventDefault();
 			}}
 			aria-labelledby={
 				pending.request.kind === "permission" || questions
@@ -427,6 +454,7 @@ function RequestCard({
 					questions={questions}
 					requestId={pending.request.requestId}
 					busy={busy}
+					held={held}
 					onAnswer={onAnswer}
 				/>
 			)}
@@ -456,7 +484,8 @@ function RequestCard({
 								size="sm"
 								variant="outline"
 								disabled={busy}
-								onClick={(press) => onAnswer({ decision: "deny" }, press)}
+								{...heldButton(held)}
+								onClick={(click) => onAnswer({ decision: "deny" }, click)}
 							>
 								{planApproval
 									? t("agents.chat.planKeepPlanning")
@@ -468,7 +497,8 @@ function RequestCard({
 								size="sm"
 								variant="outline"
 								disabled={busy}
-								onClick={(press) => onAnswer({ decision: "allow_always" }, press)}
+								{...heldButton(held)}
+								onClick={(click) => onAnswer({ decision: "allow_always" }, click)}
 							>
 								{t("agents.chat.allowAlways")}
 							</Button>
@@ -477,7 +507,8 @@ function RequestCard({
 							<Button
 								size="sm"
 								disabled={busy}
-								onClick={(press) => onAnswer({ decision: "allow" }, press)}
+								{...heldButton(held)}
+								onClick={(click) => onAnswer({ decision: "allow" }, click)}
 							>
 								{planApproval
 									? t("agents.chat.planApprove")

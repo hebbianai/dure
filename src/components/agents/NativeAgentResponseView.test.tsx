@@ -729,10 +729,10 @@ describe("Pro conversation view", () => {
 	it("shows a pending approval with its command and answers it from the card", async () => {
 		const answerOnceItStood = async (answer: "allow" | "deny") => {
 			const button = () =>
-				screen.getByRole("button", {
-					name: t(`agents.chat.${answer}`),
-				}) as HTMLButtonElement;
-			await waitFor(() => expect(button().disabled).toBe(false));
+				screen.getByRole("button", { name: t(`agents.chat.${answer}`) });
+			await waitFor(() =>
+				expect(button().getAttribute("aria-disabled")).toBeNull(),
+			);
 			fireEvent.click(button());
 		};
 		const asking = (attentionId: string, answerable = true) =>

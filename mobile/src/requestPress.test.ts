@@ -17,7 +17,7 @@ describe("presses on request cards", () => {
 			place.place(keys);
 			const buttons = keys.map((key) => {
 				const button = document.createElement("button");
-				place.wire(button, key, false, () => answered.push(key));
+				place.wire(button, key, () => false, () => answered.push(key));
 				return button;
 			});
 			document.body.replaceChildren(...buttons);
@@ -62,6 +62,54 @@ describe("presses on request cards", () => {
 		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 		press(moved);
 		expect(answered).toEqual(["b"]);
+	});
+
+	it("does not count a press that began while the card was held", () => {
+		const draw = presses();
+		const [button] = draw("a");
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS - 50);
+		down(button);
+		vi.advanceTimersByTime(100);
+		up(button);
+		expect(answered).toEqual([]);
+		// Nor a key that went down then.
+		draw("b");
+		const [next] = draw("a");
+		next.dispatchEvent(new KeyboardEvent("keydown", { key: " " }));
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		next.click();
+		expect(answered).toEqual([]);
+		next.dispatchEvent(new KeyboardEvent("keydown", { key: " " }));
+		next.click();
+		expect(answered).toEqual(["a"]);
+	});
+
+	it("is not confused by a clock that is set back", () => {
+		const draw = presses();
+		const [button] = draw("a");
+		vi.setSystemTime(Date.now() - 60_000);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		expect(button.disabled).toBe(false);
+		press(button);
+		expect(answered).toEqual(["a"]);
+	});
+
+	it("keeps a button off for its own reason too", () => {
+		const presses = createRequestPresses();
+		presses.place(["a"]);
+		const button = document.createElement("button");
+		let off = true;
+		const answer = vi.fn();
+		const refresh = presses.wire(button, "a", () => off, answer);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		expect(button.disabled).toBe(true);
+		press(button);
+		expect(answer).not.toHaveBeenCalled();
+		off = false;
+		refresh();
+		expect(button.disabled).toBe(false);
+		press(button);
+		expect(answer).toHaveBeenCalledOnce();
 	});
 
 	it("does not count a press that began on another card", () => {

@@ -54,7 +54,7 @@ function shownNeedsYou(
 	return cards.filter(
 		(card) =>
 			!card.approval ||
-			approvalShown(card.approval, answers[card.approval.attentionId]),
+			approvalShown(card.approval, answers[needsYouKey(card)]),
 	);
 }
 
@@ -62,8 +62,9 @@ function shownNeedsYou(
  * so they outlive its elements. */
 const presses = createRequestPresses();
 
-/** The request or wait a card stands for. */
-function cardKey({ view: { row }, approval }: NeedsYouCard): string {
+/** The request or wait a card stands for. A Host counts its attention ids from
+ * the start of each terminal, so one alone names no request. */
+export function needsYouKey({ view: { row }, approval }: NeedsYouCard): string {
 	const { source } = row;
 	return JSON.stringify([
 		source.kind === "hub" ? source.hubId : source.serverId,
@@ -80,7 +81,7 @@ export function renderNeedsYou(
 	actions: NeedsYouActions,
 ): HTMLElement | undefined {
 	const shown = shownNeedsYou(cards, answers);
-	presses.place(shown.map(cardKey));
+	presses.place(shown.map(needsYouKey));
 	if (shown.length === 0) return undefined;
 	return homeCardSection(
 		"needs-you",
@@ -185,7 +186,7 @@ function renderCard(
 				approval.request.summary,
 			),
 		);
-	const answer = answers[approval.attentionId];
+	const answer = answers[needsYouKey(card)];
 	if (answer?.problem) {
 		const problem = element("p", "needs-you__problem", t(answer.problem));
 		problem.setAttribute("role", "alert");
@@ -211,8 +212,11 @@ function renderCard(
 			t(`home.needsYou.${choice}`),
 		);
 		button.type = "button";
-		presses.wire(button, cardKey(card), answer?.state === "sending", () =>
-			answerApproval(card, choice),
+		presses.wire(
+			button,
+			needsYouKey(card),
+			() => answer?.state === "sending",
+			() => answerApproval(card, choice),
 		);
 		buttons.append(button);
 	}
