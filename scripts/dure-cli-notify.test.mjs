@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { isUnseenCharacter } from "../cli/lib/notify-command.mjs";
 
 const cli = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
 const cleanups = [];
@@ -108,6 +109,27 @@ describe("dure notify", () => {
     expect(result.code).toBe(2);
     if (code) expect(JSON.parse(result.stderr).error.code).toBe(code);
     expect(requests).toEqual([]);
+  });
+
+  /** The table the app's own check reads too (`src-tauri/src/agent_notice.rs`). */
+  it("refuses the characters nobody sees, as the app does, and no other", async () => {
+    const { refused, kept } = JSON.parse(readFileSync(
+      new URL("../src-tauri/tests/fixtures/notice-unseen-characters-v1.json", import.meta.url), "utf8"));
+    const ranges = refused.map((range) => range.map((code) => Number.parseInt(code, 16)));
+    const differing = [];
+    for (let code = 0; code <= 0x10ffff; code += 1) {
+      const listed = ranges.some(([first, last]) => code >= first && code <= last);
+      if (isUnseenCharacter(String.fromCodePoint(code)) !== listed) differing.push(code.toString(16));
+    }
+    expect(differing).toEqual([]);
+
+    const { run, requests } = await fixture();
+    const result = await run([`a${String.fromCodePoint(ranges[0][0])}b`, "--json"]);
+    expect(result.code).toBe(2);
+    expect(JSON.parse(result.stderr).error.reason).toBe("format_character");
+    expect(requests).toEqual([]);
+    for (const text of kept) expect((await run([text])).code).toBe(0);
+    expect(requests.map(({ body }) => body.message)).toEqual(kept);
   });
 
   it("treats the app's own refusal of the text as a usage error", async () => {
