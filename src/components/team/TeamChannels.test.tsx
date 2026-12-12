@@ -42,6 +42,11 @@ vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", async () => {
 });
 const said = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/team/chatViews", () => ({ sayChatView: said }));
+// jsdom draws nothing: whether the conversation shows is as `layout` says.
+const layout = vi.hoisted(() => ({ conversationShown: true }));
+vi.mock("@/components/common/useElementShown", () => ({
+	useElementShown: () => layout.conversationShown,
+}));
 vi.mock("@/lib/workspace/window/currentWindowFocus", () => ({
 	currentWindowIsFocused: () => true,
 	subscribeCurrentWindowFocus: () => () => {},
@@ -162,7 +167,20 @@ function message(extra: Partial<TeamMessage> = {}): TeamMessage {
 describe("what the conversation tells every window it shows", () => {
 	afterEach(() => {
 		timeline.atEnd = true;
+		layout.conversationShown = true;
 		useChannelsView.setState({ organization: null, conversations: new Map(), panel: null });
+	});
+
+	it("does not say the newest message is on screen while a side panel takes the conversation's place", () => {
+		layout.conversationShown = false;
+		withSource(<TeamChannelsMain />);
+		act(() => useChannelsView.getState().openPanel({ kind: "thread", root: 1 }));
+		expect(said).toHaveBeenLastCalledWith({
+			organization: "o",
+			conversation: "c",
+			latest: false,
+			thread: { root: 1, latest: true },
+		});
 	});
 
 	it("names the conversation, whether its newest message is on screen, and the open thread's", () => {

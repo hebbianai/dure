@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { activityLabel } from "@/components/agents/StatusBits";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
+import { useElementShown } from "@/components/common/useElementShown";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamMemoryNotice } from "@/components/team/TeamMemoryNotice";
@@ -104,16 +105,19 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 	const { conversation } = listed;
 	const readMark = useReadingMark(listed);
 	// Whether the newest message, and the open thread's newest reply, are on
-	// screen: a person scrolled up to older ones is not looking at a new one.
+	// screen: a person scrolled up to older ones is not looking at a new one,
+	// nor is one whose side panel took the conversation's place.
 	const [latest, setLatest] = useState(true);
 	const [threadLatest, setThreadLatest] = useState(true);
+	const section = useRef<HTMLElement>(null);
+	const conversationShown = useElementShown(section);
 	const thread = panel?.kind === "thread" ? panel.root : undefined;
 	useTellChatView(
 		organization
 			? {
 					organization: organization.id,
 					conversation: conversation.id,
-					latest,
+					latest: latest && conversationShown,
 					...(thread === undefined ? {} : { thread: { root: thread, latest: threadLatest } }),
 				}
 			: null,
@@ -142,6 +146,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 			style={{ fontSize, lineHeight }}
 		>
 			<section
+				ref={section}
 				aria-label={shownTitle}
 				className={cn(
 					"@container/chat flex min-w-0 flex-1 flex-col",

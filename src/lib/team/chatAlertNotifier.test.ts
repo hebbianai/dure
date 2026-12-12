@@ -173,6 +173,22 @@ describe("createChatAlertNotifier", () => {
 		expect(sent.map((notice) => notice.title)).toEqual(["Ray Kim", "Ray Kim"]);
 	});
 
+	it("asks for the people again for an author who came while another still waits", async () => {
+		const { notifier, sent, names, ports } = harness();
+		names.clear();
+		notifier.observe(
+			applied(workspace(), posted(message(1, { author: "gone" }))),
+		);
+		expect(ports.readPeople).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(3_000);
+		notifier.observe(applied(workspace(), posted(message(2))));
+		expect(ports.readPeople).toHaveBeenCalledTimes(2);
+		names.set("ray", "Ray Kim");
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent.map((notice) => notice.body)).toEqual(["message 2"]);
+	});
+
 	it("lets an alert go when its author is not named in time: an id is never shown", async () => {
 		const { notifier, sent, names } = harness();
 		names.clear();

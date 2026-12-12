@@ -45,8 +45,9 @@ export function createChatAlertNotifier(
 	const now = () => ports.now?.() ?? Date.now();
 	let unnamed: { candidate: ChatAlertCandidate; until: number }[] = [];
 	let named: ChatAlert[] = [];
-	/** Organizations whose people were read again while alerts wait. */
-	const asked = new Set<OrganizationId>();
+	/** The authors whose names were asked for while their alerts wait, so
+	 * each one is asked for once and a new one is asked for again. */
+	const asked = new Set<string>();
 	let gathering: ReturnType<typeof setTimeout> | undefined;
 	let expiring: ReturnType<typeof setTimeout> | undefined;
 	let stopped = false;
@@ -78,13 +79,18 @@ export function createChatAlertNotifier(
 		unnamed = waiting;
 		clearTimeout(expiring);
 		expiring = undefined;
-		if (waiting.length === 0) asked.clear();
-		else {
-			for (const { candidate } of waiting) {
-				if (asked.has(candidate.organization)) continue;
-				asked.add(candidate.organization);
-				ports.readPeople(candidate.organization);
-			}
+		const author = ({ candidate }: (typeof waiting)[number]) =>
+			`${candidate.organization}\u0000${candidate.author}`;
+		const waitingFor = new Set(waiting.map(author));
+		for (const key of asked) if (!waitingFor.has(key)) asked.delete(key);
+		const reads = new Set<OrganizationId>();
+		for (const entry of waiting) {
+			if (asked.has(author(entry))) continue;
+			asked.add(author(entry));
+			reads.add(entry.candidate.organization);
+		}
+		for (const organization of reads) ports.readPeople(organization);
+		if (waiting.length > 0) {
 			const first = Math.min(...waiting.map((entry) => entry.until));
 			expiring = setTimeout(settle, Math.max(0, first - at));
 		}

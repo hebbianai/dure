@@ -8,10 +8,10 @@ import {
 	getAllWebviewWindows,
 	getCurrentWebviewWindow,
 } from "@tauri-apps/api/webviewWindow";
-import { isFullDesktopWindowLabel } from "@/lib/workspace/window/windowLabel";
-
-const MAIN_WINDOW_LABEL = "main";
-const TORN_OUT = /^win-(\d+)-(\d+)$/;
+import {
+	MAIN_WINDOW_LABEL,
+	tornOutWindowOpened,
+} from "@/lib/workspace/window/windowLabel";
 
 /** The window among `labels` that shows app-wide alerts: main, or else the
  * full window torn out first. */
@@ -19,15 +19,13 @@ export function alertingWindowLabel(
 	labels: readonly string[],
 ): string | undefined {
 	if (labels.includes(MAIN_WINDOW_LABEL)) return MAIN_WINDOW_LABEL;
-	const opened = (label: string) => {
-		const [, ms, count] = TORN_OUT.exec(label) ?? [];
-		return [Number(ms), Number(count)] as const;
-	};
-	return labels.filter(isFullDesktopWindowLabel).sort((a, b) => {
-		const [msA, countA] = opened(a);
-		const [msB, countB] = opened(b);
-		return msA - msB || countA - countB;
-	})[0];
+	return labels
+		.flatMap((label) => {
+			const opened = tornOutWindowOpened(label);
+			return opened ? [{ label, opened }] : [];
+		})
+		.sort((a, b) => a.opened[0] - b.opened[0] || a.opened[1] - b.opened[1])[0]
+		?.label;
 }
 
 /** Whether this window shows app-wide alerts now. */
