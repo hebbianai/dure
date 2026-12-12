@@ -21,6 +21,7 @@ import {
   runDevLaunchFixtureCleanup,
   simulatedLinuxProcessBoundaryEnvironment,
 } from "./lib/dev-launch-test-support.mjs";
+import { observeOwnedProcessGroup } from "./lib/process-group-authority.mjs";
 import {
   processGroupId,
   processIdentity,
@@ -218,6 +219,7 @@ function spawnWrapper({
     child,
     exited,
     leaderIdentity: waitFor(() => processIdentity(child.pid)).catch(() => null),
+    owner: null,
     witnessRecord: null,
     witnessReady: null,
   };
@@ -226,7 +228,7 @@ function spawnWrapper({
     running.witnessRecord = { ...message, processIdentity: identity };
     const leaderIdentity = await running.leaderIdentity;
     if (leaderIdentity) {
-      ownership.bind({
+      running.owner = ownership.bind({
         pid: child.pid,
         processIdentity: leaderIdentity,
         processGroup: {
@@ -355,7 +357,7 @@ it.runIf(processGroupAdapterSupported)(
 );
 
 it.runIf(processGroupAdapterSupported)(
-  "retains exact cleanup authority when exec activation aborts",
+  "keeps its group exactly provable until it retires when exec activation aborts",
   async () => {
     const fixture = fixtureCommand();
     const channel = "launch-child-exec-failure";
@@ -366,7 +368,7 @@ it.runIf(processGroupAdapterSupported)(
       command: fixture.root,
       args: [],
     });
-    const witness = await running.witnessReady;
+    await running.witnessReady;
     running.child.send({
       schemaVersion: DEV_LAUNCH_SUPERVISOR_SCHEMA_VERSION,
       type: "launch_activate",
@@ -378,7 +380,14 @@ it.runIf(processGroupAdapterSupported)(
       code: null,
       signal: "SIGABRT",
     });
-    expect(processIdentity(witness.pid)).toBe(witness.processIdentity);
+    // With nobody else in the group, its witness may leave at any moment.
+    let state;
+    do {
+      ({ state } = await observeOwnedProcessGroup(running.owner, {
+        timeoutMs: FIXTURE_LIFECYCLE_TIMEOUT_MS,
+      }));
+      expect(state).toMatch(/^(owned|retired)$/);
+    } while (state !== "retired");
   },
 );
 

@@ -321,8 +321,8 @@ function retirementObservationOptions(deadline) {
   return { timeoutMs };
 }
 
-async function exactAnchorRetired(anchor, deadline) {
-  const requestedPids = [anchor.pid];
+async function exactMembersRetired(exactMembers, deadline) {
+  const requestedPids = canonicalPointPids(exactMembers.map(({ pid }) => pid));
   const members = pointMembers(
     await observeProcessMembers(
       { kind: "point", pids: requestedPids },
@@ -335,10 +335,12 @@ async function exactAnchorRetired(anchor, deadline) {
       "exact process group anchor observation is incomplete",
     );
   }
-  const observed = members.get(anchor.pid);
-  return !observed ||
-    observed.processIdentity !== anchor.processIdentity ||
-    observed.state === "zombie";
+  return exactMembers.every(({ pid, processIdentity }) => {
+    const observed = members.get(pid);
+    return !observed ||
+      observed.processIdentity !== processIdentity ||
+      observed.state === "zombie";
+  });
 }
 
 function destructiveAuthorityUnavailable(message, cause) {
@@ -433,39 +435,41 @@ async function freezeExactProcessGroup(groupId, anchor, deadline) {
       }
     }
   };
+  // The anchor is the last member to leave, and it can leave at any moment up
+  // to its own stop. Returns null for a group it left empty; a generation that
+  // only moved out of the group has not retired.
+  const readGroup = async (step) => {
+    const members = exactCensusMembers(
+      await observeGroup(groupId, retirementObservationOptions(deadline)),
+      groupId,
+    );
+    if (!members) {
+      throw destructiveAuthorityUnavailable(
+        `exact process group ${step} is incomplete`,
+      );
+    }
+    if (
+      orderedExactMembers(members, anchor.pid).length === 0 &&
+      await exactMembersRetired(
+        [anchor, ...stoppedByAuthority.values()],
+        deadline,
+      )
+    ) {
+      return null;
+    }
+    requireExactAnchor(members, anchor, groupId);
+    requireRetiredMembersAbsent(members);
+    requireStoppedMembersCurrent(members);
+    return members;
+  };
+  const retired = { members: [], stoppedByAuthority: [] };
   try {
     for (let pass = 0; pass < PROCESS_GROUP_FREEZE_MAX_PASSES; pass += 1) {
-      const before = exactCensusMembers(
-        await observeGroup(
-          groupId,
-          retirementObservationOptions(deadline),
-        ),
-        groupId,
-      );
+      const before = await readGroup("census");
       if (!before) {
-        throw destructiveAuthorityUnavailable(
-          "exact process group census is incomplete",
-        );
+        frozen = retired;
+        break;
       }
-      if (
-        stoppedByAuthority.size === 0 &&
-        orderedExactMembers(before, anchor.pid).length === 0
-      ) {
-        const observedAnchor = before.get(anchor.pid);
-        const retiredInGroup =
-          observedAnchor?.state === "zombie" &&
-          observedAnchor.processIdentity === anchor.processIdentity;
-        if (retiredInGroup || await exactAnchorRetired(anchor, deadline)) {
-          frozen = { members: [], stoppedByAuthority: [] };
-          break;
-        }
-        throw destructiveAuthorityUnavailable(
-          "exact process group anchor is unavailable",
-        );
-      }
-      requireExactAnchor(before, anchor, groupId);
-      requireRetiredMembersAbsent(before);
-      requireStoppedMembersCurrent(before);
       const signalableBefore = orderedExactMembers(before, anchor.pid);
       for (const member of signalableBefore) {
         if (member.state === "stopped") continue;
@@ -474,11 +478,6 @@ async function freezeExactProcessGroup(groupId, anchor, deadline) {
           "SIGSTOP",
           retirementObservationOptions(deadline),
         )) {
-          if (member.pid === anchor.pid) {
-            throw destructiveAuthorityUnavailable(
-              "exact process group anchor is unavailable",
-            );
-          }
           retiredBeforeStop.set(member.pid, member.processIdentity);
           continue;
         }
@@ -488,21 +487,11 @@ async function freezeExactProcessGroup(groupId, anchor, deadline) {
         );
       }
 
-      const after = exactCensusMembers(
-        await observeGroup(
-          groupId,
-          retirementObservationOptions(deadline),
-        ),
-        groupId,
-      );
+      const after = await readGroup("confirmation");
       if (!after) {
-        throw destructiveAuthorityUnavailable(
-          "exact process group confirmation is incomplete",
-        );
+        frozen = retired;
+        break;
       }
-      requireExactAnchor(after, anchor, groupId);
-      requireRetiredMembersAbsent(after);
-      requireStoppedMembersCurrent(after);
       for (const member of signalableBefore) {
         if (
           retiredBeforeStop.get(member.pid) === member.processIdentity
