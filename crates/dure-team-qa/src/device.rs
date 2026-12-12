@@ -202,6 +202,13 @@ impl Transcript {
         self.acked.is_none() && self.frames.is_empty() && self.ending == Ending::Silence
     }
 
+    /// Not one byte either, and no word of the host's: the connection was lost
+    /// after the hello, as the network could lose it.
+    #[must_use]
+    pub fn is_cut(&self) -> bool {
+        self.acked.is_none() && self.frames.is_empty() && self.ending == Ending::After(End::Lost)
+    }
+
     /// The code of the refusal the host ended with, if it refused.
     #[must_use]
     pub fn refusal(&self) -> Option<&str> {

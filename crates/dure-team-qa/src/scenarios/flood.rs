@@ -11,7 +11,7 @@ use crate::under_test::{HostUnderTest, Member};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const SCENARIO: &str = "a flood on the pre-auth pool";
 
@@ -57,19 +57,19 @@ pub fn run(host: &dyn HostUnderTest, flood: Flood) -> Report {
             scope.spawn(move || watcher.hold(clocks.ping, || !flood_over.load(Ordering::SeqCst)))
         });
 
-        let strangers = Strangers::start(host, flood);
         // Once every stranger has dialled, the pool is as full as they can
-        // make it. Everyone then tries at once, and gives up within half the
-        // host's pre-auth deadline: a host that keeps strangers until that
-        // deadline, as the hub's single count does today, turns every one of
-        // them away.
-        let settled = strangers.settle(clocks.pre_auth / 2);
-        let patience = clocks.pre_auth / 2;
+        // make it. Everyone then tries at once, and has to be answered while
+        // the first stranger may still have its first place. A host that
+        // keeps strangers for as long as it keeps anyone silent turns every
+        // member away until then, and would let them in right after.
+        let by = Instant::now() + clocks.pre_auth * 5 / 6;
+        let strangers = Strangers::start(host, flood);
+        let settled = strangers.settle(by);
         let tries: Vec<_> = members
             .iter()
-            .map(|member| scope.spawn(move || reach(host, member, patience)))
+            .map(|member| scope.spawn(move || reach(host, member, by)))
             .collect();
-        let owner_reaches = reach(host, &owner, patience);
+        let owner_reaches = reach(host, &owner, by);
         let members_reach = tries
             .into_iter()
             .try_for_each(|attempt| attempt.join().expect("a member's attempt"));
@@ -104,10 +104,16 @@ pub fn run(host: &dyn HostUnderTest, flood: Flood) -> Report {
     report
 }
 
-/// `member` gets an answer from the host within `patience`.
-fn reach(host: &dyn HostUnderTest, member: &Member, patience: Duration) -> Result<(), String> {
-    retrying(patience, || answered(&ask_hello(host, member)))
-        .map_err(|seen| format!("{}: {seen}", member.device_id()))
+/// `member` gets an answer from the host before `by`.
+fn reach(host: &dyn HostUnderTest, member: &Member, by: Instant) -> Result<(), String> {
+    retrying(by.saturating_duration_since(Instant::now()), || {
+        answered(&ask_hello(host, member))?;
+        match Instant::now().checked_duration_since(by) {
+            None => Ok(()),
+            Some(late) => Err(format!("answered {late:?} too late")),
+        }
+    })
+    .map_err(|seen| format!("{}: {seen}", member.device_id()))
 }
 
 /// The flooding strangers: each a thread that dials, holds what it got until
@@ -158,10 +164,10 @@ impl Strangers {
         }
     }
 
-    /// Wait, at most `within`, until every stranger's first dial has come
-    /// back.
-    fn settle(&self, within: Duration) -> Result<(), String> {
-        retrying(within, || {
+    /// Wait until every stranger's first dial has come back, and no longer
+    /// than `by`.
+    fn settle(&self, by: Instant) -> Result<(), String> {
+        retrying(by.saturating_duration_since(Instant::now()), || {
             let settled = self.settled.load(Ordering::SeqCst);
             if settled >= self.count {
                 Ok(())

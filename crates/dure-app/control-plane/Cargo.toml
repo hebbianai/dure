@@ -57,6 +57,10 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 dure-team = { path = "../team", features = ["memory"] }
 # The phone hub's relay registration is tested against a real relay.
 dure-relay = { path = "../../dure-relay" }
+# The team space's scenarios (#1435), which `tests/team_host.rs` runs against
+# this backend, and the client a member's app makes its calls with.
+dure-team-qa = { path = "../../dure-team-qa" }
+dure-hub-client = { path = "../../dure-hub-client" }
 dure-phone-hub = { path = "../phone-hub", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "sqlite-unlock-notify"] }

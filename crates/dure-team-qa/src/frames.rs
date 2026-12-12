@@ -74,7 +74,7 @@ pub fn refused(code: &str, why: Option<Value>) -> Frame {
 /// A query for what the host speaks (contract 10): needs no feature.
 #[must_use]
 pub fn hello_query() -> Frame {
-    query(&[], json!({ "query": "hello" }))
+    query(&[], json!({ "read": "hello" }))
 }
 
 /// A query that relies on `requires`.
