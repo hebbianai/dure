@@ -2,9 +2,10 @@ name: Hosted macOS turn
 
 # Every job on a hosted macOS runner outside the release needs a job that calls
 # this workflow. Main and release work (the release on main, and the public
-# checks on main, its merge queue or a release tag) passes at once; anything
-# else waits while that work still needs hosted macOS runners.
-# scripts/hosted-macos-turn.mjs decides both.
+# checks on main, its merge queue or a release tag) passes at once. Every other
+# run stands in one line, oldest first, until neither that work nor the run in
+# front of it waits for a hosted macOS runner. scripts/hosted-macos-turn.mjs
+# decides both.
 on:
   workflow_call:
 
@@ -13,15 +14,17 @@ permissions:
 
 jobs:
   check:
-    name: Check for main and release runs
+    name: Join the line
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read
       contents: read
+      pull-requests: read # the urgent label
     outputs:
-      # When the run asked for its turn; empty when its jobs may start now.
-      waiting-since: ${{ steps.turn.outputs.waiting-since }}
+      # The line the run stands in; empty when its jobs may start now.
+      line: ${{ steps.turn.outputs.line }}
+      asked-at: ${{ steps.turn.outputs.asked-at }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,28 +34,31 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Check whether main and release runs need hosted macOS runners
+      - name: Find the line this run stands in
         id: turn
         env:
           GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: node scripts/hosted-macos-turn.mjs check
 
   wait:
-    name: Wait for main and release runs
+    name: Wait for its turn
     needs: check
-    if: needs.check.outputs.waiting-since != ''
+    if: needs.check.outputs.line != ''
     runs-on: ubuntu-24.04
     # The script stops waiting after 5 hours.
     timeout-minutes: 330
-    # The account runs at most 20 jobs at once, and a waiting job is one of them.
-    # One run of each calling workflow waits on a runner; up to 100 more queue
-    # behind it without one, so a release keeps its place (#1379).
+    # A waiting job holds one of the jobs the account may run at once. So one run
+    # waits on a runner, at the front of the line, and up to 100 more queue behind
+    # it without one, in the order they came (#1379). Every calling workflow
+    # shares the line, so one run at a time gets its turn.
     concurrency:
-      group: hosted-macos-turn-${{ github.workflow }}
+      group: hosted-macos-${{ needs.check.outputs.line }}
       queue: max
     permissions:
       actions: read
       contents: read
+      pull-requests: read # the urgent label
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,8 +68,9 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Wait while main and release runs need hosted macOS runners
+      - name: Wait at the front of the line
         env:
           GH_TOKEN: ${{ github.token }}
-          WAITING_SINCE: ${{ needs.check.outputs.waiting-since }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+          ASKED_AT: ${{ needs.check.outputs.asked-at }}
         run: node scripts/hosted-macos-turn.mjs wait

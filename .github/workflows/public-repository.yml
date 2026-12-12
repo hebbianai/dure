@@ -27,7 +27,8 @@ concurrency:
   # overlap, so a push waits for the running push run, and the hosted macOS
   # pool holds at most one push fan-out. A rerun of an older push run gets its
   # own group, so it cannot replace HEAD's waiting run. Every manual dispatch and
-  # every merge queue entry has its own group and finishes.
+  # every merge queue entry has its own group and finishes, unless GitHub
+  # replaces the entry (merge-queue-cleanup.yml).
   group: public-repository-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && github.run_attempt == '1' && github.ref_name || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -364,7 +365,7 @@ jobs:
   # dispatch runs need those runners first (#836). The matrix's other runners
   # wait with them. A change that needs no hosted macOS job skips the turn, and
   # other runs then know from its result that this one needs none (the name is
-  # TURN_JOB_NAME in scripts/hosted-macos-turn.mjs).
+  # TURN_JOB_NAME in scripts/lib/hosted-macos-line.mjs).
   macos-turn:
     name: Hosted macOS turn
     needs: plan
@@ -372,6 +373,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/hosted-macos-turn.yml
 
   shared-protocol:

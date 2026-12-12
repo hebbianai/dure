@@ -425,9 +425,10 @@ queue, and manual dispatches.
 Documentation-only changes run change classification and documentation checks;
 code suites are skipped. Code, dependency and CI changes, uncertain comparisons,
 and manual dispatches run the complete public checks, except that the Hmux job
-runs only when Hmux, a crate it links or the terminal-state protocol is affected,
+runs only when Hmux, a crate it links, the terminal-state protocol or the one CLI
+command its tests run is affected,
 the app core job only when the app core, a crate it links or a file its tests
-read is affected, the desktop job only when `src-tauri` or
+read, such as a module of the `dure` CLI, is affected, the desktop job only when `src-tauri` or
 a crate it links or tests against is affected, the relay job only when the
 relay or the shared protocol it routes is affected, and the shared-protocol job
 only when that protocol, the hub client, the team scenarios or a crate they
@@ -445,7 +446,7 @@ app core, desktop and relay check. A failed classification or an unexpectedly sk
 cancelled required job cannot pass this result. A newer update to the same pull
 request cancels its older run, and that cancelled run fails this result. A merge
 queue entry checks its own change on top of `main` and the entries ahead of it,
-and its run is never cancelled by another. Pushes to `main` share one queue: the running push run always finishes, and a newer
+and its run finishes unless GitHub replaces or removes the entry. Pushes to `main` share one queue: the running push run always finishes, and a newer
 push replaces the push run waiting behind it, so push runs no longer overlap. A
 rerun of an older push run queues on its own and replaces nothing. Pushes and
 manual dispatches, including dispatches on a tag or another branch, check from
@@ -474,20 +475,35 @@ a virtual display. It is not part of `Public repository checks`.
 
 Hosted macOS runners are the account's scarcest runners, and main and release
 work gets them first: the Release workflow on `main`, and the public checks on
-`main`, on an entry of its merge queue or on a release tag. Every other job on a hosted macOS runner (the Hmux,
-desktop and shared-protocol checks of a pull request, the macOS supply of the
-Windows installer and of the Linux packages, a dispatch on another branch such
-as the checks the Dependabot jobs start, and the release build rehearsal) first
-waits for its [hosted macOS turn](.github/workflows/hosted-macos-turn.yml) while
-a release is unfinished, or while a main or merge queue run is queued behind
-another or still has hosted macOS jobs waiting for a runner. Each of these workflows has one run
-waiting on a Linux runner at a time; the others queue behind it without a
-runner, because the account runs at most 20 jobs at once and waiting jobs would
-take the release's places. A run waits for a release for up to 5 hours and for
-main and merge queue runs for up to 90 minutes, and it stops when three checks in a row fail, so
-the wait can delay checks but never skips or fails them; its step summary names
-the runs it waited for. Rerunning only failed jobs does not ask for a new turn,
-so rerun hosted macOS jobs after the release.
+`main`, on an entry of its merge queue or on a release tag. Every other run with
+a job on a hosted macOS runner (the Hmux, desktop and shared-protocol checks of
+a pull request, the macOS supply of the Windows installer and of the Linux
+packages, a dispatch on another branch such as the checks the Dependabot jobs
+start, and the release build rehearsal) first waits for its [hosted macOS
+turn](.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
+oldest first. Only the run at the front uses a runner to wait, because the
+number of jobs the account may run at once is limited. It starts its macOS jobs
+when no release still has to get the runners for its builds, when neither `main`
+nor its merge queue has a hosted macOS job waiting for a runner, and when the
+run that had its turn before has its runners. So at most one run's jobs stand in
+front of the merge queue's.
+
+The wait can delay checks but never skips or fails them. It ends when neither
+`main` nor the merge queue has moved for 90 minutes and the run before has
+waited for a runner as long, when GitHub can't be read and the run has waited
+that long in all, or after 5 hours at the front; its step summary says what the
+run waited for. Maintainers can [switch this line
+off](docs/maintainers/ci-switches.md) without a merge. Rerunning only failed
+jobs does not ask for a new turn, so rerun hosted macOS jobs only while no
+release, `main` or merge queue job waits for such a runner.
+
+The label `ci: urgent` is for a fix that a release waits for. **Only the lead or
+a maintainer sets it.** Write access is enough to set a label, so this is a
+rule, not a permission: contributors and agents who work on a pull request ask
+for it and don't set it themselves. The public checks of a labelled pull request
+don't wait in the line and only let a release get the runners for its builds
+first. If they already stand in the line, they start again from the beginning.
+The label goes away when the pull request closes.
 
 Dependabot pull requests skip the Windows desktop installer when they open or
 update, so a batch of dependency bumps does not crowd those runners during the
@@ -501,8 +517,13 @@ Dependabot pull request whose installer run was skipped only after that build
 passes.
 
 Every workflow that pull requests run keeps one run in flight per pull request:
-a newer update cancels the older run. Runs for pushes, merge queue entries,
-dispatches, releases and schedules are never cancelled by a newer run.
+a newer update cancels the older run. Runs for pushes,
+dispatches, releases and schedules are never cancelled by a newer run. When an
+entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
+the entries behind it with new runs; the
+[merge queue cleanup](.github/workflows/merge-queue-cleanup.yml) then cancels the
+old ones, which nothing waits for. It has a [switch](docs/maintainers/ci-switches.md)
+as well.
 
 Contributors submit changes to `main` through pull requests. Merging requires
 passing checks and resolved review conversations.
