@@ -82,9 +82,10 @@ const COMPOSER_BY_DISPLAY_STATE: Readonly<
  * chat shows is answered there and any other wait for the person in the
  * terminal; during a turn it names what keeps the message out (the
  * provider, a Host older than the capability, or the program not saying it
- * works). A prompt sent at an idle prompt waits to be seen before the next;
- * during a turn the provider queues each message after the ones before it,
- * so only one that came back unconfirmed holds the next. */
+ * works). A prompt that starts a turn waits to be seen before the next. The
+ * provider queues each message sent during a turn after the ones before it,
+ * so those hold nothing, also once the turn is over; only one that came back
+ * unconfirmed does. */
 export function nativeAgentChatComposerState({
 	runtime,
 	state,
@@ -127,10 +128,10 @@ export function nativeAgentChatComposerState({
 			(runtime.programStatus?.state === "working" ? null : "unreported");
 		if (reason) return { kind: "disabled", reason };
 	}
-	const unseen = pending.filter(({ released }) => !released);
-	const holdsNext = duringTurn
-		? unseen.find(({ unconfirmed }) => unconfirmed)
-		: unseen[0];
+	const holdsNext = pending.find(
+		({ released, unconfirmed, whileWorking }) =>
+			!released && (unconfirmed || !(duringTurn || whileWorking)),
+	);
 	if (holdsNext) {
 		return {
 			kind: "disabled",

@@ -718,7 +718,6 @@ describe("Pro conversation view", () => {
 		render(view());
 		showConversation();
 		await screen.findByText("First answer");
-		// `/status` opens in the terminal and leaves nothing to read.
 		const queue = async (text: string, count: number) => {
 			fireEvent.change(composer(), { target: { value: text } });
 			fireEvent.click(send());
@@ -728,17 +727,22 @@ describe("Pro conversation view", () => {
 				),
 			);
 		};
-		await queue("/status", 1);
+		await queue("/review the build", 1);
 		await queue("Also check the logs", 2);
 		await queue("Then the metrics", 3);
 
+		// The command runs after the turn; the last one came after the step.
 		turnGoesOn({ role: "user", text: "Also check the logs" });
 		await waitFor(() =>
-			expect(screen.getAllByText(t("agents.chat.queuedInput"))).toHaveLength(1),
+			expect(screen.getAllByText(t("agents.chat.queuedInput"))).toHaveLength(2),
 		);
-		expect(screen.queryByText("/status")).toBeNull();
-		expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
-		expect(screen.getAllByText("Then the metrics")).toHaveLength(1);
+		for (const text of [
+			"/review the build",
+			"Also check the logs",
+			"Then the metrics",
+		]) {
+			expect(screen.getAllByText(text)).toHaveLength(1);
+		}
 	});
 
 	it("shows a message queued behind one sent before the first read once each", async () => {
@@ -765,6 +769,29 @@ describe("Pro conversation view", () => {
 		expect(screen.getAllByText("Then the metrics")).toHaveLength(1);
 	});
 
+	it("keeps queued messages queued while the ended turn's Stop hooks run", async () => {
+		mocks.inputWhileWorking = "accepted";
+		runtime("working", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		fireEvent.change(composer(), { target: { value: "Also check the logs" } });
+		fireEvent.click(send());
+		await screen.findByText(t("agents.chat.queuedInput"));
+
+		// The Host counts the end before Claude Code records the message.
+		mocks.read.mockResolvedValue(
+			history([{ role: "agent", text: "The turn is over" }]),
+		);
+		runtime("waiting", "2");
+		await screen.findByText("The turn is over");
+		expect(screen.getByText(t("agents.chat.queuedInput"))).toBeTruthy();
+		expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
+		// It holds nothing: the next message can go.
+		fireEvent.change(composer(), { target: { value: "Then the metrics" } });
+		expect(send().disabled).toBe(false);
+	});
+
 	it("keeps the text of an unconfirmed message the turn ended without", async () => {
 		mocks.inputWhileWorking = "accepted";
 		mocks.send.mockRejectedValueOnce({
@@ -784,6 +811,15 @@ describe("Pro conversation view", () => {
 		);
 		runtime("waiting", "2");
 		await screen.findByText("The turn is over");
+		// It may still stand in the terminal, so Send waits with it.
+		expect(composer().value).toBe("Also check the logs");
+		expect(send().disabled).toBe(true);
+		// Nor does the end of the turn that would have run it.
+		mocks.read.mockResolvedValue(
+			history([{ role: "agent", text: "Another turn is over" }]),
+		);
+		runtime("waiting", "3");
+		await screen.findByText("Another turn is over");
 		await waitFor(() => expect(send().disabled).toBe(false));
 		expect(composer().value).toBe("Also check the logs");
 	});

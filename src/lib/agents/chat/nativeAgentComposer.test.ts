@@ -137,16 +137,21 @@ describe("native conversation composer", () => {
 		});
 		expect(held).toEqual({ kind: "disabled", reason: "queued" });
 		expect(nativeAgentChatComposerReason(held)).toBeNull();
-		// Once the turn is over, a queued message the next read has not shown
-		// may be starting the next one.
+		// The Host reports the turn over while the provider still holds what
+		// was queued into it: that holds nothing either.
+		const over = { ...working, runtime: idle, state: "waiting" } as const;
 		expect(
 			nativeAgentChatComposerState({
-				...working,
-				runtime: idle,
-				state: "waiting",
+				...over,
 				pending: [{ whileWorking: true }],
 			}),
-		).toEqual({ kind: "disabled", reason: "queued" });
+		).toEqual({ kind: "ready" });
+		expect(
+			nativeAgentChatComposerState({
+				...over,
+				pending: [{ whileWorking: true }, {}],
+			}),
+		).toEqual({ kind: "disabled", reason: "pending" });
 		// Typed text and Enter would answer an approval: the card answers it.
 		expect(
 			nativeAgentChatComposerState({

@@ -783,24 +783,49 @@ describe("native conversation refresh and pending prompt", () => {
 		expect(live(again, read(["continue", "continue"]))).toEqual(["continue"]);
 	});
 
-	it("settles an input that leaves no entry once a later prompt shows", () => {
+	it("keeps a command queued while plain messages sent after it are taken up", () => {
+		// Claude Code steers the plain ones into the turn and runs the command
+		// after it, recorded in its own words. `/status` leaves no entry.
 		const waiting = sentInOrder(
-			["/status", read()],
+			["/review the build", read()],
 			["Also check the logs", read()],
-			["Then the metrics", read()],
 		);
-		expect(live(waiting, read(["Also check the logs"]))).toEqual([
-			"Then the metrics",
-		]);
+		const steered = read(["Also check the logs"]);
+		expect(live(waiting, steered)).toEqual(["/review the build"]);
+		expect(
+			live(
+				waiting,
+				read([
+					"Also check the logs",
+					"<command-name>/review</command-name> the build",
+				]),
+			),
+		).toEqual([]);
 	});
 
-	it("settles a prompt sent before any transcript loaded once a later one shows", () => {
-		const waiting = sentInOrder(
-			["first", undefined],
-			["second", read(["first"])],
+	it("waits past the end of the turn a message was queued into", () => {
+		const waiting = sentInOrder(["second", read()], ["third", read()]);
+		// The Host counts that end while Claude Code still holds them: its
+		// Stop hooks run first.
+		expect(live(waiting, read([], "3"))).toEqual(["second", "third"]);
+		// Sent in that gap: the entries of those before it are not its own.
+		const later = nativeAgentChatPendingAfterSend(
+			nativeAgentChatLivePending(waiting, read([], "3")),
+			read([], "3"),
+			pending({ text: "fourth", turnCompletedCountAtSend: "3" }),
 		);
-		expect(live(waiting, read(["first"]))).toEqual(["first", "second"]);
-		expect(live(waiting, read(["first", "second"]))).toEqual([]);
+		expect(live(later, read(["second", "third"], "3"))).toEqual(["fourth"]);
+		// The turn that runs what was left queued has ended too.
+		expect(live(waiting, read([], "4"))).toEqual([]);
+	});
+
+	it("looks for a prompt sent before any transcript loaded once one has", () => {
+		// The read holds it already, or it does not yet.
+		const shown = sentInOrder(["first", undefined], ["second", read(["first"])]);
+		expect(live(shown, read(["first"]))).toEqual(["second"]);
+		const unread = sentInOrder(["first", undefined], ["second", read()]);
+		expect(live(unread, read())).toEqual(["first", "second"]);
+		expect(live(unread, read(["first"]))).toEqual(["second"]);
 	});
 
 	it("drops what the grace period released when the next prompt is sent", () => {
@@ -881,37 +906,24 @@ describe("an unconfirmed send", () => {
 		turnCompletedCount,
 	});
 
-	it("clears its kept draft once seen, and only then", () => {
-		const held = pending({ unconfirmed: true });
+	it("clears its kept draft once the transcript shows its text, and only then", () => {
+		const held = pending({ text: "entry 2", unconfirmed: true });
 		expect(nativeAgentChatSeenUnconfirmed([held], snapshot(2))).toBeUndefined();
 		expect(nativeAgentChatSeenUnconfirmed([held], snapshot(3))).toBe(held);
-		expect(nativeAgentChatSeenUnconfirmed([held], snapshot(2, "3"))).toBe(held);
-		// An earlier message showing is not this one being seen.
-		const earlier = pending({ text: "entry 2" });
+		// Another entry or the end of a turn is not this one being seen: what
+		// never reached the terminal keeps its draft.
+		const lost = { ...held, text: "never arrived" };
 		expect(
-			nativeAgentChatSeenUnconfirmed([earlier, held], snapshot(3)),
+			nativeAgentChatSeenUnconfirmed([lost], snapshot(3, "9")),
 		).toBeUndefined();
-		expect(nativeAgentChatSeenUnconfirmed([earlier, held], snapshot(4))).toBe(
-			held,
+		// The grace period only reopens the composer.
+		const released = { ...held, released: true };
+		expect(nativeAgentChatSeenUnconfirmed([released], snapshot(3))).toBe(
+			released,
 		);
-		// Nor is the end of the turn it was sent into: what never reached the
-		// terminal keeps its draft.
-		const queued = { ...held, whileWorking: true };
+		// Confirmed all along: the draft is not touched.
 		expect(
-			nativeAgentChatSeenUnconfirmed([queued], snapshot(2, "3")),
-		).toBeUndefined();
-		expect(nativeAgentChatSeenUnconfirmed([queued], snapshot(3, "3"))).toBe(
-			queued,
-		);
-		// Released unseen, or confirmed all along: the draft is not touched.
-		expect(
-			nativeAgentChatSeenUnconfirmed(
-				[{ ...held, released: true }],
-				snapshot(3),
-			),
-		).toBeUndefined();
-		expect(
-			nativeAgentChatSeenUnconfirmed([pending()], snapshot(3)),
+			nativeAgentChatSeenUnconfirmed([pending({ text: "entry 2" })], snapshot(3)),
 		).toBeUndefined();
 	});
 
