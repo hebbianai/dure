@@ -363,6 +363,55 @@ describe("what the host refused", () => {
 		expect(refused()).toEqual([]);
 	});
 
+	it("stays when the same change is tried from two places at once, and the second finds nothing kept", async () => {
+		let answer = () => {};
+		let slow = false;
+		const { host } = await view((client) => ({
+			tryAgain: async (organization, message) => {
+				const reply = await client.tryAgain(organization, message);
+				if (slow) await new Promise<void>((done) => { answer = done; });
+				return reply;
+			},
+		}));
+		host.away(ORG, true);
+		// It starts a thread, so it stands here and in the panel.
+		await editMessage(LONG);
+		await openThread();
+		expect(kept()).toHaveLength(2);
+		host.away(ORG, false);
+		const [one, other] = screen.getAllByRole("button", { name: t("team.unsent.tryAgain") });
+		fireEvent.click(one);
+		// Its empty answer comes after the first one's refusal.
+		slow = true;
+		fireEvent.click(other);
+		await settle();
+		expect(refused()).toHaveLength(2);
+		answer();
+		await settle();
+		expect(refused().map((row) => row.querySelector("[data-selectable]")?.textContent)).toEqual([LONG, LONG]);
+	});
+
+	it("goes only with a change to its own message, and shows also once that was taken down", async () => {
+		const { host } = await view();
+		await write("another of mine");
+		host.away(ORG, true);
+		await editMessage(LONG);
+		host.away(ORG, false);
+		await tryAgain();
+		// The other message is changed.
+		await press(screen.getAllByRole("button", { name: t("team.message.edit") }).slice(-1)[0]);
+		const [field] = screen.getAllByRole("textbox") as HTMLTextAreaElement[];
+		expect(field.value).toBe("another of mine");
+		fireEvent.change(field, { target: { value: "another, changed" } });
+		fireEvent.keyDown(field, { key: "Enter" });
+		await settle();
+		expect(refused()).toHaveLength(1);
+		act(() => host.takeDown(ORG, "plans", 1));
+		await settle(60);
+		expect(screen.getByText(t("team.message.removed"))).toBeTruthy();
+		expect(refused()[0].querySelector("[data-selectable]")?.textContent).toBe(LONG);
+	});
+
 	it("says what wasn't done: the message itself stays sent", async () => {
 		const { host } = await view();
 		host.away(ORG, true);

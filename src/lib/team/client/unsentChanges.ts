@@ -45,7 +45,7 @@ export function createUnsentChanges(
 				const change = before.find((kept) => kept.message === message);
 				const kept = listed
 					? held.unsent.some((each) => each.message === message)
-					: [NOT_SENT, "unavailable"].includes(notice.reason);
+					: [NOT_SENT, "unavailable", "busy"].includes(notice.reason);
 				return change && !kept ? [{ ...change, id: `refusal-${++refusals}`, notice }] : [];
 			});
 			if (gone.length === 0) return held;
@@ -109,7 +109,10 @@ export function createUnsentChanges(
 				reply = UNREACHABLE;
 			}
 			const listed = await read(organization);
-			if (reply === null || !("refused" in reply)) {
+			// Nothing is kept any more: another press settled it, or had it
+			// refused, so nothing is known to have gone through.
+			if (reply === null) return { taken: true };
+			if (!("refused" in reply)) {
 				changed(organization, message);
 				return { taken: true };
 			}
