@@ -56,6 +56,7 @@ impl Local {
     /// The keys a Host's endpoint must offer. The russh trust command and
     /// every libssh2 connection that carries no fingerprints both take this
     /// one lookup, so a Host trusted for remote Hmux is trusted here too.
+    #[cfg(not(windows))]
     pub(super) fn host_fingerprints(
         &self,
         endpoint: &SshEndpoint,

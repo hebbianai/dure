@@ -7,9 +7,12 @@ use super::resolve::Proxy;
 use super::{OpenSsh, route_error};
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
+use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
+#[cfg(windows)]
+use std::os::windows::io::{AsRawSocket, RawSocket};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -86,12 +89,22 @@ impl ProxyStream {
     }
 }
 
+/// What libssh2 asks of a stream here, as `AsRawFd` is on Unix.
+#[cfg(windows)]
+impl AsRawSocket for ProxyStream {
+    fn as_raw_socket(&self) -> RawSocket {
+        match *self {}
+    }
+}
+
+/// Never made either. The field keeps that private, so a caller's code after
+/// [`ProxyStream::process`] is not unreachable to the compiler.
 #[derive(Clone)]
-pub enum RouteProcess {}
+pub struct RouteProcess(Infallible);
 
 impl RouteProcess {
     pub fn explain(&self, _failure: impl fmt::Display) -> String {
-        match *self {}
+        match self.0 {}
     }
 }
 

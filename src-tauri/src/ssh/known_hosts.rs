@@ -8,7 +8,9 @@
 
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine;
-use hmux_ssh_transport::{KnownHost, SshEndpoint};
+use hmux_ssh_transport::KnownHost;
+#[cfg(not(windows))]
+use hmux_ssh_transport::SshEndpoint;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
@@ -16,7 +18,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The pins for a Host registered at `host:port`, looked up under the name
-/// OpenSSH uses for it, through its SSH config alias when it has one.
+/// OpenSSH uses for it, through its SSH config alias when it has one. Only
+/// remote Hmux asks, which the Windows build does not have.
+#[cfg(not(windows))]
 pub(crate) fn host_fingerprints(
     host: &str,
     port: u16,
