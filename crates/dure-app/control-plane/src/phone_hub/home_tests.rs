@@ -217,6 +217,40 @@ fn a_copied_home_does_not_take_the_relay_route_on_its_own() {
     assert!(copied.record.is_none());
 }
 
+/// The record as it was written before the volume got another device number,
+/// as macOS may give it one at the next boot.
+fn renumber(home: &HubHome) {
+    let path = home.directory().join(RECORD);
+    let bytes = private_record::read(&path).unwrap().unwrap();
+    let mut record: HostRecord = serde_json::from_slice(&bytes).unwrap();
+    record.home.device = record.home.device.wrapping_add(1);
+    private_record::write(&path, &record).unwrap();
+}
+
+/// After a reboot this folder is still the one its record was written in: its
+/// phones keep their way to it, and Start over still remembers it.
+#[test]
+fn a_home_whose_volume_was_renumbered_is_no_copy() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+    home.create(&lock, "stable").unwrap();
+    let here = hosted(&home, &lock);
+    let relay = Some("relay.example:8787".to_string());
+    home.remember_relay(&lock, &here, relay.clone(), "stable")
+        .unwrap();
+    renumber(&home);
+
+    let after = hosted(&home, &lock);
+    assert!(!after.copied);
+    assert_eq!(after.record.unwrap().relay_endpoint, relay);
+
+    let fingerprint = after.certificate.fingerprint();
+    fs::write(home.directory().join(KEY), b"broken").unwrap();
+    home.start_over(&lock, "stable").unwrap();
+    assert_eq!(home.retired(&lock), [fingerprint]);
+}
+
 #[test]
 fn a_staging_directory_left_by_a_crash_does_not_stop_the_move() {
     let dure_home = tempfile::tempdir().unwrap();

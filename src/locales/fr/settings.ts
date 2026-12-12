@@ -508,7 +508,6 @@ export const settings: Record<string, string> = {
 	"settings.general.defaultProvider.title": "Agent par défaut",
 	"settings.general.defaultProvider.desc": "Avec quel agent un nouveau volet démarre. Auto choisit le premier fournisseur installé.",
 	"settings.general.defaultProvider.auto": "Auto",
-	"settings.language.korean": "한국어",
 	"settings.shortcuts.unassign": "Retirer l'attribution",
 	"settings.providers.wiring.notApplicable": "Non applicable",
 	"settings.permissions.notAllowed": "Non autorisé",

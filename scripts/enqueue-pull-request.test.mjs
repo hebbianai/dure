@@ -155,7 +155,9 @@ describe("merging through the merge queue", () => {
     expect(removalReason(api, "hebbianai/dure", failed)).toBe(
       "failed checks https://github.com/runs/1 https://github.com/runs/3",
     );
-    expect(routes).toEqual([`repos/hebbianai/dure/actions/runs?event=merge_group&head_sha=${"d".repeat(40)}`]);
+    expect(routes).toEqual([
+      `repos/hebbianai/dure/actions/workflows/public-repository.yml/runs?event=merge_group&head_sha=${"d".repeat(40)}`,
+    ]);
     const unreadable = () => {
       throw new Error("HTTP 502");
     };
