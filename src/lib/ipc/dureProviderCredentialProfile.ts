@@ -39,6 +39,38 @@ function contractError() {
 	);
 }
 
+function createCredentialProfileRequester(options?: {
+	profileId?: string;
+	invokeCommand?: DureBackendInvoke;
+}) {
+	return createDureBackendRequester({
+		profileId: options?.profileId ?? "local",
+		invokeCommand: options?.invokeCommand,
+		invalidResponseCode: "provider_credential_profile_response_invalid",
+		invalidResponseMessage: "ipc.dureRun.invalidResponse",
+		backendChangedCode: "provider_credential_profile_backend_changed",
+		backendChangedMessage: "ipc.dureBackend.generationChanged",
+		requestFailedCode: "provider_credential_profile_transport_failed",
+		requestFailedMessage: "ipc.dureRun.requestFailed",
+	});
+}
+
+/** Replaces the accounts this computer's backend records as selected in the
+ * app of `appChannel`. A provider that is not listed uses its default login. */
+export async function publishDureSelectedAccounts(
+	selection: {
+		appChannel: string;
+		accounts: Partial<Record<Provider, string>>;
+	},
+	invokeCommand?: DureBackendInvoke,
+): Promise<void> {
+	const response = await createCredentialProfileRequester({ invokeCommand })(
+		"provider_credential_profile.select",
+		{ schemaVersion: 1, ...selection },
+	);
+	if (response.result.schemaVersion !== 1) throw contractError();
+}
+
 export async function registerDureProviderCredentialProfile(
 	request: DureProviderCredentialProfileRegistrationV1,
 	options?: {
@@ -54,16 +86,7 @@ export async function registerDureProviderCredentialProfile(
 	) {
 		throw contractError();
 	}
-	const backendRequest = createDureBackendRequester({
-		profileId: options?.profileId ?? "local",
-		invokeCommand: options?.invokeCommand,
-		invalidResponseCode: "provider_credential_profile_response_invalid",
-		invalidResponseMessage: "ipc.dureRun.invalidResponse",
-		backendChangedCode: "provider_credential_profile_backend_changed",
-		backendChangedMessage: "ipc.dureBackend.generationChanged",
-		requestFailedCode: "provider_credential_profile_transport_failed",
-		requestFailedMessage: "ipc.dureRun.requestFailed",
-	});
+	const backendRequest = createCredentialProfileRequester(options);
 	const response = await backendRequest(
 		"provider_credential_profile.register",
 		{
