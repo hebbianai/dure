@@ -135,6 +135,107 @@ fn codex_identity_is_checked_before_reading_the_tail() {
     assert!(reader.bytes <= 4096);
 }
 
+/// The end of a poll that read up to `size`.
+fn read_to(reader: &mut CountedReader, size: u64, provider: &str) -> ReadEnd {
+    let metadata = read_activity(reader, size, provider, "thread").unwrap();
+    ReadEnd::of(reader, size, &metadata).unwrap()
+}
+
+#[test]
+fn a_transcript_that_grew_is_read_from_where_the_last_read_ended() {
+    for provider in ["codex", "claude"] {
+        let mut bytes = b"{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread\"}}\n".to_vec();
+        bytes.extend(prompt(provider, "the only request").as_bytes());
+        // Hours of tool output follow the request.
+        bytes.resize(6 * 1024 * 1024, b'x');
+        bytes.push(b'\n');
+        let before = bytes.len() as u64;
+        bytes.extend(b"{\"type\":\"tool\"}\n");
+        let quiet = bytes.len() as u64;
+        bytes.extend(prompt(provider, "a second one").as_bytes());
+        let asked = bytes.len() as u64;
+        let mut reader = CountedReader::new(bytes);
+        let end = read_to(&mut reader, before, provider);
+
+        reader.bytes = 0;
+        let grown = read_appended(&mut reader, quiet, &end, provider).unwrap();
+        assert_eq!(grown, end.metadata, "tool output is no activity");
+        assert!(reader.bytes < 1024, "read {} bytes", reader.bytes);
+
+        let grown = read_appended(&mut reader, asked, &end, provider).unwrap();
+        assert_eq!(
+            grown.recent_prompts,
+            vec!["the only request", "a second one"]
+        );
+        assert_eq!(
+            Some(grown),
+            read_activity(&mut reader, asked, provider, "thread")
+        );
+    }
+}
+
+#[test]
+fn reading_on_gives_what_reading_everything_gives() {
+    let mut bytes = Vec::new();
+    let mut ends = Vec::new();
+    for index in 0..24 {
+        if index % 3 == 0 {
+            bytes.extend(b"{\"type\":\"system\"}\n{broken\n\n");
+        } else {
+            bytes.extend(prompt("claude", &format!("prompt {index}")).as_bytes());
+        }
+        ends.push(bytes.len() as u64);
+    }
+    let mut reader = CountedReader::new(bytes);
+    for (index, from) in ends.iter().enumerate() {
+        let end = read_to(&mut reader, *from, "claude");
+        for to in &ends[index + 1..] {
+            assert_eq!(
+                read_appended(&mut reader, *to, &end, "claude"),
+                read_activity(&mut reader, *to, "claude", "thread"),
+                "from {from} to {to}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_transcript_that_did_not_simply_grow_is_read_anew() {
+    let first = prompt("claude", "first").into_bytes();
+    let mut reader = CountedReader::new(first.clone());
+    let size = first.len() as u64;
+    let end = read_to(&mut reader, size, "claude");
+
+    // Another file took its place.
+    let mut other = prompt("claude", "other").into_bytes();
+    other.extend(prompt("claude", "another").as_bytes());
+    let longer = other.len() as u64;
+    assert!(read_appended(&mut CountedReader::new(other), longer, &end, "claude").is_none());
+    // It was cut short.
+    assert!(read_appended(&mut reader, size - 4, &end, "claude").is_none());
+    // A last line still being written is no end to go on from.
+    assert!(ReadEnd::of(&mut reader, size - 4, &end.metadata).is_none());
+}
+
+#[test]
+fn the_only_request_stays_known_however_much_output_follows() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("thread.jsonl");
+    let output = format!("{{\"type\":\"tool\",\"output\":\"{}\"}}\n", "x".repeat(3 << 20));
+    let (half, rest) = output.split_at(output.len() / 2);
+    let mut file = fs::File::create(&path).unwrap();
+    // Four of these fill the window. One look falls into a half-written line.
+    let request = prompt("claude", "the only request");
+    for written in [&request, &output, &output, half, rest, &output, &output] {
+        file.write_all(written.as_bytes()).unwrap();
+        assert_eq!(
+            file_activity("claude", "thread", &path).unwrap().recent_prompts,
+            vec!["the only request"]
+        );
+    }
+    assert!(fs::metadata(&path).unwrap().len() > PROMPT_WINDOW_BYTES);
+}
+
 #[test]
 fn appended_partial_records_and_rewrites_refresh_the_cached_result() {
     let directory = tempfile::tempdir().unwrap();

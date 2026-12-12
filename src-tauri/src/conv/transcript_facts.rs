@@ -129,8 +129,7 @@ impl TranscriptOutcome {
 }
 
 impl TranscriptFacts {
-    /// The conversation's record on this computer, placed where its working
-    /// directory is now.
+    /// The conversation's record on this computer.
     pub(super) fn local_candidate(&self, mtime: u64) -> Option<Candidate> {
         record(
             self.provider,
