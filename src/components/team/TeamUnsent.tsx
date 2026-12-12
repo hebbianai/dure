@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
 import type { ConversationKey, TeamNotice, TeamRefusedChange, TeamUnsent } from "@/lib/team/teamModel";
+import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { settle } from "@/lib/team/teamNotices";
 import { cn } from "@/lib/utils";
 
@@ -29,7 +30,8 @@ function TryAgain({ conversation, message }: { conversation: ConversationKey; me
 					setBusy(true);
 					const outcome = await settle(() => actions.tryAgain(conversation, message));
 					setBusy(false);
-					setRefused(outcome.taken ? undefined : outcome.notice);
+					// Still not answered, or refused for good: the line here says it.
+					setRefused(outcome.taken || outcome.notice.reason === "not_sent" ? undefined : outcome.notice);
 				}}
 			>
 				{t("team.unsent.tryAgain")}
@@ -103,7 +105,8 @@ export function TeamRefusedChanges({
 	conversation: ConversationKey;
 	refused: readonly TeamRefusedChange[];
 	className?: string;
-	/** Puts a post's words back in the composer, where there is one. */
+	/** Puts a post's words back in the composer. Where there is none to write
+	 * in, they can be copied, since closing lets go of them for good. */
 	onEdit?: (change: TeamRefusedChange) => void;
 }) {
 	const { actions } = useTeamChannels();
@@ -123,10 +126,21 @@ export function TeamRefusedChanges({
 							</p>
 						)}
 					</div>
-					{onEdit && (
+					{onEdit ? (
 						<Button type="button" size="xs" variant="attention" onClick={() => onEdit(change)}>
 							{t("team.message.edit")}
 						</Button>
+					) : (
+						change.body && (
+							<Button
+								type="button"
+								size="xs"
+								variant="attention"
+								onClick={() => void copyTextToClipboard(change.body ?? "")}
+							>
+								{t("common.copy")}
+							</Button>
+						)
 					)}
 					<IconButton
 						title={t("common.close")}

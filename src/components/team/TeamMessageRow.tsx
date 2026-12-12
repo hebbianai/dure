@@ -170,13 +170,16 @@ export function TeamMessageRow({
 		if (!activeElement || activeElement === document.body) focusReturn.current = "row";
 		setMode("read");
 	}, [withdrawn]);
-	/** Sends one request and says what the host answered; true when taken. */
+	/** Sends one request and says what the host answered; true when taken, or
+	 * kept to be sent again. */
 	const request = async (send: () => Promise<TeamOutcome>) => {
 		setBusy(true);
 		const outcome = await settle(send);
 		setBusy(false);
-		setNotice(outcome.notice);
-		return outcome.taken;
+		// Kept to be sent again, it is said once, under the message, with why.
+		const kept = !outcome.taken && outcome.notice.reason === "not_sent";
+		setNotice(kept ? undefined : outcome.notice);
+		return outcome.taken || kept;
 	};
 	const { seq } = message;
 
@@ -230,6 +233,7 @@ export function TeamMessageRow({
 							setNotice(undefined);
 							finish("edit");
 						}}
+						onFiles={() => setNotice({ reason: "files" })}
 						onSave={(body) =>
 							void request(() => actions.edit(conversation, seq, body)).then(
 								(taken) => taken && finish("edit"),

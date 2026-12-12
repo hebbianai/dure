@@ -1,4 +1,5 @@
 import { AtSign, Paperclip } from "lucide-react";
+import { broughtFiles } from "@/components/team/broughtFiles";
 import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNotice";
 import { TeamRefusedChanges, TeamUnsentPosts } from "@/components/team/TeamUnsent";
 import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";
@@ -73,9 +74,6 @@ export function TeamComposer({
 	const refusedPosts = (snapshot.refused?.get(conversation) ?? []).filter(
 		(refused) => refused.change === "post" && refused.thread === threadRoot,
 	);
-	// "Not sent yet" is about the posts above: once the last is out, or was
-	// refused, it is over.
-	const said = notice?.reason === NOT_SENT && keptPosts.length === 0 ? undefined : notice;
 	const [sending, setSending] = useState(false);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -132,15 +130,25 @@ export function TeamComposer({
 			actions.post(conversation, { body: draft, mentions, files }, threadRoot),
 		);
 		setSending(false);
-		setNotice(outcome.notice);
+		// One this device keeps is above, with why: nothing more is said here.
+		const kept = !outcome.taken && outcome.notice.reason === NOT_SENT;
+		setNotice(kept ? undefined : outcome.notice);
 		// A refused post keeps its draft; one that went out, limited or not,
-		// clears it. So does one this device keeps: it is above, and Enter here
-		// would send the same words as another message.
-		if (outcome.taken || outcome.notice.reason === NOT_SENT) {
+		// clears it. So does one that is kept: Enter here would send the same
+		// words as another message.
+		if (outcome.taken || kept) {
 			setDraft("");
 			setChosen([]);
 		}
 		if (outcome.taken) setFiles([]);
+	};
+	const pick = (picked: readonly File[]) => {
+		if (!controls.upload) {
+			setNotice({ reason: "files" });
+			return;
+		}
+		const drafts = picked.map((file) => ({ fileName: file.name, mediaType: file.type, bytes: file.size }));
+		setFiles((list) => [...list, ...drafts]);
 	};
 	const takeBack = (refused: TeamRefusedChange) => {
 		const words = refused.body ?? "";
@@ -198,7 +206,7 @@ export function TeamComposer({
 				<>
 					{place === "told" && <TeamPlaceLine />}
 					{unsettled(true)}
-					{said && (
+					{notice && (
 						<ChatAlert
 							tone="warn"
 							role="status"
@@ -206,7 +214,7 @@ export function TeamComposer({
 							dismiss={{ label: t("common.close"), onClick: () => setNotice(undefined) }}
 							// Too many not sent yet: says how many, and sends them all again.
 							action={
-								said.reason === "too_many_unsent" && organization ? (
+								notice.reason === "too_many_unsent" && organization ? (
 									<Button
 										type="button"
 										size="xs"
@@ -221,7 +229,7 @@ export function TeamComposer({
 								) : undefined
 							}
 						>
-							<TeamNoticeText notice={said} />
+							<TeamNoticeText notice={notice} />
 						</ChatAlert>
 					)}
 					{warnings.length > 0 && (
@@ -282,6 +290,7 @@ export function TeamComposer({
 				},
 				onSelect: (event) => setCaret(event.currentTarget.selectionStart),
 				onKeyDown: palette.onKeyDown,
+				...broughtFiles<HTMLTextAreaElement>(pick),
 				...palette.inputAria,
 			}}
 			controls={
@@ -300,12 +309,7 @@ export function TeamComposer({
 								multiple
 								hidden
 								onChange={(event) => {
-									const picked = [...(event.currentTarget.files ?? [])].map((file) => ({
-										fileName: file.name,
-										mediaType: file.type,
-										bytes: file.size,
-									}));
-									setFiles((list) => [...list, ...picked]);
+									pick([...(event.currentTarget.files ?? [])]);
 									event.currentTarget.value = "";
 								}}
 							/>

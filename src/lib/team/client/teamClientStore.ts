@@ -3,7 +3,7 @@
 // whatever a watch gap may have left behind. It sequences requests only;
 // every change to what it holds is a pure function in `workspaceState.ts`.
 // It holds no React: a component subscribes to it.
-import { keptPost } from "@/lib/team/client/contract";
+import { keptChange } from "@/lib/team/client/contract";
 import type {
 	TeamAnswer,
 	TeamChecked,
@@ -566,15 +566,14 @@ export function createTeamClientStore(
 		change: Exclude<TeamCommand, { do: "mark_read" }>,
 	): Promise<TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }>> => {
 		const reply = await command(organization, change);
-		// A post the host did not answer is kept, and leaves the composer for
-		// the list of those: it is there before the composer lets go of it,
-		// also when the device's own list can't be read now.
-		if (change.do === "post" && reply && "refused" in reply && reply.refused.reason === "not_sent") {
+		// One the host did not answer is kept, and leaves the field it was
+		// written in for the list of those: it is there before that lets go of
+		// it, also when the device's own list can't be read now.
+		const kept = keptChange(change);
+		if (kept && reply && "refused" in reply && reply.refused.reason === "not_sent") {
 			await readUnsent(organization);
 			update(organization, (held) =>
-				held.unsent.some((kept) => kept.message === change.clientId)
-					? held
-					: { ...held, unsent: [...held.unsent, keptPost(change)] },
+				held.unsent.some((each) => each.message === kept.message) ? held : { ...held, unsent: [...held.unsent, kept] },
 			);
 			return outcomeOf(reply);
 		}

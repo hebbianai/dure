@@ -7,7 +7,7 @@
 // core's reasons what the core would refuse. It is not the core: it holds
 // no policy beyond the grants it is seeded with.
 import {
-	keptPost,
+	keptChange,
 	readNews,
 	readReplied,
 	readShown,
@@ -65,21 +65,6 @@ interface Held extends FakeOrganization {
 }
 
 const NOT_SENT: TeamRefused = { refused: { reason: "not_sent" } };
-
-/** What this device keeps of a change the host did not answer. */
-function kept(org: Held, command: TeamCommand): TeamUnsentChange | undefined {
-	if (command.do === "post") return keptPost(command);
-	if (command.do !== "edit" && command.do !== "delete") return undefined;
-	const where = org.conversations.find((each) => each.conversation.id === command.conversation);
-	const message = where?.messages.find((each) => each.seq === command.seq);
-	return {
-		conversation: command.conversation,
-		change: command.do,
-		message: message?.clientId ?? "",
-		seq: command.seq,
-		...(command.do === "edit" ? { body: command.body } : {}),
-	};
-}
 
 const lastSeq = (org: Held) => org.log[org.log.length - 1]?.seq ?? 0;
 
@@ -473,7 +458,7 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		},
 		command: async (organization, command) => {
 			const org = held(organization);
-			const unsent = org?.away && kept(org, command);
+			const unsent = org?.away && keptChange(command);
 			if (org && unsent) {
 				org.unsent = [...(org.unsent ?? []), unsent];
 				return NOT_SENT;

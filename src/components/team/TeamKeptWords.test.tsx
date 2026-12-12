@@ -19,6 +19,13 @@ vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", () => ({
 		items.map((item) => <div key={item.key}>{item.content}</div>),
 }));
 
+const clipboard = vi.hoisted(() => ({ copied: [] as string[] }));
+vi.mock("@/lib/platform/clipboardWrite", () => ({
+	copyTextToClipboard: async (words: string) => {
+		clipboard.copied.push(words);
+	},
+}));
+
 const ORG = "org-harbor";
 const GRANTED = ["conversation.read", "message.post", "thread.reply", "reaction.add", "mention.person", "file.upload"];
 
@@ -91,6 +98,7 @@ const tryAgain = () => press(screen.getByRole("button", { name: t("team.unsent.t
 const LONG = "x".repeat(20_000);
 
 afterEach(() => {
+	clipboard.copied.length = 0;
 	cleanup();
 	useChannelsView.setState(useChannelsView.getInitialState(), true);
 });
@@ -102,7 +110,12 @@ describe("a message the host didn't answer", () => {
 		await write("is anyone there?");
 		expect(composer().value).toBe("");
 		expect(kept().map((row) => row.textContent)).toEqual([expect.stringContaining("is anyone there?")]);
-		expect(screen.getByText(t("team.notice.notSent"))).toBeTruthy();
+		// Said once, in that line, with why.
+		expect(kept()[0].textContent).toContain(t("team.unsent.post"));
+		expect(screen.queryByText(t("team.notice.notSent"))).toBeNull();
+		await tryAgain();
+		expect(kept()).toHaveLength(1);
+		expect(screen.queryByText(t("team.notice.notSent"))).toBeNull();
 		fireEvent.keyDown(composer(), { key: "Enter" });
 		await settle();
 		expect(kept()).toHaveLength(1);
@@ -111,7 +124,6 @@ describe("a message the host didn't answer", () => {
 		await tryAgain();
 		expect(await posted()).toEqual(["first in plans", "is anyone there?"]);
 		expect(kept()).toEqual([]);
-		expect(screen.queryByText(t("team.notice.notSent"))).toBeNull();
 	});
 
 	it("is shown also where this device's list of what it keeps can't be read", async () => {
@@ -235,15 +247,66 @@ describe("a message the host refused after it was kept", () => {
 		fireEvent.change(field, { target: { value: LONG } });
 		fireEvent.keyDown(field, { key: "Enter" });
 		await settle();
+		// Kept, it leaves the field as a message leaves the composer.
+		expect(screen.getAllByRole("textbox")).toEqual([composer()]);
+		expect(kept().map((row) => row.textContent)).toEqual([expect.stringContaining(t("team.unsent.edit"))]);
+		expect(screen.queryByText(t("team.notice.notSent"))).toBeNull();
 		host.away(ORG, false);
 		await tryAgain();
 		expect(refused()[0].textContent).toContain(t("team.notice.tooLong"));
 		expect(refused()[0].textContent).toContain(LONG);
+		// The message may be another by now, so the words are there to be copied.
 		expect(within(refused()[0]).queryByRole("button", { name: t("team.message.edit") })).toBeNull();
+		await press(within(refused()[0]).getByRole("button", { name: t("common.copy") }));
+		expect(clipboard.copied).toEqual([LONG]);
+		expect(refused()).toHaveLength(1);
+	});
+
+	it("can be copied where nothing can be written any more", async () => {
+		let granted = GRANTED;
+		const { host } = await view((client) => ({
+			query: async (organization, query) => {
+				const answer = await client.query(organization, query);
+				return "answer" in answer && answer.answer === "granted" ? { ...answer, actions: granted } : answer;
+			},
+		}));
+		host.away(ORG, true);
+		await write(LONG);
+		host.away(ORG, false);
+		await tryAgain();
+		granted = ["conversation.read"];
+		host.restartLog(ORG);
+		await settle(60);
+		expect(screen.getByText(t("team.composer.readOnly"))).toBeTruthy();
+		expect(within(refused()[0]).queryByRole("button", { name: t("team.message.edit") })).toBeNull();
+		await press(within(refused()[0]).getByRole("button", { name: t("common.copy") }));
+		expect(clipboard.copied).toEqual([LONG]);
 	});
 });
 
 describe("files", () => {
+	const picture = () => new File(["png"], "picture.png", { type: "image/png" });
+
+	it("say that they can't be sent yet, pasted or dropped, and leave the words alone", async () => {
+		await view();
+		fireEvent.change(composer(), { target: { value: "look at this" } });
+		for (const bring of [
+			() => fireEvent.paste(composer(), { clipboardData: { files: [picture()], items: [], types: ["Files"], getData: () => "" } }),
+			() => fireEvent.drop(composer(), { dataTransfer: { files: [picture()], items: [], types: ["Files"] } }),
+		]) {
+			// Taken here, so that the window never opens it in place of the app.
+			expect(bring()).toBe(false);
+			expect(screen.getByText(t("team.notice.noFiles"))).toBeTruthy();
+			expect(composer().value).toBe("look at this");
+			fireEvent.click(within(screen.getByRole("status")).getByRole("button", { name: t("common.close") }));
+			expect(screen.queryByText(t("team.notice.noFiles"))).toBeNull();
+		}
+		// Words copied together with a picture of them are only words.
+		const words = { files: [picture()], items: [], types: ["text/plain", "Files"], getData: () => "a cell" };
+		expect(fireEvent.paste(composer(), { clipboardData: words })).toBe(true);
+		expect(screen.queryByText(t("team.notice.noFiles"))).toBeNull();
+	});
+
 	it("are not offered while the app has no way to send them, whatever the host grants", async () => {
 		await view();
 		expect(screen.queryByRole("button", { name: t("team.composer.attach") })).toBeNull();

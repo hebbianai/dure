@@ -585,16 +585,24 @@ export interface TeamUnsentChange {
 	mentions?: readonly PrincipalId[];
 }
 
-/** A post as the device keeps it until the host answers. */
-export function keptPost(post: Extract<TeamCommand, { do: "post" }>): TeamUnsentChange {
-	return {
-		conversation: post.conversation,
-		change: "post",
-		message: post.clientId,
-		...(post.thread === undefined ? {} : { thread: post.thread }),
-		body: post.body,
-		...(post.mentions.length ? { mentions: post.mentions } : {}),
-	};
+/** What the device keeps of a change until the host answers it: nothing of
+ * one that is no message's. */
+export function keptChange(command: TeamCommand): TeamUnsentChange | undefined {
+	if (command.do === "post") {
+		const { conversation, clientId: message, thread, body, mentions } = command;
+		return {
+			conversation,
+			change: "post",
+			message,
+			...(thread === undefined ? {} : { thread }),
+			body,
+			...(mentions.length ? { mentions } : {}),
+		};
+	}
+	if (command.do !== "edit" && command.do !== "delete") return undefined;
+	const { conversation, seq, target } = command;
+	const kept = { conversation, change: command.do, message: target.clientId, seq };
+	return command.do === "edit" ? { ...kept, body: command.body } : kept;
 }
 
 export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
