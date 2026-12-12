@@ -18,13 +18,13 @@ export interface HmuxPaneHealthPresentation {
 interface HmuxPaneRecoveryRecord {
 	/** Tells this recovery from the pane's next one. */
 	readonly id: string;
-	/** Its word on the pane; absent once it brought the session back. */
-	readonly health?: HmuxPaneHealth & { readonly reason: string };
-	/** Who still has a say in it; absent once it is settled. */
+	readonly health: HmuxPaneHealth & { readonly reason: string };
+	/** The operation that still runs; absent once it failed. */
 	readonly running?: HmuxPaneRecovery;
 	/** The pane's view turned to another session since this began. */
 	readonly sessionReplaced?: boolean;
-	/** It brought a session back that the pane's view has yet to turn to. */
+	/** Another window runs it and has brought a session back, which the pane's
+	 * view here has yet to turn to. */
 	readonly awaitsSession?: boolean;
 }
 
@@ -36,12 +36,15 @@ interface HmuxPaneHealthFacts {
 }
 
 interface HmuxPaneHealthEntry extends HmuxPaneHealthFacts {
-	readonly presentation?: HmuxPaneHealthPresentation;
+	readonly presentation: HmuxPaneHealthPresentation;
 }
 
 const paneHealth = new Map<string, HmuxPaneHealthEntry>();
 const presentationListeners = new Map<string, Set<() => void>>();
 const recoveryListeners = new Set<() => void>();
+/** The recovery that last brought each pane's session back, by pane. It has no
+ * word on the pane here; a window that still waits for the session has. */
+const restoringRecoveries = new Map<string, string>();
 
 function projectPresentation(
 	health: HmuxPaneHealth,
@@ -67,15 +70,6 @@ function runningRecovery(
 	facts: HmuxPaneHealthFacts | undefined,
 ): HmuxPaneRecoveryRecord | undefined {
 	return facts?.recovery?.running ? facts.recovery : undefined;
-}
-
-/** The recovery as a newer word from the pane's own view or attachment leaves
- * it: a failure is superseded, the rest stands. */
-function withoutFailure(
-	facts: HmuxPaneHealthFacts | undefined,
-): HmuxPaneRecoveryRecord | undefined {
-	const recovery = facts?.recovery;
-	return recovery?.running || !recovery?.health ? recovery : undefined;
 }
 
 function notifyPresentation(paneHealthId: string): void {
@@ -125,10 +119,7 @@ function commitPresentation(
 ): void {
 	const health = effectiveHealth(facts);
 	if (!health) {
-		const presented = paneHealth.get(paneHealthId)?.presentation;
-		if (facts.recovery) paneHealth.set(paneHealthId, facts);
-		else paneHealth.delete(paneHealthId);
-		if (presented) notifyPresentation(paneHealthId);
+		if (paneHealth.delete(paneHealthId)) notifyPresentation(paneHealthId);
 		return;
 	}
 	const previous = paneHealth.get(paneHealthId)?.presentation;
@@ -158,17 +149,17 @@ export function publishHmuxPaneHealthObservation(
 	const attachment = sameHmuxPaneHealth(previous?.attachment, observed)
 		? previous?.attachment
 		: observed;
-	const standing = withoutFailure(previous);
 	const recovery =
-		standing?.health && observation.kind !== "connection"
-			? { id: standing.id }
-			: standing;
+		observation.kind === "connection" ? runningRecovery(previous) : undefined;
 	if (
 		attachment === previous?.attachment &&
 		recovery === previous?.recovery
 	) {
 		return;
 	}
+	// Only a frame ends a recovery that still runs: the session is back.
+	const running = runningRecovery(previous);
+	if (running && !recovery) restoringRecoveries.set(paneHealthId, running.id);
 	commitHealth(paneHealthId, { attachment, recovery });
 }
 
@@ -210,23 +201,28 @@ export function beginHmuxPaneRecovery(
 			recovery: next(current.recovery),
 		});
 	};
-	const restored = () => update(() => ({ id }));
+	const end = () => update(() => undefined);
 	const recovery: HmuxPaneRecovery = {
 		fail: (cause) =>
 			update(() => ({
 				id,
 				health: { state: "error", reason: cause, updatedAt: Date.now() },
 			})),
-		restored,
+		restored: () =>
+			update(() => {
+				restoringRecoveries.set(paneHealthId, id);
+				return undefined;
+			}),
 		restoredElsewhere: (waitMs) => {
 			const record = paneHealth.get(paneHealthId)?.recovery;
-			if (record?.sessionReplaced) return restored();
+			if (record?.sessionReplaced) return end();
 			if (record?.awaitsSession) return;
 			update((running) => ({ ...running, awaitsSession: true }));
-			globalThis.setTimeout(restored, waitMs);
+			globalThis.setTimeout(end, waitMs);
 		},
-		end: () => update(() => undefined),
+		end,
 	};
+	restoringRecoveries.delete(paneHealthId);
 	commitHealth(paneHealthId, {
 		attachment: paneHealth.get(paneHealthId)?.attachment,
 		recovery: {
@@ -256,14 +252,15 @@ export function hmuxPaneRecoveryReports(): HmuxPaneRecoveryReport[] {
 	const reports: HmuxPaneRecoveryReport[] = [];
 	for (const [paneHealthId, { recovery }] of paneHealth) {
 		if (!recovery) continue;
-		const { id: recoveryId, health, running } = recovery;
 		reports.push({
 			paneHealthId,
-			recoveryId,
-			...(health
-				? { state: running ? "running" : "failed", reason: health.reason }
-				: { state: "restored" }),
+			recoveryId: recovery.id,
+			state: recovery.running ? "running" : "failed",
+			reason: recovery.health.reason,
 		});
+	}
+	for (const [paneHealthId, recoveryId] of restoringRecoveries) {
+		reports.push({ paneHealthId, recoveryId, state: "restored" });
 	}
 	return reports;
 }
@@ -280,7 +277,7 @@ export function subscribeHmuxPaneRecoveries(listener: () => void): () => void {
  * last recovery failed. A recovery that still runs is not the view's to end. */
 export function clearHmuxPaneHealth(paneHealthId: string): void {
 	commitHealth(paneHealthId, {
-		recovery: withoutFailure(paneHealth.get(paneHealthId)),
+		recovery: runningRecovery(paneHealth.get(paneHealthId)),
 	});
 }
 
@@ -293,7 +290,7 @@ export function replaceHmuxPaneSession(paneHealthId: string): void {
 	commitHealth(paneHealthId, {
 		attachment: facts?.attachment,
 		recovery: running.awaitsSession
-			? { id: running.id }
+			? undefined
 			: { ...running, sessionReplaced: true },
 	});
 }
