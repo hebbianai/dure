@@ -59,6 +59,7 @@ it.each(["runtime", "conversation", "name"])(
 			const sessionId = controller.agent?.sessionId;
 			return (
 				<AgentLaunchSelectionControls
+					runtime="chat"
 					provider="codex"
 					launch={{
 						...controller.launchSelection,
@@ -148,6 +149,7 @@ it.each(["conversation", "metadata"])(
 			const controller = useAgentPanelState(agentId, paneId);
 			return (
 				<AgentLaunchSelectionControls
+					runtime="chat"
 					provider="codex"
 					launch={{ ...controller.launchSelection, switchSelection: execute }}
 					busy={false}

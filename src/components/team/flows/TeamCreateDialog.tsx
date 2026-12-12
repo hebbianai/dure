@@ -1,0 +1,238 @@
+import { Laptop, Smartphone } from "lucide-react";
+import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
+import { DialogActionFooter } from "@/components/common/DialogActionFooter";
+import { DialogNotice } from "@/components/common/DialogNotice";
+import { FormField } from "@/components/common/FormField";
+import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { TeamFlowDialog } from "@/components/team/flows/TeamFlowDialog";
+import {
+	useFlowRequest,
+	useTeamFlows,
+} from "@/components/team/flows/TeamFlowsContext";
+import {
+	DialogDescription,
+	DialogHeader,
+	DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { t } from "@/lib/i18n";
+import type {
+	TeamCreateDraft,
+	TeamPairedPhone,
+} from "@/lib/team/flows/flowsModel";
+import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
+import { createClientId } from "@/lib/team/flows/workspaceFlows";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
+import type { OrganizationId } from "@/lib/team/teamModel";
+
+/** A fact about what creating means, beside its glyph: quiet, because it
+ * informs the choice rather than asking for one. */
+function Fact({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+	return (
+		<div className="flex gap-2.5 text-xs leading-[18px] text-muted-foreground">
+			<span className="flex h-[18px] shrink-0 items-center [&_svg]:size-3.5">
+				{icon}
+			</span>
+			<div className="min-w-0 flex-1">{children}</div>
+		</div>
+	);
+}
+
+/** The phones paired with this computer, by name. Removing one is
+ * Settings → Mobile's, which knows what to do when a phone cannot be
+ * reached; this only sends the person there. */
+function PairedPhones({
+	phones,
+	disabled,
+	onManage,
+}: {
+	phones: readonly TeamPairedPhone[];
+	/** While a create runs the dialog stays, so it cannot send anyone away. */
+	disabled: boolean;
+	onManage(): void;
+}) {
+	return (
+		<>
+			<ul
+				aria-label={t("team.flows.create.phonesList")}
+				className="m-0 mt-1.5 list-none p-0"
+			>
+				{phones.map((phone) => (
+					<li
+						key={phone.id}
+						className="truncate py-0.5 text-xs text-sidebar-foreground"
+					>
+						{phone.label}
+					</li>
+				))}
+			</ul>
+			<button
+				type="button"
+				disabled={disabled}
+				className="mt-1.5 text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground disabled:opacity-50 disabled:hover:text-muted-foreground"
+				onClick={onManage}
+			>
+				{t("team.flows.create.managePhones")}
+			</button>
+		</>
+	);
+}
+
+function CreateForm({
+	onCreated,
+}: {
+	onCreated(organization: OrganizationId, name: string): void;
+}) {
+	const { snapshot, actions } = useTeamFlows();
+	const close = useTeamFlowsView((view) => view.close);
+	const [name, setName] = useState("");
+	const [displayName, setDisplayName] = useState("");
+	// The last draft sent: sending it again names the same workspace.
+	const sent = useRef<TeamCreateDraft>(undefined);
+	// The client id and the next step live only here: the dialog holds.
+	const { busy, notice, run } = useFlowRequest({ holds: true });
+	const { hosting } = snapshot;
+	// Why this computer can't host, when that is known before Create: the
+	// form stays, says so, and Create waits until it can.
+	const blocked = hosting.available ? undefined : hosting.reason;
+	// What the last request answered, and what the hub says now, once each.
+	const shown = [
+		...(notice ? [notice] : []),
+		...(blocked && blocked !== notice?.reason ? [{ reason: blocked }] : []),
+	];
+	const openPage = (page: "mobile") => {
+		close();
+		openSettingsPage(page);
+	};
+	const phones = hosting.available ? hosting.phones : [];
+	const ready = name.trim() !== "" && displayName.trim() !== "";
+	const create = () => {
+		if (!ready || blocked !== undefined) return;
+		const named = { name: name.trim(), displayName: displayName.trim() };
+		const draft = {
+			...named,
+			clientId: createClientId(sent.current, named, () => crypto.randomUUID()),
+		};
+		sent.current = draft;
+		void run(
+			() => actions.create(draft),
+			({ organization }) => onCreated(organization, draft.name),
+		);
+	};
+	const submitOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
+		if (event.key === "Enter" && !event.nativeEvent.isComposing) create();
+	};
+	return (
+		<>
+			<DialogHeader>
+				<DialogTitle>{t("team.flows.create.title")}</DialogTitle>
+				<DialogDescription>
+					{t("team.flows.create.description")}
+				</DialogDescription>
+			</DialogHeader>
+			<div className="grid gap-4 py-1">
+				<FormField label={t("team.flows.create.name")}>
+					<Input
+						autoFocus
+						value={name}
+						maxLength={80}
+						readOnly={busy}
+						placeholder={t("team.flows.create.namePlaceholder")}
+						onChange={(event) => setName(event.target.value)}
+						onKeyDown={submitOnEnter}
+					/>
+				</FormField>
+				<FormField
+					label={t("team.flows.yourName")}
+					description={t("team.flows.create.yourNameHint")}
+				>
+					<Input
+						value={displayName}
+						maxLength={80}
+						readOnly={busy}
+						onChange={(event) => setDisplayName(event.target.value)}
+						onKeyDown={submitOnEnter}
+					/>
+				</FormField>
+			</div>
+			<div className="grid gap-3">
+				<Fact icon={<Laptop aria-hidden="true" />}>
+					{t("team.flows.create.hostsHere")}
+				</Fact>
+				{phones.length > 0 && (
+					<Fact icon={<Smartphone aria-hidden="true" />}>
+						{t("team.flows.create.phones")}
+						<PairedPhones
+							phones={phones}
+							disabled={busy}
+							onManage={() => {
+								close();
+								openSettingsPage("mobile");
+							}}
+						/>
+					</Fact>
+				)}
+			</div>
+			{shown.map((each) => (
+				<TeamInlineNotice key={each.reason} notice={each} onOpenPage={openPage} />
+			))}
+			<DialogActionFooter
+				onCancel={close}
+				confirmLabel={t("team.flows.create.confirm")}
+				busyLabel={t("team.flows.confirming")}
+				busy={busy}
+				disabled={!ready || blocked !== undefined}
+				onConfirm={create}
+			/>
+		</>
+	);
+}
+
+/** After create: the workspace is there, and the one thing to do before
+ * anything else is name a second owner, since a lost owner key cannot be
+ * recovered yet (section 6, step 3). */
+function Created({
+	organization,
+	name,
+}: {
+	organization: OrganizationId;
+	name: string;
+}) {
+	const { open, close } = useTeamFlowsView();
+	return (
+		<>
+			<DialogHeader>
+				<DialogTitle>{t("team.flows.created.title", { name })}</DialogTitle>
+				<DialogDescription>
+					{t("team.flows.created.description")}
+				</DialogDescription>
+			</DialogHeader>
+			<DialogNotice>{t("team.flows.created.secondOwner")}</DialogNotice>
+			<DialogActionFooter
+				cancelLabel={t("team.flows.created.later")}
+				onCancel={close}
+				confirmLabel={t("team.flows.created.inviteOwner")}
+				onConfirm={() => open({ kind: "invite", organization, role: "owner" })}
+			/>
+		</>
+	);
+}
+
+/** Create a team workspace that this computer's backend hosts. */
+export function TeamCreateDialog() {
+	const [created, setCreated] = useState<{
+		organization: OrganizationId;
+		name: string;
+	}>();
+	return (
+		<TeamFlowDialog>
+			{created ? (
+				<Created organization={created.organization} name={created.name} />
+			) : (
+				<CreateForm
+					onCreated={(organization, name) => setCreated({ organization, name })}
+				/>
+			)}
+		</TeamFlowDialog>
+	);
+}

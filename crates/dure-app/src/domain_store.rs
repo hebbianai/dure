@@ -14,9 +14,9 @@ use crate::{
 };
 
 pub const MIN_SUPPORTED_STORE_SCHEMA_VERSION: u32 = 1;
-pub const CURRENT_STORE_SCHEMA_VERSION: u32 = 60;
-pub const CURRENT_STORE_READER_VERSION: u32 = 60;
-pub const CURRENT_STORE_WRITER_VERSION: u32 = 60;
+pub const CURRENT_STORE_SCHEMA_VERSION: u32 = 65;
+pub const CURRENT_STORE_READER_VERSION: u32 = 65;
+pub const CURRENT_STORE_WRITER_VERSION: u32 = 65;
 pub const AGENT_CHECKPOINT_SCHEMA_VERSION_V1: u16 = 1;
 
 const MAX_PATH_BYTES: usize = 16 * 1024;
@@ -658,6 +658,13 @@ pub enum DomainStoreErrorV1 {
     IdempotencyConflict {
         reason: String,
     },
+    /// The write is valid, but nothing can carry it out now: input for a
+    /// conversation whose Agent is in a terminal, or is switching to one.
+    Unavailable {
+        entity: &'static str,
+        id: String,
+        reason: String,
+    },
     RevisionConflict {
         agent_id: String,
         expected_revision: i64,
@@ -721,6 +728,9 @@ impl fmt::Display for DomainStoreErrorV1 {
             }
             Self::IdempotencyConflict { reason } => {
                 write!(formatter, "idempotency conflict: {reason}")
+            }
+            Self::Unavailable { entity, id, reason } => {
+                write!(formatter, "{entity} {id:?} cannot take this now: {reason}")
             }
             Self::RevisionConflict {
                 agent_id,

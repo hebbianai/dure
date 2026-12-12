@@ -377,3 +377,25 @@ describe("bounded release candidate", () => {
     ).toThrow(/release_candidate_base_mismatch/);
   });
 });
+
+test("each lockfile's inventory names every released local package it locks", () => {
+  // A path dependency added to a workspace (crates/dure-app gained
+  // hmux-ssh-transport in #1269 and lost it again) must join that lock's
+  // inventory, or the release leaves its lock entry on the previous version.
+  const released = new Set(
+    RELEASE_CARGO_WORKSPACES.flatMap(({ versionedPackages }) => versionedPackages),
+  );
+  const root = path.resolve(import.meta.dirname, "..");
+  for (const { lockPath, versionedPackages } of RELEASE_CARGO_WORKSPACES) {
+    const locked = fs
+      .readFileSync(path.join(root, lockPath), "utf8")
+      .split("\n[[package]]\n")
+      .filter((block) => !/^source = /m.test(block))
+      .map((block) => block.match(/^name = "([^"]+)"$/m)?.[1])
+      .filter((name) => released.has(name));
+    expect({ lockPath, packages: [...new Set(locked)].sort() }).toEqual({
+      lockPath,
+      packages: [...versionedPackages].sort(),
+    });
+  }
+});

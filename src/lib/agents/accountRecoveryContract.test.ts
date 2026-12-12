@@ -88,6 +88,29 @@ describe("backend account recovery wire contract", () => {
 			parseRecoveryPolicy({ ...policy, continueAfterReset: "yes" }),
 		).toBeUndefined();
 	});
+	it("reads recovery groups, absent as none, so saving keeps them", () => {
+		const policy = {
+			schemaVersion: 1,
+			providerId: "claude",
+			revision: 2,
+			enabled: true,
+			accounts: [],
+			activatedAtMs: 100,
+			updatedAtMs: 100,
+		};
+		expect(parseRecoveryPolicy(policy)?.groups).toEqual([]);
+		const groups = [{ name: "Both jobs", accounts: ["work", "default"] }];
+		expect(parseRecoveryPolicy({ ...policy, groups })?.groups).toEqual(groups);
+		for (const invalid of [
+			{},
+			[{ name: "", accounts: ["work"] }],
+			[{ name: "Both jobs", accounts: [7] }],
+			[{ name: "Both jobs", accounts: [], extra: true }],
+		])
+			expect(
+				parseRecoveryPolicy({ ...policy, groups: invalid }),
+			).toBeUndefined();
+	});
 	it("rejects a policy with an account from a different provider", () => {
 		expect(
 			parseRecoveryPolicy({

@@ -112,6 +112,24 @@ async fn selected_codex_recovery_fixture(
     AgentInteractionBindingV1,
     Arc<AtomicUsize>,
 ) {
+    codex_conversation_fixture(
+        AgentInteractionProfileV1::StructuredProtocol,
+        execution_profile,
+    )
+    .await
+}
+
+/// A Codex Agent on `interaction_profile` with a conversation: its current
+/// one on chat, the one it had before in a terminal.
+async fn codex_conversation_fixture(
+    interaction_profile: AgentInteractionProfileV1,
+    execution_profile: AgentExecutionProfileV1,
+) -> (
+    TempDir,
+    ServiceState,
+    AgentInteractionBindingV1,
+    Arc<AtomicUsize>,
+) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
     let agent_id = AgentIdV1::new("agent-codex-recovery").unwrap();
@@ -134,7 +152,7 @@ async fn selected_codex_recovery_fixture(
             schema_version: 1,
             agent_id: agent_id.clone(),
             provider_id: provider_id.clone(),
-            interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            interaction_profile,
             execution_profile: execution_profile.clone(),
             permission_mode: ProviderPermissionModeV1::Default,
             model: None,
@@ -372,7 +390,8 @@ impl crate::agent_conversation::AgentProviderCommands for RecordingCommands {
 
 /// A structured runtime whose `attach_existing` keeps a live provider and
 /// relaunches a gone one on a new runtime generation, as the Claude and
-/// Codex runtimes do. While `credential_unavailable` is set, a relaunch is
+/// Codex runtimes do. A switch to chat launches the conversation's provider
+/// the same way. While `credential_unavailable` is set, a relaunch is
 /// refused the way a missing account is; clearing it is signing in again.
 struct RelaunchingRuntime {
     state_store: Arc<SqliteDomainStore>,
@@ -386,6 +405,46 @@ struct RelaunchingRuntime {
 impl RelaunchingRuntime {
     fn sign_in(&self) {
         self.credential_unavailable.store(false, Ordering::SeqCst);
+    }
+
+    async fn relaunch(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<
+        AgentInteractionBindingV1,
+        structured_provider_runtime::StructuredProviderRuntimeErrorV1,
+    > {
+        let attempt = self.relaunch_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.credential_unavailable.load(Ordering::SeqCst) {
+            return Err(
+                structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
+                    "relaunching_runtime_credential_unavailable",
+                ),
+            );
+        }
+        let relaunched = self
+            .state_store
+            .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                expected_binding_revision: binding.binding_revision,
+                source: binding.runtime.clone(),
+                source_execution_profile: binding.execution_profile.clone(),
+                target: AgentProviderRuntimeFenceV1 {
+                    runtime_generation: format!("runtime-relaunched-{attempt}"),
+                    provider_epoch: format!("provider-relaunched-{attempt}"),
+                },
+                target_execution_profile: binding.execution_profile.clone(),
+                provider_conversation_ref: binding.provider_conversation_ref.clone(),
+                replaced_at_ms: binding.updated_at_ms + 1,
+            })
+            .await
+            .map_err(|_| CountingStructuredRuntime::unavailable())?;
+        self.registry
+            .register(relaunched.clone(), self.commands.clone())
+            .map_err(|_| CountingStructuredRuntime::unavailable())?;
+        Ok(relaunched)
     }
 }
 
@@ -409,48 +468,27 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
                 self.kept_live.fetch_add(1, Ordering::SeqCst);
                 return Ok(binding.clone());
             }
-            let attempt = self.relaunch_attempts.fetch_add(1, Ordering::SeqCst) + 1;
-            if self.credential_unavailable.load(Ordering::SeqCst) {
-                return Err(
-                    structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
-                        structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
-                        "relaunching_runtime_credential_unavailable",
-                    ),
-                );
-            }
-            let relaunched = self
-                .state_store
-                .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
-                    schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                    interaction_session_id: binding.interaction_session_id.clone(),
-                    expected_binding_revision: binding.binding_revision,
-                    source: binding.runtime.clone(),
-                    source_execution_profile: binding.execution_profile.clone(),
-                    target: AgentProviderRuntimeFenceV1 {
-                        runtime_generation: format!("runtime-relaunched-{attempt}"),
-                        provider_epoch: format!("provider-relaunched-{attempt}"),
-                    },
-                    target_execution_profile: binding.execution_profile.clone(),
-                    provider_conversation_ref: binding.provider_conversation_ref.clone(),
-                    replaced_at_ms: binding.updated_at_ms + 1,
-                })
-                .await
-                .map_err(|_| CountingStructuredRuntime::unavailable())?;
-            self.registry
-                .register(relaunched.clone(), self.commands.clone())
-                .map_err(|_| CountingStructuredRuntime::unavailable())?;
-            Ok(relaunched)
+            self.relaunch(binding).await
         })
     }
 
     fn open_replacement<'a>(
         &'a self,
-        _request: structured_provider_runtime::StructuredProviderOpenRequestV1,
+        request: structured_provider_runtime::StructuredProviderOpenRequestV1,
         _transition: &'a AgentRuntimeTransitionRecordV1,
         _provider_state_environment: hmux_client::ProviderStateEnvironment,
     ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
     {
-        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+        Box::pin(async move {
+            let binding = self
+                .state_store
+                .agent_interaction_for_agent(&request.agent_id)
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(CountingStructuredRuntime::unavailable)?;
+            self.relaunch(&binding).await
+        })
     }
 
     fn stop_replacement_source<'a>(
@@ -491,6 +529,32 @@ async fn headless_chat_fixture(
 ) {
     let (root, mut state, binding, _) =
         selected_codex_recovery_fixture(AgentExecutionProfileV1::ProviderDefault).await;
+    let runtime = use_relaunching_runtime(&mut state, &binding, credential_unavailable);
+    state
+        .agent_conversation_runtimes
+        .register(binding.clone(), runtime.commands.clone())
+        .unwrap();
+    let state = Arc::new(state);
+    let loops = spawn_conversation_loops(&state);
+    // Startup recovery finds the provider live and keeps it.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while runtime.kept_live.load(Ordering::SeqCst) == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "startup recovery never looked at the runtime"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    (root, state, binding, runtime, loops)
+}
+
+/// Serves the conversation's provider from a `RelaunchingRuntime` that has
+/// launched nothing yet.
+fn use_relaunching_runtime(
+    state: &mut ServiceState,
+    binding: &AgentInteractionBindingV1,
+    credential_unavailable: bool,
+) -> Arc<RelaunchingRuntime> {
     let runtime = Arc::new(RelaunchingRuntime {
         state_store: Arc::clone(&state.store),
         registry: Arc::clone(&state.agent_conversation_runtimes),
@@ -504,27 +568,17 @@ async fn headless_chat_fixture(
         .register(binding.provider_id.clone(), runtime.clone())
         .unwrap();
     state.structured_runtimes = Arc::new(runtimes);
-    state
-        .agent_conversation_runtimes
-        .register(binding.clone(), runtime.commands.clone())
-        .unwrap();
-    let state = Arc::new(state);
-    let loops = vec![
-        tokio::spawn(crate::agent_runtime_recovery::run(Arc::clone(&state))),
+    runtime
+}
+
+/// The backend's runtime recovery and conversation loops.
+fn spawn_conversation_loops(state: &Arc<ServiceState>) -> Vec<tokio::task::JoinHandle<()>> {
+    vec![
+        tokio::spawn(crate::agent_runtime_recovery::run(Arc::clone(state))),
         tokio::spawn(crate::agent_conversation::continuation::run(Arc::clone(
-            &state,
+            state,
         ))),
-    ];
-    // Startup recovery finds the provider live and keeps it.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    while runtime.kept_live.load(Ordering::SeqCst) == 0 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "startup recovery never looked at the runtime"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    (root, state, binding, runtime, loops)
+    ]
 }
 
 /// What the Claude host does when a Query ends by itself: its commands leave
@@ -539,6 +593,10 @@ async fn provider_ends_then_input_is_queued(
         .agent_conversation_runtimes
         .retire(&binding.interaction_session_id, &binding.runtime)
         .unwrap();
+    queue_input(state, binding, input).await;
+}
+
+async fn queue_input(state: &ServiceState, binding: &AgentInteractionBindingV1, input: &str) {
     state
         .agent_conversations
         .enqueue_turn_intent(&dure_app::AgentStartTurnIntentV1 {
@@ -672,4 +730,120 @@ async fn a_client_recover_starts_the_input_that_waited_for_the_runtime() {
     for task in loops {
         task.abort();
     }
+}
+
+/// A message sent while a terminal Agent switches to chat waits in the
+/// conversation and starts on the chat the switch commits, as it does for a
+/// chat whose provider is relaunched (#1365).
+#[tokio::test]
+async fn input_queued_while_a_terminal_switches_to_chat_starts_on_the_new_chat() {
+    let (_root, mut state, binding, _) = codex_conversation_fixture(
+        AgentInteractionProfileV1::NativeCli,
+        AgentExecutionProfileV1::ProviderDefault,
+    )
+    .await;
+    let runtime = use_relaunching_runtime(&mut state, &binding, false);
+    let operation_id = stop_terminal_for_chat(&state, &binding).await;
+
+    queue_input(&state, &binding, "are you in chat yet?").await;
+    let state = Arc::new(state);
+    let loops = spawn_conversation_loops(&state);
+
+    eventually(
+        std::time::Duration::from_secs(5),
+        "the input never reached the chat the Agent switched to",
+        || !runtime.commands.inputs.lock().unwrap().is_empty(),
+    )
+    .await;
+    assert_eq!(
+        *runtime.commands.inputs.lock().unwrap(),
+        ["are you in chat yet?"]
+    );
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+    // Recovery holds the Agent's lock until the switch has committed.
+    let _committed = state.agent_operations.acquire(&binding.agent_id).await;
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        AgentRuntimeTransitionStateV1::Committed
+    );
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// Takes a terminal Agent's switch to chat up to its stopped terminal, where
+/// runtime recovery continues it.
+async fn stop_terminal_for_chat(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) -> OperationIdV1 {
+    let authority = AgentCheckpointBindingAuthorityV1 {
+        schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+        binding: SessionBindingRecordV1 {
+            agent_id: binding.agent_id.clone(),
+            runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+            session_id: "switching-session".into(),
+            provider_conversation_id: binding.provider_conversation_ref.clone(),
+            credential_reference_id: None,
+            binding_generation: 1,
+            bound_at_ms: 10,
+        },
+        runtime_workspace_id: "switching-workspace".into(),
+        runner_principal: "switching-runner".into(),
+        runner_instance: "switching-instance".into(),
+        channel_epoch: "1".into(),
+        host_instance_id: "switching-host".into(),
+        terminal_epoch: "switching-terminal".into(),
+        updated_at_ms: 10,
+    };
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&authority)
+        .await
+        .unwrap();
+    let operation_id = OperationIdV1::new("terminal-to-chat").unwrap();
+    let admitted = state
+        .store
+        .admit_agent_runtime_transition(&AgentRuntimeTransitionIntentV1 {
+            schema_version: 1,
+            operation_id: operation_id.clone(),
+            idempotency_key: "terminal-to-chat-key".into(),
+            source: state
+                .store
+                .agent_runtime_selection(&binding.agent_id)
+                .await
+                .unwrap()
+                .unwrap(),
+            source_authority: AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::resume(
+                binding.provider_conversation_ref.as_deref().unwrap(),
+            )
+            .unwrap(),
+            target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            target_execution_profile: binding.execution_profile.clone(),
+            target_launch_selection: None,
+            workspace_move: None,
+            requested_at_ms: 20,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: operation_id.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: 30,
+        })
+        .await
+        .unwrap();
+    operation_id
 }

@@ -1,0 +1,401 @@
+//! A conversation's queue holds input only while a chat runtime can start it.
+//! An Agent in a terminal, or on its way into one, has none (#1349). One on
+//! its way from a terminal to chat gets one when the switch commits (#1365).
+
+use super::*;
+use dure_app::{
+    AgentClientMessageIdV1, AgentInputReceiptV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore,
+    AgentRuntimeReplacementV1, AgentRuntimeTransitionRecordV1, AgentStartTurnIntentV1,
+    AgentTimelineItemBodyV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
+    AgentTimelineReadV1, AgentTurnIdV1,
+};
+
+fn chat_selection() -> AgentRuntimeSelectionV1 {
+    AgentRuntimeSelectionV1 {
+        interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+        ..native_selection()
+    }
+}
+
+fn chat_binding() -> AgentInteractionBindingV1 {
+    let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = structured_authority()
+    else {
+        unreachable!()
+    };
+    binding
+}
+
+/// An Agent on `selection` with a conversation: its current one on chat, the
+/// one it had before in a terminal.
+async fn agent_with_conversation(
+    temp_dir: &TempDir,
+    selection: &AgentRuntimeSelectionV1,
+) -> SqliteDomainStore {
+    let store = initialized_store(&database_path(temp_dir)).await;
+    store
+        .initialize_agent_runtime_selection(selection)
+        .await
+        .unwrap();
+    store
+        .create_agent_interaction(&chat_binding())
+        .await
+        .unwrap();
+    store
+}
+
+fn input(name: &str, at_ms: i64) -> AgentStartTurnIntentV1 {
+    let binding = chat_binding();
+    AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id,
+        runtime: binding.runtime,
+        turn_id: AgentTurnIdV1::new(format!("turn-{name}")).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(format!("message-{name}")).unwrap(),
+        input: format!("input {name}"),
+        requested_at_ms: at_ms,
+    }
+}
+
+fn to_terminal(operation: &str) -> AgentRuntimeTransitionIntentV1 {
+    AgentRuntimeTransitionIntentV1 {
+        source: chat_selection(),
+        source_authority: structured_authority(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        requested_at_ms: 140,
+        ..intent(operation, &format!("{operation}-key"))
+    }
+}
+
+fn to_chat(operation: &str) -> AgentRuntimeTransitionIntentV1 {
+    AgentRuntimeTransitionIntentV1 {
+        requested_at_ms: 140,
+        ..intent(operation, &format!("{operation}-key"))
+    }
+}
+
+/// Takes the switch's next step from wherever its journal is.
+async fn step(
+    store: &SqliteDomainStore,
+    plan: &AgentRuntimeTransitionIntentV1,
+    next: AgentRuntimeTransitionAdvanceV1,
+    at_ms: i64,
+) -> AgentRuntimeTransitionRecordV1 {
+    let current = store
+        .agent_runtime_transition(&plan.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .advance_agent_runtime_transition(&advance(
+            &plan.operation_id,
+            current.journal_revision,
+            next,
+            at_ms,
+        ))
+        .await
+        .unwrap()
+}
+
+fn refused_as_unavailable(result: Result<impl std::fmt::Debug, DomainStoreErrorV1>) -> bool {
+    matches!(result, Err(DomainStoreErrorV1::Unavailable { .. }))
+}
+
+async fn queued_state(
+    store: &SqliteDomainStore,
+    input: &AgentStartTurnIntentV1,
+) -> AgentQueuedTurnStateV1 {
+    match store
+        .inspect_agent_input(&input.interaction_session_id, &input.client_message_id)
+        .await
+        .unwrap()
+    {
+        Some(AgentInputReceiptV1::Queued { receipt }) => receipt.state,
+        other => panic!("expected queued input, found {other:?}"),
+    }
+}
+
+/// Commits the switch: the terminal publishes its authority, then the
+/// selection moves to it.
+async fn commit_to_terminal(store: &SqliteDomainStore, plan: &AgentRuntimeTransitionIntentV1) {
+    let identity = dure_app::agent_runtime_native_launch_identity_v1(&plan.operation_id);
+    let AgentRuntimeBindingAuthorityV1::NativeCli { mut authority } = native_authority() else {
+        unreachable!()
+    };
+    authority.binding.session_id = identity.session_id;
+    authority.binding.binding_generation = 2;
+    authority.binding.bound_at_ms = 160;
+    authority.terminal_epoch = "terminal-epoch-2".into();
+    authority.updated_at_ms = 160;
+    store
+        .upsert_agent_checkpoint_binding_authority(&authority)
+        .await
+        .unwrap();
+    commit(
+        store,
+        plan,
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+        Some(identity.launch_idempotency_key),
+    )
+    .await;
+}
+
+/// Commits the switch: the conversation moves to a new chat runtime, then the
+/// selection moves to it.
+async fn commit_to_chat(
+    store: &SqliteDomainStore,
+    plan: &AgentRuntimeTransitionIntentV1,
+) -> AgentProviderRuntimeFenceV1 {
+    let source = chat_binding();
+    let binding = store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: 1,
+            interaction_session_id: source.interaction_session_id,
+            expected_binding_revision: source.binding_revision,
+            source: source.runtime,
+            source_execution_profile: source.execution_profile.clone(),
+            target: AgentProviderRuntimeFenceV1 {
+                runtime_generation: "runtime-generation-3".into(),
+                provider_epoch: "provider-epoch-3".into(),
+            },
+            target_execution_profile: source.execution_profile,
+            provider_conversation_ref: source.provider_conversation_ref,
+            replaced_at_ms: 160,
+        })
+        .await
+        .unwrap();
+    let runtime = binding.runtime.clone();
+    commit(
+        store,
+        plan,
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+        None,
+    )
+    .await;
+    runtime
+}
+
+async fn commit(
+    store: &SqliteDomainStore,
+    plan: &AgentRuntimeTransitionIntentV1,
+    authority: AgentRuntimeBindingAuthorityV1,
+    launch_idempotency_key: Option<String>,
+) {
+    step(
+        store,
+        plan,
+        AgentRuntimeTransitionAdvanceV1::TargetStarted {
+            workspace: None,
+            launch_idempotency_key,
+            authority: Box::new(authority),
+        },
+        160,
+    )
+    .await;
+    let committed = step(store, plan, AgentRuntimeTransitionAdvanceV1::Committed, 170).await;
+    assert_eq!(committed.state, AgentRuntimeTransitionStateV1::Committed);
+}
+
+#[tokio::test]
+async fn input_for_an_agent_switching_to_a_terminal_is_refused_and_earlier_input_is_canceled() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = agent_with_conversation(&temp_dir, &chat_selection()).await;
+    let earlier = input("before-the-switch", 135);
+    store.enqueue_agent_turn(&earlier).await.unwrap();
+
+    let plan = to_terminal("switch-to-terminal");
+    store.admit_agent_runtime_transition(&plan).await.unwrap();
+    assert!(refused_as_unavailable(
+        store
+            .enqueue_agent_turn(&input("while-admitted", 145))
+            .await
+    ));
+    step(
+        &store,
+        &plan,
+        AgentRuntimeTransitionAdvanceV1::SourceStopped,
+        150,
+    )
+    .await;
+    assert!(
+        refused_as_unavailable(
+            store
+                .enqueue_agent_turn(&input("after-the-chat-stopped", 155))
+                .await
+        ),
+        "the chat runtime stopped for a terminal, which never takes queued input"
+    );
+    // A replay of input the queue already holds still answers its receipt.
+    assert_eq!(
+        store.enqueue_agent_turn(&earlier).await.unwrap().state,
+        AgentQueuedTurnStateV1::Queued
+    );
+    assert_eq!(
+        store.agents_with_queued_turns().await.unwrap(),
+        [chat_selection().agent_id]
+    );
+
+    commit_to_terminal(&store, &plan).await;
+
+    assert_eq!(
+        queued_state(&store, &earlier).await,
+        AgentQueuedTurnStateV1::Canceled,
+        "input queued before the switch is not left waiting for a chat runtime"
+    );
+    assert!(store.agents_with_queued_turns().await.unwrap().is_empty());
+    let AgentTimelineReadV1::Page { page } = store
+        .read_agent_timeline(&AgentTimelineReadRequestV1 {
+            schema_version: 1,
+            interaction_session_id: earlier.interaction_session_id.clone(),
+            direction: AgentTimelineReadDirectionV1::Tail,
+            cursor: None,
+            limit: 16,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("the conversation reset")
+    };
+    assert!(page.queued_inputs.inputs.is_empty());
+    let last = page.rows.last().unwrap();
+    assert_eq!(
+        last.item.client_message_id.as_ref(),
+        Some(&earlier.client_message_id)
+    );
+    assert_eq!(
+        last.item.body,
+        AgentTimelineItemBodyV1::QueuedInput {
+            state: AgentQueuedTurnStateV1::Canceled
+        },
+        "the conversation shows the input was not delivered"
+    );
+
+    // A sender that still holds the old conversation is refused too.
+    assert!(refused_as_unavailable(
+        store
+            .enqueue_agent_turn(&input("after-the-switch", 180))
+            .await
+    ));
+}
+
+#[tokio::test]
+async fn a_switch_that_keeps_the_chat_keeps_its_queue() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = agent_with_conversation(&temp_dir, &chat_selection()).await;
+    let earlier = input("before-the-switch", 135);
+    store.enqueue_agent_turn(&earlier).await.unwrap();
+
+    let plan = to_terminal("switch-refused");
+    store.admit_agent_runtime_transition(&plan).await.unwrap();
+    let retained = step(
+        &store,
+        &plan,
+        AgentRuntimeTransitionAdvanceV1::SourceRetained,
+        150,
+    )
+    .await;
+    assert_eq!(
+        retained.state,
+        AgentRuntimeTransitionStateV1::SourceRetained
+    );
+
+    let later = input("after-the-chat-stayed", 155);
+    assert_eq!(
+        store.enqueue_agent_turn(&later).await.unwrap().state,
+        AgentQueuedTurnStateV1::Queued
+    );
+    assert_eq!(
+        queued_state(&store, &earlier).await,
+        AgentQueuedTurnStateV1::Queued
+    );
+}
+
+#[tokio::test]
+async fn input_for_an_agent_switching_to_chat_is_accepted_and_runs_after_the_commit() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = agent_with_conversation(&temp_dir, &native_selection()).await;
+    assert!(
+        refused_as_unavailable(
+            store
+                .enqueue_agent_turn(&input("before-the-switch", 135))
+                .await
+        ),
+        "the Agent is in a terminal and is not leaving it"
+    );
+
+    let plan = to_chat("switch-to-chat");
+    store.admit_agent_runtime_transition(&plan).await.unwrap();
+    let while_admitted = input("while-admitted", 145);
+    assert_eq!(
+        store
+            .enqueue_agent_turn(&while_admitted)
+            .await
+            .unwrap()
+            .state,
+        AgentQueuedTurnStateV1::Queued
+    );
+    step(
+        &store,
+        &plan,
+        AgentRuntimeTransitionAdvanceV1::SourceStopped,
+        150,
+    )
+    .await;
+    let after_the_terminal_stopped = input("after-the-terminal-stopped", 155);
+    assert_eq!(
+        store
+            .enqueue_agent_turn(&after_the_terminal_stopped)
+            .await
+            .unwrap()
+            .state,
+        AgentQueuedTurnStateV1::Queued
+    );
+
+    let runtime = commit_to_chat(&store, &plan).await;
+
+    let started = store
+        .prepare_queued_agent_turn(&while_admitted.interaction_session_id, &runtime, 180)
+        .await
+        .unwrap()
+        .expect("the chat runtime starts the first input it finds");
+    assert_eq!(started.intent.input, while_admitted.input);
+    assert_eq!(started.intent.runtime, runtime);
+    assert_eq!(
+        queued_state(&store, &while_admitted).await,
+        AgentQueuedTurnStateV1::Dispatched
+    );
+    assert_eq!(
+        queued_state(&store, &after_the_terminal_stopped).await,
+        AgentQueuedTurnStateV1::Queued,
+        "the next input waits for that turn"
+    );
+}
+
+#[tokio::test]
+async fn a_switch_that_keeps_the_terminal_cancels_the_input_it_accepted() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = agent_with_conversation(&temp_dir, &native_selection()).await;
+    let plan = to_chat("switch-refused");
+    store.admit_agent_runtime_transition(&plan).await.unwrap();
+    let accepted = input("while-admitted", 145);
+    store.enqueue_agent_turn(&accepted).await.unwrap();
+
+    step(
+        &store,
+        &plan,
+        AgentRuntimeTransitionAdvanceV1::SourceRetained,
+        150,
+    )
+    .await;
+
+    assert_eq!(
+        queued_state(&store, &accepted).await,
+        AgentQueuedTurnStateV1::Canceled,
+        "no chat runtime is coming for it"
+    );
+    assert!(store.agents_with_queued_turns().await.unwrap().is_empty());
+    assert!(refused_as_unavailable(
+        store
+            .enqueue_agent_turn(&input("after-the-terminal-stayed", 155))
+            .await
+    ));
+}

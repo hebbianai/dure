@@ -19,7 +19,6 @@ const mocks = vi.hoisted(() => ({
     projects: [{ id: "project-a", name: "Workspace" }],
     sessionAgentRuntimeState: {} as Record<string, unknown>,
     sessionAgent: {} as Record<string, string | null>,
-    sessionAgentPin: {} as Record<string, string>,
   },
 }));
 
@@ -80,7 +79,6 @@ beforeEach(() => {
   mocks.storeState.layouts = {};
   mocks.storeState.sessionAgentRuntimeState = {};
   mocks.storeState.sessionAgent = {};
-  mocks.storeState.sessionAgentPin = {};
   mocks.storeState.agents = [{ id: "agent-a", name: "Codex", projectId: "project-a" }];
   mocks.notifyPrefs.mockReturnValue({
     enabled: true,

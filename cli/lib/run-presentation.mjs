@@ -1,5 +1,6 @@
 import {
   AppControlClientError,
+  appCapabilityFeature,
   publicAppControlIdentity,
   requestAppControl,
 } from "./app-control-client.mjs";
@@ -11,7 +12,7 @@ import {
   validSpawnParentAgent,
 } from "./agent-spawn-query.mjs";
 export { resolveClientSpaceTarget as resolveRunPresentationTarget } from "./space-selection.mjs";
-import { parseAgentRuntimeInspectionEnvelope } from "./contracts/agent-runtime.mjs";
+import { parseAgentRuntimeInspectionEnvelope, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import { checkoutRegistrationMatches } from "./contracts/agent-spawn-worktree.mjs";
 
@@ -66,16 +67,6 @@ function runtimeSource(profile) {
   fail(
     "client_backend_target_invalid",
     "Could not connect the selected backend transport to the Dure client.",
-  );
-}
-
-function sameExecutionProfile(left, right) {
-  if (left?.kind !== right?.kind) return false;
-  if (left?.kind === "provider_default") return true;
-  return (
-    left?.kind === "credential_reference" &&
-    left.reference_id === right.reference_id &&
-    left.credential_generation === right.credential_generation
   );
 }
 
@@ -164,7 +155,7 @@ function presentableRunPlan(report) {
     !SAFE_TOKEN.test(binding?.interactionSessionId ?? "") ||
     binding?.agentId !== plan.agentId ||
     binding?.providerId !== request.providerId ||
-    !sameExecutionProfile(binding?.executionProfile, request.executionProfile) ||
+    !sameAgentExecutionProfile(binding?.executionProfile, request.executionProfile) ||
     !SAFE_TOKEN.test(binding?.runtime?.runtimeGeneration ?? "") ||
     !SAFE_TOKEN.test(binding?.runtime?.providerEpoch ?? "")
   ) {
@@ -219,7 +210,7 @@ export function currentRunPresentationPlan(report, inspection) {
   const request = { ...projected.request, executionProfile: current.executionProfile,
     permissionMode: current.permissionMode };
   if (selected?.interactionProfile !== projected.interactionProfile ||
-      !sameExecutionProfile(current.executionProfile, projected.request.executionProfile) ||
+      !sameAgentExecutionProfile(current.executionProfile, projected.request.executionProfile) ||
       current.permissionMode !== projected.request.permissionMode) {
     fail("client_run_runtime_changed", "The Run's interaction or launch profile has changed; use its current runtime controls.");
   }
@@ -357,9 +348,29 @@ function presentedStartOrder(receipt, descriptor) {
     : {};
 }
 
+/** App capability: the app adopts Runs without showing a pane. */
+export const RUN_BACKGROUND_CAPABILITY = "agent.run_background_v1";
+
+/** Feature of the `agent.run_background_v1` contract: a pane presentation may
+ * carry `workerColumnFloor: true`, and a new worker whose lead's column has
+ * no readable cell left then continues without a pane; the app answers with
+ * the registered Agent and `reason: "worker_column_full"` (#1304). */
+export const WORKER_COLUMN_FLOOR_FEATURE = "worker_column_floor_v1";
+const WORKER_COLUMN_FULL_REASON = "worker_column_full";
+
+/** The floor, for a pane presentation that asked for it and an app that
+ * reads it. An older app rejects unknown request keys, and an explicit open
+ * never asks, so either keeps getting a cell. */
+function presentedWorkerColumnFloor(target, workerColumnFloor, descriptor) {
+  return target.state === "requested" && workerColumnFloor === true &&
+    appCapabilityFeature(descriptor, RUN_BACKGROUND_CAPABILITY, WORKER_COLUMN_FLOOR_FEATURE)
+    ? { workerColumnFloor: true }
+    : {};
+}
+
 function managedRunPresentationRequestFromPlan(
   projected,
-  { target, profile, projectPath, descriptor },
+  { target, profile, projectPath, descriptor, workerColumnFloor },
 ) {
   if (target?.state !== "requested" && target?.state !== "background") {
     fail("client_space_target_invalid", "A Space is required to open the pane.");
@@ -413,12 +424,13 @@ function managedRunPresentationRequestFromPlan(
     ...(projectPath ? { projectPath } : {}),
     ...presentedParent(request, descriptor),
     ...presentedStartOrder(receipt, descriptor),
+    ...presentedWorkerColumnFloor(target, workerColumnFloor, descriptor),
   };
 }
 
 function structuredRunPresentationRequestFromPlan(
   projected,
-  { target, profile, projectPath, descriptor },
+  { target, profile, projectPath, descriptor, workerColumnFloor },
 ) {
   if (target?.state !== "requested" && target?.state !== "background") {
     fail("client_space_target_invalid", "A Space is required to open the pane.");
@@ -452,6 +464,7 @@ function structuredRunPresentationRequestFromPlan(
     ...(projectPath ? { projectPath } : {}),
     ...presentedParent(request, descriptor),
     ...presentedStartOrder(receipt, descriptor),
+    ...presentedWorkerColumnFloor(target, workerColumnFloor, descriptor),
   };
 }
 
@@ -608,7 +621,7 @@ function publicPane(payload, expected) {
 
 /** Whether a connected app adopts Runs on this backend without showing a pane. */
 export function appAdoptsBackgroundRuns(descriptor, profile) {
-  return descriptor?.capabilities?.includes("agent.run_background_v1") === true && profile?.transport?.kind === "local";
+  return descriptor?.capabilities?.includes(RUN_BACKGROUND_CAPABILITY) === true && profile?.transport?.kind === "local";
 }
 
 /** Register local native Runs for the existing durable Agent recovery lifecycle. */
@@ -624,6 +637,16 @@ export async function registerAgentRunInBackground({report,profile,projectPath,d
   return {state:"registered",agentId:body.agentId,sessionId:body.sessionId};
 }
 
+/** Whether the app answered a pane presentation that asked for the worker
+ * column floor with no pane: the worker continues without one. */
+function unplacedAnswer(payload, body) {
+  return body.workerColumnFloor === true && payload?.pane === undefined &&
+    payload?.reason === WORKER_COLUMN_FULL_REASON;
+}
+
+/** Present a Run in the app. `workerColumnFloor` is `dure run`'s ask that a
+ * new worker take only a readable cell of its lead's column; an explicit
+ * open omits it and always gets a cell. */
 export async function presentAgentRunRuntime({
   report,
   currentRuntime,
@@ -631,6 +654,7 @@ export async function presentAgentRunRuntime({
   profile,
   projectPath,
   descriptor,
+  workerColumnFloor,
   fetchImpl,
 } = {}) {
   if (target?.state === "headless") {
@@ -648,6 +672,7 @@ export async function presentAgentRunRuntime({
     profile,
     projectPath,
     descriptor,
+    workerColumnFloor,
   });
   const structured = body.interactionProfile === "structured_protocol";
   const payload = await requestAppControl({
@@ -656,11 +681,20 @@ export async function presentAgentRunRuntime({
     body,
     fetchImpl,
   });
-  if (target.state === "background") {
-    if (payload?.agent?.agentId !== body.agentId || payload.agent.interactionSessionId !== body.interactionSessionId) {
-      fail("client_response_invalid", "The client did not register the requested conversation.");
+  const unplaced = unplacedAnswer(payload, body);
+  if (target.state === "background" || unplaced) {
+    const runtimeKey = structured ? "interactionSessionId" : "sessionId";
+    if (payload?.agent?.agentId !== body.agentId || payload.agent[runtimeKey] !== body[runtimeKey]) {
+      fail("client_response_invalid", "The client did not register the requested Run.");
     }
-    return { schemaVersion: 1, apiVersion: API_VERSION, state: "background", client: publicAppControlIdentity(descriptor), agent: payload.agent };
+    return {
+      schemaVersion: 1,
+      apiVersion: API_VERSION,
+      state: "background",
+      ...(unplaced ? { reason: WORKER_COLUMN_FULL_REASON } : {}),
+      client: publicAppControlIdentity(descriptor),
+      agent: payload.agent,
+    };
   }
   return {
     schemaVersion: 1,
@@ -712,6 +746,9 @@ export function formatRunPresentation(presentation) {
   }
   if (presentation.state === "failed") {
     return `pane\tfailed (${presentation.error.code}); the Run continues headlessly.`;
+  }
+  if (presentation.state === "background" && presentation.reason) {
+    return `pane\tbackground (${presentation.reason}); the Run continues without a pane.`;
   }
   return "pane\theadless";
 }

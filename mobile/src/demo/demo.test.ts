@@ -92,6 +92,27 @@ describe("demo backend", () => {
     expect(after.ahead).toBe((before.ahead ?? 0) + 1);
   });
 
+  /** Each setting the row menu offers is one the demo computer applies. */
+  it("keeps an agent on its account and mutes it, as the row menu asks", async () => {
+    const set = (setting: Record<string, unknown>) =>
+      demoInvoke<{ applied: boolean }>("hub_set_agent_setting", {
+        id: STUDIO_HUB_ID,
+        input: { agentId: "s-pay-retry", setting },
+      });
+    const row = async () =>
+      (await demoInvoke<HubProbe>("hub_open", { id: STUDIO_HUB_ID })).sessions.find(
+        (session) => session.session_id === "s-pay-retry",
+      )?.presentation;
+
+    expect(await row()).toMatchObject({ agentSettings: expect.arrayContaining(["recovery_pinned"]) });
+    await expect(set({ kind: "recovery_pinned", pinned: true })).resolves.toMatchObject({ applied: true });
+    await expect(set({ kind: "notifications_muted", muted: true })).resolves.toMatchObject({ applied: true });
+    expect(await row()).toMatchObject({ recoveryPinned: true, notificationsMuted: true });
+    await expect(set({ kind: "recovery_pinned", pinned: false })).resolves.toMatchObject({ applied: true });
+    expect(await row()).not.toHaveProperty("recoveryPinned");
+    await expect(set({ kind: "a_later_kind" })).resolves.toMatchObject({ applied: false });
+  });
+
   it("refuses commands it does not know by name", async () => {
     await expect(demoInvoke("no_such_command")).rejects.toMatchObject({ code: "demo_unsupported" });
   });

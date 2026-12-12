@@ -477,6 +477,9 @@ function chatPanePresentation(patch: Record<string, unknown> = {}) {
 			switchAccountTarget: "Work",
 			signIn: true,
 			handedOff: { fromName: "Personal", toName: "Work", resend: true },
+			continuesAtMs: null,
+			held: null,
+			moves: [],
 		},
 		...patch,
 	};
@@ -769,6 +772,36 @@ describe("AgentSessionWindowRoot", () => {
 		expect(mocks.startWebviewKeyboardFocus).toHaveBeenCalledOnce();
 		expect(mocks.startWindowSync).toHaveBeenCalledOnce();
 		expect(mocks.setTitle).toHaveBeenCalledWith("Dure — UI polish");
+	});
+
+	it("renames the agent from its title, in place and out of the window drag", () => {
+		render(<AgentSessionWindowRoot agentId="agent-1" />);
+		const banner = screen.getByRole("banner");
+		const title = within(banner).getByRole("button", { name: "UI polish" });
+		// A press on the title edits it; it neither drags nor maximizes.
+		fireEvent.mouseDown(title, { button: 0, detail: 1 });
+		fireEvent.mouseDown(title, { button: 0, detail: 2 });
+		expect(mocks.startDragging).not.toHaveBeenCalled();
+		expect(mocks.toggleWindowMaximizeAtomic).not.toHaveBeenCalled();
+		fireEvent.click(title);
+		const field = within(banner).getByRole("textbox", {
+			name: t("common.agentRename.title"),
+		}) as HTMLInputElement;
+		expect(field.value).toBe("UI polish");
+		fireEvent.mouseDown(field, { button: 0, detail: 1 });
+		expect(mocks.startDragging).not.toHaveBeenCalled();
+		fireEvent.change(field, { target: { value: "Release lead" } });
+		fireEvent.keyDown(field, { key: "Enter" });
+		// The one owner of display names saved it; the heading and the native
+		// title follow it.
+		expect(
+			useStore.getState().agents.find((each) => each.id === "agent-1")
+				?.displayName,
+		).toBe("Release lead");
+		expect(
+			within(banner).getByRole("button", { name: "Release lead" }),
+		).toBeTruthy();
+		expect(mocks.setTitle).toHaveBeenLastCalledWith("Dure — Release lead");
 	});
 
 	it("titles a Run by the name it was given, and a made-up one by its folder", () => {

@@ -145,10 +145,19 @@ fn assert_replacement_stages(prepare_target: bool) {
         .iter()
         .filter(|phase| phase["phase"] == "target_launch")
         .collect::<Vec<_>>();
+    // Refresh retires the running source first, then starts its target once.
     assert_eq!(
         launches.len(),
-        2,
-        "writer conflict followed by exact replacement"
+        1,
+        "one target launch after source retirement"
+    );
+    let stop = phases
+        .iter()
+        .find(|phase| phase["phase"] == "stop_reservation")
+        .unwrap_or_else(|| panic!("missing stop_reservation: {record}"));
+    assert!(
+        launches[0]["startMicros"].as_u64().unwrap() >= stop["startMicros"].as_u64().unwrap(),
+        "the target launched before its source stop: {record}"
     );
     for name in [
         "launch_capacity",
@@ -159,10 +168,9 @@ fn assert_replacement_stages(prepare_target: bool) {
             .iter()
             .filter(|phase| phase["phase"] == name)
             .collect::<Vec<_>>();
-        // An unprepared root also enters ordinary advance after the first
-        // writer conflict. A resource-prepared root returns that conflict
-        // directly, as in the native app's replacement path.
-        let expected_attempts = [if prepare_target { 1 } else { 2 }, 1];
+        // A resource-prepared or new root is admitted once, after the source
+        // retired and released its conversation writer.
+        let expected_attempts = [1];
         assert_eq!(
             stages.len(),
             expected_attempts.iter().sum::<usize>(),

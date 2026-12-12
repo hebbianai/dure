@@ -98,9 +98,33 @@ const SERVER_CAPABILITIES: &[&str] = &[
     // client projection; the close refuses a pane bound to another session.
     "pane.close_expected_binding_v1",
     // `/agents/manager-choice` puts existing agents under another agent of
-    // their project, or at the top level, as the Work view's row menu does.
+    // their project, or at the top level, for a CLI older than the backend's
+    // `agent_manager.v1`, by forwarding to the backend (#1288). Remove it one
+    // release after 0.2.93.
     "agents.manager_choice_v1",
 ];
+
+/// Features negotiated inside a listed capability's own contract, so a
+/// feature takes no capability slot (#1289). A CLI uses one only when the
+/// capability is listed as well.
+const SERVER_CAPABILITY_FEATURES: CapabilityFeatures = CapabilityFeatures(&[(
+    "agent.run_background_v1",
+    // A Run pane presentation may carry `workerColumnFloor: true`: a new
+    // worker whose lead's column has no readable cell left then continues
+    // without a pane, and the answer carries the registered Agent with
+    // `reason: "worker_column_full"` (#1304).
+    &["worker_column_floor_v1"],
+)]);
+
+/// Each capability with its features, serialized as one JSON object.
+#[derive(Clone, Copy)]
+struct CapabilityFeatures(&'static [(&'static str, &'static [&'static str])]);
+
+impl Serialize for CapabilityFeatures {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().copied())
+    }
+}
 fn claimed_request_timeout(action: &str) -> Duration {
     match action {
         "agent.present" | "browser.present" | "hmux.attach" | "pane.act" | "pane.open"
@@ -143,6 +167,7 @@ struct ServerDescriptor {
     process_id: u32,
     started_at_unix_ms: u128,
     capabilities: &'static [&'static str],
+    capability_features: CapabilityFeatures,
     /// Written only once the local API listener has given up, so a CLI that
     /// cannot reach the app can tell why.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -721,6 +746,7 @@ pub fn start(
         process_id: std::process::id(),
         started_at_unix_ms,
         capabilities: SERVER_CAPABILITIES,
+        capability_features: SERVER_CAPABILITY_FEATURES,
         local_api: None,
     };
     if let Err(error) = write_server_descriptor(&app_channel.control_dir, &descriptor) {
@@ -732,7 +758,13 @@ pub fn start(
         .resource_dir()
         .map_err(std::io::Error::other)
         .and_then(|resources| {
-            crate::managed_hooks::publish_claude_settings(&app_channel.control_dir, &resources)
+            let hmux_runtime =
+                crate::hmux::resolve_runtime_executable(&app).map_err(std::io::Error::other)?;
+            crate::managed_hooks::publish_claude_settings(
+                &app_channel.control_dir,
+                &resources,
+                &hmux_runtime,
+            )
         });
     if let Err(error) = claude_publication {
         // Other providers and all control routes remain usable. Managed
@@ -1187,6 +1219,7 @@ pub fn start(
                         "processId": std::process::id(),
                         "startedAtUnixMs": started_at_unix_ms,
                         "capabilities": SERVER_CAPABILITIES,
+                        "capabilityFeatures": SERVER_CAPABILITY_FEATURES,
                         "localApi": server.health(),
                     }),
                 ));
@@ -1223,14 +1256,16 @@ pub fn start(
     });
 }
 
-type ClaudeHookReportQueue =
-    ordered_reports::OrderedReports<managed_claude::HostSession, managed_claude::ClaudeHookReport>;
+type ClaudeHookReportQueue = ordered_reports::OrderedReports<
+    managed_claude::HostSession,
+    managed_claude::ForwardedClaudeHook,
+>;
 
 fn claude_hook_report_queue(app: &AppHandle) -> Arc<ClaudeHookReportQueue> {
     let app = app.clone();
     ordered_reports::OrderedReports::new(
-        managed_claude::ClaudeHookReport::host_session,
-        move |report| apply_claude_hook_report(&app, report),
+        managed_claude::ForwardedClaudeHook::host_session,
+        move |hook| forward_claude_hook(&app, hook),
     )
 }
 
@@ -1252,12 +1287,8 @@ fn serve_claude_hook(mut req: tiny_http::Request, reports: &Arc<ClaudeHookReport
             return;
         }
     };
-    let report = match normalize_claude_hook_report(&req, body) {
-        Ok(Some(report)) => report,
-        Ok(None) => {
-            let _ = req.respond(json_response(200, serde_json::json!({})));
-            return;
-        }
+    let report = match managed_claude::forwarded_hook(body, |name| request_header(&req, name)) {
+        Ok(report) => report,
         Err(error) => {
             let _ = req.respond(json_response(
                 400,
@@ -1285,29 +1316,34 @@ fn serve_claude_hook(mut req: tiny_http::Request, reports: &Arc<ClaudeHookReport
     let _ = req.respond(response);
 }
 
-/// The backend applies the report to the Host without the WebView; only the
-/// prompt text projection reaches the frontend, best effort. The hook has
-/// already been answered, so a refusal is recorded here.
-fn apply_claude_hook_report(app: &AppHandle, report: managed_claude::ClaudeHookReport) {
-    let hmux = {
-        let state = app.state::<crate::AppState>();
-        Arc::clone(&state.hmux)
+/// Hand one event to the state-report broker of this app's runtime, which
+/// decides it with the provider-owned rules, as it does for hooks that report
+/// to it themselves. The hook has already been answered, so a refusal is
+/// recorded here.
+fn forward_claude_hook(app: &AppHandle, hook: managed_claude::ForwardedClaudeHook) {
+    let runtime = match crate::hmux::resolve_runtime_executable(app) {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("managed Claude hook report was not forwarded: {error}");
+            return;
+        }
     };
-    match hmux.report_claude_agent_state(
-        app,
-        report.host_request,
-        report.transcript_path.as_deref(),
-        report.session_start,
+    let Some(directory) = runtime.parent().map(Path::to_path_buf) else {
+        return;
+    };
+    match hmux_client::ManagedClaudeHookReporter::new(&runtime, directory).report(
+        hook.fence,
+        hook.event,
+        hook.source_sequence,
+        hook.announced_by_process,
     ) {
         Ok(_receipt) => {
-            // dev 관측성 — 훅 ingress가 Host까지 닿았는지 콘솔로 확인 가능.
             #[cfg(debug_assertions)]
-            eprintln!("managed Claude hook applied: outcome={}", _receipt.outcome);
-            emit_claude_activity_projection(app, &report.presentation);
+            eprintln!("managed Claude hook forwarded: outcome={:?}", _receipt.outcome);
         }
-        Err(failure) => eprintln!(
-            "managed Claude hook report was not applied: {}: {}",
-            failure.code, failure.message
+        Err(error) => eprintln!(
+            "managed Claude hook report was not applied: {}: {error}",
+            error.code()
         ),
     }
 }
@@ -1771,42 +1807,6 @@ fn request_header(req: &tiny_http::Request, name: &str) -> Option<String> {
         .filter(|value| !value.is_empty() && value.len() <= 256)
 }
 
-fn normalize_claude_hook_report(
-    req: &tiny_http::Request,
-    input: Value,
-) -> Result<Option<managed_claude::ClaudeHookReport>, String> {
-    normalize_claude_hook_report_with(input, |name| request_header(req, name))
-}
-
-fn normalize_claude_hook_report_with(
-    input: Value,
-    header: impl FnMut(&str) -> Option<String>,
-) -> Result<Option<managed_claude::ClaudeHookReport>, String> {
-    managed_claude::normalize_hook_report(input, header)
-}
-
-fn emit_claude_activity_projection(app: &AppHandle, presentation: &Value) {
-    if presentation.get("event").and_then(Value::as_str) != Some("UserPromptSubmit")
-        || presentation.get("text").and_then(Value::as_str).is_none()
-    {
-        return;
-    }
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-    let Ok(req_id) = gen_token() else {
-        return;
-    };
-    let _ = window.emit(
-        "cli:request",
-        serde_json::json!({
-            "reqId": req_id,
-            "action": "activity",
-            "params": presentation,
-        }),
-    );
-}
-
 fn json_response(status: u16, value: Value) -> Response<std::io::Cursor<Vec<u8>>> {
     Response::from_data(serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec()))
         .with_status_code(status)
@@ -2134,6 +2134,18 @@ mod tests {
     }
 
     #[test]
+    fn capability_features_extend_listed_capabilities_only() {
+        for (capability, features) in SERVER_CAPABILITY_FEATURES.0 {
+            assert!(SERVER_CAPABILITIES.contains(capability), "{capability}");
+            assert!(!features.is_empty(), "{capability}");
+        }
+        assert_eq!(
+            serde_json::to_value(SERVER_CAPABILITY_FEATURES).unwrap(),
+            serde_json::json!({ "agent.run_background_v1": ["worker_column_floor_v1"] })
+        );
+    }
+
+    #[test]
     fn frontend_routes_share_one_explicit_window_target_contract() {
         assert_eq!(frontend_window_label(&serde_json::json!({})), Ok("main"));
         assert_eq!(
@@ -2327,208 +2339,6 @@ mod tests {
         );
     }
 
-    fn native_claude_hook_headers() -> std::collections::HashMap<&'static str, &'static str> {
-        std::collections::HashMap::from([
-            ("X-Hebbian-Hmux-Session-Id", "managed-1"),
-            ("X-Hebbian-Hmux-Workspace-Id", "workspace-1"),
-            ("X-Hebbian-Hmux-Runner-Principal", "local-user"),
-            ("X-Hebbian-Hmux-Runner-Instance", "runner-1"),
-            ("X-Hebbian-Hmux-Channel-Epoch", "1"),
-            ("X-Hebbian-Hmux-Host-Instance-Id", "host-1"),
-            ("X-Hebbian-Hmux-Terminal-Epoch", "terminal-1"),
-        ])
-    }
-
-    #[test]
-    fn native_claude_session_start_without_a_transcript_withholds_the_identity() {
-        // Claude assigns the session id before any transcript exists, so the
-        // id is not resumable until the first prompt lands. Reporting it here
-        // sent every resume consumer into `claude --resume` "No conversation
-        // found" on an untouched pane (#729).
-        let headers = native_claude_hook_headers();
-        let missing = tempfile::tempdir().unwrap();
-        let missing_transcript = missing.path().join("claude-conversation-1.jsonl");
-        let mut bodies = vec![
-            serde_json::json!({
-                "session_id": "claude-conversation-1",
-                "hook_event_name": "SessionStart",
-                "cwd": "/repo",
-                "source": "startup",
-                "transcript_path": missing_transcript.to_string_lossy(),
-            }),
-            serde_json::json!({
-                "session_id": "claude-conversation-1",
-                "hook_event_name": "SessionStart",
-                "cwd": "/repo",
-                "source": "startup",
-            }),
-        ];
-        for transcript_path in ["", "relative/path.jsonl"] {
-            bodies.push(serde_json::json!({
-                "session_id": "claude-conversation-1",
-                "hook_event_name": "Stop",
-                "prompt_id": "0199aaaa-bbbb-7ac2-97b7-617afd8e0d27",
-                "transcript_path": transcript_path,
-            }));
-        }
-        for body in bodies {
-            let label = body.to_string();
-            let report = normalize_claude_hook_report_with(body, |name| {
-                headers.get(name).map(|value| (*value).to_string())
-            })
-            .unwrap()
-            .expect("activity report");
-            assert_eq!(report.presentation["sessionId"], "managed-1", "{label}");
-            assert!(
-                report.presentation.get("conversationId").is_none(),
-                "{label} must not project a conversation id"
-            );
-            assert_eq!(
-                report.presentation["sessionFence"]["terminalEpoch"], "terminal-1",
-                "{label}"
-            );
-            assert!(
-                report.host_request.conversation_identity.is_none(),
-                "{label} must not choose the pane conversation"
-            );
-        }
-    }
-
-    #[test]
-    fn native_claude_session_start_with_a_transcript_becomes_a_fenced_identity_report() {
-        let headers = native_claude_hook_headers();
-        let transcripts = tempfile::tempdir().unwrap();
-        let transcript = transcripts.path().join("claude-conversation-1.jsonl");
-        std::fs::write(&transcript, "{\"type\":\"user\"}\n").unwrap();
-        let report = normalize_claude_hook_report_with(
-            serde_json::json!({
-                "session_id": "claude-conversation-1",
-                "hook_event_name": "SessionStart",
-                "cwd": "/repo",
-                "source": "startup",
-                "transcript_path": transcript.to_string_lossy(),
-            }),
-            |name| headers.get(name).map(|value| (*value).to_string()),
-        )
-        .unwrap()
-        .expect("activity report");
-
-        assert_eq!(report.presentation["sessionId"], "managed-1");
-        assert_eq!(report.presentation["state"], "waiting");
-        assert_eq!(
-            report.presentation["conversationId"],
-            "claude-conversation-1"
-        );
-        assert_eq!(
-            report.presentation["sessionFence"]["workspaceId"],
-            "workspace-1"
-        );
-        assert_eq!(report.presentation["terminalEvents"], true);
-        assert_eq!(
-            report.host_request.activity,
-            crate::hmux::ReportedAgentActivity::Waiting
-        );
-        assert_eq!(
-            report.host_request.attention,
-            crate::hmux::ReportedAgentAttention::None
-        );
-        assert!(!report.host_request.turn_completed);
-        assert_eq!(report.host_request.turn_completion_id, None);
-        assert_eq!(report.host_request.working_ttl_ms, None);
-        let identity = report.host_request.conversation_identity.unwrap();
-        assert_eq!(identity.provider_id, "claude");
-        assert_eq!(identity.conversation_id, "claude-conversation-1");
-        assert_eq!(
-            identity.expected_fence.unwrap().terminal_epoch,
-            "terminal-1"
-        );
-    }
-
-    #[test]
-    fn native_claude_hook_requires_the_complete_hmux_generation() {
-        let error = normalize_claude_hook_report_with(
-            serde_json::json!({
-                "session_id": "claude-conversation-1",
-                "hook_event_name": "SessionStart",
-            }),
-            |_| None,
-        )
-        .unwrap_err();
-
-        assert!(error.contains("X-Hebbian-Hmux-Session-Id"));
-    }
-
-    #[test]
-    fn native_claude_events_map_directly_to_host_state_contract() {
-        let headers = native_claude_hook_headers();
-        let header = |name: &str| headers.get(name).map(|value| (*value).to_string());
-        let cases = [
-            (
-                "UserPromptSubmit",
-                None,
-                crate::hmux::ReportedAgentActivity::Working,
-                crate::hmux::ReportedAgentAttention::None,
-                false,
-                Some(hmux_client::AGENT_STATE_REPORT_MAX_WORKING_TTL_MS),
-            ),
-            // PreToolUse refreshes the working lease mid-turn, and the lease
-            // is the protocol maximum like Codex's: a Claude turn ends at
-            // a complete Stop snapshot, never because a long tool call outran
-            // a timer.
-            (
-                "PreToolUse",
-                None,
-                crate::hmux::ReportedAgentActivity::Working,
-                crate::hmux::ReportedAgentAttention::None,
-                false,
-                Some(hmux_client::AGENT_STATE_REPORT_MAX_WORKING_TTL_MS),
-            ),
-            (
-                "Notification",
-                Some("permission_prompt"),
-                crate::hmux::ReportedAgentActivity::Waiting,
-                crate::hmux::ReportedAgentAttention::ApprovalRequired,
-                false,
-                None,
-            ),
-            (
-                "Stop",
-                None,
-                crate::hmux::ReportedAgentActivity::Waiting,
-                crate::hmux::ReportedAgentAttention::None,
-                true,
-                None,
-            ),
-        ];
-        for (event, notification_type, activity, attention, completed, ttl) in cases {
-            let mut body = serde_json::json!({
-                "session_id": "claude-conversation-1",
-                "hook_event_name": event,
-            });
-            if let Some(notification_type) = notification_type {
-                body["notification_type"] = Value::String(notification_type.to_string());
-            }
-            if event == "Stop" {
-                body["prompt_id"] =
-                    Value::String("0199aaaa-bbbb-7ac2-97b7-617afd8e0d27".to_string());
-                body["background_tasks"] = serde_json::json!([]);
-                body["session_crons"] = serde_json::json!([]);
-            }
-            let report = normalize_claude_hook_report_with(body, header)
-                .unwrap()
-                .expect("activity report");
-            assert_eq!(report.host_request.activity, activity, "{event}");
-            assert_eq!(report.host_request.attention, attention, "{event}");
-            assert_eq!(report.host_request.turn_completed, completed, "{event}");
-            assert_eq!(
-                report.host_request.turn_completion_id.as_deref(),
-                (event == "Stop").then_some("0199aaaa-bbbb-7ac2-97b7-617afd8e0d27"),
-                "{event}"
-            );
-            assert_eq!(report.host_request.working_ttl_ms, ttl, "{event}");
-        }
-    }
-
     #[test]
     fn scope_is_resolved_for_every_known_route() {
         assert_eq!(
@@ -2710,7 +2520,7 @@ mod tests {
     /// A slow Host never spends the hook's budget: the report is answered
     /// while the Host still holds it, and it reaches the Host afterwards.
     #[test]
-    fn a_claude_hook_report_is_answered_once_queued_and_reaches_the_host_later() {
+    fn a_claude_hook_report_is_answered_once_queued_and_reaches_the_broker_later() {
         use std::sync::Mutex;
 
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
@@ -2719,11 +2529,10 @@ mod tests {
         let (applied, reached_host) = mpsc::channel();
         let (released, applied) = (Mutex::new(released), Mutex::new(applied));
         let reports = ordered_reports::OrderedReports::new(
-            managed_claude::ClaudeHookReport::host_session,
-            move |report: managed_claude::ClaudeHookReport| {
+            managed_claude::ForwardedClaudeHook::host_session,
+            move |hook: managed_claude::ForwardedClaudeHook| {
                 released.lock().unwrap().recv().unwrap();
-                let event = report.presentation["event"].as_str().map(str::to_owned);
-                applied.lock().unwrap().send(event).unwrap();
+                applied.lock().unwrap().send((hook.source_sequence, hook.event)).unwrap();
             },
         );
         let serving = std::thread::spawn(move || {
@@ -2764,12 +2573,12 @@ mod tests {
             serde_json::json!({ "ok": true, "accepted": true })
         );
         let _reports = serving.join().unwrap();
-        assert!(reached_host.try_recv().is_err(), "the Host still holds it");
+        assert!(reached_host.try_recv().is_err(), "the broker still holds it");
 
         release.send(()).unwrap();
         assert_eq!(
             reached_host.recv_timeout(Duration::from_secs(5)).unwrap(),
-            Some("Stop".to_owned())
+            (42, serde_json::from_str::<Value>(body).unwrap())
         );
     }
 
@@ -2796,6 +2605,7 @@ mod tests {
             process_id: 42,
             started_at_unix_ms: 1_722_121_600_000,
             capabilities: SERVER_CAPABILITIES,
+            capability_features: SERVER_CAPABILITY_FEATURES,
             local_api: None,
         };
         write_server_descriptor(&directory, &descriptor).unwrap();
@@ -2851,6 +2661,10 @@ mod tests {
                 "pane.close_expected_binding_v1",
                 "agents.manager_choice_v1"
             ])
+        );
+        assert_eq!(
+            contents["capabilityFeatures"],
+            serde_json::json!({ "agent.run_background_v1": ["worker_column_floor_v1"] })
         );
         std::fs::remove_dir_all(directory).unwrap();
     }

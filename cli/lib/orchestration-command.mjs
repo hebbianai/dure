@@ -2,6 +2,7 @@ import {
   createOrchestrationRequest,
   requestOrchestration,
 } from "./orchestration-client.mjs";
+import { withSenderClaim } from "./orchestration-sender-claim.mjs";
 
 const BACKEND_ENDPOINT_PREFIX = "backend-profile:";
 
@@ -136,7 +137,7 @@ export async function runOrchestrationInvokeFromCli({
     resolveEndpoint({ backend, backendSpecified, environment }),
     prepareBackendProfile,
   );
-  const receipt = await request(endpoint, orchestrationRequest, {
+  const receipt = await request(endpoint, withSenderClaim(orchestrationRequest, endpoint, environment), {
     authorization: environment.DURE_ORCHESTRATION_AUTHORIZATION?.trim(),
     environment,
   });

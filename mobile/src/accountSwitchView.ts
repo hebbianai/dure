@@ -2,7 +2,7 @@
  * The account sheet a session row's menu opens (#287): which account the
  * session runs on, how much of its limits is left (a model's own weekly
  * window included, #723), and the accounts the paired computer would move it
- * to.
+ * to, each saying when no agent has run on it through Dure yet (#1325).
  *
  * A sheet over the list, like the info sheet: the list is where the person
  * returns once the switch is asked for. Choosing an account opens the
@@ -19,7 +19,7 @@ import { type AccountNotice, accountName, limitReached, separateLimitText, usage
 import { renderConfirmDialog } from "./confirmDialog";
 import { element, glyph, loader, sheetShell } from "./dom";
 import { t } from "./i18n";
-import type { SessionAccountChoice } from "./ipc";
+import type { SessionAccountChoice } from "./sessionAccountWire";
 import "./accountSwitchView.css";
 
 export type AccountSheetStage =
@@ -151,6 +151,9 @@ function accountRow(choice: SessionAccountChoice, press?: () => void): HTMLEleme
   for (const limit of choice.separate_limits ?? []) {
     copy.append(detailLine(separateLimitText(limit), limitReached(limit)));
   }
+  // A new session there may open on the provider's one-time notice, which
+  // waits for a person. Only the computer's "no" says so.
+  if (choice.agent_ran === false) copy.append(detailLine(t("account.noAgentRanYet"), false));
   row.append(copy);
   if (choice.current) row.append(glyph(iconCheck, 14, "account-sheet__mark"));
   else if (choice.pending) row.append(glyph(iconHistory, 14, "account-sheet__mark account-sheet__mark--pending"));
@@ -158,9 +161,10 @@ function accountRow(choice: SessionAccountChoice, press?: () => void): HTMLEleme
 }
 
 /**
- * One usage line under the account's name: the general limit, then each
- * separate limit (a model's own weekly window) on its own line. A full model
- * limit marks its line only, since the account still runs other models.
+ * One muted line under the account's name: the general limit, then each
+ * separate limit (a model's own weekly window), then whether no agent has run
+ * on it yet. A full model limit marks its line only, since the account still
+ * runs other models.
  */
 function detailLine(text: string, reached: boolean): HTMLElement {
   const line = element("span", "account-sheet__detail", text);

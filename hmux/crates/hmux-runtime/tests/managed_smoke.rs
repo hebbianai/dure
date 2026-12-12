@@ -9,12 +9,22 @@ mod progress_cli;
 #[path = "managed_smoke/quiescent_stop.rs"]
 mod quiescent_stop;
 
+#[path = "managed_smoke/unresponsive_host_stop.rs"]
+mod unresponsive_host_stop;
+
 #[path = "managed_smoke/conversation_announcement.rs"]
 mod conversation_announcement;
+
+#[path = "managed_smoke/provider_exit_diagnostic.rs"]
+mod provider_exit_diagnostic;
 
 #[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/background_work.rs"]
 mod background_work;
+
+#[cfg(feature = "terminal-state-stream")]
+#[path = "managed_smoke/choice_card.rs"]
+mod choice_card;
 
 #[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/interrupt_request.rs"]
@@ -4311,80 +4321,6 @@ fn managed_stop_reconciles_an_exact_abandoned_ready_generation() {
 }
 
 #[test]
-fn managed_stop_keeps_a_live_generation_on_socket_replacement() {
-    let state = tempfile::tempdir().unwrap();
-    let discovery_root = state.path().join("discovery");
-    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-    let created = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
-        .with_discovery_root(&discovery_root)
-        .create(
-            ManagedCreateRequest::new(
-                "socket-replacement-create",
-                "socket-replacement-target",
-                "workspace-socket-replacement",
-                "codex",
-                PermissionMode::Default,
-                &cwd,
-                vec!["/bin/sleep".into(), "30".into()],
-                24,
-                80,
-            )
-            .unwrap()
-            .with_required_managed_stop_request_version(
-                hmux_client::MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    let descriptor = created.session().descriptor().clone();
-    fs::remove_file(&descriptor.endpoint.address).unwrap();
-    let replacement_socket = UnixListener::bind(&descriptor.endpoint.address).unwrap();
-    let replacement = thread::spawn(move || {
-        let (mut transport, _) = replacement_socket.accept().unwrap();
-        let hello = hmux_host::local_protocol::FrameCodec::new(
-            hmux_host::local_protocol::FrameLimits::default(),
-        )
-        .read_from(&mut transport)
-        .unwrap();
-        assert!(matches!(
-            hello.body,
-            hmux_host::local_protocol::FrameBody::Hello(_)
-        ));
-    });
-
-    let result = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root)
-        .stop(exact_managed_stop_request(
-            "socket-replacement-stop",
-            &descriptor,
-        ));
-    let replacement_result = replacement.join();
-
-    let manifest_ready = matches!(
-        read_manifest(
-            &discovery_root,
-            &descriptor.workspace_id,
-            &descriptor.session_id,
-        ),
-        DiscoveryManifest::Ready(_)
-    );
-    let host_status = probe_local_process_generation(&descriptor.host_process).unwrap();
-    let provider_status = probe_local_process_generation(&descriptor.provider_process).unwrap();
-
-    terminate_owned_test_process_if_live(&descriptor.provider_process);
-    terminate_owned_test_process_if_live(&descriptor.host_process);
-    wait_for_process_absent(&descriptor.provider_process);
-    wait_for_process_absent(&descriptor.host_process);
-
-    replacement_result.unwrap();
-    let error = result.unwrap_err();
-    assert_eq!(error.code(), "hmux_managed_stop_outcome_unknown");
-    assert!(manifest_ready);
-    assert_eq!(host_status, LocalProcessGenerationStatus::Live);
-    assert_eq!(provider_status, LocalProcessGenerationStatus::Live);
-}
-
-#[test]
 fn fenced_managed_stop_acknowledges_before_provider_cleanup_finishes() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
@@ -5067,6 +5003,30 @@ impl UnixAgentPromptFixture {
         .unwrap()
     }
 
+    /// A writer surface, as a person's terminal or `hmux command-input`
+    /// attaches one.
+    fn writer(&self) -> TerminalSurfaceAttachment {
+        TerminalSurfaceAttachment::from_connection(
+            self.created
+                .session()
+                .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                    TerminalSurfaceAccess::Writer,
+                    None,
+                ))
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// The path beside the received prompts that a provider script and its
+    /// test signal each other with, named by `extension`.
+    fn marker(&self, extension: &str) -> std::path::PathBuf {
+        let mut path = self.received_prompt.clone().into_os_string();
+        path.push(".");
+        path.push(extension);
+        path.into()
+    }
+
     fn report_waiting(&self, conversation_id: &str) {
         self.report_waiting_with_identity(Some(conversation_id));
     }
@@ -5520,15 +5480,7 @@ fn existing_conversation_agent_prompt_names_an_unsubmitted_person_draft() {
     let fixture = UnixAgentPromptFixture::new("existing-draft");
     let conversation_id = "conversation-draft";
     fixture.report_waiting(conversation_id);
-    let connection = fixture
-        .created
-        .session()
-        .connect_with_options(TerminalSurfaceAttachment::connection_options(
-            TerminalSurfaceAccess::Writer,
-            None,
-        ))
-        .unwrap();
-    let mut person = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+    let mut person = fixture.writer();
     person
         .send_text_confirmed("half a thought".into(), Duration::from_secs(3))
         .unwrap();
@@ -5613,15 +5565,7 @@ fn draft_guarded_command_input_waits_for_an_open_provider_prompt() {
         .unwrap();
     assert_eq!(opened, AgentStateReportOutcome::Applied);
 
-    let connection = fixture
-        .created
-        .session()
-        .connect_with_options(TerminalSurfaceAttachment::connection_options(
-            TerminalSurfaceAccess::Writer,
-            None,
-        ))
-        .unwrap();
-    let mut agent = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+    let mut agent = fixture.writer();
     let refused = agent
         .send_draft_guarded_command_input_confirmed(
             "lane report".into(),

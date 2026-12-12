@@ -6,7 +6,7 @@ mod windows;
 #[cfg(unix)]
 pub use unix::{
     UnixSocketPeerIdentity, current_user_identity, peer_identity_for_socket,
-    verify_pathname_socket_same_user,
+    verify_pathname_socket_listener, verify_pathname_socket_same_user,
 };
 #[cfg(windows)]
 pub use windows::{
@@ -116,6 +116,7 @@ pub fn verify_same_user(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UnsupportedPeerIdentityCapability {
     KernelSocketCredentials,
+    KernelSocketPeerProcess,
     WindowsNamedPipeTokenUser,
 }
 
@@ -132,6 +133,11 @@ pub enum PeerIdentityError {
     IdentityMismatch {
         expected: LocalUserIdentity,
         actual: LocalUserIdentity,
+    },
+    /// The user matched, but the kernel names another process as the peer.
+    PeerProcessMismatch {
+        expected: u32,
+        actual: u32,
     },
     /// The SID matched, but crossing this pipe would let a lower-integrity or
     /// differently elevated process drive a peer with another token posture.
@@ -160,6 +166,10 @@ impl fmt::Display for PeerIdentityError {
             Self::IdentityMismatch { .. } => {
                 write!(formatter, "local peer belongs to another user")
             }
+            Self::PeerProcessMismatch { expected, actual } => write!(
+                formatter,
+                "local peer is process {actual}, not the expected process {expected}"
+            ),
             Self::SecurityPostureMismatch => write!(
                 formatter,
                 "local peer has an incompatible Windows integrity or elevation posture"

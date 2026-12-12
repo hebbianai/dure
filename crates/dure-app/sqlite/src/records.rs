@@ -677,7 +677,7 @@ pub(crate) fn workspace_from_row(row: SqliteRow) -> Result<WorkspaceRecordV1, Do
     })
 }
 
-fn agent_from_row(row: SqliteRow) -> Result<AgentRecordV1, DomainStoreErrorV1> {
+pub(crate) fn agent_from_row(row: SqliteRow) -> Result<AgentRecordV1, DomainStoreErrorV1> {
     let provider_id: String = row
         .try_get("provider_id")
         .map_err(|error| corrupt_row("agents", error))?;

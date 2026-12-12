@@ -6,7 +6,7 @@
  * 복제해서 세 벌 두면 상태 점 색 하나 고칠 때 두 곳을 놓친다.
  */
 
-import { t } from "./i18n";
+import { messageLang, t } from "./i18n";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
   AGENT_STATUS_MARK,
@@ -15,6 +15,16 @@ import {
 } from "@/lib/agents/agentStatusMark";
 import { DURE_LOADER_DOT_COUNT, dureLoaderGeometry } from "@/lib/ui/dureLoader";
 import { type AgentKind, lifecycleDisplayState } from "./sessionRows";
+
+/** Gives a node that holds a message's own words their language where the
+ * phone's would wrap them wrong (`messageLang`), and none otherwise, so a
+ * node drawn again with other words loses the old one. */
+export function withMessageLang<T extends HTMLElement>(node: T, text: string): T {
+  const lang = messageLang(text);
+  if (lang) node.lang = lang;
+  else node.removeAttribute("lang");
+  return node;
+}
 
 export function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -56,8 +66,14 @@ export function glyph(source: string, size: number, className?: string): HTMLEle
  * A breathing mark joins the breath already under way (`agentBreathStyle`):
  * lists here are rebuilt on every poll, and a mark that started its breath
  * afresh each time would blink.
+ *
+ * A `decorative` mark is hidden from assistive technology, for a row whose
+ * own words already say where it stands.
  */
-export function agentDot(state: AgentDisplayState): HTMLElement {
+export function agentDot(
+  state: AgentDisplayState,
+  { decorative = false }: { decorative?: boolean } = {},
+): HTMLElement {
   const dot = element("span", "agent-status-dot");
   const data = agentStatusMarkData(state);
   for (const [name, value] of Object.entries(data)) dot.setAttribute(name, value);
@@ -65,6 +81,10 @@ export function agentDot(state: AgentDisplayState): HTMLElement {
     for (const [name, value] of Object.entries(agentBreathStyle(performance.now()))) {
       dot.style.setProperty(name, value);
     }
+  }
+  if (decorative) {
+    dot.setAttribute("aria-hidden", "true");
+    return dot;
   }
   dot.setAttribute("role", "img");
   dot.setAttribute("aria-label", t(AGENT_STATUS_MARK[state].labelKey));

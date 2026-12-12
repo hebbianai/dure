@@ -1,4 +1,6 @@
 use crate::managed_attach::{ManagedAttachError, attach_remote_controller};
+use crate::terminal_attach_ui::refuse_nested_attach;
+use clap::Args;
 use hmux_client::SessionFence;
 use hmux_ssh_transport::{
     HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig, attach_controller_over_ssh,
@@ -13,20 +15,55 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub(crate) struct RemoteManagedAttach {
-    pub session_id: String,
-    pub workspace_id: String,
-    pub host: String,
-    pub port: u16,
-    pub user: String,
-    pub connect_timeout_ms: u64,
-    pub identity_file: Option<PathBuf>,
-    pub ssh_agent: bool,
-    pub known_hosts_file: PathBuf,
-    pub expected_fence_json: String,
+#[derive(Args, Debug)]
+pub(crate) struct RemoteManagedAttachArgs {
+    /// Exact managed session id.
+    pub(crate) session: String,
+
+    /// Exact workspace id.
+    #[arg(long)]
+    pub(crate) workspace: String,
+
+    #[arg(long)]
+    pub(crate) host: String,
+
+    #[arg(long)]
+    pub(crate) port: u16,
+
+    #[arg(long)]
+    pub(crate) user: String,
+
+    /// Bound only SSH establishment; the attached terminal remains long-lived.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=45_000))]
+    pub(crate) connect_timeout_ms: u64,
+
+    #[arg(
+        long,
+        conflicts_with = "ssh_agent",
+        required_unless_present = "ssh_agent"
+    )]
+    pub(crate) identity_file: Option<PathBuf>,
+
+    /// Authenticate with the agent selected by SSH_AUTH_SOCK.
+    #[arg(
+        long,
+        conflicts_with = "identity_file",
+        required_unless_present = "identity_file"
+    )]
+    pub(crate) ssh_agent: bool,
+
+    #[arg(long)]
+    pub(crate) known_hosts_file: PathBuf,
+
+    /// Complete fence returned by the selected backend's exact session query.
+    #[arg(long)]
+    pub(crate) expected_fence_json: String,
 }
 
-pub(crate) fn attach(request: RemoteManagedAttach) -> Result<(), Box<dyn Error>> {
+/// Remote attachment owns no local discovery: the exact fence the selected
+/// backend returned is the whole selector.
+pub(crate) fn execute(request: RemoteManagedAttachArgs) -> Result<(), Box<dyn Error>> {
+    refuse_nested_attach(true)?;
     let fence = parse_fence(&request)?;
     validate_request(&request, &fence)?;
     let authentication = match request.identity_file.as_deref() {
@@ -54,14 +91,14 @@ pub(crate) fn attach(request: RemoteManagedAttach) -> Result<(), Box<dyn Error>>
     attach_remote_controller(controller, &display_name)
 }
 
-fn parse_fence(request: &RemoteManagedAttach) -> Result<SessionFence, ManagedAttachError> {
+fn parse_fence(request: &RemoteManagedAttachArgs) -> Result<SessionFence, ManagedAttachError> {
     let fence: SessionFence = serde_json::from_str(&request.expected_fence_json).map_err(|_| {
         ManagedAttachError::terminal(
             "hmux_remote_attach_request_invalid",
             "remote managed attach fence is malformed",
         )
     })?;
-    if fence.session_id != request.session_id || fence.workspace_id != request.workspace_id {
+    if fence.session_id != request.session || fence.workspace_id != request.workspace {
         return Err(ManagedAttachError::terminal(
             "hmux_remote_attach_request_invalid",
             "remote managed attach fence does not match its exact target",
@@ -71,7 +108,7 @@ fn parse_fence(request: &RemoteManagedAttach) -> Result<SessionFence, ManagedAtt
 }
 
 fn validate_request(
-    request: &RemoteManagedAttach,
+    request: &RemoteManagedAttachArgs,
     fence: &SessionFence,
 ) -> Result<(), ManagedAttachError> {
     let valid_identifier = |value: &str| {
@@ -84,8 +121,8 @@ fn validate_request(
     if request.port == 0
         || !valid_identifier(&request.host)
         || !valid_identifier(&request.user)
-        || !valid_identifier(&request.session_id)
-        || !valid_identifier(&request.workspace_id)
+        || !valid_identifier(&request.session)
+        || !valid_identifier(&request.workspace)
         || !valid_identifier(&fence.session_id)
         || !valid_identifier(&fence.workspace_id)
         || !valid_identifier(&fence.runner_principal)
@@ -221,10 +258,10 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
-    fn request() -> RemoteManagedAttach {
-        RemoteManagedAttach {
-            session_id: "session-1".into(),
-            workspace_id: "workspace-1".into(),
+    fn request() -> RemoteManagedAttachArgs {
+        RemoteManagedAttachArgs {
+            session: "session-1".into(),
+            workspace: "workspace-1".into(),
             host: "server.example".into(),
             port: 2222,
             user: "developer".into(),
@@ -249,10 +286,10 @@ mod tests {
     fn fence_must_match_the_exact_requested_identity() {
         let mut request = request();
         let fence = parse_fence(&request).unwrap();
-        assert_eq!(fence.session_id, request.session_id);
-        assert_eq!(fence.workspace_id, request.workspace_id);
+        assert_eq!(fence.session_id, request.session);
+        assert_eq!(fence.workspace_id, request.workspace);
 
-        request.session_id = "replacement".into();
+        request.session = "replacement".into();
         let error = parse_fence(&request).unwrap_err();
         assert_eq!(error.code(), "hmux_remote_attach_request_invalid");
     }

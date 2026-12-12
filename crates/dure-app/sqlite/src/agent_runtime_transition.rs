@@ -256,6 +256,16 @@ pub(crate) async fn advance_on(
         update_selection(connection, &current.intent.source, &target).await?;
         crate::agent_runtime_dispatch::rebind_committed_transition_on(connection, &next).await?;
     }
+    if next.state == AgentRuntimeTransitionStateV1::SourceRetained {
+        // The selection stays, so no `update_selection` settles the input the
+        // conversation accepted for the target.
+        crate::agent_queue::settle_for_selection_on(
+            connection,
+            &next.intent.source,
+            next.updated_at_ms,
+        )
+        .await?;
+    }
     update_transition(connection, &current, &next).await?;
     Ok(next)
 }
@@ -571,6 +581,9 @@ async fn insert_selection(
     Ok(())
 }
 
+/// Replaces the Agent's selection with `target` and settles what the change
+/// leaves behind in the Agent's conversation queue. Every commit of a new
+/// runtime selection goes through here.
 pub(crate) async fn update_selection(
     connection: &mut SqliteConnection,
     source: &AgentRuntimeSelectionV1,
@@ -615,7 +628,7 @@ pub(crate) async fn update_selection(
             "selection revision changed before commit",
         ));
     }
-    Ok(())
+    crate::agent_queue::settle_for_selection_on(connection, target, target.updated_at_ms).await
 }
 
 pub(crate) async fn selection_on(

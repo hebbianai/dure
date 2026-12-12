@@ -9,9 +9,9 @@ import type {
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
-import { readFile } from "@/lib/ipc/files";
 import { qaLog } from "@/lib/qa/qaLog";
 import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
+import { capturePhases, check, tokenColor, waitFor } from "@/qa/probeSteps";
 import { useStore } from "@/store";
 
 /** The composer of a Chat Agent whose Claude exited, in each state of its
@@ -120,54 +120,8 @@ function ProbeSurface() {
 	);
 }
 
-function check(condition: unknown, message: string): asserts condition {
-	if (!condition) throw new Error(message);
-}
-
-async function waitFor(
-	message: string,
-	ready: () => boolean,
-	timeoutMs = 30_000,
-) {
-	const deadline = performance.now() + timeoutMs;
-	while (!ready()) {
-		check(performance.now() < deadline, message);
-		await new Promise((done) => setTimeout(done, 50));
-	}
-}
-
-const painted = () =>
-	new Promise((done) =>
-		requestAnimationFrame(() => requestAnimationFrame(done)),
-	);
-
-/** The window shows `theme` and keeps it for half a second: the app may
- * still apply its saved appearance just after it starts. */
-async function holdTheme(theme: "light" | "dark") {
-	let steady = 0;
-	await waitFor(`The ${theme} theme did not hold`, () => {
-		if (useStore.getState().uiPrefs?.theme !== theme)
-			useStore.getState().setUiPrefs({ theme });
-		const shown =
-			document.documentElement.classList.contains("dark") ===
-			(theme === "dark");
-		steady = shown ? steady + 1 : 0;
-		return steady >= 10;
-	});
-}
-
 const color = (element: Element | null | undefined) =>
 	element ? getComputedStyle(element).color : null;
-
-/** The colour a token class resolves to on this surface. */
-function tokenColor(surface: Element, className: string) {
-	const sample = document.createElement("span");
-	sample.className = className;
-	surface.append(sample);
-	const resolved = getComputedStyle(sample).color;
-	sample.remove();
-	return resolved;
-}
 
 /** What the notice shows, measured the way a person sees it. */
 function noticeFacts() {
@@ -223,21 +177,6 @@ function noticeFacts() {
 	};
 }
 
-/** Waits for the client's marker file. Markers name this page load, so a
- * load that Vite's dependency optimizer replaced cannot answer for the next. */
-async function marker(home: string, name: string) {
-	const deadline = performance.now() + 480_000;
-	for (;;) {
-		try {
-			await readFile(`${home}/chat-provider-exit-${name}`);
-			return;
-		} catch {
-			check(performance.now() < deadline, `The client did not write ${name}`);
-			await new Promise((done) => setTimeout(done, 100));
-		}
-	}
-}
-
 async function run(report: (phase: string, facts?: object) => void) {
 	const home = await homeDir();
 	check(
@@ -254,21 +193,16 @@ async function run(report: (phase: string, facts?: object) => void) {
 	const element = document.createElement("div");
 	document.body.append(element);
 	createRoot(element).render(<ProbeSurface />);
-	const run = crypto.randomUUID();
-	report("started", { run });
-	// The client starts once no newer load has replaced this one.
-	await marker(home, `go-${run}`);
-	for (const theme of ["light", "dark"] as const) {
-		for (const [name, resume] of PHASES) {
-			const phase = `${name}-${theme}`;
-			show(resume);
-			await holdTheme(theme);
-			await painted();
-			report(phase, { run, ...noticeFacts() });
-			await marker(home, `captured-${run}-${phase}`);
-		}
-	}
-	report("done");
+	await capturePhases(
+		home,
+		"chat-provider-exit",
+		report,
+		PHASES.map(([name, resume]) => ({
+			name,
+			show: () => show(resume),
+			facts: noticeFacts,
+		})),
+	);
 }
 
 export async function runChatProviderExitProbe() {

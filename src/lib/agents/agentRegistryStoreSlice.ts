@@ -136,8 +136,7 @@ export function createAgentRegistrationActions(
 				accounts: state.accounts,
 			});
 
-			// 워크트리 확보(로컬/SSH × 계획/레거시)는 lib로 추출 —
-			// src/lib/agentWorktreeProvision.ts
+			// The caller's plan, or the agent's name-based plan, local or SSH.
 			const { path: wtPath, branch } = await provisionAgentWorktree({
 				project,
 				name,

@@ -78,13 +78,12 @@ export function useCodexUsageView(
 }
 
 /** Store wiring for the credential list — accounts, the provider's active
- *  credential, the space that hosts login terminals, and the switch action. */
+ *  credential, and the switch action. */
 export function useProviderCredentialListState(provider: Provider) {
 	const accounts = useStore((s) => s.accounts);
 	const activeId = useStore((s) => s.activeAccounts[provider]);
-	const activeSpaceId = useStore((s) => s.activeSpaceId);
 	const setActiveAccount = useStore((s) => s.setActiveAccount);
-	return { accounts, activeId, activeSpaceId, setActiveAccount };
+	return { accounts, activeId, setActiveAccount };
 }
 
 const AGENT_PANEL_PREFIX = "agent:";

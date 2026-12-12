@@ -2,7 +2,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{ProviderEpoch, SessionHost, SessionHostError};
 use crate::local_protocol::{AgentRuntimeStateProjection, SessionFence};
-use crate::terminal_replay::{AgentPromptKey, ControllerDraftEdit, ProgramStatusRead, SubmitWrite};
+use crate::terminal_replay::{
+    ControllerDraftEdit, HeldAgentPrompt, ProgramStatusRead, SubmitWrite,
+};
 
 impl SessionHost {
     /// Consumes fresh-prompt authority after a controller-to-PTY operation may
@@ -82,14 +84,34 @@ impl SessionHost {
             .map_err(SessionHostError::from)
     }
 
+    /// Records Right reaching the PTY: it may accept a suggestion the line
+    /// editor draws after the cursor, which is text the Host cannot count,
+    /// and otherwise inserts nothing. See
+    /// `TerminalReplay::record_controller_suggestion_key`.
+    pub fn record_controller_suggestion_key(
+        &mut self,
+        expected_fence: &SessionFence,
+        read: ProgramStatusRead,
+    ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        replay
+            .record_controller_suggestion_key(read)
+            .map_err(SessionHostError::from)
+    }
+
     /// Records that the person's unsent input refused an agent prompt to the
     /// running conversation, so the pane and session listings can say how
-    /// many prompts it holds and since when. Returns the projection to
-    /// publish when that count changed.
+    /// many messages it holds, from whom and since when. Returns the
+    /// projection to publish when that changed.
     pub fn hold_agent_prompt(
         &mut self,
         expected_fence: &SessionFence,
-        prompt: AgentPromptKey,
+        prompt: impl Into<HeldAgentPrompt>,
     ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
@@ -240,20 +262,21 @@ impl SessionHost {
     }
 
     /// Rechecks one draft resolution under the caller's serialized PTY
-    /// writer: the draft it names is current and counted, and no dialog
-    /// would take its keys.
-    pub fn draft_resolution_admitted(
-        &self,
+    /// writer: the draft it names is current and resolvable, and no dialog
+    /// would take its keys. Once admitted, its keys act on the text the
+    /// person saw; see `TerminalReplay::admit_draft_resolution`.
+    pub fn admit_draft_resolution(
+        &mut self,
         expected_fence: &SessionFence,
         expected_draft_revision: u64,
     ) -> Result<bool, SessionHostError> {
-        let ProviderEpoch::Running { replay, .. } = &self.current else {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
         };
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        Ok(replay.draft_resolution_admitted(expected_draft_revision))
+        Ok(replay.admit_draft_resolution(expected_draft_revision))
     }
 
     /// Observes whether the Host should wait for provider-event startup,

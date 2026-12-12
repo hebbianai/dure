@@ -26,6 +26,7 @@ import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNo
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
 import { agentRowPrompt } from "@/lib/spaces/unopenedAgentPresentation";
+import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { useStore } from "@/store";
 
 /** What the list knows about the row's place in it. */
@@ -79,6 +80,16 @@ export function useAgentProjectName(
 	);
 }
 
+/** The name of the account `agent` runs on; undefined for the provider's
+ * own login. */
+export function useAgentAccountName(
+	agent: Parameters<typeof agentAccountName>[0] | undefined,
+): string | undefined {
+	return useStore((state) =>
+		agent ? agentAccountName(agent, state.accounts) : undefined,
+	);
+}
+
 export function useAgentRowFacts(
 	agentId: string,
 	{ below, ...placement }: AgentRowPlacement,
@@ -88,6 +99,8 @@ export function useAgentRowFacts(
 	const runtime = useStore((state) => state.sessionAgentRuntimeState[sessionId]);
 	const promptActivity = useStore((state) => state.sessionActivity[sessionId]);
 	const continuesAtMs = useAgentAttention((state) => state.recoveryWaits[agentId]);
+	const heldReason = useAgentAttention((state) => state.recoveryHeld[agentId]);
+	const heldAccount = useAgentAccountName(agent);
 	const switchingAccount = useAgentAttention(
 		(state) => state.switchingAccount[agentId],
 	);
@@ -159,6 +172,8 @@ export function useAgentRowFacts(
 			: {}),
 		...(prompt ? { prompt } : {}),
 		...(continuesAtMs === undefined ? {} : { continuesAtMs }),
+		...(heldReason ? { heldReason } : {}),
+		...(heldAccount ? { heldAccount } : {}),
 		...(switchingAccount ? { switchingAccount } : {}),
 	};
 }

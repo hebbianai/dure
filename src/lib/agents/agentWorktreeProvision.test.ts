@@ -38,7 +38,7 @@ const plan = (over: Partial<WorktreePlan> = {}): WorktreePlan => ({
 
 const deps = (over: Partial<AgentWorktreeProvisionDeps> = {}): AgentWorktreeProvisionDeps =>
 	({
-		createWorktree: vi.fn().mockResolvedValue({ path: "/repo/.worktrees/x", branch: "x" }),
+		loadRepoBranchState: vi.fn().mockResolvedValue({ branches: [], worktrees: [] }),
 		provisionWorktree: vi
 			.fn()
 			.mockResolvedValue({ path: "/repo/.claude/worktrees/feature", branch: "feature" }),
@@ -48,7 +48,6 @@ const deps = (over: Partial<AgentWorktreeProvisionDeps> = {}): AgentWorktreeProv
 		sshExecOnce: vi
 			.fn()
 			.mockResolvedValue({ code: 0, stdout: "worktree-branch feature\n", stderr: "" }),
-		worktreeCommand: vi.fn().mockResolvedValue(["cmd", "/srv/repo/.worktrees/x", "x"]),
 		...over,
 	}) as unknown as AgentWorktreeProvisionDeps;
 
@@ -77,11 +76,10 @@ describe("provisionAgentWorktree", () => {
 					d,
 				),
 			).resolves.toEqual(provisionedWorktree);
-			expect(d.createWorktree).not.toHaveBeenCalled();
+			expect(d.loadRepoBranchState).not.toHaveBeenCalled();
 			expect(d.provisionWorktree).not.toHaveBeenCalled();
 			expect(d.provisionWorktreeCommand).not.toHaveBeenCalled();
 			expect(d.sshExecOnce).not.toHaveBeenCalled();
-			expect(d.worktreeCommand).not.toHaveBeenCalled();
 		},
 	);
 
@@ -166,5 +164,72 @@ describe("provisionAgentWorktree", () => {
 				d,
 			),
 		).rejects.toThrow("boom");
+	});
+
+	it.each([
+		{
+			label: "local",
+			project: local,
+			sshHosts: [],
+			provision: "provisionWorktree",
+		},
+		{
+			label: "SSH",
+			project: remote,
+			sshHosts: [host],
+			provision: "provisionWorktreeCommand",
+		},
+	] as const)(
+		"plans agent/<name> from the base ref when the $label caller names only the agent",
+		async ({ project, sshHosts, provision }) => {
+			const d = deps();
+			await provisionAgentWorktree(
+				{
+					project,
+					name: "fix",
+					useWorktree: true,
+					baseRef: "agent/source",
+					sshHosts,
+				},
+				d,
+			);
+			expect(d.loadRepoBranchState).toHaveBeenCalledWith(project, sshHosts);
+			expect(d[provision]).toHaveBeenCalledWith({
+				repo: project.path,
+				branch: "agent/fix",
+				worktreePath: `${project.path}/.worktrees/fix`,
+				action: "create-new-branch",
+				baseRef: "agent/source",
+				worktreeRoot: undefined,
+			});
+		},
+	);
+
+	it("refuses a name-based plan the planner blocks before touching Git", async () => {
+		const d = deps({
+			loadRepoBranchState: vi.fn().mockResolvedValue({
+				branches: [{ name: "agent/fix", checkedOutAt: "/repo" }],
+				worktrees: [{ path: "/repo", branch: "agent/fix", isMain: true }],
+			}),
+		});
+		await expect(
+			provisionAgentWorktree(
+				{ project: local, name: "fix", useWorktree: true, sshHosts: [] },
+				d,
+			),
+		).rejects.toThrow("agent/fix");
+		expect(d.provisionWorktree).not.toHaveBeenCalled();
+	});
+
+	it("refuses an SSH project whose host is gone before reading the repository", async () => {
+		const d = deps();
+		await expect(
+			provisionAgentWorktree(
+				{ project: remote, name: "fix", useWorktree: true, sshHosts: [] },
+				d,
+			),
+		).rejects.toThrow();
+		expect(d.loadRepoBranchState).not.toHaveBeenCalled();
+		expect(d.provisionWorktreeCommand).not.toHaveBeenCalled();
 	});
 });

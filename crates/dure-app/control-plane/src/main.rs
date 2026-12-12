@@ -304,7 +304,11 @@ async fn execute(command: Command) -> Result<(), dure_control_plane::ControlPlan
             }
             Err(error) => Err(error),
         },
-        Command::Serve(options, launch) => serve(options, launch).await,
+        Command::Serve(options, launch) => {
+            // Room for the phone hub's links, which this process may host.
+            dure_phone_hub::open_files::raise_at_startup();
+            serve(options, launch).await
+        }
     }
 }
 

@@ -678,9 +678,21 @@ function runE2eOnce(force = false) {
     };
 
     // worktree lifecycle on a throwaway repo
-    await step("create_worktree", () =>
-      git.createWorktree("/tmp/agent-ide-qa", "qa-agent"),
-    );
+    await step("provision_worktree", async () => {
+      const { provisionAgentWorktree } = await import("@/lib/agents/agentWorktreeProvision");
+      return provisionAgentWorktree({
+        project: {
+          id: "qa-worktree",
+          name: "agent-ide-qa",
+          path: "/tmp/agent-ide-qa",
+          kind: "local",
+          isRepo: true,
+        },
+        name: "qa-agent",
+        useWorktree: true,
+        sshHosts: [],
+      });
+    });
     await step("worktree_git_status", () =>
       git.gitStatus("/tmp/agent-ide-qa/.worktrees/qa-agent"),
     );

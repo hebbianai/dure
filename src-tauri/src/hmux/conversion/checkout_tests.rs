@@ -873,6 +873,7 @@ fn direct_launch_recipe(
 ) -> hmux_client::ManagedRehostSourceRecipe {
     let prepared = managed_launch::prepare_managed_create_request(ManagedCreateLaunch {
         replace_current: false,
+        account_moved: false,
         idempotency_key: conversion_replacement_idempotency_key(&request.conversion_id, 0),
         session_id: conversion_target_session_id(&request.source_session_id, request.target, 0),
         workspace_id: request.source_workspace_id.clone(),

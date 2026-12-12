@@ -29,6 +29,9 @@ use crate::claude_timeline_bridge::{ClaudeTimelineBridge, ClaudeTimelineBridgeEr
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::managed_conversation_identity::ProviderConversationObserver;
 
+mod predecessor_hosts;
+use predecessor_hosts::{PredecessorHosts, QueryProvenance};
+
 #[derive(Clone)]
 pub struct ClaudeConversationProcessBindingV1 {
     pub relay_capability: String,
@@ -58,6 +61,18 @@ pub struct ClaudeConversationAttachmentV1 {
     pub replacement_authority: Option<ClaudeDch1ProviderRetirementAuthority>,
     /// Told each Claude conversation the Query's timeline records.
     pub conversation_observer: Option<Arc<dyn ProviderConversationObserver>>,
+}
+
+impl ClaudeConversationAttachmentV1 {
+    /// A launch still holding its relay's unclaimed capability: the relay
+    /// accepts one host connection, and none took it yet.
+    fn provenance(&self) -> QueryProvenance {
+        if self.process.is_some() {
+            QueryProvenance::Unclaimed
+        } else {
+            QueryProvenance::MayBeBound
+        }
+    }
 }
 
 impl fmt::Debug for ClaudeConversationAttachmentV1 {
@@ -285,6 +300,8 @@ struct ConversationRoute<S>
 where
     S: AgentTimelineStore + 'static,
 {
+    /// The host that runs this route's Query.
+    host: ConnectedClaudeSdkHost,
     bridge: Arc<ClaudeTimelineBridge<S, ClaudeDch1Client>>,
     interaction_session_id: AgentInteractionSessionIdV1,
     permission_mode: ProviderPermissionModeV1,
@@ -322,7 +339,9 @@ struct ConnectedClaudeSdkHost {
 
 /// One backend-owned Claude SDK host and one DCH1 connection shared by every
 /// attached Claude conversation. Per-interaction bridges hold no Node process
-/// or socket of their own.
+/// or socket of their own. Every new Query binds on the host this build
+/// launches; a host an earlier build left running keeps only the Queries it
+/// already runs, and is let go once it runs none.
 pub struct ClaudeConversationHost<S>
 where
     S: AgentTimelineStore + 'static,
@@ -331,6 +350,7 @@ where
     client: AsyncMutex<Option<ConnectedClaudeSdkHost>>,
     client_attach_count: AtomicU32,
     client_generation: String,
+    predecessors: AsyncMutex<PredecessorHosts>,
     routes: Arc<RwLock<RouteMap<S>>>,
     runtime_registry: Arc<AgentConversationRuntimeRegistry>,
     service: Arc<AgentConversationService<S>>,
@@ -358,6 +378,7 @@ where
             client: AsyncMutex::new(None),
             client_attach_count: AtomicU32::new(0),
             client_generation,
+            predecessors: AsyncMutex::new(PredecessorHosts::default()),
             routes: Arc::new(RwLock::new(BTreeMap::new())),
             runtime_registry,
             service,
@@ -386,21 +407,14 @@ where
         identity: &ClaudeDch1QueryIdentity,
         host_identity: &ClaudeDch1HostIdentity,
     ) -> Result<bool, ClaudeConversationHostErrorV1> {
-        let client = {
-            let mut client = self.client.lock().await;
-            let Some(connected) = client.as_ref() else {
-                return Ok(false);
-            };
-            if connected.host_identity != *host_identity {
-                return Ok(false);
-            }
-            if !self.connected_host_is_live(connected)? {
-                *client = None;
-                drop(client);
-                self.retire_routes().await?;
-                return Ok(false);
-            }
-            connected.client.clone()
+        let Some(client) = self
+            .connected_hosts()
+            .await?
+            .into_iter()
+            .find(|connected| connected.host_identity == *host_identity)
+            .map(|connected| connected.client)
+        else {
+            return Ok(false);
         };
         let Some(route) = self.routes.read().await.get(identity).cloned() else {
             return Ok(false);
@@ -425,15 +439,16 @@ where
         Ok(false)
     }
 
-    /// Whether the host runs this exact Query, whichever controller bound it.
+    /// Whether a host runs this exact Query, whichever controller bound it.
     /// A restarted control plane has no route for the Queries its predecessor
-    /// bound, and the host keeps them running after that controller exits.
-    /// An unreachable host is an error, never proof that the Query ended.
+    /// bound, and the host keeps them running after that controller exits,
+    /// also when it was another build's. An unreachable host is an error,
+    /// never proof that the Query ended.
     pub(crate) async fn hosts_live_query(
         &self,
         identity: &ClaudeDch1QueryIdentity,
     ) -> Result<bool, ClaudeConversationHostErrorV1> {
-        let (client, _) = self.ensure_client().await?;
+        let client = self.host_running(identity).await?.client;
         let snapshot = client
             .request("snapshot", json!({}))
             .await
@@ -443,30 +458,26 @@ where
         Ok(listed_query(snapshot, identity)?.is_some_and(|query| query.is_live()))
     }
 
-    /// What the connected host reports one live Query doing, read without
-    /// starting a host. `None` when no live host is connected, it does not
-    /// list the Query, or the Query is neither running nor waiting for input.
+    /// What a connected host reports one live Query doing, read without
+    /// starting a host. `None` when no connected host lists the Query, or the
+    /// Query is neither running nor waiting for input.
     pub(crate) async fn query_activity(
         &self,
         identity: &ClaudeDch1QueryIdentity,
     ) -> Result<Option<AgentActivityEvidence>, ClaudeConversationHostErrorV1> {
-        let client = {
-            let client = self.client.lock().await;
-            let Some(connected) = client.as_ref() else {
-                return Ok(None);
-            };
-            if !self.connected_host_is_live(connected)? {
-                return Ok(None);
+        for connected in self.connected_hosts().await? {
+            let snapshot = connected
+                .client
+                .request("snapshot", json!({}))
+                .await
+                .map_err(|error| {
+                    ClaudeConversationHostErrorV1::new(format!("snapshot_{}", error.reason()))
+                })?;
+            if let Some(activity) = query_activity_from_snapshot(snapshot, identity)? {
+                return Ok(Some(activity));
             }
-            connected.client.clone()
-        };
-        let snapshot = client
-            .request("snapshot", json!({}))
-            .await
-            .map_err(|error| {
-                ClaudeConversationHostErrorV1::new(format!("snapshot_{}", error.reason()))
-            })?;
-        query_activity_from_snapshot(snapshot, identity)
+        }
+        Ok(None)
     }
 
     pub async fn attach(
@@ -513,10 +524,11 @@ where
         self.runtime_registry
             .preflight(&attachment.binding)
             .map_err(registry_error)?;
-        let (client, host_process_id) = self.ensure_client().await?;
+        let host = self.host_for(&identity, attachment.provenance()).await?;
 
         let existing_route = self.routes.read().await.get(&identity).cloned();
         if let Some(route) = existing_route {
+            let client = route.host.client.clone();
             if route.interaction_session_id != attachment.binding.interaction_session_id
                 || route.permission_mode != attachment.permission_mode
                 || route.model != attachment.model
@@ -562,12 +574,13 @@ where
             self.retire_route_if_exited(&identity, &route).await;
             return Ok(ClaudeConversationAttachmentReceiptV1 {
                 binding,
-                host_process_id,
+                host_process_id: route.host.process_id,
                 host_identity,
                 identity,
             });
         }
 
+        let client = host.client.clone();
         let bridge = Arc::new(
             ClaudeTimelineBridge::new(
                 Arc::clone(&self.service),
@@ -580,6 +593,7 @@ where
             .with_conversation_observer(attachment.conversation_observer.clone()),
         );
         let route = Arc::new(ConversationRoute {
+            host: host.clone(),
             bridge: Arc::clone(&bridge),
             interaction_session_id: attachment.binding.interaction_session_id.clone(),
             permission_mode: attachment.permission_mode.clone(),
@@ -692,7 +706,7 @@ where
         self.retire_route_if_exited(&identity, &route).await;
         Ok(ClaudeConversationAttachmentReceiptV1 {
             binding,
-            host_process_id,
+            host_process_id: host.process_id,
             host_identity: bound_host_identity,
             identity,
         })
@@ -929,7 +943,7 @@ where
         {
             return Err(ClaudeConversationHostErrorV1::new("identity_conflict"));
         }
-        let (client, _) = self.ensure_client().await?;
+        let client = self.host_running(identity).await?.client;
         let authority = match self
             .retire_connected_query(
                 &client,
@@ -976,7 +990,7 @@ where
         {
             return Err(ClaudeConversationHostErrorV1::new("identity_conflict"));
         }
-        let (client, _) = self.ensure_client().await?;
+        let client = self.host_running(identity).await?.client;
         let authority = match self
             .retire_connected_query(
                 &client,
@@ -1093,7 +1107,7 @@ where
         authority
             .validate()
             .map_err(|_| ClaudeConversationHostErrorV1::new("retirement_authority_invalid"))?;
-        let (client, _) = self.ensure_client().await?;
+        let client = self.ensure_client().await?.client;
         let value = client
             .request(
                 "release_query_retirement",
@@ -1132,7 +1146,7 @@ where
                 "retirement_authority_invalid",
             ));
         }
-        let (client, _) = self.ensure_client().await?;
+        let client = self.ensure_client().await?.client;
         let value = client
             .request(
                 "confirm_query_retirement_release",
@@ -1163,13 +1177,15 @@ where
         Ok(())
     }
 
+    /// Commits a replacement on the host that runs its target, which an
+    /// earlier build may have bound on its own host before an update.
     pub async fn commit_replacement(
         &self,
         authority: &ClaudeDch1ProviderRetirementAuthority,
         target: &ClaudeDch1QueryIdentity,
     ) -> Result<ClaudeDch1ProviderRetirementAuthority, ClaudeConversationHostErrorV1> {
         let _attach_guard = self.attach_lock.lock().await;
-        let (client, _) = self.ensure_client().await?;
+        let client = self.host_running(target).await?.client;
         let value = client
             .request(
                 "commit_query_replacement",
@@ -1203,20 +1219,16 @@ where
         target: &ClaudeDch1QueryIdentity,
     ) -> Result<ClaudeDch1ProviderRetirementAuthority, ClaudeConversationHostErrorV1> {
         let _attach_guard = self.attach_lock.lock().await;
-        let (client, _) = self.ensure_client().await?;
+        let client = self.ensure_client().await?.client;
         retarget_retirement(&client, authority, target).await
     }
 
-    async fn ensure_client(
-        &self,
-    ) -> Result<(ClaudeDch1Client, u32), ClaudeConversationHostErrorV1> {
+    /// This build's host, launched or adopted from this build's previous
+    /// controller as needed.
+    async fn ensure_client(&self) -> Result<ConnectedClaudeSdkHost, ClaudeConversationHostErrorV1> {
         let mut client = self.client.lock().await;
-        if let Some(connected) = client.as_ref() {
-            if self.connected_host_is_live(connected)? {
-                return Ok((connected.client.clone(), connected.process_id));
-            }
-            *client = None;
-            self.retire_routes().await?;
+        if let Some(connected) = self.live_current_host(&mut client).await? {
+            return Ok(connected);
         }
         let lease = self
             .supervisor
@@ -1237,8 +1249,21 @@ where
                 // about an existing Query; it cannot authorize retiring it.
                 ClaudeConversationHostErrorV1::attach_unknown(format!("connect_{}", error.reason()))
             })?;
+        let connected = self.route_host_events(attached, host_process_id)?;
+        self.client_attach_count.fetch_add(1, Ordering::SeqCst);
+        *client = Some(connected.clone());
+        Ok(connected)
+    }
+
+    /// Takes a fresh controller connection into service: the host's events
+    /// reach this controller's routes from now on.
+    fn route_host_events(
+        &self,
+        attached: AttachedClaudeDch1Client,
+        process_id: u32,
+    ) -> Result<ConnectedClaudeSdkHost, ClaudeConversationHostErrorV1> {
         let AttachedClaudeDch1Client {
-            client: connected,
+            client,
             snapshot,
             events,
             terminal: _,
@@ -1250,13 +1275,37 @@ where
             Arc::downgrade(&self.service),
             events,
         );
-        self.client_attach_count.fetch_add(1, Ordering::SeqCst);
-        *client = Some(ConnectedClaudeSdkHost {
-            client: connected.clone(),
+        Ok(ConnectedClaudeSdkHost {
+            client,
             host_identity,
-            process_id: host_process_id,
-        });
-        Ok((connected, host_process_id))
+            process_id,
+        })
+    }
+
+    /// This build's host when it is connected and live, without launching
+    /// one.
+    async fn connected_current_host(
+        &self,
+    ) -> Result<Option<ConnectedClaudeSdkHost>, ClaudeConversationHostErrorV1> {
+        self.live_current_host(&mut *self.client.lock().await).await
+    }
+
+    /// The connected host of this build while it lives. One found gone is
+    /// forgotten and takes its routes with it.
+    async fn live_current_host(
+        &self,
+        client: &mut Option<ConnectedClaudeSdkHost>,
+    ) -> Result<Option<ConnectedClaudeSdkHost>, ClaudeConversationHostErrorV1> {
+        let Some(connected) = client.as_ref() else {
+            return Ok(None);
+        };
+        if self.connected_host_is_live(connected)? {
+            return Ok(Some(connected.clone()));
+        }
+        let host_identity = connected.host_identity.clone();
+        *client = None;
+        self.retire_routes(&host_identity).await?;
+        Ok(None)
     }
 
     fn connected_host_is_live(
@@ -1280,9 +1329,20 @@ where
             })
     }
 
-    async fn retire_routes(&self) -> Result<(), ClaudeConversationHostErrorV1> {
-        let routes = std::mem::take(&mut *self.routes.write().await);
-        for (identity, route) in routes {
+    /// Retires the routes of one host that is gone or let go.
+    async fn retire_routes(
+        &self,
+        host: &ClaudeDch1HostIdentity,
+    ) -> Result<(), ClaudeConversationHostErrorV1> {
+        let retired = {
+            let mut routes = self.routes.write().await;
+            let (retired, kept): (RouteMap<S>, RouteMap<S>) = std::mem::take(&mut *routes)
+                .into_iter()
+                .partition(|(_, route)| route.host.host_identity == *host);
+            *routes = kept;
+            retired
+        };
+        for (identity, route) in retired {
             self.runtime_registry
                 .retire(
                     &route.interaction_session_id,

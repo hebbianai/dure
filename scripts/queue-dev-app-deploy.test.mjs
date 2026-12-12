@@ -653,11 +653,10 @@ function installParentSourceFixture(upstream) {
 function installHmuxBuildIdentityFixture(upstream) {
   for (const [relativePath, contents] of [
     ["hmux/Cargo.toml", '[workspace.package]\nversion = "0.1.4"\n'],
-    ["hmux/fixture-source.rs", "pub const FIXTURE: &str = \"hmux\";\n"],
-    [
-      "crates/hebbian-process-sampler/fixture-source.rs",
-      "pub const FIXTURE: &str = \"sampler\";\n",
-    ],
+    ...HMUX_DEV_RUNTIME_INPUTS.filter((input) => input.recursive).map((input) => [
+      `${input.path}/fixture-source.rs`,
+      `pub const FIXTURE: &str = ${JSON.stringify(input.path)};\n`,
+    ]),
     [
       "scripts/run-with-build-storage.mjs",
       `import { spawnSync } from "node:child_process";

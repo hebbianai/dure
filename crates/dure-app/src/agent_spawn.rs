@@ -6,10 +6,7 @@ mod launch_selection;
 mod worktree;
 pub use launch_selection::{AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1};
 use worktree::validate_worktree;
-pub use worktree::{
-    AgentSpawnBranchModeV1, AgentSpawnWorktreePolicyV1, sanitize_worktree_segment,
-    worktree_directory_name,
-};
+pub use worktree::{AgentSpawnBranchModeV1, AgentSpawnWorktreePolicyV1, worktree_directory_name};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
@@ -372,6 +369,16 @@ pub struct AgentSpawnPreviewRequestV1 {
     pub parent_agent: Option<AgentSpawnParentAgentV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_delivery: Option<AgentSpawnSendDeliveryV1>,
+}
+
+impl AgentSpawnPreviewRequestV1 {
+    /// The Agent starts on an existing conversation, on an account somebody
+    /// chose for it. The provider's default login is nobody's choice: it is
+    /// whichever login the provider has now.
+    pub fn resumes_on_chosen_account(&self) -> bool {
+        self.provider_conversation_ref.as_option().is_some()
+            && self.execution_profile.reference_id().is_some()
+    }
 }
 
 /// Caller-owned preview intent. An omitted permission override inherits from
@@ -2095,6 +2102,26 @@ mod tests {
 
     mod checkout_registration_tests;
     mod destination_tests;
+
+    #[test]
+    fn only_an_account_somebody_named_moves_a_resumed_conversation() {
+        let named = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "work".into(),
+            credential_generation: None,
+        };
+        let existing =
+            AgentProviderConversationPlanV1::from_option(Some("conversation-1".into())).unwrap();
+        for (conversation, profile, expected) in [
+            (existing.clone(), named.clone(), true),
+            (existing, AgentExecutionProfileV1::ProviderDefault, false),
+            (AgentProviderConversationPlanV1::fresh(), named, false),
+        ] {
+            let mut request = draft().request;
+            request.provider_conversation_ref = conversation;
+            request.execution_profile = profile;
+            assert_eq!(request.resumes_on_chosen_account(), expected, "{request:?}");
+        }
+    }
 
     fn draft() -> AgentSpawnPlanDraftV1 {
         AgentSpawnPlanDraftV1 {

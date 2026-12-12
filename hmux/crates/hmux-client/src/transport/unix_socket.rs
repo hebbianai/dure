@@ -11,8 +11,10 @@
 
 use super::AttachedTransport;
 use crate::error::ClientError;
-use hmux_local_platform::local_peer_identity::verify_pathname_socket_same_user;
-use hmux_local_platform::peer_attestation::SessionScope;
+use hmux_local_platform::local_peer_identity::{
+    PeerIdentityError, verify_pathname_socket_listener, verify_pathname_socket_same_user,
+};
+use hmux_local_platform::peer_attestation::{PeerAttestation, SessionScope};
 use hmux_local_platform::transport::fd::{
     FdFrameReader, SocketInterrupt, UnixSocketFrameWriter, wait_until_writable,
 };
@@ -35,6 +37,13 @@ fn connect_error(source: io::Error) -> ClientError {
             operation: CONNECT_OPERATION,
             source,
         },
+    }
+}
+
+fn peer_identity_refused(source: PeerIdentityError) -> ClientError {
+    ClientError::Transport {
+        code: "hmux_peer_identity_refused",
+        message: source.to_string(),
     }
 }
 
@@ -128,10 +137,7 @@ impl UnixSocketDialer {
     ) -> Result<AttachedTransport, ClientError> {
         let stream = connect_before(address, deadline)?;
         let credential =
-            verify_pathname_socket_same_user(&stream).map_err(|source| ClientError::Transport {
-                code: "hmux_peer_identity_refused",
-                message: source.to_string(),
-            })?;
+            verify_pathname_socket_same_user(&stream).map_err(peer_identity_refused)?;
 
         let writer_half = stream.try_clone().map_err(|source| ClientError::Io {
             operation: "clone Hmux writer stream",
@@ -149,6 +155,27 @@ impl UnixSocketDialer {
             // thread blocked on any duplicate, which is two fewer descriptors
             // and one fewer pollfd on every read of every local attach.
             Arc::new(SocketInterrupt::new(interrupt_half)),
+            credential.bind_to_session(scope),
+        ))
+    }
+
+    /// Dials a Host that need not reply and attests the listener itself.
+    ///
+    /// No frame crosses this connection, so nothing the peer says can vouch
+    /// for it. The witness rests on the kernel naming `listener_process_id` as
+    /// the process serving `address`: a same-user process that replaced the
+    /// socket file answers the dial too, but cannot lend the Host its
+    /// colocation.
+    pub(crate) fn attest_listener_before(
+        address: &Path,
+        scope: SessionScope,
+        listener_process_id: u32,
+        deadline: Option<Instant>,
+    ) -> Result<PeerAttestation, ClientError> {
+        let stream = connect_before(address, deadline)?;
+        let credential = verify_pathname_socket_listener(&stream, listener_process_id)
+            .map_err(peer_identity_refused)?;
+        Ok(PeerAttestation::ColocatedSameUser(
             credential.bind_to_session(scope),
         ))
     }
@@ -189,6 +216,30 @@ mod tests {
         let other = SessionScope::new("workspace-1", "session-2", "host-1");
 
         assert!(transport.attestation.witness_for(&other).is_err());
+    }
+
+    /// A listener that never accepts still yields a witness, but only when the
+    /// kernel names the expected process as that listener.
+    #[test]
+    fn a_listener_witness_requires_the_expected_listener_process() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("host.sock");
+        let _listener = UnixListener::bind(&path).unwrap();
+        let deadline = Some(Instant::now() + Duration::from_secs(1));
+
+        let attestation =
+            UnixSocketDialer::attest_listener_before(&path, scope(), std::process::id(), deadline)
+                .unwrap();
+        let refused = UnixSocketDialer::attest_listener_before(
+            &path,
+            scope(),
+            std::process::id() + 1,
+            deadline,
+        )
+        .unwrap_err();
+
+        assert!(attestation.witness_for(&scope()).is_ok());
+        assert_eq!(refused.code(), "hmux_peer_identity_refused");
     }
 
     /// The compatibility contract this whole split exists to preserve.

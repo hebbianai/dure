@@ -68,11 +68,57 @@ pub(super) fn report_sign_in_gate(hmux: &RealHmux, source: &WorkflowSessionGener
     );
 }
 
-/// What a report says about its attention beyond activity and attention.
+/// Report what the managed Claude hook reports at a permission prompt in
+/// `conversation`: waiting for a person to answer `request`.
+pub(super) fn report_approval(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    conversation: &str,
+    request: hmux_client::AgentApprovalRequest,
+) {
+    report_state(
+        hmux,
+        source,
+        hmux_client::AgentRuntimeActivity::Waiting,
+        hmux_client::AgentRuntimeAttention::ApprovalRequired,
+        false,
+        Some(conversation),
+        Detail {
+            approval_request: Some(request),
+            ..Detail::default()
+        },
+    );
+}
+
+/// Report what the managed Claude hook reports for background work alone:
+/// a subagent's tool call (`working`), or a stop that leaves tasks running
+/// (`waiting`).
+pub(super) fn report_background_work(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    activity: hmux_client::AgentRuntimeActivity,
+) {
+    report_state(
+        hmux,
+        source,
+        activity,
+        hmux_client::AgentRuntimeAttention::None,
+        false,
+        None,
+        Detail {
+            background_work: true,
+            ..Detail::default()
+        },
+    );
+}
+
+/// What a report says beyond activity and attention.
 #[derive(Default)]
 struct Detail {
     turn_failure: Option<hmux_client::AgentTurnFailure>,
     startup_gate: Option<hmux_client::AgentStartupGate>,
+    approval_request: Option<hmux_client::AgentApprovalRequest>,
+    background_work: bool,
 }
 
 fn report_state(
@@ -85,6 +131,8 @@ fn report_state(
     Detail {
         turn_failure,
         startup_gate,
+        approval_request,
+        background_work,
     }: Detail,
 ) {
     let fence = hmux_client::SessionFence {
@@ -104,7 +152,7 @@ fn report_state(
     .report_agent_state_for_fence(
         hmux_client::ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
         hmux_client::AgentStateReport {
-            approval_request: None,
+            approval_request,
             progress: None,
             identity_only: false,
             activity,
@@ -122,7 +170,7 @@ fn report_state(
                 }
             }),
             expected_observation: None,
-            background_work: false,
+            background_work,
             startup_gate,
             turn_failure,
             resolved_startup_gate: None,

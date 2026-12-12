@@ -215,6 +215,17 @@ function followMessage(
  * by a page that has since reloaded is refused. Asked once per page. */
 let followPage: Promise<number> | undefined;
 
+/** This page's generation, as the app's one page registry has it: a follow or
+ * a watch started by a page that has since reloaded is refused. Asked once
+ * per page. */
+export function pageGeneration(): Promise<number> {
+	followPage ??= invoke<number>("transcript_follow_page").catch((error) => {
+		followPage = undefined;
+		throw error;
+	});
+	return followPage;
+}
+
 /** Follows the provider's transcript file for this page (see
  * `follow_provider_conversation_transcript`): `onMessage` hears each change
  * until the follow ends. Resolves to the function that ends it; rejects with
@@ -224,11 +235,7 @@ export async function followProviderConversationTranscript(
 	conversationId: string,
 	onMessage: (message: ProviderTranscriptFollowMessage) => void,
 ): Promise<() => void> {
-	followPage ??= invoke<number>("transcript_follow_page").catch((error) => {
-		followPage = undefined;
-		throw error;
-	});
-	const page = await followPage;
+	const page = await pageGeneration();
 	let open = true;
 	const channel = new Channel<unknown>();
 	channel.onmessage = (value) => {
@@ -250,8 +257,8 @@ export async function followProviderConversationTranscript(
 
 export type BackgroundWorkKind = "subagent" | "workflow" | "shell" | "monitor";
 
-/** One running piece of an agent's background work, as the desktop read it
- * from the provider's records behind the Host's facts. */
+/** One piece of an agent's background work, as the desktop read it from the
+ * provider's records behind the Host's facts. */
 export interface BackgroundWorkItem {
 	id: string;
 	kind: BackgroundWorkKind;
@@ -260,10 +267,18 @@ export interface BackgroundWorkItem {
 	startedUnixMs: number;
 	steps?: { done: number; total: number } | null;
 	tokens?: number | null;
+	/** When a running item last wrote to its own records; absent when they
+	 *  say nothing about it (a shell). */
+	lastActivityUnixMs?: number;
+	/** How and when it ended; absent while it runs. */
+	end?: {
+		outcome: "completed" | "failed" | "stopped";
+		endedUnixMs: number;
+	};
 }
 
 export interface BackgroundWorkList {
-	/** Newest first, at most 64. */
+	/** The running items, newest first, at most 64. */
 	items: BackgroundWorkItem[];
 	/** Every running item, including those cut from `items`. */
 	counts: {
@@ -273,6 +288,10 @@ export interface BackgroundWorkList {
 		monitors: number;
 	};
 	truncated: boolean;
+	/** Items that ended since the earliest running one started, the most
+	 *  recently ended first, at most 64 (`BackgroundWorkList::beside_running`).
+	 *  Absent when none has, and while nothing runs. */
+	ended?: BackgroundWorkItem[];
 }
 
 export const readAgentBackgroundWork = (

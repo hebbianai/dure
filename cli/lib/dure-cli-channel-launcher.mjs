@@ -661,6 +661,7 @@ export {
   buildSequence,
   parseMetadata,
   resolveChannelCommand,
+  validAppIdentity,
   verificationCacheDirectory,
   writeArtifactManifest,
 };

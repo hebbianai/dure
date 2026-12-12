@@ -1,0 +1,952 @@
+//! What a window reads of an organization (contract D0 8.3): the
+//! conversations the person may read, and the messages of a conversation or
+//! of a thread, each checked before anything of it is shown.
+//!
+//! What a conversation is, its kind, visibility and parties, is the host's
+//! word, kept from what the host listed. A message's signature binds where
+//! its author wrote it, so that word cannot make a message show in another
+//! place: a host that misstates it only keeps messages from showing.
+
+use std::collections::HashMap;
+
+use dure_team::conversation::{check_called, Conversation, Message, Range};
+use dure_team::host::{
+    Answer, ChannelMember, ChannelMembersPage, Event, Listed, MessagePage, Query, MAX_PAGE_ITEMS,
+};
+use dure_team::id::{Action, PrincipalId, ResourceId};
+use dure_team::resource::ResourceRef;
+
+use dure_team::identity::Use;
+
+use super::client::{Answered, ClientError, DeviceClient, Failed};
+use super::held::{Asked, Page, Span};
+use super::lock;
+use super::messages::{Checked, Shown};
+use super::record::Kept;
+use super::watch::WatchStop;
+
+/// The most conversations the app keeps the host's word on, for each
+/// organization. Past it, one it kept goes for each it learns.
+const MAX_CONVERSATIONS: usize = 4096;
+
+/// What the host lists the conversations with, and the features asked.
+const READ: &str = "conversations.read.v1";
+const THREADS: &str = "threads.v1";
+const SIGNATURES: &str = "signatures.v1";
+/// What the host says who is in a conversation with.
+const MEMBERS: &str = "conversations.members.v1";
+
+/// The conversations the app knows, for each organization by record id.
+pub(super) type Conversations = HashMap<String, Known>;
+
+/// The conversations of one organization, each with when it was last used:
+/// past the bound, the one used longest ago goes.
+#[derive(Debug, Default)]
+pub(super) struct Known {
+    places: HashMap<ResourceId, (Conversation, u64)>,
+    clock: u64,
+}
+
+impl Known {
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    fn get(&mut self, id: &ResourceId) -> Option<Conversation> {
+        let now = self.tick();
+        let (conversation, used) = self.places.get_mut(id)?;
+        *used = now;
+        Some(conversation.clone())
+    }
+
+    fn len(&self) -> usize {
+        self.places.len()
+    }
+}
+
+/// A page of the conversations the person may read.
+#[derive(Debug, PartialEq)]
+pub struct ConversationsRead {
+    pub items: Vec<Listed>,
+    pub next: Option<ResourceId>,
+    /// Items past what the page may hold, not kept.
+    pub dropped: usize,
+    /// A conversation this app holds was listed as another place: its kind,
+    /// visibility or parties changed. The app keeps what it held.
+    pub conflict: bool,
+}
+
+/// A watch page's events, as the person may see them, in their order.
+#[derive(Debug, PartialEq)]
+pub struct EventsShown {
+    pub events: Vec<ShownEvent>,
+    /// How many message events were not shown.
+    pub dropped: usize,
+    /// The host shows another membership than the log this app follows.
+    pub membership_conflict: bool,
+    /// The host told of a conversation the app holds as another place: its
+    /// kind, visibility or parties changed. The event was dropped, and the
+    /// app keeps what it held.
+    pub place_conflict: bool,
+    /// This app's own memory of what it verified does not hold.
+    pub memory_broken: bool,
+    /// Not every message could be checked: the window reads again.
+    pub incomplete: bool,
+    /// The most telling of what the host's counts said, when the app asked
+    /// the host anything to check them.
+    pub key_use: Option<Use>,
+}
+
+/// One event a watch page may show.
+#[derive(Debug, PartialEq)]
+pub enum ShownEvent {
+    /// A message posted, edited or deleted, as checked, in the place it was
+    /// checked in. A reply comes with the message its thread was checked
+    /// under, as that is checked: the window draws it there.
+    Message {
+        change: Change,
+        shown: Shown,
+        place: Conversation,
+        root: Option<Box<RootShown>>,
+    },
+    /// Any other, as the core reads it: a conversation, reactions, a purge,
+    /// someone entering or leaving, or one this build does not know.
+    Other(Event),
+}
+
+/// What happened to a message, as it reads now.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Change {
+    Posted,
+    Edited,
+    Deleted,
+}
+
+impl Change {
+    /// What a message as checked says of itself: a signed one by what its
+    /// author signed.
+    fn of(message: &Message) -> Self {
+        if message.deleted_at_ms.is_some() {
+            Self::Deleted
+        } else if message.edited_at_ms.is_some() {
+            Self::Edited
+        } else {
+            Self::Posted
+        }
+    }
+}
+
+/// The message a verdict shows.
+fn shown_message(shown: &Shown) -> &Message {
+    match shown {
+        Shown::Signed { message, .. } | Shown::Agent { message } | Shown::Removed { message } => {
+            message
+        }
+    }
+}
+
+/// A page of messages, as the person may see it.
+#[derive(Debug, PartialEq)]
+pub struct MessagesRead {
+    /// The conversation as this app checked the page in it: its place.
+    pub place: Conversation,
+    /// For a thread: the message its replies were checked under, as it is
+    /// checked itself. A window draws the replies under this one.
+    pub root: Option<RootShown>,
+    pub checked: Checked,
+    /// More messages lie beyond the page, in the direction asked.
+    pub more: bool,
+    /// For a thread: whether the person follows it.
+    pub following: Option<bool>,
+}
+
+/// The message a thread's replies were checked under.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RootShown {
+    /// Checked as a message of the timeline: a person's signed, an agent's,
+    /// or one the host says was removed, which names no one.
+    Checked(Box<Shown>),
+    /// It does not verify, or the memory does not let it show: its replies
+    /// are their authors', and it shows only as whose message it was, and
+    /// where.
+    Unverified { seq: u64, author: PrincipalId },
+}
+
+impl RootShown {
+    /// `root` as its verdict as a timeline message lets it show: checked,
+    /// or only as whose message it was, and where.
+    pub(super) fn of(verdict: Option<Shown>, root: &Message) -> Self {
+        match verdict {
+            Some(shown) => Self::Checked(Box::new(shown)),
+            None => Self::Unverified {
+                seq: root.seq,
+                author: root.author.clone(),
+            },
+        }
+    }
+}
+
+impl DeviceClient {
+    /// The conversations the person may read, after `after`, as the host
+    /// lists them, at most `limit` and a page's worth. Each is kept, for the
+    /// messages read there, unless the app holds it as another place.
+    pub fn conversations(
+        &self,
+        kept: &Kept,
+        after: Option<ResourceId>,
+        limit: usize,
+    ) -> Result<Answered<ConversationsRead>, Failed> {
+        let query = Query::Conversations {
+            after,
+            limit: most(limit),
+        };
+        let answered = self.query::<Answer>(kept, &[READ], &query)?;
+        match answered.document {
+            Answer::Conversations {
+                mut items, next, ..
+            } => {
+                let dropped = cut(&mut items, limit, Keep::Oldest);
+                // The host's next is its last one: after a cut, the next page
+                // starts after the last one kept.
+                let next = match dropped {
+                    0 => next,
+                    _ => items.last().map(|listed| listed.conversation.id.clone()),
+                };
+                let conflict = !self
+                    .keep_conversations(kept, items.iter().map(|listed| &listed.conversation))?
+                    .is_empty();
+                Ok(Answered {
+                    document: ConversationsRead {
+                        items,
+                        next,
+                        dropped,
+                        conflict,
+                    },
+                    key_use: answered.key_use,
+                })
+            }
+            _ => Err(not_an_answer(answered.key_use)),
+        }
+    }
+
+    /// Who is in `conversation`, after `after`, as the host says: at most
+    /// `limit` and a page's worth, each with the roles of their own rows
+    /// there. That is the host's word, which nothing signs (D0 12). One the
+    /// app was not listed is not asked about.
+    pub fn channel_members(
+        &self,
+        kept: &Kept,
+        conversation: &ResourceId,
+        after: Option<PrincipalId>,
+        limit: usize,
+    ) -> Result<Answered<ChannelMembersPage>, Failed> {
+        self.conversation(kept, conversation)?;
+        let query = Query::ChannelMembers {
+            conversation: conversation.clone(),
+            after: after.clone(),
+            limit: most(limit),
+        };
+        let answered = self.query::<Answer>(kept, &[MEMBERS], &query)?;
+        match answered.document {
+            // A page that does not go on from where it was asked is no
+            // answer: a window that pages while `next` is set would ask for
+            // ever, or list someone twice.
+            Answer::ChannelMembers(page) if !goes_on(after.as_ref(), &page) => {
+                Err(not_an_answer(answered.key_use))
+            }
+            Answer::ChannelMembers(ChannelMembersPage { mut members, next }) => {
+                // After a cut, the next page starts after the last one kept.
+                let next = match cut(&mut members, limit, Keep::Oldest) {
+                    0 => next,
+                    _ => members.last().map(|member| member.principal.clone()),
+                };
+                Ok(Answered {
+                    document: ChannelMembersPage { members, next },
+                    key_use: answered.key_use,
+                })
+            }
+            _ => Err(not_an_answer(answered.key_use)),
+        }
+    }
+
+    /// The top-level messages of `conversation`, checked. One the app was
+    /// not listed is not read: the window lists the conversations first.
+    pub fn timeline(
+        &self,
+        kept: &Kept,
+        conversation: &ResourceId,
+        range: Range,
+        limit: usize,
+    ) -> Result<Answered<MessagesRead>, Failed> {
+        let place = self.conversation(kept, conversation)?;
+        // How far it had verified, before the host is asked.
+        let asked = Asked {
+            range,
+            recorded: self.verified_highest(kept, conversation.as_str())?,
+        };
+        let query = Query::Timeline {
+            conversation: conversation.clone(),
+            range,
+            limit: most(limit),
+        };
+        let page = self.messages(kept, &[READ, SIGNATURES], &query)?;
+        let said = page.key_use;
+        self.checked(kept, place, page, limit, Under::Top, asked)
+            .map_err(|failed| told_too(failed, said))
+    }
+
+    /// The replies to message `root` of `conversation`, each checked under
+    /// that message's name, and the message itself as it is checked: the
+    /// window draws the replies under it. Without a message there, no reply
+    /// is shown.
+    pub fn thread(
+        &self,
+        kept: &Kept,
+        conversation: &ResourceId,
+        root: u64,
+        range: Range,
+        limit: usize,
+    ) -> Result<Answered<MessagesRead>, Failed> {
+        let place = self.conversation(kept, conversation)?;
+        let asked = Asked {
+            range,
+            recorded: self.verified_highest(kept, conversation.as_str())?,
+        };
+        let query = Query::Thread {
+            conversation: conversation.clone(),
+            root,
+            range,
+            limit: most(limit),
+        };
+        let page = self.messages(kept, &[READ, THREADS, SIGNATURES], &query)?;
+        let said = page.key_use;
+        let (root, fetched) = self
+            .root(kept, &place, root)
+            .map_err(|failed| told_too(failed, said))?;
+        let said = most_telling(said, fetched);
+        let mut read = self
+            .checked(
+                kept,
+                place,
+                page,
+                limit,
+                Under::Thread(root.as_ref()),
+                asked,
+            )
+            .map_err(|failed| told_too(failed, said))?;
+        read.key_use = most_telling(read.key_use, Some(said));
+        Ok(read)
+    }
+
+    /// The conversation `id`, as the host listed it to this app. The app does
+    /// not search the host's list for one it was not shown: a window lists
+    /// the conversations, page by page, first.
+    pub(super) fn conversation(
+        &self,
+        kept: &Kept,
+        id: &ResourceId,
+    ) -> Result<Conversation, Failed> {
+        self.kept_conversation(kept, id)
+            .ok_or_else(|| ClientError::UnknownConversation.into())
+    }
+
+    /// Message `seq` of `conversation`, when it begins a thread there. With
+    /// what the host's count said, when it was asked.
+    ///
+    /// The replies are checked by its name, which no host can make another
+    /// message's for a reply's signature. Its number is the host's: so it is
+    /// returned to the window as checked, and the window draws the replies
+    /// under it, not under what it holds at that number.
+    pub(super) fn root(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        seq: u64,
+    ) -> Result<(Option<Message>, Option<Use>), Failed> {
+        let Some(before) = seq.checked_sub(1) else {
+            return Ok((None, None));
+        };
+        let query = Query::Timeline {
+            conversation: conversation.id.clone(),
+            range: Range::After(before),
+            limit: 1,
+        };
+        let page = self.messages(kept, &[READ, SIGNATURES], &query)?;
+        let key_use = page.key_use;
+        let candidate = page.document.messages.into_iter().next().filter(|message| {
+            message.seq == seq
+                && message.thread_root.is_none()
+                && message.conversation == conversation.id
+        });
+        Ok((candidate, Some(key_use)))
+    }
+
+    /// A watch page's events, each message checked as a page of its
+    /// conversation or thread is (D0 8.3, 9.3), and the rest as the core
+    /// reads them, in their order.
+    ///
+    /// - What the page says a conversation is, it is from then on, unless the
+    ///   app holds it as another place: that is a conflict.
+    /// - A message in a conversation the app was not listed is not shown, and
+    ///   the page is incomplete: the app looks for no conversation.
+    /// - A reply is checked under the message at its root's number, by that
+    ///   message's name.
+    /// - The log is read on at most once for the page.
+    /// - Once `stop` is set, nothing more is asked of the host.
+    ///
+    /// What is left unchecked is dropped, and the page is incomplete.
+    /// Whether a message was posted, edited or deleted is read from it as
+    /// checked, not from the host's word.
+    pub fn check_events(
+        &self,
+        kept: &Kept,
+        events: Vec<Event>,
+        stop: &WatchStop,
+    ) -> Result<EventsShown, Failed> {
+        self.check_watched(kept, events, stop, true)
+    }
+
+    /// As [`Self::check_events`], with whether events may have been missed
+    /// before this page (`gap`). With none missed, the watch delivered every
+    /// number since the last it delivered: the memory counts them as read.
+    pub fn check_watched(
+        &self,
+        kept: &Kept,
+        events: Vec<Event>,
+        stop: &WatchStop,
+        gap: bool,
+    ) -> Result<EventsShown, Failed> {
+        let conflicting = self.keep_conversations(
+            kept,
+            events.iter().filter_map(|event| match event {
+                Event::Conversation(conversation) => Some(conversation),
+                _ => None,
+            }),
+        )?;
+        // Which conversation events tell of another place than the app holds,
+        // in this process or in its memory: those reach no window.
+        let mut otherwise = Vec::new();
+        for event in &events {
+            if let Event::Conversation(conversation) = event {
+                let here = self
+                    .kept_conversation(kept, &conversation.id)
+                    .is_some_and(|held| !same_place(&held, conversation));
+                otherwise.push(here || self.place_differs(kept, conversation)?);
+            }
+        }
+        let mut otherwise = otherwise.into_iter();
+        let mut slots: Vec<Option<ShownEvent>> = Vec::with_capacity(events.len());
+        // The messages, by conversation and thread, each with its place.
+        let mut groups: Vec<Group> = Vec::new();
+        for (at, event) in events.into_iter().enumerate() {
+            // Only a new post tells a number the watch delivered.
+            let posted = matches!(event, Event::Posted(_));
+            let message = match event {
+                Event::Posted(message) | Event::Edited(message) | Event::Deleted(message) => {
+                    message
+                }
+                // A conversation told as another place than the app holds
+                // reaches no window.
+                Event::Conversation(conversation) => {
+                    if otherwise.next().unwrap_or(true) {
+                        slots.push(None);
+                    } else {
+                        slots.push(Some(ShownEvent::Other(Event::Conversation(conversation))));
+                    }
+                    continue;
+                }
+                other => {
+                    slots.push(Some(ShownEvent::Other(other)));
+                    continue;
+                }
+            };
+            slots.push(None);
+            let place = (message.conversation.clone(), message.thread_root);
+            let delivered = posted.then_some(message.seq);
+            match groups.iter_mut().find(|group| group.place == place) {
+                Some(group) => {
+                    group.delivered.extend(delivered);
+                    group.messages.push((at, message));
+                }
+                None => groups.push(Group {
+                    place,
+                    messages: vec![(at, message)],
+                    delivered: delivered.into_iter().collect(),
+                }),
+            }
+        }
+        let mut shown = EventsShown {
+            events: Vec::new(),
+            dropped: 0,
+            membership_conflict: false,
+            place_conflict: !conflicting.is_empty(),
+            memory_broken: false,
+            incomplete: false,
+            key_use: None,
+        };
+        let told = |failed: Failed, said: Option<Use>| match said {
+            Some(said) => told_too(failed, said),
+            None => failed,
+        };
+        let all: Vec<Message> = groups
+            .iter()
+            .flat_map(|group| group.messages.iter().map(|(_, message)| message.clone()))
+            .collect();
+        if !all.is_empty() && !stop.stopped() {
+            let (conflict, key_use) = self.read_on_for(kept, &all)?;
+            shown.membership_conflict |= conflict;
+            shown.key_use = heard(shown.key_use, key_use);
+        }
+        // What each conversation and thread's messages may show, before the
+        // memory has its say.
+        let mut judged: Vec<Judged> = Vec::new();
+        for Group {
+            place: (id, thread),
+            messages,
+            delivered,
+        } in groups
+        {
+            let (places, messages): (Vec<usize>, Vec<Message>) = messages.into_iter().unzip();
+            // Not one the app was listed: it gives up on it, and the window
+            // reads again.
+            let conversation = self.kept_conversation(kept, &id);
+            if conversation.is_none() {
+                shown.incomplete = true;
+            }
+            let root = match (&conversation, thread) {
+                (Some(_), Some(_)) if stop.stopped() => {
+                    shown.incomplete = true;
+                    None
+                }
+                (Some(conversation), Some(seq)) => {
+                    let (root, fetched) = self
+                        .root(kept, conversation, seq)
+                        .map_err(|failed| told(failed, shown.key_use))?;
+                    shown.key_use = heard(shown.key_use, fetched);
+                    root
+                }
+                _ => None,
+            };
+            // The root checked as a timeline message: the window is shown it
+            // as that, and draws the replies under it. The memory has its say
+            // on it with the rest of the page.
+            let root_verdicts = match (&conversation, &root) {
+                (Some(conversation), Some(root)) => {
+                    let (verdicts, conflict, key_use) = self
+                        .verdicts(kept, conversation, vec![root.clone()], None)
+                        .map_err(|failed| told(failed, shown.key_use))?;
+                    shown.membership_conflict |= conflict;
+                    shown.key_use = heard(shown.key_use, key_use);
+                    Some(verdicts)
+                }
+                _ => None,
+            };
+            // A reply with nothing at its root's number is out of place there,
+            // and not shown.
+            let verdicts = match &conversation {
+                Some(conversation) => self
+                    .judge(kept, conversation, messages, root.as_ref())
+                    .map_err(|failed| told(failed, shown.key_use))?,
+                None => messages.iter().map(|_| None).collect(),
+            };
+            judged.push(Judged {
+                conversation,
+                places,
+                verdicts,
+                root: root.zip(root_verdicts),
+                delivered,
+            });
+        }
+        // What the memory lets show, kept before anything of it is shown:
+        // one save for the page, roots and all.
+        let (known, unknown): (Vec<Judged>, Vec<Judged>) = judged
+            .into_iter()
+            .partition(|group| group.conversation.is_some());
+        let mut held_in = Vec::with_capacity(known.len());
+        let mut pages = Vec::with_capacity(known.len() * 2);
+        for Judged {
+            conversation,
+            places,
+            verdicts,
+            root,
+            delivered,
+        } in known
+        {
+            if let Some(conversation) = conversation {
+                let (root, root_verdicts) = root.unzip();
+                held_in.push((conversation, places, root, root_verdicts.is_some()));
+                pages.push((root_verdicts, verdicts, delivered));
+            }
+        }
+        // A root is fetched, not delivered: it reads nothing on. Messages
+        // left unchecked are a gap in what the watch delivered.
+        let gap = gap || shown.incomplete;
+        let remembered = self
+            .remembered_watched(
+                kept,
+                held_in
+                    .iter()
+                    .zip(pages)
+                    .flat_map(
+                        |((conversation, ..), (root_verdicts, verdicts, delivered))| {
+                            let root = root_verdicts.map(|verdicts| Page {
+                                conversation,
+                                verdicts,
+                                span: None,
+                                delivered: Vec::new(),
+                            });
+                            root.into_iter().chain([Page {
+                                conversation,
+                                verdicts,
+                                span: None,
+                                delivered,
+                            }])
+                        },
+                    )
+                    .collect(),
+                Some(gap),
+            )
+            .map_err(|failed| told(failed, shown.key_use))?;
+        shown.place_conflict |= remembered.place_conflict;
+        shown.memory_broken |= remembered.broken;
+        let mut remembered = remembered.pages.into_iter();
+        for (conversation, places, root, checked_root) in held_in {
+            let root_verdict = if checked_root {
+                remembered
+                    .next()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .next()
+                    .flatten()
+            } else {
+                None
+            };
+            let root = root.map(|root| Box::new(RootShown::of(root_verdict, &root)));
+            let verdicts = remembered.next().unwrap_or_default();
+            for (at, verdict) in places.into_iter().zip(verdicts) {
+                match verdict {
+                    Some(message) => {
+                        slots[at] = Some(ShownEvent::Message {
+                            change: Change::of(shown_message(&message)),
+                            shown: message,
+                            place: conversation.clone(),
+                            root: root.clone(),
+                        })
+                    }
+                    None => shown.dropped += 1,
+                }
+            }
+        }
+        for group in unknown {
+            shown.dropped += group.places.len();
+        }
+        shown.events = slots.into_iter().flatten().collect();
+        Ok(shown)
+    }
+
+    /// What the person may do on `resource`, as the host says.
+    pub fn granted(
+        &self,
+        kept: &Kept,
+        resource: ResourceRef,
+    ) -> Result<Answered<Vec<Action>>, Failed> {
+        let answered = self.query::<Answer>(kept, &[], &Query::Granted { resource })?;
+        match answered.document {
+            Answer::Granted(actions) => Ok(Answered {
+                document: actions,
+                key_use: answered.key_use,
+            }),
+            _ => Err(not_an_answer(answered.key_use)),
+        }
+    }
+
+    /// The messages the host answers a timeline or thread `query` with.
+    pub(super) fn messages_page(
+        &self,
+        kept: &Kept,
+        query: &Query,
+    ) -> Result<Answered<Vec<Message>>, Failed> {
+        let requires: &[&str] = match query {
+            Query::Thread { .. } => &[READ, THREADS, SIGNATURES],
+            _ => &[READ, SIGNATURES],
+        };
+        let page = self.messages(kept, requires, query)?;
+        Ok(Answered {
+            document: page.document.messages,
+            key_use: page.key_use,
+        })
+    }
+
+    /// A page of messages the host answers `query` with.
+    fn messages(
+        &self,
+        kept: &Kept,
+        requires: &[&str],
+        query: &Query,
+    ) -> Result<Answered<MessagePage>, Failed> {
+        let answered = self.query::<Answer>(kept, requires, query)?;
+        match answered.document {
+            Answer::Messages(page) => Ok(Answered {
+                document: page,
+                key_use: answered.key_use,
+            }),
+            _ => Err(not_an_answer(answered.key_use)),
+        }
+    }
+
+    /// `page` as the person may see it in `conversation`, at most `limit`
+    /// messages and a page's worth: the rest are dropped.
+    fn checked(
+        &self,
+        kept: &Kept,
+        conversation: Conversation,
+        page: Answered<MessagePage>,
+        limit: usize,
+        under: Under<'_>,
+        asked: Asked,
+    ) -> Result<Answered<MessagesRead>, Failed> {
+        let MessagePage {
+            mut messages,
+            more,
+            following,
+        } = page.document;
+        let past = cut(&mut messages, limit, Keep::from(asked.range));
+        // What was let go of is still there to read.
+        let more = more || past > 0;
+        let span = |root| Span::read(&messages, root, asked, more, past > 0);
+        let (mut checked, root) = match under {
+            Under::Top => {
+                let span = span(None);
+                (
+                    self.check_timeline(kept, &conversation, messages, span)?,
+                    None,
+                )
+            }
+            Under::Thread(Some(root)) => {
+                let span = span(Some(root.seq));
+                let (checked, root) =
+                    self.check_with_root(kept, &conversation, messages, root, span)?;
+                (checked, Some(root))
+            }
+            // Nothing to check the replies under: none is shown.
+            Under::Thread(None) => (
+                Checked {
+                    dropped: messages.len(),
+                    ..Checked::default()
+                },
+                None,
+            ),
+        };
+        checked.dropped += past;
+        let key_use = most_telling(page.key_use, checked.key_use);
+        Ok(Answered {
+            document: MessagesRead {
+                place: conversation,
+                root,
+                checked,
+                more,
+                following,
+            },
+            key_use,
+        })
+    }
+
+    pub(super) fn kept_conversation(&self, kept: &Kept, id: &ResourceId) -> Option<Conversation> {
+        lock(&self.home.conversations).get_mut(kept.id())?.get(id)
+    }
+
+    /// Keeps what makes the place of each of `listed`, and the name the host
+    /// lists it by now. One this app holds as another place is a fault: it
+    /// keeps what it held. Says which ids those were.
+    pub(super) fn keep_conversations<'c>(
+        &self,
+        kept: &Kept,
+        listed: impl IntoIterator<Item = &'c Conversation>,
+    ) -> Result<Vec<ResourceId>, Failed> {
+        // What the memory beside the record holds stays, after a restart too.
+        let mut fresh = Vec::new();
+        let mut conflicting = Vec::new();
+        for conversation in listed {
+            if self.place_differs(kept, conversation)? {
+                conflicting.push(conversation.id.clone());
+            } else {
+                fresh.push(conversation);
+            }
+        }
+        let mut all = lock(&self.home.conversations);
+        let known = all.entry(kept.id().to_string()).or_default();
+        for conversation in fresh {
+            let now = known.tick();
+            if let Some((held, used)) = known.places.get_mut(&conversation.id) {
+                *used = now;
+                if same_place(held, conversation) {
+                    held.name = listed_name(conversation);
+                    // What retention took only grows: below it, a thread's
+                    // first message left empty is its mark, not a take-down.
+                    held.purged_through = held.purged_through.max(conversation.purged_through);
+                } else {
+                    conflicting.push(conversation.id.clone());
+                }
+                continue;
+            }
+            let conversation = Conversation {
+                name: listed_name(conversation),
+                ..conversation.clone()
+            };
+            if known.len() >= MAX_CONVERSATIONS {
+                let oldest = known
+                    .places
+                    .iter()
+                    .min_by_key(|(_, (_, used))| *used)
+                    .map(|(id, _)| id.clone());
+                if let Some(oldest) = oldest {
+                    known.places.remove(&oldest);
+                }
+            }
+            known
+                .places
+                .insert(conversation.id.clone(), (conversation, now));
+        }
+        Ok(conflicting)
+    }
+}
+
+/// The name the host lists `conversation` by, when it is one a person can
+/// read: what an owner's take-down quotes, as the host's word. A host can
+/// make one as long as a page, or one that hides what it holds; the app
+/// keeps neither, and the prompt gives the channel's id instead.
+fn listed_name(conversation: &Conversation) -> Option<String> {
+    conversation
+        .name
+        .clone()
+        .filter(|name| check_called(name).is_ok())
+}
+
+/// Whether two are the same place: kind, visibility and parties.
+fn same_place(held: &Conversation, listed: &Conversation) -> bool {
+    held.kind == listed.kind
+        && held.visibility == listed.visibility
+        && held.parties == listed.parties
+}
+
+/// What a page's messages are: the conversation's top, or the replies under
+/// a thread's root, when there is one.
+#[derive(Clone, Copy)]
+enum Under<'a> {
+    Top,
+    Thread(Option<&'a Message>),
+}
+
+/// The most a page is asked for, and kept of: `limit`, at least one, and no
+/// more than an answer holds (D0 9.5: fifty). A page may also end sooner, on
+/// its bytes: a window pages on while `more` is true, whatever it holds.
+fn most(limit: usize) -> usize {
+    limit.clamp(1, MAX_PAGE_ITEMS)
+}
+
+/// Which end of a page, oldest first, a cut keeps: the end its range reads
+/// from, so what it lets go of is what the next page would read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Keep {
+    Oldest,
+    Newest,
+}
+
+impl From<Range> for Keep {
+    fn from(range: Range) -> Self {
+        match range {
+            // The newest, or those before a point from the newest back.
+            Range::Latest | Range::Before(_) => Self::Newest,
+            Range::After(_) | Range::Unknown => Self::Oldest,
+        }
+    }
+}
+
+/// Keeps at most [`most`] of `items` at the `keep` end. Says how many it let
+/// go: only a host that answered with more than was asked has any.
+fn cut<T>(items: &mut Vec<T>, limit: usize, keep: Keep) -> usize {
+    let past = items.len().saturating_sub(most(limit));
+    match keep {
+        Keep::Oldest => items.truncate(items.len() - past),
+        Keep::Newest => drop(items.drain(..past)),
+    }
+    past
+}
+
+/// A conversation and thread's messages of a watch page, as judged before
+/// the memory has its say.
+struct Judged {
+    conversation: Option<Conversation>,
+    places: Vec<usize>,
+    verdicts: Vec<Option<Shown>>,
+    /// The thread's root, and its verdict as a timeline message.
+    root: Option<(Message, Vec<Option<Shown>>)>,
+    /// The numbers the watch delivered in the group.
+    delivered: Vec<u64>,
+}
+
+/// The messages of a watch page at one place: a conversation's top, or one
+/// of its threads.
+struct Group {
+    place: (ResourceId, Option<u64>),
+    messages: Vec<(usize, Message)>,
+    /// The numbers of the new posts among them.
+    delivered: Vec<u64>,
+}
+
+/// Of what the host's counts said over several calls, what the person must
+/// be told: that the key was used elsewhere above all.
+pub(super) fn most_telling(said: Use, also: Option<Use>) -> Use {
+    match (said, also) {
+        (Use::Elsewhere, _) | (_, Some(Use::Elsewhere)) => Use::Elsewhere,
+        (Use::HostWentBack, _) | (_, Some(Use::HostWentBack)) => Use::HostWentBack,
+        _ => Use::Own,
+    }
+}
+
+/// What the host's counts said so far, with what one more call said.
+pub(super) fn heard(said: Option<Use>, also: Option<Use>) -> Option<Use> {
+    match (said, also) {
+        (Some(said), also) => Some(most_telling(said, also)),
+        (None, also) => also,
+    }
+}
+
+/// A call that failed after an earlier one of the same read said `said`.
+pub(super) fn told_too(failed: Failed, said: Use) -> Failed {
+    Failed {
+        key_use: Some(most_telling(said, failed.key_use)),
+        ..failed
+    }
+}
+
+/// Whether a page of who is in a conversation goes on from `after`: each
+/// member after the one before and after `after`, and its `next`, when it has
+/// one, past `after` and not before its last member.
+fn goes_on(after: Option<&PrincipalId>, page: &ChannelMembersPage) -> bool {
+    let mut last = after;
+    for ChannelMember { principal, .. } in &page.members {
+        if last.is_some_and(|last| principal <= last) {
+            return false;
+        }
+        last = Some(principal);
+    }
+    page.next.as_ref().is_none_or(|next| {
+        let past = |earlier: Option<&PrincipalId>| earlier.is_none_or(|earlier| next > earlier);
+        let last = page.members.last().map(|member| &member.principal);
+        past(after) && last.is_none_or(|last| next >= last)
+    })
+}
+
+/// An answer of another kind than the one asked for.
+fn not_an_answer(key_use: Use) -> Failed {
+    Failed {
+        error: ClientError::Frame,
+        key_use: Some(key_use),
+    }
+}
+
+#[cfg(test)]
+#[path = "reading_tests.rs"]
+mod tests;

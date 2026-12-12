@@ -13,21 +13,35 @@ agent-orchestration = { path = "../../../orchestration" }
 base64 = "0.23"
 chrono = { version = "0.4.42", default-features = false, features = ["std"] }
 chrono-tz = "0.10.4"
+dure-agent-transcripts = { path = "../agent-transcripts" }
 dure-app = { path = ".." }
 dure-git-checkout = { path = "../git-checkout" }
+dure-hub-protocol = { path = "../../dure-hub-protocol" }
 dure-provider-adapter = { path = "../provider-adapter" }
+dure-provider-hooks = { path = "../provider-hooks" }
+dure-phone-hub = { path = "../phone-hub" }
 dure-provider-profile = { path = "../provider-profile" }
 dure-session-runtime = { path = "../session-runtime" }
+# Asks the code host through the same `gh` reader the desktop and the phone
+# gateway use (`pull_requests`).
+dure-source-control = { path = "../source-control" }
 dure-app-sqlite = { path = "../sqlite" }
+# The team organizations this backend hosts: the rules, and their store.
+dure-team = { path = "../team" }
+dure-team-sqlite = { path = "../team-sqlite" }
 getrandom = "0.4"
 futures-util = "0.3"
 hebbian-bounded-process = { path = "../../hebbian-bounded-process" }
+hebbian-process-sampler = { path = "../../hebbian-process-sampler" }
 hmux-client = { path = "../../../hmux/crates/hmux-client", features = ["terminal-state-stream"] }
 hmux-host = { path = "../../../hmux/crates/hmux-host" }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
 hmux-session-protocol = { path = "../../../hmux/crates/hmux-session-protocol" }
 image = "=0.25.10"
 libc = "0.2"
+# Checks the signatures of team members: the one Ed25519 the team contract
+# names, as the phone hub's own TLS already links it.
+ring = "0.17"
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "query", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -39,6 +53,11 @@ tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "proc
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
+# The in-memory host the rules are held to, which only tests may build.
+dure-team = { path = "../team", features = ["memory"] }
+# The phone hub's relay registration is tested against a real relay.
+dure-relay = { path = "../../dure-relay" }
+dure-phone-hub = { path = "../phone-hub", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "sqlite-unlock-notify"] }
 

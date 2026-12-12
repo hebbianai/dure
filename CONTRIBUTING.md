@@ -128,10 +128,13 @@ verified. [Official downloads](https://www.dureai.dev/download/mac/) are availab
 for users who want the distributed build.
 
 The build checks free disk space and concurrent reservations before it starts.
-The current local full-build requirement is 110 GiB free, plus other active build
-reservations. Follow the actual refusal message and inspect `pnpm disk:status`
-instead of bypassing admission. The build budgets are defined in
-[disk-space.mjs](scripts/lib/disk-space.mjs). Refusals and `pnpm disk:status`
+A fresh local full build needs 110 GiB free (a 60 GiB floor plus a 50 GiB
+budget), plus other active build reservations. A rebuild requests its budget
+minus the warm output a completed cargo build already left in its own target
+directories, and never less than 8 GiB; the admission line and any refusal name
+the warm output counted. Follow the actual refusal message and inspect
+`pnpm disk:status` instead of bypassing admission. The build budgets are
+defined in [disk-space.mjs](scripts/lib/disk-space.mjs). Refusals and `pnpm disk:status`
 show up to eight reservation holders, including PID, worktree, build class,
 reserved size, elapsed age and observed liveness. `pnpm disk:status --json`
 provides the same bounded snapshot. Status inspection does not delete caches.
@@ -147,6 +150,11 @@ before automatic reclamation, while retaining the same floor, build budget and
 peer reservations. The setting is inherited by child build commands. For example,
 on macOS/Linux: `DURE_BUILD_PRESERVE_CACHES=1 pnpm build:app`. This does not change
 explicit `pnpm disk:gc` operations; do not run those when preserving caches.
+
+A source tree that is not a git checkout, such as an exported release archive,
+is admitted against its own volume with the same floor, budget and reservations.
+Automatic reclamation and the `pnpm disk:*` commands need a git checkout, so a
+refused build there names the shortfall without reclaiming anything.
 
 For frontend-only work, `pnpm build:frontend` builds the web UI. It does not
 produce the native desktop app.
@@ -324,6 +332,25 @@ principles apply to both human contributors and coding agents.
   at the affected contracts, including failure cases and supported platforms.
   Keep improvements focused and preserve existing behavior outside the change.
 
+### Backend capabilities
+
+A backend advertises its operations and features as capability names in
+`cli/lib/control-plane-build-identity.json`. Clients and backends update
+independently, and every reader refuses a list longer than its own limit.
+
+- A build advertises only what the oldest reader still in use accepts. Readers
+  accept as many capabilities as `cli/lib/backend-capability-accept-limit.json`
+  allows. Builds list at most `cli/lib/backend-capability-limit.json`, which
+  stays at what older releases accept. Raising it is a staged change: readers
+  learn the larger limit first, and builds advertise more only once those
+  readers are in use.
+- A new subsystem takes one capability and negotiates its finer features inside
+  its own contract, as `phone_hub.v1` does and the planned `team.v1` will. A new
+  feature of an existing operation takes its own capability only when an older
+  backend would refuse or misread the request without it.
+- `scripts/backend-capability-limits.test.mjs` keeps two slots free and states
+  the current limits.
+
 ## Branches and releases
 
 Dure follows [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow):
@@ -352,6 +379,8 @@ pnpm verify:frontend
 pnpm test:scripts
 pnpm verify:push:mobile-web
 pnpm hub-protocol:verify
+pnpm hub-client:verify
+pnpm team-qa:verify
 pnpm verify:push:hmux-core
 pnpm app:verify
 ```
@@ -359,7 +388,10 @@ pnpm app:verify
 `verify:frontend` checks the dependency installation, architecture fitness,
 design token coverage, types, lint, dependency graph and unused code, runs
 frontend tests and builds the web UI; CI splits the frontend tests across three
-shards. `test:scripts` parses every script module and runs the script and CLI
+shards. The architecture baseline only shrinks: when a change removes debt it
+lists, run `pnpm architecture:ratchet` to drop the unused allowance, and CI also
+rejects growth of a file over 900 lines relative to the change's base.
+`test:scripts` parses every script module and runs the script and CLI
 fixture suites with the repository's existing project boundaries; CI runs the
 same projects as separate jobs, one job per file where a project requires its
 own invocation. `verify:push:hmux-core` formats, tests and lints the Hmux workspace,
@@ -417,8 +449,8 @@ searches the 500 first-parent commits before the run's commit. If the lookup
 fails, the run fails; if it finds no checked commit, the run starts from the
 oldest commit searched and runs the complete checks. Manual dispatches are never
 cancelled. Mobile web, app core and relay
-checks run on Linux, and the shared desktop/mobile protocol is formatted, tested
-and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
+checks run on Linux, and the shared desktop/mobile protocol and the hub client
+that speaks it are formatted, tested and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
 terminal core that Hmux and the desktop's Hmux runtime sidecar link. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native
@@ -431,15 +463,19 @@ a virtual display. It is not part of `Public repository checks`.
 Hosted macOS runners are the account's scarcest runners, and main and release
 work gets them first: the Release workflow on `main`, and the public checks on
 `main` or a release tag. Every other job on a hosted macOS runner (the Hmux,
-desktop and shared-protocol checks of a pull request, the Windows installer's
-macOS supply, a dispatch on another branch such as the checks the Dependabot
-jobs start, and the release build rehearsal) first waits for its
-[hosted macOS turn](.github/workflows/hosted-macos-turn.yml): a Linux job that
-waits while a release is unfinished or while main and release work still has
-hosted macOS jobs waiting for a runner. The wait ends after 90 minutes, on any API error, or when the
-repository's API budget runs low, so it can delay checks but never skips or
-fails them; its step summary names the runs it waited for. The Linux package
-workflow's macOS job does not wait, because releases call that workflow.
+desktop and shared-protocol checks of a pull request, the macOS supply of the
+Windows installer and of the Linux packages, a dispatch on another branch such
+as the checks the Dependabot jobs start, and the release build rehearsal) first
+waits for its [hosted macOS turn](.github/workflows/hosted-macos-turn.yml) while
+a release is unfinished, or while a main run is queued behind another or still
+has hosted macOS jobs waiting for a runner. Each of these workflows has one run
+waiting on a Linux runner at a time; the others queue behind it without a
+runner, because the account runs at most 20 jobs at once and waiting jobs would
+take the release's places. A run waits for a release for up to 5 hours and for
+main runs for up to 90 minutes, and it stops when three checks in a row fail, so
+the wait can delay checks but never skips or fails them; its step summary names
+the runs it waited for. Rerunning only failed jobs does not ask for a new turn,
+so rerun hosted macOS jobs after the release.
 
 Dependabot pull requests skip the Windows desktop installer when they open or
 update, so a batch of dependency bumps does not crowd those runners during the

@@ -96,6 +96,7 @@
 //! an allow-list, and the process proofs are not on it.
 
 use crate::CliError;
+use clap::Args;
 mod conversation;
 mod downstream;
 #[cfg(test)]
@@ -263,6 +264,97 @@ fn bounded_refusal_message(message: &str) -> String {
         boundary -= 1;
     }
     format!("{}{ELLIPSIS}", &message[..boundary])
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct MobileGatewayArgs {
+    /// Narrow this gateway to one session: name, exact id, or unique prefix.
+    ///
+    /// **Optional, and a constraint rather than the selector.** When present,
+    /// this invocation serves that session and refuses a relayed `Hello` naming
+    /// any other — the escape hatch for an operator who wants a key pinned to
+    /// exactly one session. When absent, the session comes from the relayed
+    /// `Hello`'s own `expected_fence`, which is still cross-checked
+    /// component-by-component against the fence read off this box's manifest
+    /// before any attach.
+    ///
+    /// Absent therefore means the key reaches every session this account owns
+    /// here, including ones created after pairing. That widening was chosen
+    /// deliberately by the project owner: requiring `--session` made the one key
+    /// `hmux pair` installs unusable, because a forced command replaces the
+    /// client's argv, so the phone could supply neither `--session` nor
+    /// `--list` and every connection exited 2. Pinning two keys instead does not
+    /// survive a Host replacement, which moves the session id. See
+    /// `mobile_gateway`'s module header for what still bounds such a key.
+    #[arg(long, value_name = "SESSION")]
+    pub(crate) session: Option<String>,
+
+    /// Strongest authority a relayed client may reach through this invocation.
+    #[arg(long, value_enum, default_value_t = GatewayRole::Observer)]
+    pub(crate) role: GatewayRole,
+
+    /// Let a relayed client start a new session on this box.
+    ///
+    /// Off by default, and the default is the security decision: the key
+    /// `hmux pair` installs lives on a phone, and attaching to what this
+    /// account already runs is a smaller authority than starting something new.
+    ///
+    /// An operator who wants a phone to start work while the laptop is off adds
+    /// this to the `authorized_keys` line — the one place that already carries
+    /// this key's authority, per box, and still revocable in one action with
+    /// `hmux pair revoke`. `restrict` and the forced command are untouched: the
+    /// key still runs this binary and nothing else.
+    ///
+    /// The line is written by pairing, so the opt-in is spelled there — once
+    /// for every server that pairing touches, not per box:
+    ///
+    /// ```text
+    /// hmux pair --writable --allow-create
+    /// ```
+    #[arg(long)]
+    pub(crate) allow_create: bool,
+
+    /// Exact workspace id when the same session id exists in several workspaces.
+    #[arg(long)]
+    pub(crate) workspace: Option<String>,
+
+    /// Emit the session catalog as frames instead of attaching, then exit.
+    ///
+    /// A hand-invocation convenience, and no longer the only route: a forced
+    /// command cannot be talked into this flag, because sshd runs the pinned
+    /// line verbatim and moves the client's request to `SSH_ORIGINAL_COMMAND`,
+    /// which this binary does not read. A relayed client asks for the same
+    /// listing by sending a request document over the stream instead — see
+    /// `mobile_gateway::list_stdio`. Both routes run the same code with the same
+    /// scope, so `--session` narrows either one.
+    ///
+    /// `--role` is ignored here: a listing confers no session authority.
+    #[arg(long)]
+    pub(crate) list: bool,
+}
+
+/// Deliberately takes no `--json`: stdout carries protocol frames and nothing
+/// else for the life of this process.
+pub(crate) fn execute(
+    args: MobileGatewayArgs,
+    catalog: &LocalSessionCatalog,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if args.list {
+        list_stdio(catalog, args.session.as_deref(), args.workspace.as_deref())?;
+    } else {
+        serve_stdio(
+            catalog,
+            args.session.as_deref(),
+            args.workspace.as_deref(),
+            args.role,
+            if args.allow_create {
+                CreationAuthority::Granted
+            } else {
+                CreationAuthority::Withheld
+            },
+        )?;
+    }
+    Ok(())
 }
 
 /// Serves one relayed session on this process's stdin/stdout.
@@ -4152,6 +4244,92 @@ fn frame_kind_name(body: &FrameBody) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Cli, Command};
+    use clap::Parser;
+
+    #[test]
+    fn a_forced_command_gateway_parses_with_no_arguments_at_all() {
+        // The contract this replaced required `--session` unless `--list` was
+        // present, and that made the one key `hmux pair` installs dead on
+        // arrival: a forced command replaces the client's argv, so a phone can
+        // append neither flag and every connection exited 2 with "the following
+        // required arguments were not provided: --session <SESSION>". The bare
+        // invocation is now the *default* forced command, so it must parse.
+        let cli = Cli::try_parse_from(["hmux", "mobile-gateway"])
+            .expect("the default forced command must parse, or pairing installs a dead key");
+        let Command::MobileGateway(args) = cli.command else {
+            panic!("expected mobile-gateway")
+        };
+        assert!(
+            args.session.is_none(),
+            "no pin means the relayed Hello names the session"
+        );
+        assert!(!args.list);
+        // The scoping that remains is the ceiling, and its default is the weaker
+        // one: a forced command that forgets `--role` must not hand out control.
+        assert_eq!(args.role, GatewayRole::Observer);
+
+        // A role without a session is now a legal, deliberate line: it is how an
+        // operator authorizes a phone to type into whichever session it picks.
+        // What it is not is an accident — `--role controller` has to be written.
+        let cli = Cli::try_parse_from(["hmux", "mobile-gateway", "--role", "controller"])
+            .expect("an unpinned controller gateway is a supported forced command");
+        let Command::MobileGateway(args) = cli.command else {
+            panic!("expected mobile-gateway")
+        };
+        assert!(args.session.is_none());
+        assert_eq!(args.role, GatewayRole::Controller);
+    }
+
+    #[test]
+    fn a_pinned_session_survives_as_the_narrow_escape_hatch() {
+        // Optional must not mean gone. An operator who wants a key that reaches
+        // exactly one session still writes `--session`, and the parse has to
+        // carry it through to the constraint `admit_relayed_hello` enforces.
+        let cli = Cli::try_parse_from([
+            "hmux",
+            "mobile-gateway",
+            "--session",
+            "dev",
+            "--workspace",
+            "ws-1",
+            "--role",
+            "observer",
+        ])
+        .unwrap();
+        let Command::MobileGateway(args) = cli.command else {
+            panic!("expected mobile-gateway")
+        };
+        assert_eq!(args.session.as_deref(), Some("dev"));
+        assert_eq!(args.workspace.as_deref(), Some("ws-1"));
+        assert_eq!(args.role, GatewayRole::Observer);
+        assert!(!args.list);
+    }
+
+    #[test]
+    fn a_listing_gateway_may_be_scoped_or_unscoped() {
+        // Scoped: the same forced-command line with `--list` appended, which is
+        // how an operator narrows a listing to the one session they granted.
+        let cli =
+            Cli::try_parse_from(["hmux", "mobile-gateway", "--session", "dev", "--list"]).unwrap();
+        let Command::MobileGateway(args) = cli.command else {
+            panic!("expected mobile-gateway")
+        };
+        assert!(args.list);
+        assert_eq!(args.session.as_deref(), Some("dev"));
+        // Unscoped: allowed, because an operator who writes `--list` alone has
+        // chosen to expose this account's catalog.
+        let cli = Cli::try_parse_from(["hmux", "mobile-gateway", "--list"]).unwrap();
+        let Command::MobileGateway(args) = cli.command else {
+            panic!("expected mobile-gateway")
+        };
+        assert!(args.list);
+        assert!(args.session.is_none());
+        // The default ceiling is the weaker one. A forced command that forgets
+        // `--role` must not hand out control.
+        assert_eq!(args.role, GatewayRole::Observer);
+    }
+
     mod downstream;
     use hmux_client::transport::AttachedTransport;
     use hmux_client::{RetryDirective, TerminalSurfaceAttachment};

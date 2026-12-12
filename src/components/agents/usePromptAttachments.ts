@@ -11,6 +11,7 @@ import {
 import {
 	type DroppedFilePayload,
 	describeExternalFileDropError,
+	draftFilesToAdd,
 	isExternalFileDrag,
 	prepareDroppedFilePayloads,
 } from "@/lib/files/externalFileDrop";
@@ -42,6 +43,10 @@ export function usePromptAttachments({
 	onReadyToSubmit?: () => void;
 }) {
 	const capture = useRef<{ pending: number; submitRequested: boolean } | null>(null);
+	// The draft's files as of the latest render or add: a capture that
+	// settles after another one checks against both.
+	const latest = useRef(attachments);
+	latest.current = attachments;
 	const [, settle] = useState(0);
 	useEffect(() => {
 		capture.current = scope === null ? null : { pending: 0, submitRequested: false };
@@ -87,8 +92,17 @@ export function usePromptAttachments({
 	}
 	function add(files: DroppedFilePayload[]) {
 		if (!files.length) return;
+		let added: DroppedFilePayload[];
+		try {
+			added = draftFilesToAdd(latest.current, files);
+		} catch (error) {
+			if (capture.current) capture.current.submitRequested = false;
+			onError(describeExternalFileDropError(error, t));
+			return;
+		}
+		latest.current = [...latest.current, ...added];
 		onAttach?.();
-		setAttachments((current) => [...current, ...files]);
+		setAttachments((current) => [...current, ...added]);
 	}
 	return {
 		attachments,

@@ -221,11 +221,15 @@ fn execute_advance(mut current_request: ManagedCreateRequest) -> ManagedCreateAd
                 ManagedCreateReconcileBrokerResponse::Completed(receipt)
                     if hop == 0 && (canonical_source_changed || writer_conflict.is_some()) =>
                 {
-                    match completed_source_stop_request(
+                    match completed_source_evidence(
                         discovery_root,
                         &current_identity,
                         receipt.as_ref(),
-                    ) {
+                    )
+                    .and_then(|evidence| {
+                        super::managed_create_failure::exact_stop_request(&evidence)
+                            .map_err(|error| error.to_string())
+                    }) {
                         Ok(request) => Some(request),
                         Err(message) => {
                             return ManagedCreateAdvanceBrokerResponse::authority_unavailable(
@@ -385,11 +389,13 @@ fn execute_advance(mut current_request: ManagedCreateRequest) -> ManagedCreateAd
     }
 }
 
-fn completed_source_stop_request(
+/// The ledger evidence of one completed source, still naming the reconciled
+/// receipt in this discovery root.
+fn completed_source_evidence(
     discovery_root: &std::path::Path,
     source_identity: &ManagedCreateReconcileRequest,
     expected_receipt: &hmux_runtime_contract::ManagedCreateReceipt,
-) -> Result<ManagedStopRequest, String> {
+) -> Result<managed_create_ledger::ManagedCreateCompletedGenerationEvidence, String> {
     let evidence = managed_create_ledger::completed_generation_evidence(
         discovery_root,
         source_identity,
@@ -401,8 +407,7 @@ fn completed_source_stop_request(
     {
         return Err("completed managed-create source evidence changed".to_string());
     }
-    super::managed_create_failure::exact_stop_request(&evidence)
-        .map_err(|error| error.to_string())
+    Ok(evidence)
 }
 
 #[cfg(debug_assertions)]

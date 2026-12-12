@@ -1,5 +1,6 @@
 @import "../../src/components/ui/dure-loader.css";
 @import "../../src/components/agents/agent-status-mark.css";
+@import "../../src/components/ui/line-breaking.css";
 
 /* Tokens copied from the desktop app's `src/index.css` dark theme, by value,
  * except where a comment names the phone's own (the Needs you accent).
@@ -1306,9 +1307,6 @@ button.scm__file-open:active {
   color: var(--muted-foreground);
   font-size: 13px;
   line-height: 18px;
-  /* Korean has to break between words, not inside them, for the two lines to
-     land where the mockup puts them. */
-  word-break: keep-all;
 }
 
 .first-run__actions {
@@ -1458,7 +1456,6 @@ button.scm__file-open:active {
   color: var(--warn-ink);
   font-size: 13px;
   line-height: 18px;
-  word-break: keep-all;
 }
 
 /* ── 3. Scan (2865:76794) ────────────────────────────────────────────────── */
@@ -1551,7 +1548,6 @@ html[data-scan="on"] .view {
   font-size: 13px;
   line-height: 18px;
   text-align: center;
-  word-break: keep-all;
 }
 
 .scan__notice {
@@ -1639,6 +1635,22 @@ html[data-scan="on"] .view {
   font-size: 13px;
   color: var(--muted-foreground);
   word-break: break-all;
+}
+
+/* The reason is a sentence; the code under it is for whoever helps. The second
+   line is the toast's (`toast.css`). */
+.confirm__notice {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  line-height: 18px;
+}
+
+.confirm__notice-detail {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 15px;
 }
 
 .confirm__footer {
@@ -1848,6 +1860,7 @@ html[data-scan="on"] .view {
   color: var(--muted-foreground);
   font-size: 13px;
   line-height: 18px;
+  text-wrap: balance;
 }
 
 /* ── Pull to refresh ────────────────────────────────────────────────────────
@@ -2105,8 +2118,9 @@ img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
 .session-row__field.session-row__mono { display: block; }
 .session-row__field + .session-row__field::before { content: "·"; margin: 0 3px; color: var(--muted-foreground); }
 .session-row__meta { overflow: hidden; color: var(--muted-foreground); }
-/* The desktop's 12px bell-off in muted-foreground, 2px before the words. */
-.session-row__muted { display: flex; flex: none; align-items: center; }
+/* A setting's 12px sign in muted-foreground: the desktop's bell-off 2px
+   before the words, and the lock 4px before the held line it marks. */
+.session-row__sign { display: flex; flex: none; align-items: center; }
 /* The shared agent row's relation lines (`agentRowText.ts`): who manages it,
    above the title, and what it manages, under the details. */
 .session-row__path,

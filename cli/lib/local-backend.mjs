@@ -31,7 +31,7 @@ import {
   BACKEND_PROFILES_FILE,
   BACKEND_PROFILES_KIND,
   BACKEND_PROFILES_SCHEMA_VERSION,
-  MAX_BACKEND_PROFILES_BYTES,
+  MAX_BACKEND_PROFILES_READ_BYTES,
   BackendProfileError,
   loadBackendProfiles,
   parseBackendProfiles,
@@ -61,7 +61,8 @@ import { parseLocalExecutableIdentity } from "./local-backend-executable-identit
 import {
   LocalBackendReplacementError,
   controlPlaneBuildSequence,
-  descriptorHmuxIdentity,
+  descriptorRecordsInstallation,
+  descriptorRecordsPayload,
   ensureLocalBackendReplacementIntent,
   localBackendReplacementIntentExists,
   removeLocalBackendReplacementIntent,
@@ -69,7 +70,7 @@ import {
 } from "./local-backend-replacement.mjs";
 import { currentChannelLauncher } from "./runtime-diagnostics.mjs";
 
-const LOCAL_PROFILE_ID = "local";
+export const LOCAL_PROFILE_ID = "local";
 const LOCAL_BACKEND_ID = "dure-local";
 const DESCRIPTOR_FILE = "control-plane.json";
 const SERVICE_READY_TIMEOUT_MS = 4_000;
@@ -148,7 +149,7 @@ function replacementOperation(operation) {
   }
 }
 
-function appHome(environment) {
+export function appHome(environment = process.env) {
   return dirname(
     resolveBackendProfilesPath({
       environment,
@@ -437,7 +438,7 @@ function writeMissingCatalog(root, profile) {
 
 function replaceCanonicalLocalProfile(root, catalog, profile, environment) {
   const path = join(root, BACKEND_PROFILES_FILE);
-  const source = readOwnerFile(path, MAX_BACKEND_PROFILES_BYTES);
+  const source = readOwnerFile(path, MAX_BACKEND_PROFILES_READ_BYTES);
   if (source === null) fail("local_backend_catalog_changed");
   const observed = parseBackendProfiles(source);
   const selected = observed.profiles.find((candidate) => candidate.id === LOCAL_PROFILE_ID);
@@ -467,7 +468,7 @@ export function replaceOwnerStateFile(path, source, expectedSource) {
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = undefined;
-    if (readOwnerFile(path, MAX_BACKEND_PROFILES_BYTES) !== expectedSource) {
+    if (readOwnerFile(path, MAX_BACKEND_PROFILES_READ_BYTES) !== expectedSource) {
       fail("local_backend_catalog_changed");
     }
     renameSync(temporary, path);
@@ -527,6 +528,12 @@ function validateControlPlaneIdentity(identity, environment) {
     fail("local_backend_executable_changed");
   }
   return observed;
+}
+
+function validateRecordedInstallation(descriptor, controlPlane, hmux, state) {
+  if (!descriptorRecordsInstallation(descriptor, controlPlane, hmux, state)) {
+    fail("local_backend_executable_changed");
+  }
 }
 
 function validateControlPlaneContract(identity, environment) {
@@ -727,17 +734,6 @@ async function pingObservation(descriptor) {
   }
 }
 
-function sameExecutablePayload(left, right) {
-  const parsedLeft = parseLocalExecutableIdentity(left);
-  const parsedRight = parseLocalExecutableIdentity(right);
-  return (
-    parsedLeft !== null &&
-    parsedRight !== null &&
-    parsedLeft.executableSize === parsedRight.executableSize &&
-    parsedLeft.executableSha256 === parsedRight.executableSha256
-  );
-}
-
 function claudeRuntimeForControlPlane({
   controlPlaneIdentity,
   currentControlPlaneIdentity,
@@ -773,15 +769,7 @@ function currentService(
 ) {
   return (
     descriptor.buildId === expectedBuildId &&
-    sameExecutablePayload(
-      descriptor.controlPlaneIdentity,
-      controlPlaneIdentity,
-    ) &&
-    descriptor.hmuxExecutableSize === hmuxIdentity.executableSize &&
-    descriptor.hmuxExecutableSha256 === hmuxIdentity.executableSha256 &&
-    descriptor.hmuxRuntimeExecutableSize === hmuxIdentity.runtimeExecutableSize &&
-    descriptor.hmuxRuntimeExecutableSha256 === hmuxIdentity.runtimeExecutableSha256 &&
-    descriptor.hmuxDiscoveryRoot === hmuxIdentity.discoveryRoot &&
+    descriptorRecordsPayload(descriptor, controlPlaneIdentity, hmuxIdentity) &&
     Array.isArray(observation?.capabilities) &&
     observation.capabilities.length === LOCAL_CAPABILITIES.length &&
     observation.capabilities.every((capability) =>
@@ -795,6 +783,7 @@ function currentServiceAuthority(
   observation,
   controlPlaneIdentity,
   hmuxIdentity,
+  state = { running: true },
 ) {
   return (
     currentService(
@@ -803,8 +792,7 @@ function currentServiceAuthority(
       controlPlaneIdentity,
       hmuxIdentity,
     ) &&
-    isDeepStrictEqual(descriptor.controlPlaneIdentity, controlPlaneIdentity) &&
-    isDeepStrictEqual(descriptorHmuxIdentity(descriptor), hmuxIdentity)
+    descriptorRecordsInstallation(descriptor, controlPlaneIdentity, hmuxIdentity, state)
   );
 }
 
@@ -1255,7 +1243,13 @@ async function joinCompatibleService(descriptor, root, environment) {
   if (activationPending(descriptor, root)) {
     fail("recovering");
   }
-  validateControlPlaneIdentity(descriptor.controlPlaneIdentity, environment);
+  const observeControlPlane = () =>
+    executableIdentity(
+      descriptor.controlPlaneIdentity.executablePath,
+      environment,
+      "local_backend_executable_missing",
+    );
+  const controlPlaneIdentity = observeControlPlane();
   const hmuxIdentity = resolveHmuxToolchainIdentity({
     ...environment,
     DURE_HMUX_BIN: descriptor.hmuxExecutablePath,
@@ -1263,9 +1257,11 @@ async function joinCompatibleService(descriptor, root, environment) {
     HMUX_DISCOVERY_ROOT:
       environment.HMUX_DISCOVERY_ROOT ?? defaultHmuxDiscoveryRoot(environment),
   });
-  if (!isDeepStrictEqual(descriptorHmuxIdentity(descriptor), hmuxIdentity)) {
-    fail("local_backend_executable_changed");
-  }
+  // Until it answers, the service may be one a reboot stopped, which the
+  // recovery owner restarts when its endpoint is unavailable.
+  validateRecordedInstallation(descriptor, controlPlaneIdentity, hmuxIdentity, {
+    running: false,
+  });
   const response = await performBackendProfileRequest(
     profileForDescriptor(descriptor),
     { body: { schemaVersion: 1 }, operation: "backend.ping" },
@@ -1273,7 +1269,9 @@ async function joinCompatibleService(descriptor, root, environment) {
   if (response.result?.schemaVersion !== 1 || response.result.status !== "ready") {
     fail("local_backend_unavailable");
   }
-  validateControlPlaneIdentity(descriptor.controlPlaneIdentity, environment);
+  validateRecordedInstallation(descriptor, observeControlPlane(), hmuxIdentity, {
+    running: true,
+  });
   if (!isDeepStrictEqual(readDescriptor(root), descriptor)) {
     fail("local_backend_descriptor_changed");
   }
@@ -1383,6 +1381,7 @@ async function ensureService(options) {
         { capabilities: LOCAL_CAPABILITIES },
         controlPlaneIdentity,
         hmuxIdentity,
+        { running: false },
       )
     ) {
       startService({

@@ -4,12 +4,9 @@ import {
   backendTransportErrorReport,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
-import {
-  formatRegisteredAccounts,
-  observesLogins,
-  registeredAccountsBody,
-  summarizeRegisteredAccounts,
-} from "./recovery-accounts.mjs";
+import { formatRegisteredAccounts, readRegisteredAccounts } from "./recovery-accounts.mjs";
+import { RECOVERY_BOUNDARY_CAPABILITY } from "./recovery-pin.mjs";
+import { resolveRunAgent } from "./run-agent-selection.mjs";
 import {
   RECOVERY_WAITS_BODY,
   RECOVERY_WAITS_CAPABILITY,
@@ -21,10 +18,14 @@ const RECOVERY_HELP = `dure recovery — automatic account recovery on the ownin
   dure recovery get PROVIDER [--backend ID] [--json]
   dure recovery put PROVIDER --enabled true|false --accounts JSON
                             --expected-revision N [--continue-after-reset true|false]
-                            [--idempotency-key KEY] [--backend ID]
-  dure recovery status AGENT_ID [--backend ID]
+                            [--groups JSON] [--idempotency-key KEY] [--backend ID]
+  dure recovery status AGENT [--backend ID]
   dure recovery waits [--backend ID]
   dure recovery observe --observations JSON [--backend ID]
+
+AGENT is an Agent's name, project/name, Agent ID, Session ID or Run operation ID,
+selected as dure runs selects it. A selector no Agent on the backend matches,
+or that several match, is refused with the commands that select each candidate.
 
 get lists each registered login once with its account IDs, its policy name,
 for the local backend its profile directory, and what the backend observes on
@@ -46,10 +47,14 @@ recent work, and a Codex account past its window can keep working while it
 has credits. A Claude check reads the account's stored login and never renews
 it: past the login's expiry the check fails until Claude Code next uses that
 account, and the last reading stays.
+"No agent has run on this account through Dure yet" marks a login no agent on
+the backend ran on, as its records show: the provider may open there on a
+one-time notice (a new default or an offer) that waits for a person.
 IDs registered for the same login select the same credential. get --json
 returns the policy, the registered profile handles and this summary as
 registeredAccounts, where signedIn is true, false (signed out) or null (not
-known), and usage holds fiveHour, weekly, modelWeekly ({model, usedPercent,
+known), agentRan is true, false or null (a backend that predates it), and
+usage holds fiveHour, weekly, modelWeekly ({model, usedPercent,
 resetsAtMs, pace}) and otherWindows ({name, usedPercent, resetsAtMs, pace}),
 where pace is {percentPerHour, fillsAtMs} (fillsAtMs null when the window
 resets first) or null. It also carries the backend's own logins list, each
@@ -57,6 +62,21 @@ window with the capturedAtMs of the reading it came from.
 Other results are JSON. accounts is an ordered array of {profile, name}; copy
 exact profiles from get --json.
 Use revision 0 for a new policy. Only explicitly allowed accounts are used.
+Recovery keeps an agent's work inside its organization. It moves an agent only
+to an account whose provider reports the same organization as the agent's own
+account (Claude's organization, Codex's ChatGPT workspace), or between two
+accounts on personal plans (Claude Free, Pro or Max; ChatGPT Free, Go, Plus or
+Pro), which no company owns. An account on a team, enterprise, business or
+education plan moves only within its own organization. An organization or plan
+the provider does not report counts as another organization. get shows each
+account's organization and plan. To allow moves across organizations, name the
+accounts in a group: --groups '[{"name": "Both jobs", "accounts": ["ID", "default"]}]'
+(each put states the groups; omitted means none; default is the provider's own
+login). A move recovery refuses leaves the agent on its account; status then
+shows held "other_organization". dure run --no-recovery, or dure runs recovery
+NAME off later, keeps one agent on its account: status shows held "pinned".
+Either way the agent waits for its limit to reset when --continue-after-reset is
+on, and otherwise stops at the limit.
 --continue-after-reset true (off unless given, so each put states it): when no
 allowed account is available and the provider reported when its limit resets,
 the backend continues the same request once, a few minutes after the reset.
@@ -74,6 +94,11 @@ is eligible; optional observations contain {profile, usedPercent, observedAtMs}.
 A terminal or Chat agent whose sign-in expired moves to the next allowed
 account the same way, with no reset to wait for: with no account to move to,
 recovery stops and the agent waits for someone to sign it in.
+A terminal agent moved to another account gets one prompt to continue, which
+names the account and organization it left and the ones it runs on now, and
+also says that the move ended what its previous session still ran in the
+background or had scheduled, and the settings switched on for that session
+alone; its transcripts stay at the same paths.
 Before switching, the backend also reads the usage the app last observed on
 its host. An attempt skips a login the app or the provider reports signed out
 (or past its time limit), a login an agent found signed out since its last
@@ -81,9 +106,11 @@ usage reading, a login whose own window for the agent's selected
 model is used up and not yet reset, a login that signs in as the same provider
 account as the agent's current login, and a target that fails to start, then
 tries the next allowed account; each account is tried at most once per attempt.
+It picks the login with the most headroom observed; between equal ones, a login
+an agent already ran on, then the policy order.
 A failed or uncertain attempt is retained. Reading status never resends work.
 For a manual same-conversation account change (Claude or Codex), use
-dure runs switch-account <name-or-id> --account ACCOUNT_ID; see dure runs --help.
+dure runs switch-account <name-or-id> --account ACCOUNT; see dure runs --help.
 The provider's default login on the backend needs no registration:
 dure runs switch-account RUN --account default --confirm-restart.
 Add a login signed in on the backend host with dure accounts register; see
@@ -106,7 +133,7 @@ export function parseRecoveryCommand(args) {
     "--backend",
     ...(action === "put"
       ? ["--enabled", "--accounts", "--expected-revision", "--idempotency-key",
-        "--continue-after-reset"]
+        "--continue-after-reset", "--groups"]
       : []),
     ...(action === "observe" ? ["--observations"] : []),
   ];
@@ -121,6 +148,7 @@ export function parseRecoveryCommand(args) {
         rest[index + 1] === undefined) throw new Error(RECOVERY_HELP);
     options[flag] = rest[index + 1];
   }
+  if (action === "get") return { action, providerId: target, backend: options["--backend"], json };
   let body;
   if (action === "put") {
     const revision = Number(options["--expected-revision"]);
@@ -129,13 +157,15 @@ export function parseRecoveryCommand(args) {
         !/^\d+$/u.test(options["--expected-revision"] ?? "") ||
         !Number.isSafeInteger(revision)) throw new Error(RECOVERY_HELP);
     const accounts = JSON.parse(options["--accounts"] ?? "null");
-    if (!Array.isArray(accounts)) throw new Error(RECOVERY_HELP);
+    const groups = JSON.parse(options["--groups"] ?? "[]");
+    if (!Array.isArray(accounts) || !Array.isArray(groups)) throw new Error(RECOVERY_HELP);
     body = {
       schemaVersion: 1, providerId: target, expectedRevision: revision,
       idempotencyKey: options["--idempotency-key"] ?? `recovery-${randomUUID()}`,
       enabled: options["--enabled"] === "true", accounts,
-      // Sent only when on, so a backend that predates it accepts the rest.
+      // Each sent only when used, so a backend that predates it accepts the rest.
       ...(options["--continue-after-reset"] === "true" ? { continueAfterReset: true } : {}),
+      ...(groups.length ? { groups } : {}),
     };
   } else if (action === "observe") {
     const observations = JSON.parse(options["--observations"] ?? "null");
@@ -143,24 +173,25 @@ export function parseRecoveryCommand(args) {
     body = { schemaVersion: 1, observations };
   } else if (action === "waits") {
     body = RECOVERY_WAITS_BODY;
-  } else {
-    body = { schemaVersion: 1,
-      ...(action === "get" ? { providerId: target } : { agentId: target }) };
   }
   return {
     action, backend: options["--backend"], body, json,
+    // status reads the Agent the selector resolves to on the selected backend.
+    ...(action === "status" ? { selector: target } : {}),
     operation: action === "status" ? "agent_recovery.read"
       : action === "waits" ? RECOVERY_WAITS_OPERATION
       : `provider_recovery.${action === "observe" ? "observe_usage" : action}`,
     requiredCapabilities: action === "waits" ? [RECOVERY_WAITS_CAPABILITY]
       : ["account_recovery.v1",
-        ...(body.continueAfterReset ? ["account_recovery.continue_after_reset.v1"] : [])],
+        ...(body?.continueAfterReset ? ["account_recovery.continue_after_reset.v1"] : []),
+        ...(body?.groups ? [RECOVERY_BOUNDARY_CAPABILITY] : [])],
   };
 }
 
 export async function runRecoveryCommand(args, {
   resolveBackend,
   requestBackend = performBackendProfileRequest,
+  loadRegistry = () => ({ state: "absent", agents: [] }),
   output = (text) => process.stdout.write(`${text}\n`),
   environment = process.env,
   homeDirectory = homedir(),
@@ -171,27 +202,35 @@ export async function runRecoveryCommand(args, {
     output(RECOVERY_HELP);
     return true;
   }
+  // Outside the try: the CLI's refusal to read the Agent list ends the command.
+  const registry = command.action === "status" ? loadRegistry() : undefined;
   try {
     const backend = await resolveBackend({ backend: command.backend,
       backendSpecified: command.backend !== undefined });
     if (backend.error) throw backend.error;
-    const response = await requestBackend(backend.profile, {
-      operation: command.operation,
-      body: command.action === "get" ? registeredAccountsBody(command.body, backend.profile) : command.body,
-      requiredCapabilities: command.requiredCapabilities,
-    }, backend.transportOptions);
     if (command.action !== "get") {
+      let body = command.body;
+      if (command.action === "status") {
+        const resolved = await resolveRunAgent({ selector: command.selector, registry, backend, requestBackend,
+          retry: (agentId) => ["recovery", "status", agentId, "--backend", backend.profile.id] });
+        if (resolved.error) {
+          output(JSON.stringify({ schemaVersion: 1, error: resolved.error }));
+          return false;
+        }
+        body = { schemaVersion: 1, agentId: (resolved.run ?? resolved.agent).agentId };
+      }
+      const response = await requestBackend(backend.profile, {
+        operation: command.operation, body,
+        requiredCapabilities: command.requiredCapabilities,
+      }, backend.transportOptions);
       output(JSON.stringify(response.result));
       return true;
     }
-    const local = backend.profile.transport?.kind === "local";
-    const accounts = summarizeRegisteredAccounts({ providerId: command.body.providerId,
-      result: response.result, local, environment, homeDirectory });
-    if (!accounts) output(JSON.stringify(response.result));
-    else if (command.json) output(JSON.stringify({ ...response.result, registeredAccounts: accounts }));
-    else output(formatRegisteredAccounts({ providerId: command.body.providerId,
-      backend: backend.profile.id, policy: response.result.policy, accounts, local,
-      observed: observesLogins(response.result), nowMs: now(), environment, homeDirectory }));
+    const listing = await readRegisteredAccounts({ providerId: command.providerId, backend,
+      requestBackend, environment, homeDirectory });
+    if (!listing.accounts) output(JSON.stringify(listing.result));
+    else if (command.json) output(JSON.stringify({ ...listing.result, registeredAccounts: listing.accounts }));
+    else output(formatRegisteredAccounts({ backend, listings: [listing], nowMs: now(), environment, homeDirectory }));
     return true;
   } catch (error) {
     output(JSON.stringify({ ...backendTransportErrorReport(error),

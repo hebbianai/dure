@@ -26,6 +26,8 @@ export const terminalEnglishTranslations = {
 	"terminal.recovery.reconnectFailed": "Could not reconnect. View the error details and try again.",
 	"terminal.recovery.title": "Session disconnected",
 	"terminal.recovery.body": "The session process is gone, but the conversation is safe. Resume picks it up exactly where it left off.",
+	"terminal.recovery.continuesBody": "This conversation continues in {name}.",
+	"terminal.recovery.showAgent": "Show {name}",
 	"terminal.recovery.signInTitle": "Sign-in required",
 	"terminal.recovery.signInBody": "{account} is signed out or its sign-in expired, so the session stopped at the sign-in screen. Sign in again or switch accounts, then resume.",
 	"terminal.recovery.signInBodyUnnamed": "This account is signed out or its sign-in expired, so the session stopped at the sign-in screen. Sign in again or switch accounts, then resume.",
@@ -39,8 +41,6 @@ export const terminalEnglishTranslations = {
 	"terminal.recovery.recreatingWorktree": "Recreating the worktree…",
 	"terminal.recovery.resumeWithoutWorktree": "Resume without worktree",
 	"terminal.recovery.worktreeRecreateFailed": "The worktree could not be recreated. Nothing else was changed.",
-	"terminal.recovery.copyDetails": "Copy error details",
-	"terminal.recovery.viewDetails": "View error details",
 	"terminal.retiredPane.title":
 		"This pane belongs to the retired legacy terminal",
 	"terminal.retiredPane.body":

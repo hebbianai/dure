@@ -96,12 +96,28 @@ export interface HmuxAgentRuntimeState {
 	inputReason?: AgentInputReason;
 }
 
-/** How many agent prompts the Host refused because unsent input stands at
- * the prompt, each counted once however often it is retried, and when the
- * first of them was refused (Unix ms). */
+/** How many distinct messages unsent input at the prompt holds back, and
+ * when the first of them was refused (Unix ms). The Host counts a prompt
+ * once however often it is retried, and an inbox wake's sender counts a
+ * repeated or replaced message once. */
 export interface HmuxHeldPrompts {
 	count: number;
 	sinceUnixMs: number;
+	/** Who sent them, most first, at most five, when an inbox wake's sender
+	 * counted them; the rest of `count` came from others. Older Hosts and
+	 * older backends omit it. */
+	senders?: readonly HmuxHeldPromptSender[];
+}
+
+/** Who sent some held messages, as the sender's Backend recorded it: an
+ * Agent, else the label the sender chose, or answers to the agent's own
+ * questions (`decisionAnswer`), else none of these, an unknown sender.
+ * Never read from the messages' text. */
+export interface HmuxHeldPromptSender {
+	agentId?: string;
+	label?: string;
+	decisionAnswer?: true;
+	messages: number;
 }
 
 export interface HmuxProviderConversationIdentity

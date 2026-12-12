@@ -1,0 +1,739 @@
+{
+  "about": "What the redactor makes of a text: `redacted` is the text with what looks like a secret taken out, and `found` names the kinds found, each once, in the order they were met. A case without `redacted` is left as it is. Redacting a redacted text changes nothing and finds nothing.",
+  "cases": [
+    {
+      "name": "nothing to take out",
+      "text": "The build is green and the plan is ready.",
+      "found": []
+    },
+    {
+      "name": "a key by its prefix",
+      "text": "use sk-a1B2c3D4e5F6g7H8i9J0k1L2 for now",
+      "redacted": "use [redacted] for now",
+      "found": ["key"]
+    },
+    {
+      "name": "too short after the prefix to be a key",
+      "text": "sk-short is not a key",
+      "found": []
+    },
+    {
+      "name": "a prefix inside a word begins no key",
+      "text": "a mask-a1B2c3D4e5F6g7H8i9J0k1L2, a task-a1B2c3D4e5F6g7H8i9J0k1L2 and my_sk-a1B2c3D4e5F6g7H8i9J0k1L2",
+      "found": []
+    },
+    {
+      "name": "an access key id",
+      "text": "AKIAIOSFODNN7EXAMPLE",
+      "redacted": "[redacted]",
+      "found": ["key"]
+    },
+    {
+      "name": "a source host's token",
+      "text": "push with ghp_x1Y2x3Y4x5Y6x7Y8x9Y0x1Y2x3Y4x5Y6x7Y8",
+      "redacted": "push with [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "a workspace token",
+      "text": "xoxb-000000000000-000000000000-abcdefabcdef",
+      "redacted": "[redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "a signed token",
+      "text": "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJl",
+      "redacted": "[redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "three parts that are no signed token",
+      "text": "eyJust.a.word and eyJhbGciOiJub25lIn0.only-two",
+      "found": []
+    },
+    {
+      "name": "a credential after Bearer",
+      "text": "Authorization: Bearer a1b2c3d4e5f6g7h8",
+      "redacted": "Authorization: Bearer [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "Bearer in any case, after any blanks",
+      "text": "bearer \t ABCDEFGHIJKLMNOP==",
+      "redacted": "bearer \t [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "a bearer of something short",
+      "text": "the bearer of news",
+      "found": []
+    },
+    {
+      "name": "a private key block",
+      "text": "-----BEGIN PRIVATE KEY-----\nMIIBVQ\n-----END PRIVATE KEY-----\nthanks",
+      "redacted": "[redacted]\nthanks",
+      "found": ["private_key"]
+    },
+    {
+      "name": "a private key block that was cut off",
+      "text": "here: -----BEGIN OPENSSH PRIVATE KEY-----\nb3Blbn",
+      "redacted": "here: [redacted]",
+      "found": ["private_key"]
+    },
+    {
+      "name": "a public key block stays",
+      "text": "-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----",
+      "found": []
+    },
+    {
+      "name": "a password in an address",
+      "text": "postgres://admin:hunter2@db.internal:5432/app",
+      "redacted": "postgres://admin:[redacted]@db.internal:5432/app",
+      "found": ["credentialed_url"]
+    },
+    {
+      "name": "an address with no password",
+      "text": "https://user@example.com/a and https://example.com/a?b=c@d and mailto:x@y",
+      "found": []
+    },
+    {
+      "name": "a value given to a secret name",
+      "text": "export GITHUB_TOKEN=abcd1234efgh",
+      "redacted": "export GITHUB_TOKEN=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a quoted value, to its closing quote",
+      "text": "{\"password\": \"correct horse battery\"}",
+      "redacted": "{\"password\": \"[redacted]\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a value after a colon",
+      "text": "api_key: abcdefgh12345678",
+      "redacted": "api_key: [redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a quoted value that is cut off ends with its line",
+      "text": "client_secret = 'abcdefgh ijkl\nnext line",
+      "redacted": "client_secret = '[redacted]\nnext line",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a value too short to be a secret",
+      "text": "password: abc and token = \"short\"",
+      "found": []
+    },
+    {
+      "name": "a number is no secret, and neither is a count of tokens",
+      "text": "max_tokens: 4096, token_count = 12345678, ACCESS_TOKEN=12345678",
+      "found": []
+    },
+    {
+      "name": "a name that only mentions a secret",
+      "text": "tokenizer = sentencepiece and password_hint = something",
+      "found": []
+    },
+    {
+      "name": "a secret name whose value is a key",
+      "text": "SERVICE_API_KEY=sk-a1B2c3D4e5F6g7H8i9J0k1L2",
+      "redacted": "SERVICE_API_KEY=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a secret in an address's query",
+      "text": "https://example.com/cb?access_token=abcdefgh1234&state=1",
+      "redacted": "https://example.com/cb?access_token=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "an invite link",
+      "text": "join with dure-team:1:abcDEF123 today",
+      "redacted": "join with [redacted] today",
+      "found": ["invite"]
+    },
+    {
+      "name": "the scheme alone is no link",
+      "text": "the dure-team: scheme",
+      "found": []
+    },
+    {
+      "name": "several in one text, each kind named once",
+      "text": "key sk-a1B2c3D4e5F6g7H8i9J0k1L2, again sk-a1B2c3D4e5F6g7H8i9J0k1L2, postgres://u:p@h and dure-team:1:x",
+      "redacted": "key [redacted], again [redacted], postgres://u:[redacted]@h and [redacted]",
+      "found": ["key", "credentialed_url", "invite"]
+    },
+    {
+      "name": "text of any script around a secret",
+      "text": "비밀번호는 password=hunter2hunter 입니다 ✓",
+      "redacted": "비밀번호는 password=[redacted] 입니다 ✓",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "what was taken out before is left as it is",
+      "text": "PASSWORD=[redacted] and https://u:[redacted]@h and Bearer [redacted]",
+      "found": []
+    },
+    {
+      "name": "exactly as long as a key must be",
+      "text": "sk-a1b2c3d4e5f6g7h8i9j0",
+      "redacted": "[redacted]",
+      "found": ["key"]
+    },
+    {
+      "name": "one short of a key",
+      "text": "sk-a1b2c3d4e5f6g7h8i9j",
+      "found": []
+    },
+    {
+      "name": "three dotted parts that begin as no signed token",
+      "text": "www.example.com and docs.example.org",
+      "found": []
+    },
+    {
+      "name": "a signed token's parts are joined by dots",
+      "text": "eyJhbGciOiJub25lIn0 with spaces between",
+      "found": []
+    },
+    {
+      "name": "exactly as long as a credential after Bearer must be",
+      "text": "Bearer a1b2c3d4e5f6",
+      "redacted": "Bearer [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "one short of a credential, and no blank after Bearer",
+      "text": "Bearer a1b2c3d4e5f and BearerA1B2C3D4E5F6G7H8",
+      "found": []
+    },
+    {
+      "name": "a label over two lines begins no key block",
+      "text": "-----BEGIN a line\nthen PRIVATE KEY----- is no key block",
+      "found": []
+    },
+    {
+      "name": "a port is no password",
+      "text": "https://example.com:8080/path and db.internal:5432",
+      "found": []
+    },
+    {
+      "name": "an address needs a scheme, of a usual length, and a password that is not empty",
+      "text": "a bare ://user:pass@host, averyveryverylongscheme://user:pass@host and ftp://user:@host",
+      "found": []
+    },
+    {
+      "name": "exactly as long as a secret value must be",
+      "text": "export GITHUB_TOKEN=abcd1234",
+      "redacted": "export GITHUB_TOKEN=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "one short of a secret value",
+      "text": "token=abcd123",
+      "found": []
+    },
+    {
+      "name": "a secret name with no sign after it",
+      "text": "the password hunter2hunter has no sign between",
+      "found": []
+    },
+    {
+      "name": "a name too long to be looked at",
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_token=abcdefgh1234",
+      "found": []
+    },
+    {
+      "name": "a name that begins as a key does is no key: nothing in it is made by a machine",
+      "text": "npm_config_strict_peer_dependencies=false, sk-learn-is-a-python-library-for-you and ASIA_PACIFIC_REGION_NAME",
+      "found": []
+    },
+    {
+      "name": "the word Bearer before a word is no credential",
+      "text": "The API uses Bearer authentication. Send a Bearer Authentication header.",
+      "found": []
+    },
+    {
+      "name": "a credential after any scheme in an Authorization header",
+      "text": "Authorization: Token 9f8e7d6c5b4a39281706aa",
+      "redacted": "Authorization: Token [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "an Authorization header's credential with no scheme, in any case",
+      "text": "authorization: 9f8e7d6c5b4a39281706aaBB",
+      "redacted": "authorization: [redacted]",
+      "found": ["token"]
+    },
+    {
+      "name": "a proxy's Basic credential in a quoted header",
+      "text": "{\"Proxy-Authorization\": \"Basic dXNlcjpwYXNzd29yZA==\"}",
+      "redacted": "{\"Proxy-Authorization\": \"Basic [redacted]\"}",
+      "found": ["token"]
+    },
+    {
+      "name": "the word Basic in prose is no scheme",
+      "text": "Basic usage: start from the basic src/lib/router2.ts example, a basic getElementById call and the basic e2e-tests-v2 suite.",
+      "found": []
+    },
+    {
+      "name": "Authorization in prose names no credential",
+      "text": "The Authorization: header must carry a token. Authorization: Token-based auth. Authorization: required.",
+      "found": []
+    },
+    {
+      "name": "a key of capitals alone",
+      "text": "AKIAIOSFODNNEXAMPLEX",
+      "redacted": "[redacted]",
+      "found": ["key"]
+    },
+    {
+      "name": "a key begins where a token begins, not after a hyphen inside one",
+      "text": "x-sk-a1B2c3D4e5F6g7H8i9J0k1L2",
+      "found": []
+    },
+    {
+      "name": "a PGP private key block",
+      "text": "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF\n-----END PGP PRIVATE KEY BLOCK-----\nend",
+      "redacted": "[redacted]\nend",
+      "found": ["private_key"]
+    },
+    {
+      "name": "a token where an address has its name, before a password",
+      "text": "https://ghp_x1Y2x3Y4x5Y6x7Y8x9Y0x1Y2x3Y4x5Y6x7Y8:x-oauth-basic@github.com/o/r.git",
+      "redacted": "https://[redacted]:[redacted]@github.com/o/r.git",
+      "found": ["token", "credentialed_url"]
+    },
+    {
+      "name": "a key in the name a secret is given to",
+      "text": "a.sk-a1B2c3D4e5F6g7H8i9J0k1L2.token=abcdefgh1234",
+      "redacted": "a.[redacted].token=[redacted]",
+      "found": ["key", "secret_assignment"]
+    },
+    {
+      "name": "a private key given to a name goes whole",
+      "text": "PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\nMIIE\nabcd\n-----END RSA PRIVATE KEY-----\nnext",
+      "redacted": "PRIVATE_KEY=[redacted]\nnext",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key after a line break that is written out, as text quoted in a document has it",
+      "text": "{\"note\": \"the key:\\nsk-a1B2c3D4e5F6g7H8i9J0k1L2\"}",
+      "redacted": "{\"note\": \"the key:\\n[redacted]\"}",
+      "found": ["key"]
+    },
+    {
+      "name": "an invite's scheme in an address is no invite, the first time or the second",
+      "text": "https://dure-team:pw@h",
+      "redacted": "https://dure-team:[redacted]@h",
+      "found": ["credentialed_url"]
+    },
+    {
+      "name": "a key right after what was taken out is taken out too",
+      "text": "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----sk-a1B2c3D4e5F6g7H8i9J0k1L2",
+      "redacted": "[redacted][redacted]",
+      "found": ["private_key", "key"]
+    },
+    {
+      "name": "a value that holds what was taken out is not taken again",
+      "text": "token=token=\" aaaaaaaa\"",
+      "redacted": "token=token=\"[redacted]\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a secret before something that was taken out already goes all the same",
+      "text": "Server=db;Password=hunter2hunter2;ApiKey=[redacted]",
+      "redacted": "Server=db;Password=[redacted][redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a private key that is cut off goes, whatever was taken out after it",
+      "text": "-----BEGIN PRIVATE KEY-----\nMIIB\nabcd and later token=[redacted]",
+      "redacted": "[redacted][redacted]",
+      "found": ["private_key"]
+    },
+    {
+      "name": "what a first reading leaves reading as a credential, the next takes",
+      "text": "bearer SECRETACCESSKEY=abcdefghijkl",
+      "redacted": "bearer [redacted][redacted]",
+      "found": ["secret_assignment", "token"]
+    },
+    {
+      "name": "a key behind a tab that is written out, in the name a secret is given to",
+      "text": "\\tsk-A1B2C3D4E5F6G7H8I9J0.token=hunter2hunter2",
+      "redacted": "\\t[redacted].token=[redacted]",
+      "found": ["secret_assignment", "key"]
+    },
+    {
+      "name": "a value taken out of what only looked like an address leaves the rest as it is",
+      "text": "https://token=\"abc/defgh\":pw@host",
+      "redacted": "https://token=\"[redacted]\":pw@host",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block in backquotes",
+      "text": "const privateKey = `-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY-----`;",
+      "redacted": "const privateKey = `[redacted]`;",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block in a call",
+      "text": "var testPrivateKey = []byte(`-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY-----`)",
+      "redacted": "var testPrivateKey = [redacted]`)",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block behind a letter and a quote",
+      "text": "private_key = b\"-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY-----\"",
+      "redacted": "private_key = [redacted]\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block in quotes in quotes",
+      "text": "PRIVATE_KEY='\"-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY-----\"'",
+      "redacted": "PRIVATE_KEY='[redacted]\"'",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block in a shell's quotes",
+      "text": "SSH_PRIVATE_KEY=$'-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY-----'",
+      "redacted": "SSH_PRIVATE_KEY=[redacted]'",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block behind another secret",
+      "text": "api_key=abcdefgh;private_key=-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY-----",
+      "redacted": "api_key=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block in a document given to a name",
+      "text": "GOOGLE_SECRET={\"type\":\"service_account\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY-----\"}",
+      "redacted": "GOOGLE_SECRET=[redacted]\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block behind a word",
+      "text": "see abc-----BEGIN PRIVATE KEY-----\nMIIEvQ\nSECRETLINE\n-----END PRIVATE KEY----- there",
+      "redacted": "see abc[redacted] there",
+      "found": ["private_key"]
+    },
+    {
+      "name": "a secret given within a secret",
+      "text": "{\"token\": {\"access_token\": \"ya29abcdefgh1234\"}}",
+      "redacted": "{\"token\": [redacted]\"}}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a bare secret given within a secret",
+      "text": "{token: {password: hunter2hunter2}}",
+      "redacted": "{token: [redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a credential behind a secret",
+      "text": "token=abc,Authorization:Bearer a1b2c3d4e5f6g7h8 then",
+      "redacted": "token=[redacted] then",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a password with an at sign",
+      "text": "postgres://admin:P@ssw0rdhunter2@db/app",
+      "redacted": "postgres://admin:[redacted]@db/app",
+      "found": ["credentialed_url"]
+    },
+    {
+      "name": "two addresses beside each other",
+      "text": "\"postgres://a:hunter2@db\",\"x@y.example\"",
+      "redacted": "\"postgres://a:[redacted]@db\",\"x@y.example\"",
+      "found": ["credentialed_url"]
+    },
+    {
+      "name": "a declaration",
+      "text": "password := \"hunter2hunter2\"",
+      "redacted": "password := \"[redacted]\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "an entry of a table",
+      "text": "'password' => 'hunter2hunter2'",
+      "redacted": "'password' => '[redacted]'",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "an arrow that gives nothing",
+      "text": "token => checkWhetherItHolds(token)",
+      "found": []
+    },
+    {
+      "name": "a bold name",
+      "text": "**Password:** hunter2hunter2 and **API key**",
+      "redacted": "**Password:** [redacted] and **API key**",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a document within a document",
+      "text": "{\\\"password\\\": \\\"hunter2hunter2\\\"}",
+      "redacted": "{\\\"password\\\": \\\"[redacted]\\\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a quote within a value",
+      "text": "\"password\": \"abc\\\"defghunter2hunter2\", \"x\": 1",
+      "redacted": "\"password\": \"[redacted]\", \"x\": 1",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a secret key",
+      "text": "STRIPE_SECRET_KEY=abcdefgh1234",
+      "redacted": "STRIPE_SECRET_KEY=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key beside an invite that is given to a secret's name",
+      "text": "{\"inviteToken\":\"dure-team:1:abc\",\"privateKey\":\"-----BEGIN PRIVATE KEY-----\\nMIIESECRET\\n-----END PRIVATE KEY-----\\n\"}",
+      "redacted": "{\"inviteToken\":\"[redacted]\",\"privateKey\":\"[redacted]\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a password beside an invite that is given to a secret's name",
+      "text": "{\"inviteToken\":\"dure-team:1:abc\",\"password\":\"correct horse battery\"}",
+      "redacted": "{\"inviteToken\":\"[redacted]\",\"password\":\"[redacted]\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a password beside an address that is given to a secret's name",
+      "text": "{\"api_key\":\"http://localhost:8080\",\"password\":\"P@ssw0rd123\"}",
+      "redacted": "{\"api_key\":\"[redacted]\",\"password\":\"[redacted]\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "an address beside one that is given to a secret's name",
+      "text": "{\"secret\":\"http://localhost:8080\",\"email\":\"joe@example.com\"}",
+      "redacted": "{\"secret\":\"[redacted]\",\"email\":\"joe@example.com\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key beside an invite",
+      "text": "{\"invite\":\"dure-team:1:abc\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\nMIIESECRET\\n-----END PRIVATE KEY-----\\n\"}",
+      "redacted": "{\"invite\":\"[redacted]\",\"private_key\":\"[redacted]\"}",
+      "found": ["invite", "secret_assignment"]
+    },
+    {
+      "name": "a password beside an address without one",
+      "text": "{\"url\":\"http://localhost:8080\",\"password\":\"P@ssw0rd123\"}",
+      "redacted": "{\"url\":\"http://localhost:8080\",\"password\":\"[redacted]\"}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a password behind an address in a list",
+      "text": "URL=http://localhost:8080;PASSWORD=P@ssw0rd123",
+      "redacted": "URL=http://localhost:8080;PASSWORD=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "an invite in a sentence",
+      "text": "Join with <dure-team:1?i=abc_DEF>, then say hello.",
+      "redacted": "Join with <[redacted]>, then say hello.",
+      "found": ["invite"]
+    },
+    {
+      "name": "a key block in quotes on every line",
+      "text": "private_key = \"-----BEGIN PRIVATE KEY-----\\n\"\n    \"MIIESECRET\\n\"\n    \"-----END PRIVATE KEY-----\\n\"",
+      "redacted": "private_key = \"[redacted]\\n\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a password in two backquotes",
+      "text": "password: ``s3cr3t-Passw0rd`` there",
+      "redacted": "password: ``[redacted]`` there",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a password in three quotes",
+      "text": "password = \"\"\"s3cr3t-Passw0rd\"\"\"",
+      "redacted": "password = \"\"\"[redacted]\"\"\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "an empty password",
+      "text": "password = \"\" and then some more words \"here\"",
+      "found": []
+    },
+    {
+      "name": "a value right behind an arrow",
+      "text": "password=>hunter2hunter2",
+      "redacted": "password=>[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a call right behind an arrow",
+      "text": "'password'=>env('DB_PASSWORD','hunter2hunter2')",
+      "redacted": "'password'=>[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a symbol in a table",
+      "text": ":password => \"hunter2hunter2\"",
+      "redacted": ":password => \"[redacted]\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "an arm that gives a text",
+      "text": "Self::BadPassword => \"the password was wrong\"",
+      "found": []
+    },
+    {
+      "name": "an arrow to a text with a name in it",
+      "text": "token => `- ${token.name} is here`",
+      "found": []
+    },
+    {
+      "name": "a call behind a declaration",
+      "text": "token := strings.TrimSpace(line)",
+      "found": []
+    },
+    {
+      "name": "a name with its sign in a code span",
+      "text": "Set `OPENAI_API_KEY=` to your own key, and then run `codex login`.",
+      "found": []
+    },
+    {
+      "name": "two names in code spans",
+      "text": "The `token:` field is read from the config, and `name:` is not.",
+      "found": []
+    },
+    {
+      "name": "a list of what is configured",
+      "text": "- `apiKey`: Required. The key of the service.\n- **Token**: Authentication header.",
+      "found": []
+    },
+    {
+      "name": "a name in brackets",
+      "text": "config[\"password\"] = \"hunter2hunter2\"",
+      "redacted": "config[\"password\"] = \"[redacted]\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a label with a hyphen",
+      "text": "-----BEGIN ML-DSA-65 PRIVATE KEY-----\nMIIE\n-----END ML-DSA-65 PRIVATE KEY-----",
+      "redacted": "[redacted]",
+      "found": ["private_key"]
+    },
+    {
+      "name": "a state and how it is set",
+      "text": "const [password, setPassword] = useState(\"\");",
+      "found": []
+    },
+    {
+      "name": "a comparison",
+      "text": "hasSecret === question.other, token == otherThing, body[\"emptyPassword\"]==true",
+      "found": []
+    },
+    {
+      "name": "a call behind a name in brackets",
+      "text": "request[\"appToken\"] = json!(\"report-failure\");",
+      "found": []
+    },
+    {
+      "name": "a masked key in an address",
+      "text": "/v1/messages?api_key=***&beta=true",
+      "redacted": "/v1/messages?api_key=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "the longest name",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaapassword=hunter2hunter2",
+      "redacted": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaapassword=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a name longer than any",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaapassword=hunter2hunter2",
+      "found": []
+    },
+    {
+      "name": "the longest scheme",
+      "text": "abcdefghijklmnop://a:hunter2@db",
+      "redacted": "abcdefghijklmnop://a:[redacted]@db",
+      "found": ["credentialed_url"]
+    },
+    {
+      "name": "a scheme longer than any",
+      "text": "abcdefghijklmnopq://a:hunter2@db",
+      "found": []
+    },
+    {
+      "name": "two secrets of one kind",
+      "text": "password=hunter2hunter2 and token=hunter3hunter3",
+      "redacted": "password=[redacted] and token=[redacted]",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a text given within a secret without a space",
+      "text": "{\"token\":{\"password\":\"correct horse battery\"},\"x\":1}",
+      "redacted": "{\"token\":[redacted]\"},\"x\":1}",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a value beside a comparison",
+      "text": "isSecret: question.isSecret === true,",
+      "redacted": "isSecret: [redacted] === true,",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a long text behind a label that never ends",
+      "text": "-----BEGIN PRIVATE KEY and then no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes no dashes ",
+      "found": []
+    },
+    {
+      "name": "a token without its closing quote that runs into the next name",
+      "text": "password=\"sk-a1B2c3D4e5F6g7H8token=\"correct-horse-battery\"",
+      "redacted": "password=\"[redacted]\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a key block with quotes in it that a name is given",
+      "text": "private_key = \"-----BEGIN PRIVATE KEY-----\" + \"MIIEvQIBADANBg\" + \"-----END PRIVATE KEY-----\"",
+      "redacted": "private_key = \"[redacted]\"",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a text that explains key blocks",
+      "text": "The parser looks for `-----BEGIN ` first and then asks whether the label behind it says PRIVATE KEY, and reads up to the next `-----` if so.\n\nThe rest is as it was.",
+      "found": []
+    },
+    {
+      "name": "a message set under a bare name in brackets",
+      "text": "errors[password] = \"Password is too short\";",
+      "found": []
+    },
+    {
+      "name": "a bare value in prose with a digit among what is looked at",
+      "text": "**token:** aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1 done",
+      "redacted": "**token:** [redacted] done",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "the same with the digit behind that",
+      "text": "**token:** aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1 done",
+      "found": []
+    },
+    {
+      "name": "as many capitals in prose as are looked at",
+      "text": "**token:** AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA done",
+      "redacted": "**token:** [redacted] done",
+      "found": ["secret_assignment"]
+    },
+    {
+      "name": "a longer run of capitals in prose that goes on in small letters",
+      "text": "**token:** AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA_b done",
+      "found": []
+    },
+    {
+      "name": "a sentence without spaces that begins with a word in capitals",
+      "text": "**Token:** APIを呼び出すときに必要な値です。管理画面の設定ページで発行し、環境変数として保存してください。詳細はreadmeを参照。",
+      "found": []
+    }
+  ]
+}

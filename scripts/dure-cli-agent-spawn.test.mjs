@@ -1505,7 +1505,7 @@ function runCliAsync(root, args, environment = {}, cwd = process.cwd()) {
 }
 
 /** Listen on a free loopback port and publish it as the app's descriptor. */
-async function listenAndPublishClient(root, server, capabilities) {
+async function listenAndPublishClient(root, server, capabilities, capabilityFeatures) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") {
@@ -1524,6 +1524,7 @@ async function listenAndPublishClient(root, server, capabilities) {
       generation: "client-generation-1",
       processId: 42,
       ...(capabilities ? { capabilities } : {}),
+      ...(capabilityFeatures ? { capabilityFeatures } : {}),
     }),
     { mode: 0o600 },
   );
@@ -1546,7 +1547,13 @@ async function installUnreachableAppFixture(root, capabilities) {
 
 async function installClientControlFixture(
   root,
-  { error: clientError = null, result: clientResult = null, interactionPreference } = {},
+  {
+    error: clientError = null,
+    result: clientResult = null,
+    interactionPreference,
+    capabilities,
+    capabilityFeatures,
+  } = {},
 ) {
   const requests = [];
   const server = createServer((request, response) => {
@@ -1593,7 +1600,9 @@ async function installClientControlFixture(
   await listenAndPublishClient(
     root,
     server,
-    interactionPreference !== undefined ? ["agent.launch_preference_v1"] : undefined,
+    capabilities ??
+      (interactionPreference !== undefined ? ["agent.launch_preference_v1"] : undefined),
+    capabilityFeatures,
   );
   writeFileSync(
     join(root, "agents.json"),
@@ -1899,7 +1908,7 @@ describe("dure run and spawn CLI", () => {
     expect(unknown.status).toBe(2);
     expect(JSON.parse(unknown.stderr).error).toMatchObject({
       code: "agent_launch_account_unavailable",
-      message: expect.stringContaining("Usable account IDs: work"),
+      message: expect.stringContaining("Usable accounts: work"),
     });
     expect(readFileSync(`${remote.log}.operations`, "utf8").trim().split("\n").at(-1))
       .toBe("provider_recovery.get");
@@ -2778,6 +2787,64 @@ describe("dure run and spawn CLI", () => {
     } finally {
       await client.close();
     }
+  });
+
+  it("reports a worker its lead's column had no readable cell for as running without a pane", async () => {
+    const run = async (json) => {
+      const root = temporaryRoot();
+      const remote = installRunRemoteFixture(root);
+      const client = await installClientControlFixture(root, {
+        capabilities: ["agent.run_background_v1"],
+        capabilityFeatures: { "agent.run_background_v1": ["worker_column_floor_v1"] },
+        result: {
+          ok: true,
+          reason: "worker_column_full",
+          agent: {
+            agentId: "agent-0123456789abcdef0123456789abcdef",
+            sessionId: "session-0123456789abcdef0123456789abcdef",
+          },
+        },
+      });
+      try {
+        const result = await runCliAsync(
+          root,
+          ["run", prompt, "--project", "dure", "--provider", "codex", "--idempotency-key",
+            "run-column-full-1", "--backend", "remote-a", ...(json ? ["--json"] : [])],
+          {
+            DURE_AGENT_SPAWN_LOG: remote.log,
+            HMUX_SESSION_ID: "source-session",
+            HMUX_WORKSPACE_ID: "source-workspace",
+            PATH: `${remote.bin}:${process.env.PATH}`,
+          },
+        );
+        return { ...result, requests: client.requests };
+      } finally {
+        await client.close();
+      }
+    };
+
+    const json = await run(true);
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    expect(JSON.parse(json.stdout)).toMatchObject({
+      summary: { state: "succeeded", presentation: "background", panelId: null },
+      presentation: {
+        state: "background",
+        reason: "worker_column_full",
+        agent: { agentId: "agent-0123456789abcdef0123456789abcdef" },
+      },
+    });
+    expect(json.requests).toEqual([
+      expect.objectContaining({
+        url: "/hmux/attach",
+        body: expect.objectContaining({ spaceId: "space-source", workerColumnFloor: true }),
+      }),
+    ]);
+
+    const text = await run(false);
+    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(0);
+    expect(text.stdout).toContain(
+      "pane\tbackground (worker_column_full); the Run continues without a pane.",
+    );
   });
 
   it("rejects a client pane receipt for another runtime identity", async () => {

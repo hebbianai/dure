@@ -1,6 +1,7 @@
 import { Clock3, KeyRound, LogIn, Upload, X, Zap } from "lucide-react";
 import { useState } from "react";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
+import { RecoveryPinMenuItem } from "@/components/agents/RecoveryPinMenuItem";
 import {
 	DropdownMenuItem,
 	DropdownMenuLabel,
@@ -139,6 +140,7 @@ export function AgentCredentialSwitcher({
 				</ToolbarControl>
 			}
 		>
+			{agentId && <RecoveryPinMenuItem agentId={agentId} open={open} />}
 			{pending && (
 				<>
 					<DropdownMenuSeparator />
