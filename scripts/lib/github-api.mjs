@@ -6,6 +6,8 @@ const gh = (args) =>
   execFileSync("gh", args, {
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
+    // A request that hangs fails like any other, instead of holding its caller.
+    timeout: 60_000,
     stdio: ["ignore", "pipe", "pipe"],
   });
 

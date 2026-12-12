@@ -1,44 +1,38 @@
 #!/usr/bin/env node
 // Every job on a hosted macOS runner outside the release needs the two jobs that
-// run this script (hosted-macos-turn.yml). Main and release work (see
-// MAIN_AND_RELEASE_WORK) never waits; anything else waits while that work still
-// needs hosted macOS runners. Those are the account's scarcest runners, and
-// GitHub starts queued jobs roughly in queue order, so pull request runs that
-// queued first held main CI and release jobs back for an hour or more (#836).
+// run this script (hosted-macos-turn.yml). Those runners are the account's
+// scarcest; scripts/lib/hosted-macos-line.mjs says who gets them next, and why.
 //
-// `check` looks once and sends the run to `wait` unless its turn has come. A
-// waiting job holds one of the 20 jobs the account may run at once, so the
-// workflow lets one run per calling workflow wait on a runner and queues the
-// others without one (#1379). The wait can only delay other work: it ends after
-// the holding run's limit or when the checks keep failing, and the hosted macOS
-// jobs then start.
+// `check` lets main and release work start at once and sends every other run to
+// its line. `wait` runs only for the run at the front of a line, because the
+// workflow queues the others without a runner: a waiting job holds one of the
+// jobs the account may run at once (#1379). So the number of waiting runs changes
+// neither the runners nor the API requests this takes.
+//
+// The wait can only delay checks. It never fails them: it ends after a limit, and
+// the hosted macOS jobs then start.
 import { appendFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { formatDuration, jobIsWaiting, latestRunJobs } from "./lib/ci-queue-wait.mjs";
+import { formatDuration, latestRunJobs } from "./lib/ci-queue-wait.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
+import { decideTurn, lastMove } from "./lib/hosted-macos-line.mjs";
 import { MERGE_QUEUE_BRANCH_PREFIX } from "./lib/main-merge-queue.mjs";
 import { isReleaseTag } from "./lib/public-release-contract.mjs";
 
-// Dispatch runs are read first: an unfinished release among them holds pull
-// requests without any further request.
 const PRIORITY_EVENTS = Object.freeze(["workflow_dispatch", "push", "merge_group"]);
 // Pushes to main share one concurrency group, main's merge queue builds only a
 // few entries at once, and even a batch of branch dispatches stays well below
 // this, so every unfinished main or release run is among the newest runs of its
 // event.
 const RUNS_PER_EVENT = 50;
-// Unfinished runs. A run still queued behind its concurrency group ("pending")
-// counts too: main pushes share one group, so the next main run waits there
-// until the running one finishes, then creates its macOS jobs at once. Skipping
-// it let a rehearsal take the runner minutes before main CI needed it
-// (run 46667609468 waited from 14:27 to 15:22, #836).
-const ACTIVE_RUN_STATUSES = new Set(["pending", "requested", "queued", "waiting", "in_progress"]);
+// Unfinished runs that have jobs. A main run still behind its concurrency group
+// ("pending") has none, and it usually needs no hosted macOS runner at all, since
+// the merge queue checked its commits before they landed.
+const STARTED_RUN_STATUSES = new Set(["requested", "queued", "waiting", "in_progress"]);
+const UNFINISHED_RUN_STATUSES = new Set(["pending", ...STARTED_RUN_STATUSES]);
 const RELEASE_WORKFLOW = ".github/workflows/release.yml";
+const PUBLIC_WORKFLOW = ".github/workflows/public-repository.yml";
 const TURN_WORKFLOW = ".github/workflows/hosted-macos-turn.yml";
-// The public checks' job that calls that workflow. Their plan skips it when the
-// change needs no hosted macOS job, and GitHub then lists it under this name; a
-// turn that runs is listed as "<name> / <job>" instead.
-export const TURN_JOB_NAME = "Hosted macOS turn";
 // The only main and release work: the release itself, and the public checks on
 // main, on what its merge queue is about to put there (#1598), and on the
 // release's exact tag. Everything else waits its turn:
@@ -47,23 +41,26 @@ export const TURN_JOB_NAME = "Hosted macOS turn";
 // release build rehearsal, also when they run on main.
 const MAIN_AND_RELEASE_WORK = Object.freeze({
   [RELEASE_WORKFLOW]: (refName) => refName === "main",
-  ".github/workflows/public-repository.yml": (refName) =>
+  [PUBLIC_WORKFLOW]: (refName) =>
     refName === "main" || refName.startsWith(MERGE_QUEUE_BRANCH_PREFIX) || isReleaseTag(refName),
 });
-// A release goes first until it finishes. The longest one since this turn exists
-// (#1108) took 4 h 22 min, and GitHub ends a job on a hosted runner after six hours.
-export const RELEASE_WAIT_LIMIT_MS = 5 * 60 * 60_000;
-// Frequent merges can keep a main run queued all day, so other work yields to
-// main runs for a shorter time.
-export const MAIN_WAIT_LIMIT_MS = 90 * 60_000;
-export const RECHECK_MS = 5 * 60_000;
-// One failed check says nothing about the runs ahead, so the wait goes on until
-// this many in a row fail.
-export const MAX_FAILED_CHECKS = 3;
+// A fix that a release waits for. Only the lead or a maintainer sets it
+// (CONTRIBUTING.md). It is read at every check, so it also works on the run at
+// the front; urgent-pull-request.yml starts a run again that stands further back.
+export const URGENT_LABEL = "ci: urgent";
+// The lines: urgent pull requests have their own, so that the runs in front of
+// them in the other one can't hold them up. GitHub cancels the run that would be
+// the 101st to wait in one, which would fail its checks, so from LINE_LIMIT on
+// runs join a second line. The fronts of both still start one at a time.
+export const LINES = Object.freeze({ ordinary: "line", overflow: "line-2", urgent: "urgent" });
+export const LINE_LIMIT = 80;
+export const RECHECK_MS = 2 * 60_000;
 // Every workflow run of the repository shares GITHUB_TOKEN's hourly API budget
 // (5,000 requests here). Below this many, a check reads nothing and leaves the
 // rest to push and release runs.
 export const API_RESERVE = 300;
+
+const messageOf = (error) => (error instanceof Error ? error.message : String(error));
 
 /**
  * Whether a push, merge queue or dispatch run of `workflow` (its path in the
@@ -71,177 +68,113 @@ export const API_RESERVE = 300;
  */
 export function isMainOrReleaseWork({ event, workflow, refName }) {
   if (!PRIORITY_EVENTS.includes(event)) return false;
-  return MAIN_AND_RELEASE_WORK[workflow]?.(refName) ?? false;
+  return MAIN_AND_RELEASE_WORK[workflow]?.(refName ?? "") ?? false;
 }
+const isPriorityRun = (run) =>
+  isMainOrReleaseWork({ event: run?.event, workflow: run?.path, refName: run?.head_branch });
 
 /** The workflow's path in its repository, from GITHUB_WORKFLOW_REF (owner/name/path@ref). */
 export function workflowPath(workflowRef) {
   return workflowRef?.match(/^[^/]+\/[^/]+\/(.+?)@/)?.[1] ?? null;
 }
 
-const isHostedMacos = (job) =>
-  Array.isArray(job?.labels) && job.labels.some((label) => /^macos-/i.test(label));
-const reachedRunner = (job) => Boolean(job?.runner_name);
-const turnSkipped = (job) => job?.name === TURN_JOB_NAME && job.conclusion === "skipped";
-
-// Why other work still yields its hosted macOS jobs to an unfinished
-// main or release run: the first rule whose `matches` accepts the run decides,
-// `hold` returns the reason or null, and no run waits for it once it has waited
-// `limitMs`. A run that stops holding is never read again, so a rule may stop
-// holding only once the run needs no more hosted macOS runners.
-export const YIELD_RULES = Object.freeze([
-  Object.freeze({
-    // A release asks for hosted macOS runners in stages (verification, the build
-    // and the Linux supply, then Linux signing), and GitHub lists a stage's jobs
-    // only once they are queued, so other work yields until it finishes.
-    matches: (run) => run.path === RELEASE_WORKFLOW,
-    limitMs: RELEASE_WAIT_LIMIT_MS,
-    hold: () => "starts its hosted macOS jobs in stages and has not finished",
-  }),
-  Object.freeze({
-    // Every other workflow queues all its hosted macOS jobs at once (the wiring
-    // test checks this), so other work yields until each has a runner, or until
-    // the run skips its turn because it has none.
-    matches: () => true,
-    limitMs: MAIN_WAIT_LIMIT_MS,
-    hold: (jobs, run) => {
-      if (run.status === "pending") return "waits for the main run ahead of it, then needs hosted macOS runners";
-      const listed = jobs();
-      if (listed.some(turnSkipped)) return null;
-      const macos = listed.filter(isHostedMacos);
-      if (macos.some(jobIsWaiting)) return "has hosted macOS jobs waiting for a runner";
-      if (!macos.some(reachedRunner)) return "has not started its hosted macOS jobs yet";
-      return null;
-    },
-  }),
-]);
-
 /**
- * The first unfinished main or release run that other work still
- * yields its hosted macOS jobs to, with the reason and the limit of the wait, or
- * null. Runs listed in `settled` are skipped; each run found to no longer hold
- * is added to it.
+ * Whether the run belongs to an open pull request with the urgent label, read
+ * now. It covers the checks a merge needs, not the pull request's other builds.
  */
-export function nextHold({ listRuns, jobsOf, settled }) {
-  for (const event of PRIORITY_EVENTS) {
-    for (const run of listRuns(event)) {
-      if (!ACTIVE_RUN_STATUSES.has(run?.status)) continue;
-      if (!isMainOrReleaseWork({ event: run.event, workflow: run.path, refName: run.head_branch })) continue;
-      const key = `${run.id}/${run.run_attempt ?? 1}`;
-      if (settled.has(key)) continue;
-      const rule = YIELD_RULES.find((candidate) => candidate.matches(run));
-      const reason = rule.hold(() => jobsOf(run), run);
-      if (reason) return { run, reason, limitMs: rule.limitMs };
-      settled.add(key);
-    }
-  }
-  return null;
+export function isUrgent({ api, repository, workflow, pullRequest }) {
+  if (workflow !== PUBLIC_WORKFLOW || !pullRequest) return false;
+  const { state, labels } = api(`repos/${repository}/issues/${pullRequest}`);
+  return state === "open" && labels.some((label) => label.name === URGENT_LABEL);
 }
 
-function listRunsOf(api, repository) {
-  return (event) => {
-    const runs = api(
-      `repos/${repository}/actions/runs?event=${event}&per_page=${RUNS_PER_EVENT}&exclude_pull_requests=true`,
-    )?.workflow_runs;
-    if (!Array.isArray(runs)) throw new Error(`the ${event} run listing is incomplete`);
-    return runs;
-  };
+/** The line a run joins that is neither main nor release work. */
+export function lineFor({ api, repository, workflow, pullRequest }) {
+  if (isUrgent({ api, repository, workflow, pullRequest })) return LINES.urgent;
+  // Runs in a line are "pending"; so are a few that wait behind their own
+  // concurrency group, which only makes this count higher.
+  const waiting = api(`repos/${repository}/actions/runs?status=pending&per_page=1`)?.total_count;
+  return waiting >= LINE_LIMIT ? LINES.overflow : LINES.ordinary;
 }
 
-/** The current hold or null; throws when it cannot tell. */
-function readHold({ api, repository, settled = new Set() }) {
+/** The part of decideTurn's state that GitHub knows; throws when it can't be read. */
+export function readState({ api, repository, workflow, pullRequest, runId }) {
   const remaining = api("rate_limit")?.resources?.core?.remaining;
   if (!Number.isFinite(remaining)) throw new Error("the API budget is unreadable");
   if (remaining < API_RESERVE) throw new Error(`only ${remaining} API requests remain this hour`);
-  return nextHold({
-    listRuns: listRunsOf(api, repository),
-    jobsOf: (run) => latestRunJobs(api, repository, run.id),
-    settled,
-  });
+  const listRuns = (query) => {
+    const runs = api(`repos/${repository}/actions/runs?${query}&exclude_pull_requests=true`)?.workflow_runs;
+    if (!Array.isArray(runs)) throw new Error(`the run listing (${query}) is incomplete`);
+    return runs;
+  };
+  const withJobs = (run) => ({ run, jobs: latestRunJobs(api, repository, run.id) });
+
+  // Dispatches first: an unfinished release among them decides by itself.
+  const dispatches = listRuns(`event=workflow_dispatch&per_page=${RUNS_PER_EVENT}`).filter(isPriorityRun);
+  const release = dispatches.find((run) => run.path === RELEASE_WORKFLOW && UNFINISHED_RUN_STATUSES.has(run.status));
+  if (release) return { release };
+  if (isUrgent({ api, repository, workflow, pullRequest })) return { release: null, urgent: true };
+
+  const landings = ["push", "merge_group"].flatMap((event) =>
+    listRuns(`event=${event}&per_page=${RUNS_PER_EVENT}`).filter(isPriorityRun),
+  );
+  const main = [...dispatches, ...landings].filter((run) => STARTED_RUN_STATUSES.has(run.status)).map(withJobs);
+  // GitHub calls a run "queued" while one of its jobs waits for a runner, and
+  // "pending" while it stands in the line.
+  const ahead = listRuns("status=queued&per_page=100")
+    .filter((run) => !isPriorityRun(run) && String(run.id) !== String(runId))
+    .map(withJobs);
+  return { release: null, urgent: false, main, movedAt: lastMove({ runs: [...dispatches, ...landings], main }), ahead };
 }
 
-const messageOf = (error) => (error instanceof Error ? error.message : String(error));
-const describeHold = ({ run, reason }) => `${run.name} run ${run.id} (${run.event} on ${run.head_branch}) ${reason}`;
-
-/** Why a run that just asked for its turn has to wait, or null when its jobs may start. */
-export function reasonToWait({ api, repository }) {
-  try {
-    const hold = readHold({ api, repository });
-    return hold && describeHold(hold);
-  } catch (error) {
-    return `the check failed: ${messageOf(error)}`;
-  }
-}
+const describe = ({ run, reason }) =>
+  run ? `${run.name} run ${run.id} (${run.event} on ${run.head_branch}) ${reason}` : reason;
 
 /**
- * Waits until no main or release run holds other work's hosted macOS jobs.
- * `since` is when the run asked for its turn, so the time it was queued behind
- * other waiting runs counts. Resolves with the outcome (turn, timeout or error),
- * the time waited and the last reason each holding run gave; it never rejects.
+ * Asks decideTurn until the run at the front may start, with `read()` for what
+ * GitHub knows. `askedAt` is when the run joined the line. Resolves with why it
+ * starts, the time since it asked and the last reason of each run it waited for;
+ * it never rejects.
  */
-export async function waitForHostedMacosTurn({
-  api,
-  repository,
-  since,
-  now = Date.now,
-  sleep = delay,
-  log = console.log,
-}) {
-  const settled = new Set();
+export async function waitForTurn({ read, askedAt, now = Date.now, sleep = delay, log = console.log }) {
+  const frontSince = now();
   const heldBy = new Map();
-  const result = (outcome, detail = null) => ({
-    outcome,
-    detail,
-    waitedMs: now() - since,
-    heldBy: [...heldBy.values()],
-  });
-  let failedChecks = 0;
+  let problemSince = null;
   for (;;) {
-    let why;
-    let pause = RECHECK_MS;
+    let state;
     try {
-      const hold = readHold({ api, repository, settled });
-      if (hold === null) return result("turn");
-      failedChecks = 0;
-      heldBy.set(hold.run.id, hold);
-      const left = hold.limitMs - (now() - since);
-      if (left <= 0) return result("timeout");
-      why = describeHold(hold);
-      pause = Math.min(pause, left);
+      state = read();
+      problemSince = null;
     } catch (error) {
-      failedChecks += 1;
-      if (failedChecks === MAX_FAILED_CHECKS) return result("error", messageOf(error));
-      why = `The check failed: ${messageOf(error)}`;
+      problemSince ??= now();
+      state = { problem: messageOf(error), problemSince };
     }
-    log(`${why}; checking again in ${formatDuration(pause)}.`);
-    await sleep(pause);
+    const decision = decideTurn({ now: now(), frontSince, ...state });
+    if (decision.start) return { because: decision.because, waitedMs: now() - askedAt, heldBy: [...heldBy.values()] };
+    if (decision.run) heldBy.set(decision.run.id, decision);
+    log(`${describe(decision)}; checking again in ${formatDuration(RECHECK_MS)}.`);
+    await sleep(RECHECK_MS);
   }
 }
 
-const EARLY_END = Object.freeze({
-  timeout: ({ waitedMs }) => `Stopped waiting after ${formatDuration(waitedMs)}.`,
-  error: ({ detail }) => `Stopped waiting early: ${detail}.`,
+const ENDED_BY_LIMIT = Object.freeze({
+  front: "Stopped waiting: this run stood at the front of the line for the longest time allowed.",
+  stalled: "Stopped waiting: neither main nor its merge queue has moved for a long time.",
+  stuck: "Stopped waiting: the run that had its turn before has waited for a runner for a long time.",
+  unreadable: "Stopped waiting: GitHub could not be read for a long time.",
 });
 
-/** The warning for a wait that ended before its turn came, or null. */
-export function turnWarning(result) {
-  const end = EARLY_END[result.outcome];
-  return end ? `${end(result)} This run's hosted macOS jobs start now.` : null;
+/** The warning for a wait that a limit ended, or null. */
+export function turnWarning({ because }) {
+  return ENDED_BY_LIMIT[because] ? `${ENDED_BY_LIMIT[because]} Its hosted macOS jobs start now.` : null;
 }
 
 /** The step summary in Markdown. */
 export function turnSummary(result) {
-  const waited = formatDuration(result.waitedMs);
-  const lines = ["### Hosted macOS turn", ""];
-  if (result.heldBy.length === 0) {
-    lines.push(
-      result.outcome === "turn"
-        ? `No main or release run was ahead any more when this job checked, ${waited} after the run asked for its turn.`
-        : `Waited ${waited}, and every check for main and release runs failed.`,
-      "",
-    );
-  } else {
-    lines.push(`Waited ${waited} while these runs went first:`, "");
+  const lines = ["### Hosted macOS turn", "", `The turn came ${formatDuration(result.waitedMs)} after this run asked for it.`, ""];
+  if (result.because === "urgent") lines.push(`This pull request is labelled \`${URGENT_LABEL}\`, so it did not wait for others.`, "");
+  if (result.heldBy.length > 0) {
+    lines.push("At the front of the line it waited for:", "");
     for (const { run, reason } of result.heldBy) {
       lines.push(`- ${run.name} run [${run.id}](${run.html_url}) (${run.event} on \`${run.head_branch}\`) ${reason}`);
     }
@@ -253,10 +186,9 @@ export function turnSummary(result) {
 }
 
 const MODES = Object.freeze({
-  check({ repository, event, refName }) {
-    // In a called workflow this names the calling workflow. Without it the turn
-    // cannot tell main and release work apart, so it lets the jobs start.
-    const workflow = workflowPath(process.env.GITHUB_WORKFLOW_REF);
+  check({ repository, event, refName, workflow, pullRequest }) {
+    // In a called workflow GITHUB_WORKFLOW_REF names the calling workflow.
+    // Without it main and release work can't be told apart, so the jobs start.
     if (!workflow || workflow === TURN_WORKFLOW) {
       console.log(`::warning::The calling workflow is unknown (${process.env.GITHUB_WORKFLOW_REF ?? "unset"}), so the hosted macOS jobs start now.`);
       return;
@@ -265,19 +197,23 @@ const MODES = Object.freeze({
       console.log(`This ${event} run of ${workflow} on ${refName} is main or release work, so its hosted macOS jobs never wait.`);
       return;
     }
-    const reason = reasonToWait({ api: gitHubApi, repository });
-    if (reason === null) {
-      console.log("No main or release run needs hosted macOS runners, so this run's hosted macOS jobs start now.");
-      return;
+    let line = LINES.ordinary;
+    try {
+      line = lineFor({ api: gitHubApi, repository, workflow, pullRequest });
+    } catch (error) {
+      console.log(`GitHub is unreadable, so this run joins the ordinary line: ${messageOf(error)}`);
     }
-    console.log(`This run waits its turn: ${reason}`);
-    appendFileSync(process.env.GITHUB_OUTPUT, `waiting-since=${Date.now()}\n`);
+    console.log(line === LINES.urgent ? `This pull request is labelled "${URGENT_LABEL}".` : "This run joins the line for hosted macOS runners.");
+    appendFileSync(process.env.GITHUB_OUTPUT, `line=${line}\nasked-at=${Date.now()}\n`);
   },
 
-  async wait({ repository }) {
-    const since = Number(process.env.WAITING_SINCE || Number.NaN);
-    if (!Number.isFinite(since)) throw new Error("WAITING_SINCE must be the time the check job reported");
-    const result = await waitForHostedMacosTurn({ api: gitHubApi, repository, since });
+  async wait({ repository, workflow, pullRequest }) {
+    const askedAt = Number(process.env.ASKED_AT || Number.NaN);
+    if (!Number.isFinite(askedAt)) throw new Error("ASKED_AT must be the time the first job reported");
+    const result = await waitForTurn({
+      read: () => readState({ api: gitHubApi, repository, workflow, pullRequest, runId: process.env.GITHUB_RUN_ID }),
+      askedAt,
+    });
     const summary = turnSummary(result);
     console.log(summary);
     const warning = turnWarning(result);
@@ -293,5 +229,11 @@ if (import.meta.main) {
     console.error("Usage: GITHUB_REPOSITORY=… GITHUB_EVENT_NAME=… GITHUB_REF_NAME=… node scripts/hosted-macos-turn.mjs check|wait");
     process.exit(1);
   }
-  await MODES[mode]({ repository, event, refName });
+  await MODES[mode]({
+    repository,
+    event,
+    refName,
+    workflow: workflowPath(process.env.GITHUB_WORKFLOW_REF),
+    pullRequest: process.env.PULL_REQUEST || null,
+  });
 }

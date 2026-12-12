@@ -1,0 +1,267 @@
+import { describe, expect, it } from "vitest";
+import { decideTurn, FRONT_LIMIT_MS, lastMove, STALL_LIMIT_MS, TURN_JOB_NAME } from "./hosted-macos-line.mjs";
+
+const MINUTE = 60_000;
+const NOW = Date.parse("2026-12-12T19:00:00Z");
+const at = (minutes) => new Date(NOW + minutes * MINUTE).toISOString();
+
+const run = (id, overrides = {}) => ({ id, created_at: at(-30), ...overrides });
+// Queued jobs list an empty runner name, and skipped jobs none at all.
+const job = (label, status, overrides = {}) => ({
+  name: `${label} ${status}`,
+  labels: [label],
+  status,
+  conclusion: status === "completed" ? "success" : null,
+  runner_name: status === "queued" ? "" : "GitHub Actions 1000000001",
+  created_at: at(-10),
+  started_at: at(-5),
+  ...overrides,
+});
+const linux = (status) => job("ubuntu-24.04", status);
+const mac = (status, overrides) => job("macos-15", status, overrides);
+const skippedMac = mac("completed", { conclusion: "skipped", runner_name: null });
+// A run whose plan selects no hosted macOS job skips the turn itself, and GitHub
+// then lists the calling job under its own name, without labels or a runner.
+const skippedTurn = { name: TURN_JOB_NAME, labels: [], status: "completed", conclusion: "skipped", runner_name: null };
+
+const state = (overrides = {}) => ({
+  now: NOW,
+  frontSince: NOW,
+  release: null,
+  urgent: false,
+  main: [],
+  movedAt: NOW,
+  ahead: [],
+  ...overrides,
+});
+const entry = (id, ...jobs) => ({ run: run(id), jobs });
+
+describe("whose turn it is on the hosted macOS runners", () => {
+  it("is the front run's when nothing waits for one", () => {
+    expect(decideTurn(state())).toEqual({ start: true, because: "turn" });
+    // Jobs on a runner are out of the way, and so are Linux jobs that wait.
+    expect(
+      decideTurn(state({ main: [entry(1, mac("in_progress"), linux("queued"))], ahead: [entry(2, mac("in_progress"), linux("queued"))] })),
+    ).toEqual({ start: true, because: "turn" });
+  });
+
+  it("is the merge queue's while one of its jobs waits for a runner, however long that takes", () => {
+    const waiting = entry(1574, mac("in_progress"), mac("queued", { created_at: at(-200) }));
+    expect(decideTurn(state({ main: [waiting] }))).toEqual({
+      start: false,
+      run: waiting.run,
+      reason: "has hosted macOS jobs waiting for a runner",
+    });
+    // The front run has stood there for four hours; the queue still moves.
+    expect(decideTurn(state({ main: [waiting], frontSince: NOW - 240 * MINUTE, movedAt: NOW - 80 * MINUTE })).start).toBe(false);
+  });
+
+  it("is a main or queue run's until its plan has shown which jobs it needs", () => {
+    const planning = entry(8, linux("in_progress"));
+    expect(decideTurn(state({ main: [planning] })).reason).toBe("has not started its hosted macOS jobs yet");
+    // GitHub lists a stage's jobs one by one, so a skipped one says nothing about
+    // the next.
+    expect(decideTurn(state({ main: [entry(8, linux("completed"), skippedMac)] })).start).toBe(false);
+    // A frontend change skips the turn and still runs its Linux checks.
+    expect(decideTurn(state({ main: [entry(8, linux("in_progress"), skippedTurn, skippedMac)] })).start).toBe(true);
+    // A turn that runs is listed as "<name> / <job>", or not finished.
+    for (const other of [
+      { ...skippedTurn, name: `${TURN_JOB_NAME} / Wait for its turn` },
+      { ...skippedTurn, status: "in_progress", conclusion: null },
+    ]) {
+      expect(decideTurn(state({ main: [entry(8, linux("completed"), other)] })).start).toBe(false);
+    }
+  });
+
+  it("comes one run at a time", () => {
+    const before = entry(7, mac("in_progress"), mac("queued"));
+    expect(decideTurn(state({ ahead: [before] }))).toEqual({
+      start: false,
+      run: before.run,
+      reason: "had its turn before and still waits for a hosted macOS runner",
+    });
+  });
+
+  it("is not held by a run that was cancelled or needs no hosted macOS runner", () => {
+    for (const jobs of [
+      [mac("completed", { conclusion: "cancelled", runner_name: null })],
+      [linux("queued")],
+      [skippedTurn, skippedMac, linux("queued")],
+      [],
+    ]) {
+      expect(decideTurn(state({ ahead: [{ run: run(7), jobs }] })).start, JSON.stringify(jobs)).toBe(true);
+    }
+  });
+});
+
+describe("a release", () => {
+  const release = run(10);
+
+  it("goes first until it finishes, also before an urgent pull request", () => {
+    for (const urgent of [false, true]) {
+      expect(decideTurn(state({ release, urgent, frontSince: NOW - 290 * MINUTE }))).toEqual({
+        start: false,
+        run: release,
+        reason: "starts its hosted macOS jobs in stages and has not finished",
+      });
+    }
+  });
+
+  it("is let go after the longest time a run may stand at the front", () => {
+    // The longest release so far took 4 h 22 min, and GitHub ends the job that
+    // waits after six hours, which would fail the run's checks.
+    expect(FRONT_LIMIT_MS).toBeGreaterThan(262 * MINUTE);
+    expect(FRONT_LIMIT_MS).toBeLessThan(330 * MINUTE);
+    expect(decideTurn(state({ release, frontSince: NOW - FRONT_LIMIT_MS }))).toEqual({ start: true, because: "front" });
+  });
+});
+
+describe("an urgent pull request among many", () => {
+  it("starts at once, whatever main, the queue and other pull requests wait for", () => {
+    const busy = {
+      main: [entry(1, mac("queued")), entry(2, mac("queued"), mac("queued"))],
+      ahead: Array.from({ length: 12 }, (_, index) => entry(100 + index, mac("queued"))),
+    };
+    expect(decideTurn(state(busy)).start).toBe(false);
+    expect(decideTurn(state({ ...busy, urgent: true }))).toEqual({ start: true, because: "urgent" });
+  });
+
+  it("is then what the next run in the line waits for", () => {
+    const urgent = entry(1650, mac("queued"));
+    expect(decideTurn(state({ ahead: [urgent] }))).toMatchObject({ start: false, run: urgent.run });
+  });
+});
+
+describe("a queue that stands still", () => {
+  const stuck = entry(1398, mac("queued", { created_at: at(-100) }));
+
+  it("stops holding others once nothing has moved for the limit", () => {
+    expect(decideTurn(state({ main: [stuck], movedAt: NOW - STALL_LIMIT_MS + 1 })).start).toBe(false);
+    expect(decideTurn(state({ main: [stuck], movedAt: NOW - STALL_LIMIT_MS }))).toEqual({ start: true, because: "stalled" });
+  });
+
+  it("still lets only one run pass at a time", () => {
+    const before = entry(7, mac("queued"));
+    expect(decideTurn(state({ main: [stuck], movedAt: 0, ahead: [before] }))).toMatchObject({ start: false, run: before.run });
+    // That one is forgotten when it waited as long itself.
+    const old = entry(7, mac("queued", { created_at: at(-90) }), mac("queued"));
+    expect(decideTurn(state({ main: [stuck], movedAt: 0, ahead: [old] }))).toEqual({ start: true, because: "stalled" });
+    // With a queue that moves, only that run is to blame.
+    expect(decideTurn(state({ ahead: [old] }))).toEqual({ start: true, because: "stuck" });
+  });
+
+  it("moves with a landing, a new or restarted run, and a job that is queued or gets a runner", () => {
+    const landed = run(1, { created_at: at(-40) });
+    const started = run(2, { created_at: at(-70) });
+    const waited = entry(1398, mac("queued", { created_at: at(-100) }));
+    expect(lastMove({ runs: [started, landed], main: [waited] })).toBe(NOW - 40 * MINUTE);
+    // A rerun keeps the time the run was created.
+    expect(lastMove({ runs: [run(5, { created_at: at(-200), run_started_at: at(-2) })], main: [] })).toBe(NOW - 2 * MINUTE);
+    const served = entry(3, mac("in_progress", { created_at: at(-60), started_at: at(-12) }), linux("in_progress"));
+    expect(lastMove({ runs: [started, landed], main: [served] })).toBe(NOW - 12 * MINUTE);
+    // A push run can stand behind another for hours before it queues its jobs.
+    expect(lastMove({ runs: [], main: [entry(4, mac("queued", { created_at: at(-1) }))] })).toBe(NOW - MINUTE);
+    // Linux jobs and skipped ones are no progress on these runners.
+    expect(lastMove({ runs: [], main: [entry(4, linux("in_progress"), skippedMac)] })).toBe(0);
+  });
+});
+
+describe("a state that can't be read", () => {
+  const broken = (minutes) => state({ problem: "HTTP 502", problemSince: NOW - minutes * MINUTE });
+
+  it("keeps the run waiting up to the limit, then lets it start", () => {
+    expect(decideTurn(broken(0))).toEqual({ start: false, run: null, reason: "The check failed: HTTP 502" });
+    expect(decideTurn(broken(89)).start).toBe(false);
+    expect(decideTurn(broken(90))).toEqual({ start: true, because: "unreadable" });
+  });
+});
+
+describe("the flood of 2026-12-12", () => {
+  // 14 pull requests, two hosted macOS jobs each, and a merge queue whose next
+  // entry starts when the one before lands. Five runners, 20 minutes a job. A
+  // free runner takes the oldest waiting job.
+  const RUNNERS = 5;
+  const JOB_MINUTES = 20;
+  const QUEUE_ENTRIES = 6;
+
+  function simulate(mayPass) {
+    let minute = 0;
+    const jobs = [];
+    const add = (owner, count) => {
+      for (let index = 0; index < count; index += 1) jobs.push({ owner, created: minute, started: null });
+    };
+    const of = (owner) => jobs.filter((candidate) => candidate.owner === owner);
+    const asJobs = (owner) =>
+      of(owner).map(({ created, started }) =>
+        mac(started === null ? "queued" : started + JOB_MINUTES <= minute ? "completed" : "in_progress", {
+          created_at: at(created),
+          started_at: at(started ?? created),
+        }),
+      );
+    const done = (owner) => of(owner).every(({ started }) => started !== null && started + JOB_MINUTES <= minute);
+    const line = Array.from({ length: 14 }, (_, index) => `pull request ${index + 1}`);
+    const passed = [];
+    const waits = [];
+    let mostAhead = 0;
+    let landed = 0;
+    let idle = 0;
+    add("entry 0", 2);
+    while (landed < QUEUE_ENTRIES || line.length > 0 || !passed.every(done)) {
+      const current = `entry ${landed}`;
+      if (landed < QUEUE_ENTRIES && done(current)) {
+        waits.push(Math.max(...of(current).map(({ created, started }) => started - created)));
+        landed += 1;
+        if (landed < QUEUE_ENTRIES) {
+          add(`entry ${landed}`, 2);
+          const before = jobs.filter(({ owner, started }) => owner.startsWith("pull") && started === null);
+          mostAhead = Math.max(mostAhead, before.length);
+        }
+      }
+      // Each pass is one look at the front of the line, as the next run gets there.
+      while (line.length > 0) {
+        const unfinished = landed < QUEUE_ENTRIES ? [{ run: run(landed), jobs: asJobs(`entry ${landed}`) }] : [];
+        const look = state({
+          now: NOW + minute * MINUTE,
+          frontSince: NOW + minute * MINUTE,
+          main: unfinished,
+          movedAt: NOW + minute * MINUTE,
+          ahead: passed.map((owner) => ({ run: { id: owner }, jobs: asJobs(owner) })),
+        });
+        if (!mayPass(look)) break;
+        const owner = line.shift();
+        passed.push(owner);
+        add(owner, 2);
+      }
+      const free = RUNNERS - jobs.filter(({ started }) => started !== null && started + JOB_MINUTES > minute).length;
+      const waiting = jobs.filter(({ started }) => started === null).slice(0, free);
+      for (const next of waiting) next.started = minute;
+      if (line.length > 0 && free > waiting.length) idle += 1;
+      minute += 1;
+      if (minute > 2_000) throw new Error("the line never ends");
+    }
+    return { order: passed, waits, mostAhead, idle, minutes: minute };
+  }
+  const decided = (look) => decideTurn(look).start;
+  // What the turn asked until then: main and the queue, not the run before.
+  const onlyYielding = (look) => decideTurn({ ...look, ahead: [] }).start;
+
+  it("no longer puts the waiting pull requests in front of the queue's next entry", () => {
+    const flood = simulate(onlyYielding);
+    const line = simulate(decided);
+    expect(flood.mostAhead).toBeGreaterThan(20);
+    expect(Math.max(...flood.waits)).toBeGreaterThan(90);
+    // Now an entry waits at most for the one run that had its turn, and for jobs
+    // that run already.
+    expect(line.mostAhead).toBeLessThanOrEqual(2);
+    expect(Math.max(...line.waits)).toBeLessThanOrEqual(JOB_MINUTES);
+  });
+
+  it("keeps the order and the runners busy, and is done sooner", () => {
+    const flood = simulate(onlyYielding);
+    const line = simulate(decided);
+    expect(line.order).toEqual(Array.from({ length: 14 }, (_, index) => `pull request ${index + 1}`));
+    // Minutes with a free runner while someone stood in the line.
+    expect(line.idle).toBeLessThanOrEqual(10);
+    expect(line.minutes).toBeLessThan(flood.minutes);
+  });
+});

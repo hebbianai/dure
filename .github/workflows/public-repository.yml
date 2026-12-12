@@ -365,7 +365,7 @@ jobs:
   # dispatch runs need those runners first (#836). The matrix's other runners
   # wait with them. A change that needs no hosted macOS job skips the turn, and
   # other runs then know from its result that this one needs none (the name is
-  # TURN_JOB_NAME in scripts/hosted-macos-turn.mjs).
+  # TURN_JOB_NAME in scripts/lib/hosted-macos-line.mjs).
   macos-turn:
     name: Hosted macOS turn
     needs: plan
@@ -373,6 +373,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/hosted-macos-turn.yml
 
   shared-protocol:

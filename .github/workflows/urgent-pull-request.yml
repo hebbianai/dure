@@ -1,0 +1,61 @@
+name: Urgent pull request
+
+# The label "ci: urgent" is for a fix that a release waits for. Only the lead or a
+# maintainer sets it (CONTRIBUTING.md). The pull request's checks then don't
+# stand in the line for hosted macOS runners (hosted-macos-turn.yml).
+#
+# A run that stands further back in that line has no runner, so it can't notice
+# the label; this starts it again. The label goes away when the pull request
+# closes.
+#
+# This runs the code of the base branch, never the pull request's: it must not
+# check out or run anything from it, because its token can write.
+on:
+  pull_request_target:
+    types: [labeled, closed]
+
+permissions:
+  contents: read
+
+jobs:
+  restart:
+    name: Take its checks out of the line
+    if: >-
+      github.repository == 'hebbianai/dure' && github.event.action == 'labeled' &&
+      github.event.label.name == 'ci: urgent' && github.event.pull_request.state == 'open'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # cancel the waiting run and start it again
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Start the waiting checks again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: node scripts/restart-urgent-checks.mjs
+
+  unlabel:
+    name: Remove the label
+    if: >-
+      github.repository == 'hebbianai/dure' && github.event.action == 'closed' &&
+      contains(github.event.pull_request.labels.*.name, 'ci: urgent')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Remove the label from the closed pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: gh api --method DELETE "repos/hebbianai/dure/issues/$NUMBER/labels/ci%3A%20urgent"
