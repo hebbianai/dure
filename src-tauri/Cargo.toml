@@ -54,7 +54,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["system", "d
 # QR 매트릭스만 만든다. `default-features = false`가 `image`/`svg`를 떼어내므로
 # 전이 의존성이 없고, 그리는 것은 웹뷰가 한다 — hmux-cli가 터미널에 반각
 # 블록으로 그리는 것과 같은 인코더를 쓰되 출력만 다르다.
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 subtle = "2"
 hebbian-bounded-process = { path = "../crates/hebbian-bounded-process" }

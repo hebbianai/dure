@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Public CI has a documentation-only fast path. Every push, including a
-// maintainer's push to main, and every pull request is planned from its
-// complete change; any code scope retains all existing public suites, and the
-// Rust workspace jobs (Hmux, app core, the desktop app and the relay) run when
-// a scope their gate verifies changes. This adapter does not invent a second
-// path classifier.
+// maintainer's push to main, every pull request and every merge queue entry is
+// planned from its complete change; any code scope retains all existing public
+// suites, and the Rust workspace jobs (Hmux, app core, the desktop app and the
+// relay) run when a scope their gate verifies changes. This adapter does not
+// invent a second path classifier.
 //
 // Pushes to main share one concurrency group: one push run runs, one waits, and
 // a newer push replaces the waiting run. Push and dispatch runs therefore check
@@ -12,6 +12,11 @@
 // already checked, not from their own before..after range, so the range of a
 // replaced run is checked by the run that replaced it. A failed or cancelled
 // run never advances that base, and a failed lookup fails the run.
+//
+// A merge queue entry is planned from the commit it was put on top of: main, or
+// the entry ahead of it. It then repeats nothing the entry ahead checks, so the
+// queue must require every entry to pass (grouping strategy ALLGREEN): an entry
+// that passes says nothing about a failed one below it (#1598).
 //
 // The plan also names the commit it verifiably compared against, so checks
 // relative to a base (the god-file growth check) measure the same change. A
@@ -26,6 +31,8 @@ import {
 } from "./lib/push-gate-scope.mjs";
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
+// Every other event runs all checks.
+const COMPARED_EVENTS = Object.freeze(["push", "pull_request", "merge_group"]);
 const WORKFLOW_FILE = "public-repository.yml";
 // Both events check whitespace from the push base, and a dispatch runs every
 // code check, so a successful run of either on main is evidence for its head
@@ -161,7 +168,7 @@ export function planPublicCi({
     comparisonBase: null,
     reason,
   });
-  if (eventName !== "push" && eventName !== "pull_request") {
+  if (!COMPARED_EVENTS.includes(eventName)) {
     return full("manual-or-unsupported-event");
   }
   if (
@@ -178,8 +185,8 @@ export function planPublicCi({
     if (git(["rev-parse", "HEAD"]).toString().trim() !== head.toLowerCase()) {
       return full("checkout-mismatch");
     }
-    // PR runs compare the event's base with the checked-out merge commit.
-    // Push runs cover everything since the last checked main commit.
+    // PR and merge queue runs compare the event's base with the checked-out
+    // merge commit. Push runs cover everything since the last checked main commit.
     git(["merge-base", "--is-ancestor", base, head]);
     const paths = parseNullDelimitedGitPaths(git(gitDiffNameOnlyArgs(base, head)));
     const scopes = classifyChangedPaths(paths);

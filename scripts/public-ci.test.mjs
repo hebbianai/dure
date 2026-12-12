@@ -175,7 +175,7 @@ describe("public CI main pushes", () => {
     expect(workflow.jobs.plan.if).toBeUndefined();
   });
 
-  it("looks up the base for every push and dispatch, never for a pull request", () => {
+  it("looks up the base for every push and dispatch, never for a pull request or a merge queue entry", () => {
     const lookup = workflow.jobs.plan.steps.find((step) => step.id === "push-base");
     const applies = (event_name, ref) => evaluateExpression(lookup.if, { github: { event_name, ref } });
     expect(applies("push", "refs/heads/main")).toBe(true);
@@ -185,26 +185,27 @@ describe("public CI main pushes", () => {
     expect(applies("workflow_dispatch", "refs/tags/v0.2.74")).toBe(true);
     expect(applies("workflow_dispatch", "refs/heads/dependabot/cargo/serde")).toBe(true);
     expect(applies("pull_request", "refs/pull/49/merge")).toBe(false);
+    // A merge queue entry names the commit it was put on top of.
+    expect(applies("merge_group", "refs/heads/gh-readonly-queue/main/pr-49-abc")).toBe(false);
   });
 
   it("plans and checks whitespace from the push base, with no fallback to the pushed range", () => {
     const planBase = workflow.jobs.plan.steps.find((step) => step.id === "plan").env.CI_BASE_SHA;
-    const base = (pullRequestBase, outputs) =>
+    const base = (event, outputs) =>
       evaluateExpression(planBase, {
-        github: { event: { pull_request: pullRequestBase ? { base: { sha: pullRequestBase } } : null } },
+        env: { EVENT_BASE_SHA: evaluateExpression(workflow.env.EVENT_BASE_SHA, { github: { event } }) },
         steps: { "push-base": { outputs } },
       });
-    expect(base("p".repeat(40), {})).toBe("p".repeat(40));
-    expect(base(null, { sha: "c".repeat(40), checked: "true" })).toBe("c".repeat(40));
+    expect(base({ pull_request: { base: { sha: "p".repeat(40) } } }, {})).toBe("p".repeat(40));
+    expect(base({ merge_group: { base_sha: "q".repeat(40) } }, {})).toBe("q".repeat(40));
+    expect(base({}, { sha: "c".repeat(40), checked: "true" })).toBe("c".repeat(40));
     // An unchecked window fallback, or no lookup, plans every check.
-    expect(base(null, { sha: "o".repeat(40), checked: "false" })).toBe("");
-    expect(base(null, {})).toBe("");
+    expect(base({}, { sha: "o".repeat(40), checked: "false" })).toBe("");
+    expect(base({}, {})).toBe("");
     expect(workflow.jobs.plan.outputs.push_base).toBe("${{ steps.push-base.outputs.sha }}");
     expect(workflow.jobs.documentation.needs).toBe("plan");
     const whitespace = workflow.jobs.documentation.steps.find((step) => step.env?.BASE_SHA);
-    expect(whitespace.env.BASE_SHA).toBe(
-      "${{ github.event.pull_request.base.sha || needs.plan.outputs.push_base }}",
-    );
+    expect(whitespace.env.BASE_SHA).toBe("${{ env.EVENT_BASE_SHA || needs.plan.outputs.push_base }}");
     expect(JSON.stringify(workflow)).not.toContain("github.event.before");
   });
 
@@ -242,14 +243,17 @@ describe("public CI required result admission", () => {
   it("still runs the required result when the plan fails or its output is missing", () => {
     // A status function opts out of GitHub's implicit success() over needs.
     expect(workflow.jobs["public-repository"].if).toMatch(/\b(?:always|cancelled)\(\)/);
-    for (const eventName of ["pull_request", "push", "workflow_dispatch"]) {
+    for (const eventName of ["pull_request", "merge_group", "push", "workflow_dispatch"]) {
       expect(admitted("public-repository", {}, { eventName }), eventName).toBe(true);
       expect(admitted("public-repository", { run_code_checks: "true" }, { eventName }), eventName).toBe(true);
     }
   });
 
-  it("fails a cancelled pull request but leaves a cancelled push or dispatch run cancelled", () => {
-    expect(admitted("public-repository", {}, { eventName: "pull_request", cancelled: true })).toBe(true);
+  it("fails a cancelled pull request or merge queue run but leaves a cancelled push or dispatch run cancelled", () => {
+    // GitHub counts a skipped required check as passed, so these two must run and fail.
+    for (const eventName of ["pull_request", "merge_group"]) {
+      expect(admitted("public-repository", {}, { eventName, cancelled: true }), eventName).toBe(true);
+    }
     for (const eventName of ["push", "workflow_dispatch"]) {
       expect(admitted("public-repository", {}, { eventName, cancelled: true }), eventName).toBe(false);
     }
@@ -282,6 +286,13 @@ describe("public CI concurrency", () => {
     expect(dispatch.cancelInProgress).toBe(false);
     expect(run("push", "35326566538").group).not.toBe(dispatch.group);
     expect(run("workflow_dispatch", "35326600000").group).not.toBe(dispatch.group);
+  });
+
+  it("lets every merge queue entry finish on its own", () => {
+    const entry = run("merge_group", "7");
+    expect(entry.cancelInProgress).toBe(false);
+    expect(run("merge_group", "8").group).not.toBe(entry.group);
+    expect(run("push", "9").group).not.toBe(entry.group);
   });
 
   it("keeps superseding older runs of the same pull request", () => {
@@ -329,6 +340,7 @@ describe("public CI main push base", () => {
         mainRun(sha("d"), { conclusion: "cancelled" }),
         mainRun(sha("e"), { status: "in_progress", conclusion: null }),
         mainRun(sha("f"), { event: "pull_request" }),
+        mainRun(sha("2"), { event: "merge_group", head_branch: `gh-readonly-queue/main/pr-49-${sha("a")}` }),
         mainRun(sha("1"), { head_branch: "v0.2.74", event: "workflow_dispatch" }),
         mainRun("not-a-commit"),
       ],
@@ -514,6 +526,12 @@ describe("public CI main push base", () => {
 });
 
 describe("public CI workflow wiring", () => {
+  it("runs for pull requests, main, main's merge queue and manual dispatches", () => {
+    // The queue waits for the required check on its own commit, so without this
+    // trigger nothing would ever merge.
+    expect(Object.keys(workflow.on).sort()).toEqual(["merge_group", "pull_request", "push", "workflow_dispatch"]);
+  });
+
   const jobs = Object.entries(workflow.jobs);
   // A job that calls a reusable workflow lists no steps of its own.
   const steps = jobs.flatMap(([, job]) => job.steps ?? []);
@@ -813,6 +831,25 @@ describe("public CI frontend checks", () => {
 });
 
 describe("public CI change planning", () => {
+  it("plans a merge queue entry from its own change on top of the entries ahead of it", () => {
+    const fixture = repositoryFixture();
+    fixture.write("hmux/crates/hmux-host/src/lib.rs");
+    const ahead = fixture.commit();
+    fixture.write("README.md");
+    const documentation = fixture.commit();
+    fixture.write("crates/dure-relay/src/lib.rs");
+    const relay = fixture.commit();
+    const entry = (base, head) => {
+      fixture.git("checkout", "--quiet", "--detach", head);
+      return planPublicCi({ cwd: fixture.cwd, eventName: "merge_group", base, head });
+    };
+    expect(entry(fixture.base, ahead)).toMatchObject({ runHmuxChecks: true, runRelayChecks: false });
+    expect(entry(ahead, documentation)).toMatchObject({ runCodeChecks: false, comparisonBase: ahead });
+    expect(entry(documentation, relay)).toMatchObject({ runHmuxChecks: false, runRelayChecks: true });
+    // Without the entry's base every check runs.
+    expect(entry("", relay)).toMatchObject({ runHmuxChecks: true, reason: "missing-comparison" });
+  });
+
   it("skips code suites for documentation and README media, including newline filenames", () => {
     const fixture = repositoryFixture();
     fixture.write("README.md");
