@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { currentLang, setLang } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, setLang } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { useAppLanguage } from "./useAppLanguage";
+
+// The hook loads a dictionary the window lacks, and nothing in the test waits
+// for that load: one still running when this file ends fails the whole run.
+await ensureLangLoaded("ja");
 
 const initialLanguage = useStore.getState().language;
 

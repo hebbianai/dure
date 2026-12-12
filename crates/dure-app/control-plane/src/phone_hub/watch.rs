@@ -22,8 +22,7 @@
 //! design 6.3). With a screen attached it keeps the resting pace: the
 //! screen's alerts nudge it for the agents the screen shows (question 2).
 //!
-//! Dark until the switch: it runs only in a debug build whose runner asked for
-//! it (`raises_alerts`).
+//! A backend lists it as `alerts.v1`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -43,8 +42,8 @@ use hmux_session_protocol::{AgentApprovalRequest, AgentRuntimeAttention, AgentRu
 use serde::Deserialize as _;
 use tokio::sync::mpsc;
 
+use super::Alerting;
 use super::alerts::{FirstLook, WatchPass, now_ms};
-use super::{Alerting, raises_alerts};
 use crate::agent_manager::{self, RowManager};
 use crate::agent_spawn_parents::{self, RunParent};
 use crate::hmux_session_inspection::AgentRuntimeActivity;
@@ -62,8 +61,9 @@ type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// The watch's reader of the Host pass.
 pub(crate) struct AlertWatch {
-    /// Whether this build may run the watch.
-    opted_in: bool,
+    /// Whether the watch may run: always in a backend, off in tests of what
+    /// the hub does while it does not.
+    on: bool,
     /// Whether it runs in this pass.
     runs: bool,
     /// The task has not ended the last pass it was told.
@@ -158,21 +158,25 @@ impl Shown {
 }
 
 impl Alerting {
-    /// Whether a paired phone takes alerts.
+    /// Whether a paired phone takes alerts this computer can send. A
+    /// phone's subscription is kept even when no push service took it, and
+    /// with no service nothing the watch raised would go out.
     fn reaches_a_phone(&self) -> bool {
-        self.registry
-            .load()
-            .is_ok_and(|devices| devices.iter().any(|device| device.push.is_some()))
+        self.push.configured()
+            && self
+                .registry
+                .load()
+                .is_ok_and(|devices| devices.iter().any(|device| device.push.is_some()))
     }
 }
 
 impl AlertWatch {
     /// The watch of this backend's hub.
     pub(crate) fn new(state: &ServiceState) -> Self {
-        Self::start(state, raises_alerts(), Arc::new(now_ms))
+        Self::start(state, true, Arc::new(now_ms))
     }
 
-    fn start(state: &ServiceState, opted_in: bool, now_ms: Clock) -> Self {
+    fn start(state: &ServiceState, on: bool, now_ms: Clock) -> Self {
         let (told, heard) = mpsc::unbounded_channel();
         let behind = Arc::new(AtomicBool::new(false));
         let watch = Watch {
@@ -187,7 +191,7 @@ impl AlertWatch {
         };
         tokio::spawn(watch.run(heard));
         Self {
-            opted_in,
+            on,
             runs: false,
             behind,
             told,
@@ -213,7 +217,7 @@ impl HostReader for AlertWatch {
             return false;
         }
         let alerting = self
-            .opted_in
+            .on
             .then(|| state.phone_hub.alerting())
             .flatten()
             .filter(Alerting::reaches_a_phone);
