@@ -1477,13 +1477,13 @@ describe("NativeAgentPanel mount", () => {
 	it("goes on saying a recovery is under way until the card presents its session", () => {
 		const agent = mountedAgent(0);
 		const healthId = hmuxPaneHealthId(undefined, `agent:${agent.id}`);
-		const card = (runtimeBinding: Agent["runtimeBinding"]) => (
+		const card = (runtimeBinding: Agent["runtimeBinding"], small = true) => (
 			<NativeAgentPanel
 				agent={{ ...agent, runtimeBinding }}
 				backendManaged
 				panelProps={panelProps(agent.id)}
 				launchSelection={launchSelection()}
-				statusCard
+				statusCard={small}
 				switchCredential={vi.fn()}
 				switchToStructuredChat={vi.fn()}
 			/>
@@ -1491,9 +1491,14 @@ describe("NativeAgentPanel mount", () => {
 		const says = () => getHmuxPaneHealth(healthId)?.state;
 		const view = render(card(agent.runtimeBinding));
 		act(() =>
-			beginHmuxPaneRecovery(healthId, "reboot").endWithNextSession(60_000),
+			beginHmuxPaneRecovery(healthId, "reboot").restoredElsewhere(60_000),
 		);
 		view.rerender(card(agent.runtimeBinding && { ...agent.runtimeBinding }));
+		expect(says()).toBe("recovering");
+		// Someone enlarges the pane to look, and makes it small again.
+		view.rerender(card(agent.runtimeBinding, false));
+		expect(says()).toBe("recovering");
+		view.rerender(card(agent.runtimeBinding));
 		expect(says()).toBe("recovering");
 		view.rerender(card(managedBindingFixture({ sessionId: "recovered" })));
 		expect(says()).toBeUndefined();
@@ -1502,7 +1507,7 @@ describe("NativeAgentPanel mount", () => {
 		const next = beginHmuxPaneRecovery(healthId, "reboot");
 		view.rerender(card(managedBindingFixture({ sessionId: "recovered-again" })));
 		expect(says()).toBe("recovering");
-		act(() => next.endWithNextSession(60_000));
+		act(() => next.restoredElsewhere(60_000));
 		expect(says()).toBeUndefined();
 	});
 

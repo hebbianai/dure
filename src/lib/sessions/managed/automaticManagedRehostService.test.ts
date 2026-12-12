@@ -17,6 +17,7 @@ import {
 import {
 	clearHmuxPaneHealth,
 	getHmuxPaneHealth,
+	hmuxPaneRecoveryReports,
 	publishHmuxPaneHealthObservation,
 } from "@/lib/terminal/hmuxPaneHealthStore";
 import { useStore } from "@/store";
@@ -455,6 +456,11 @@ describe("automatic managed rehost service", () => {
 			});
 			// This pane has no terminal attached, so no frame would end it.
 			expect(getHmuxPaneHealth(healthId)).toBeUndefined();
+			expect(hmuxPaneRecoveryReports()).toContainEqual({
+				paneHealthId: healthId,
+				recoveryId: expect.any(String),
+				state: "restored",
+			});
 		},
 	);
 

@@ -108,6 +108,7 @@ async function restoreAll(
 			}
 			settled += 1;
 			reportRestoreAllProgress(settled, candidates.length);
+			return progress.replacement !== undefined;
 		},
 	);
 	return { restored, skipped, failed };

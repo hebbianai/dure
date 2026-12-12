@@ -21,6 +21,7 @@ it("shows every waiting pane, and each only until its own turn ends", async () =
 	await recoverPanesInTurn(panes, "reboot", async (pane, fail) => {
 		seen.push([pane.panelId, ...states()]);
 		if (pane.panelId === "two") fail("refused");
+		return pane.panelId === "one";
 	});
 	expect(seen).toEqual([
 		["one", "recovering", "recovering", "recovering"],

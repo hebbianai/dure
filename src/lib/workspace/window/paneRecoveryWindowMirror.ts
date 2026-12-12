@@ -19,29 +19,29 @@ import {
 
 type PaneRecoveries = readonly HmuxPaneRecoveryReport[];
 
-/** How long a recovery that is over may wait for this window's pane to show
- * the session it brought back. */
-export const PANE_RECOVERY_END_WAIT_MS = 5_000;
+/** How long a pane may go on saying it recovers while this window has yet to
+ * learn of the session the main window brought back. */
+export const RESTORED_SESSION_WAIT_MS = 10_000;
 
 function isRecoveryReport(value: unknown): value is HmuxPaneRecoveryReport {
 	if (!value || typeof value !== "object") return false;
-	const { paneHealthId, recoveryId, reason, running } = value as Record<
+	const { paneHealthId, recoveryId, state, reason } = value as Record<
 		string,
 		unknown
 	>;
 	return (
 		validIdentifier(paneHealthId, 1_024) &&
 		validIdentifier(recoveryId) &&
-		validIdentifier(reason) &&
-		typeof running === "boolean"
+		(state === "restored" ||
+			((state === "running" || state === "failed") && validIdentifier(reason)))
 	);
 }
 
 /** Holds each recovery until the main window says how it went. */
 function holdPaneRecoveries(): MainWindowFactHolder<PaneRecoveries> {
 	/** Every recovery the latest publication names, without a hold on one that
-	 * had given up before this window followed: what its pane has shown since
-	 * is newer. */
+	 * was settled before this window followed: what its pane has shown since is
+	 * newer. */
 	const known = new Map<string, HmuxPaneRecovery | undefined>();
 	let following = false;
 	/** Lets go of every recovery these reports don't name. */
@@ -54,21 +54,24 @@ function holdPaneRecoveries(): MainWindowFactHolder<PaneRecoveries> {
 		});
 	};
 	const apply = (reports: PaneRecoveries) => {
-		// The new session reaches this window through the shared store, often
-		// later than this publication.
-		for (const recovery of takeUnnamed(reports)) {
-			recovery.endWithNextSession(PANE_RECOVERY_END_WAIT_MS);
-		}
-		for (const { paneHealthId, recoveryId, reason, running } of reports) {
+		for (const recovery of takeUnnamed(reports)) recovery.end();
+		for (const report of reports) {
+			const { paneHealthId, recoveryId, state } = report;
 			if (!known.has(recoveryId)) {
+				const isNews = state === "running" || (state === "failed" && following);
 				known.set(
 					recoveryId,
-					running || following
-						? beginHmuxPaneRecovery(paneHealthId, reason)
+					isNews
+						? beginHmuxPaneRecovery(paneHealthId, report.reason)
 						: undefined,
 				);
 			}
-			if (!running) known.get(recoveryId)?.fail(reason);
+			if (state === "failed") known.get(recoveryId)?.fail(report.reason);
+			// The new session reaches this window through the shared store, often
+			// later than this publication.
+			if (state === "restored") {
+				known.get(recoveryId)?.restoredElsewhere(RESTORED_SESSION_WAIT_MS);
+			}
 		}
 		following = true;
 	};
@@ -86,13 +89,13 @@ export const paneRecoveryWindowMirror = createMainWindowMirror<PaneRecoveries>({
 	same: (left, right) =>
 		left.length === right.length &&
 		left.every(
-			({ recoveryId, running }, index) =>
+			({ recoveryId, state }, index) =>
 				recoveryId === right[index]?.recoveryId &&
-				running === right[index]?.running,
+				state === right[index]?.state,
 		),
-	vouches: (reports) => reports.some(({ running }) => running),
-	// How a recovery gave up stays true; nothing goes on with the others.
-	withdrawn: (reports) => reports.filter(({ running }) => !running),
+	vouches: (reports) => reports.some(({ state }) => state === "running"),
+	// How a recovery was settled stays true; nothing goes on with the others.
+	withdrawn: (reports) => reports.filter(({ state }) => state !== "running"),
 	parse: (payload) =>
 		Array.isArray(payload) && payload.every(isRecoveryReport)
 			? payload

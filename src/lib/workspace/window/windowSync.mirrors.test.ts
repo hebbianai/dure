@@ -40,7 +40,7 @@ const recovery = {
 	paneHealthId: "space:agent:one",
 	recoveryId: "recovery-1",
 	reason: "automatic_reboot_recovery",
-	running: true,
+	state: "running",
 };
 
 beforeEach(() => {
@@ -66,7 +66,7 @@ it("publishes what only the main window knows", async () => {
 						expect.objectContaining({
 							paneHealthId: "space:agent:main",
 							reason: "reboot",
-							running: true,
+							state: "running",
 						}),
 					],
 				},

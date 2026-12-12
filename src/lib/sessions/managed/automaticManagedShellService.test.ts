@@ -10,6 +10,7 @@ import { resetManagedControlPlaneObservationForTest } from "@/lib/sessions/manag
 import {
 	clearHmuxPaneHealth,
 	getHmuxPaneHealth,
+	hmuxPaneRecoveryReports,
 	publishHmuxPaneHealthObservation,
 } from "@/lib/terminal/hmuxPaneHealthStore";
 import {
@@ -146,6 +147,11 @@ function promotionReceipt() {
 		},
 	};
 }
+
+/** How a pane's recovery was settled, as the other windows hear it. */
+const settled = (id: string) =>
+	hmuxPaneRecoveryReports().find(({ paneHealthId }) => paneHealthId === id)
+		?.state;
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -291,6 +297,7 @@ describe("automatic managed shell service", () => {
 			).resolves.toEqual({ upgrade: { outcome: "rehosted" } });
 			expect(duringRestart).toBe("recovering");
 			expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+			expect(settled(paneHealthId)).toBe("restored");
 		});
 
 		it("keeps the pane's own health when its Host turns out to be back", async () => {
@@ -309,6 +316,7 @@ describe("automatic managed shell service", () => {
 				state: "live",
 				presentedSequence: "7",
 			});
+			expect(settled(paneHealthId)).toBeUndefined();
 		});
 
 		it("stays as it is when a provider ran in it", async () => {
@@ -371,6 +379,7 @@ describe("automatic managed shell service", () => {
 			expect(paneActionPending("term:source-session", "rehost")).toBe(false);
 			expect(duringRestore).toBe("recovering");
 			expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+			expect(settled(paneHealthId)).toBe("restored");
 		});
 
 		it("stays as it is when an agent ran in it", async () => {
