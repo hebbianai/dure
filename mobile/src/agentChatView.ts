@@ -59,6 +59,7 @@ import type {
   WatchNotice,
 } from "./ipc";
 import { newActionId } from "./launch";
+import { createRequestPresses } from "./requestPress";
 
 export interface AgentChatViewOptions {
   /** Read the newest rows, or those before `before`. */
@@ -304,12 +305,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     };
     const deny = element("button", "pair-button pair-button--outline", t("agentChat.permission.deny"));
     deny.type = "button";
-    deny.disabled = answering !== undefined;
-    deny.addEventListener("click", () => decide(false));
+    presses.wire(deny, pending.request_id, answering !== undefined, () => decide(false));
     const allow = element("button", "pair-button pair-button--solid", t("agentChat.permission.allow"));
     allow.type = "button";
-    allow.disabled = answering !== undefined;
-    allow.addEventListener("click", () => decide(true));
+    presses.wire(allow, pending.request_id, answering !== undefined, () => decide(true));
     actions.append(deny, allow);
     card.append(actions);
     return card;
@@ -379,12 +378,14 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     return card;
   };
 
+  const presses = createRequestPresses();
   let cardsDrawn = "";
   const paintCards = () => {
     const pending = fallback ? [] : (timeline?.pending ?? []);
     const drawn = JSON.stringify([pending, answering]);
     if (drawn === cardsDrawn) return;
     cardsDrawn = drawn;
+    presses.place(pending.map((request) => request.request_id));
     cards.replaceChildren(
       ...pending.map((request) => {
         if (request.kind === "permission") return permissionCard(request);

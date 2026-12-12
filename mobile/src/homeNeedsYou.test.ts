@@ -27,6 +27,7 @@ import { recoveryText } from "./agentRowText";
 import { homeRows, needsYou, type NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import type { PushActivation } from "./pushActivation";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 import {
 	DEFAULT_SETTINGS_PREFERENCES,
 	saveSettingsPreferences,
@@ -241,6 +242,8 @@ describe("needsYou", () => {
 });
 
 describe("the Needs you section on home", () => {
+	afterEach(() => vi.useRealTimers());
+
 	function draw(
 		sessions: HubProbeSession[],
 		approvalAnswers: CensusModel["approvalAnswers"] = {},
@@ -304,7 +307,41 @@ describe("the Needs you section on home", () => {
 		expect(meta?.firstElementChild?.textContent).toBe(t("home.row.switchingAccount"));
 	});
 
+	it("takes no press meant for the card that stood there before", () => {
+		vi.useFakeTimers();
+		const asks = (id: string, attentionId: string) =>
+			session(id, "blocked", { presentation: { approval: { ...approval, attentionId } } });
+		const allow = () =>
+			buttonIn(document.querySelector(".needs-you__card")!, t("home.needsYou.approve"));
+		const pointer = (type: string, detail = 0) =>
+			allow().dispatchEvent(new MouseEvent(type, { bubbles: true, detail }));
+
+		// The finger goes down on one request and up on the agent's next one.
+		draw([asks("a", "attention-1")]);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		expect(allow().disabled).toBe(false);
+		pointer("pointerdown");
+		const next = draw([asks("a", "attention-2")]);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		pointer("click", 1);
+		expect(next.answerApproval).not.toHaveBeenCalled();
+
+		// A second press, on the agent below that moved up.
+		draw([asks("a", "attention-2"), asks("b", "attention-3")]);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		const below = draw([asks("b", "attention-3")]);
+		expect(allow().disabled).toBe(true);
+		pointer("pointerdown");
+		pointer("click", 1);
+		expect(below.answerApproval).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		pointer("pointerdown");
+		pointer("click", 1);
+		expect(below.answerApproval).toHaveBeenCalledOnce();
+	});
+
 	it("shows the agent, its project and the approval it asks, with Allow once and Deny", () => {
+		vi.useFakeTimers();
 		const { answerApproval, open } = draw([
 			session("approve-me", "blocked", { presentation: { approval } }),
 			session("ask-me", "input"),
@@ -325,6 +362,7 @@ describe("the Needs you section on home", () => {
 			t("home.needsYou.deny"),
 			t("home.needsYou.approve"),
 		]);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 		buttonIn(first, t("home.needsYou.approve")).click();
 		buttonIn(first, t("home.needsYou.deny")).click();
 		expect(answerApproval.mock.calls.map(([card, choice]) => [card.view.row.sessionId, choice])).toEqual([
@@ -481,6 +519,7 @@ describe("answering from home", () => {
 			(button) => button.textContent === label,
 		);
 		if (!found) throw new Error(`Missing ${label}: ${root.textContent}`);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 		found.click();
 	};
 

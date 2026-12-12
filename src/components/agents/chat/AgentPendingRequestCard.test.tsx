@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
 	screen,
 	waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
@@ -60,8 +61,16 @@ function questionPayload(question = "Which database should we use?") {
 	};
 }
 
+/** Lets a drawn card stand until it takes an answer. */
+const letItStand = () => act(() => vi.advanceTimersByTime(500));
+
+beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+
 describe("AgentPendingRequestCard", () => {
-	afterEach(cleanup);
+	afterEach(() => {
+		cleanup();
+		vi.useRealTimers();
+	});
 
 	it.each(["permission", "question"] as const)(
 		"defers a collapsed %s payload across 20 updates and shows current JSON when expanded",
@@ -151,6 +160,7 @@ describe("AgentPendingRequestCard", () => {
 				onAnswer={onAnswer}
 			/>,
 		);
+		letItStand();
 
 		expect(screen.getByText("Run pwd")).toBeTruthy();
 		expect(
@@ -160,6 +170,92 @@ describe("AgentPendingRequestCard", () => {
 			screen.getByRole("button", { name: t("agents.chat.allow") }),
 		);
 		expect(onAnswer).toHaveBeenCalledWith({ decision: "allow" });
+	});
+
+	describe("a press meant for another card", () => {
+		const onAnswer = vi.fn();
+		const asks = (requestId: string, stack?: string[]) => (
+			<AgentPendingRequestCard
+				pending={pending("permission", { toolName: "Bash" }, requestId)}
+				busy={false}
+				onAnswer={(answer) => onAnswer(requestId, answer)}
+				stack={stack}
+			/>
+		);
+		const allow = () =>
+			screen.getByRole("button", {
+				name: t("agents.chat.allow"),
+			}) as HTMLButtonElement;
+		const press = (button: HTMLElement) => {
+			fireEvent.pointerDown(button);
+			fireEvent.click(button, { detail: 1 });
+		};
+		beforeEach(() => onAnswer.mockClear());
+
+		it("answers no request it did not begin on", () => {
+			const card = render(asks("request-a"));
+			letItStand();
+			const first = allow();
+			fireEvent.pointerDown(first);
+			card.rerender(asks("request-b"));
+			letItStand();
+			expect(allow()).not.toBe(first);
+			fireEvent.click(allow(), { detail: 1 });
+			expect(onAnswer).not.toHaveBeenCalled();
+			press(allow());
+			expect(onAnswer.mock.calls).toEqual([
+				["request-b", { decision: "allow" }],
+			]);
+		});
+
+		it("answers once when pressed twice, though the next card follows", () => {
+			const card = render(asks("request-a"));
+			letItStand();
+			press(allow());
+			// Its card goes, and the next request's comes up in its place.
+			card.rerender(<div />);
+			card.rerender(asks("request-b"));
+			expect(allow().disabled).toBe(true);
+			press(allow());
+			expect(onAnswer.mock.calls.map(([request]) => request)).toEqual([
+				"request-a",
+			]);
+			letItStand();
+			press(allow());
+			expect(onAnswer).toHaveBeenLastCalledWith("request-b", {
+				decision: "allow",
+			});
+		});
+
+		it("answers nothing for a card that just moved up", () => {
+			const card = render(asks("request-b", ["request-a", "request-b"]));
+			letItStand();
+			expect(allow().disabled).toBe(false);
+			card.rerender(asks("request-b", ["request-b"]));
+			expect(allow().disabled).toBe(true);
+			press(allow());
+			expect(onAnswer).not.toHaveBeenCalled();
+			letItStand();
+			press(allow());
+			expect(onAnswer).toHaveBeenCalledOnce();
+		});
+
+		it("takes a key, and a held one only once", () => {
+			const card = render(asks("request-a"));
+			fireEvent.click(allow());
+			expect(onAnswer).not.toHaveBeenCalled();
+			letItStand();
+			fireEvent.click(allow());
+			expect(onAnswer).toHaveBeenCalledOnce();
+			expect(fireEvent.keyDown(allow(), { key: "Enter" })).toBe(true);
+			expect(
+				fireEvent.keyDown(allow(), { key: "Enter", repeat: true }),
+			).toBe(false);
+			// The key's focus goes with the answered card.
+			allow().focus();
+			card.rerender(asks("request-b"));
+			expect(document.activeElement).toBe(document.body);
+		});
 	});
 
 	it.each([
@@ -196,6 +292,7 @@ describe("AgentPendingRequestCard", () => {
 				onAnswer={onAnswer}
 			/>,
 		);
+		letItStand();
 		const sqlite = screen.getByRole("radio", {
 			name: "SQLite",
 		}) as HTMLInputElement;
@@ -239,6 +336,7 @@ describe("AgentPendingRequestCard", () => {
 				onAnswer={onAnswer}
 			/>,
 		);
+		letItStand();
 
 		fireEvent.click(screen.getByRole("checkbox", { name: "Read" }));
 		fireEvent.click(screen.getByRole("checkbox", { name: "Test" }));
@@ -271,6 +369,7 @@ describe("AgentPendingRequestCard", () => {
 				onAnswer={onAnswer}
 			/>,
 		);
+		letItStand();
 
 		fireEvent.click(
 			screen.getByRole("button", { name: t("agents.chat.declineQuestion") }),
@@ -318,6 +417,7 @@ describe("AgentPendingRequestCard", () => {
 				onAnswer={onAnswer}
 			/>,
 		);
+		letItStand();
 
 		expect(document.querySelector("input, textarea")).toBeNull();
 		expect(
@@ -428,6 +528,7 @@ describe("plan approval", () => {
 				onAnswer={onAnswer}
 			/>,
 		);
+		letItStand();
 		expect(
 			screen.getByRole("heading", { name: t("agents.chat.planApprovalTitle") }),
 		).toBeTruthy();

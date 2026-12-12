@@ -166,8 +166,9 @@ impl ProviderPrompt {
     /// Follows a provider report the program's status says nothing about: a
     /// question or approval opens an episode, an idle report of the same one
     /// (`keeps_attention_episode`) keeps it, and any other report means the
-    /// provider moved past it. What waits for its dialog still does, and the
-    /// dialog of the prompt that stood may still be open.
+    /// provider moved past it. What waits for its dialog still does. The
+    /// dialog of the prompt that stood may still be open, and the reported
+    /// one's still to come.
     pub(super) fn follow_report(
         &mut self,
         report: &AgentStateReportObservation,
@@ -184,6 +185,7 @@ impl ProviderPrompt {
             }
         }
         if asks(report.attention) {
+            self.forgotten.add(&prompt_of(report));
             self.episode = PromptEpisode::Open {
                 prompt: None,
                 over_background_work: false,
@@ -518,7 +520,11 @@ impl TerminalReplay {
             .as_ref()
             .zip(self.report_causality.as_ref())
             .is_some_and(|(incoming, current)| incoming.sequence < current.sequence);
-        if !overtaken || !asks(report.attention) || self.program_state().is_none() {
+        if !overtaken || !asks(report.attention) {
+            return Ok(AgentStateReportFold::NoOp);
+        }
+        if self.program_state().is_none() {
+            self.provider_prompt.forgotten.add(&prompt_of(&report));
             return Ok(AgentStateReportFold::NoOp);
         }
         self.provider_prompt.wait(prompt_of(&report), None, now);

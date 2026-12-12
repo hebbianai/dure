@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StructuredAgentChatSurface } from "@/components/agents/chat/StructuredAgentChatSurface";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -99,13 +105,14 @@ describe("StructuredAgentChatSurface", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("routes a card answer through its exact pending request", () => {
+	it("routes a card answer through its exact pending request", async () => {
 		const value = session();
 		render(<StructuredAgentChatSurface session={value} />);
-
-		fireEvent.click(
-			screen.getByRole("button", { name: t("agents.chat.allow") }),
+		const allow = screen.getByRole("button", { name: t("agents.chat.allow") });
+		await waitFor(() =>
+			expect((allow as HTMLButtonElement).disabled).toBe(false),
 		);
+		fireEvent.click(allow);
 
 		expect(value.answerPending).toHaveBeenCalledWith("request-1", {
 			decision: "allow",

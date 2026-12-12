@@ -1,4 +1,11 @@
-import { type ReactNode, useId, useMemo, useState } from "react";
+import {
+	type ReactNode,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { ActivityDot } from "@/components/agents/StatusBits";
 import { CodeBlock } from "@/components/common/CodeBlock";
@@ -28,7 +35,7 @@ function PendingQuestionForm({
 	questions: ReturnType<typeof parsePendingQuestions>;
 	requestId: string;
 	busy: boolean;
-	onAnswer(value: unknown): void;
+	onAnswer(value: unknown, press?: { readonly detail: number }): void;
 }) {
 	const formId = useId();
 	const [selections, setSelections] = useState<Record<number, Set<number>>>({});
@@ -41,7 +48,7 @@ function PendingQuestionForm({
 					size="sm"
 					variant="outline"
 					disabled={busy}
-					onClick={() => onAnswer({ decision: "deny" })}
+					onClick={(press) => onAnswer({ decision: "deny" }, press)}
 				>
 					{t("agents.chat.declineQuestion")}
 				</Button>
@@ -60,7 +67,7 @@ function PendingQuestionForm({
 						size="sm"
 						variant="outline"
 						disabled={busy}
-						onClick={() => onAnswer({ decision: "deny" })}
+						onClick={(press) => onAnswer({ decision: "deny" }, press)}
 					>
 						{t("agents.chat.declineQuestion")}
 					</Button>
@@ -213,7 +220,7 @@ function PendingQuestionForm({
 					size="sm"
 					variant="outline"
 					disabled={busy}
-					onClick={() => onAnswer({ decision: "deny" })}
+					onClick={(press) => onAnswer({ decision: "deny" }, press)}
 				>
 					{t("agents.chat.declineQuestion")}
 				</Button>
@@ -226,20 +233,14 @@ function PendingQuestionForm({
 }
 
 /** A permission answer a card can offer. */
-export type PendingPermissionDecision = "allow" | "allow_always" | "deny";
+type PendingPermissionDecision = "allow" | "allow_always" | "deny";
 
 const DEFAULT_PERMISSION_DECISIONS: readonly PendingPermissionDecision[] = [
 	"allow",
 	"deny",
 ];
 
-export function AgentPendingRequestCard({
-	pending,
-	busy,
-	onAnswer,
-	permissionDecisions = DEFAULT_PERMISSION_DECISIONS,
-	notice,
-}: {
+interface AgentPendingRequestCardProps {
 	pending: AgentPendingRequestV1;
 	busy: boolean;
 	onAnswer(answer: unknown): void;
@@ -248,7 +249,60 @@ export function AgentPendingRequestCard({
 	permissionDecisions?: readonly PendingPermissionDecision[];
 	/** Shown above the answers, such as why the last answer did not land. */
 	notice?: ReactNode;
-}) {
+	/** The requests whose cards are drawn together with this one, itself
+	 * included: when they change, the cards may have moved. */
+	stack?: readonly string[];
+}
+
+/** How long a card takes no answer once it is new or has moved: a press that
+ * comes sooner was meant for what stood there before. */
+const NEW_CARD_HOLD_MS = 500;
+
+/** A pending request and its answers. Each request has a card of its own, so
+ * a press answers the request it began on. */
+export function AgentPendingRequestCard(props: AgentPendingRequestCardProps) {
+	const { interactionSessionId, runtime, request } = props.pending;
+	return (
+		<RequestCard
+			key={JSON.stringify([
+				interactionSessionId,
+				runtime.runtimeGeneration,
+				request.requestId,
+			])}
+			{...props}
+		/>
+	);
+}
+
+/** Whether the card has stood in its place long enough for a press on it to be
+ * its own. */
+function useStoodAWhile(stack: readonly string[] | undefined): boolean {
+	const place = JSON.stringify(stack ?? []);
+	const [stoodIn, setStoodIn] = useState<string>();
+	useEffect(() => {
+		const timer = setTimeout(() => setStoodIn(place), NEW_CARD_HOLD_MS);
+		return () => clearTimeout(timer);
+	}, [place]);
+	return stoodIn === place;
+}
+
+function RequestCard({
+	pending,
+	busy: answering,
+	onAnswer: give,
+	permissionDecisions = DEFAULT_PERMISSION_DECISIONS,
+	notice,
+	stack,
+}: AgentPendingRequestCardProps) {
+	const busy = !useStoodAWhile(stack) || answering;
+	const pressBegan = useRef(false);
+	// A pointer's click counts only when the pointer went down on this card.
+	// Keys and assistive technology click without one.
+	const onAnswer = (answer: unknown, press?: { readonly detail: number }) => {
+		if (busy || (press && press.detail > 0 && !pressBegan.current)) return;
+		pressBegan.current = false;
+		give(answer);
+	};
 	const headingId = useId();
 	const [detailsExpanded, setDetailsExpanded] = useState(false);
 	const permission = useMemo(
@@ -288,6 +342,13 @@ export function AgentPendingRequestCard({
 	);
 	return (
 		<section
+			onPointerDownCapture={() => {
+				pressBegan.current = true;
+			}}
+			// A key held down answers once, not every card that follows.
+			onKeyDownCapture={(event) => {
+				if (event.repeat && event.key === "Enter") event.preventDefault();
+			}}
 			aria-labelledby={
 				pending.request.kind === "permission" || questions
 					? headingId
@@ -395,7 +456,7 @@ export function AgentPendingRequestCard({
 								size="sm"
 								variant="outline"
 								disabled={busy}
-								onClick={() => onAnswer({ decision: "deny" })}
+								onClick={(press) => onAnswer({ decision: "deny" }, press)}
 							>
 								{planApproval
 									? t("agents.chat.planKeepPlanning")
@@ -407,7 +468,7 @@ export function AgentPendingRequestCard({
 								size="sm"
 								variant="outline"
 								disabled={busy}
-								onClick={() => onAnswer({ decision: "allow_always" })}
+								onClick={(press) => onAnswer({ decision: "allow_always" }, press)}
 							>
 								{t("agents.chat.allowAlways")}
 							</Button>
@@ -416,7 +477,7 @@ export function AgentPendingRequestCard({
 							<Button
 								size="sm"
 								disabled={busy}
-								onClick={() => onAnswer({ decision: "allow" })}
+								onClick={(press) => onAnswer({ decision: "allow" }, press)}
 							>
 								{planApproval
 									? t("agents.chat.planApprove")

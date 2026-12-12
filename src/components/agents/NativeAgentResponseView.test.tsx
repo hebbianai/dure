@@ -727,6 +727,14 @@ describe("Pro conversation view", () => {
 	});
 
 	it("shows a pending approval with its command and answers it from the card", async () => {
+		const answerOnceItStood = async (answer: "allow" | "deny") => {
+			const button = () =>
+				screen.getByRole("button", {
+					name: t(`agents.chat.${answer}`),
+				}) as HTMLButtonElement;
+			await waitFor(() => expect(button().disabled).toBe(false));
+			fireEvent.click(button());
+		};
 		const asking = (attentionId: string, answerable = true) =>
 			act(() => {
 				useAgentAttention.setState({
@@ -772,9 +780,7 @@ describe("Pro conversation view", () => {
 			screen.getByText(t("agents.nativeChat.reason.approval")),
 		).toBeTruthy();
 
-		fireEvent.click(
-			screen.getByRole("button", { name: t("agents.chat.deny") }),
-		);
+		await answerOnceItStood("deny");
 		const alert = await screen.findByRole("alert");
 		expect(alert.textContent).toContain(
 			t("agents.nativeChat.approval.error.changed"),
@@ -821,9 +827,7 @@ describe("Pro conversation view", () => {
 		});
 		asking("attention-9");
 		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-		fireEvent.click(
-			screen.getByRole("button", { name: t("agents.chat.allow") }),
-		);
+		await answerOnceItStood("allow");
 		await waitFor(() =>
 			expect(
 				screen.queryByText(

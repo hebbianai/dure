@@ -5,6 +5,7 @@ import { IMAGE_RETRY_DELAYS_MS } from "./chatImages";
 import { loadChatEntry, queueKey } from "./chatQueue";
 import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
 import { t } from "./i18n";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type {
   AgentPromptAnswer,
   ConversationImage,
@@ -119,6 +120,7 @@ beforeEach(() => {
 afterEach(() => {
   controller?.dispose();
   controller = undefined;
+  vi.useRealTimers();
 });
 
 describe("images in the person's messages", () => {
@@ -586,6 +588,7 @@ describe("the chat view", () => {
   });
 
   it("shows a pending approval with what it asks, and answers it once", async () => {
+    vi.useFakeTimers();
     const answers: ((answer: AgentPromptAnswer | undefined) => void)[] = [];
     const answerApproval = vi.fn<NonNullable<ChatViewOptions["answerApproval"]>>(
       () => new Promise((resolve) => answers.push(resolve)),
@@ -610,13 +613,54 @@ describe("the chat view", () => {
     expect(labels).toEqual([t("chat.approval.deny"), t("chat.approval.approve")]);
     expect(card?.querySelector<HTMLElement>(".chat__approval-elsewhere")?.hidden).toBe(true);
 
+    vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
     card?.querySelector<HTMLButtonElement>(".chat__approval-action--primary")?.click();
     card?.querySelector<HTMLButtonElement>(".chat__approval-action--primary")?.click();
     expect(answerApproval).toHaveBeenCalledTimes(1);
     expect(answerApproval).toHaveBeenCalledWith("attention-3", "approve", "terminal-1");
     answers.shift()?.({ state: "written_to_pty", record_id: "r-9" });
-    await flush();
+    await vi.advanceTimersByTimeAsync(0);
     expect(container.querySelector<HTMLElement>(".chat__approval")?.hidden).toBe(true);
+  });
+
+  it("takes no press meant for the request that stood there before", async () => {
+    vi.useFakeTimers();
+    const answerApproval = vi.fn<NonNullable<ChatViewOptions["answerApproval"]>>(async () => ({
+      state: "written_to_pty",
+      record_id: "r-9",
+    }));
+    const { container } = open({ answerApproval });
+    const ask = (attentionId: string) =>
+      controller?.observe(
+        runtime({
+          attention: "approval_required",
+          attentionId,
+          approvalRequest: { toolName: "Bash", choices: ["approve", "deny"], dialogName: "approve Bash: ls" },
+        }),
+      );
+    const allow = () => container.querySelector<HTMLButtonElement>(".chat__approval-action--primary")!;
+    const pointer = (type: string, detail = 0) =>
+      allow().dispatchEvent(new MouseEvent(type, { bubbles: true, detail }));
+
+    // The finger goes down on one request and up on the next.
+    ask("attention-3");
+    vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+    pointer("pointerdown");
+    ask("attention-4");
+    vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+    pointer("click", 1);
+    expect(answerApproval).not.toHaveBeenCalled();
+
+    // A double press: the first answer lands before the second press.
+    pointer("pointerdown");
+    pointer("click", 1);
+    await vi.advanceTimersByTimeAsync(0);
+    ask("attention-5");
+    expect(allow().disabled).toBe(true);
+    pointer("pointerdown");
+    pointer("click", 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(answerApproval.mock.calls.map(([attentionId]) => attentionId)).toEqual(["attention-4"]);
   });
 
   it("shows a request that is answered in the terminal without answers", () => {
@@ -644,6 +688,7 @@ describe("the chat view", () => {
   });
 
   it("says why an answer did not land and keeps the terminal one tap away", async () => {
+    vi.useFakeTimers();
     const answerApproval = vi.fn<NonNullable<ChatViewOptions["answerApproval"]>>(async () => ({
       state: "refused",
       code: "attention_changed",
@@ -656,8 +701,9 @@ describe("the chat view", () => {
         approvalRequest: { toolName: "Bash", choices: ["approve", "deny"], dialogName: "approve Bash: ls" },
       }),
     );
+    vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
     container.querySelector<HTMLButtonElement>(".chat__approval-action")?.click();
-    await flush();
+    await vi.advanceTimersByTimeAsync(0);
     const problem = container.querySelector<HTMLElement>(".chat__approval-problem");
     expect(problem?.hidden).toBe(false);
     expect(problem?.textContent).toBe(t("chat.approval.changed"));

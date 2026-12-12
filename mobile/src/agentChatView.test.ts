@@ -6,6 +6,7 @@ import {
   renderAgentChatScreen,
 } from "./agentChatView";
 import { t } from "./i18n";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type { AgentChatActionAnswer, AgentChatTimeline, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -221,6 +222,9 @@ describe("the chat of a chat-owned agent", () => {
     const allow = [...(card?.querySelectorAll("button") ?? [])].find(
       (button) => button.textContent === t("agentChat.permission.allow"),
     );
+    allow?.click();
+    expect(options.act).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(allow?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
     allow?.click();
     await flush();
     expect(options.act).toHaveBeenCalledWith({

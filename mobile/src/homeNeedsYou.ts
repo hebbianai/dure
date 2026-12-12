@@ -20,6 +20,7 @@ import { element, withMessageLang } from "./dom";
 import { homeCardHead, homeCardSection } from "./homeCard";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
+import { createRequestPresses } from "./requestPress";
 import "./homeNeedsYou.css";
 
 /** The card's answers, least committal first: Deny, then Allow once. */
@@ -57,6 +58,21 @@ function shownNeedsYou(
 	);
 }
 
+/** The presses on the section's cards. It is drawn anew with the rest of home,
+ * so they outlive its elements. */
+const presses = createRequestPresses();
+
+/** The request or wait a card stands for. */
+function cardKey({ view: { row }, approval }: NeedsYouCard): string {
+	const { source } = row;
+	return JSON.stringify([
+		source.kind === "hub" ? source.hubId : source.serverId,
+		row.sessionId,
+		source.session.terminal_epoch,
+		approval?.attentionId,
+	]);
+}
+
 /** The section, or nothing when no agent waits. */
 export function renderNeedsYou(
 	cards: readonly NeedsYouCard[],
@@ -64,6 +80,7 @@ export function renderNeedsYou(
 	actions: NeedsYouActions,
 ): HTMLElement | undefined {
 	const shown = shownNeedsYou(cards, answers);
+	presses.place(shown.map(cardKey));
 	if (shown.length === 0) return undefined;
 	return homeCardSection(
 		"needs-you",
@@ -194,8 +211,9 @@ function renderCard(
 			t(`home.needsYou.${choice}`),
 		);
 		button.type = "button";
-		button.disabled = answer?.state === "sending";
-		button.addEventListener("click", () => answerApproval(card, choice));
+		presses.wire(button, cardKey(card), answer?.state === "sending", () =>
+			answerApproval(card, choice),
+		);
 		buttons.append(button);
 	}
 	item.append(buttons);

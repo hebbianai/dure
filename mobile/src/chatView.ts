@@ -90,6 +90,7 @@ import { messageRow } from "./chatMessageRow";
 import { agentDot, element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
+import { createRequestPresses } from "./requestPress";
 import type {
   AgentPromptAnswer,
   ConversationCursor,
@@ -302,6 +303,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const approvalTerminal = element("button", "chat__approval-terminal", t("chat.openTerminal"));
   approvalTerminal.type = "button";
   approvalTerminal.addEventListener("click", () => options.openTerminal());
+  const approvalPresses = createRequestPresses();
   approval.append(approvalTitle, approvalSummary, approvalProblem, approvalElsewhere, approvalActions);
   approval.hidden = true;
 
@@ -516,6 +518,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const paintApproval = () => {
     const pending = shownApproval();
     approval.hidden = pending === undefined;
+    const key = `${target().terminalEpoch}:${pending?.attentionId}`;
+    approvalPresses.place(pending ? [key] : []);
     if (!pending) return;
     const answer = approvalAnswer?.attentionId === pending.attentionId ? approvalAnswer : undefined;
     approvalTitle.textContent = t("chat.approval.title", { tool: pending.request.toolName });
@@ -534,8 +538,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
         t(`chat.approval.${choice}`),
       );
       button.type = "button";
-      button.disabled = answer?.state === "sending";
-      button.addEventListener("click", () => void answerApproval(pending.attentionId, choice));
+      approvalPresses.wire(button, key, answer?.state === "sending", () =>
+        void answerApproval(pending.attentionId, choice));
       return button;
     });
     approvalActions.replaceChildren(approvalTerminal, ...buttons);

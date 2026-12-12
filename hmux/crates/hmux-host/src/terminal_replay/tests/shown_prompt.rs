@@ -900,6 +900,39 @@ fn a_forgotten_request_keeps_its_name() {
     ask_as(&mut replay, 6, 2);
     assert_waits_in_the_terminal(&replay, "over the dialog of the failed turn");
 
+    // One reported while the program said nothing of itself yet, in order or
+    // not, or while a sign-in stood.
+    for (first, case) in [(1, "in order"), (2, "overtaken")] {
+        let (mut replay, _) = provider_at_its_prompt();
+        for sequence in [first, 3 - first] {
+            let report = if sequence == first {
+                working()
+            } else {
+                approval_event(sequence, 2)
+            };
+            replay
+                .apply_agent_state_report(event(sequence, report))
+                .unwrap();
+        }
+        replay.ingest_output(WORKING).unwrap();
+        assert_waits_in_the_terminal(&asked_again(replay, 3), case);
+    }
+    let mut replay = in_a_turn();
+    let mut signed_out = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::InputRequired,
+        false,
+    );
+    signed_out.startup_gate = Some(AgentStartupGate::Login);
+    replay
+        .apply_agent_state_report(event(2, signed_out))
+        .unwrap();
+    ask_as(&mut replay, 3, 2);
+    replay
+        .apply_agent_state_report(event(4, working()))
+        .unwrap();
+    assert_waits_in_the_terminal(&asked_again(replay, 5), "a sign-in stood");
+
     // A turn that stops beside its background work leaves that to ask.
     let mut replay = forgotten(true);
     let mut stopped = state_report(
