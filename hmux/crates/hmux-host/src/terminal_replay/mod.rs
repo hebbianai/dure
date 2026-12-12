@@ -85,8 +85,8 @@ struct PendingTurnCompletion {
     expires_at: Instant,
     state_revision: Option<u64>,
     report: AgentStateReportObservation,
-    /// See `ReportArrival::Settled`.
-    counts_turn: bool,
+    /// How the report arrives once it settled (`ReportArrival::Settled`).
+    arrival: ReportArrival,
 }
 
 /// How a provider report reaches the fold.
@@ -95,16 +95,36 @@ enum ReportArrival {
     /// As its reporter delivered it. An identified completion then waits to
     /// settle (`PendingTurnCompletion`) and arrives again from there.
     Delivered,
-    /// An identified completion whose wait to settle passed. It counts its
-    /// turn unless a prompt was submitted over that turn
-    /// (`submitted_over_completed_turn`).
-    Settled { counts_turn: bool },
+    /// An identified completion whose wait to settle passed.
+    Settled {
+        /// It counts its turn unless a prompt was submitted over that turn
+        /// (`submitted_over_completed_turn`).
+        counts_turn: bool,
+        /// As its reporter delivered it, `attention_may_be_answered`: the
+        /// program may show a dialog of its own by the time it settles.
+        attention_answered: bool,
+    },
 }
 
 impl ReportArrival {
     /// Whether `report` arriving this way counts a completed turn.
     fn counts_turn(self, report: &AgentStateReportObservation) -> bool {
-        report.turn_completed && self != Self::Settled { counts_turn: false }
+        report.turn_completed
+            && match self {
+                Self::Delivered => true,
+                Self::Settled { counts_turn, .. } => counts_turn,
+            }
+    }
+
+    /// Whether the attention was answered already when the report settling
+    /// now was delivered.
+    fn attention_answered(self) -> bool {
+        match self {
+            Self::Delivered => false,
+            Self::Settled {
+                attention_answered, ..
+            } => attention_answered,
+        }
     }
 }
 
@@ -628,8 +648,8 @@ pub struct TerminalReplay {
     // `attention_response_admitted`.
     attention_input_since_raised: bool,
     // The question or approval prompt the provider last reported: open, left
-    // by key input the program's closed dialog or stopped work showed ended
-    // it, or closed. Host-owned and not on the wire: it follows the attention
+    // by key input that closed its dialog or interrupted the program's work,
+    // or closed. Host-owned and not on the wire: it follows the attention
     // episode like the projected startup gate, except that a completed turn
     // closes it. The projection keeps that episode's attention through the
     // completion unless it may be answered (`attention_may_be_answered`),
@@ -1172,7 +1192,7 @@ impl TerminalReplay {
         }
         let line_changed = self.read_person_line(received_at);
         let agent_runtime_state = if program_status.records_changed {
-            self.program_status_changed(&program_status, received_at)?
+            self.program_status_changed(program_status.dialog_closed, received_at)?
         } else if line_changed {
             self.republish_presentation(received_at)?
         } else {
@@ -1601,6 +1621,7 @@ impl TerminalReplay {
         now: Instant,
         arrival: ReportArrival,
     ) -> Result<AgentStateReportFold, TerminalReplayError> {
+        let report = self.without_interrupted_prompt(report, now);
         let delivered = arrival == ReportArrival::Delivered;
         if !self.agent_state_report_observation_matches(report.expected_observation.as_ref()) {
             return Ok(AgentStateReportFold::NoOp);
@@ -1697,7 +1718,10 @@ impl TerminalReplay {
                         .as_ref()
                         .map(|current| current.revision),
                     report,
-                    counts_turn,
+                    arrival: ReportArrival::Settled {
+                        counts_turn,
+                        attention_answered: self.attention_may_be_answered(),
+                    },
                 });
                 if acknowledges_input {
                     self.acknowledge_provider_report(true);
@@ -1743,7 +1767,8 @@ impl TerminalReplay {
         // So does the end of a turn, counted or not, once what it asked may
         // be answered. Without a sign of that a completion keeps the
         // episode, as any idle report does.
-        let ends_answered_episode = report.turn_completed && self.attention_may_be_answered();
+        let ends_answered_episode = report.turn_completed
+            && (arrival.attention_answered() || self.attention_may_be_answered());
         let attention = match (activity, report.attention) {
             (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None)
                 if resolves_gate || ends_answered_episode =>
@@ -1831,11 +1856,10 @@ impl TerminalReplay {
         }
         // A question or approval opens a prompt; the episode's idle reports
         // keep it, and every other report, a completion included, means the
-        // provider moved past it. One whose turn the person interrupted
-        // before its report arrived ends here, and only its end is published.
-        let projection = self
-            .provider_prompt_reported(report.attention, keeps_attention_episode, now)?
-            .or(projection);
+        // provider moved past it.
+        self.provider_prompt = self
+            .provider_prompt
+            .after_report(report.attention, keeps_attention_episode);
         // Every later report supersedes a pending candidate, even when its
         // activity is unchanged. Retire only after the fallible fold succeeds.
         self.retire_pending_turn_completion();
@@ -1910,9 +1934,7 @@ impl TerminalReplay {
             return match self.apply_arriving_agent_state_report(
                 pending.report,
                 now,
-                ReportArrival::Settled {
-                    counts_turn: pending.counts_turn,
-                },
+                pending.arrival,
             )? {
                 AgentStateReportFold::Applied(projection) => Ok(Some(*projection)),
                 AgentStateReportFold::NoOp | AgentStateReportFold::DroppedExited => Ok(None),
@@ -2050,7 +2072,6 @@ impl TerminalReplay {
         let previous_report_causality = self.report_causality.clone();
         let previous_submitted_over_turn = self.submitted_over_turn.clone();
         let previous_sign_in_confirmation = self.sign_in_confirmation;
-        let previous_provider_prompt = self.provider_prompt;
         // A newer report may retire a pending completion before its fallible
         // state fold. Snapshot the bounded identity index with the projections
         // so a late failure cannot leave a partial duplicate-suppression write.
@@ -2086,7 +2107,6 @@ impl TerminalReplay {
             self.report_causality = previous_report_causality;
             self.submitted_over_turn = previous_submitted_over_turn;
             self.sign_in_confirmation = previous_sign_in_confirmation;
-            self.provider_prompt = previous_provider_prompt;
             self.provider_conversation_identity = previous_conversation_identity;
         }
         result

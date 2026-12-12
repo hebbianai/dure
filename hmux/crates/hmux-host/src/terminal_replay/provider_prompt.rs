@@ -16,29 +16,33 @@
 //!   keep it, and any other report or a completed turn closes it;
 //! - once key input reached the terminal since the attention was raised (the
 //!   person's keys, or the Host's own answer), the program closing its dialog
-//!   means those keys answered or dismissed the prompt, and the program
-//!   stopping its work for `idle` means they interrupted what it went on to
-//!   do: it is left, and the keys no longer go to it. A dialog may be gone
-//!   before the provider's report of it arrives, so the stopped work counts
-//!   whether or not the Host saw one;
-//! - an Escape that reached the provider's turn just before that report
-//!   counts as such input too (`interrupted`), and the program may be `idle`
-//!   already when the report arrives;
+//!   means those keys answered or dismissed the prompt: it is left, and the
+//!   keys no longer go to it;
+//! - key input that interrupted the program's work leaves the prompt too,
+//!   even when it came before the attention was raised: the program was past
+//!   its dialog, which may be gone before the provider's report of it
+//!   arrives. A prompt whose report arrives just after the interrupt never
+//!   opens (`without_interrupted_prompt`);
 //! - a left prompt ends its episode once the program is `idle`, with no turn
 //!   counted. A turn the program reports `done` or `error` is the provider's
 //!   to report;
-//! - the report of that turn's end also ends the episode when key input may
-//!   have answered it, or the program shows no dialog for it any more
+//! - the report of a turn's end ends the episode when key input may have
+//!   answered the prompt, or the program shows no dialog for it any more
 //!   (`attention_may_be_answered`).
 //!
 //! A gate such as the sign-in is never left this way: only the provider's
 //! report that it moved past it ends it.
-use super::program_status::ProgramStatusIngest;
-use super::{AgentRuntimeObservation, TerminalReplay, TerminalReplayError};
+use super::{
+    AgentRuntimeObservation, AgentStateReportObservation, TerminalReplay, TerminalReplayError,
+};
 use crate::local_protocol::{
     AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusState,
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How long after key input interrupted the program's work a prompt that
+/// work asked may still be reported: the time Claude Code gives Dure's hook.
+const LATE_PROMPT_REPORT: Duration = Duration::from_secs(3);
 
 /// The question or approval the provider last reported, as the terminal
 /// shows it.
@@ -48,38 +52,38 @@ pub(super) enum ProviderPrompt {
     #[default]
     Closed,
     /// It waits for the person: text and Enter written now would answer it.
-    /// `interrupted` when it was reported after an Escape that may have
-    /// interrupted the turn that asked (`interrupt_requested`).
-    Open { interrupted: bool },
-    /// Key input reached it and the program then closed its dialog or
-    /// stopped its work, so the keys answered, dismissed or interrupted it.
-    /// The provider has reported nothing since; its attention stands until
-    /// it does or the program is `idle`.
+    Open,
+    /// Key input reached it and the program then closed its dialog, or
+    /// interrupted the work the program went on to, so it no longer waits.
+    /// The provider has reported nothing since; its attention stands until it
+    /// does or the program is `idle`.
     Left,
 }
 
+/// Whether the attention is a question or an approval.
+fn asks(attention: AgentRuntimeAttention) -> bool {
+    matches!(
+        attention,
+        AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired
+    )
+}
+
 impl ProviderPrompt {
-    /// The prompt after a provider report: a question or approval opens one
-    /// (`interrupted` as in `Open`), an idle report of the same episode
-    /// (`keeps_attention_episode`) keeps what there is, and any other report
-    /// means the provider moved past it.
-    fn after_report(
+    /// The prompt after a provider report: a question or approval opens one,
+    /// an idle report of the same episode (`keeps_attention_episode`) keeps
+    /// what there is, and any other report means the provider moved past it.
+    pub(super) fn after_report(
         self,
         attention: AgentRuntimeAttention,
         keeps_attention_episode: bool,
-        interrupted: bool,
     ) -> Self {
-        match attention {
-            AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired => {
-                Self::Open { interrupted }
-            }
-            _ if keeps_attention_episode => self,
-            _ => Self::Closed,
+        if asks(attention) {
+            Self::Open
+        } else if keeps_attention_episode {
+            self
+        } else {
+            Self::Closed
         }
-    }
-
-    fn opened_interrupted(self) -> bool {
-        self == Self::Open { interrupted: true }
     }
 }
 
@@ -90,19 +94,42 @@ impl TerminalReplay {
     /// provider draws it.
     #[must_use]
     pub fn has_open_provider_prompt(&self) -> bool {
-        matches!(self.provider_prompt, ProviderPrompt::Open { .. })
-            && self.reported_prompt().is_some()
+        self.provider_prompt == ProviderPrompt::Open && self.reported_prompt().is_some()
     }
 
     /// The running provider's question or approval attention, if one stands.
     fn reported_prompt(&self) -> Option<&AgentRuntimeStateProjection> {
         self.agent_runtime_state.as_ref().filter(|state| {
-            state.lifecycle == AgentRuntimeLifecycle::Running
-                && matches!(
-                    state.attention,
-                    AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired
-                )
+            state.lifecycle == AgentRuntimeLifecycle::Running && asks(state.attention)
         })
+    }
+
+    /// Whether key input interrupted the program's work so recently that a
+    /// prompt reported now is one that work asked.
+    fn work_just_interrupted(&self, now: Instant) -> bool {
+        self.program_status
+            .interrupted_since()
+            .is_some_and(|at| now.saturating_duration_since(at) < LATE_PROMPT_REPORT)
+    }
+
+    /// The report as it still holds: a question or approval of work that was
+    /// just interrupted is over, which leaves a provider that waits.
+    pub(super) fn without_interrupted_prompt(
+        &self,
+        report: AgentStateReportObservation,
+        now: Instant,
+    ) -> AgentStateReportObservation {
+        if !asks(report.attention)
+            || report.startup_gate.is_some()
+            || !self.work_just_interrupted(now)
+        {
+            return report;
+        }
+        AgentStateReportObservation {
+            attention: AgentRuntimeAttention::None,
+            approval_request: None,
+            ..report
+        }
     }
 
     /// Whether the current attention may be answered already, so the end of
@@ -120,56 +147,19 @@ impl TerminalReplay {
                     .is_some_and(|state| state != ProgramStatusState::Blocked))
     }
 
-    /// Follows the prompt after a provider report of `attention`. A prompt
-    /// the program already stopped for is over as it opens. Returns the
-    /// projection to publish when its episode ended.
-    pub(super) fn provider_prompt_reported(
-        &mut self,
-        attention: AgentRuntimeAttention,
-        keeps_attention_episode: bool,
-        now: Instant,
-    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        self.provider_prompt = self.provider_prompt.after_report(
-            attention,
-            keeps_attention_episode,
-            self.interrupt_requested,
-        );
-        if self.provider_prompt.opened_interrupted()
-            && self.program_state() == Some(ProgramStatusState::Idle)
-        {
-            self.leave_provider_prompt();
-        }
-        self.end_left_provider_prompt(now)
-    }
-
-    /// Follows the prompt after the program's status changed as `status`
-    /// says. Returns the projection to publish when its episode ended.
+    /// Follows the prompt after the program's status changed, when
+    /// `dialog_closed` says a dialog it reported open closed in that read.
+    /// Returns the projection to publish when the prompt's episode ended.
     pub(super) fn follow_provider_prompt(
         &mut self,
-        status: &ProgramStatusIngest,
+        dialog_closed: bool,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        let keys_reached_it =
-            self.attention_input_since_raised || self.provider_prompt.opened_interrupted();
-        if keys_reached_it && (status.dialog_closed || status.work_stopped) {
-            self.leave_provider_prompt();
-        }
-        self.end_left_provider_prompt(now)
-    }
-
-    /// The keys that reached the prompt ended it. They sign nobody in, so a
-    /// gate stays.
-    fn leave_provider_prompt(&mut self) {
-        if self.has_open_provider_prompt() && self.agent_startup_gate().is_none() {
+        let keys_ended_it =
+            (dialog_closed && self.attention_input_since_raised) || self.work_just_interrupted(now);
+        if keys_ended_it && self.has_open_provider_prompt() && self.agent_startup_gate().is_none() {
             self.provider_prompt = ProviderPrompt::Left;
         }
-    }
-
-    /// Ends the episode of a left prompt once the program is `idle`.
-    fn end_left_provider_prompt(
-        &mut self,
-        now: Instant,
-    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         if self.provider_prompt != ProviderPrompt::Left
             || self.program_state() != Some(ProgramStatusState::Idle)
         {
@@ -197,28 +187,19 @@ mod tests {
         use AgentRuntimeAttention as Attention;
         for before in [
             ProviderPrompt::Closed,
-            ProviderPrompt::Open { interrupted: false },
-            ProviderPrompt::Open { interrupted: true },
+            ProviderPrompt::Open,
             ProviderPrompt::Left,
         ] {
             for asks in [Attention::InputRequired, Attention::ApprovalRequired] {
-                for interrupted in [false, true] {
-                    assert_eq!(
-                        before.after_report(asks, false, interrupted),
-                        ProviderPrompt::Open { interrupted }
-                    );
-                }
+                assert_eq!(before.after_report(asks, false), ProviderPrompt::Open);
             }
             assert_eq!(
-                before.after_report(Attention::None, true, false),
+                before.after_report(Attention::None, true),
                 before,
                 "an idle report of the episode"
             );
             for moves_on in [Attention::None, Attention::Error] {
-                assert_eq!(
-                    before.after_report(moves_on, false, false),
-                    ProviderPrompt::Closed
-                );
+                assert_eq!(before.after_report(moves_on, false), ProviderPrompt::Closed);
             }
         }
     }

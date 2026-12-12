@@ -317,9 +317,10 @@ pub struct AgentRuntimeStateProjection {
     pub turn_completed_count: u64,
     /// What the running program reported about itself through OSC 7501,
     /// present only while the agent is running. Boxed so snapshot frames
-    /// carrying this projection stay compact. Only one report feeds the
-    /// semantic fields above: a dialog it reports open that nothing else
-    /// reports, raised as `input_required` (see `input_reason`).
+    /// carrying this projection stay compact. It reaches the semantic fields
+    /// above only through the attention: a dialog it reports open that
+    /// nothing else reports is raised as `input_required` (see
+    /// `input_reason`), and it shows when a question or approval is over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_status: Option<Box<super::ProgramStatusProjection>>,
     /// The provider's turn ended and its prompt accepts input, but background

@@ -4,9 +4,9 @@
 //! once answered, reports its own state. The Host answers and keeps the
 //! records the program wrote. They are presentation from the program about
 //! itself, as trustworthy as the screen it draws: they never change the
-//! provider's lifecycle, activity or completed turns, end its attention in
-//! one case only (the last item below), and are published only beside a
-//! running agent. The Host reads them in five places:
+//! provider's lifecycle, activity or completed turns, end its attention only
+//! as the last item below says, and are published only beside a running
+//! agent. The Host reads them in five places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -18,14 +18,16 @@
 //! - a dialog the program reports open that nothing else reports is
 //!   published as a wait on the person, over the provider's state rather
 //!   than folded into it (see `terminal_dialog`);
-//! - a dialog the program closes, or work it stops for `idle`, after key
-//!   input reached the question or approval the provider reported leaves
-//!   that prompt, and the program then being `idle` ends its attention (see
-//!   `provider_prompt`).
+//! - a question or approval the provider reported is left when the program
+//!   closes its dialog after key input reached it, or when key input
+//!   interrupted the program's work, and the program then being `idle` ends
+//!   its attention. The end of its turn ends it too, unless the program
+//!   still reports a dialog open (see `provider_prompt`).
 //!
 //! When the Host sees an agent start, it keeps only the records that agent
 //! can call its own (see `attribution`).
 mod attribution;
+mod interrupt;
 mod records;
 mod report;
 
@@ -36,6 +38,7 @@ use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
     ProgramStatusProjection, ProgramStatusState,
 };
+use interrupt::WorkInterrupt;
 use records::ProgramStatusRecords;
 use report::ProgramStatusCommand;
 use std::time::Instant;
@@ -64,6 +67,7 @@ pub(super) struct ProgramStatus {
     records: ProgramStatusRecords,
     /// The dialog the root record reports open, while it does.
     open_dialog: Option<OpenDialog>,
+    interrupt: WorkInterrupt,
 }
 
 /// One dialog the program reports open: of which kind, and since when.
@@ -79,6 +83,7 @@ impl Default for ProgramStatus {
             scanner: OscScanner::new(FILTERS),
             records: ProgramStatusRecords::default(),
             open_dialog: None,
+            interrupt: WorkInterrupt::default(),
         }
     }
 }
@@ -91,9 +96,6 @@ pub(super) struct ProgramStatusIngest {
     /// A dialog the program reported open closed in this read, whatever
     /// the program went on to report.
     pub dialog_closed: bool,
-    /// The program went from `working` to `idle` in this read: its work
-    /// stopped with no finished or failed turn to report.
-    pub work_stopped: bool,
 }
 
 impl ProgramStatus {
@@ -103,19 +105,18 @@ impl ProgramStatus {
             scanner,
             records,
             open_dialog,
+            interrupt,
         } = self;
         let mut ingest = ProgramStatusIngest::default();
         // Each change is followed on its own, so a dialog that closes and
         // opens again within one read is a new dialog, and its close is noted
         // even when another opens later in the read.
-        let mut state = records.root_state();
         let mut changed = |records: &ProgramStatusRecords, changed: bool| {
             if changed {
                 ingest.records_changed = true;
-                ingest.dialog_closed |= follow_blocked(records, open_dialog, now);
-                let before = std::mem::replace(&mut state, records.root_state());
-                ingest.work_stopped |= before == Some(ProgramStatusState::Working)
-                    && state == Some(ProgramStatusState::Idle);
+                let dialog_closed = follow_blocked(records, open_dialog, now);
+                ingest.dialog_closed |= dialog_closed;
+                interrupt.follow(records.root_state(), dialog_closed, now);
             }
         };
         let mut probe_reply_owed = None;
@@ -199,6 +200,7 @@ impl ProgramStatus {
         // A dialog that closes here was an earlier command's, not one the
         // agent closed.
         let _ = follow_blocked(&self.records, &mut self.open_dialog, now);
+        self.interrupt = WorkInterrupt::default();
         removed
     }
 
@@ -220,10 +222,22 @@ impl ProgramStatus {
         }
     }
 
+    /// Key input reached the terminal.
+    pub(super) fn key_reached_terminal(&mut self) {
+        self.interrupt.key_reached(self.records.root_state());
+    }
+
+    /// Since when the program is `idle` because key input interrupted its
+    /// work.
+    pub(super) fn interrupted_since(&self) -> Option<Instant> {
+        self.interrupt.since()
+    }
+
     /// The agent exited and took its status along. Returns whether any
     /// record was removed.
     pub(super) fn clear(&mut self) -> bool {
         self.open_dialog = None;
+        self.interrupt = WorkInterrupt::default();
         self.records.clear_all()
     }
 }
@@ -275,12 +289,12 @@ impl TerminalReplay {
     /// cleared or unchanged record says nothing, so neither settles it; such
     /// work also ends a confirmation of a sign-in the person answered.
     /// Nothing the provider reported changes, so semantic idle age stays put,
-    /// unless the program left the provider's own question or approval to
-    /// key input and is `idle` now, which ends its episode
+    /// unless key input ended the provider's own question or approval and the
+    /// program is `idle` now, which ends its episode
     /// (`follow_provider_prompt`).
     pub(super) fn program_status_changed(
         &mut self,
-        status: &ProgramStatusIngest,
+        dialog_closed: bool,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         if self.program_state() == Some(ProgramStatusState::Working) {
@@ -288,7 +302,7 @@ impl TerminalReplay {
         }
         // The fold that ends a prompt's episode publishes the program's
         // records with it.
-        let projection = match self.follow_provider_prompt(status, now)? {
+        let projection = match self.follow_provider_prompt(dialog_closed, now)? {
             Some(projection) => Some(projection),
             None => self.republish_presentation(now)?,
         };
@@ -523,32 +537,6 @@ mod tests {
             [false, false, false],
             "no dialog was open"
         );
-    }
-
-    /// Work stops when the program goes from `working` to `idle`, also when
-    /// it goes on to more work in the same read. Work that finished, failed
-    /// or asks is not stopped, nor is a program that was not working.
-    #[test]
-    fn stopped_work_is_noted_per_change() {
-        const WORKING: &[u8] = b"\x1b]7501;state=working\x07";
-        const IDLE: &[u8] = b"\x1b]7501;state=idle\x07";
-        let stopped = |reads: &[&[u8]]| {
-            let mut status = ProgramStatus::default();
-            reads
-                .iter()
-                .map(|read| status.ingest(read, at()).work_stopped)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(stopped(&[WORKING, IDLE, IDLE]), [false, true, false]);
-        assert_eq!(stopped(&[&[WORKING, IDLE, WORKING].concat()]), [true]);
-        for before in [
-            b"\x1b]7501;state=done\x07".as_slice(),
-            b"\x1b]7501;state=error\x07",
-            b"\x1b]7501;state=blocked\x07",
-            b"\x1b]7501;state=clear\x07",
-        ] {
-            assert_eq!(stopped(&[WORKING, before, IDLE]), [false; 3], "{before:?}");
-        }
     }
 
     /// A starting agent keeps what it reported before the Host saw it start

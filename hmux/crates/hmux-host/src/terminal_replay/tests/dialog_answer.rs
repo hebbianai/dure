@@ -1,5 +1,5 @@
 use super::*;
-use crate::local_protocol::{AgentStateReportCausality, ProgramStatusState};
+use crate::local_protocol::{AgentStartupGate, AgentStateReportCausality, ProgramStatusState};
 
 const DIALOG_OPEN: &[u8] = b"\x1b]7501;state=blocked:app=claude-code\x07";
 const DONE: &[u8] = b"\x1b]7501;state=done:app=claude-code\x07";
@@ -583,9 +583,18 @@ fn approve_in_the_terminal(replay: &mut TerminalReplay) {
 
 /// The turn's Stop as report `sequence`, settled.
 fn stop(replay: &mut TerminalReplay, sequence: u64, now: Instant) {
+    stop_settling_over(replay, sequence, now, &[]);
+}
+
+/// The turn's Stop as report `sequence`, with what the program writes
+/// between its delivery and its settlement.
+fn stop_settling_over(replay: &mut TerminalReplay, sequence: u64, now: Instant, program: &[&[u8]]) {
     replay
         .apply_agent_state_report_at(report(sequence, "turn-1", true), now)
         .unwrap();
+    for status in program {
+        replay.ingest_output(status).unwrap();
+    }
     replay
         .expire_agent_runtime_state(now + Duration::from_secs(1))
         .unwrap();
@@ -642,21 +651,58 @@ fn an_approval_answered_in_the_terminal_ends_with_its_turn() {
 
 /// The person's own hook approves the request (#1595), so no key reaches
 /// the terminal: the program closes its dialog and works on. The turn's Stop
-/// ends the approval and counts, whether or not the program already reports
-/// its turn done: some run their hooks for the Stop first.
+/// ends the approval and counts, whether the program reports its turn done
+/// before that or after, and whether or not it then shows a dialog of its
+/// own.
 #[test]
 fn an_approval_a_hook_answered_ends_with_its_turn() {
-    for program in [&[WORKING][..], &[WORKING, DONE]] {
+    for (before_the_stop, while_it_settles) in [
+        (&[WORKING, DONE][..], &[][..]),
+        (&[WORKING], &[DONE]),
+        (&[WORKING], &[DONE, DIALOG_OPEN]),
+    ] {
         let (mut replay, now) = approval_asked_in_a_turn();
-        for status in program {
+        for status in before_the_stop {
             replay.ingest_output(status).unwrap();
         }
-        stop(&mut replay, 3, now);
+        stop_settling_over(&mut replay, 3, now, while_it_settles);
+        let state = replay.agent_runtime_state.as_ref().unwrap();
         assert_eq!(
-            attention_and_turns(&replay),
-            (AgentRuntimeAttention::None, false, 1),
-            "{program:?}"
+            (
+                state.attention,
+                state.attention_id.as_deref(),
+                state.turn_completed_count
+            ),
+            (AgentRuntimeAttention::None, None, 1),
+            "{before_the_stop:?}, {while_it_settles:?}"
         );
+    }
+}
+
+/// A program that shows no dialog says nothing of a failure or a sign-in:
+/// neither is a dialog's to answer, so the turn's end keeps them.
+#[test]
+fn a_completion_without_a_dialog_keeps_a_failure_and_a_sign_in() {
+    for (attention, startup_gate) in [
+        (AgentRuntimeAttention::Error, None),
+        (
+            AgentRuntimeAttention::InputRequired,
+            Some(AgentStartupGate::Login),
+        ),
+    ] {
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        let now = Instant::now();
+        replay
+            .apply_agent_state_report_at(report(1, "turn-1", false), now)
+            .unwrap();
+        replay.ingest_output(WORKING).unwrap();
+        let mut stopped = report(2, "turn-1", false);
+        stopped.activity = AgentRuntimeActivity::Waiting;
+        stopped.attention = attention;
+        stopped.startup_gate = startup_gate;
+        replay.apply_agent_state_report_at(stopped, now).unwrap();
+        stop(&mut replay, 3, now);
+        assert_eq!(attention_and_turns(&replay), (attention, true, 1));
     }
 }
 
