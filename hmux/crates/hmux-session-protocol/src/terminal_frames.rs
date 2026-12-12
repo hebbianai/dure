@@ -1076,6 +1076,11 @@ pub struct AgentStateReport {
     pub turn_completion_id: Option<String>,
     /// Source-captured order and work identity, scoped to this terminal epoch.
     /// The Host rejects obsolete reports before folding identity or activity.
+    /// Only for a reporter that sends its provider's events one by one, has
+    /// none for an interrupt, and reports the conversation its program
+    /// shows: the Host then reads an interrupt from the program's status. A
+    /// reporter that reports interrupts itself, or follows a conversation
+    /// that may be off screen, leaves this out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub causality: Option<AgentStateReportCausality>,
     /// Lease hint for a `working` observation (default 30 seconds). Legacy

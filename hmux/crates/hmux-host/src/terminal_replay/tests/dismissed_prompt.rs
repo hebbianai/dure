@@ -227,9 +227,8 @@ fn a_rest_nobody_answered_ends_nothing() {
     assert!(!replay.attention_response_admitted(&question_id));
     let attention_id = report_approval(&mut replay).attention_id.unwrap();
     assert_ne!(attention_id, question_id, "the approval is a new attention");
-    let later = Instant::now() + Duration::from_secs(2);
-    replay.ingest_output_at(PERMISSION, later).unwrap();
-    replay.ingest_output_at(IDLE, later).unwrap();
+    replay.ingest_output(PERMISSION).unwrap();
+    replay.ingest_output(IDLE).unwrap();
     assert_still_asked(&replay, &attention_id);
 }
 

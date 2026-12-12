@@ -11,8 +11,9 @@
 //! reporting open while no provider report raised an attention is published
 //! as `input_required` with the reason `terminal_dialog` until it closes. And
 //! they show that the provider's question or approval is over: key input
-//! closed its dialog or interrupted the program's work, and the program is
-//! `idle`, or its turn ended with no dialog open.
+//! closed its dialog and the program is `idle`, its turn ended with no dialog
+//! open, or, for a provider reported with `AgentStateReport::causality`, key
+//! input interrupted the program.
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

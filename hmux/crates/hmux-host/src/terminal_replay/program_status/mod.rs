@@ -19,11 +19,12 @@
 //!   published as a wait on the person, over the provider's state rather
 //!   than folded into it (see `terminal_dialog`);
 //! - a question or approval the provider reported is left when the program
-//!   closes its dialog after key input reached it, or when key input
-//!   interrupted the program, and the program then being `idle` ends its
-//!   attention. One reported just after that interrupt is never raised. The
-//!   end of its turn ends it too, unless the program still reports a dialog
-//!   open (see `provider_prompt`).
+//!   closes its dialog after key input reached it, and the program then
+//!   being `idle` ends its attention. Where the provider is reported through
+//!   ordered events, key input that interrupted the program leaves it too,
+//!   and one reported just after that is never raised. The end of its turn
+//!   ends it as well, unless the program still reports a dialog open (see
+//!   `provider_prompt`).
 //!
 //! When the Host sees an agent start, it keeps only the records that agent
 //! can call its own (see `attribution`).

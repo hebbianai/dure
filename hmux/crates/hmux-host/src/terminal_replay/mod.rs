@@ -1602,8 +1602,8 @@ impl TerminalReplay {
     /// Folds one external agent state report as a `provider_event`
     /// observation, applying the provider-authority rules that cannot be
     /// expressed as a plain observation: exited epochs drop the report before
-    /// any observation exists, so is a question or approval dropped that the
-    /// person's keys interrupted before its report arrived, lifecycle is
+    /// any observation exists, so is a question or approval dropped that was
+    /// over before its event arrived (`reports_interrupted_prompt`), lifecycle is
     /// never changed by a report, a `none` attention preserves the current
     /// attention episode unless the turn ended and it may be answered,
     /// background work alone never ends a limit or a sign-in, and
