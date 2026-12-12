@@ -8,11 +8,11 @@ use std::collections::HashSet;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::backend_hub::{BackendHosting, BackendHub, BackendHubError};
+use super::backend_hub::{BackendHosting, BackendHub, BackendHubError, PhoneHubRequests};
 use crate::team::commands::{
     caller, confirm_delete, forget_founded, forget_stranded, forgettable_here, found_here,
-    founded_here, hosting_failed, may_delete_here, settle_here, sign_unfreeze, Forgettable,
-    HubIdentities, TeamError, TeamFounded,
+    founded_here, hosted_again_here, hosting_failed, may_delete_here, settle_here, sign_unfreeze,
+    Forgettable, HubIdentities, TeamError, TeamFounded,
 };
 
 /// Founds a team organization this computer's backend hosts, with this
@@ -81,6 +81,29 @@ pub(super) fn settle(app: &tauri::AppHandle) {
     if let Ok(hub) = BackendHub::local(app) {
         settle_here(app, &BackendHosting(hub));
     }
+}
+
+/// This app is the screen of a hub that just began to host, after its start
+/// or the backend's restart: the watches of what it hosts that wait to try
+/// their lost connection again try now. Nothing tells the members on other
+/// computers; their watches wait as they do (D0 9.6).
+pub(super) async fn hosts_again(app: tauri::AppHandle, features: Vec<String>) {
+    if let Ok(hub) = BackendHub::local(&app) {
+        let hosted = hosted_by(&hub, &features).await;
+        hosted_again_here(&app, &hosted);
+    }
+}
+
+/// The organizations `hub`, which lists `features`, hosts for their members:
+/// none where the team link may not start, and then it is not asked.
+async fn hosted_by<R: PhoneHubRequests>(hub: &BackendHub<R>, features: &[String]) -> Vec<String> {
+    if !features.iter().any(|feature| feature == "team_link.v1") {
+        return Vec::new();
+    }
+    // Not told now, the watches come back by themselves a little later.
+    let listed = hub.team_list().await.unwrap_or_default();
+    let hosted = hosted_of(&listed, &HashSet::new());
+    hosted.into_iter().map(|row| row.organization).collect()
 }
 
 /// The hub's list as Settings shows it, by what this device founded. One
@@ -297,7 +320,33 @@ async fn this_hub(app: &tauri::AppHandle) -> HubIdentities {
 
 #[cfg(test)]
 mod tests {
+    use super::super::backend_hub::script::ScriptedBackend;
     use super::*;
+
+    /// What a hub that hosts again hosts for its members is asked of it only
+    /// where its team link may start, and one that does not say hosts none.
+    #[test]
+    fn what_a_hub_hosts_again_is_asked_only_where_its_team_link_starts() {
+        let hosted = |script: &ScriptedBackend, features: &[&str]| {
+            let features: Vec<String> = features.iter().map(ToString::to_string).collect();
+            let hub = BackendHub::new(script, "stable".into());
+            tauri::async_runtime::block_on(hosted_by(&hub, &features))
+        };
+        let rows = json!({ "schemaVersion": 1, "organizations": [
+            { "organizationId": "org-a", "name": "Harbor", "state": "active" },
+            { "organizationId": "org-b", "name": "Dock", "state": "frozen", "freeze": 2 },
+            { "organizationId": "org-d", "name": "Quay", "state": "unsealed" },
+        ]});
+        let teams = ["host.v1", "team_link.v1"];
+        let script = ScriptedBackend::default().then("phone_hub.team_list", Ok(rows));
+        assert_eq!(hosted(&script, &teams), ["org-a", "org-b"]);
+        let phones = ScriptedBackend::default();
+        assert!(hosted(&phones, &["host.v1"]).is_empty());
+        assert!(phones.operations().is_empty(), "not asked");
+        let silent =
+            ScriptedBackend::default().then("phone_hub.team_list", Err(BackendHubError::NotHosted));
+        assert!(hosted(&silent, &teams).is_empty());
+    }
 
     /// Settings lists each sealed organization the hub hosts, also one it
     /// cannot open, with a name the core takes or none.
