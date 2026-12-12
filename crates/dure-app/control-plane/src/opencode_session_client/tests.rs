@@ -298,9 +298,10 @@ async fn a_message_that_attached_a_file_over_the_record_bound_is_read_with_the_f
     server.await.unwrap();
 }
 
-/// An event stream that writes `body` in small pieces, as a large event
-/// arrives in many chunks.
-async fn event_stream(body: String) -> OpenCodeEvents {
+/// An event stream that writes each part after the server is quiet for its
+/// time, in small pieces, as a large event arrives in many chunks, and then
+/// closes.
+async fn event_stream(parts: Vec<(Duration, String)>) -> OpenCodeEvents {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = OpenCodeSessionClient::new(
         listener.local_addr().unwrap().port(),
@@ -317,13 +318,22 @@ async fn event_stream(body: String) -> OpenCodeEvents {
             assert_ne!(size, 0);
             head.extend_from_slice(&buffer[..size]);
         }
-        socket.write_all(format!("HTTP/1.1 200 Fixture\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
-        for piece in body.as_bytes().chunks(4093) {
-            socket.write_all(piece).await.unwrap();
-            socket.flush().await.unwrap();
+        let length = parts.iter().map(|(_, part)| part.len()).sum::<usize>();
+        socket.write_all(format!("HTTP/1.1 200 Fixture\r\nContent-Type: text/event-stream\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        for (quiet, part) in parts {
+            tokio::time::sleep(quiet).await;
+            for piece in part.as_bytes().chunks(4093) {
+                socket.write_all(piece).await.unwrap();
+                socket.flush().await.unwrap();
+            }
         }
     });
     client.events().await.unwrap()
+}
+
+/// One part of an event stream, written at once.
+fn at_once(part: String) -> Vec<(Duration, String)> {
+    vec![(Duration::ZERO, part)]
 }
 
 /// The update of the tool part that read the files `files`, which carries
@@ -336,7 +346,7 @@ fn read_update(files: &[usize]) -> Value {
 async fn an_event_larger_than_an_answer_of_several_is_read_whole_as_one_record() {
     let large = read_update(&files_over_an_answer());
     let next = json!({"type": "session.idle", "properties": {"sessionID": "ses_exact"}});
-    let mut events = event_stream(format!("data: {large}\n\ndata: {next}\r\n\r\n")).await;
+    let mut events = event_stream(at_once(format!("data: {large}\n\ndata: {next}\r\n\r\n"))).await;
 
     let event = events.next().await;
     // The event is too large to print.
@@ -349,7 +359,7 @@ async fn an_event_larger_than_an_answer_of_several_is_read_whole_as_one_record()
 async fn an_event_that_carries_a_file_over_the_record_bound_is_read_with_the_file_cut() {
     let large = read_update(&[MAX_RECORD_BYTES]);
     let next = json!({"type": "session.idle", "properties": {"sessionID": "ses_exact"}});
-    let mut events = event_stream(format!("data: {large}\n\ndata: {next}\n\n")).await;
+    let mut events = event_stream(at_once(format!("data: {large}\n\ndata: {next}\n\n"))).await;
 
     // Before, the event was over the bound of one record, which ended the
     // event stream, so Chat disconnected in the middle of the turn.
@@ -358,6 +368,30 @@ async fn an_event_that_carries_a_file_over_the_record_bound_is_read_with_the_fil
     assert_eq!(event.as_ref().err(), None);
     assert!(event.unwrap() == cut_attachment(large, "/properties/part/state/attachments/0/url"));
     assert_eq!(events.next().await, Ok(next));
+}
+
+#[tokio::test]
+async fn a_stream_stays_open_however_long_opencode_is_quiet() {
+    let connected = json!({"type": "server.connected", "properties": {}});
+    let next = json!({"type": "session.idle", "properties": {"sessionID": "ses_exact"}});
+    let mut events = event_stream(vec![
+        (Duration::ZERO, format!("data: {connected}\n\n")),
+        (Duration::from_secs(60 * 60), format!("data: {next}\n\n")),
+    ])
+    .await;
+    assert_eq!(events.next().await, Ok(connected));
+    // From here the clock moves on whenever nothing can run, so the server's
+    // quiet hour passes at once.
+    tokio::time::pause();
+
+    // Before, the client gave up on a stream quiet for 45 seconds. OpenCode
+    // sends nothing, its heartbeat included, while its one thread is busy,
+    // as for minutes while it first installs its config dependencies. The
+    // connection driver then ended OpenCode, and Chat lost its provider.
+    assert_eq!(events.next().await, Ok(next));
+
+    // A server that closes the stream still ends it.
+    assert_eq!(events.next().await, Err(Error::Unavailable));
 }
 
 #[test]
