@@ -14,7 +14,7 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
 vi.mock("@tauri-apps/api/event", () => ({ emit: vi.fn(async () => {}) }));
 vi.mock("@/lib/workspace/dock", () => ({ resolvePaneById: mocks.resolvePane }));
 vi.mock("@/lib/agents/agentAttentionNotifier", () => ({
-	notifyAgentEvent: vi.fn(),
+	notifyAgentExited: vi.fn(),
 }));
 
 import { installAgentTracker } from "@/lib/agents/agentTracker";
