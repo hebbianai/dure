@@ -59,15 +59,22 @@ describe("the release entitlement switch", () => {
 		expect(
 			releaseEntitlementMode({ profileConfigured: true, switchValue: "on" }).entitled,
 		).toBe(true);
-		const before = releaseEntitlementMode({ profileConfigured: false });
-		expect(before.entitled).toBe(false);
-		expect(before.summary).toContain("APPLE_PROVISIONING_PROFILE is not set");
+	});
+
+	test("without the profile the release is refused, since team keys need the entitlement", () => {
+		for (const switchValue of ["", "on"]) {
+			expect(() => releaseEntitlementMode({ profileConfigured: false, switchValue })).toThrow(
+				/^release_entitlement_profile_missing: APPLE_PROVISIONING_PROFILE is not set.*DURE_RELEASE_ENTITLEMENTS to off/,
+			);
+		}
+		expect(releaseEntitlementMode({ profileConfigured: false, switchValue: "off" }).entitled).toBe(false);
 	});
 
 	test("off goes back to the unentitled build even with the secret", () => {
 		const off = releaseEntitlementMode({ profileConfigured: true, switchValue: "off" });
 		expect(off.entitled).toBe(false);
 		expect(off.summary).toContain("DURE_RELEASE_ENTITLEMENTS is off");
+		expect(off.summary).toContain("Team workspaces can't open in this build");
 	});
 
 	test("a value that is neither on nor off is refused, not read as either", () => {

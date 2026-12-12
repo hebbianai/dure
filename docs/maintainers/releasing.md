@@ -83,9 +83,9 @@ certificate above:
 - One notarization route: `APPLE_ID`, app-specific `APPLE_PASSWORD` and
   `APPLE_TEAM_ID`; or `APPLE_API_ISSUER`, `APPLE_API_KEY`, `APPLE_API_KEY_PATH`.
   The API private-key file must already be privately provisioned on the runner.
-- Optionally `APPLE_PROVISIONING_PROFILE`: the Developer ID provisioning profile
-  that lets the main executable carry the keychain entitlement. See
-  [Keychain entitlement](#keychain-entitlement).
+- `APPLE_PROVISIONING_PROFILE`: the Developer ID provisioning profile that lets
+  the main executable carry the keychain entitlement, which team keys need. A
+  release without it is refused. See [Keychain entitlement](#keychain-entitlement).
 - `TAURI_SIGNING_PRIVATE_KEY` and, when required, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
   Preserve the existing updater key: installed clients trust its shipped public
   key. Do not rotate it as a repository migration shortcut.
@@ -119,14 +119,34 @@ key or a main-branch protection bypass.
 
 ### Keychain entitlement
 
-Once `APPLE_PROVISIONING_PROFILE` is set, a release signs its main executable,
-and nothing else in the bundle, with the entitlements in
+A release signs its main executable, and nothing else in the bundle, with the
+entitlements in
 [`src-tauri/macos-release.entitlements`](../../src-tauri/macos-release.entitlements):
 the App ID `8L5WFHS4F9.io.hebbian.ade` and that App ID as its keychain access
 group (#1441). Every one of them is restricted. The system starts the app only
 when the Developer ID provisioning profile embedded beside them authorizes them.
-An app it refuses is stopped at launch and can't update itself. Without the
-secret, a release is signed as before and its build summary says so.
+An app it refuses is stopped at launch and can't update itself.
+
+The app keeps team keys in the data-protection keychain, in that access group.
+No other program of the person's can read, plant or delete them there. They
+are readable from the first unlock after a start, never sync, and never leave
+the Mac by backup or Migration Assistant. A Mac set up from another one has no
+team keys and joins its workspaces again, so a workspace with a single owner is
+lost with that owner's Mac. So every release needs the profile: without
+`APPLE_PROVISIONING_PROFILE` in `macos-release`, the verification (or
+host-preflight) job refuses the release before a version is used. It reads
+only whether the secret exists. The way back below is the only exception.
+
+Workspaces made in the internal trial, whose keys were in the login keychain,
+don't move (ruled on #1682). On a Mac that had the trial (one with
+`phone-hub-team-trial.json` in its app home), a release deletes that home's old
+login-keychain items once, by name and without reading them, then writes
+`team-trial-keys-swept` beside the trial file. It never asks the person. An item
+it may not delete without asking, for example one a development build made, is
+left and named in `team-trial-keys-left.txt` in the app home, one
+`security delete-generic-password … -a '<name>'` command per item, and the next
+start looks again. Don't delete by the service name alone: development builds
+keep their own keys under it in the login keychain.
 
 Make the profile once, in the Apple developer account, as the Account Holder or
 an Admin:
@@ -183,7 +203,10 @@ launch problem shows up once published, set the repository variable
 Actions → Variables) and dispatch a release. Delete the variable, or set it to
 `on`, to use the profile again. Any other value stops the build. An installed
 app that still starts updates to the unentitled build as usual. An app that
-can't start has to be replaced from the DMG by hand.
+can't start has to be replaced from the DMG by hand. In that build team
+workspaces can't open, because their keys are in the protected keychain, which
+it can't reach. The keys stay there, and the next entitled release opens them
+again.
 
 ## Reconcile versions after each release
 
@@ -412,9 +435,10 @@ one the way the updater does it. Each start must reach a window, install the CLI
 build the bundle carries, run its backend from that build, and stay up.
 - For a release signed with the keychain entitlement, the run's `launch` jobs
   hold the draft until they pass.
-- Without the entitlement, `launch-report` starts the check as a separate run of
-  the workflow. Nothing waits for that run, so it neither holds the draft nor an
-  urgent release back to an unentitled build.
+- Without the entitlement (only with `DURE_RELEASE_ENTITLEMENTS=off`),
+  `launch-report` starts the check as a separate run of the workflow. Nothing
+  waits for that run, so it neither holds the draft nor an urgent release back
+  to an unentitled build.
 - To rehearse it, dispatch the workflow with `-f tag=vX.Y.Z`. Add
   `-f previous_tag=vA.B.C` to update from an older release.
 

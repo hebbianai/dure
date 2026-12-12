@@ -11,8 +11,10 @@
 //
 //   check-macos-provisioning.mjs
 //   check-macos-provisioning.mjs --switch-only
-//     Before the tag exists, reads no secret: only refuses a value of
-//     DURE_RELEASE_ENTITLEMENTS that is neither on nor off.
+//     Before the tag exists, reads no secret: refuses a value of
+//     DURE_RELEASE_ENTITLEMENTS that is neither on nor off, and a missing
+//     profile unless that is off, from PROFILE_CONFIGURED ("true" when the
+//     secret is set), which is all a job may learn of it before the tag.
 //
 // Environment: APPLE_PROVISIONING_PROFILE (base64 of the Developer ID
 // profile; empty means none), APPLE_SIGNING_IDENTITY, DURE_RELEASE_ENTITLEMENTS
@@ -60,11 +62,11 @@ function main(args) {
 	}
 	const encoded = switchOnly ? "" : (process.env.APPLE_PROVISIONING_PROFILE ?? "").trim();
 	const mode = releaseEntitlementMode({
-		profileConfigured: encoded.length > 0,
+		profileConfigured: switchOnly ? process.env.PROFILE_CONFIGURED === "true" : encoded.length > 0,
 		switchValue: process.env.DURE_RELEASE_ENTITLEMENTS ?? "",
 	});
 	if (switchOnly) {
-		console.log(`DURE_RELEASE_ENTITLEMENTS is ${process.env.DURE_RELEASE_ENTITLEMENTS || "unset"}.`);
+		console.log(`DURE_RELEASE_ENTITLEMENTS is ${process.env.DURE_RELEASE_ENTITLEMENTS || "unset"}. ${mode.summary}`);
 		return;
 	}
 	if (!mode.entitled) {

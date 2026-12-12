@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { expect, test } from "vitest";
 import YAML from "yaml";
 import { isReleaseRunJob, RELEASE_RUN_JOBS } from "./lib/public-release-contract.mjs";
@@ -27,6 +28,17 @@ const isCertificatePresenceCheck = (step) =>
   step.name === "Require the hosted signing certificate" &&
   step.if === HOSTED_ONLY &&
   JSON.stringify(step.env) === JSON.stringify({ CERTIFICATE_CONFIGURED: CERTIFICATE_PRESENCE });
+// Before the tag a job may learn whether the provisioning profile exists, and
+// nothing it holds (#1441).
+const PROFILE_PRESENCE = "${{ secrets.APPLE_PROVISIONING_PROFILE != '' }}";
+// The whole step: a key such as continue-on-error would let a release go on
+// without the profile.
+const PROFILE_PRESENCE_STEP = Object.freeze({
+  name: "Require the provisioning profile, or the switch off",
+  env: { DURE_RELEASE_ENTITLEMENTS: "${{ vars.DURE_RELEASE_ENTITLEMENTS }}", PROFILE_CONFIGURED: PROFILE_PRESENCE },
+  run: "node scripts/check-macos-provisioning.mjs --switch-only",
+});
+const isProfilePresenceCheck = (step) => isDeepStrictEqual(step, PROFILE_PRESENCE_STEP);
 const isCertificateImport = (step) =>
   step.name === "Import the signing certificate into a job keychain";
 const STORAGE_ADMISSION = `node scripts/run-with-build-storage.mjs --wait-minutes ${RELEASE_HOST_WAIT_MINUTES} full -- true`;
@@ -355,8 +367,10 @@ test("an emergency release approves and admits the signing host before any versi
   const runs = preflight.steps.map((step) => step.run ?? "");
   expect(runs).toContain(STORAGE_ADMISSION);
   expect(runs.join("\n")).not.toMatch(/tauri|cargo|pnpm|release-public/);
-  const withoutPresence = preflight.steps.filter((step) => !isCertificatePresenceCheck(step));
-  expect(withoutPresence).toHaveLength(preflight.steps.length - 1);
+  const withoutPresence = preflight.steps.filter(
+    (step) => !isCertificatePresenceCheck(step) && !isProfilePresenceCheck(step),
+  );
+  expect(withoutPresence).toHaveLength(preflight.steps.length - 2);
   expect(JSON.stringify({ ...preflight, steps: withoutPresence })).not.toMatch(
     /secrets\.|GH_TOKEN|github\.token/,
   );
@@ -491,8 +505,9 @@ test("only the protected build step receives signing credentials and offers the 
   );
   for (const [name, job] of Object.entries(workflow.jobs)) {
     for (const step of job.steps ?? []) {
-      // Before the tag a job may learn only whether the certificate exists.
-      if (name !== "build" && step !== linuxSigning && !isCertificatePresenceCheck(step))
+      // Before the tag a job may learn only whether the certificate and the
+      // provisioning profile exist.
+      if (name !== "build" && step !== linuxSigning && !isCertificatePresenceCheck(step) && !isProfilePresenceCheck(step))
         expect(JSON.stringify(step)).not.toContain("secrets.");
       if (!isCertificateImport(step))
         expect(JSON.stringify(step)).not.toMatch(/secrets\.APPLE_CERTIFICATE(?:_PASSWORD)? }}/);
@@ -881,7 +896,7 @@ test("the draft carries Linux only after it was signed, and is unchanged with Li
   ]);
 });
 
-test("only the main executable gets the keychain entitlement, and only once the profile secret exists (#1441)", () => {
+test("only the main executable gets the keychain entitlement, which every release needs but one switched off (#1441)", () => {
   const steps = workflow.jobs.build.steps;
   const check = steps.find((step) => step.name === "Check the provisioning profile");
   const build = steps.find((step) => step.name === "Build signed and notarized beta");
@@ -898,18 +913,15 @@ test("only the main executable gets the keychain entitlement, and only once the 
   });
   expect(Object.keys(check.env)).toHaveLength(3);
   expect(workflow.jobs.build.outputs.entitled).toBe("${{ steps.provisioning.outputs.entitled }}");
-  // Before the tag nothing reads the profile; only a typo in the switch is
-  // refused there, while the version is unused.
+  // Before the tag nothing reads the profile. A missing one, unless switched
+  // off, and a typo in the switch are refused there, while the version is
+  // unused, from whether the secret exists alone.
   for (const name of ["verification", "host-preflight"]) {
-    expect(JSON.stringify(workflow.jobs[name])).not.toContain("PROVISIONING");
     const jobSteps = workflow.jobs[name].steps;
-    const typo = jobSteps.find((step) => step.name === "Check the keychain entitlement switch");
-    expect(typo, name).toEqual({
-      name: "Check the keychain entitlement switch",
-      env: { DURE_RELEASE_ENTITLEMENTS: "${{ vars.DURE_RELEASE_ENTITLEMENTS }}" },
-      run: "node scripts/check-macos-provisioning.mjs --switch-only",
-    });
-    expect(jobSteps.indexOf(typo), name).toBeGreaterThan(
+    const presence = jobSteps.find((step) => step.name === "Require the provisioning profile, or the switch off");
+    expect(presence, name).toEqual(PROFILE_PRESENCE_STEP);
+    expect(JSON.stringify(workflow.jobs[name]).match(/PROVISIONING/g), name).toHaveLength(1);
+    expect(jobSteps.indexOf(presence), name).toBeGreaterThan(
       jobSteps.findIndex((step) => step.uses?.startsWith("actions/setup-node@")),
     );
   }

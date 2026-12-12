@@ -133,8 +133,12 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 # A team key is added to the keychain and never updated, and the build's own
-# signature decides its keystore class (`src/team/keystore.rs`).
-security-framework = "3"
+# signature decides its keystore class (`src/team/keystore.rs`). A release
+# keeps its keys in the data-protection keychain, which needs OSX_10_15 and
+# the raw item calls: the protected store names every attribute itself.
+core-foundation = "0.10"
+security-framework = { version = "3", features = ["OSX_10_15"] }
+security-framework-sys = { version = "2", features = ["OSX_10_15"] }
 mac-notification-sys = "0.6.15"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
