@@ -84,6 +84,11 @@ impl From<AgentConversationErrorV1> for AgentConversationApiErrorV1 {
                 DomainStoreErrorV1::IdentityConflict { .. }
                 | DomainStoreErrorV1::IdempotencyConflict { .. },
             ) => Self::Conflict,
+            // The conversation takes no input now: senders already present
+            // this code as "cannot take input now".
+            AgentConversationErrorV1::Store(DomainStoreErrorV1::Unavailable { .. }) => {
+                Self::RuntimeUnavailable
+            }
             AgentConversationErrorV1::Store(_) | AgentConversationErrorV1::Clock => {
                 Self::StoreFailed
             }
@@ -249,6 +254,34 @@ pub struct AgentConversationSubscriptionV1 {
     pub initial: AgentTimelineReadV1,
     pub interaction_session_id: AgentInteractionSessionIdV1,
     pub notifications: broadcast::Receiver<AgentConversationNotificationV1>,
+}
+
+/// What a subscriber is told next about its conversation.
+pub(crate) enum AgentConversationChangeV1 {
+    Changed(AgentConversationNotificationV1),
+    /// Announcements were dropped: read the conversation again.
+    ResetRequired,
+}
+
+impl AgentConversationSubscriptionV1 {
+    /// The next change to the subscribed conversation, or `None` once the
+    /// conversation service is gone. Dropping the future loses nothing.
+    pub(crate) async fn next(&mut self) -> Option<AgentConversationChangeV1> {
+        loop {
+            match self.notifications.recv().await {
+                Ok(notification)
+                    if notification.interaction_session_id == self.interaction_session_id =>
+                {
+                    return Some(AgentConversationChangeV1::Changed(notification));
+                }
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    return Some(AgentConversationChangeV1::ResetRequired);
+                }
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    }
 }
 
 pub struct AgentConversationApi<S> {
@@ -674,32 +707,27 @@ async fn stream_subscription(
 ) -> io::Result<()> {
     let (mut reader, mut writer) = stream.into_split();
     loop {
-        let notification = tokio::select! {
+        let change = tokio::select! {
             read = reader.read_u8() => {
                 let _ = read;
                 return Ok(());
             }
-            notification = subscription.notifications.recv() => notification,
+            change = subscription.next() => change,
         };
-        let event = match notification {
-            Ok(notification)
-                if notification.interaction_session_id == subscription.interaction_session_id =>
-            {
-                json!({
-                    "schemaVersion": 1,
-                    "topic": "agent_conversation.changed",
-                    "subscriptionRequestId": request_id,
-                    "notification": notification,
-                })
-            }
-            Ok(_) => continue,
-            Err(broadcast::error::RecvError::Lagged(_)) => json!({
+        let event = match change {
+            Some(AgentConversationChangeV1::Changed(notification)) => json!({
+                "schemaVersion": 1,
+                "topic": "agent_conversation.changed",
+                "subscriptionRequestId": request_id,
+                "notification": notification,
+            }),
+            Some(AgentConversationChangeV1::ResetRequired) => json!({
                 "schemaVersion": 1,
                 "topic": "agent_conversation.reset_required",
                 "subscriptionRequestId": request_id,
                 "interactionSessionId": subscription.interaction_session_id,
             }),
-            Err(broadcast::error::RecvError::Closed) => return Ok(()),
+            None => return Ok(()),
         };
         write_subscription_event(&mut writer, &state, event).await?;
     }
@@ -826,9 +854,9 @@ mod tests {
 
     use super::*;
     use dure_app::{
-        AgentExecutionProfileV1, AgentProviderRuntimeFenceV1, AgentRecordV1, AgentTimelineEpochV1,
-        AgentTimelineStore, DomainStore, ProjectIdV1, ProjectRecordV1, ProviderIdV1, WorkspaceIdV1,
-        WorkspaceRecordV1,
+        AgentExecutionProfileV1, AgentProviderRuntimeFenceV1, AgentRecordV1,
+        AgentRuntimeTransitionStore, AgentTimelineEpochV1, AgentTimelineStore, DomainStore,
+        ProjectIdV1, ProjectRecordV1, ProviderIdV1, WorkspaceIdV1, WorkspaceRecordV1,
     };
     use dure_app_sqlite::SqliteDomainStore;
     use tempfile::TempDir;
@@ -959,9 +987,8 @@ mod tests {
         assert!(registry.resolve(&binding).is_ok());
     }
 
-    #[tokio::test]
-    async fn subscribe_keeps_durable_history_available_without_a_live_runtime() {
-        let root = TempDir::new().unwrap();
+    /// A store holding one Agent and its conversation, [`binding`].
+    async fn store_with_conversation(root: &TempDir) -> Arc<SqliteDomainStore> {
         let store = Arc::new(
             SqliteDomainStore::open(root.path().join("domain.sqlite"))
                 .await
@@ -1000,7 +1027,13 @@ mod tests {
             .await
             .unwrap();
         store.create_agent_interaction(&binding()).await.unwrap();
+        store
+    }
 
+    #[tokio::test]
+    async fn subscribe_keeps_durable_history_available_without_a_live_runtime() {
+        let root = TempDir::new().unwrap();
+        let store = store_with_conversation(&root).await;
         let service = Arc::new(AgentConversationService::new(store));
         let registry = Arc::new(AgentConversationRuntimeRegistry::default());
         let api = AgentConversationApi::new(Arc::clone(&service), Arc::clone(&registry));
@@ -1029,5 +1062,48 @@ mod tests {
             notification.kinds,
             vec![crate::agent_conversation::AgentConversationNotificationKindV1::Runtime]
         );
+    }
+
+    /// A sender that still holds the conversation of an Agent now in a
+    /// terminal is told it cannot take input, not that it was queued (#1349).
+    #[tokio::test]
+    async fn input_queued_for_an_agent_in_a_terminal_is_refused_as_runtime_unavailable() {
+        let root = TempDir::new().unwrap();
+        let store = store_with_conversation(&root).await;
+        store
+            .initialize_agent_runtime_selection(&dure_app::AgentRuntimeSelectionV1 {
+                schema_version: 1,
+                agent_id: AgentIdV1::new("agent-1").unwrap(),
+                provider_id: ProviderIdV1::new("codex").unwrap(),
+                interaction_profile: dure_app::AgentInteractionProfileV1::NativeCli,
+                execution_profile: AgentExecutionProfileV1::ProviderDefault,
+                permission_mode: dure_app::ProviderPermissionModeV1::Default,
+                model: None,
+                effort: None,
+                revision: 1,
+                selected_by_operation_id: None,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        let api = AgentConversationApi::new(
+            Arc::new(AgentConversationService::new(store)),
+            Arc::new(AgentConversationRuntimeRegistry::default()),
+        );
+
+        let refused = api
+            .enqueue_turn(&json!({
+                "schemaVersion": 1,
+                "interactionSessionId": "interaction-1",
+                "runtime": {"runtimeGeneration": "runtime-1", "providerEpoch": "provider-1"},
+                "turnId": "turn-1",
+                "clientMessageId": "message-1",
+                "input": "are you still there?",
+                "requestedAtMs": 2,
+            }))
+            .await
+            .unwrap_err();
+
+        assert_eq!(refused.code(), "agent_conversation_runtime_unavailable");
     }
 }

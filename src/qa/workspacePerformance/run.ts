@@ -41,6 +41,7 @@ import {
 	confirmSingleDesktopActivationIntent,
 	focusWorkspacePerformanceTarget,
 } from "./focusTarget";
+import { runHiddenSpaceEnergy } from "./hiddenSpaceEnergy";
 import { runNativePaneFocus } from "./nativePaneFocus";
 import { runNativeSashGeometry } from "./nativeSashGeometry";
 import { workspacePerformanceQuiescence } from "./quiescence";
@@ -49,7 +50,9 @@ import {
 	createWorkspaceRetentionSessions,
 	runWorkspaceRetention,
 } from "./retention";
+import { runWorkspaceObserverEnergy } from "./observerEnergy";
 import {
+	type WorkspacePerformanceQaPhase,
 	workspacePerformanceQaPhaseFromLocation,
 	workspacePerformanceScenarioFromLocation,
 } from "./scenario";
@@ -64,6 +67,13 @@ import { detachWorkspacePerformanceSurfaces } from "./surfaceCleanup";
 export { WorkspacePerformanceCleanupError } from "./cleanupError";
 
 const PHASE_TIMEOUT_MS = 30_000;
+/** Phases that measure the product's own terminal registrations on managed
+ * shells running the fake TUIs, rather than QA replacement surfaces. */
+const PRODUCT_OWNED_SURFACE_PHASES = new Set<WorkspacePerformanceQaPhase>([
+	"retention",
+	"observers",
+	"hidden_spaces",
+]);
 const POLL_INTERVAL_MS = 20;
 const QUIESCENCE_WINDOW_MS = 250;
 
@@ -83,14 +93,17 @@ export async function prepareWorkspacePerformanceQa() {
 	setQaStatus("running", "setup");
 	const startedAt = performance.now();
 	const scenario = workspacePerformanceScenarioFromLocation();
-	const lease = await (workspacePerformanceQaPhaseFromLocation() === "retention"
+	const productOwnedSurfaces = PRODUCT_OWNED_SURFACE_PHASES.has(
+		workspacePerformanceQaPhaseFromLocation(),
+	);
+	const lease = await (productOwnedSurfaces
 		? createWorkspaceRetentionSessions(scenario)
 		: createWorkspacePerformanceSessions(scenario));
 	let terminalSurfaces: WorkspacePerformanceStructuredTerminalLease | undefined;
 	try {
 		const fixture = buildWorkspacePerformanceFixture(lease.sessions, scenario);
-		// Retention observes product-owned registrations, never a QA replacement.
-		if (workspacePerformanceQaPhaseFromLocation() !== "retention") {
+		// These phases observe product-owned registrations, never a QA replacement.
+		if (!productOwnedSurfaces) {
 			terminalSurfaces =
 				createWorkspacePerformanceStructuredTerminalLease(fixture);
 		}
@@ -106,6 +119,7 @@ export async function prepareWorkspacePerformanceQa() {
 		);
 		return {
 			fixture,
+			sessions: lease.sessions,
 			release: lease.release,
 			terminalSurfaces,
 			workloadStartedAt: performance.now(),
@@ -139,11 +153,18 @@ export function startWorkspacePerformanceQa(
 	setup: Awaited<ReturnType<typeof prepareWorkspacePerformanceQa>>,
 ) {
 	setQaStatus("running", "initial");
-	void runWorkspacePerformanceQa(
-		setup.fixture,
-		setup.workloadStartedAt,
-		setup.terminalSurfaces,
-	).then(
+	const phase = workspacePerformanceQaPhaseFromLocation();
+	const workload =
+		phase === "observers"
+			? runWorkspaceObserverEnergy(setup.sessions)
+			: phase === "hidden_spaces"
+				? runHiddenSpaceEnergy(setup.fixture)
+				: runWorkspacePerformanceQa(
+						setup.fixture,
+						setup.workloadStartedAt,
+						setup.terminalSurfaces,
+					);
+	void workload.then(
 		() => finishWorkspacePerformanceQa(setup),
 		(error) => finishWorkspacePerformanceQa(setup, error),
 	);
@@ -169,7 +190,7 @@ async function finishWorkspacePerformanceQa(
 	const cleanupErrors: unknown[] = [];
 	try {
 		await detachWorkspacePerformanceSurfaces(setup.fixture);
-		if (workspacePerformanceQaPhaseFromLocation() === "retention") {
+		if (PRODUCT_OWNED_SURFACE_PHASES.has(workspacePerformanceQaPhaseFromLocation())) {
 			await assertRetentionSurfacesReleased();
 		}
 	} catch (error) {
@@ -737,6 +758,7 @@ function setQaStatus(
 		...(sashTarget ? { sashTarget } : {}),
 		...(current?.nativeFocus ? { nativeFocus: current.nativeFocus } : {}),
 		...(current?.retention ? { retention: current.retention } : {}),
+		...(current?.energy ? { energy: current.energy } : {}),
 		...(activeRuntimeErrorScope
 			? { runtimeErrorScope: activeRuntimeErrorScope }
 			: {}),

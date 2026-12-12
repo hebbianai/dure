@@ -148,7 +148,6 @@ export function NativeSearchDialog({
 			sessionAgentRuntimeState: current.sessionAgentRuntimeState,
 			sessionCwd: current.sessionCwd,
 			sessionAgent: current.sessionAgent,
-			sessionAgentPin: current.sessionAgentPin,
 			sessionTitle: current.sessionTitle,
 			sessionActivity: current.sessionActivity,
 		})),

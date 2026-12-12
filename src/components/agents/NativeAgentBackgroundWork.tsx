@@ -1,17 +1,12 @@
-import { useEffect, useState } from "react";
+import { useAgentBackgroundWork } from "@/components/agents/useAgentBackgroundWork";
 import { FoldLine } from "@/components/ui/pane-line";
 import { StatusDot } from "@/components/ui/status-dot";
+import { backgroundWorkHiddenCount } from "@/lib/agents/backgroundWorkRows";
 import {
-	BACKGROUND_WORK_REFRESH_MS,
-	backgroundWorkHiddenCount,
 	backgroundWorkRows,
 	backgroundWorkSummary,
 } from "@/lib/agents/chat/backgroundWork";
 import { t } from "@/lib/i18n";
-import {
-	type BackgroundWorkList,
-	readAgentBackgroundWork,
-} from "@/lib/ipc/conversations";
 
 /** The agent's running subagents, workflows, shells and monitors, collapsed
  * to one line above the composer. The desktop decides what runs from the
@@ -29,37 +24,10 @@ export function NativeAgentBackgroundWork({
 	active: boolean;
 	now?: () => number;
 }) {
-	const [list, setList] = useState<BackgroundWorkList | null>(null);
-
-	useEffect(() => {
-		setList(null);
-		if (!active) return;
-		let cancelled = false;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const read = () => {
-			readAgentBackgroundWork(workspaceId, sessionId)
-				.then(
-					(next) => {
-						if (!cancelled) setList(next);
-					},
-					() => {
-						if (!cancelled) setList(null);
-					},
-				)
-				.finally(() => {
-					if (!cancelled) timer = setTimeout(read, BACKGROUND_WORK_REFRESH_MS);
-				});
-		};
-		read();
-		return () => {
-			cancelled = true;
-			if (timer !== undefined) clearTimeout(timer);
-		};
-	}, [active, workspaceId, sessionId]);
-
-	const summary = active && list ? backgroundWorkSummary(list) : null;
+	const list = useAgentBackgroundWork({ workspaceId, sessionId }, active);
+	const summary = list ? backgroundWorkSummary(list) : null;
 	if (!list || !summary) return null;
-	const hidden = backgroundWorkHiddenCount(list);
+	const hidden = backgroundWorkHiddenCount(list.counts, list.items.length);
 	return (
 		<FoldLine
 			aria-label={t("agents.backgroundWork.label")}

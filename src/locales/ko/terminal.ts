@@ -25,6 +25,8 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.reconnectFailed": "다시 연결하지 못했습니다. 오류 상세를 확인하고 다시 시도해 주세요.",
 	"terminal.recovery.title": "세션 연결이 끊겼어요",
 	"terminal.recovery.body": "세션 프로세스는 사라졌지만 대화는 안전하게 남아 있어요. 이어서 재개하면 그 자리에서 계속됩니다.",
+	"terminal.recovery.continuesBody": "이 대화는 {name}에서 이어지고 있습니다.",
+	"terminal.recovery.showAgent": "{name} 보기",
 	"terminal.recovery.signInTitle": "로그인이 필요해요",
 	"terminal.recovery.signInBody": "{account} 계정이 로그아웃됐거나 로그인이 만료되어 세션이 로그인 화면에서 멈췄어요. 다시 로그인하거나 계정을 바꾼 뒤 재개하세요.",
 	"terminal.recovery.signInBodyUnnamed": "이 계정이 로그아웃됐거나 로그인이 만료되어 세션이 로그인 화면에서 멈췄어요. 다시 로그인하거나 계정을 바꾼 뒤 재개하세요.",
@@ -38,8 +40,6 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.recreatingWorktree": "워크트리를 다시 만드는 중…",
 	"terminal.recovery.resumeWithoutWorktree": "워크트리 없이 재개",
 	"terminal.recovery.worktreeRecreateFailed": "워크트리를 다시 만들지 못했어요. 다른 항목은 변경하지 않았습니다.",
-	"terminal.recovery.copyDetails": "오류 상세 복사",
-	"terminal.recovery.viewDetails": "오류 상세 보기",
 	"terminal.retiredPane.title": "이 pane은 은퇴한 legacy 터미널의 것입니다",
 	"terminal.retiredPane.body":
 		"legacy PTY 런타임이 hmux 세션으로 대체되어 이 세션에는 더 이상 연결할 수 없습니다. pane을 닫고 새 터미널을 여세요.",

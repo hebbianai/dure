@@ -70,8 +70,8 @@ vi.mock("@/lib/agents/agentWorkTimeStats", () => ({
 vi.mock("@/lib/agents/providerConversationMetadataRuntime", () => ({
 	installProviderConversationMetadataRuntime: () => () => undefined,
 }));
-vi.mock("@/lib/agents/agentRunParentSync", () => ({
-	installAgentRunParentSync: () => () => undefined,
+vi.mock("@/lib/agents/agentManagerLinkSync", () => ({
+	installAgentManagerLinkSync: () => () => undefined,
 }));
 vi.mock("@/lib/persistence/registry", () => ({
 	startRegistrySync: mocks.startRegistry,
@@ -181,7 +181,7 @@ it("observes semantic completion for a managed agent without a mounted pane", as
 
 	await vi.waitFor(() => expect(resolveLiveRecord).toBeTypeOf("function"));
 	expect(mocks.attachStructured).toHaveBeenCalledWith(
-		expect.objectContaining({ access: "read_only" }),
+		expect.objectContaining({ access: "semantic" }),
 	);
 	expect(mocks.setSessionAgentRuntimeState).toHaveBeenCalledWith(
 		"session-background",

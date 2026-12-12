@@ -1535,3 +1535,25 @@ fn a_codex_user_record_reads_its_text_whether_or_not_codex_wrote_it() {
         Some((ConversationTurnRole::Agent, "Fix the menu".to_string()))
     );
 }
+
+/// A prompt Dure writes to a native Claude Code agent arrives as a paste,
+/// which Claude Code records inside its own envelope; the person's message
+/// reads as it was sent, so a composer's file references still end it.
+#[test]
+fn a_pasted_claude_prompt_reads_as_it_was_sent() {
+    let sent =
+        "This is what CI shows.\n\nRead the attached image 1 before starting: /tmp/0-shot.png";
+    let pasted =
+        format!("\n\n<pasted_content id=\"49de\">\n{sent}\n</pasted_content id=\"49de\">\n");
+    assert_eq!(
+        claude_turn(&serde_json::json!({"type":"user","origin":{"kind":"human"},
+            "message":{"content":pasted}})),
+        Some((ConversationTurnRole::User, sent.to_string()))
+    );
+    assert_eq!(
+        claude_turn(&serde_json::json!({"type":"attachment","attachment":{
+            "type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},
+            "prompt":pasted}})),
+        Some((ConversationTurnRole::User, sent.to_string()))
+    );
+}

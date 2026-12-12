@@ -70,7 +70,7 @@ fn codex_notify_script_path(control_dir: &Path) -> PathBuf {
 
 /// owner-only 원자 발행 — Claude settings 쓰기와 같은 계약(create_new 임시
 /// 파일, symlink 교체 거부, rename). `mode`는 unix 전용(스크립트는 0o700).
-fn write_owner_only_file(
+pub(crate) fn write_owner_only_file(
     control_dir: &Path,
     path: &Path,
     contents: &[u8],
@@ -388,11 +388,10 @@ fn activity_reporter_executable(provider_id: &str) -> Option<String> {
 
 /// The Claude command with the launch's one `--settings`: the published
 /// managed settings, composed on Unix with the settings that depend on the
-/// account and project.
+/// account and project and those of a conversation moved to another account.
 fn claude_command(
     managed_settings: &Path,
-    provider_state_environment: &ProviderStateEnvironment,
-    cwd: &Path,
+    context: &ManagedExecContext<'_>,
     home: Option<&Path>,
     command: &str,
 ) -> Result<String, String> {
@@ -404,15 +403,28 @@ fn claude_command(
         )?;
     let settings = managed_settings.to_string_lossy().into_owned();
     #[cfg(unix)]
+    let settings = if context.account_moved {
+        dure_provider_profile::claude_settings::compose_beside(&settings, |document| {
+            dure_provider_adapter::merge_native_provider_launch_settings(
+                document,
+                dure_provider_adapter::native_provider_moved_account_settings(
+                    &dure_app::ProviderIdV1::new("claude").expect("the Claude provider ID is valid"),
+                ),
+            );
+        })?
+    } else {
+        settings
+    };
+    #[cfg(unix)]
     let settings = dure_provider_profile::claude_account_settings::prepare_arguments(
         home,
-        provider_state_environment,
-        cwd,
+        context.provider_state_environment,
+        context.cwd,
         &["--settings".into(), settings],
     )?
     .remove(1);
     #[cfg(not(unix))]
-    let _ = (provider_state_environment, cwd, home);
+    let _ = (context, home);
     Ok(format!(
         "claude --settings {}{suffix}",
         shell_words::quote(&settings)
@@ -422,8 +434,7 @@ fn claude_command(
 pub(crate) fn inject_provider_settings(
     provider_id: &str,
     command: &str,
-    provider_state_environment: &ProviderStateEnvironment,
-    cwd: &Path,
+    context: &ManagedExecContext<'_>,
 ) -> Result<String, String> {
     #[cfg(unix)]
     if (matches!(provider_id, "pi" | "gemini")
@@ -468,13 +479,7 @@ pub(crate) fn inject_provider_settings(
                     .to_string()
             })?;
         validate_published_claude_settings(&path, &published)?;
-        return claude_command(
-            &path,
-            provider_state_environment,
-            cwd,
-            dirs::home_dir().as_deref(),
-            command,
-        );
+        return claude_command(&path, context, dirs::home_dir().as_deref(), command);
     }
     let expected = codex_notify_script_path(&channel.control_dir);
     let published = codex_notify_command().ok_or_else(|| {
@@ -488,7 +493,7 @@ pub(crate) fn inject_provider_settings(
         );
     }
     let codex_user_notify =
-        codex_notify_chain(&effective_codex_config_root(provider_state_environment)?)?;
+        codex_notify_chain(&effective_codex_config_root(context.provider_state_environment)?)?;
     #[cfg(unix)]
     let native_launcher = Some(codex_native::launcher_path()?.ok_or_else(|| {
         "managed_codex_launcher_unavailable: native launcher was not published".to_string()
@@ -573,6 +578,18 @@ pub(crate) fn managed_launch_path_supplement(provider_id: &str, cwd: &Path) -> O
     crate::provider_preflight::launch_path_supplement(&executable, cwd)
 }
 
+/// What a managed launch's command depends on besides the provider.
+#[derive(Clone, Copy)]
+pub(crate) struct ManagedExecContext<'a> {
+    pub(crate) provider_state_environment: &'a ProviderStateEnvironment,
+    pub(crate) cwd: &'a Path,
+    /// [`managed_launch_path_supplement`] of this launch.
+    pub(crate) path_supplement: Option<&'a str>,
+    /// Dure moved the resumed conversation to another account
+    /// ([`crate::conversation_account`]).
+    pub(crate) account_moved: bool,
+}
+
 /// Pin commands launched inside a managed provider to this exact app channel.
 /// The Hmux runtime intentionally exposes only terminal-display overrides, so
 /// adapter-owned routing state travels in the reviewed launch command instead
@@ -580,11 +597,9 @@ pub(crate) fn managed_launch_path_supplement(provider_id: &str, cwd: &Path) -> O
 pub(crate) fn prepare_managed_exec(
     provider_id: &str,
     command: &str,
-    provider_state_environment: &ProviderStateEnvironment,
-    cwd: &Path,
-    path_supplement: Option<&str>,
+    context: &ManagedExecContext<'_>,
 ) -> Result<PreparedManagedExec, String> {
-    let command = inject_provider_settings(provider_id, command, provider_state_environment, cwd)?;
+    let command = inject_provider_settings(provider_id, command, context)?;
     let channel = crate::app_channel::current()
         .map_err(|error| format!("resolve Dure app channel for managed provider failed: {error}"))?;
     let home = dirs::home_dir()
@@ -596,7 +611,12 @@ pub(crate) fn prepare_managed_exec(
                 channel.name
             )
         })?;
-    render_managed_exec_from(&command, &channel.name, &dure.directory, path_supplement)
+    render_managed_exec_from(
+        &command,
+        &channel.name,
+        &dure.directory,
+        context.path_supplement,
+    )
 }
 
 #[cfg(test)]
@@ -1046,7 +1066,11 @@ mod tests {
             std::fs::Permissions::from_mode(0o644),
         )
         .unwrap();
-        let script_contents = native_hook_shim(Path::new("/fixture/bin/dure-control-plane")).unwrap();
+        let script_contents = native_hook_shim(
+            Path::new("/fixture/bin/dure-control-plane"),
+            Path::new("/fixture/bin/hmux-runtime"),
+        )
+        .unwrap();
         publish_claude_settings_from(&directory, script_contents).unwrap();
 
         let path = claude_settings_path(&directory);
@@ -1080,15 +1104,20 @@ mod tests {
             std::collections::BTreeSet::from(["CLAUDE_CONFIG_DIR".into()]),
         )
         .unwrap();
-        let launch = |command| {
+        let launch_as = |account_moved, command| {
             claude_command(
                 &path,
-                &provider_default,
-                &cwd,
+                &ManagedExecContext {
+                    provider_state_environment: &provider_default,
+                    cwd: &cwd,
+                    path_supplement: None,
+                    account_moved,
+                },
                 Some(home.as_path()),
                 command,
             )
         };
+        let launch = |command| launch_as(false, command);
         assert_eq!(
             launch("claude --resume conversation-1").unwrap(),
             format!(
@@ -1103,13 +1132,16 @@ mod tests {
             br#"{"permissions":{"defaultMode":"acceptEdits"}}"#,
         )
         .unwrap();
-        let command = launch("claude --resume conversation-1").unwrap();
-        let composed = command
-            .strip_prefix("claude --settings '")
-            .and_then(|rest| rest.strip_suffix("' --resume conversation-1"))
-            .expect("one composed --settings before the resume arguments");
+        let settings = |command: String| {
+            command
+                .strip_prefix("claude --settings '")
+                .and_then(|rest| rest.strip_suffix("' --resume conversation-1"))
+                .expect("one composed --settings before the resume arguments")
+                .to_owned()
+        };
+        let composed = settings(launch("claude --resume conversation-1").unwrap());
         assert_eq!(
-            Path::new(composed).parent().unwrap(),
+            Path::new(&composed).parent().unwrap(),
             directory
                 .canonicalize()
                 .unwrap()
@@ -1122,6 +1154,14 @@ mod tests {
             composed["hooks"],
             claude_settings(&claude_hook_script_path(&directory))["hooks"]
         );
+        // A conversation Dure moved to another account keeps all of that and
+        // answers Claude's question about who continues it.
+        let moved = settings(launch_as(true, "claude --resume conversation-1").unwrap());
+        let mut moved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(moved).unwrap()).unwrap();
+        let env = moved.as_object_mut().unwrap().remove("env");
+        assert_eq!(env, Some(json!({ "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" })));
+        assert_eq!(moved, composed);
 
         std::fs::remove_dir_all(app_root).unwrap();
     }

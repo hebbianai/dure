@@ -11,13 +11,19 @@
  * here would let the two screens disagree about which account a session is
  * on, or which one still has room.
  *
+ * Whether an Agent ran on each account is the fact the desktop account list
+ * draws (`accountsWithoutAgentRuns`), read from the backend that hosts this
+ * session, where a switch registers the account it moves to.
+ *
  * # What never crosses
  *
  * Profile directories, credential files and tokens. Only ids needed to
- * select, the names the selector shows, usage numbers and the provider's
- * names for its separate limits.
+ * select, the names the selector shows, usage numbers, the provider's names
+ * for its separate limits and whether an Agent ran.
  */
 
+import { agentRanAccountIds } from "@/lib/agents/accountAgentRuns";
+import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import {
 	supportsAccounts,
@@ -151,22 +157,38 @@ function wireUsage(
 	};
 }
 
-/**
- * The selector's choices for this agent, with the selector's usage reading.
- *
- * `report` is the shared usage snapshot, or null when it is not read — for a
- * session on another host, whose usage this computer does not observe, the
- * same way the desktop selector shows no usage there.
- */
+/** What this computer read about the session's accounts. Each reading is
+ * advisory: null leaves it out of the choices rather than guessing. */
+export interface SessionAccountReadings {
+	/** The shared usage snapshot, or null when it is not read — for a session
+	 * on another host, whose usage this computer does not observe, the same
+	 * way the desktop selector shows no usage there. */
+	readonly usage: UsageRecentReport | null;
+	readonly nowSec: number;
+	/** The logins the backend hosting the session ran an Agent on
+	 * (`provider_recovery.get`'s `agentRan`), or null when it was not asked
+	 * or did not say. */
+	readonly agentRan: readonly RecoveryProfile[] | null;
+}
+
+const UNREAD: SessionAccountReadings = {
+	usage: null,
+	nowSec: 0,
+	agentRan: null,
+};
+
+/** The selector's choices for this agent, with what this computer read
+ * about each account. */
 export function sessionAccountChoices(
 	agent: AccountAgent,
 	accounts: readonly AccountProfile[],
-	report: UsageRecentReport | null,
-	nowSec: number,
+	readings: SessionAccountReadings = UNREAD,
 ): SessionAccountChoiceReply[] {
+	const { usage: report, nowSec } = readings;
 	const pool = poolFor(agent, accounts);
 	const currentId = currentAccount(agent, pool)?.id ?? null;
 	const pendingId = pendingAccountSwitch(agent)?.targetCredentialId;
+	const ran = agentRanAccountIds(readings.agentRan);
 	const choices: { id: string | null; name?: string; dir?: string }[] = [
 		{ id: null },
 		...pool.map((account) => ({
@@ -191,6 +213,7 @@ export function sessionAccountChoices(
 			current: choice.id === currentId,
 			pending: pendingId !== undefined && choice.id === pendingId,
 			...wireUsage(meter),
+			...(ran && choice.id !== null ? { agentRan: ran.has(choice.id) } : {}),
 		};
 	});
 }

@@ -1,14 +1,22 @@
 use super::*;
 use dure_app::{
     AgentCompleteTurnEffectV1, AgentInteractionProfileV1, AgentProviderConversationPlanV1,
-    AgentQueuedTurnStore, AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoveryStopV1,
-    AgentRecoveryStore, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
-    AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionAdvanceRequestV1,
-    AgentRuntimeTransitionAdvanceV1, AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStore,
-    ProviderCredentialProfileV1, ProviderPermissionModeV1, ProviderRecoveryAccountV1,
-    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore, ProviderRecoveryUsageV1,
-    agent_runtime_transition_identity,
+    AgentQueuedTurnStore, AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1,
+    AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
+    AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStore, ProviderCredentialProfileV1,
+    ProviderPermissionModeV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,
+    ProviderRecoveryStore, ProviderRecoveryUsageV1, agent_runtime_transition_identity,
 };
+
+/// Logins an attempt cannot use, set aside before it selects again.
+fn unusable<const N: usize>(profiles: [ProviderCredentialProfileV1; N]) -> AgentRecoverySetAsideV1 {
+    AgentRecoverySetAsideV1 {
+        unusable: profiles.into(),
+        ..AgentRecoverySetAsideV1::default()
+    }
+}
 
 fn policy() -> ProviderRecoveryPolicyPutV1 {
     let provider_id = interaction_binding().provider_id;
@@ -36,6 +44,7 @@ fn policy() -> ProviderRecoveryPolicyPutV1 {
         })
         .collect(),
         continue_after_reset: false,
+        groups: Vec::new(),
     }
 }
 
@@ -470,6 +479,76 @@ async fn fresh_usage_precedes_unknown_and_recent_limits_survive_restart() {
     );
 }
 
+/// Between equal headroom, recovery takes a login an Agent already ran on:
+/// one no Agent ran on through Dure may open on its provider's one-time
+/// notices. More headroom still wins. A login an Agent switched away from
+/// still counts, through the switch that left it.
+#[tokio::test]
+async fn equal_headroom_prefers_a_login_an_agent_ran_on() {
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("ran.sqlite")).await;
+    let profiles = policy().accounts;
+    let [ran, never_ran, other] = [&profiles[0], &profiles[1], &profiles[2]];
+    let observe = |profile: &ProviderRecoveryAccountV1, used_percent, observed_at_ms| {
+        ProviderRecoveryUsageV1 {
+            profile: profile.profile.clone(),
+            used_percent: Some(used_percent),
+            observed_at_ms,
+        }
+    };
+    let mut connection = store.pool.acquire().await.unwrap();
+    let source = other.execution_profile();
+    let order = [never_ran.clone(), ran.clone()];
+    let pick = |picked: Option<ProviderRecoveryAccountV1>| picked.unwrap().profile.reference_id;
+
+    // The store's Agent runs on account-a; neither login has a reading.
+    let picked =
+        crate::provider_recovery_usage::select_on(&mut connection, &order, &source, &[], 400)
+            .await
+            .unwrap();
+    assert_eq!(pick(picked), ran.profile.reference_id);
+    for account in [never_ran, ran] {
+        crate::provider_recovery_usage::observe_on(&mut connection, &observe(account, 0.0, 390))
+            .await
+            .unwrap();
+    }
+    let picked =
+        crate::provider_recovery_usage::select_on(&mut connection, &order, &source, &[], 400)
+            .await
+            .unwrap();
+    assert_eq!(pick(picked), ran.profile.reference_id, "equal readings");
+    crate::provider_recovery_usage::observe_on(&mut connection, &observe(ran, 10.0, 395))
+        .await
+        .unwrap();
+    let picked =
+        crate::provider_recovery_usage::select_on(&mut connection, &order, &source, &[], 400)
+            .await
+            .unwrap();
+    assert_eq!(
+        pick(picked),
+        never_ran.profile.reference_id,
+        "more headroom wins"
+    );
+    drop(connection);
+
+    // The Agent moves to account-b; account-a stays a login it ran on.
+    let record = prepare(&store).await;
+    switch(&store, &record, &record.attempt_id).await;
+    let mut connection = store.pool.acquire().await.unwrap();
+    let moved = record.target.unwrap();
+    assert_eq!(moved.profile, never_ran.profile);
+    let picked = crate::provider_recovery_usage::select_on(
+        &mut connection,
+        &[other.clone(), ran.clone()],
+        &moved.execution_profile(),
+        &[],
+        31 * 60 * 1000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pick(picked), ran.profile.reference_id);
+}
+
 #[tokio::test]
 async fn removing_permission_or_changing_the_goal_prevents_retained_resend() {
     use dure_app::{AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore};
@@ -811,7 +890,9 @@ mod native {
     use dure_app::{
         AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1,
         AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
-        AgentSignedOutSwitchV1, AgentTurnFailureReasonV1, WorkflowPromptDeliveryEvidenceV1,
+        AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1,
+        AgentRuntimeCloseRecordV1, AgentRuntimeCloseStore, AgentSignedOutSwitchV1,
+        AgentTurnFailureReasonV1, OperationIdV1, WorkflowPromptDeliveryEvidenceV1,
     };
 
     fn agent() -> AgentIdV1 {
@@ -1309,6 +1390,311 @@ mod native {
         );
     }
 
+    /// Every window reads the sign-out list on a short timer, for every open
+    /// terminal Agent. Whether an account is free to move to never depends on
+    /// which Agents ran on it, so the list leaves their runtime history unread.
+    #[tokio::test]
+    async fn the_sign_out_list_reads_no_runtime_history() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("history.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO agent_runtime_transitions (operation_id, idempotency_key, agent_id, \
+             state, journal_revision, record_json, created_at_ms, updated_at_ms) \
+             VALUES ('settled-switch', 'settled-switch', ?1, 'committed', 4, '{', 10, 20)",
+        )
+        .bind(agent().as_str())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            signed_out_switch("terminal-epoch-1", None)
+        );
+    }
+
+    /// A close of the terminal Agent's runtime `source` that has not yet
+    /// stopped it.
+    async fn admit_close(
+        store: &SqliteDomainStore,
+        source: &AgentRuntimeSelectionV1,
+        name: &str,
+    ) -> AgentRuntimeCloseRecordV1 {
+        store
+            .admit_agent_runtime_close(&AgentRuntimeCloseIntentV1 {
+                schema_version: 1,
+                operation_id: OperationIdV1::new(name).unwrap(),
+                idempotency_key: name.into(),
+                source: source.clone(),
+                source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
+                    authority: authority(),
+                },
+                stopped_transition: None,
+                requested_at_ms: 300,
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn settle_close(
+        store: &SqliteDomainStore,
+        close: AgentRuntimeCloseRecordV1,
+        advance: AgentRuntimeCloseAdvanceV1,
+    ) {
+        store
+            .advance_agent_runtime_close(&AgentRuntimeCloseAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: close.intent.operation_id,
+                expected_journal_revision: close.journal_revision,
+                advance,
+                advanced_at_ms: 310,
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The Agents the native scan and the sign-out list visit, each with
+    /// whether it has an unfinished attempt.
+    async fn candidates(store: &SqliteDomainStore) -> Vec<(AgentIdV1, bool)> {
+        store
+            .agent_native_recovery_candidates(None, 128)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|candidate| (candidate.agent_id, candidate.unfinished_attempt))
+            .collect()
+    }
+
+    /// The store keeps closed Agents and their checkpoints, so a scan that
+    /// visited them would probe Hosts that are gone. Only the close of the
+    /// Agent's current runtime counts.
+    #[tokio::test]
+    async fn a_closed_agent_is_no_native_recovery_candidate() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("closed.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let source = selection(AgentInteractionProfileV1::NativeCli);
+        let retained = admit_close(&store, &source, "retained-close").await;
+        assert_eq!(candidates(&store).await, Vec::new());
+        // A close that could not stop the runtime leaves the Agent open.
+        settle_close(&store, retained, AgentRuntimeCloseAdvanceV1::SourceRetained).await;
+        assert_eq!(candidates(&store).await, vec![(agent(), false)]);
+
+        let stopped = admit_close(&store, &source, "stopped-close").await;
+        settle_close(&store, stopped, AgentRuntimeCloseAdvanceV1::Stopped).await;
+        assert_eq!(candidates(&store).await, Vec::new());
+        // The owner would prepare nothing for it either.
+        let rate_limit = failure(AgentTurnFailureReasonV1::RateLimit, "attention-3");
+        assert_eq!(prepare_native(&store, &rate_limit).await, None);
+
+        // Resuming the Agent publishes a runtime that close does not cover.
+        let resumed = AgentRuntimeSelectionV1 {
+            revision: 2,
+            selected_by_operation_id: Some(OperationIdV1::new("resume").unwrap()),
+            updated_at_ms: 320,
+            ..source.clone()
+        };
+        let mut connection = store.pool.acquire().await.unwrap();
+        crate::agent_runtime_transition::update_selection(&mut connection, &source, &resumed)
+            .await
+            .unwrap();
+        drop(connection);
+        assert_eq!(candidates(&store).await, vec![(agent(), false)]);
+    }
+
+    /// The owner still has to settle an attempt that its Agent's close
+    /// interrupted. After that nothing reads the Agent: here its settled
+    /// attempt is unreadable, and the sign-out list still answers.
+    #[tokio::test]
+    async fn a_closed_agent_is_visited_only_until_its_attempt_settles() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("closed-unfinished.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let sign_out = failure(
+            AgentTurnFailureReasonV1::AuthenticationFailed,
+            "attention-3",
+        );
+        let moving = prepare_native(&store, &sign_out).await.unwrap();
+        let source = selection(AgentInteractionProfileV1::NativeCli);
+        let close = admit_close(&store, &source, "close").await;
+        settle_close(&store, close, AgentRuntimeCloseAdvanceV1::Stopped).await;
+        assert_eq!(candidates(&store).await, vec![(agent(), true)]);
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            signed_out_switch("terminal-epoch-1", Some(Taken::Moving("attention-3")))
+        );
+
+        store
+            .stop_agent_recovery(&moving.attempt_id, &AgentRecoveryStopV1::Superseded)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE agent_recoveries SET record_json = '{\"nativeFailure\":{},\"stopped\":{}}'",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            Vec::new()
+        );
+        assert_eq!(candidates(&store).await, Vec::new());
+    }
+
+    /// An Agent of a provider without a recovery policy, in `profile`.
+    async fn other_provider_agent(
+        store: &SqliteDomainStore,
+        name: &str,
+        profile: AgentInteractionProfileV1,
+    ) -> AgentIdV1 {
+        let agent_id = AgentIdV1::new(name).unwrap();
+        let provider_id = ProviderIdV1::new("provider.other").unwrap();
+        store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: agent_id.clone(),
+                workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                provider_id: provider_id.clone(),
+                display_name: name.into(),
+                created_at_ms: 3,
+                updated_at_ms: 3,
+            })
+            .await
+            .unwrap();
+        store
+            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                agent_id: agent_id.clone(),
+                provider_id,
+                execution_profile: AgentExecutionProfileV1::ProviderDefault,
+                ..selection(profile)
+            })
+            .await
+            .unwrap();
+        agent_id
+    }
+
+    /// The Agents the Host pass reads once a reader widens it, each with
+    /// whether recovery lists it and whether it has an unfinished attempt.
+    async fn terminal_agents(
+        store: &SqliteDomainStore,
+        after: Option<&AgentIdV1>,
+    ) -> Vec<(AgentIdV1, bool, bool)> {
+        store
+            .agent_native_terminal_agents(after, 128)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|agent| {
+                (
+                    agent.agent_id,
+                    agent.recovery_candidate,
+                    agent.unfinished_attempt,
+                )
+            })
+            .collect()
+    }
+
+    /// The wider list holds every open native terminal Agent, whatever its
+    /// provider, and marks exactly the Agents recovery lists.
+    #[tokio::test]
+    async fn every_open_native_agent_is_listed_with_recovery_candidates_marked() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("terminal-agents.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let other =
+            other_provider_agent(&store, "agent-2", AgentInteractionProfileV1::NativeCli).await;
+        // A Chat Agent has no Host to read.
+        other_provider_agent(
+            &store,
+            "agent-3",
+            AgentInteractionProfileV1::StructuredProtocol,
+        )
+        .await;
+        assert_eq!(candidates(&store).await, vec![(agent(), false)]);
+        assert_eq!(
+            terminal_agents(&store, None).await,
+            vec![(agent(), true, false), (other.clone(), false, false)]
+        );
+        assert_eq!(
+            terminal_agents(&store, Some(&agent())).await,
+            vec![(other.clone(), false, false)]
+        );
+
+        // A policy that neither switches nor continues lists its provider's
+        // Agents only in the wider list.
+        let disabled = ProviderRecoveryPolicyPutV1 {
+            expected_revision: 1,
+            idempotency_key: "disable-recovery".into(),
+            enabled: false,
+            ..policy()
+        };
+        store
+            .put_provider_recovery_policy(&disabled, 200)
+            .await
+            .unwrap();
+        assert_eq!(candidates(&store).await, Vec::new());
+        assert_eq!(
+            terminal_agents(&store, None).await,
+            vec![(agent(), false, false), (other, false, false)]
+        );
+    }
+
+    /// A closed Agent leaves the wider list as it leaves recovery's: once
+    /// recovery settled the attempt the close interrupted.
+    #[tokio::test]
+    async fn the_wider_list_leaves_out_closed_agents_as_recovery_does() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("terminal-agents-closed.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let other =
+            other_provider_agent(&store, "agent-2", AgentInteractionProfileV1::NativeCli).await;
+        let sign_out = failure(
+            AgentTurnFailureReasonV1::AuthenticationFailed,
+            "attention-3",
+        );
+        let moving = prepare_native(&store, &sign_out).await.unwrap();
+        assert_eq!(
+            terminal_agents(&store, None).await,
+            vec![(agent(), true, true), (other.clone(), false, false)]
+        );
+        let source = selection(AgentInteractionProfileV1::NativeCli);
+        let close = admit_close(&store, &source, "close").await;
+        settle_close(&store, close, AgentRuntimeCloseAdvanceV1::Stopped).await;
+        assert_eq!(
+            terminal_agents(&store, None).await,
+            vec![(agent(), true, true), (other.clone(), false, false)]
+        );
+
+        store
+            .stop_agent_recovery(&moving.attempt_id, &AgentRecoveryStopV1::Superseded)
+            .await
+            .unwrap();
+        assert_eq!(candidates(&store).await, Vec::new());
+        assert_eq!(
+            terminal_agents(&store, None).await,
+            vec![(other, false, false)]
+        );
+    }
+
     #[tokio::test]
     async fn native_failures_that_cannot_recover_write_no_attempt() {
         let root = TempDir::new().unwrap();
@@ -1584,7 +1970,7 @@ mod native {
             attempt = store
                 .reselect_agent_recovery_target(
                     &record.attempt_id,
-                    std::slice::from_ref(profile),
+                    &unusable([profile.clone()]),
                     Some("agent_recovery_target_signed_out"),
                     300,
                 )
@@ -1614,7 +2000,7 @@ mod native {
             again_attempt = store
                 .reselect_agent_recovery_target(
                     &again.attempt_id,
-                    std::slice::from_ref(profile),
+                    &unusable([profile.clone()]),
                     Some("agent_recovery_target_signed_out"),
                     300,
                 )
@@ -1809,7 +2195,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
         .await
         .unwrap();
     let reordered = store
-        .reselect_agent_recovery_target(&first.attempt_id, &[], None, 300)
+        .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 300)
         .await
         .unwrap();
     assert!(reordered.unusable_targets().is_empty());
@@ -1823,7 +2209,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
     let next = store
         .reselect_agent_recovery_target(
             &first.attempt_id,
-            &[profiles[2].profile.clone()],
+            &unusable([profiles[2].profile.clone()]),
             Some("agent_runtime_repair_required"),
             300,
         )
@@ -1853,7 +2239,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
     let stopped = reopened
         .reselect_agent_recovery_target(
             &first.attempt_id,
-            &[profiles[1].profile.clone()],
+            &unusable([profiles[1].profile.clone()]),
             Some("agent_runtime_repair_required"),
             320,
         )
@@ -1868,7 +2254,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
     );
     assert_eq!(
         reopened
-            .reselect_agent_recovery_target(&first.attempt_id, &[], None, 330)
+            .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 330)
             .await
             .unwrap(),
         stopped,
@@ -1885,7 +2271,7 @@ async fn logins_set_aside_without_a_failure_exhaust_the_attempt() {
     let exhausted = store
         .reselect_agent_recovery_target(
             &record.attempt_id,
-            &[profiles[1].profile.clone(), profiles[2].profile.clone()],
+            &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
             None,
             300,
         )
@@ -2058,6 +2444,7 @@ async fn a_limit_without_a_reported_reset_or_the_switch_off_stops_as_exhausted()
         (
             ProviderRecoveryPolicyPutV1 {
                 continue_after_reset: false,
+                groups: Vec::new(),
                 enabled: true,
                 accounts: Vec::new(),
                 ..policy()
@@ -2102,7 +2489,7 @@ async fn every_login_set_aside_before_any_apply_waits_for_the_reset_instead() {
     let waiting = store
         .reselect_agent_recovery_target(
             &record.attempt_id,
-            &[profiles[1].profile.clone(), profiles[2].profile.clone()],
+            &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
             Some("agent_recovery_target_signed_out"),
             300,
         )
@@ -2162,7 +2549,7 @@ async fn a_target_that_reached_the_runtime_journal_never_falls_back_to_waiting()
     let stopped = store
         .reselect_agent_recovery_target(
             &record.attempt_id,
-            &[profiles[1].profile.clone(), profiles[2].profile.clone()],
+            &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
             Some("agent_runtime_repair_required"),
             300,
         )
@@ -2175,5 +2562,94 @@ async fn a_target_that_reached_the_runtime_journal_never_falls_back_to_waiting()
         Some(&AgentRecoveryStopV1::Failed {
             code: "agent_runtime_repair_required".into()
         })
+    );
+}
+
+/// Logins outside the source's organization are skipped like unusable ones
+/// and stay recorded through later selections, so an attempt left without a
+/// target says it was held at the organization boundary.
+#[tokio::test]
+async fn logins_refused_for_their_organization_hold_the_agent_on_its_account() {
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("other-organization.sqlite")).await;
+    let profiles = policy().accounts;
+    let record = prepare(&store).await;
+    assert_eq!(record.target.as_ref().unwrap().profile, profiles[1].profile);
+    let reselected = store
+        .reselect_agent_recovery_target(
+            &record.attempt_id,
+            &AgentRecoverySetAsideV1 {
+                unusable: Vec::new(),
+                other_organization: vec![profiles[1].profile.clone()],
+            },
+            None,
+            300,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reselected.target().unwrap().profile, profiles[2].profile);
+    assert_eq!(reselected.held(), None, "an account to move to wins");
+    let held = store
+        .reselect_agent_recovery_target(
+            &record.attempt_id,
+            &unusable([profiles[2].profile.clone()]),
+            None,
+            300,
+        )
+        .await
+        .unwrap();
+    assert_eq!(held.target(), None);
+    assert_eq!(held.stopped(), Some(&AgentRecoveryStopV1::Exhausted));
+    assert_eq!(
+        held.other_organization_targets(),
+        [profiles[1].profile.clone()]
+    );
+    assert_eq!(
+        held.held(),
+        Some(dure_app::AgentRecoveryHoldV1::OtherOrganization)
+    );
+}
+
+/// A pinned Agent's attempt never selects a target. A pin survives reopening
+/// and keeps its first time; unpinning lets the next attempt move again.
+#[tokio::test]
+async fn a_pinned_agents_attempt_selects_no_account() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("pinned.sqlite");
+    let store = initialized(&path).await;
+    let agent_id = interaction_binding().agent_id;
+    assert_eq!(store.agent_recovery_pin(&agent_id).await.unwrap(), None);
+    assert_eq!(
+        store
+            .put_agent_recovery_pin(&agent_id, true, 200)
+            .await
+            .unwrap(),
+        Some(200)
+    );
+    assert_eq!(
+        store
+            .put_agent_recovery_pin(&agent_id, true, 250)
+            .await
+            .unwrap(),
+        Some(200),
+        "pinning again keeps the first pin"
+    );
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.agent_recovery_pin(&agent_id).await.unwrap(),
+        Some(200)
+    );
+    let record = prepare(&store).await;
+    assert!(record.pinned);
+    assert_eq!(record.target, None);
+    assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Exhausted));
+    assert_eq!(record.held(), Some(dure_app::AgentRecoveryHoldV1::Pinned));
+    assert_eq!(
+        store
+            .put_agent_recovery_pin(&agent_id, false, 300)
+            .await
+            .unwrap(),
+        None
     );
 }

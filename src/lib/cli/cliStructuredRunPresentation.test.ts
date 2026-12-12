@@ -150,6 +150,38 @@ describe("handleCliStructuredRunPresentation", () => {
 		expect(refused).not.toHaveBeenCalled();
 	});
 
+	it("carries a worker column floor to a pane presentation only", async () => {
+		const present = vi.fn(async () => ({ ok: true }));
+		await handleCliStructuredRunPresentation(
+			{ ...request(), workerColumnFloor: true },
+			"request-floor",
+			{ claim: async () => true, present, presentBackground: vi.fn() },
+		);
+		expect(present).toHaveBeenCalledWith(
+			expect.any(Object),
+			expect.objectContaining({ workerColumnFloor: true }),
+		);
+
+		const { spaceId: _space, ...background } = request();
+		for (const invalid of [
+			{ ...request(), workerColumnFloor: false },
+			{ ...background, presentation: "background", workerColumnFloor: true },
+		]) {
+			const refused = vi.fn();
+			await expect(
+				handleCliStructuredRunPresentation(invalid, "request-floor-invalid", {
+					claim: async () => true,
+					present: refused,
+					presentBackground: refused,
+				}),
+			).resolves.toMatchObject({
+				ok: false,
+				error: { code: "invalid_request" },
+			});
+			expect(refused).not.toHaveBeenCalled();
+		}
+	});
+
 	it("preserves a canonical path-shaped provider conversation identity", async () => {
 		const present = vi.fn(async () => ({ ok: true }));
 		const providerConversationRef = "threads/2026-08-30:turn_1";

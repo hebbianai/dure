@@ -80,7 +80,7 @@ fn every_provider_lists_a_conversation_alike_locally_and_over_ssh() {
     let claude = write(
         &home
             .join(".claude/projects")
-            .join(encode_cwd(&cwd_text))
+            .join(claude_project_key(&cwd_text))
             .join("claude-1.jsonl"),
         &jsonl([
             claude_user("<system-reminder>Context Claude Code wrote</system-reminder>"),

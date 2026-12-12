@@ -7,8 +7,13 @@
 // Agent rows read them, as each window reads its Chat Agents' runtime tiers.
 // Facts this window has not heard yet are not known, which is not "nothing":
 // the store says which. Panes never poll, and nothing here starts, stops or
-// answers a recovery.
-import type { RecoveryWaits } from "@/lib/agents/accountRecoveryContract";
+// answers a recovery; a change made from here, such as a pin, asks for a
+// read now (`refreshAgentRecovery`) instead of waiting for the backstop.
+import type {
+	RecoveryHold,
+	RecoveryWaits,
+	SignedOutSwitch,
+} from "@/lib/agents/accountRecoveryContract";
 import {
 	type AgentRecoveryFacts,
 	useAgentAttention,
@@ -16,6 +21,7 @@ import {
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { type AppState, useStore } from "@/store";
+import type { Agent } from "@/types";
 
 /** A wait begins when a limit stops a turn and ends when recovery moves on,
  * and a sign-out move follows the pool and its attempt, none of which any
@@ -42,12 +48,24 @@ export interface BackendRecoveryReport {
 
 type RecoveryWaitState = Pick<AppState, "agents" | "projects">;
 
+type RefreshListener = (backendProfileId: string) => void;
+const refreshListeners = new Set<RefreshListener>();
+
+/** Read one backend's lists again now, in this window: something here just
+ * changed what it reports, such as an Agent's pin, so its rows and the phone
+ * show it without waiting for the next refresh. */
+export function refreshAgentRecovery(backendProfileId: string): void {
+	for (const listener of refreshListeners) listener(backendProfileId);
+}
+
 export interface AgentRecoveryWaitRuntimeDependencies {
 	readState: () => RecoveryWaitState;
 	/** Called when the Agents or the projects they belong to change. */
 	subscribe: (listener: () => void) => () => void;
 	readWaits: (backendProfileId: string) => Promise<RecoveryWaits>;
 	publish: (facts: AgentRecoveryFacts) => void;
+	/** Called with a backend to read again now (`refreshAgentRecovery`). */
+	subscribeRefresh: (listener: RefreshListener) => () => void;
 	setInterval: (
 		listener: () => void,
 		intervalMs: number,
@@ -69,19 +87,31 @@ const defaultDependencies: AgentRecoveryWaitRuntimeDependencies = {
 	readWaits: (backendProfileId) =>
 		createAccountRecoveryClient(backendProfileId).waits(),
 	publish: (facts) => useAgentAttention.getState().setRecoveryFacts(facts),
+	subscribeRefresh: (listener) => {
+		refreshListeners.add(listener);
+		return () => refreshListeners.delete(listener);
+	},
 	setInterval: (listener, intervalMs) => setInterval(listener, intervalMs),
 	clearInterval: (timer) => clearInterval(timer),
 };
 
-/** Each Agent recovery can continue, with the backend profile that owns its
- * runtime: the same route a runtime change or a Chat turn takes. */
+/** The backend profile that owns the Agent's runtime, and so its recovery:
+ * the same route a runtime change or a Chat turn takes. */
+export function agentRecoveryBackendProfileId(
+	agent: Agent,
+	projects: RecoveryWaitState["projects"],
+): string | undefined {
+	return agentRuntimeTransitionBackendProfileId(
+		agent,
+		projects.find((project) => project.id === agent.projectId),
+	);
+}
+
+/** Each Agent recovery can continue, with the backend profile that owns it. */
 function agentProfiles(state: RecoveryWaitState): Map<string, string> {
 	const profiles = new Map<string, string>();
 	for (const agent of state.agents) {
-		const profileId = agentRuntimeTransitionBackendProfileId(
-			agent,
-			state.projects.find((project) => project.id === agent.projectId),
-		);
+		const profileId = agentRecoveryBackendProfileId(agent, state.projects);
 		if (profileId) profiles.set(agent.id, profileId);
 	}
 	return profiles;
@@ -99,11 +129,13 @@ export function mergeRecoveryWaits(
 	state: RecoveryWaitState,
 	reported: ReadonlyMap<string, BackendRecoveryReport>,
 ): AgentRecoveryFacts {
-	const facts: AgentRecoveryFacts = {
-		waits: {},
-		signedOutSwitches: {},
-		unknown: {},
-	};
+	const facts = {
+		waits: {} as Record<string, number>,
+		signedOutSwitches: {} as Record<string, SignedOutSwitch>,
+		unknown: {} as Record<string, true>,
+	} satisfies AgentRecoveryFacts;
+	const held: Record<string, RecoveryHold> = {};
+	const pinned: Record<string, boolean> = {};
 	for (const [agentId, profileId] of agentProfiles(state)) {
 		const report = reported.get(profileId);
 		// A backend that keeps failing reports nothing.
@@ -114,12 +146,22 @@ export function mergeRecoveryWaits(
 		}
 		const wait = report.lists.waits.find((entry) => entry.agentId === agentId);
 		if (wait) facts.waits[agentId] = wait.resumeAtMs;
+		const hold = report.lists.held?.find((entry) => entry.agentId === agentId);
+		if (wait && hold) held[agentId] = hold.held;
+		const pins = report.lists.pinned;
+		if (pins) pinned[agentId] = pins.includes(agentId);
 		const move = report.lists.signedOutSwitches.find(
 			(entry) => entry.agentId === agentId,
 		);
 		if (move) facts.signedOutSwitches[agentId] = move;
 	}
-	return facts;
+	// Each absent when it names no Agent, so facts without them stay as
+	// they were.
+	return {
+		...facts,
+		...(Object.keys(held).length ? { held } : {}),
+		...(Object.keys(pinned).length ? { pinned } : {}),
+	};
 }
 
 export function installAgentRecoveryWaitRuntime(
@@ -128,6 +170,9 @@ export function installAgentRecoveryWaitRuntime(
 	let disposed = false;
 	const reported = new Map<string, BackendRecoveryReport>();
 	const inflight = new Set<string>();
+	// Backends asked for again while a read was under way: that read may
+	// have begun before the change, so another follows it.
+	const again = new Set<string>();
 
 	const publish = () => {
 		if (!disposed) deps.publish(mergeRecoveryWaits(deps.readState(), reported));
@@ -177,6 +222,7 @@ export function installAgentRecoveryWaitRuntime(
 			)
 			.finally(() => {
 				inflight.delete(profileId);
+				if (again.delete(profileId)) read(profileId);
 				readUnknown();
 			});
 	};
@@ -194,12 +240,19 @@ export function installAgentRecoveryWaitRuntime(
 	// Agent records change often: the lists in hand are merged again, and
 	// only an Agent no answer covers yet needs a read now.
 	const unsubscribe = deps.subscribe(readUnknown);
+	const unsubscribeRefresh = deps.subscribeRefresh((profileId) => {
+		if (disposed || !recoveryWaitProfiles(deps.readState()).includes(profileId))
+			return;
+		if (inflight.has(profileId)) again.add(profileId);
+		else read(profileId);
+	});
 	const timer = deps.setInterval(refresh, RECOVERY_WAIT_REFRESH_MS);
 	refresh();
 
 	return () => {
 		if (disposed) return;
 		unsubscribe();
+		unsubscribeRefresh();
 		deps.clearInterval(timer);
 		deps.publish({ waits: {}, signedOutSwitches: {}, unknown: {} });
 		disposed = true;

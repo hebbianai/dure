@@ -51,7 +51,6 @@ function projectionState(agent = sourceAgent()) {
 		sessionActivity: {
 			[sourceSessionId]: { text: "source prompt", at: 1 },
 		},
-		sessionAgentPin: { [sourceSessionId]: "codex" as const },
 		hmuxSessionMetadata: {
 			...hmuxSessionMetadataFixture({
 				sessionId: sourceSessionId,
@@ -99,7 +98,6 @@ describe("managedCreateSuccessorProjection", () => {
 			patch.sessionAgent,
 			patch.sessionTitle,
 			patch.sessionActivity,
-			patch.sessionAgentPin,
 		]) {
 			expect(record).not.toHaveProperty(sourceSessionId);
 		}
@@ -165,6 +163,5 @@ describe("managedCreateSuccessorProjection", () => {
 		expect(next.sessionAgent).toBe(state.sessionAgent);
 		expect(next.sessionTitle).toBe(state.sessionTitle);
 		expect(next.sessionActivity).toBe(state.sessionActivity);
-		expect(next.sessionAgentPin).toBe(state.sessionAgentPin);
 	});
 });

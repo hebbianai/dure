@@ -92,9 +92,6 @@ pub fn newest_conversation_file(
     provider: &str,
     conversation_id: &str,
 ) -> Result<PathBuf, String> {
-    if !safe_id(conversation_id) {
-        return Err("provider conversation id is invalid".to_string());
-    }
     let directories: Vec<PathBuf> = match provider {
         "claude" => std::iter::once(roots.claude_projects.clone())
             .chain(profiles.iter().map(|profile| profile.join("projects")))
@@ -114,6 +111,9 @@ pub fn newest_conversation_file(
         "pi" => vec![roots.pi_sessions.clone()],
         _ => return Err("provider transcript export is unsupported".to_string()),
     };
+    if !safe_id(conversation_id) {
+        return Err("provider conversation id is invalid".to_string());
+    }
     let mut searched = HashSet::new();
     let mut newest: Option<(u64, PathBuf)> = None;
     for directory in directories {

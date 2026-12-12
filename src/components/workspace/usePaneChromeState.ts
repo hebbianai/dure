@@ -3,7 +3,9 @@
 // consumes the returned values and keeps rendering only. Each selector stays
 // its own useStore subscription so rerender semantics match the previous
 // inline wiring exactly.
+import { useRunningConversationPeers } from "@/components/sessions/useRunningConversationPeers";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
+import { runningProvider } from "@/lib/sessions/runtime/runningProvider";
 import {
 	getHmuxPaneHealth,
 	useHmuxPaneHealthPresentation,
@@ -89,9 +91,7 @@ export function usePaneChromeState({
 		sessionId ? s.sessionTitle[sessionId] : undefined,
 	);
 	const sessionProvider = useStore((s) =>
-		sessionId
-			? (s.sessionAgentPin[sessionId] ?? s.sessionAgent[sessionId] ?? null)
-			: null,
+		sessionId ? runningProvider(sessionId, s) : null,
 	);
 	const sessionAgentRuntimeState = useStore((s) =>
 		sessionId ? s.sessionAgentRuntimeState[sessionId] : undefined,
@@ -126,6 +126,9 @@ export function usePaneChromeState({
 	const allAgents = useStore((s) =>
 		includeSwitchCandidates ? s.agents : CLOSED_PANE_MENU_AGENTS,
 	);
+	const conversationPeers = useRunningConversationPeers(
+		includeSwitchCandidates ? agent?.id : undefined,
+	);
 	return {
 		spaces,
 		agent,
@@ -150,5 +153,6 @@ export function usePaneChromeState({
 		pinned,
 		togglePanePin,
 		allAgents,
+		conversationPeers,
 	};
 }

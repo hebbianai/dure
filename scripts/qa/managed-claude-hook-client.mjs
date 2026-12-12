@@ -32,7 +32,13 @@ for (const event of ["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "
   assert.equal(groups[0].hooks.length, 1);
   const hook = groups[0].hooks[0];
   assert.equal(await realpath(hook.command), path.join(await realpath(path.dirname(descriptor)), "managed-claude-hook-v2.sh"));
-  assert.equal(await readFile(hook.command, "utf8"), `#!/bin/sh\nexec '${runtime.replaceAll("'", "'\"'\"'")}' managed-claude-hook\n`);
+  // The hook names the app's Hmux runtime, whose broker decides each event (#1277).
+  const [shebang, exported, exec, ...rest] = (await readFile(hook.command, "utf8")).split("\n");
+  assert.deepEqual([shebang, rest], ["#!/bin/sh", [""]]);
+  const hmuxRuntime = /^export DURE_HMUX_RUNTIME_EXECUTABLE='([^']+)'$/.exec(exported)?.[1];
+  assert(hmuxRuntime && path.isAbsolute(hmuxRuntime) && path.basename(hmuxRuntime).startsWith("hmux-runtime"), exported);
+  await realpath(hmuxRuntime);
+  assert.equal(exec, `exec '${runtime.replaceAll("'", "'\"'\"'")}' managed-claude-hook`);
 }
 if (!continuationOnly) {
   const probe = await mkdtemp(path.join(root, "dure-managed-claude-native-hook-"));

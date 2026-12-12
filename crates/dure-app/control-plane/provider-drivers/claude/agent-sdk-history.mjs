@@ -86,14 +86,32 @@ function localCommand(text) {
 	return envelope(text, COMMAND_OUTPUT_TAGS) === null ? null : { output: true };
 }
 
-/** What a user message shows for `text`: the person's words, or the command
- * line they ran in Claude Code itself. Null for a record Claude Code wrote,
- * its marker where the person interrupted a turn (`[Request interrupted by
- * user]`, or its `… for tool use]` form), and what a command printed. */
+const PASTED_BLOCK =
+	/(^\n\n)?<pasted_content id="([0-9a-f]{4})">\n([\s\S]*?)\n<\/pasted_content id="\2">(\n$)?/gu;
+
+/** `text` with the envelope Claude Code records around a paste taken off.
+ * Claude Code 2.1.332 writes `<pasted_content id="49de">`, a newline, the
+ * text, a newline and the closing tag of the same id, with an id of exactly
+ * four lowercase hexadecimal characters; before an envelope that starts the
+ * message it writes a blank line pair, and after one that ends it a newline.
+ * A prompt Dure writes to a native agent arrives as such a paste. Anything
+ * else stays as written. The shared transcript reader
+ * (`dure-provider-transcript`, `claude_pasted_content`) and the desktop's
+ * `claudePastedText` follow the same rule, from one table
+ * (`crates/dure-app/provider-transcript/testdata/claude-pasted-content-v1.json`). */
+export function claudePastedText(text) {
+	return text.replace(PASTED_BLOCK, (_block, _before, _id, body) => body);
+}
+
+/** What a user message shows for `text`: the person's words, as they sent
+ * them, a paste included, or the command line they ran in Claude Code
+ * itself. Null for a record Claude Code wrote, its marker where the person
+ * interrupted a turn (`[Request interrupted by user]`, or its `… for tool
+ * use]` form), and what a command printed. */
 function personText(text, written) {
 	if (written || text.length === 0 || INTERRUPT_MARKER.test(text.trim())) return null;
 	const command = localCommand(text);
-	if (command === null) return text;
+	if (command === null) return claudePastedText(text);
 	return command.output ? null : command.input;
 }
 

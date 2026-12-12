@@ -11,11 +11,13 @@ const mocks = vi.hoisted(() => ({
 	unminimize: vi.fn(),
 	windowLabel: "main",
 	webviewStorageOptions: vi.fn(),
+	openNativeDesktopWindow: vi.fn(),
 }));
 
 vi.mock("@/lib/ipc/core", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc/core")>()),
 	webviewStorageOptions: mocks.webviewStorageOptions,
+	openNativeDesktopWindow: mocks.openNativeDesktopWindow,
 }));
 vi.mock("@/lib/ipc", () => ({ setShellGlass: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -46,12 +48,15 @@ import {
 	openPopoutWindow,
 	restoreWindowAfterSecondaryClose,
 } from "@/lib/workspace/window/windows";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { rememberKeepOnTop } from "@/lib/workspace/window/windowKeepOnTop";
 import { currentWindowRole } from "@/lib/workspace/window/windowRole";
 import {
 	SECONDARY_WINDOW_EVENT_TIMEOUT_MS,
 	SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS,
 } from "@/lib/workspace/window/secondaryWindowOperation";
+import { useStore } from "@/store";
 
 beforeEach(() => {
 	mocks.created.length = 0;
@@ -66,6 +71,7 @@ beforeEach(() => {
 	mocks.unminimize.mockReset().mockResolvedValue(undefined);
 	mocks.windowLabel = "main";
 	mocks.webviewStorageOptions.mockReset().mockResolvedValue({});
+	mocks.openNativeDesktopWindow.mockReset().mockResolvedValue(undefined);
 	localStorage.clear();
 	window.history.replaceState({}, "", "/");
 });
@@ -77,7 +83,6 @@ afterEach(() => {
 
 describe("native-selected window storage", () => {
 	const openers = [
-		["workspace", () => openDesktopWindow("storage-space")],
 		["popout", () => openPopoutWindow("storage-space")],
 		["diff", () => openAgentDiffWindow("storage-agent")],
 		["session", () => openAgentSessionWindow("storage-agent")],
@@ -128,6 +133,42 @@ describe("native-selected window storage", () => {
 		expect(mocks.webviewStorageOptions).not.toHaveBeenCalled();
 		expect(mocks.created).toHaveLength(0);
 		expect(mocks.show).toHaveBeenCalledOnce();
+	});
+});
+
+describe("full workspace window", () => {
+	it("is opened by the native app, which chooses its label, page and storage", async () => {
+		const spaces = useStore.getState().spaces;
+		useStore.setState({
+			spaces: [...spaces, { ...spaces[0], id: "desk-torn", name: "Torn" }],
+		});
+		try {
+			await openDesktopWindow("desk-torn");
+			expect(mocks.openNativeDesktopWindow).toHaveBeenCalledExactlyOnceWith(
+				"desk-torn",
+				"Dure — Torn",
+			);
+			expect(mocks.created).toHaveLength(0);
+			expect(mocks.webviewStorageOptions).not.toHaveBeenCalled();
+		} finally {
+			useStore.setState({ spaces });
+		}
+	});
+
+	it("logs a refusal instead of throwing", async () => {
+		const refusal = "full_window_required";
+		mocks.openNativeDesktopWindow.mockRejectedValue(refusal);
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			await openDesktopWindow("desk-unknown");
+			expect(mocks.openNativeDesktopWindow).toHaveBeenCalledWith(
+				"desk-unknown",
+				"Dure",
+			);
+			expect(log).toHaveBeenCalledWith(expect.any(String), refusal);
+		} finally {
+			log.mockRestore();
+		}
 	});
 });
 
@@ -243,6 +284,43 @@ describe("agent session secondary window", () => {
 				paneOwnerId: "desktop-2:agent:agent-2",
 			},
 		});
+	});
+
+	it("opens and reveals it from the Work view without moving the main window", async () => {
+		useStore.setState({ activeSpaceId: "desktop-1" });
+		useWindowSidebarStore.getState().setTab("work");
+		useWorkViewStore.getState().select("agent-1");
+		const place = () => ({
+			tab: useWindowSidebarStore.getState().tab,
+			activeSpaceId: useStore.getState().activeSpaceId,
+			selected: useWorkViewStore.getState().selected,
+		});
+		try {
+			await openAgentSessionWindow(
+				"agent-1",
+				"UI polish",
+				"desktop-2:agent:agent-1",
+			);
+			expect(mocks.created).toHaveLength(1);
+			mocks.getByLabel.mockResolvedValue({
+				show: vi.fn(async () => {}),
+				unminimize: vi.fn(async () => {}),
+				setFocus: vi.fn(async () => {}),
+			});
+			await openAgentSessionWindow(
+				"agent-1",
+				"UI polish",
+				"desktop-2:agent:agent-1",
+			);
+
+			expect(place()).toEqual({
+				tab: "work",
+				activeSpaceId: "desktop-1",
+				selected: "agent-1",
+			});
+		} finally {
+			useWindowSidebarStore.getState().setTab("spaces");
+		}
 	});
 
 	it("focuses an existing Agent window instead of creating another observer", async () => {

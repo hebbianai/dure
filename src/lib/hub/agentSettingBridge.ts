@@ -1,47 +1,76 @@
 /**
  * Applying a setting a phone changed on one of this desktop's agents, such as
- * muting its notifications (#729).
+ * muting its notifications (#729) or keeping it on its account (#1329).
  *
  * # One owner per setting
  *
  * Each kind is applied by the function the desktop's own menus call
- * (`setAgentNotificationsMuted` for the mute), so a setting changed from the
- * phone is saved, shown and honoured exactly like one changed here. The
- * table has one entry per kind in `HUB_AGENT_SETTING_KINDS`, so a new kind
- * without an owner here does not compile.
+ * (`setAgentNotificationsMuted` for the mute, `writeAgentRecoveryPin` for the
+ * pin), so a setting changed from the phone is saved, shown and honoured
+ * exactly like one changed here. The table has one entry per kind in
+ * `HUB_AGENT_SETTING_KINDS`, so a new kind without an owner here does not
+ * compile. An owner that fails, such as a pin whose backend does not answer,
+ * is reported as not applied, and the phone may ask again.
  */
 
 import { setAgentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
+import { writeAgentRecoveryPin } from "@/lib/agents/agentRecoveryPin";
+import { agentRecoveryBackendProfileId } from "@/lib/agents/agentRecoveryWaitRuntime";
 import type {
 	HubAgentSetting,
 	HubAgentSettingDispatch,
 	HubAgentSettingKind,
 	HubAgentSettingReply,
 } from "@/lib/hub/agentSettingWire";
+import { errorMessage } from "@/lib/payloadGuards";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
+
+/** Applies one kind; settles, or throws, once the setting holds. */
+type AgentSettingOwner<Setting extends HubAgentSetting> = (
+	agent: Agent,
+	setting: Setting,
+) => unknown;
 
 const AGENT_SETTING_OWNERS: {
-	readonly [Kind in HubAgentSettingKind]: (
-		agentId: string,
-		setting: Extract<HubAgentSetting, { kind: Kind }>,
-	) => void;
+	readonly [Kind in HubAgentSettingKind]: AgentSettingOwner<
+		Extract<HubAgentSetting, { kind: Kind }>
+	>;
 } = {
-	notifications_muted: (agentId, { muted }) =>
-		setAgentNotificationsMuted(agentId, muted),
+	recovery_pinned: (agent, { pinned }) => {
+		const profileId = agentRecoveryBackendProfileId(
+			agent,
+			useStore.getState().projects,
+		);
+		if (!profileId) throw new Error("This agent has no backend to keep it");
+		return writeAgentRecoveryPin(profileId, agent.id, pinned);
+	},
+	notifications_muted: (agent, { muted }) =>
+		setAgentNotificationsMuted(agent.id, muted),
 };
 
-function applied({
+async function applied({
 	agent_id: agentId,
 	setting,
-}: HubAgentSettingDispatch): HubAgentSettingReply {
-	if (!useStore.getState().agents.some((agent) => agent.id === agentId)) {
+}: HubAgentSettingDispatch): Promise<HubAgentSettingReply> {
+	const agent = useStore.getState().agents.find(({ id }) => id === agentId);
+	if (!agent) {
 		return {
 			applied: false,
 			code: "agent_unknown",
 			detail: "This computer has no such agent",
 		};
 	}
-	AGENT_SETTING_OWNERS[setting.kind](agentId, setting);
+	// The table pairs each kind with its own setting; TypeScript cannot
+	// follow that pairing through an index, so it is widened once here.
+	const owner = AGENT_SETTING_OWNERS[setting.kind] as AgentSettingOwner<
+		typeof setting
+	>;
+	try {
+		await owner(agent, setting);
+	} catch (error) {
+		return { applied: false, code: "apply_failed", detail: errorMessage(error) };
+	}
 	return { applied: true };
 }
 
@@ -50,5 +79,5 @@ export async function answerHubAgentSetting(
 	dispatch: HubAgentSettingDispatch,
 	report: (requestId: string, reply: HubAgentSettingReply) => Promise<unknown>,
 ): Promise<void> {
-	await report(dispatch.request_id, applied(dispatch));
+	await report(dispatch.request_id, await applied(dispatch));
 }

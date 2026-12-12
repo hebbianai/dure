@@ -23,7 +23,7 @@ export type AgentRunParentRefV1 = AgentRunParentSessionV1 | AgentRunParentAgentV
 
 /** Client projection of a Run's parent. For a Session parent, `leadAgentId`
  * is the Agent the backend's Run registry recorded on the parent Session
- * (agentRunParentSync.ts), or, until it answers, the Agent that owned the
+ * (agentManagerLinkSync.ts), or, until it answers, the Agent that owned the
  * Session in this client when it first projected the Run. Either way the link
  * survives the lead's Session being replaced. An Agent parent names its lead
  * directly. */
@@ -241,25 +241,6 @@ export function reconciledAgentRunParent(
 		workspaceId: reported.workspaceId,
 		...(leadAgentId === undefined ? {} : { leadAgentId }),
 	};
-}
-
-/** These Agents with the Run parents their backend reported reconciled in,
- * keyed by Agent id; the same array when every Agent already records its
- * parent. */
-export function withReportedAgentRunParents<A extends RunParentedAgent>(
-	agents: readonly A[],
-	reported: ReadonlyMap<string, AgentRunParentV1>,
-): readonly A[] {
-	let changed = false;
-	const next = agents.map((agent) => {
-		const parent = reported.get(agent.id);
-		const runParent =
-			parent && reconciledAgentRunParent(agent.runParent, parent);
-		if (!runParent) return agent;
-		changed = true;
-		return { ...agent, runParent };
-	});
-	return changed ? next : agents;
 }
 
 /** A presentation request's optional `parent`: absent stays absent, and

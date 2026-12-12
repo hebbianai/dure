@@ -40,6 +40,7 @@ import { normalizeDiffBadge } from "@/lib/scm/status/diffBadges";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
+import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
@@ -78,6 +79,7 @@ import {
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { isPanePinned, panePinKey } from "@/lib/workspace/pane/panePin";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 
 /** The row's Agent and its display manager, as the one relation owner says:
  * an Agent by its id, a plain shell by the Hmux Session its node is. The
@@ -120,6 +122,10 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	// The agents recovery is moving to another account, read as connecting:
 	// the phone's rows say so, as the desktop's do.
 	const switchingAccount = useAgentAttention((state) => state.switchingAccount);
+	// Why recovery keeps a waiting agent on its account, and each agent's
+	// pin where its backend lists them: the phone's rows and switch.
+	const recoveryHeld = useAgentAttention((state) => state.recoveryHeld);
+	const recoveryPinned = useAgentAttention((state) => state.recoveryPinned);
 	const activity = useStore((state) => state.agentActivity);
 	// The Host's runtime state, for the approval a row waits on: the phone's
 	// home answers it beside the row's `displayState`.
@@ -162,6 +168,19 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	}, [agents, gitStatuses]);
 	const lastSent = useRef<string>("");
 
+	/** What the agent's backend recovery does and keeps for it, as the
+	 * desktop's rows read it: the backend's own wait, not the row's words. */
+	const recoveryOf = useMemo(
+		() => (agent: Agent) => ({
+			continuesAtMs: recoveryWaits[agent.id],
+			switchingAccount: switchingAccount[agent.id],
+			heldReason: recoveryHeld[agent.id],
+			heldAccount: agentAccountName(agent, accounts),
+			recoveryPinned: recoveryPinned[agent.id],
+		}),
+		[recoveryWaits, switchingAccount, recoveryHeld, recoveryPinned, accounts],
+	);
+
 	const unopened = useMemo(() => {
 		// 숨긴 pane 도 `spaces` 에 있으므로(원래 자리를 남긴다) 여기서 "열려 있다"
 		// 로 세어진다. 사이드바가 같은 규칙을 쓴다 — 숨긴 에이전트는 데스크탑 그룹
@@ -193,8 +212,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					detail: sessionActivity[agent.sessionId]?.text || conversationPrompt(agent.id, managedConversationId(agent)),
 					approval: pendingApproval(runtimeStates[agent.sessionId]),
 					notificationsMuted: agentNotificationsMuted(agent),
-					continuesAtMs: recoveryWaits[agent.id],
-					switchingAccount: switchingAccount[agent.id],
+					...recoveryOf(agent),
 					hostWait: hostWaitOf(runtimeStates[agent.sessionId]),
 				}, diffBadges[agent.id] ? normalizeDiffBadge(diffBadges[agent.id]) : undefined,
 				sessionAccountSummary(agent, accounts), agentRelation(relations, shells, agent.id)),
@@ -202,7 +220,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		});
 		// `titleRevision` is not read; it is what makes a newly published live
 		// title re-run this and reach the phone.
-	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, diffBadges, runtimeStates, relations, shells, recoveryWaits, switchingAccount]);
+	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, diffBadges, runtimeStates, relations, shells, recoveryOf]);
 
 	// 브랜치는 space 자체의 값이 아니라 그 space 가 붙어 있는 에이전트의 값이라,
 	// 표를 만들기 직전에 얹는다.
@@ -219,16 +237,14 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					...space,
 					pinned: isPanePinned(pinnedPanes, panePinKey(space.desktopId, space.key)),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
-					// The backend's wait itself, not the row's words for it.
-					continuesAtMs: agent && recoveryWaits[agent.id],
-					switchingAccount: agent && switchingAccount[agent.id],
+					...(agent && recoveryOf(agent)),
 					hostWait: agent && hostWaitOf(runtimeStates[agent.sessionId]),
 				}, space.agentId && diffBadges[space.agentId] ? normalizeDiffBadge(diffBadges[space.agentId]) : undefined,
 				agent && sessionAccountSummary(agent, accounts),
 				agent && agentRelation(relations, shells, agent.id)),
 			};
 		}),
-		[spaces, agents, accounts, branchOf, diffBadges, pinnedPanes, runtimeStates, relations, shells, recoveryWaits, switchingAccount],
+		[spaces, agents, accounts, branchOf, diffBadges, pinnedPanes, runtimeStates, relations, shells, recoveryOf],
 	);
 
 	useEffect(() => {

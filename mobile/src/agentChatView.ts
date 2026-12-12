@@ -45,8 +45,8 @@ import {
 import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
-import { messageRow } from "./chatView";
-import { element, glyph, loader } from "./dom";
+import { messageRow } from "./chatMessageRow";
+import { element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
 import type {
@@ -330,10 +330,12 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     };
     pending.questions.forEach((question, index) => {
       if (question.header) card.append(element("p", "agent-chat__card-hint", question.header));
-      card.append(element("p", "agent-chat__card-title", question.question));
+      card.append(
+        withMessageLang(element("p", "agent-chat__card-title", question.question), question.question),
+      );
       const options = element("div", "agent-chat__options");
       question.options.forEach((option, optionIndex) => {
-        const button = element("button", "agent-chat__option", option.label);
+        const button = withMessageLang(element("button", "agent-chat__option", option.label), option.label);
         button.type = "button";
         const selected = draft.selections[index]?.has(optionIndex) === true;
         button.setAttribute("aria-pressed", String(selected));

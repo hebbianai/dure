@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { formatBuildStorageReservationDiagnostics } from "./build-storage-diagnostics.mjs";
 import {
   adoptBuildStorageReservation,
@@ -11,22 +12,96 @@ import {
   repositoryRoots,
 } from "./disk-reclaim.mjs";
 import {
+  buildStorageClass,
+  buildStorageRequestBytes,
   DEFAULT_FLOOR_BYTES,
   DEFAULT_GOAL_BYTES,
   formatBytes,
   reclaimNeed,
 } from "./disk-space.mjs";
+import {
+  describeWarmBuildOutput,
+  observeWarmBuildOutput,
+} from "./warm-build-output.mjs";
 
-function capacityUnavailableMessage(label, available, requested, admission) {
+/** The bytes a build reserves. An explicit `requestedBytes` stands as given:
+ * a helper build outside the classes, or a disposable runner's zero. A class
+ * build requests what it can still add: its budget minus the warm output
+ * already in its own target directories. Only a class-sized reservation
+ * records its class, because a descendant adopts it by that class budget. */
+function storageRequest({
+  buildClass, requestedBytes, checkout, environment, observeWarmOutput,
+}) {
+  if (requestedBytes !== undefined || buildClass === undefined) {
+    return { bytes: requestedBytes ?? 0, sizing: null };
+  }
+  const { budgetBytes, cargoWorkspaces } = buildStorageClass(buildClass);
+  const warm = observeWarmOutput({
+    checkout, workspaces: cargoWorkspaces, environment,
+  });
+  return {
+    bytes: buildStorageRequestBytes({ budgetBytes, warmBytes: warm.bytes }),
+    sizing: { buildClass, budgetBytes, warm },
+  };
+}
+
+/** The request as every admission line states it, with the class budget and
+ * the warm output it counted, so a refusal names the real shortfall. */
+function describeRequest({ bytes, sizing }) {
+  if (!sizing) return formatBytes(bytes);
+  const { buildClass, budgetBytes, warm } = sizing;
+  const budget = `${formatBytes(budgetBytes)} ${buildClass} budget`;
+  const warmOutput = describeWarmBuildOutput(warm);
+  if (warm.bytes <= 0) return `${formatBytes(bytes)} (${budget}; ${warmOutput})`;
+  const minimum = bytes > budgetBytes - warm.bytes ? ", raised to the minimum" : "";
+  return `${formatBytes(bytes)} (${budget} − ${warmOutput}${minimum})`;
+}
+
+function capacityUnavailableMessage(label, available, request, admission) {
   return [
     `${label} was not started — storage admission could not establish authoritative capacity (${admission.reason}).`,
-    `physical ${formatBytes(available)}, request ${formatBytes(requested)}.`,
+    `physical ${formatBytes(available)}, request ${describeRequest(request)}.`,
     formatBuildStorageReservationDiagnostics(admission.diagnostics),
     "Inspect without deleting caches: pnpm disk:status",
   ].join("\n");
 }
 
-function cachePreservationRefusal(label, available, required, diagnostics) {
+/** Why safe reclaim may not free space for a short build: the refusal states
+ * the reason in place of an attempt, with the inspection that applies. */
+const CACHES_PRESERVED = Object.freeze({
+  reason:
+    "Cache preservation is enabled (DURE_BUILD_PRESERVE_CACHES=1); no automatic reclamation was attempted.",
+  inspection: "Inspect without deleting caches: pnpm disk:status",
+});
+
+/** The volume a build is admitted against, and the checkout it builds in. A
+ * git checkout is admitted on its main checkout, whose registered worktrees
+ * hold the landed outputs safe reclaim may remove. A tree without a readable
+ * checkout (an exported source archive, or a host without git) is admitted on
+ * its own volume and has nothing to reclaim; the disk tools, which inspect
+ * worktrees, do not apply. */
+function admissionVolume(cwd) {
+  try {
+    const roots = repositoryRoots(cwd);
+    return {
+      root: roots.mainRoot, checkout: roots.currentWorktree, reclaimBlocker: null,
+    };
+  } catch {
+    const root = resolve(cwd);
+    return {
+      root,
+      checkout: root,
+      reclaimBlocker: {
+        reason: `No git checkout could be read at ${root}, so no build outputs were reclaimed automatically.`,
+        inspection: null,
+      },
+    };
+  }
+}
+
+function unreclaimedRefusal(
+  label, available, required, diagnostics, blocker, requirement = null,
+) {
   return {
     ok: false,
     report: null,
@@ -34,17 +109,15 @@ function cachePreservationRefusal(label, available, required, diagnostics) {
     reservation: null,
     message: [
       `${label} was not started — it needs ${formatBytes(required)} free; this volume has ${formatBytes(available)}.`,
-      "Cache preservation is enabled (DURE_BUILD_PRESERVE_CACHES=1); no automatic reclamation was attempted.",
+      requirement,
+      blocker.reason,
       formatBuildStorageReservationDiagnostics(diagnostics),
-      "Inspect without deleting caches: pnpm disk:status",
+      blocker.inspection,
       "Retry after capacity or the listed reservations change.",
-    ].join("\n"),
+    ].filter(Boolean).join("\n"),
   };
 }
 
-/** One admission boundary for build growth: adopt an inherited capability or
- * publish a host-wide reservation, run only safe reclaim when capacity is
- * insufficient, then retry once against a fresh physical observation. */
 /** A disposable GitHub-hosted runner shares its volume with no other build
  * and is discarded after its job, so a build there keeps no floor and
  * reserves nothing. Budgets sized for a shared host (a 60 GiB floor, 50 GiB
@@ -57,6 +130,15 @@ export function disposableRunnerAdmission(environment = process.env) {
     : {};
 }
 
+function requirementLine(floorBytes, request, reservedBytes) {
+  return `Requirement: ${formatBytes(floorBytes)} floor + ${describeRequest(request)} for this build + ` +
+    `${formatBytes(reservedBytes)} reserved by other builds.`;
+}
+
+/** One admission boundary for build growth: size a class build's request by
+ * its warm output, adopt an inherited capability or publish a host-wide
+ * reservation, run only safe reclaim when capacity is insufficient, then
+ * retry once against a fresh physical observation. */
 export function ensureHeadroom({
   cwd = process.cwd(),
   buildClass,
@@ -64,35 +146,37 @@ export function ensureHeadroom({
   goalBytes = DEFAULT_GOAL_BYTES,
   label = "build",
   log = console.error,
-  requestedBytes = 0,
+  requestedBytes: explicitRequestedBytes,
   reservationRoot = buildStorageReservationRoot(),
   environment = process.env,
   observeAvailableBytes = availableBytes,
+  observeWarmOutput = observeWarmBuildOutput,
   reclaimOutputs = reclaim,
   reservationOptions = {},
   reserve = reserveBuildStorage,
 } = {}) {
-  let root;
-  try {
-    root = repositoryRoots(cwd).mainRoot;
-  } catch {
-    if (requestedBytes > 0) {
-      return {
-        ok: false,
-        message: `${label} was not started — its storage volume could not be resolved.`,
-        report: null,
-        availableBytes: null,
-        reservation: null,
-      };
+  const volume = admissionVolume(cwd);
+  const root = volume.root;
+  const reclaimBlocker =
+    volume.reclaimBlocker ??
+    (environment.DURE_BUILD_PRESERVE_CACHES === "1" ? CACHES_PRESERVED : null);
+  const request = storageRequest({
+    buildClass,
+    requestedBytes: explicitRequestedBytes,
+    checkout: volume.checkout,
+    environment,
+    observeWarmOutput,
+  });
+  const requestedBytes = request.bytes;
+  const admitted = (available, reservation, report = null) => {
+    if (request.sizing) {
+      log(
+        `${label}: reserved ${describeRequest(request)} for this build; ` +
+          `${formatBytes(available)} free.`,
+      );
     }
-    return {
-      ok: true,
-      message: null,
-      report: null,
-      availableBytes: null,
-      reservation: null,
-    };
-  }
+    return { ok: true, message: null, report, availableBytes: available, reservation };
+  };
 
   const before = observeAvailableBytes(root);
   if (requestedBytes > 0) {
@@ -104,7 +188,7 @@ export function ensureHeadroom({
           ...reservationOptions,
           capability: inherited,
           cwd: root,
-          requestedBytes,
+          coverBytes: request.sizing?.budgetBytes ?? requestedBytes,
           reservationRoot,
         });
       } catch {
@@ -128,7 +212,7 @@ export function ensureHeadroom({
         availableBytes: before,
         cwd: root,
         ownerCwd: cwd,
-        buildClass,
+        buildClass: request.sizing?.buildClass,
         floorBytes,
         label,
         requestedBytes,
@@ -143,19 +227,11 @@ export function ensureHeadroom({
         reservation: null,
       };
     }
-    if (admission.ok) {
-      return {
-        ok: true,
-        message: null,
-        report: null,
-        availableBytes: before,
-        reservation: admission.reservation,
-      };
-    }
+    if (admission.ok) return admitted(before, admission.reservation);
     if (admission.reason !== "insufficient_unreserved_space") {
       return {
         ok: false,
-        message: capacityUnavailableMessage(label, before, requestedBytes, admission),
+        message: capacityUnavailableMessage(label, before, request, admission),
         report: null,
         availableBytes: before,
         reservation: null,
@@ -165,8 +241,11 @@ export function ensureHeadroom({
     const existingReservedBytes = Math.max(0, admission.reservedBytes ?? 0);
     const requiredFloor = floorBytes + existingReservedBytes + requestedBytes;
     const requiredGoal = goalBytes + existingReservedBytes + requestedBytes;
-    if (environment.DURE_BUILD_PRESERVE_CACHES === "1") {
-      return cachePreservationRefusal(label, before, requiredFloor, admission.diagnostics);
+    if (reclaimBlocker) {
+      return unreclaimedRefusal(
+        label, before, requiredFloor, admission.diagnostics, reclaimBlocker,
+        requirementLine(floorBytes, request, existingReservedBytes),
+      );
     }
     // State the requirement the reservation actually enforces. Reporting only
     // the floor next to physical free space reads as a contradiction whenever
@@ -174,7 +253,7 @@ export function ensureHeadroom({
     // and peer reservations are what push unreserved capacity under it.
     log(
       `${label}: needs ${formatBytes(requiredFloor)} free — ` +
-        `${formatBytes(floorBytes)} floor + ${formatBytes(requestedBytes)} for this build + ` +
+        `${formatBytes(floorBytes)} floor + ${describeRequest(request)} for this build + ` +
         `${formatBytes(existingReservedBytes)} reserved by other builds — ` +
         `but the volume has ${formatBytes(before)}. ` +
         "Reclaiming landed, clean, idle build outputs — pnpm disk:gc",
@@ -193,7 +272,7 @@ export function ensureHeadroom({
         availableBytes: after,
         cwd: root,
         ownerCwd: cwd,
-        buildClass,
+        buildClass: request.sizing?.buildClass,
         floorBytes,
         label,
         requestedBytes,
@@ -213,13 +292,7 @@ export function ensureHeadroom({
         `${label}: admitted after reclaiming ${report.removed.length} build outputs ` +
           `(${formatBytes(after)} physical free)`,
       );
-      return {
-        ok: true,
-        message: null,
-        report,
-        availableBytes: after,
-        reservation: retried.reservation,
-      };
+      return admitted(after, retried.reservation, report);
     }
     if (retried.reason !== "insufficient_unreserved_space") {
       return {
@@ -227,7 +300,7 @@ export function ensureHeadroom({
         availableBytes: after,
         report,
         reservation: null,
-        message: capacityUnavailableMessage(label, after, requestedBytes, retried),
+        message: capacityUnavailableMessage(label, after, request, retried),
       };
     }
     const retriedReservedBytes = Math.max(0, retried.reservedBytes ?? 0);
@@ -240,8 +313,7 @@ export function ensureHeadroom({
         `${label} was not started — it needs ${formatBytes(
           floorBytes + retriedReservedBytes + requestedBytes,
         )} of free space and this volume has ${formatBytes(after)}.`,
-        `Requirement: ${formatBytes(floorBytes)} floor + ${formatBytes(requestedBytes)} for this build + ` +
-          `${formatBytes(retriedReservedBytes)} reserved by other builds.`,
+        requirementLine(floorBytes, request, retriedReservedBytes),
         `Safe reclaim removed ${report.removed.length} outputs (${formatBytes(report.removedBytes)}).`,
         formatBuildStorageReservationDiagnostics(retried.diagnostics),
         "Starting anyway could exhaust the shared volume. Inspect without deleting caches: pnpm disk:status",
@@ -261,8 +333,8 @@ export function ensureHeadroom({
     };
   }
 
-  if (environment.DURE_BUILD_PRESERVE_CACHES === "1") {
-    return cachePreservationRefusal(label, before, floorBytes);
+  if (reclaimBlocker) {
+    return unreclaimedRefusal(label, before, floorBytes, undefined, reclaimBlocker);
   }
 
   log(

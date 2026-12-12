@@ -1,10 +1,11 @@
 //! Exact provider-owned presentation, independent of the capped recent inventory.
 //! Filesystem stamps invalidate bounded reads; they are never activity evidence.
 
-use super::{codex_thread_index, encode_cwd, user_text};
+use super::{codex_thread_index, user_text};
 use crate::usage_cache::FileStamp;
 use dure_provider_profile::transcript::{
-    claude_context_injection, codex_user_text, provider_context_injection, safe_id,
+    claude_context_injection, claude_project_key, codex_user_text, provider_context_injection,
+    safe_id,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -282,7 +283,7 @@ fn prepare_targets(
                 target
                     .root
                     .join("projects")
-                    .join(encode_cwd(&target.cwd))
+                    .join(claude_project_key(&target.cwd))
                     .join(format!("{}.jsonl", target.conversation_id))
             });
             Some(PreparedTarget {
@@ -559,7 +560,7 @@ mod tests {
     async fn claude_reads_only_the_exact_workspace_and_profile() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        let project = root.join("projects").join(encode_cwd("/repo/worktree"));
+        let project = root.join("projects").join(claude_project_key("/repo/worktree"));
         fs::create_dir_all(&project).unwrap();
         fs::write(
             project.join("thread.jsonl"),

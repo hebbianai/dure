@@ -93,8 +93,6 @@ const unrelatedPublications = {
 		useStore.getState().setSessionTitle("unrelated", "Unrelated title"),
 	"detected provider": () =>
 		useStore.getState().setSessionAgent("unrelated", "claude"),
-	"pinned provider": () =>
-		useStore.getState().setSessionAgentPin("unrelated", "codex"),
 	"display state": () =>
 		useAgentAttention.getState().applyAttentionResolution({
 			displayStates: { unrelated: "working" },
@@ -125,7 +123,7 @@ describe("Spaces row runtime subscriptions", () => {
 		},
 	);
 
-	it("preserves provider precedence, semantic attention and runtime removal", () => {
+	it("follows the named provider, semantic attention and runtime removal", () => {
 		seed();
 		const hook = renderHook(() => useSpaces());
 		const terminal = () =>
@@ -142,7 +140,7 @@ describe("Spaces row runtime subscriptions", () => {
 			displayState: "working",
 		});
 		act(() =>
-			useStore.getState().setSessionAgentPin("terminal-session", "codex"),
+			useStore.getState().setSessionAgent("terminal-session", "codex"),
 		);
 		expect(terminal()?.provider).toBe("codex");
 		act(() =>
@@ -166,8 +164,8 @@ describe("Spaces row runtime subscriptions", () => {
 				.setSessionAgentRuntimeState("terminal-session", runtime("error", "1")),
 		);
 		expect(terminal()?.displayState).toBe("waiting");
-		act(() => useStore.getState().setSessionAgentPin("terminal-session", null));
-		expect(terminal()?.provider).toBe("claude");
+		act(() => useStore.getState().setSessionAgent("terminal-session", null));
+		expect(terminal()?.provider).toBeNull();
 		act(() => useStore.getState().forgetSessionRuntime(["terminal-session"]));
 		expect(terminal()).toMatchObject({
 			provider: null,

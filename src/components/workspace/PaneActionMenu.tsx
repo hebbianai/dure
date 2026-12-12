@@ -67,6 +67,10 @@ interface PaneActionMenuSubmenu {
   footer?: PaneActionMenuGroup;
 }
 
+/** A group of header buttons that folds into the ⋯ menu below a width:
+ * the split pair below 320 px, pin and maximize below 260 px (PaneChrome). */
+export type PaneHeaderFold = "split" | "narrow";
+
 export interface PaneActionMenuSection {
   id: string;
   /**
@@ -79,11 +83,13 @@ export interface PaneActionMenuSection {
   hiddenOn?: "dropdown" | "context";
   /**
    * The header draws this section's actions as inline buttons while it is
-   * wide enough and folds them away below that; a folded section is carried
-   * by the ⋯ menu after all, so a narrow pane still has a visible way to it
-   * (owner call 2026-09-13: what the header hides goes to the menu).
+   * wide enough and folds that group of buttons away below a width; the ⋯
+   * menu then carries the section, so a narrow pane still has a visible way
+   * to it (owner call 2026-09-13: what the header hides goes to the menu).
+   * The value names the header's button group. While the group shows, the ⋯
+   * menu leaves the section out; `hiddenOn` still decides the context menu.
    */
-  foldedIntoMenu?: boolean;
+  foldedIntoMenu?: PaneHeaderFold;
   items: (PaneActionMenuItem | PaneActionMenuSubmenu)[];
 }
 
@@ -160,23 +166,25 @@ const SUBMENU_GROUP_LABEL_CLASS = "text-[11px]";
 const DROPDOWN_SUBMENU_CLASS = `${SUBMENU_BASE} max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))] max-w-[min(16rem,var(--radix-dropdown-menu-content-available-width))]`;
 const CONTEXT_SUBMENU_CLASS = `${SUBMENU_BASE} max-h-[min(18rem,var(--radix-context-menu-content-available-height))] max-w-[min(16rem,var(--radix-context-menu-content-available-width))]`;
 
+const NOTHING_FOLDED: ReadonlySet<PaneHeaderFold> = new Set();
+
 function visibleSections(
   sections: PaneActionMenuSection[],
   surface: "dropdown" | "context",
-  headerFolded = false,
+  foldedHeader: ReadonlySet<PaneHeaderFold> = NOTHING_FOLDED,
 ) {
-  return sections.filter(
-    (section) =>
-      section.hiddenOn !== surface ||
-      (surface === "dropdown" && section.foldedIntoMenu === true && headerFolded),
+  return sections.filter((section) =>
+    surface === "dropdown" && section.foldedIntoMenu
+      ? foldedHeader.has(section.foldedIntoMenu)
+      : section.hiddenOn !== surface,
   );
 }
 
 interface MenuItemsProps {
   sections: PaneActionMenuSection[];
   selectItem: (item: PaneActionMenuItem) => void;
-  /** The header has folded its inline action buttons (see foldedIntoMenu). */
-  headerFolded?: boolean;
+  /** The header's button groups folded away now (see foldedIntoMenu). */
+  foldedHeader?: ReadonlySet<PaneHeaderFold>;
 }
 
 function SubmenuContent({
@@ -236,8 +244,8 @@ function SubmenuContent({
   );
 }
 
-function DropdownItems({ sections, selectItem, headerFolded }: MenuItemsProps) {
-  return visibleSections(sections, "dropdown", headerFolded).map((section, sectionIndex) => (
+function DropdownItems({ sections, selectItem, foldedHeader }: MenuItemsProps) {
+  return visibleSections(sections, "dropdown", foldedHeader).map((section, sectionIndex) => (
     <div key={section.id} role="presentation">
       {sectionIndex > 0 && <DropdownMenuSeparator />}
       {section.items.map((item) =>
@@ -307,14 +315,14 @@ export function PaneActionDropdown({
   onOpenChange,
   trigger,
   sections,
-  headerFolded,
+  foldedHeader,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   trigger: ReactElement;
   sections: PaneActionMenuSection[];
   /** See PaneActionMenuSection.foldedIntoMenu. */
-  headerFolded?: boolean;
+  foldedHeader?: ReadonlySet<PaneHeaderFold>;
 }) {
   const { selectItem, onCloseAutoFocus } = useMenuSelection();
   return (
@@ -329,7 +337,7 @@ export function PaneActionDropdown({
         <DropdownItems
           sections={sections}
           selectItem={selectItem}
-          headerFolded={headerFolded}
+          foldedHeader={foldedHeader}
         />
       </DropdownMenuContent>
     </DropdownMenu>

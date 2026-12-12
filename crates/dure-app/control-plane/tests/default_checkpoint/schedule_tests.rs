@@ -24,7 +24,12 @@ fn detached_control_plane_owns_schedule_crud_and_recovery() {
     );
     let project = project_catalog_fixture_repository(root);
     let register = register_project_cli(root, &hmux, "dure", "Dure", project.to_str());
-    assert!(register.status.success());
+    assert!(
+        register.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&register.stdout),
+        String::from_utf8_lossy(&register.stderr)
+    );
 
     let created = command(
         root,

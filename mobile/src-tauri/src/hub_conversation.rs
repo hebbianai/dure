@@ -147,7 +147,7 @@ fn write_on_stream<S: Read + Write, T>(
     read: impl FnOnce(&mut S) -> Result<T, ConversationError>,
     unknown: impl FnOnce(String) -> T,
 ) -> Result<T, CommandError> {
-    let framed = hello::encode_hello_for(token, request)
+    let framed = hello::encode_phone_hello_for(token, request)
         .map_err(|error| command_error("hub_protocol", error.to_string()))?;
     stream
         .write_all(&framed)
@@ -761,6 +761,7 @@ mod tests {
     fn a_background_work_answer_is_read_after_the_ack() {
         let answer = dure_hub_protocol::background_work::HubAgentBackgroundWorkResult::listed(
             Vec::new(),
+            Vec::new(),
             dure_hub_protocol::background_work::HubBackgroundWorkCounts {
                 shells: 1,
                 ..Default::default()
@@ -908,6 +909,9 @@ mod tests {
             let read = prompt_on_stream(&mut stream, "token-1", prompt_request_for("hello"))
                 .expect("an answer");
             assert_eq!(read, answer);
+            // A write greets the way every other question does.
+            let sent = hello::read_hello(&mut stream.written.as_slice()).expect("a greeting");
+            assert!(sent.removal_notice);
         }
     }
 

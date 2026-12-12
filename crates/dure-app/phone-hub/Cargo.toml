@@ -1,0 +1,64 @@
+[package]
+name = "dure-phone-hub"
+version = "0.1.0"
+edition = "2024"
+# As dure-provider-transcript, whose transcript pages a phone reads.
+rust-version = "1.87"
+license = "Apache-2.0"
+publish = false
+description = "The hub a paired phone reaches a computer's agents through, for whichever process hosts it"
+
+# The hub links no Tauri and reads no environment: its host gives it this
+# machine's sessions, transcript locations, remote boxes, screen and push
+# service address (`host.rs`, `push.rs`). The desktop app hosts it today.
+# Unix only, like its hosts.
+[dependencies]
+base64 = "0.23"
+dure-agent-transcripts = { path = "../agent-transcripts" }
+dure-app = { path = ".." }
+dure-hub-conversation = { path = "../hub-conversation" }
+dure-hub-protocol = { path = "../../dure-hub-protocol" }
+dure-provider-adapter = { path = "../provider-adapter" }
+dure-provider-hooks = { path = "../provider-hooks" }
+dure-provider-profile = { path = "../provider-profile", features = ["hub"] }
+# The device registry's writer lock, held between processes (`devices.rs`).
+fs2 = "0.4"
+getrandom = "0.4"
+hmux-client = { path = "../../../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
+hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
+hmux-session-protocol = { path = "../../../hmux/crates/hmux-session-protocol" }
+# The open-file limit its hosts raise when they start (`open_files.rs`).
+libc = "0.2"
+# The hub's identity. The `ring` backend, as the Hmux workspace picks for
+# russh: `aws-lc-rs` asks for cmake and bindgen.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+# Relay registration proofs and push request signatures, with the same `ring`
+# that rustls and rcgen use.
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+subtle = "2"
+# The device registry's atomic replacement (`devices.rs`).
+tempfile = "3"
+terminal-state-protocol = { path = "../../../hmux/crates/terminal-state-protocol" }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+# The push service client (`push/https.rs`), with this crate's own `ring`. Not
+# reqwest: Cargo would turn its TLS on for every client in the backend, whose
+# other clients are loopback HTTP and would panic with no process-wide TLS
+# provider installed.
+ureq = { version = "3.5", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
+url = "2"
+
+[features]
+# `test_phone`: a phone for tests of the hub's hosts.
+test-support = []
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "test-util"] }
+# The relay dialer's pass-through tests start a *real* relay: against a
+# stand-in, the tests pass our own assumptions, and a wrong registration proof
+# or pairing order would not show. A dev-dependency, so no host ships it.
+dure-relay = { path = "../../dure-relay" }
+# The team gate's tests reach it with the client a member's app uses.
+dure-hub-client = { path = "../../dure-hub-client" }

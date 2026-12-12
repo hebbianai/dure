@@ -145,37 +145,49 @@ pub(crate) fn successor_lineage_conflict(
         .is_some_and(ManagedCreateAdmissionError::successor_lineage_conflict)
 }
 
-/// Builds the one deterministic, fully fenced stop identity for a completed
-/// source. The conversation fence is always the immutable ledger value; no
-/// replacement request participates in source retirement.
+/// Builds the one deterministic, fully fenced stop identity with which chain
+/// cleanup or an advance retires a completed source. Its conversation fence is
+/// the immutable ledger value; no request hint participates in it.
 pub(crate) fn exact_stop_request(
     source: &ManagedCreateCompletedGenerationEvidence,
+) -> Result<ManagedStopRequest, DynError> {
+    Ok(with_persisted_conversation_fence(
+        generation_stop_request(source, "managed_create_advance_stop")?,
+        source.conversation_identity(),
+    )?)
+}
+
+/// Builds the stop with which Refresh or exact Resume retires the generation
+/// it replaces. The person asked to replace that exact generation, and its
+/// provider may have continued past its create-time conversation (a resume or
+/// a clear starts a new conversation id), so no conversation gates it. Its own
+/// stop identity keeps it apart from the conversation-fenced stop.
+pub(crate) fn exact_generation_stop_request(
+    source: &ManagedCreateCompletedGenerationEvidence,
+) -> Result<ManagedStopRequest, DynError> {
+    generation_stop_request(source, "managed_create_replacement_stop")
+}
+
+fn generation_stop_request(
+    source: &ManagedCreateCompletedGenerationEvidence,
+    stop_kind: &str,
 ) -> Result<ManagedStopRequest, DynError> {
     let receipt = source.receipt();
     let fence = receipt
         .generation_fence()
         .ok_or("managed create journal receipt has no generation fence")?;
     let serialized = serde_json::to_string(receipt)?;
-    let stop_id = format!(
-        "managed_create_advance_stop_{}",
-        request_fingerprint(&[&serialized])
-    );
-    let request = ManagedStopRequest::new(
-        stop_id,
-        receipt.session_id(),
-        receipt.workspace_id(),
-    )?
-    .with_expected_fence(
-        fence.runner_principal(),
-        fence.runner_instance(),
-        fence.channel_epoch(),
-        fence.host_instance_id(),
-        fence.terminal_epoch(),
-    )?;
-    Ok(with_persisted_conversation_fence(
-        request,
-        source.conversation_identity(),
-    )?)
+    let stop_id = format!("{stop_kind}_{}", request_fingerprint(&[&serialized]));
+    Ok(
+        ManagedStopRequest::new(stop_id, receipt.session_id(), receipt.workspace_id())?
+            .with_expected_fence(
+                fence.runner_principal(),
+                fence.runner_instance(),
+                fence.channel_epoch(),
+                fence.host_instance_id(),
+                fence.terminal_epoch(),
+            )?,
+    )
 }
 
 /// Adds an exact conversation fence only when create-time evidence recorded

@@ -16,6 +16,12 @@ const scan: SshConfigScan = {
 					user: "ec2-user",
 					identityFile: "~/.ssh/key.pem",
 				},
+				{
+					alias: "behind-bastion",
+					hostName: "10.0.0.5",
+					user: "ec2-user",
+					proxy: "ProxyJump",
+				},
 			],
 		},
 	],
@@ -153,6 +159,18 @@ describe("CLI SSH registration through the GUI durable owner", () => {
 			ok: false,
 			error: { code: "ssh_host_add_failed", message: "storage unavailable" },
 		});
+		expect(run.store.useStore.getState().sshHosts).toHaveLength(0);
+	});
+
+	it("refuses an alias that routes through a proxy instead of dialing its host directly", async () => {
+		const result = await run.add({ sshConfigAlias: "behind-bastion" });
+		expect(result).toMatchObject({
+			ok: false,
+			error: { code: "ssh_config_route_unsupported" },
+		});
+		expect(result?.error?.message).toContain("ProxyJump");
+		expect(result?.error?.message).toContain("--hostname and --port");
+		expect(run.deps.registerConfig).not.toHaveBeenCalled();
 		expect(run.store.useStore.getState().sshHosts).toHaveLength(0);
 	});
 

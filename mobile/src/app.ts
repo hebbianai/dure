@@ -42,7 +42,7 @@ import {
   type ServerRow,
   ipc,
 } from "./ipc";
-import { hubReach, hubTitle, reachOf, sortHubs } from "./hubs";
+import { hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs } from "./hubs";
 import {
   actionIdFor,
   emptyForm,
@@ -64,6 +64,7 @@ import { type AccountSheetStage, renderAccountSheet } from "./accountSwitchView"
 import {
   type AgentSettingAction,
   agentSettingActions,
+  agentSettingMenuItem,
   agentSettingRefusalText,
   agentSettingShown,
 } from "./agentSettings";
@@ -73,6 +74,7 @@ import {
   type FolderBrowserScreen,
   type LaunchScreen,
 } from "./folderBrowserFlow";
+import { describePairingError, pairedNotice } from "./pairingCopy";
 import {
   renderCodeEntry,
   renderConfirm,
@@ -183,7 +185,7 @@ import {
 } from "./hostKeys";
 import { renderHostKeysScreen } from "./hostKeysView";
 import { renderConfirmDialog } from "./confirmDialog";
-import { renderToast } from "./toast";
+import { asNotice, type Notice, renderToast } from "./toast";
 import { createKeyboardHeightRecorder } from "./keyboardHeight";
 import { EMPTY_LEDGER, markEntrances, type MotionLedger } from "./enterMotion";
 import {
@@ -456,6 +458,7 @@ type PairStage =
       deviceLabel: string;
       offer: HubOfferPreview;
       origin: PairOrigin;
+      notice?: Notice;
     }
   /**
    * v2: the QR is in hand and only the code is missing.
@@ -497,6 +500,7 @@ interface State {
    * 묻지 않는 이유는 인구조사와 같다 — 그 화면의 새로고침이 둘을 함께 갱신한다.
    */
   hubSessions: Record<string, HubSessions>;
+  hubErrors: Record<string, string>;
   servers: ServerRow[];
   /** 홈과 세션 목록이 같은 인구조사를 쓴다 — 화면을 옮길 때마다 다시 묻지 않게. */
   reports?: ServerReport[];
@@ -622,9 +626,9 @@ interface State {
    */
   homeApprovals: Record<string, ApprovalAnswer>;
   /** A failure, shown as a destructive toast until it is closed. */
-  banner?: string;
+  banner?: string | Notice;
   /** A plain report, shown as a neutral toast for the desktop's 2.5 seconds. */
-  report?: string;
+  report?: string | Notice;
 }
 
 const DRAFT_ERROR_TEXT: Record<DraftFieldError["code"], string> = {
@@ -750,6 +754,7 @@ export function startApp(root: HTMLElement): () => void {
     hubs: [],
     hubLayouts: {},
     hubSessions: {},
+    hubErrors: {},
     servers: [],
     serverListings: {},
     hostChecks: {},
@@ -1224,25 +1229,16 @@ export function startApp(root: HTMLElement): () => void {
       document.documentElement.removeAttribute("data-screen");
     }
     // `<html lang>` follows the language the copy is drawn in; index.html's
-    // `lang="ko"` is only the pre-render default.
+    // `lang="en"` is only the pre-render default.
     document.documentElement.lang = resolveSettingsLanguage(state.settings.language);
 
     // Notices float over the column rather than sitting in it, so the row
     // somebody pressed stays under the finger still on it (`toast.ts`).
-    if (state.banner) {
+    for (const [key, tone] of [["banner", "destructive"], ["report", "neutral"]] as const) {
+      const notice = state[key];
+      if (!notice) continue;
       view.append(
-        renderToast(
-          { tone: "destructive", title: state.banner },
-          { dismiss: () => setState({ banner: undefined }) },
-        ),
-      );
-    }
-    if (state.report) {
-      view.append(
-        renderToast(
-          { tone: "neutral", title: state.report },
-          { dismiss: () => setState({ report: undefined }) },
-        ),
+        renderToast({ tone, ...asNotice(notice) }, { dismiss: () => setState({ [key]: undefined }) }),
       );
     }
 
@@ -1467,7 +1463,7 @@ export function startApp(root: HTMLElement): () => void {
               computers: sortHubs(state.hubs).map((hub) => ({
                 id: hub.id,
                 label: hubTitle(hub),
-                endpoint: hub.endpoint,
+                endpoint: shownEndpoint(hub),
                 reach: hubReach(hub),
               })),
             },
@@ -2144,15 +2140,10 @@ export function startApp(root: HTMLElement): () => void {
     }
     // Only where the computer offers it for this row's agent (#729).
     for (const action of agentSettingActions(Object.values(state.hubSessions), row.sessionId)) {
-      items.push({
-        id: action.id,
-        label: action.label,
-        icon: action.icon,
-        run: () => {
-          close();
-          void changeAgentSetting(action);
-        },
-      });
+      items.push(agentSettingMenuItem(action, () => {
+        close();
+        void changeAgentSetting(action);
+      }));
     }
     // Offered whatever the row's state: a session that will not open is the
     // one somebody most needs to identify (#227).
@@ -2589,7 +2580,7 @@ export function startApp(root: HTMLElement): () => void {
    * 따라 붙는 데 시간이 걸리고, 그동안 빈 터미널을 여는 것보다 낫다.
    */
   /** A plain report: up for the desktop's 2.5 seconds, then gone on its own. */
-  function report(text: string): void {
+  function report(text: string | Notice): void {
     setState({ report: text });
     window.setTimeout(() => {
       if (!disposed && state.report === text) setState({ report: undefined });
@@ -2637,6 +2628,7 @@ export function startApp(root: HTMLElement): () => void {
     }
 
     const reports = state.reports;
+    const unread = unreadHubs(state.hubs, state.hubSessions, state.hubErrors);
     return renderHomeScreen(
       {
         ...homeListing(),
@@ -2651,6 +2643,7 @@ export function startApp(root: HTMLElement): () => void {
         foldsOpen: state.homeFoldsOpen,
         opening: state.opening,
         selectedSessionId: selectedTerminal(state.screen)?.session.session_id,
+        awaiting: unread.awaiting,
         // Not having asked and having asked and found nothing are different
         // facts, and so is "no server answered". `census.ts` owns that
         // distinction; this passes its answer through.
@@ -2659,7 +2652,7 @@ export function startApp(root: HTMLElement): () => void {
             ? t("아직 세션 목록을 받지 않았습니다")
             : reports.length > 0
               ? t(emptyMessage(reports))
-              : t("실행 중인 세션이 없습니다"),
+              : t(unread.lost ? "연결하지 못했습니다" : "실행 중인 세션이 없습니다"),
       },
       {
         open: actionsOpenSession,
@@ -2887,7 +2880,7 @@ export function startApp(root: HTMLElement): () => void {
       }
       const writable = await attach(source, session, true, returnTo, generation, isCurrent);
       if (writable !== false) return;
-      const refusal = state.banner;
+      const refusal = state.banner && asNotice(state.banner).title;
       // 이유는 세션 화면의 읽기 전용 줄이 들고 간다. 위쪽 빨간 배너로 남기면
       // **열린** 세션 위에 실패가 얹히고, 그 화면이 이미 제대로 말하고 있는 것을
       // 프로토콜 문장으로 한 번 더 말하게 된다.
@@ -2981,9 +2974,10 @@ export function startApp(root: HTMLElement): () => void {
         return renderConfirm(
           {
             boxLabel: stage.offer.box_label,
-            endpoint: stage.offer.endpoint,
+            endpoint: shownEndpoint(stage.offer),
             reach: t(reachOf(stage.offer.relay_offered)),
             fingerprint: stage.offer.fingerprint,
+            notice: stage.notice,
             busy,
           },
           {
@@ -2992,8 +2986,9 @@ export function startApp(root: HTMLElement): () => void {
             back: nativeBack.bind(() => leaveTo(stage.origin), busy),
             cancel: () => leaveTo(stage.origin),
             connect: () => {
-              setState({ screen: pairScreen(stage, true), banner: undefined });
-              void connectHub(stage);
+              const trying = { ...stage, notice: undefined };
+              setState({ screen: pairScreen(trying, true), banner: undefined });
+              void connectHub(trying);
             },
           },
         );
@@ -3188,10 +3183,7 @@ export function startApp(root: HTMLElement): () => void {
     const screen = state.screen;
     setState({
       screen: screen.kind === "pair" ? { ...screen, busy: false } : screen,
-      banner:
-        isCommandError(error) && error.code === "pairing_not_a_code"
-          ? `${t("pairing.error.notCode")} (${error.code})`
-          : describeError(error),
+      banner: describePairingError(error),
     });
   }
 
@@ -3207,6 +3199,9 @@ export function startApp(root: HTMLElement): () => void {
    * not a sentence.
    */
   async function connectHub(stage: Extract<PairStage, { kind: "confirm" }>): Promise<void> {
+    // The person can leave while it connects. What it answers then must not
+    // move the screen they are on, or land on another computer's.
+    const waiting = () => state.screen.kind === "pair" && state.screen.stage === stage;
     try {
       const probe = await ipc.hubProbe(stage.scanned, stage.deviceLabel);
       await refresh();
@@ -3220,8 +3215,8 @@ export function startApp(root: HTMLElement): () => void {
         // the outcome instead of drawing a row that does not exist.
         setState({
           hubs,
-          screen: pairScreen({ ...stage }),
-          banner: t("{box}에 {device}(으)로 연결했습니다 · 세션 {count}개", {
+          screen: waiting() ? pairScreen({ ...stage }) : state.screen,
+          banner: t("{box}에 연결했습니다 · 이 기기: {device} · 세션 {count}개", {
             box: probe.box_label,
             device: probe.device_label,
             count: probe.sessions.length,
@@ -3232,20 +3227,20 @@ export function startApp(root: HTMLElement): () => void {
       setState({
         hubs,
         hubLayouts: rememberLayout(hub.id, probe),
-        hubSessions: rememberSessions(hub, probe),
-        screen: { kind: "home" },
-        banner: probe.direct_pairing_error
-          ? describeError(probe.direct_pairing_error)
-          : probe.direct_pairing && probe.direct_pairing.refused.length > 0
-            ? t("이 기기가 쓸 수 없는 서버 {count}대", {
-                count: probe.direct_pairing.refused.length,
-              })
-            : undefined,
+        // An unread list is not an empty one; the census below reads it.
+        hubSessions: probe.list_error ? state.hubSessions : rememberSessions(hub, probe),
+        screen: waiting() ? { kind: "home" } : state.screen,
       });
       syncPush();
       void census();
+      // After the census, which starts by clearing the last notice.
+      const notice = pairedNotice(probe);
+      if (notice?.tone === "neutral") report(notice);
+      else setState({ banner: notice });
     } catch (error) {
-      failPairing(error);
+      const notice = describePairingError(error);
+      if (waiting()) setState({ screen: pairScreen({ ...stage, notice }) });
+      else if (state.screen.kind !== "pair") setState({ banner: notice });
     }
   }
 
@@ -3570,6 +3565,7 @@ export function startApp(root: HTMLElement): () => void {
       hubs: [],
       hubLayouts: {},
       hubSessions: {},
+      hubErrors: {},
       servers: [],
       serverListings: {},
       reports: undefined,

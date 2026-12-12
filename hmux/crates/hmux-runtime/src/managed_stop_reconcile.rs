@@ -16,9 +16,14 @@ pub(crate) fn reconcile_at(
         managed_stop_intent::ManagedStopIntent::Checkpointed { receipt, intent } => {
             finalize_checkpointed_managed_stop(discovery_root, receipt, intent)
         }
-        managed_stop_intent::ManagedStopIntent::Refused => Err(managed_stop_refused(
-            "managed stop was previously refused before provider termination",
-        )),
+        // Nothing changed when it was refused, so no stop is pending or done:
+        // the caller sends the stop again and admission validates it anew.
+        managed_stop_intent::ManagedStopIntent::Refused => {
+            Err(ManagedStopProviderError::IntentNotFound(
+                "managed stop was refused before provider termination and changed nothing"
+                    .to_string(),
+            ))
+        }
         managed_stop_intent::ManagedStopIntent::Resume { request, intent } => {
             continue_reserved_managed_stop(discovery_root, &request, intent, false)
         }

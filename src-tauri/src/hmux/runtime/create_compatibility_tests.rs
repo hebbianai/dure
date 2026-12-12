@@ -253,7 +253,7 @@ fn native_terminal_creation_upgrades_legacy_current_before_request_bound_create(
             Duration::from_secs(3),
         )
         .unwrap();
-    create_managed_with_current_grammar(&root, &discovery, &state, app.handle());
+    create_managed_with_current_grammar(&root, &discovery, &state);
     println!(
         "legacy-current terminal create: healthy; old artifact preserved; exact session stopped"
     );
@@ -359,13 +359,10 @@ fn installed_runtime_identity_mismatch_is_not_repaired_as_a_version_upgrade() {
     assert!(!root.join("versions/new-build").exists());
 }
 
-fn create_managed_with_current_grammar<R: tauri::Runtime>(
-    root: &Path,
-    discovery: &Path,
-    cwd: &Path,
-    app: &AppHandle<R>,
-) {
+fn create_managed_with_current_grammar(root: &Path, discovery: &Path, cwd: &Path) {
     use hmux_client::{
+        AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport, AgentStateReportCausality,
+        AgentStateReportOutcome, ManagedAgentStateReporter, ManagedAttachRequest,
         ManagedCreateRequest, ManagedSessionCreator, ManagedSessionStopper, ManagedStopRequest,
         PermissionMode, ProviderStateEnvironment,
     };
@@ -406,28 +403,37 @@ fn create_managed_with_current_grammar<R: tauri::Runtime>(
         .capabilities
         .iter()
         .any(|value| value == "agent_state_report_causality_v1"));
-    let report = serde_json::from_value(serde_json::json!({
-        "sessionId": descriptor.session_id,
-        "workspaceId": descriptor.workspace_id,
-        "expectedSessionFence": {
-            "sessionId": descriptor.session_id,
-            "workspaceId": descriptor.workspace_id,
-            "runnerPrincipal": descriptor.runner_principal,
-            "runnerInstance": descriptor.runner_instance,
-            "channelEpoch": descriptor.channel_epoch,
-            "hostInstanceId": descriptor.host_instance_id,
-            "terminalEpoch": descriptor.terminal_epoch,
-        },
-        "activity": "waiting",
-        "attention": "none",
-        "turnCompleted": false,
-        "causality": {"sequence": "1"},
-    }))
-    .unwrap();
-    let applied = super::super::HmuxManager::default()
-        .report_agent_state(app, report)
-        .expect("the selected runtime must accept the app's causal startup report");
-    assert_eq!(applied.outcome, "applied");
+    // A provider adapter's causal startup report, through the selected
+    // runtime's state-report broker as the Host-side reporters send it.
+    let report = AgentStateReport {
+        progress: None,
+        identity_only: false,
+        activity: AgentRuntimeActivity::Waiting,
+        attention: AgentRuntimeAttention::None,
+        turn_completed: false,
+        turn_completion_id: None,
+        causality: Some(AgentStateReportCausality {
+            sequence: 1,
+            work_id: None,
+        }),
+        working_ttl_ms: None,
+        conversation_identity: None,
+        expected_observation: None,
+        background_work: false,
+        startup_gate: None,
+        approval_request: None,
+        turn_failure: None,
+        resolved_startup_gate: None,
+    };
+    let applied = ManagedAgentStateReporter::new(&selected.runtime, cwd)
+        .with_discovery_root(discovery)
+        .report_agent_state_for_fence(
+            ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
+            report,
+            descriptor.fence().unwrap(),
+        )
+        .expect("the selected runtime must accept a causal startup report");
+    assert_eq!(applied, AgentStateReportOutcome::Applied);
     let observer = hmux_client::LocalSessionObserver::connect_resolved(
         created.session().clone(),
         hmux_client::ObserverAttachOptions::default(),
@@ -461,7 +467,7 @@ fn create_managed_with_current_grammar<R: tauri::Runtime>(
         .with_discovery_root(discovery)
         .stop(stop)
         .unwrap();
-    println!("managed create and causal app report: applied at Host; exact session stopped");
+    println!("managed create and causal report: applied at Host; exact session stopped");
 }
 
 #[test]

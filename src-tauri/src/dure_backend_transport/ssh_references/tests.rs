@@ -75,7 +75,7 @@ fn shared_file_failures_are_rejected_before_connect() {
             }
             "oversize" => {
                 let maximum = if target == "catalog" {
-                    MAX_CATALOG_BYTES
+                    MAX_SSH_REFERENCE_CATALOG_BYTES
                 } else {
                     MAX_MATERIAL_BYTES
                 };

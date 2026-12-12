@@ -11,6 +11,7 @@ import {
 } from "./claude-runtime-artifact.mjs";
 import { connectSharedClaudeSdkHost } from "./shared-sdk-host-client.mjs";
 import { HostFrameDecoder, encodeHostFrame } from "./sdk-host-protocol.mjs";
+import { loadPinnedClaudeSdk } from "./sdk-runtime.mjs";
 import { startProductionSharedClaudeSdkHost } from "./shared-sdk-host-production.mjs";
 import { startSharedClaudeSdkHostServer } from "./shared-sdk-host-server.mjs";
 
@@ -535,12 +536,14 @@ test("a cold production host accepts its controller before a Query needs a runti
 });
 
 test("the production host imports the pinned SDK once and stays process-lazy before bind", async () => {
+	const { claudeCodeVersion: CLAUDE_CODE_VERSION, sdkVersion: SDK_VERSION } =
+		await loadPinnedClaudeSdk();
 	const boundary = createBoundary();
 	const runtimeRoot = path.join(boundary.root, "claude-runtime");
 	await installClaudeRuntimeArtifact({
-		claudeCodeVersion: "2.1.234",
+		claudeCodeVersion: CLAUDE_CODE_VERSION,
 		runtimeRoot,
-		sdkVersion: "0.3.234",
+		sdkVersion: SDK_VERSION,
 		sourceExecutable: fileURLToPath(
 			new URL("../../tests/fixtures/fake-claude-agent-sdk-cli.mjs", import.meta.url),
 		),
@@ -553,8 +556,8 @@ test("the production host imports the pinned SDK once and stays process-lazy bef
 	});
 	const { sdk, server } = production;
 	try {
-		assert.equal(sdk.sdkVersion, "0.3.234");
-		assert.equal(sdk.claudeCodeVersion, "2.1.234");
+		assert.equal(sdk.sdkVersion, SDK_VERSION);
+		assert.equal(sdk.claudeCodeVersion, CLAUDE_CODE_VERSION);
 		assert.equal(production.runtime, null);
 		assert.equal(server.host.queryCount, 0);
 		const { client, snapshot } = await connection(
@@ -567,8 +570,8 @@ test("the production host imports the pinned SDK once and stays process-lazy bef
 			cwd: boundary.root,
 			env: { HOME: boundary.root, PATH: process.env.PATH },
 		}), /process_binding_required/u);
-		assert.equal(production.runtime.sdkVersion, "0.3.234");
-		assert.equal(production.runtime.claudeCodeVersion, "2.1.234");
+		assert.equal(production.runtime.sdkVersion, SDK_VERSION);
+		assert.equal(production.runtime.claudeCodeVersion, CLAUDE_CODE_VERSION);
 		assert.deepEqual((await client.beginDrain()).affected, []);
 		await client.shutdown();
 		await server.closed;

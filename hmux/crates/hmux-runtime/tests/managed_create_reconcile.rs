@@ -49,6 +49,8 @@ use checkpointed_retry::CheckpointedRetryFixture;
 mod exact_close;
 #[path = "managed_create_reconcile/prepared_request.rs"]
 mod prepared_request;
+#[path = "managed_create_reconcile/refused_source_stop.rs"]
+mod refused_source_stop;
 #[path = "managed_create_reconcile/replacement_recovery.rs"]
 mod replacement_recovery;
 #[path = "managed_create_reconcile/replacement_target_exit.rs"]

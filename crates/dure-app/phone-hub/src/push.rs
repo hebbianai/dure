@@ -1,0 +1,989 @@
+//! Paired-device delivery. The notification service alone owns APNs credentials
+//! and deduplication; the existing registry owns consent and token replacement.
+//!
+//! Which service is the host's to say: a hub is given a [`PushService`], and
+//! decides here what to sign, whom to send to and what an answer means.
+
+mod https;
+
+use super::devices::DeviceRegistry;
+use super::identity;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use dure_hub_protocol::push::{
+    PushApproval, PushId, PushKind, PushReply, PushSubscription, PushSubscriptionResult,
+};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use url::Url;
+
+/// Names the push service's send URL in a host's environment, as
+/// `https://<service>/v1/send`. Registration goes to `register` beside it.
+pub const ENDPOINT_ENV: &str = "DURE_PUSH_ENDPOINT";
+
+/// Names, in a debug build only, a file that takes each signed request in
+/// place of the push service, answered as taken. Native QA reads it where a
+/// test service's certificate cannot be trusted without changing the
+/// computer's own trust store (#1246 S3 design 11).
+pub const RECORD_ENV: &str = "DURE_QA_PUSH_RECORD";
+
+/// The endpoint a recording service is reached at: never dialed.
+const RECORDED_ENDPOINT: &str = "https://push.qa.invalid/v1/send";
+
+const SIGNING_CONTEXT: &[u8] = b"dure-push-request-v1\0";
+static SEND_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+/// The signed event is identifiers only: what the agent asked or said stays
+/// on this computer, which the phone asks over its paired channel.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PushEvent {
+    kind: PushKind,
+    event_id: String,
+    /// The agent a tap on the alert opens on the phone.
+    #[serde(
+        default,
+        deserialize_with = "opaque",
+        skip_serializing_if = "Option::is_none"
+    )]
+    session_id: Option<PushId>,
+    /// The pending approval Allow once and Deny on the alert answer. Only
+    /// beside an `approval` event whose request the phone can answer.
+    #[serde(
+        default,
+        deserialize_with = "opaque",
+        skip_serializing_if = "Option::is_none"
+    )]
+    approval: Option<PushApproval>,
+    /// The process a text reply on a finished turn's alert reaches. Only
+    /// beside a `done` event of an agent whose prompts this desktop serves.
+    #[serde(
+        default,
+        deserialize_with = "opaque",
+        skip_serializing_if = "Option::is_none"
+    )]
+    reply: Option<PushReply>,
+}
+
+impl PushEvent {
+    /// The alert `event_id` of `kind`, about the agent `session_id`.
+    pub(crate) fn new(
+        kind: PushKind,
+        event_id: String,
+        session_id: Option<PushId>,
+        approval: Option<PushApproval>,
+        reply: Option<PushReply>,
+    ) -> Self {
+        Self {
+            kind,
+            event_id,
+            session_id,
+            approval,
+            reply,
+        }
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> PushKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub fn event_id(&self) -> &str {
+        &self.event_id
+    }
+
+    #[must_use]
+    pub fn session_id(&self) -> Option<&PushId> {
+        self.session_id.as_ref()
+    }
+
+    #[must_use]
+    pub fn approval(&self) -> Option<&PushApproval> {
+        self.approval.as_ref()
+    }
+
+    #[must_use]
+    pub fn reply(&self) -> Option<&PushReply> {
+        self.reply.as_ref()
+    }
+
+    /// Keeps each answer the alert offers only where the phone can give it:
+    /// an approval on an approval event, a reply on a finished turn of an
+    /// Hmux-managed agent whose prompts this desktop serves (`provider`).
+    fn offer_only_answerable(&mut self, provider: Option<&str>) {
+        if self.session_id.is_none() || self.kind != PushKind::Approval {
+            self.approval = None;
+        }
+        let serves = provider.is_some_and(|provider| {
+            dure_hub_conversation::serves_conversation(
+                &hmux_client::SessionClass::Managed,
+                provider,
+            )
+        });
+        if self.session_id.is_none() || self.kind != PushKind::Done || !serves {
+            self.reply = None;
+        }
+    }
+}
+
+/// An identifier outside the opaque alphabet is dropped at this boundary: the
+/// alert still goes, without the tap target or actions it would have named.
+fn opaque<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(deserializer)?
+        .and_then(|value| serde_json::from_value(value).ok()))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PushMessage<'a> {
+    version: u8,
+    operation: &'static str,
+    issued_at: u64,
+    event: Option<&'a PushEvent>,
+    subscription: &'a PushSubscription,
+}
+
+/// One request signed by this hub's certificate, as the service reads it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignedRequest {
+    certificate: String,
+    message: String,
+    signature: String,
+}
+
+/// The service did not answer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Unreachable;
+
+/// What the service answered: the status, and when it asked to be tried
+/// again, if it did (`Retry-After`, in seconds).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Answer {
+    pub status: u16,
+    pub retry_after: Option<Duration>,
+}
+
+impl From<u16> for Answer {
+    fn from(status: u16) -> Self {
+        Self {
+            status,
+            retry_after: None,
+        }
+    }
+}
+
+/// The HTTP client a hub's signed requests go out through. It posts the
+/// request as JSON, follows no redirect and gives up after a timeout.
+pub trait PushHttp: Send + Sync {
+    /// Post from a thread that may block, and return the answer.
+    fn post(&self, url: &Url, request: &SignedRequest) -> Result<Answer, Unreachable>;
+}
+
+/// What became of one alert for one phone.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Delivery {
+    /// The service took it.
+    Delivered,
+    /// The service said this subscription will never deliver again, and it
+    /// was retired.
+    Retired,
+    /// Refused for good: sending the same alert again changes nothing. No
+    /// push service on this computer, or the service's 403 or 422.
+    Refused(String),
+    /// Not now. Try again, not before `retry_after` when the service said.
+    Later {
+        retry_after: Option<Duration>,
+        why: String,
+    },
+}
+
+impl Delivery {
+    /// Nothing is left to do for this phone.
+    #[must_use]
+    pub fn settled(&self) -> bool {
+        !matches!(self, Self::Later { .. })
+    }
+
+    fn of(answer: Result<Answer, Unreachable>) -> Self {
+        match answer {
+            Ok(Answer {
+                status: 200 | 202, ..
+            }) => Self::Delivered,
+            Ok(Answer { status: 410, .. }) => Self::Retired,
+            Ok(Answer {
+                status: status @ (408 | 429 | 500..),
+                retry_after,
+            }) => Self::Later {
+                retry_after,
+                why: format!("Phone notification service refused delivery ({status})"),
+            },
+            Ok(Answer { status, .. }) => Self::Refused(format!(
+                "Phone notification service refused delivery ({status})"
+            )),
+            Err(Unreachable) => Self::Later {
+                retry_after: None,
+                why: "Could not reach the phone notification service".to_string(),
+            },
+        }
+    }
+}
+
+/// The push service a hub's host configured, and the client that reaches it.
+pub struct PushService {
+    /// The service's send URL as configured ([`ENDPOINT_ENV`]). None when this
+    /// computer has no push service.
+    endpoint: Option<String>,
+    http: Arc<dyn PushHttp>,
+}
+
+impl PushService {
+    /// The service at `endpoint`, over HTTPS.
+    pub fn new(endpoint: Option<String>) -> Self {
+        Self::reached_through(endpoint, Arc::new(https::HttpsPush::default()))
+    }
+
+    /// The service at `endpoint`, through a given client.
+    pub fn reached_through(endpoint: Option<String>, http: Arc<dyn PushHttp>) -> Self {
+        Self { endpoint, http }
+    }
+
+    /// The service this host's environment names ([`ENDPOINT_ENV`]), or in a
+    /// debug build the file [`RECORD_ENV`] names.
+    #[must_use]
+    pub fn from_environment() -> Self {
+        if cfg!(debug_assertions)
+            && let Some(path) = std::env::var_os(RECORD_ENV)
+        {
+            return Self::reached_through(
+                Some(RECORDED_ENDPOINT.to_owned()),
+                Arc::new(Recorded { path: path.into() }),
+            );
+        }
+        Self::new(std::env::var(ENDPOINT_ENV).ok())
+    }
+
+    /// Whether this host was given a service it can send to. A backend reads
+    /// it from its own environment only, so one the CLI started may have none.
+    #[must_use]
+    pub fn configured(&self) -> bool {
+        self.endpoint().is_ok()
+    }
+
+    fn endpoint(&self) -> Result<Url, String> {
+        let endpoint = self
+            .endpoint
+            .as_deref()
+            .ok_or("This computer has no configured push service")?;
+        let url = Url::parse(endpoint).map_err(|_| "Invalid push service endpoint")?;
+        if url.scheme() != "https"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(
+                "The push service requires HTTPS without URL credentials or query parameters"
+                    .into(),
+            );
+        }
+        Ok(url)
+    }
+}
+
+fn sign_request(
+    certificate: &identity::HubCertificate,
+    subscription: &PushSubscription,
+    event: Option<&PushEvent>,
+    issued_at: u64,
+) -> Result<SignedRequest, String> {
+    let message = serde_json::to_vec(&PushMessage {
+        version: 1,
+        operation: if event.is_some() { "send" } else { "register" },
+        issued_at,
+        event,
+        subscription,
+    })
+    .map_err(|_| "Could not encode push request")?;
+    let rng = ring::rand::SystemRandom::new();
+    let key = ring::signature::EcdsaKeyPair::from_pkcs8(
+        &ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING,
+        &certificate.private_key_der,
+        &rng,
+    )
+    .map_err(|_| "Could not load the Hub signing identity")?;
+    let signed = [SIGNING_CONTEXT, message.as_slice()].concat();
+    let signature = key
+        .sign(&rng, &signed)
+        .map_err(|_| "Could not sign push request")?;
+    Ok(SignedRequest {
+        certificate: STANDARD.encode(&certificate.der),
+        message: STANDARD.encode(message),
+        signature: STANDARD.encode(signature.as_ref()),
+    })
+}
+
+/// Answer a phone that replaced its own subscription: saved, or why not. A
+/// hub given no push service saves it and says this computer has none.
+pub(super) fn answer_subscription(
+    registry: &DeviceRegistry,
+    push: Option<&PushService>,
+    token: &str,
+    subscription: Option<PushSubscription>,
+) -> PushSubscriptionResult {
+    match update_subscription(registry, token, subscription, |subscription| {
+        check_registration(registry, push, subscription)
+    }) {
+        Ok(()) => PushSubscriptionResult::Saved,
+        Err(detail) => PushSubscriptionResult::Refused { detail },
+    }
+}
+
+/// Report delivery readiness separately from the device's latest consent.
+/// A provider outage must never retain an older, more permissive preference.
+fn update_subscription(
+    registry: &DeviceRegistry,
+    token: &str,
+    subscription: Option<PushSubscription>,
+    check: impl FnOnce(&PushSubscription) -> Result<(), String>,
+) -> Result<(), String> {
+    registry
+        .set_push(token, subscription.clone())
+        .map_err(|e| e.to_string())?;
+    subscription.as_ref().map_or(Ok(()), check)
+}
+
+fn check_registration(
+    registry: &DeviceRegistry,
+    push: Option<&PushService>,
+    subscription: &PushSubscription,
+) -> Result<(), String> {
+    let push = push.ok_or("This computer has no configured push service")?;
+    let url = push
+        .endpoint()?
+        .join("register")
+        .map_err(|_| "Invalid push registration endpoint")?;
+    let certificate = identity::load_certificate(registry.root()).map_err(|e| e.to_string())?;
+    let issued_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "Could not read the notification clock")?
+        .as_secs();
+    let request = sign_request(&certificate, subscription, None, issued_at)?;
+    match push.http.post(&url, &request) {
+        Ok(Answer { status: 200, .. }) => Ok(()),
+        Ok(Answer { status, .. }) => Err(format!("Push service refused registration ({status})")),
+        Err(Unreachable) => Err("Could not reach the push service. Push is not ready.".into()),
+    }
+}
+
+/// Send one agent's alert to every paired phone whose alerts accept its
+/// kind, signed by this hub's certificate, and retire a subscription the
+/// push service says will never deliver again. Fails when one phone was not
+/// sent it.
+pub async fn send_agent_notification(
+    registry: Arc<DeviceRegistry>,
+    push: Arc<PushService>,
+    event: PushEvent,
+    provider: Option<&str>,
+) -> Result<(), String> {
+    deliver_alert(registry, push, event, provider, None)
+        .await?
+        .into_iter()
+        .find_map(|(_, delivery)| match delivery {
+            Delivery::Refused(why) | Delivery::Later { why, .. } => Some(why),
+            Delivery::Delivered | Delivery::Retired => None,
+        })
+        .map_or(Ok(()), Err)
+}
+
+/// Send one agent's alert to the paired phones whose alerts accept its kind,
+/// only to those named in `only` when it is given, and say what became of it
+/// for each phone it was sent to, by device id.
+///
+/// A phone revoked, or whose subscription changed, before its turn is
+/// skipped. A subscription the service retires is removed.
+pub async fn deliver_alert(
+    registry: Arc<DeviceRegistry>,
+    push: Arc<PushService>,
+    mut event: PushEvent,
+    provider: Option<&str>,
+    only: Option<HashSet<String>>,
+) -> Result<Vec<(String, Delivery)>, String> {
+    if event.event_id.is_empty() || event.event_id.len() > 512 {
+        return Err("Invalid notification event identity".into());
+    }
+    event.offer_only_answerable(provider);
+    let recipients: Vec<_> = registry
+        .load()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|device| {
+            device.push.as_ref().is_some_and(|s| s.accepts(event.kind))
+                && only
+                    .as_ref()
+                    .is_none_or(|only| only.contains(&device.device_id))
+        })
+        .collect();
+    if recipients.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Distinct simultaneous episodes wait for transport capacity; capacity
+    // never acts as a time throttle that silently drops their event IDs.
+    let slot = SEND_SLOTS
+        .acquire()
+        .await
+        .map_err(|_| "Phone notification delivery stopped")?;
+    tokio::task::spawn_blocking(move || {
+        // Held by the send itself, which goes on if its caller stops waiting.
+        let _slot = slot;
+        deliver(&registry, &push, &event, recipients)
+    })
+    .await
+    .map_err(|_| "Phone notification delivery stopped")?
+}
+
+fn deliver(
+    registry: &DeviceRegistry,
+    push: &PushService,
+    event: &PushEvent,
+    recipients: Vec<identity::DeviceToken>,
+) -> Result<Vec<(String, Delivery)>, String> {
+    let url = match push.endpoint() {
+        Ok(url) => url,
+        // Nothing reaches a phone until this host is given a service.
+        Err(why) => {
+            return Ok(recipients
+                .into_iter()
+                .map(|device| (device.device_id, Delivery::Refused(why.clone())))
+                .collect());
+        }
+    };
+    // A phone to send to was paired with this identity: one that is missing
+    // now is reported, never replaced by a new one no phone pins.
+    let certificate =
+        identity::load_certificate(registry.root()).map_err(|error| error.to_string())?;
+    let mut outcome = Vec::new();
+    for device in recipients {
+        let Some(subscription) = device.push.filter(|s| s.accepts(event.kind)) else {
+            continue;
+        };
+        // A queued send cannot outlive revocation or a newer preference/token.
+        let current = registry.load().map_err(|error| error.to_string())?;
+        if !current
+            .iter()
+            .any(|d| d.device_id == device.device_id && d.push.as_ref() == Some(&subscription))
+        {
+            continue;
+        }
+        let issued_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "Could not read the notification clock")?
+            .as_secs();
+        let request = sign_request(&certificate, &subscription, Some(event), issued_at)?;
+        let delivery = Delivery::of(push.http.post(&url, &request));
+        if delivery == Delivery::Retired {
+            registry
+                .retire_push(&device.device_id, &subscription)
+                .map_err(|error| error.to_string())?;
+        }
+        outcome.push((device.device_id, delivery));
+    }
+    Ok(outcome)
+}
+
+/// Signed requests appended to a file, one JSON line each, with the path
+/// they were posted to ([`RECORD_ENV`]).
+struct Recorded {
+    path: std::path::PathBuf,
+}
+
+impl Recorded {
+    /// The file, this user's alone: each line holds a phone's push token and a
+    /// request the service would take. A link, or a file others can open, is
+    /// refused.
+    fn open(&self) -> std::io::Result<std::fs::File> {
+        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&self.path)?;
+        let found = file.metadata()?;
+        if !found.is_file() || found.mode() & 0o077 != 0 {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(file)
+    }
+}
+
+impl PushHttp for Recorded {
+    fn post(&self, url: &Url, request: &SignedRequest) -> Result<Answer, Unreachable> {
+        use std::io::Write as _;
+        let mut line = serde_json::json!({ "path": url.path(), "request": request }).to_string();
+        line.push('\n');
+        self.open()
+            .and_then(|mut file| file.write_all(line.as_bytes()))
+            .map_err(|_| Unreachable)?;
+        Ok(Answer::from(200))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dure_hub_protocol::push::{ApnsEnvironment, PushLanguage, PushPreference};
+    use std::{
+        io::Write as _,
+        process::{Command, Stdio},
+        time::Duration,
+    };
+
+    pub(super) fn subscription(token: &str) -> PushSubscription {
+        PushSubscription {
+            token: token.to_string().try_into().unwrap(),
+            environment: ApnsEnvironment::Sandbox,
+            preference: PushPreference::All,
+            language: PushLanguage::Ko,
+        }
+    }
+
+    #[test]
+    fn native_hub_signature_reaches_apns_without_a_mobile_attachment() {
+        let root = tempfile::tempdir().unwrap();
+        let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+        let subscription = subscription(&"ab".repeat(32));
+        let event = PushEvent {
+            kind: PushKind::Approval,
+            event_id: "host:session:approval:1".into(),
+            session_id: Some("managed_0123456789abcdef".to_string().try_into().unwrap()),
+            approval: Some(PushApproval {
+                attention_id: "attention-3".to_string().try_into().unwrap(),
+                terminal_epoch: "7".to_string().try_into().unwrap(),
+            }),
+            reply: None,
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let requests = [
+            sign_request(&certificate, &subscription, None, now).unwrap(),
+            sign_request(&certificate, &subscription, Some(&event), now).unwrap(),
+        ];
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../mobile/push-service/verify-native.mjs");
+        let mut child = Command::new("node")
+            .arg(script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(&requests).unwrap())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("APNs alert: passed"));
+    }
+
+    /// In place of the service, each signed request is one line of the file,
+    /// with the path it was posted to, answered as taken (`RECORD_ENV`).
+    #[test]
+    fn a_recording_service_appends_each_signed_request_as_taken() {
+        let root = tempfile::tempdir().unwrap();
+        let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+        let request = sign_request(&certificate, &subscription(&"ab".repeat(32)), None, 1).unwrap();
+        let path = root.path().join("pushes.jsonl");
+        let recorded = Recorded { path: path.clone() };
+        let send = Url::parse(RECORDED_ENDPOINT).unwrap();
+        let register = send.join("register").unwrap();
+        assert_eq!(recorded.post(&register, &request), Ok(Answer::from(200)));
+        assert_eq!(recorded.post(&send, &request), Ok(Answer::from(200)));
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let line = |path: &str| {
+            serde_json::json!({
+                "path": path,
+                "request": serde_json::to_value(&request).unwrap(),
+            })
+        };
+        assert_eq!(lines, [line("/v1/register"), line("/v1/send")]);
+        let service = PushService::reached_through(
+            Some(RECORDED_ENDPOINT.to_owned()),
+            Arc::new(Recorded { path }),
+        );
+        assert!(service.configured());
+    }
+
+    /// What it records could be sent by whoever reads it: the file is this
+    /// user's alone, and neither a link nor a file others can read takes it.
+    #[test]
+    fn a_recording_service_writes_only_to_a_file_of_this_user_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+        let request = sign_request(&certificate, &subscription(&"ab".repeat(32)), None, 1).unwrap();
+        let send = Url::parse(RECORDED_ENDPOINT).unwrap();
+        let record = |name: &str| {
+            let path = root.path().join(name);
+            Recorded { path }.post(&send, &request)
+        };
+        let mode = |name: &str| {
+            let found = std::fs::metadata(root.path().join(name)).unwrap();
+            found.permissions().mode() & 0o777
+        };
+        assert_eq!(record("new"), Ok(Answer::from(200)));
+        assert_eq!(mode("new"), 0o600);
+
+        std::os::unix::fs::symlink(root.path().join("new"), root.path().join("link")).unwrap();
+        let before = std::fs::read(root.path().join("new")).unwrap();
+        assert_eq!(record("link"), Err(Unreachable));
+        assert_eq!(std::fs::read(root.path().join("new")).unwrap(), before);
+
+        std::fs::write(root.path().join("shared"), "").unwrap();
+        let shared = std::fs::Permissions::from_mode(0o644);
+        std::fs::set_permissions(root.path().join("shared"), shared).unwrap();
+        assert_eq!(record("shared"), Err(Unreachable));
+        assert_eq!(std::fs::read(root.path().join("shared")).unwrap(), b"");
+    }
+
+    #[test]
+    fn the_signed_relay_event_names_the_agent_by_identifier_only() {
+        let event = |session: &str| -> PushEvent {
+            serde_json::from_value(serde_json::json!({
+                "kind": "approval",
+                "eventId": "hmux:pane-1:7:attention:3",
+                "sessionId": session,
+                "approval": { "attentionId": "attention-3", "terminalEpoch": "7" },
+            }))
+            .unwrap()
+        };
+        // A path or a title is no identifier: dropped, and the alert still goes.
+        for unusable in ["/Users/me/project", "Fix the build", ""] {
+            assert!(event(unusable).session_id.is_none());
+        }
+        let approval = |attention: &str| -> Option<PushApproval> {
+            serde_json::from_value::<PushEvent>(serde_json::json!({
+                "kind": "approval",
+                "eventId": "e",
+                "approval": { "attentionId": attention, "terminalEpoch": "7" },
+            }))
+            .unwrap()
+            .approval
+        };
+        assert!(approval("attention 3").is_none());
+        assert!(approval("attention-3").is_some());
+        let root = tempfile::tempdir().unwrap();
+        let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+        let signed = sign_request(
+            &certificate,
+            &subscription(&"ab".repeat(32)),
+            Some(&event("managed_0123456789abcdef")),
+            1,
+        )
+        .unwrap();
+        let message: serde_json::Value =
+            serde_json::from_slice(&STANDARD.decode(signed.message).unwrap()).unwrap();
+        assert_eq!(
+            message["event"],
+            serde_json::json!({
+                "kind": "approval",
+                "eventId": "hmux:pane-1:7:attention:3",
+                "sessionId": "managed_0123456789abcdef",
+                "approval": { "attentionId": "attention-3", "terminalEpoch": "7" },
+            })
+        );
+        let mut fields: Vec<_> = message.as_object().unwrap().keys().cloned().collect();
+        fields.sort();
+        assert_eq!(
+            fields,
+            ["event", "issuedAt", "operation", "subscription", "version"]
+        );
+    }
+
+    #[test]
+    fn an_alert_offers_a_reply_only_on_a_finished_turn_whose_prompts_this_desktop_serves() {
+        let event = |kind: &str| -> PushEvent {
+            serde_json::from_value(serde_json::json!({
+                "kind": kind,
+                "eventId": "hmux:pane-1:7:turn:4",
+                "sessionId": "managed_1",
+                "reply": { "terminalEpoch": "7" },
+                "approval": { "attentionId": "attention-3", "terminalEpoch": "7" },
+            }))
+            .unwrap()
+        };
+        let offered = |kind: &str, provider: Option<&str>| {
+            let mut event = event(kind);
+            event.offer_only_answerable(provider);
+            (event.reply.is_some(), event.approval.is_some())
+        };
+        assert_eq!(offered("done", Some("claude")), (true, false));
+        assert_eq!(offered("done", Some("codex")), (true, false));
+        assert_eq!(offered("done", Some("gemini")), (false, false));
+        assert_eq!(offered("done", None), (false, false));
+        assert_eq!(offered("input", Some("claude")), (false, false));
+        assert_eq!(offered("approval", Some("claude")), (false, true));
+        let signed: serde_json::Value = {
+            let mut done = event("done");
+            done.offer_only_answerable(Some("claude"));
+            serde_json::to_value(&done).unwrap()
+        };
+        assert_eq!(
+            signed,
+            serde_json::json!({
+                "kind": "done",
+                "eventId": "hmux:pane-1:7:turn:4",
+                "sessionId": "managed_1",
+                "reply": { "terminalEpoch": "7" },
+            })
+        );
+    }
+
+    #[test]
+    fn push_consent_is_replaced_and_revocation_cannot_be_undone_by_an_old_connection() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = super::super::devices::DeviceRegistry::new(root.path());
+        let phone = registry.register("Phone".into()).unwrap();
+        let old = subscription("aaaa");
+        let current = subscription("bbbb");
+        registry.set_push(&phone.token, Some(old.clone())).unwrap();
+        registry
+            .set_push(&phone.token, Some(current.clone()))
+            .unwrap();
+        registry.retire_push(&phone.device_id, &old).unwrap();
+        assert_eq!(registry.load().unwrap()[0].push, Some(current));
+        registry.set_push(&phone.token, None).unwrap();
+        assert!(registry.load().unwrap()[0].push.is_none());
+        registry.revoke(&phone.device_id).unwrap();
+        assert!(registry.set_push(&phone.token, Some(old)).is_err());
+        assert!(registry.load().unwrap().is_empty());
+    }
+
+    #[test]
+    fn delivery_failure_cannot_retain_an_older_more_permissive_preference() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = super::super::devices::DeviceRegistry::new(root.path());
+        let phone = registry.register("Phone".into()).unwrap();
+        registry
+            .set_push(&phone.token, Some(subscription("aaaa")))
+            .unwrap();
+        let mut current = subscription("bbbb");
+        current.preference = PushPreference::Approvals;
+        assert!(
+            update_subscription(&registry, &phone.token, Some(current.clone()), |_| Err(
+                "Provider offline".into()
+            ))
+            .is_err()
+        );
+        assert_eq!(registry.load().unwrap()[0].push, Some(current.clone()));
+        update_subscription(&registry, &phone.token, Some(current), |_| {
+            registry.revoke(&phone.device_id).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert!(registry.load().unwrap().is_empty());
+    }
+
+    #[test]
+    fn push_updates_leave_an_open_registry_reader_on_a_complete_snapshot() {
+        use std::io::Read as _;
+        let root = tempfile::tempdir().unwrap();
+        let registry = super::super::devices::DeviceRegistry::new(root.path());
+        let phone = registry.register("Phone".into()).unwrap();
+        let path = root.path().join("hub-devices.json");
+        let before = std::fs::read(&path).unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+        registry
+            .set_push(&phone.token, Some(subscription("aaaa")))
+            .unwrap();
+        let mut observed = Vec::new();
+        reader.read_to_end(&mut observed).unwrap();
+        assert_eq!(
+            observed, before,
+            "a reader must not observe an in-place rewrite"
+        );
+        assert!(registry.load().unwrap()[0].push.is_some());
+    }
+
+    /// A running hub with one paired phone that has alerts on, reached over
+    /// TLS as any device token.
+    struct PairedHub {
+        server: crate::server::HubServer,
+        registry: std::sync::Arc<super::super::devices::DeviceRegistry>,
+        phone: String,
+        port: u16,
+        config: std::sync::Arc<rustls::ClientConfig>,
+        _root: tempfile::TempDir,
+    }
+
+    impl PairedHub {
+        fn start() -> Self {
+            use crate::{
+                catalog::{HUB_CATALOG_VERSION, HubCatalog},
+                server::{CatalogSource, HubServer, HubServices},
+            };
+            use std::sync::Arc;
+
+            struct Catalog;
+            impl CatalogSource for Catalog {
+                fn catalog(&self) -> HubCatalog {
+                    HubCatalog {
+                        chat_sessions: Vec::new(),
+                        hub_catalog_version: HUB_CATALOG_VERSION,
+                        layout: None,
+                        push_registration: None,
+                        sessions: vec![],
+                        unreachable: vec![],
+                    }
+                }
+            }
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let root = tempfile::tempdir().unwrap();
+            let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+            let registry = Arc::new(super::super::devices::DeviceRegistry::new(root.path()));
+            let phone = registry.register("Phone".into()).unwrap().token;
+            registry
+                .set_push(&phone, Some(subscription("aaaa")))
+                .unwrap();
+            let server = HubServer::default();
+            let port = server
+                .start_with_gateway(
+                    "127.0.0.1",
+                    0,
+                    &certificate,
+                    registry.clone(),
+                    HubServices::catalog_only(Arc::new(Catalog)),
+                )
+                .unwrap()
+                .port
+                .unwrap();
+            let mut roots = rustls::RootCertStore::empty();
+            roots
+                .add(rustls::pki_types::CertificateDer::from(certificate.der))
+                .unwrap();
+            let config = Arc::new(
+                rustls::ClientConfig::builder()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth(),
+            );
+            Self {
+                server,
+                registry,
+                phone,
+                port,
+                config,
+                _root: root,
+            }
+        }
+
+        /// Connects and greets the hub with `request` as `token`.
+        fn ask(
+            &self,
+            token: &str,
+            request: dure_hub_protocol::hello::HubRequest,
+        ) -> rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream> {
+            let socket = std::net::TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut tls = rustls::StreamOwned::new(
+                rustls::ClientConnection::new(
+                    self.config.clone(),
+                    "hebbian-hub.local".try_into().unwrap(),
+                )
+                .unwrap(),
+                socket,
+            );
+            tls.write_all(&dure_hub_protocol::hello::encode_hello_for(token, request).unwrap())
+                .unwrap();
+            tls.flush().unwrap();
+            tls
+        }
+
+        fn stored(&self) -> Option<PushSubscription> {
+            self.registry.load().unwrap()[0].push.clone()
+        }
+    }
+
+    impl Drop for PairedHub {
+        fn drop(&mut self) {
+            self.server.stop();
+        }
+    }
+
+    #[test]
+    fn paired_tls_off_removes_consent_even_without_a_push_service() {
+        use dure_hub_protocol::{
+            frame, hello,
+            push::{MAX_RESULT_BYTES, PushSubscriptionResult},
+        };
+
+        let hub = PairedHub::start();
+        // An unpaired peer cannot remove or replace another device's consent.
+        let mut unpaired = hub.ask(
+            "unregistered-token",
+            hello::HubRequest::UpdatePushSubscriptionV1 { subscription: None },
+        );
+        assert!(hello::read_ack(&mut unpaired).is_err());
+        assert!(hub.stored().is_some());
+
+        let mut paired = hub.ask(
+            &hub.phone,
+            hello::HubRequest::UpdatePushSubscriptionV1 { subscription: None },
+        );
+        hello::read_ack(&mut paired).unwrap();
+        let result: PushSubscriptionResult = frame::read(&mut paired, MAX_RESULT_BYTES).unwrap();
+        assert_eq!(result, PushSubscriptionResult::Saved);
+        assert!(hub.stored().is_none());
+    }
+
+    /// This desktop does not advertise `push_registration` yet (#660), so a
+    /// V2 registration gets what a desktop that predates it gives: the ack,
+    /// then nothing. Consent stays as it was, and the request is never read
+    /// as a catalog request.
+    #[test]
+    fn a_v2_registration_is_acknowledged_then_closed_without_touching_consent() {
+        use dure_hub_protocol::{
+            hello,
+            push::{PushGrant, PushRegistration},
+        };
+        use std::io::Read as _;
+
+        let hub = PairedHub::start();
+        let registration = PushRegistration {
+            subscription: subscription("bbbb"),
+            grant: PushGrant::new(vec![0x04; 65], b"{}".to_vec(), vec![1; 72]).unwrap(),
+        };
+        for registration in [Some(registration), None] {
+            let mut paired = hub.ask(
+                &hub.phone,
+                hello::HubRequest::UpdatePushSubscriptionV2 { registration },
+            );
+            hello::read_ack(&mut paired).unwrap();
+            let mut rest = Vec::new();
+            let _ = paired.read_to_end(&mut rest);
+            assert!(rest.is_empty(), "{} bytes followed the ack", rest.len());
+            assert_eq!(hub.stored(), Some(subscription("aaaa")));
+        }
+    }
+}

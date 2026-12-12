@@ -87,10 +87,6 @@ export function agentRuntimeTransitionStatePatch(
 					state.sessionActivity,
 					retiredSessionId,
 				),
-				sessionAgentPin: omitSessionRecord(
-					state.sessionAgentPin,
-					retiredSessionId,
-				),
 			}
 		: {};
 	if (transition.interactionProfile !== "native_cli") {

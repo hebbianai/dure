@@ -12,6 +12,7 @@ import {
   GitFork,
   History,
   Info,
+  MessagesSquare,
   PanelsTopLeft,
   PencilLine,
   Pin,
@@ -33,6 +34,7 @@ import type {
   PaneActionMenuGroup,
   PaneActionMenuSection,
 } from "@/components/workspace/PaneActionMenu";
+import type { PaneMaximizeToggle } from "@/components/workspace/PaneMaximizeButton";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import {
@@ -80,6 +82,7 @@ export function buildPaneActionMenuSections({
   basicInterface = false,
   changePermissionMode,
   closePane,
+  conversationPeers = [],
   conversionBusy,
   conversionTarget,
   convertSession,
@@ -109,6 +112,7 @@ export function buildPaneActionMenuSections({
   recentSshHostId,
   rehostToCurrentBuild,
   removableWorktree,
+  reviewConversation,
   splitPane,
   splitSshPane,
   splitTerminalPane,
@@ -117,6 +121,7 @@ export function buildPaneActionMenuSections({
   switchToAgent,
   togglePin,
   deleteAgent,
+  maximize,
 }: {
   agent: Agent | undefined;
   /** 기본 모드 간소화(2026-08-31): 오케스트레이션·멀티윈도우·플러밍 항목을
@@ -126,6 +131,8 @@ export function buildPaneActionMenuSections({
   basicInterface?: boolean;
   changePermissionMode?: () => void;
   closePane: () => void;
+  /** Other running Agents that hold this pane's conversation. */
+  conversationPeers?: readonly Agent[];
   conversionBusy: boolean;
   conversionTarget: "managed" | "standalone" | undefined;
   convertSession: () => void;
@@ -156,6 +163,8 @@ export function buildPaneActionMenuSections({
   recentSshHostId: string | undefined;
   rehostToCurrentBuild: () => void;
   removableWorktree: boolean;
+  /** Opens the pane's conversation choice. */
+  reviewConversation?: () => void;
   /** 이 pane이 실행 중인 곳을 그대로 이어받아 분할한다. */
   splitPane: (direction: "right" | "below") => void;
   splitSshPane: (direction: "right" | "below", host: SshHostConfig) => void;
@@ -166,6 +175,8 @@ export function buildPaneActionMenuSections({
   switchToAgent: (agent: Agent) => void;
   togglePin: () => void;
   deleteAgent: () => void;
+  /** The pane's Maximize / Restore toggle; grid panes only. */
+  maximize?: PaneMaximizeToggle;
 }) {
   const sections: PaneActionMenuSection[] = [];
   if (refreshConversation) {
@@ -247,7 +258,7 @@ export function buildPaneActionMenuSections({
       // 버튼을 접은 pane에서는 ⋮ 메뉴가 받아 준다(foldedIntoMenu, 승연
       // 2026-09-13: 헤더에서 안 보이는 아이콘은 더보기로).
       hiddenOn: "dropdown",
-      foldedIntoMenu: true,
+      foldedIntoMenu: "split",
       items: [
         {
           id: "split-right",
@@ -345,14 +356,14 @@ export function buildPaneActionMenuSections({
       onSelect: () => copyIdentifier(panelId),
     });
   }
-  if (!basicInterface || pinned) {
-    paneActions.push({
-      id: "pin",
-      label: pinned ? t("workspace.paneMenu.unpin") : t("workspace.paneMenu.pin"),
-      icon: pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />,
-      onSelect: togglePin,
-    });
-  }
+  const pinItem = {
+    id: "pin",
+    label: pinned ? t("workspace.paneMenu.unpin") : t("workspace.paneMenu.pin"),
+    icon: pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />,
+    onSelect: togglePin,
+  };
+  const pinIsPaneAction = !basicInterface || pinned;
+  if (pinIsPaneAction) paneActions.push(pinItem);
   if (agent) {
     const muted = agentNotificationsMuted(agent);
     paneActions.push({
@@ -382,6 +393,44 @@ export function buildPaneActionMenuSections({
       icon: <History />,
       deferUntilClosed: true,
       onSelect: history,
+    });
+  }
+  if (reviewConversation && conversationPeers.length > 0) {
+    paneActions.push({
+      id: "review-conversation",
+      label: t("sessions.duplicates.review"),
+      detail: t("sessions.duplicates.runningIn", {
+        names: conversationPeers.map(agentDisplayName).join(", "),
+      }),
+      icon: <MessagesSquare />,
+      disabled: rehostBusy,
+      deferUntilClosed: true,
+      onSelect: reviewConversation,
+    });
+  }
+  // Below 260 px the header folds its pin and maximize buttons, and this
+  // section carries them (owner review #1302). Pin rides along only where it
+  // is no pane action already: basic mode keeps pin out of the menu itself
+  // (2026-08-31) but still shows the header button.
+  const narrowActions: PaneActionMenuSection["items"] = [
+    ...(maximize
+      ? [
+          {
+            id: "maximize",
+            label: maximize.label,
+            icon: maximize.icon,
+            onSelect: maximize.toggle,
+          },
+        ]
+      : []),
+    ...(pinIsPaneAction ? [] : [pinItem]),
+  ];
+  if (narrowActions.length > 0) {
+    sections.push({
+      id: "narrow",
+      hiddenOn: "context",
+      foldedIntoMenu: "narrow",
+      items: narrowActions,
     });
   }
   sections.push({ id: "pane", items: paneActions });
