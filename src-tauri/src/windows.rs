@@ -325,6 +325,7 @@ pub fn run() {
             crate::windows_hmux::hmux_structured_terminal_next,
             crate::windows_hmux::hmux_structured_terminal_detach,
             crate::windows_hmux::hmux_structured_terminal_upstream,
+            crate::windows_hmux::hmux_structured_terminal_set_background,
             crate::windows_hmux::hmux_command_input,
             crate::windows_hmux::hmux_initial_agent_prompt,
             crate::windows_hmux::hmux_standalone_terminate,

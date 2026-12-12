@@ -94,7 +94,10 @@ export function createTerminalViewportDomRenderer(): TerminalViewportDomRenderer
 		host.style.padding = "0";
 		host.style.borderRadius = "0";
 		host.style.boxShadow = "none";
+		// `clip`, so that a glyph wider than its cell cannot make the screen
+		// scroll; `hidden` stands where the engine does not know it.
 		host.style.overflow = "hidden";
+		host.style.overflow = "clip";
 		delete host.dataset.projectionRevision;
 		activeHost = host;
 		renderedAttachmentIdentity = attachmentIdentity;
@@ -429,7 +432,9 @@ function updateRowPresentation(
 	element.style.width = `${geometry.columns * geometry.cellWidth}px`;
 	element.style.height = `${geometry.rowHeight}px`;
 	element.style.lineHeight = `${geometry.rowHeight}px`;
-	element.style.overflow = "hidden";
+	// The host clips the screen. A row must not clip itself: WebKit keeps a
+	// layer for every box that does, hundreds across a window of panes, and
+	// goes over all of them each time one pane paints.
 	element.style.whiteSpace = "pre";
 	setDatasetValue(element, "logicalLineId", String(row.source.logicalLineId));
 	setDatasetValue(

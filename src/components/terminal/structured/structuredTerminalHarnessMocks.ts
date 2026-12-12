@@ -12,6 +12,7 @@ export const mocks = {
 	remoteCatalog: vi.fn(),
 	remoteKnownHostTrust: vi.fn(),
 	detach: vi.fn(async (_observerId: string) => undefined),
+	setBackground: vi.fn(async (_observerId: string, _background: boolean) => undefined),
 	send: vi.fn(async (_observerId: string, _record: Uint8Array) => "record-1"),
 	measure: vi.fn(
 		(

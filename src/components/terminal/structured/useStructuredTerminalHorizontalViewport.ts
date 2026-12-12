@@ -6,7 +6,12 @@ import {
 import type { PaintedPresentation } from "./terminalCanvasPresentation";
 
 /** Scroll the presentation, keeping pointer, selection and IME coordinates
- * relative to the same full-width content element. */
+ * relative to the same full-width content element.
+ *
+ * Reading or writing `scrollLeft` lays the whole window out on the spot, and
+ * every paint of every pane comes through here with its rows just rewritten.
+ * So a pane that fits touches it only after a scroll, its own or one the
+ * browser made, such as revealing the input at the right edge. */
 export function useStructuredTerminalHorizontalViewport({
 	viewportRef,
 	contentRef,
@@ -18,6 +23,12 @@ export function useStructuredTerminalHorizontalViewport({
 }) {
 	const presentationRef = useRef<PaintedPresentation | null>(null);
 	const followCursorRef = useRef(false);
+	const scrolledRef = useRef(false);
+	const showFirstColumn = useCallback((viewport: HTMLDivElement) => {
+		if (!scrolledRef.current) return;
+		scrolledRef.current = false;
+		viewport.scrollLeft = 0;
+	}, []);
 	const beginInput = useCallback(() => {
 		followCursorRef.current = true;
 	}, []);
@@ -34,7 +45,7 @@ export function useStructuredTerminalHorizontalViewport({
 				previous?.attachmentId !== presentation.attachmentId ||
 				previous?.terminalEpoch !== presentation.terminalEpoch
 			)
-				viewport.scrollLeft = 0;
+				showFirstColumn(viewport);
 			presentationRef.current = presentation;
 			const { columns, cellWidth } = presentation.paint.metrics;
 			const width = `${Math.max(presentation.width, columns * cellWidth)}px`;
@@ -45,7 +56,7 @@ export function useStructuredTerminalHorizontalViewport({
 				cellWidth,
 			);
 			if (limit === 0) {
-				if (viewport.scrollLeft !== 0) viewport.scrollLeft = 0;
+				showFirstColumn(viewport);
 				return;
 			}
 			const cursor = presentation.frame.frame.cursor;
@@ -65,7 +76,7 @@ export function useStructuredTerminalHorizontalViewport({
 			});
 			if (viewport.scrollLeft !== next) viewport.scrollLeft = next;
 		},
-		[contentRef, isFocused, viewportRef],
+		[contentRef, isFocused, showFirstColumn, viewportRef],
 	);
 	const wheel = useCallback(
 		(event: WheelEvent): boolean => {
@@ -102,6 +113,15 @@ export function useStructuredTerminalHorizontalViewport({
 		},
 		[viewportRef],
 	);
+	useLayoutEffect(() => {
+		const viewport = viewportRef.current;
+		if (!viewport) return;
+		const scrolled = () => {
+			scrolledRef.current = true;
+		};
+		viewport.addEventListener("scroll", scrolled, { passive: true });
+		return () => viewport.removeEventListener("scroll", scrolled);
+	}, [viewportRef]);
 	useLayoutEffect(() => {
 		const viewport = viewportRef.current;
 		if (!viewport) return;

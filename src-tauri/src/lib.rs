@@ -2300,6 +2300,7 @@ pub fn run() {
             hmux::structured_terminal::hmux_structured_terminal_next,
             hmux::structured_terminal::hmux_structured_terminal_detach,
             hmux::structured_terminal::hmux_structured_terminal_upstream,
+            hmux::structured_terminal::hmux_structured_terminal_set_background,
             hmux::command_input::hmux_command_input,
             hmux::command_input::hmux_initial_agent_prompt,
             hmux_standalone_create,

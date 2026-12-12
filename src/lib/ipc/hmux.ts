@@ -286,6 +286,12 @@ export const hmux = {
 			observerId,
 			record: Array.from(record),
 		}),
+	/** Paces the frames of a pane on screen while the person works in another. */
+	setStructuredTerminalBackground: (observerId: string, background: boolean) =>
+		invoke<void>("hmux_structured_terminal_set_background", {
+			observerId,
+			background,
+		}),
 	/** Appends events to the Rust-owned connection journal (`hmux_diagnostics.rs`). */
 	appendConnectionDiagnostics: (events: HmuxConnectionDiagnosticEvent[]) =>
 		invoke<void>("append_hmux_connection_diagnostics", { events }),

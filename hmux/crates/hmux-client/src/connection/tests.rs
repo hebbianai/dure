@@ -2454,6 +2454,16 @@ fn assert_delivered_event(record: ConnectionRecord) {
 }
 
 #[cfg(feature = "terminal-state-stream")]
+struct HeldUntil<F: Fn() -> Instant>(F);
+
+#[cfg(feature = "terminal-state-stream")]
+impl<F: Fn() -> Instant> crate::FrameHold for HeldUntil<F> {
+    fn due(&self) -> Instant {
+        (self.0)()
+    }
+}
+
+#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn held_delivery_releases_only_the_newest_frame_once_it_is_due() {
     let (mut surface, mut host) = agent_prompt_surface();
@@ -2462,7 +2472,7 @@ fn held_delivery_releases_only_the_newest_frame_once_it_is_due() {
     let due = std::cell::Cell::new(None);
 
     let delivered = surface
-        .read_held_delivery_record(|| {
+        .read_held_delivery_record(&HeldUntil(|| {
             // The wait for frame 2 begins here, so these arrive during it.
             for revision in 3..=5 {
                 write_viewport_revision(&mut *host.borrow_mut(), revision);
@@ -2473,7 +2483,7 @@ fn held_delivery_releases_only_the_newest_frame_once_it_is_due() {
                 "a newer frame restarted the wait"
             );
             wait_ends
-        })
+        }))
         .unwrap();
 
     assert!(
@@ -2491,13 +2501,13 @@ fn held_delivery_releases_the_newest_frame_when_the_reader_wakes_after_it_is_due
     let host = std::cell::RefCell::new(host);
 
     let delivered = surface
-        .read_held_delivery_record(|| {
+        .read_held_delivery_record(&HeldUntil(|| {
             for revision in 3..=5 {
                 write_viewport_revision(&mut *host.borrow_mut(), revision);
             }
             // The wait is over before the reader gets to any of them.
             Instant::now()
-        })
+        }))
         .unwrap();
 
     assert_eq!(delivered_viewport_title(delivered), "frame-5");
@@ -2517,7 +2527,7 @@ fn held_delivery_counts_the_wait_from_the_frame_not_from_the_read() {
     });
 
     let delivered = surface
-        .read_held_delivery_record(|| Instant::now() + hold)
+        .read_held_delivery_record(&HeldUntil(|| Instant::now() + hold))
         .unwrap();
 
     let delivered_at = Instant::now();
@@ -2538,9 +2548,15 @@ fn held_delivery_never_delays_a_record_behind_the_frame() {
         host
     });
 
-    let frame = surface.read_held_delivery_record(|| far).unwrap();
+    let frame = surface
+        .read_held_delivery_record(&HeldUntil(|| far))
+        .unwrap();
     assert_eq!(delivered_viewport_title(frame), "frame-2");
-    assert_delivered_event(surface.read_held_delivery_record(|| far).unwrap());
+    assert_delivered_event(
+        surface
+            .read_held_delivery_record(&HeldUntil(|| far))
+            .unwrap(),
+    );
     assert!(Instant::now() < far);
     drop(writer.join().unwrap());
 }
@@ -2553,19 +2569,25 @@ fn held_delivery_releases_a_due_frame_before_a_record_behind_it() {
     let host = std::cell::RefCell::new(host);
 
     let delivered = surface
-        .read_held_delivery_record(|| {
+        .read_held_delivery_record(&HeldUntil(|| {
             let host = &mut *host.borrow_mut();
             write_viewport_revision(host, 3);
             write_bell(host, 4, 3);
             // Taking this one too would drop the due frame and wait again.
             write_viewport_revision(host, 5);
             Instant::now()
-        })
+        }))
         .unwrap();
 
     assert_eq!(delivered_viewport_title(delivered), "frame-3");
-    assert_delivered_event(surface.read_held_delivery_record(Instant::now).unwrap());
-    let next = surface.read_held_delivery_record(Instant::now).unwrap();
+    assert_delivered_event(
+        surface
+            .read_held_delivery_record(&HeldUntil(Instant::now))
+            .unwrap(),
+    );
+    let next = surface
+        .read_held_delivery_record(&HeldUntil(Instant::now))
+        .unwrap();
     assert_eq!(delivered_viewport_title(next), "frame-5");
 }
 
@@ -2582,9 +2604,15 @@ fn held_delivery_hands_over_the_last_frame_before_the_stream_ends() {
     );
     host.close_write().unwrap();
 
-    let frame = surface.read_held_delivery_record(|| far).unwrap();
+    let frame = surface
+        .read_held_delivery_record(&HeldUntil(|| far))
+        .unwrap();
     assert_eq!(delivered_viewport_title(frame), "last-screen");
-    assert!(surface.read_held_delivery_record(|| far).is_err());
+    assert!(
+        surface
+            .read_held_delivery_record(&HeldUntil(|| far))
+            .is_err()
+    );
     assert!(Instant::now() < far);
 }
 
@@ -2597,7 +2625,7 @@ fn held_delivery_reads_nothing_behind_a_broken_record() {
     let far = Instant::now() + Duration::from_secs(60);
 
     let frame = surface
-        .read_held_delivery_record(|| {
+        .read_held_delivery_record(&HeldUntil(|| {
             let host = &mut *host.borrow_mut();
             let mut broken =
                 terminal_state_protocol::encode_record(3, &viewport_record_at(3, "broken"))
@@ -2607,13 +2635,50 @@ fn held_delivery_reads_nothing_behind_a_broken_record() {
             write_opaque_payload(host, &broken);
             write_viewport_revision(host, 4);
             far
-        })
+        }))
         .unwrap();
 
     assert_eq!(delivered_viewport_title(frame), "frame-2");
-    let error = surface.read_held_delivery_record(|| far).unwrap_err();
+    let error = surface
+        .read_held_delivery_record(&HeldUntil(|| far))
+        .unwrap_err();
     assert_eq!(error.code(), "hmux_terminal_state_protocol_failed");
     assert!(Instant::now() < far);
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn held_delivery_lets_the_newest_frame_go_once_somebody_looks() {
+    struct Watched {
+        due: Instant,
+        looking: std::cell::Cell<bool>,
+        host: std::cell::RefCell<PeerNotifyingEndpoint>,
+    }
+    impl crate::FrameHold for Watched {
+        fn due(&self) -> Instant {
+            self.due
+        }
+        fn is_over(&self) -> bool {
+            // The person comes during the wait, and the program draws on.
+            if self.looking.replace(true) {
+                return true;
+            }
+            write_viewport_revision(&mut *self.host.borrow_mut(), 3);
+            false
+        }
+    }
+    let (mut surface, mut host) = agent_prompt_surface();
+    write_viewport_revision(&mut host, 2);
+    let hold = Watched {
+        due: Instant::now() + Duration::from_secs(60),
+        looking: std::cell::Cell::new(false),
+        host: std::cell::RefCell::new(host),
+    };
+
+    let delivered = surface.read_held_delivery_record(&hold).unwrap();
+
+    assert!(Instant::now() < hold.due);
+    assert_eq!(delivered_viewport_title(delivered), "frame-3");
 }
 
 #[cfg(feature = "terminal-state-stream")]

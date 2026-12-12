@@ -44,7 +44,7 @@ describe("workspace performance isolated home setup", () => {
         .toEqual({ schema: 1, provider, sessionId });
     }
   });
-  test.each(["observers", "hidden_spaces"])("%s shells keep every fake TUI redrawing its working line", (phase) => {
+  test.each(["observers", "hidden_spaces", "background_panes"])("%s shells keep every fake TUI redrawing its working line", (phase) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-perf-home-"));
     roots.push(root);
     const home = path.join(root, "home");

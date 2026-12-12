@@ -12,6 +12,7 @@ import {
 import { qaRuntimeErrorMessage } from "@/lib/qa/qaRuntimeErrorProjection";
 import { getFrameBudgetScheduler } from "@/lib/scheduling/frameBudgetScheduler";
 import { schedulePostPaint } from "@/lib/scheduling/postPaint";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { terminalInputLatency } from "@/lib/terminal/interaction/terminalInputLatency";
 import {
 	terminalStableDiagnosticForPanel,
@@ -26,6 +27,7 @@ import {
 } from "@/lib/workspace/performance/workspacePerformance";
 import { summarizeWorkspacePerformance } from "@/lib/workspace/performance/workspacePerformanceReport";
 import { useStore } from "@/store";
+import { runBackgroundPaneEnergy } from "./backgroundPaneEnergy";
 import { WorkspacePerformanceCleanupError } from "./cleanupError";
 import type {
 	WorkspacePerformanceFailureEvidence,
@@ -73,6 +75,7 @@ const PRODUCT_OWNED_SURFACE_PHASES = new Set<WorkspacePerformanceQaPhase>([
 	"retention",
 	"observers",
 	"hidden_spaces",
+	"background_panes",
 ]);
 const POLL_INTERVAL_MS = 20;
 const QUIESCENCE_WINDOW_MS = 250;
@@ -117,6 +120,8 @@ export async function prepareWorkspacePerformanceQa() {
 		useStore.setState((state) =>
 			workspacePerformanceFixtureState(fixture, state.uiPrefs),
 		);
+		// A fresh window opens on the Work view, where no pane is on screen.
+		useWindowSidebarStore.getState().setTab("spaces");
 		return {
 			fixture,
 			sessions: lease.sessions,
@@ -153,17 +158,20 @@ export function startWorkspacePerformanceQa(
 	setup: Awaited<ReturnType<typeof prepareWorkspacePerformanceQa>>,
 ) {
 	setQaStatus("running", "initial");
-	const phase = workspacePerformanceQaPhaseFromLocation();
+	const energyWorkloads: Partial<
+		Record<WorkspacePerformanceQaPhase, () => Promise<void>>
+	> = {
+		observers: () => runWorkspaceObserverEnergy(setup.sessions),
+		hidden_spaces: () => runHiddenSpaceEnergy(setup.fixture),
+		background_panes: () => runBackgroundPaneEnergy(setup.fixture),
+	};
 	const workload =
-		phase === "observers"
-			? runWorkspaceObserverEnergy(setup.sessions)
-			: phase === "hidden_spaces"
-				? runHiddenSpaceEnergy(setup.fixture)
-				: runWorkspacePerformanceQa(
-						setup.fixture,
-						setup.workloadStartedAt,
-						setup.terminalSurfaces,
-					);
+		energyWorkloads[workspacePerformanceQaPhaseFromLocation()]?.() ??
+		runWorkspacePerformanceQa(
+			setup.fixture,
+			setup.workloadStartedAt,
+			setup.terminalSurfaces,
+		);
 	void workload.then(
 		() => finishWorkspacePerformanceQa(setup),
 		(error) => finishWorkspacePerformanceQa(setup, error),
