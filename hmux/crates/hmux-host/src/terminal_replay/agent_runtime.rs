@@ -1,3 +1,4 @@
+use super::line_reading::LineAnchor;
 use super::terminal_dialog::SignInConfirmation;
 use super::{
     DEFAULT_WORKING_TTL_MS, DraftText, ReportArrival, TerminalReplay, TerminalReplayError,
@@ -211,7 +212,8 @@ pub(super) enum SubmittedInput {
     /// A dialog that held the terminal's keys (`terminal_dialog_open`): one
     /// the program itself reported open (OSC 7501 `blocked`) or a provider's
     /// confirmation after its sign-in, answered by an ordinary Enter that
-    /// submits no text the Host counted, as choosing an option does. The
+    /// submits no text the Host counted, as choosing an option does, or by a
+    /// character the dialog surely took (`DialogKey::MayAnswer`). The
     /// answer may start no turn, so no provider report need follow it: the
     /// program reporting itself back at rest acknowledges it as well, and a
     /// confirmation's close does.
@@ -219,6 +221,19 @@ pub(super) enum SubmittedInput {
     /// The provider's own prompt, typed text, or anything admitted for a
     /// sender. Only a provider report proves the provider read it.
     Prompt,
+}
+
+/// A key a dialog that holds the terminal's keys surely took instead of the
+/// line (`key_the_dialog_takes`). It puts nothing into the line, so it is
+/// never a draft of the person's.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DialogKey {
+    /// One character, which may answer the dialog as a bare Enter does:
+    /// Claude Code's permission dialog takes `1` as its first option.
+    MayAnswer,
+    /// A key the Host cannot count, such as an arrow moving the selection:
+    /// it chooses within the dialog and answers nothing.
+    Chooses,
 }
 
 /// What proves that submitted input was taken up.
@@ -493,7 +508,8 @@ impl TerminalReplay {
     /// prompt again, which releases draft-guarded automation, the
     /// pending-input fact and held agent prompts alike; input the Host
     /// cannot follow holds them until the next accepted submit, or until the
-    /// screen shows the line empty (`line_reading`). Returns the
+    /// screen shows the line empty (`line_reading`). A key a dialog surely
+    /// took is no edit of the line (`key_the_dialog_takes`). Returns the
     /// projection to publish when released prompts leave it, or when the
     /// draft that holds them changed (`held_prompts.draft`).
     pub fn record_controller_draft_edit(
@@ -501,6 +517,13 @@ impl TerminalReplay {
         edit: ControllerDraftEdit,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        match self.key_the_dialog_takes(&edit, read) {
+            Some(DialogKey::MayAnswer) => {
+                return self.fold_controller_submit(SubmittedInput::DialogAnswer, None, read);
+            }
+            Some(DialogKey::Chooses) => return Ok(None),
+            None => {}
+        }
         self.apply_controller_draft_edit(edit, read);
         let released =
             self.unsubmitted_controller_draft.is_empty() && self.held_agent_prompts.release();
@@ -520,8 +543,10 @@ impl TerminalReplay {
             edit
         };
         // An uncounted key while a dialog holds the keys, read settled,
-        // chooses in that dialog (an arrow picking an option), which begins
-        // no conversation, so a fresh agent's brief keeps its one attempt.
+        // begins no conversation, so a fresh agent's brief keeps its one
+        // attempt: it chooses in that dialog (an arrow picking an option),
+        // or, after an answer nothing took up yet, may recall a line that
+        // only a later Enter, a prompt, could submit.
         if !(edit.is_uncounted()
             && read == ProgramStatusRead::Settled
             && self.terminal_dialog_open())
@@ -863,6 +888,22 @@ impl TerminalReplay {
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let submitted = self.submitted_input(write);
+        // A prompt written whole, text and Enter in one write, starts where
+        // the cursor stands.
+        let written_whole =
+            write != SubmitWrite::OrdinaryEnter && self.unsubmitted_controller_draft.is_empty();
+        let anchor = written_whole.then(|| self.line_anchor_now()).flatten();
+        self.fold_controller_submit(submitted, anchor, read)
+    }
+
+    /// Folds input that answered a dialog or submitted the line, `anchor`
+    /// being where a line written whole with its Enter started.
+    fn fold_controller_submit(
+        &mut self,
+        submitted: SubmittedInput,
+        anchor: Option<LineAnchor>,
+        read: ProgramStatusRead,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
         self.person_answered_dialog(now);
         let provider_reports_turns = self.pending_turn_completion.is_some()
@@ -883,11 +924,6 @@ impl TerminalReplay {
         {
             self.record_controller_write();
         }
-        // A prompt written whole, text and Enter in one write, starts where
-        // the cursor stands.
-        let written_whole =
-            write != SubmitWrite::OrdinaryEnter && self.unsubmitted_controller_draft.is_empty();
-        let anchor = written_whole.then(|| self.line_anchor_now()).flatten();
         self.line_view.submitted(anchor);
         // The submit bytes already crossed the PTY boundary, so the draft is
         // no longer unsubmitted even if the fallible provider fold fails, and
@@ -948,6 +984,38 @@ impl TerminalReplay {
             SubmittedInput::DialogAnswer
         } else {
             SubmittedInput::Prompt
+        }
+    }
+
+    /// What a key, folded as `edit`, does to a dialog that surely took it
+    /// instead of the line. That is so only when the Host read the program
+    /// settled before the key, so the dialog was open as far as the program
+    /// had written, and no key since it opened may have answered or
+    /// dismissed it (`dialog_awaits_its_answer`). A key the dialog took
+    /// leaves the line as it was, so a digit that picked an option is no
+    /// unsent draft once the dialog closed. Otherwise the key is the line's,
+    /// as text that may stand after a close the Host has not read yet: a
+    /// key after an answer, or text of more than one character, where the
+    /// first may have answered and the rest reached the prompt. Text the
+    /// person typed before the dialog opened stays theirs, and keys join it
+    /// as before.
+    fn key_the_dialog_takes(
+        &self,
+        edit: &ControllerDraftEdit,
+        read: ProgramStatusRead,
+    ) -> Option<DialogKey> {
+        if read != ProgramStatusRead::Settled
+            || !self.unsubmitted_controller_draft.is_empty()
+            || !self.dialog_awaits_its_answer()
+        {
+            return None;
+        }
+        match edit {
+            ControllerDraftEdit::Inserted(text) => {
+                text.single_character().map(|_| DialogKey::MayAnswer)
+            }
+            ControllerDraftEdit::InsertedUncounted => Some(DialogKey::Chooses),
+            ControllerDraftEdit::Erased(_) | ControllerDraftEdit::EditedUncounted => None,
         }
     }
 

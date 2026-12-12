@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { memberTree, subtreeStates } from "@/lib/team/memberTree";
+import { memberTree, membersShown, subtreeStates } from "@/lib/team/memberTree";
 import type { TeamAgent, TeamPrincipal } from "@/lib/team/teamModel";
 
 const person = (id: string, name: string): TeamPrincipal => ({
@@ -66,5 +66,19 @@ describe("memberTree", () => {
 			{ state: "working", count: 1 },
 			{ state: "offline", count: 1 },
 		]);
+	});
+});
+
+describe("membersShown", () => {
+	it("counts the members the list can name, more while the host has more or lists someone unknown", () => {
+		const snapshot = (members: string[], more = false) => ({
+			directory,
+			members: new Map([["c", members]]),
+			moreMembers: new Set(more ? ["c"] : []),
+		});
+		expect(membersShown(snapshot(["mina", "ray", "lead", "mina"]), "c")).toEqual({ count: 3, more: false });
+		expect(membersShown(snapshot(["mina", "ray"], true), "c")).toEqual({ count: 2, more: true });
+		expect(membersShown(snapshot(["mina", "zed"]), "c")).toEqual({ count: 1, more: true });
+		expect(membersShown(snapshot([]), "other")).toEqual({ count: 0, more: false });
 	});
 });

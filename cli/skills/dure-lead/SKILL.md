@@ -52,6 +52,17 @@ dure whoami --json                 # your own identity, when a client registered
     `dure run --lead --merge-policy review`) **or** the goal asks for a review,
     an approval or a hold before merging. When either asks for review, review
     wins.
+- Check whether the default branch has a merge queue. It does when this prints a
+  URL. Nothing merges directly there, and `gh pr merge` can fail or delete the
+  branch of a queued pull request, so use the merge queue texts in §6 and §7:
+
+```sh
+gh api graphql -f owner=OWNER -f name=REPO -f branch=BASE \
+  --jq '.data.repository.mergeQueue.url // empty' \
+  -f query='query($owner: String!, $name: String!, $branch: String!) {
+    repository(owner: $owner, name: $name) { mergeQueue(branch: $branch) { url } } }'
+```
+
 - Make sure the labels exist (`--force` makes these commands idempotent; the
   third is needed only under the review policy):
 
@@ -344,6 +355,11 @@ permission, worker stopped), merge it yourself:
 `gh pr merge PR --repo OWNER/REPO --squash --delete-branch`. Use `--admin`
 only when the repository policy allows it and the goal says so.
 
+When the default branch has a merge queue, add the pull request to the queue and
+follow it with the two commands in §7 instead. One the queue gave back is red,
+although its own checks stay green: send the worker the reason and the failed
+run as red CI (§5), and don't queue it again unchanged.
+
 Under the **review** policy, workers never merge and neither do you until a
 person approves. A pull request is approved when its checks are green and
 either GitHub reports it approved or a person added the `lead:approved` label:
@@ -432,6 +448,16 @@ merge policy from §1, below). Change nothing else.
 
 ```text
 When it is green, merge with `gh pr merge <pr> --squash --delete-branch` if the repository's rules let you; otherwise leave it open and say so.
+```
+
+`<MERGE>` under the **auto** policy when the default branch has a merge queue:
+
+```text
+When it is green, add it to <BASE>'s merge queue instead of merging it; never use `gh pr merge` or delete its branch, which closes a queued pull request:
+`gh api graphql -f id="$(gh pr view <pr> --repo <REPO> --json id --jq .id)" -f query='mutation($id: ID!) { enqueuePullRequest(input: { pullRequestId: $id }) { mergeQueueEntry { position } } }'`
+If GitHub refuses, leave it open and say why. Otherwise read it every few minutes until `state` is `MERGED`:
+`gh api graphql -f id="$(gh pr view <pr> --repo <REPO> --json id --jq .id)" -f query='query($id: ID!) { node(id: $id) { ... on PullRequest { state isInMergeQueue timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { reason beforeCommit { oid } } } } } } }'`
+`OPEN` with `isInMergeQueue` false means the queue gave it back, although its own checks stay green. `gh run list --repo <REPO> --event merge_group --commit <oid>` shows the failed run of that `beforeCommit`. Merge <BASE> into your branch, fix the cause, push and start this step again.
 ```
 
 `<MERGE>` under the **review** policy:

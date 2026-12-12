@@ -51,15 +51,19 @@ const job = (label, status, overrides = {}) => ({
 });
 const plan = (status) => job("ubuntu-24.04", status);
 const mac = (status, overrides) => job("macos-15", status, overrides);
+// The branch GitHub makes for one merge queue entry: the pull request and the
+// commit it was put on top of.
+const queueBranch = (number) => `gh-readonly-queue/main/pr-${number}-${"b".repeat(40)}`;
+const queued = (id, overrides = {}) => run(id, { event: "merge_group", head_branch: queueBranch(id), ...overrides });
 const skippedMac = mac("completed", { conclusion: "skipped", runner_name: null });
 
-function holdFor({ dispatches = [], pushes = [], jobs = {}, settled = new Set() }) {
+function holdFor({ dispatches = [], pushes = [], groups = [], jobs = {}, settled = new Set() }) {
   const listed = [];
   const read = [];
   const hold = nextHold({
     listRuns: (event) => {
       listed.push(event);
-      return { workflow_dispatch: dispatches, push: pushes }[event];
+      return { workflow_dispatch: dispatches, push: pushes, merge_group: groups }[event];
     },
     jobsOf: (candidate) => {
       read.push(candidate.id);
@@ -80,6 +84,14 @@ describe("main and release work", () => {
     expect(work("push", PUBLIC, "main")).toBe(true);
     expect(work("workflow_dispatch", PUBLIC, "main")).toBe(true);
     expect(work("workflow_dispatch", PUBLIC, "v0.2.84")).toBe(true);
+  });
+
+  it("is also the public checks of main's merge queue", () => {
+    expect(work("merge_group", PUBLIC, queueBranch(1574))).toBe(true);
+    // Only the public checks decide what the queue merges into main.
+    expect(work("merge_group", ".github/workflows/windows-desktop.yml", queueBranch(1574))).toBe(false);
+    expect(work("merge_group", PUBLIC, "gh-readonly-queue/release/v0.2/pr-1574-abc")).toBe(false);
+    expect(work("pull_request", PUBLIC, queueBranch(1574))).toBe(false);
   });
 
   it("leaves everything else to wait its turn, measurements and manual builds on main too", () => {
@@ -119,8 +131,19 @@ describe("which main and release runs pull request work yields its hosted macOS 
       pushes: [run(3, { status: "completed" })],
     });
     expect(hold).toBeNull();
-    expect(listed).toEqual(["workflow_dispatch", "push"]);
+    expect(listed).toEqual(["workflow_dispatch", "push", "merge_group"]);
     expect(read).toEqual([]);
+  });
+
+  it("holds for a merge queue run until its hosted macOS jobs have runners", () => {
+    const starting = holdFor({ groups: [queued(1574)], jobs: { 1574: [plan("in_progress")] } });
+    expect(starting.hold.run.id).toBe(1574);
+    expect(starting.hold.reason).toBe("has not started its hosted macOS jobs yet");
+    expect(starting.hold.limitMs).toBe(MAIN_WAIT_LIMIT_MS);
+    const waiting = holdFor({ groups: [queued(1574)], jobs: { 1574: [mac("in_progress"), mac("queued")] } });
+    expect(waiting.hold.reason).toBe("has hosted macOS jobs waiting for a runner");
+    const served = holdFor({ groups: [queued(1574)], jobs: { 1574: [mac("in_progress"), mac("in_progress")] } });
+    expect(served.hold).toBeNull();
   });
 
   it("holds for a main run still queued behind the one ahead of it, before it has any job", () => {
@@ -191,8 +214,8 @@ describe("which main and release runs pull request work yields its hosted macOS 
   });
 });
 
-function fakeGitHub({ remaining = 1000, dispatches = [], pushes = [], jobs = {} } = {}) {
-  const state = { remaining, dispatches, pushes, jobs, fail: null };
+function fakeGitHub({ remaining = 1000, dispatches = [], pushes = [], groups = [], jobs = {} } = {}) {
+  const state = { remaining, dispatches, pushes, groups, jobs, fail: null };
   const requested = [];
   const listing = (event) =>
     `repos/${repository}/actions/runs?event=${event}&per_page=50&exclude_pull_requests=true`;
@@ -202,6 +225,7 @@ function fakeGitHub({ remaining = 1000, dispatches = [], pushes = [], jobs = {} 
     if (route === "rate_limit") return { resources: { core: { remaining: state.remaining } } };
     if (route === listing("workflow_dispatch")) return { workflow_runs: state.dispatches };
     if (route === listing("push")) return { workflow_runs: state.pushes };
+    if (route === listing("merge_group")) return { workflow_runs: state.groups };
     const id = route.match(/^repos\/hebbianai\/dure\/actions\/runs\/(\d+)\/jobs\?filter=latest&per_page=100&page=1$/)?.[1];
     if (id && state.jobs[id]) return { total_count: state.jobs[id].length, jobs: state.jobs[id] };
     throw new Error(`unexpected route ${route}`);
@@ -233,6 +257,13 @@ describe("the first look, before a run joins the queue", () => {
     const github = fakeGitHub({ dispatches: [release(2)] });
     expect(reasonToWait({ api: github.api, repository })).toBe(
       "Release run 2 (workflow_dispatch on main) starts its hosted macOS jobs in stages and has not finished",
+    );
+  });
+
+  it("names the merge queue run that goes first", () => {
+    const github = fakeGitHub({ groups: [queued(1574)], jobs: { 1574: [plan("in_progress")] } });
+    expect(reasonToWait({ api: github.api, repository })).toBe(
+      `Public repository run 1574 (merge_group on ${queueBranch(1574)}) has not started its hosted macOS jobs yet`,
     );
   });
 
@@ -486,7 +517,7 @@ describe("hosted macOS turn wiring", () => {
 
   describe("the first job", () => {
     const script = fileURLToPath(new URL("./hosted-macos-turn.mjs", import.meta.url));
-    const caller = (file) => `${repository}/.github/workflows/${file}@refs/heads/main`;
+    const caller = (file, refName = "main") => `${repository}/.github/workflows/${file}@refs/heads/${refName}`;
     const start = (mode, environment) => {
       const directory = mkdtempSync(join(tmpdir(), "dure-macos-turn-"));
       try {
@@ -502,9 +533,9 @@ describe("hosted macOS turn wiring", () => {
       }
     };
 
-    it("lets main and release work start without any request", () => {
-      for (const [event, refName] of [["push", "main"], ["workflow_dispatch", "v0.2.84"]]) {
-        const result = start(["check"], { GITHUB_EVENT_NAME: event, GITHUB_REF_NAME: refName, GITHUB_WORKFLOW_REF: caller("public-repository.yml") });
+    it("lets main, merge queue and release work start without any request, so it never waits for itself", () => {
+      for (const [event, refName] of [["push", "main"], ["merge_group", queueBranch(1574)], ["workflow_dispatch", "v0.2.84"]]) {
+        const result = start(["check"], { GITHUB_EVENT_NAME: event, GITHUB_REF_NAME: refName, GITHUB_WORKFLOW_REF: caller("public-repository.yml", refName) });
         expect(result.status, result.stderr).toBe(0);
         expect(result.output).toBe("");
         expect(result.stdout).toBe(

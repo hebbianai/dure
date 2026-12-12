@@ -2,9 +2,9 @@ name: Hosted macOS turn
 
 # Every job on a hosted macOS runner outside the release needs a job that calls
 # this workflow. Main and release work (the release on main, and the public
-# checks on main or a release tag) passes at once; anything else waits while that
-# work still needs hosted macOS runners. scripts/hosted-macos-turn.mjs decides
-# both.
+# checks on main, its merge queue or a release tag) passes at once; anything
+# else waits while that work still needs hosted macOS runners.
+# scripts/hosted-macos-turn.mjs decides both.
 on:
   workflow_call:
 
@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -58,7 +58,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false

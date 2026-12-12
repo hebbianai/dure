@@ -28,6 +28,7 @@ export function channelsSnapshot(
 	const directory = new Map<PrincipalId, TeamPrincipal>();
 	const conversations = new Map<OrganizationId, readonly TeamListedConversation[]>();
 	const members = new Map<ConversationId, readonly PrincipalId[]>();
+	const moreMembers = new Set<ConversationId>();
 	const messages = new Map<ConversationId, readonly TeamMessage[]>();
 	const organizationMembers = new Map<OrganizationId, readonly PrincipalId[]>();
 	const unsent = new Map<ConversationId, TeamUnsent[]>();
@@ -45,6 +46,7 @@ export function channelsSnapshot(
 			})),
 		);
 		for (const [conversation, list] of held.members) members.set(conversation, list);
+		for (const conversation of held.moreMembers.keys()) moreMembers.add(conversation);
 		for (const [conversation, window] of held.timelines) messages.set(conversation, window.messages);
 		for (const [key, window] of held.threads) {
 			const [conversation] = key.split("\u0000");
@@ -66,6 +68,7 @@ export function channelsSnapshot(
 		directory,
 		conversations,
 		members,
+		moreMembers,
 		messages,
 		// Milestones are not in the contract at the people-only milestone.
 		milestones: new Map(),
@@ -193,7 +196,9 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 		tryAllAgain: (organization) => store.tryAllAgain(organization),
 		openDirectMessage: async (organization, principal) => {
 			const via = await store.sharedConversation(organization, principal);
-			if (!via) return { taken: false, notice: { reason: "not_shared" } };
+			if (via === undefined) return { taken: false, notice: { reason: "not_shared" } };
+			// A members read was refused: that is why, not that none is shared.
+			if (typeof via !== "string") return { taken: false, notice: via.refused };
 			const outcome = await store.send(organization, { do: "open_dm", with: principal, via });
 			return outcome.taken && outcome.conversation
 				? { taken: true, conversation: outcome.conversation }

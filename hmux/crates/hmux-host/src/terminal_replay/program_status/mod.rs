@@ -13,8 +13,10 @@
 //!   (`TerminalReplay::terminal_dialog_open`);
 //! - during a turn it admits a prompt only while the program says `working`;
 //! - the person's bare Enter while the program reports `blocked` answers that
-//!   dialog, and the program reporting itself at rest afterwards ends that
-//!   Enter's wait (`TerminalReplay::program_status_changed`);
+//!   dialog, as does a key the dialog surely took
+//!   (`TerminalReplay::dialog_awaits_its_answer`), and the program reporting
+//!   itself at rest afterwards ends that answer's wait
+//!   (`TerminalReplay::program_status_changed`);
 //! - a dialog the program reports open that nothing else reports is
 //!   published as a wait on the person, over the provider's state rather
 //!   than folded into it (see `terminal_dialog`);
@@ -72,11 +74,15 @@ pub(super) struct ProgramStatus {
     interrupt: Interrupt,
 }
 
-/// One dialog the program reports open: of which kind, and since when.
+/// One dialog the program reports open: of which kind, since when, and
+/// whether a key that may have answered or dismissed it reached the terminal
+/// since the program reported it, so the program may have closed it before
+/// the Host read so.
 #[derive(Clone, Copy, Debug)]
 struct OpenDialog {
     kind: Option<ProgramStatusBlockedKind>,
     since: Instant,
+    answered: bool,
 }
 
 impl Default for ProgramStatus {
@@ -214,14 +220,31 @@ impl ProgramStatus {
         self.open_dialog.map(|dialog| dialog.since)
     }
 
-    /// The person submitted or pressed Escape while the program reported a
-    /// dialog open. That may have answered it, and the program may already
-    /// show the next one under the same report, so the dialog still reported
-    /// is dated from now.
+    /// The person submitted, pressed Escape or typed a key the dialog took
+    /// as its answer while the program reported a dialog open. That may have
+    /// answered it, and the program may already show the next one under the
+    /// same report, so the dialog still reported is dated from now.
     pub(super) fn restart_dialog(&mut self, now: Instant) {
         if let Some(dialog) = &mut self.open_dialog {
             dialog.since = now;
         }
+        self.dialog_may_be_answered();
+    }
+
+    /// A key that may answer or dismiss a dialog reached the terminal: a
+    /// submit, Escape, or a key such as Ctrl+C or the Host's own answer to
+    /// an approval. No key is surely the open dialog's until the program
+    /// reports again.
+    pub(super) fn dialog_may_be_answered(&mut self) {
+        if let Some(dialog) = &mut self.open_dialog {
+            dialog.answered = true;
+        }
+    }
+
+    /// Whether the program reports a dialog open that no key may have
+    /// answered or dismissed since it reported it.
+    pub(super) fn dialog_unanswered(&self) -> bool {
+        self.open_dialog.is_some_and(|dialog| !dialog.answered)
     }
 
     /// Key input reached the terminal at `now`.
@@ -258,7 +281,11 @@ fn follow_blocked(
     let closed = open_dialog.filter(|_| kind.is_none());
     *open_dialog = kind.map(|kind| match *open_dialog {
         Some(open) if open.kind == kind => open,
-        _ => OpenDialog { kind, since: now },
+        _ => OpenDialog {
+            kind,
+            since: now,
+            answered: false,
+        },
     });
     closed
 }
@@ -491,6 +518,32 @@ mod tests {
             later,
         );
         assert_eq!(status.blocked_since(), Some(later));
+    }
+
+    /// A key that may answer or dismiss the dialog leaves it answered until
+    /// the program reports a dialog anew: the same one reported again stays
+    /// answered, another kind or one after rest is new.
+    #[test]
+    fn a_dialog_stays_answered_until_the_program_reports_a_new_one() {
+        let mut status = ProgramStatus::default();
+        assert!(!status.dialog_unanswered(), "no dialog");
+        status.dialog_may_be_answered();
+        status.ingest(b"\x1b]7501;state=blocked\x07", at());
+        assert!(status.dialog_unanswered(), "a key before it opened");
+
+        status.restart_dialog(at());
+        assert!(!status.dialog_unanswered(), "a submit or Escape");
+        status.ingest(b"\x1b]7501;state=blocked:msg=YWdhaW4=\x07", at());
+        assert!(!status.dialog_unanswered(), "the same dialog again");
+        status.ingest(b"\x1b]7501;state=blocked:kind=permission\x07", at());
+        assert!(status.dialog_unanswered(), "a dialog of another kind");
+
+        status.dialog_may_be_answered();
+        assert!(!status.dialog_unanswered(), "Ctrl+C or the Host's answer");
+        status.ingest(b"\x1b]7501;state=working\x07", at());
+        assert!(!status.dialog_unanswered(), "no dialog");
+        status.ingest(b"\x1b]7501;state=blocked:kind=permission\x07", at());
+        assert!(status.dialog_unanswered(), "a new dialog after work");
     }
 
     /// A dialog closes when the program reports anything but `blocked` for
