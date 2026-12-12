@@ -161,7 +161,10 @@ export function TeamMessageRow({
 	const withdrawn = mode === "confirmDelete" && !controls.remove;
 	useEffect(() => {
 		if (!withdrawn) return;
-		focusReturn.current = "row";
+		// Its confirm had the focus, and took it along: the row has it now. A
+		// person who went on elsewhere is left there.
+		const { activeElement } = document;
+		if (!activeElement || activeElement === document.body) focusReturn.current = "row";
 		setMode("read");
 	}, [withdrawn]);
 	/** Sends one request and says what the host answered; true when taken. */

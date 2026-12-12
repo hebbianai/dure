@@ -983,6 +983,14 @@ describe("the Channels view", () => {
 		rerender(shown(undefined, "edit"));
 		expect(screen.queryByRole("alertdialog")).toBeNull();
 		expect(remove()).toBeTruthy();
+		// Elsewhere when it closes: focus stays where the person went on.
+		fireEvent.click(remove() ?? document.body);
+		const elsewhere = document.body.appendChild(document.createElement("input"));
+		elsewhere.focus();
+		rerender(shown("closed", "edit"));
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(document.activeElement).toBe(elsewhere);
+		elsewhere.remove();
 	});
 
 	it("closes an open thread's composer with the conversation's", () => {

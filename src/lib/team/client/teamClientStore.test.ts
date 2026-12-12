@@ -1278,7 +1278,7 @@ describe("a host that shows something else than this app held", () => {
 		kept.mockResolvedValue([{ change: "edit", conversation: "cnv-design", message: "c-1", seq: 1, body: "kept" }]);
 		expect(await channelsActions(store).remove(DESIGN, 1)).toEqual({
 			taken: false,
-			notice: { reason: "earlier_not_sent" },
+			notice: { reason: "kept_edit_closed" },
 		});
 		expect(commands).not.toHaveBeenCalled();
 		// The window knows of it from now on.
