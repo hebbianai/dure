@@ -135,10 +135,17 @@ describe("dure-lead guide merge policies", () => {
     const blocks = [...brief.matchAll(/```text\n([\s\S]*?)```/g)].map(([, body]) => body);
     // auto variant, review variant, then the brief itself.
     expect(blocks).toHaveLength(3);
-    expect(blocks[0]).toContain("gh pr merge <pr> --squash --delete-branch");
+    expect(blocks[0]).toContain("gh pr merge <pr> --squash`");
+    expect(blocks[0]).toContain("merge queue");
+    expect(blocks[0]).toContain("says `MERGED`");
     expect(blocks[1]).toContain("do not merge");
     expect(blocks[1]).not.toContain("gh pr merge");
     expect(blocks[2]).not.toContain("gh pr merge");
+  });
+
+  it("never deletes a branch in the merge command, which would close a queued pull request", () => {
+    expect(guide).toContain("gh pr merge PR --repo OWNER/REPO --squash`");
+    expect(guide).not.toContain("--delete-branch");
   });
 
   it("names the approval signals and forbids the lead from approving its own way through", () => {

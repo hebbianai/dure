@@ -341,8 +341,15 @@ Under the **auto** policy, in order: the worker merges its own pull request
 when its checks are green and the repository's rules let it (the brief says
 so). If a green pull request is still open after the worker has finished (no
 permission, worker stopped), merge it yourself:
-`gh pr merge PR --repo OWNER/REPO --squash --delete-branch`. Use `--admin`
-only when the repository policy allows it and the goal says so.
+`gh pr merge PR --repo OWNER/REPO --squash`. Use `--admin` only when the
+repository policy allows it and the goal says so; it also skips a merge queue.
+
+In a repository with a merge queue that command only queues the pull request.
+Count it as merged when `gh pr view PR --repo OWNER/REPO --json state` says
+`MERGED`, and delete its branch only then, if the repository has not: deleting
+the branch of a queued pull request closes it. When the queue gives a pull
+request back, a check failed on the combined change or it conflicts; treat that
+as red CI (§5).
 
 Under the **review** policy, workers never merge and neither do you until a
 person approves. A pull request is approved when its checks are green and
@@ -431,7 +438,7 @@ merge policy from §1, below). Change nothing else.
 `<MERGE>` under the **auto** policy:
 
 ```text
-When it is green, merge with `gh pr merge <pr> --squash --delete-branch` if the repository's rules let you; otherwise leave it open and say so.
+When it is green, merge with `gh pr merge <pr> --squash` if the repository's rules let you; otherwise leave it open and say so. A repository with a merge queue only queues it, so wait until `gh pr view <pr> --json state` says `MERGED`, and delete the remote branch only after that. If the queue gives it back, fix the failed check or the conflict, push and start this step again.
 ```
 
 `<MERGE>` under the **review** policy:
