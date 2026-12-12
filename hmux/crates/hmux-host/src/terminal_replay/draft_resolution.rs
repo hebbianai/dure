@@ -82,14 +82,14 @@ impl TerminalReplay {
             self.draft_revision = next_draft_revision();
         }
         self.draft_unfollowed_key = true;
-        self.key_reached_line();
+        self.key_reached_line(false);
     }
 
     /// A key reached the person's line: what the screen showed of it before
     /// may not include the key yet, so it no longer stands for the draft
     /// until the line is read again (`read_person_line`).
-    pub(super) fn key_reached_line(&mut self) {
-        if self.line_view.key_reached_line(Instant::now()) {
+    pub(super) fn key_reached_line(&mut self, inserts: bool) {
+        if self.line_view.key_reached_line(Instant::now(), inserts) {
             self.draft_revision = next_draft_revision();
         }
     }

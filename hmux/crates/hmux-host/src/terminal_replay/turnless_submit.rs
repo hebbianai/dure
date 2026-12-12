@@ -20,13 +20,12 @@
 //! stands where that prompt was, so the Enter waits until it closes.
 //!
 //! A program slow to read its input still shows the screen from before the
-//! Enter. That screen is what an Enter on an empty line leaves, but where
-//! the Enter carried text, or text typed just before it was never drawn,
-//! the empty prompt may only be a frame from before the text: for such an
-//! Enter the look counts only from a draw after it. An Enter after another
-//! that nothing acknowledged yet shares that one's wait: the program's state
-//! at the earlier one decides, as does the prompt it was pressed at, and any
-//! of them with text needs that draw (`SubmittedLines`).
+//! keys. An Enter on an empty line, Escape or Backspace there leave that
+//! screen as it is, but after text was typed or submitted its empty prompt may
+//! only be a frame from before the text: the look then counts only from the
+//! next draw. An Enter after another that nothing acknowledged yet shares that
+//! one's wait: the program's state at the earlier one decides, as does the
+//! prompt it was pressed at.
 //!
 //! Without the program's status, or with no prompt known on the screen, the
 //! Enter waits for a report as before.
@@ -34,37 +33,39 @@ use std::time::Instant;
 
 use super::TerminalReplay;
 use super::agent_runtime::InputAcknowledgement;
-use super::line_reading::SubmittedLines;
+use super::line_reading::PromptFrame;
 
 /// How the program stood when the earliest Enter nothing acknowledged yet
-/// arrived, if it rested then, and the Enters that wait is for.
+/// arrived, if it rested then.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct RestingSubmit {
     /// How many times the program had reported itself busy by then.
     busy_reports: u64,
-    lines: SubmittedLines,
+    /// The prompt it was pressed at, if a rule closes it there, or else the
+    /// first such prompt of the Enters that share its wait: one pressed in a
+    /// picker has none.
+    pressed_at: Option<PromptFrame>,
 }
 
 impl TerminalReplay {
-    /// Notes how the program stood as an Enter arrived, and the line it
-    /// submitted (`empty_line` when there was none). An Enter after another
-    /// that nothing acknowledged yet adds to that one's note: they share one
-    /// wait.
-    pub(super) fn note_program_at_submit(&mut self, empty_line: bool) {
-        let lines = self.line_view.last_submitted(empty_line);
+    /// Notes how the program stood as an Enter arrived, and the prompt it was
+    /// pressed at. An Enter after another that nothing acknowledged yet shares
+    /// that one's note, as it shares its wait.
+    pub(super) fn note_program_at_submit(&mut self) {
+        let pressed_at = self.line_view.submitted_at();
         if self
             .pending_controller_input
             .unacknowledged_submit()
             .is_some()
         {
             if let Some(submit) = &mut self.resting_submit {
-                submit.lines.add(lines);
+                submit.pressed_at = submit.pressed_at.take().or(pressed_at);
             }
             return;
         }
         self.resting_submit = self.program_rests().then(|| RestingSubmit {
             busy_reports: self.program_status.busy_reports(),
-            lines,
+            pressed_at,
         });
     }
 
@@ -85,7 +86,7 @@ impl TerminalReplay {
         let back_at_empty_prompt = match self.cursor_row() {
             Ok(row) => self
                 .line_view
-                .back_at_empty_prompt(&row, &submit.lines, now),
+                .back_at_empty_prompt(&row, submit.pressed_at.as_ref(), now),
             Err(_) => false,
         };
         if back_at_empty_prompt {

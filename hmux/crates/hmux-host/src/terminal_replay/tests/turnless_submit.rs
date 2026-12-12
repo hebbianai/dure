@@ -351,6 +351,73 @@ fn an_enter_after_a_key_the_program_never_drew_counts_only_from_a_draw() {
 }
 
 #[test]
+fn a_key_that_draws_nothing_leaves_the_empty_prompt_to_be_judged() {
+    // Claude draws nothing for Escape or Backspace on its empty prompt.
+    let escape = |replay: &mut TerminalReplay| {
+        replay.record_controller_interrupt_request().unwrap();
+    };
+    let backspace = |replay: &mut TerminalReplay| {
+        replay
+            .record_controller_draft_edit(
+                ControllerDraftEdit::Erased(1),
+                ProgramStatusRead::Unsettled,
+            )
+            .unwrap();
+    };
+    let closes_a_panel = |replay: &mut TerminalReplay| {
+        types(replay, "/status");
+        draws(replay, &input_box(30, 100, &["/status"]));
+        presses_enter(replay);
+        draws(replay, MODEL_PICKER);
+        escape(replay);
+        draws(replay, &input_box(28, 100, &[""]));
+    };
+    for (case, keys) in [
+        (
+            "Escape, then Enter",
+            &(|replay: &mut TerminalReplay| {
+                escape(replay);
+                presses_enter(replay);
+            }) as &dyn Fn(&mut TerminalReplay),
+        ),
+        ("Backspace, then Enter", &|replay| {
+            backspace(replay);
+            presses_enter(replay);
+        }),
+        ("a panel closed with a second Escape", &|replay| {
+            closes_a_panel(replay);
+            escape(replay);
+        }),
+        ("an Enter right after a closed panel", &|replay| {
+            closes_a_panel(replay);
+            presses_enter(replay);
+        }),
+    ] {
+        let mut replay = resting_after_a_turn();
+        keys(&mut replay);
+        assert_waits(&replay, case);
+        ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE + Duration::from_secs(1));
+        assert_released(&replay, case);
+    }
+}
+
+#[test]
+fn a_key_after_an_empty_enter_holds_it_until_the_program_draws() {
+    // Up may recall a line the stalled program has read neither key of.
+    let mut replay = resting_after_a_turn();
+    presses_enter(&mut replay);
+    let start = Instant::now();
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::InsertedUncounted,
+            ProgramStatusRead::Unsettled,
+        )
+        .unwrap();
+    ticks_from(&mut replay, start, LONG);
+    assert_waits(&replay, "nothing shows what the key did");
+}
+
+#[test]
 fn a_key_after_the_enter_starts_the_look_again() {
     let mut replay = resting_at_prompt();
     presses_enter(&mut replay);
