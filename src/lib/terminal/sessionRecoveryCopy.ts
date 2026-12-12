@@ -57,13 +57,17 @@ export function sessionRecoveryCopy(
 		const title = t("terminal.failure.connection");
 		return { title, body: t("terminal.recovery.connectionBody"), card: title };
 	}
+	if (recovery.intent === "start_fresh") {
+		// No conversation is known that a person could go on with.
+		return {
+			title,
+			body: t("agents.conversation.sessionEnded"),
+			card: title,
+		};
+	}
 	return {
 		title,
-		body: t(
-			recovery.intent === "start_fresh"
-				? "agents.conversation.sessionEnded"
-				: "terminal.recovery.body",
-		),
+		body: t("terminal.recovery.body"),
 		card: t("workspace.statusCard.sessionEnded"),
 	};
 }

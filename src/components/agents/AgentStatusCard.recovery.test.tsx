@@ -35,6 +35,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 
 import { AgentExitedSessionSurface } from "./AgentExitedSessionSurface";
 import { AgentStatusCard } from "./AgentStatusCard";
+import { useManagedRecoveryRequest } from "./useManagedRecoveryRequest";
 
 const agent = managedAgentFixture({
 	id: "agent-1",
@@ -58,6 +59,7 @@ function Card({
 	authoritativeExit?: boolean;
 	recovery?: Partial<TerminalAttachRecovery>;
 }) {
+	const recoveryRequest = useManagedRecoveryRequest(paneId, binding);
 	return (
 		<AgentStatusCard
 			agent={agent}
@@ -79,6 +81,7 @@ function Card({
 						...recovery,
 					}}
 					resuming={resuming}
+					recoveryRequest={recoveryRequest}
 					structuredAttachRecoveryVisible={false}
 					placement="card"
 					fallback={usual}

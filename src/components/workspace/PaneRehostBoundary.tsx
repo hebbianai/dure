@@ -3,8 +3,11 @@ import { PanelStatus } from "@/components/common/PanelStatus";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { t } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 
-/** Keep the terminal/chat mounted while its explicit replacement is pending. */
+/** Keep the terminal, chat or status card mounted while its explicit
+ * replacement is pending, and show only that: the pane's surfaces let what is
+ * behind them through, so a cover alone would mix both texts. */
 export function PaneRehostBoundary({
 	paneId,
 	children,
@@ -16,14 +19,14 @@ export function PaneRehostBoundary({
 	return (
 		<div className="relative h-full min-h-0 min-w-0">
 			<div
-				className="h-full min-h-0"
+				className={cn("h-full min-h-0", pending && "invisible")}
 				inert={pending || undefined}
 				aria-hidden={pending || undefined}
 			>
 				{children}
 			</div>
 			{pending && (
-				<div className="absolute inset-0 z-30 flex overflow-y-auto bg-surface-pane">
+				<div className="absolute inset-0 z-30 flex overflow-y-auto">
 					<PanelStatus
 						role="status"
 						size="xs"

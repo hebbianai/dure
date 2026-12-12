@@ -13,15 +13,15 @@ const nothingElse = { worktreeMissing: false, signInRequired: false };
 describe("sessionRecoveryCopy", () => {
 	it("says the session ended, for a pane and in one line for a status card", () => {
 		const title = t("terminal.recovery.title");
-		const card = t("workspace.statusCard.sessionEnded");
 		expect(sessionRecoveryCopy({ intent: "resume", worktree }, nothingElse)).toEqual({
 			title,
-			card,
+			card: t("workspace.statusCard.sessionEnded"),
 			body: t("terminal.recovery.body"),
 		});
+		// Nothing to resume is known, so the card promises no conversation.
 		expect(sessionRecoveryCopy({ intent: "start_fresh" }, nothingElse)).toEqual({
 			title,
-			card,
+			card: title,
 			body: t("agents.conversation.sessionEnded"),
 		});
 	});

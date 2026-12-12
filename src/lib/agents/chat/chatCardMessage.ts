@@ -23,10 +23,12 @@ export function chatCardMessage(
 		"phase" | "page" | "reconnecting" | "providerResume"
 	>,
 ): ChatCardMessage | undefined {
-	if (session.reconnecting) return { text: t("agents.chat.reconnecting") };
+	const reconnecting = session.reconnecting
+		? t("agents.chat.reconnecting")
+		: undefined;
 	if (session.phase === "error") {
 		return {
-			text: t("agents.chat.loadFailed"),
+			text: reconnecting ?? t("agents.chat.loadFailed"),
 			action: {
 				run: "retryConnection",
 				label: t("common.retry"),
@@ -34,6 +36,7 @@ export function chatCardMessage(
 			},
 		};
 	}
+	if (reconnecting) return { text: reconnecting };
 	const exit = session.phase === "ready" && currentProviderExit(session);
 	if (!exit) return undefined;
 	const { outcome, action, pending } = presentProviderExit(

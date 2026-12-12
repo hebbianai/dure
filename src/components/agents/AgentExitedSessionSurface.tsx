@@ -1,16 +1,14 @@
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback } from "react";
+import type { ManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
 import { ManagedAgentRecoveryBar } from "@/components/sessions/ManagedAgentRecoveryBar";
 import type { SessionRecoveryPlacement } from "@/components/terminal/structured/SessionRecoveryMessage";
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
 import { usePaneRecoveryRunning } from "@/components/terminal/usePaneRecoveryRunning";
-import { sameHmuxManagedLaunchBinding } from "@/lib/terminal/managedBindingEquality";
 import {
-	type HmuxManagedPaneBindingV1,
 	isLocalHmuxManagedBinding,
 	type TerminalPaneBindingV1,
 } from "@/lib/terminal/terminalBinding";
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
-import { subscribeManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
 import type { AgentActivity } from "@/types";
 
 /** What an agent's pane says while its session is gone, unreachable or on its
@@ -27,6 +25,7 @@ export function AgentExitedSessionSurface({
 	resuming,
 	structuredAttachRecoveryVisible,
 	signInRequired = false,
+	recoveryRequest,
 	placement = "pane",
 	fallback = null,
 	onTransitioningChange,
@@ -44,6 +43,8 @@ export function AgentExitedSessionSurface({
 	/** The exited session's typed failure says its provider stopped at the
 	 *  sign-in screen. */
 	signInRequired?: boolean;
+	/** The pane's request to choose its conversation. */
+	recoveryRequest?: ManagedRecoveryRequest;
 	placement?: Exclude<SessionRecoveryPlacement, "terminal">;
 	/** What the pane shows here while there is nothing to say. */
 	fallback?: ReactNode;
@@ -58,35 +59,13 @@ export function AgentExitedSessionSurface({
 	const managedBinding = isLocalHmuxManagedBinding(binding)
 		? binding
 		: undefined;
-	const [recoveryRequestedFor, setRecoveryRequestedFor] =
-		useState<HmuxManagedPaneBindingV1>();
-	const recoveryRequested = Boolean(
-		managedBinding &&
-			recoveryRequestedFor &&
-			sameHmuxManagedLaunchBinding(managedBinding, recoveryRequestedFor),
-	);
+	const clearRequest = recoveryRequest?.clear;
 	const handleRecoveryAvailability = useCallback(
 		(available: boolean, deadInput: boolean) => {
-			if (!available) setRecoveryRequestedFor(undefined);
+			if (!available) clearRequest?.();
 			onRecoveryAvailabilityChange?.(available, deadInput);
 		},
-		[onRecoveryAvailabilityChange],
-	);
-	useEffect(
-		() =>
-			subscribeManagedRecovery(panelId, () =>
-				setRecoveryRequestedFor(
-					managedBinding
-						? {
-								...managedBinding,
-								...(managedBinding.stopFence
-									? { stopFence: { ...managedBinding.stopFence } }
-									: {}),
-							}
-						: undefined,
-				),
-			),
-		[managedBinding, panelId],
+		[clearRequest, onRecoveryAvailabilityChange],
 	);
 
 	return (
@@ -103,8 +82,8 @@ export function AgentExitedSessionSurface({
 					// A card has no room for the choice of conversations: an exited
 					// agent gets its one line and Resume.
 					inspectUnknownExit={!authoritativeExit && !card}
-					forceConversationSelection={recoveryRequested}
-					onDismissSelection={() => setRecoveryRequestedFor(undefined)}
+					forceConversationSelection={recoveryRequest?.requested ?? false}
+					onDismissSelection={clearRequest}
 					disabled={resuming}
 					onOpenShell={onOpenShell}
 					onTransitioningChange={onTransitioningChange}

@@ -75,15 +75,21 @@ describe("chatCardMessage", () => {
 		const reconnecting = { text: t("agents.chat.reconnecting") };
 		expect(chatCardMessage({ ...ready, reconnecting: true })).toEqual(reconnecting);
 		expect(chatCardMessage({ ...exited, reconnecting: true })).toEqual(reconnecting);
-		expect(
-			chatCardMessage({ phase: "error", reconnecting: true }),
-		).toEqual(reconnecting);
 	});
 
-	it("offers to try a connection that gave up again", () => {
+	it("offers to try a conversation that could not be loaded again, also between its own tries", () => {
+		const action = {
+			run: "retryConnection",
+			label: t("common.retry"),
+			pending: false,
+		};
 		expect(chatCardMessage({ phase: "error", reconnecting: false })).toEqual({
 			text: t("agents.chat.loadFailed"),
-			action: { run: "retryConnection", label: t("common.retry"), pending: false },
+			action,
+		});
+		expect(chatCardMessage({ phase: "error", reconnecting: true })).toEqual({
+			text: t("agents.chat.reconnecting"),
+			action,
 		});
 	});
 });

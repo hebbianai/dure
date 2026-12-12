@@ -12,6 +12,7 @@ import { createDockview } from "dockview-react";
 import type { ComponentProps, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "@/store";
+import type { ManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { NativeAgentPanel as NativeAgentPanelImpl } from "@/components/panels/NativeAgentPanel";
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
@@ -25,6 +26,7 @@ import { beginHmuxPaneRecovery, getHmuxPaneHealth } from "@/lib/terminal/hmuxPan
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
+import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent, SshHostConfig } from "@/types";
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
@@ -1461,6 +1463,28 @@ describe("NativeAgentPanel mount", () => {
 		expect(screen.getByTestId("terminal-view")).toBeTruthy();
 		expect(screen.getByTestId("credential-switch")).toBeTruthy();
 		expect(workspacePerformance.beginPaneOpen).toHaveBeenCalledOnce();
+	});
+
+	it("keeps a request to choose the conversation while the pane turns from its card to its terminal", () => {
+		const agent = mountedAgent(0);
+		const props = {
+			agent,
+			backendManaged: true,
+			panelProps: panelProps(agent.id),
+			launchSelection: launchSelection(),
+			switchCredential: vi.fn(),
+			switchToStructuredChat: vi.fn(),
+		};
+		const request = () =>
+			mocks.exitedProps?.recoveryRequest as ManagedRecoveryRequest;
+		const view = render(<NativeAgentPanel {...props} statusCard />);
+		expect(request().requested).toBe(false);
+		act(() => requestManagedRecovery(`agent:${agent.id}`));
+		expect(request().requested).toBe(true);
+		view.rerender(<NativeAgentPanel {...props} statusCard={false} />);
+		expect(request().requested).toBe(true);
+		act(() => request().clear());
+		expect(request().requested).toBe(false);
 	});
 
 	it("drops what its health said about a session the card no longer presents", () => {

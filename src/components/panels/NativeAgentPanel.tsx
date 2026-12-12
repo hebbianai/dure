@@ -18,6 +18,7 @@ import type { AgentConversationHistoryActionLease } from "@/components/agents/Ag
 import { AgentExitedSessionSurface } from "@/components/agents/AgentExitedSessionSurface";
 import { AgentStatusCard } from "@/components/agents/AgentStatusCard";
 import { AgentConversationHistoryControl } from "@/components/agents/AgentConversationHistoryControl";
+import { useManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
 import { useManagedAgentTerminalFallback } from "@/components/agents/useManagedAgentTerminalFallback";
 import {
   useRuntimeOwnedRequest,
@@ -195,6 +196,7 @@ export function NativeAgentPanel({
     busy: runtimeTransitioning || !!agent.pendingCredentialSwitch,
   });
   useAgentSessionLaunchSelectionPublication(paneId, launchControls);
+  const recoveryRequest = useManagedRecoveryRequest(paneId, binding);
   const [conversationFailure, setConversationFailure] =
     useRuntimeOwnedValue<string>(runtimeOwnerKey);
   const reportConversationError = (error: unknown) => {
@@ -528,6 +530,7 @@ export function NativeAgentPanel({
     resuming: runtimeTransitioning,
     structuredAttachRecoveryVisible,
     signInRequired: exitedAtSignIn,
+    recoveryRequest,
     onTransitioningChange: setResuming,
     onRecoveryAvailabilityChange: (_available, deadInput) =>
       setStaleManagedRecoveryVisible(deadInput),
