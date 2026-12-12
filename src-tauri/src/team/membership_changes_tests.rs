@@ -312,3 +312,150 @@ fn a_device_the_log_removed_signs_no_change() {
     // The log was read on, and nothing was asked of the host after it.
     assert_eq!(sent(&host).len(), 1);
 }
+
+/// A host that does not answer is kept silent from the first time, in the
+/// sealed record, and its next answer drops that: what says since when it
+/// has been. Only the host's own silence counts: this device's network, a
+/// busy relay and a connection lost midway say nothing of it, and a refusal
+/// is an answer.
+#[test]
+fn a_silent_host_is_kept_from_its_first_silence_until_it_answers() {
+    use super::super::client::Silence;
+    use dure_hub_client::HubClientError;
+    use dure_hub_protocol::relay::RelayUnavailable;
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let sealed = || {
+        kept_now(&client, &organization)
+            .unwrap()
+            .joined()
+            .progress
+            .silent_since
+    };
+    assert_eq!(client.silence(kept), Silence::default());
+    for step in [
+        unreachable(),
+        failing(HubClientError::Relay(RelayUnavailable::Busy)),
+        failing(HubClientError::Relay(RelayUnavailable::Timeout)),
+        lost(),
+    ] {
+        host.then(step);
+        client.follow(kept).unwrap_err();
+        assert_eq!(client.silence(kept), Silence::default());
+        assert_eq!(sealed(), None);
+    }
+    host.then(failing(HubClientError::Relay(RelayUnavailable::Offline)));
+    client.follow(kept).unwrap_err();
+    let since = sealed().unwrap();
+    assert_eq!(client.silence(kept).since_ms, Some(since));
+    let first_latest = client.silence(kept).latest_ms.unwrap();
+    // Silent again, any way: still since the first time, with nothing
+    // written; nothing heard in between changes nothing.
+    let written = kept_now(&client, &organization);
+    for step in [
+        failing(HubClientError::Silent),
+        unreachable(),
+        failing(HubClientError::NotThisHub("another certificate".into())),
+    ] {
+        host.then(step);
+        client.follow(kept).unwrap_err();
+        assert_eq!(client.silence(kept).since_ms, Some(since));
+        assert!(client.silence(kept).latest_ms.unwrap() >= first_latest);
+    }
+    assert_eq!(kept_now(&client, &organization), written);
+    // A refusal is the host's answer. Hellos so far: the follow's and the
+    // lost one's.
+    host.then(refused(
+        3,
+        json!({ "frame": "refused", "document": { "refused": "busy" } }),
+    ));
+    client.follow(kept).unwrap_err();
+    assert_eq!(client.silence(kept), Silence::default());
+    assert_eq!(sealed(), None);
+    // So is one before it counted the hello: refused at the open.
+    host.then(failing(HubClientError::Silent));
+    client.follow(kept).unwrap_err();
+    assert!(sealed().is_some());
+    host.then(super::super::test_host::Step {
+        signs: true,
+        opened: None,
+        ended: Err(HubClientError::Refused(super::super::test_host::frame(
+            json!({ "frame": "refused", "document": { "refused": "busy" } }),
+        ))),
+    });
+    client.follow(kept).unwrap_err();
+    assert_eq!(client.silence(kept), Silence::default());
+    assert_eq!(sealed(), None);
+    host.then(failing(HubClientError::Silent));
+    client.follow(kept).unwrap_err();
+    assert!(sealed().is_some());
+    // Hellos so far: the follow's, the lost one's, the refused two.
+    host.then(opens(5, page(&[])));
+    client.follow(kept).unwrap();
+    assert_eq!(client.silence(kept), Silence::default());
+    assert_eq!(sealed(), None);
+}
+
+/// A silence kept before the app started is no recent one: the run knows
+/// only when it began until the host is silent again now. One kept from a
+/// time still to come, the clock having been ahead, begins now.
+#[test]
+fn a_silence_is_recent_only_once_heard_in_this_run_and_never_from_the_future() {
+    use dure_hub_client::HubClientError;
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    host.then(failing(HubClientError::Silent));
+    client.follow(kept).unwrap_err();
+    let since = client.silence(kept).since_ms.unwrap();
+
+    super::super::client::quit(&organization.member.organizations);
+    let again = super::super::test_host::client(&organization.member, &host);
+    assert_eq!(again.silence(kept).since_ms, Some(since));
+    assert_eq!(again.silence(kept).latest_ms, None);
+    host.then(failing(HubClientError::Silent));
+    again.follow(kept).unwrap_err();
+    assert_eq!(again.silence(kept).since_ms, Some(since));
+    assert!(again.silence(kept).latest_ms.is_some());
+
+    let ahead = super::super::now_ms() + 365 * 24 * 60 * 60 * 1000;
+    organization
+        .member
+        .organizations
+        .update_progress(kept, |progress| progress.silent_since = Some(ahead))
+        .unwrap();
+    super::super::client::quit(&organization.member.organizations);
+    let later = super::super::test_host::client(&organization.member, &host);
+    host.then(failing(HubClientError::Silent));
+    later.follow(kept).unwrap_err();
+    let now = super::super::now_ms();
+    assert!(later.silence(kept).since_ms.unwrap() <= now);
+    assert!(
+        kept_now(&later, &organization)
+            .unwrap()
+            .joined()
+            .progress
+            .silent_since
+            .unwrap()
+            <= now
+    );
+}
+
+/// Forgetting drops this device's record, keys and memory of the
+/// organization, and what was noted of it, sending nothing.
+#[test]
+fn a_forgotten_workspace_leaves_nothing_here_and_sends_nothing() {
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    host.seen();
+    let kept = &organization.member.kept;
+    host.then(failing(dure_hub_client::HubClientError::Silent));
+    client.follow(kept).unwrap_err();
+    assert!(client.silence(kept).since_ms.is_some());
+    host.seen();
+    client.forget(kept).unwrap();
+    assert!(kept_now(&client, &organization).is_none());
+    assert_eq!(client.silence(kept), Default::default());
+    assert!(host.seen().is_empty());
+}

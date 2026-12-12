@@ -581,6 +581,14 @@ impl DeviceClient {
         }) && self.organizations.noted(Note::Leaving, kept.id())
     }
 
+    /// The organization is forgotten on this device at the person's word,
+    /// with nothing sent: as `gone`, and a leave it noted goes too.
+    pub(super) fn forget(&self, kept: &Kept) -> Result<(), Failed> {
+        self.gone(kept)?;
+        let _ = self.organizations.unnote(Note::Leaving, kept.id());
+        Ok(())
+    }
+
     /// The organization is gone for this device by the person's own doing:
     /// they left it, or deleted the one this computer hosted. It goes as a
     /// removal the log shows goes, with what the log this app followed saw.
@@ -626,6 +634,7 @@ impl DeviceClient {
         lock(&self.home.conversations).remove(kept.id());
         lock(&self.home.held).remove(kept.id());
         lock(&self.home.pending).remove(kept.id());
+        lock(&self.home.silence).remove(kept.id());
         Ok(())
     }
 }

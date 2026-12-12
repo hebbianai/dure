@@ -30,7 +30,7 @@ use super::keystore::{Class, Item, Keystore, KeystoreError};
 use super::seal::{Covered, Seal, Unsealed};
 
 /// The file format's own version. Another one is left as it is.
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 
 /// The versions this build reads. A record of version 2 has no `seen`: what
 /// it read as nothing seen. A build that writes 2 does not read 3, so it
@@ -41,8 +41,9 @@ const VERSION: u32 = 8;
 /// owner's invites: a build that writes 6 does not read 7, so it never drops
 /// the joins an owner answered (D0 4.7). Version 7 has no join this device
 /// runs: a build that writes 7 does not read 8, so it never forgets one
-/// unseen.
-const READABLE: [u32; 7] = [2, 3, 4, 5, 6, 7, VERSION];
+/// unseen. Version 8 has no silence of the host: a build that writes 8 does
+/// not read 9, so it never drops since when the host has not answered.
+const READABLE: [u32; 8] = [2, 3, 4, 5, 6, 7, 8, VERSION];
 
 /// The most a record file is read for: the contract's largest frame.
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
@@ -163,6 +164,11 @@ pub struct Progress {
     /// The newest link of the changes sent and not yet answered, kept apart
     /// from the memory: clearing the memory never clears them.
     pub pending: HeldMark,
+    /// Since when, in ms, the host has not answered: from the first time it
+    /// was silent after an answer, until it answers. Written only when that
+    /// changes. Forgetting the organization here goes by it, together with
+    /// a silence heard lately (`commands::stranded`).
+    pub silent_since: Option<u64>,
 }
 
 /// A link of the memory's chain (`held_files.rs`): its count and its tag.
@@ -183,6 +189,7 @@ impl Default for Progress {
             head: LogHead::START,
             held: HeldMark::default(),
             pending: HeldMark::default(),
+            silent_since: None,
         }
     }
 }
@@ -202,7 +209,11 @@ impl Joined {
     /// Once a founder can add a second device (device-add), that device's
     /// record will be one too without hosting here. What deletes on this
     /// computer already requires the record's host to be this hub, by its
-    /// fingerprint (`founded_at`); keep that so (#1422).
+    /// fingerprint (`founded_at`); keep that so (#1422). What forgets one
+    /// founded at another hub identity at once (`commands::stranded`) must
+    /// then also require that this computer once hosted it, under an
+    /// identity its hub had before: another device's founding is not this
+    /// computer's to forget.
     pub fn founded_here(&self) -> bool {
         self.root_key == self.person_key
     }
@@ -2886,6 +2897,38 @@ pub(super) mod tests {
         assert_eq!(only(&organizations).unwrap(), kept);
     }
 
+    /// A record version 8 wrote, before the host's silence was kept, reads
+    /// as one whose host was never silent.
+    #[test]
+    fn a_record_version_8_wrote_reads() {
+        let (_temporary, organizations) = home();
+        let kept = organizations.add(joined("org-harbor")).unwrap();
+        let path = file(&organizations, &kept);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let as_8 = written.replacen(&format!("\"version\": {VERSION}"), "\"version\": 8", 1);
+        let start = as_8.find("\"joined\": ").unwrap() + "\"joined\": ".len();
+        let end = as_8.rfind(",\n  \"seal\"").unwrap();
+        let mut body: serde_json::Value = serde_json::from_str(&as_8[start..end]).unwrap();
+        let progress = body["progress"].as_object_mut().unwrap();
+        assert!(progress.remove("silentSince").is_some());
+        let body = serde_json::to_string(&body).unwrap();
+        let seal = Seal::read(&organizations.keystore, kept.id(), kept.generation).unwrap();
+        let tag = seal.tag(Covered {
+            version: 8,
+            record: kept.id(),
+            generation: kept.generation,
+            state: "kept",
+            body: body.as_bytes(),
+        });
+        let saved: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let old_tag = saved["seal"].as_str().unwrap();
+        let as_8 = format!("{}{body}{}", &as_8[..start], &as_8[end..]);
+        std::fs::write(&path, as_8.replacen(old_tag, &tag, 1)).unwrap();
+        let read = only(&organizations).unwrap();
+        assert_eq!(read, kept);
+        assert_eq!(read.joined().progress.silent_since, None);
+    }
+
     #[test]
     fn the_file_is_the_contract_s_spelling() {
         let (_temporary, organizations) = home();
@@ -2928,6 +2971,7 @@ pub(super) mod tests {
                         "head": { "seq": 0, "hash": "0".repeat(64) },
                         "held": { "count": 0, "tag": "" },
                         "pending": { "count": 0, "tag": "" },
+                        "silentSince": null,
                     },
                 },
                 "seal": null,
