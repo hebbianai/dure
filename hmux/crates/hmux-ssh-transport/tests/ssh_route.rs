@@ -360,33 +360,72 @@ fn the_address_account_and_port_come_from_openssh_not_the_registration() {
     assert_eq!(lab.await_logins(2), 2);
 }
 
+/// An `ssh` that runs `script`, for answers the real one gives only with a
+/// resolver or a configuration no test can rely on.
+fn scripted_ssh(directory: &Path, script: &str) -> OpenSsh {
+    let program = directory.join("scripted-ssh");
+    std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700)).unwrap();
+    OpenSsh::new(program, directory.join("config"))
+}
+
+/// Asks until the script can start: a file just written can be briefly busy on
+/// Linux while another test's child still holds it from fork to exec.
+fn once_started<T, E: ToString>(mut ask: impl FnMut() -> Result<T, E>) -> Result<T, String> {
+    loop {
+        match ask().map_err(|error| error.to_string()) {
+            Err(error) if error.contains("Text file busy") => {}
+            answer => return answer,
+        }
+    }
+}
+
 #[test]
 fn resolving_an_alias_stops_at_the_callers_deadline() {
     let lab = Lab::start();
-    // An `ssh` that never answers `-G`, like a `Match exec` that hangs.
-    let stalled = lab.path("stalled-ssh");
-    std::fs::write(&stalled, "#!/bin/sh\nsleep 30\n").unwrap();
-    std::fs::set_permissions(&stalled, PermissionsExt::from_mode(0o700)).unwrap();
-    let (started, error) = loop {
-        let started = Instant::now();
-        let error = lab
-            .run_with(
-                "one-jump",
-                OpenSsh::new(&stalled, lab.path("config")),
-                Duration::from_secs(1),
-            )
-            .unwrap_err();
-        // A file just written can be briefly busy on Linux while another
-        // test's child still holds it from fork to exec.
-        if !error.contains("Text file busy") {
-            break (started, error);
-        }
-    };
+    // It never answers `-G`, like a `Match exec` that hangs.
+    let stalled = scripted_ssh(lab.directory.path(), "sleep 30");
+    let mut started = Instant::now();
+    let error = once_started(|| {
+        started = Instant::now();
+        lab.run_with("one-jump", stalled.clone(), Duration::from_secs(1))
+    })
+    .unwrap_err();
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "took {:?}: {error}",
         started.elapsed()
     );
+}
+
+/// `CanonicalizeHostname` gives the same machine a longer name, and OpenSSH
+/// files its key under that one.
+#[test]
+fn a_name_completed_from_a_search_list_is_the_same_host() {
+    let directory = tempfile::tempdir().unwrap();
+    let openssh = scripted_ssh(
+        directory.path(),
+        "host=box.search.example\n\
+         for a in \"$@\"; do [ \"$a\" = CanonicalizeHostname=no ] && host=box; done\n\
+         printf 'user me\\nport 2200\\ncanonicalizehostname true\\nhostname %s\\n' \"$host\"",
+    );
+    let registered = |host: &str| SshEndpoint {
+        host: host.into(),
+        port: 2200,
+    };
+    let locate = |host: &str, alias: Option<&str>| {
+        once_started(|| openssh.locate(&registered(host), "me", alias, COMMAND_TIMEOUT))
+    };
+    let (destination, known_host) = locate("box", None).unwrap();
+    assert_eq!(destination.endpoint, registered("box"));
+    assert_eq!(known_host.entry, "[box.search.example]:2200");
+    let command = known_host.connect.to_string();
+    assert!(!command.contains("HostName"), "{command}");
+
+    // An alias the configuration lost is gone, however its name is completed.
+    let lost = locate("10.0.0.5", Some("box")).unwrap_err();
+    assert!(lost.contains("no address any more"), "{lost}");
+    assert!(locate("box", Some("box")).is_ok());
 }
 
 #[test]

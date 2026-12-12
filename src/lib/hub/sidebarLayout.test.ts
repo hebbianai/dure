@@ -318,6 +318,7 @@ describe("buildSidebarLayout", () => {
 					user: "ubuntu",
 					auth: "auto",
 					sshConfigAlias: "db-via-bastion",
+					followsSshConfig: true,
 				},
 			],
 		);

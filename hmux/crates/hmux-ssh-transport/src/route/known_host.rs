@@ -14,33 +14,42 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KnownHost {
     /// The name its key is filed under: `HostKeyAlias` as it is, whatever the
-    /// port, otherwise the host name in lower case, as `[name]:port` away
-    /// from port 22.
+    /// port, otherwise the host name, as `[name]:port` away from port 22.
     pub entry: String,
-    /// The files `ssh` reads for it and stores an accepted key in.
+    /// The bare host name, for an address away from port 22. OpenSSH falls
+    /// back to it while no key is filed under `entry`.
+    pub entry_without_port: Option<String>,
+    /// The files `ssh` reads for it. An accepted key is stored in the first.
     pub user_files: Vec<PathBuf>,
     /// The files it reads besides, which the machine's administrator keeps.
     pub global_files: Vec<PathBuf>,
     /// `RevokedHostKeys`: keys no file may vouch for.
     pub revoked_keys: Option<PathBuf>,
+    /// Whether a `KnownHostsCommand` may vouch for it as well.
+    pub known_hosts_command: bool,
     /// How a person connects to it with `ssh`.
     pub connect: ConnectCommand,
 }
 
 impl KnownHost {
-    pub(super) fn new(
-        resolution: &Resolution,
-        endpoint: &SshEndpoint,
-        connect: ConnectCommand,
-    ) -> Self {
+    pub(super) fn new(resolution: &Resolution, mut connect: ConnectCommand) -> Self {
+        // OpenSSH files an address under the name it resolved, in lower case.
+        let host = resolution.host_name.to_ascii_lowercase();
+        let (entry, entry_without_port) = match (&resolution.host_key_alias, resolution.port) {
+            (Some(alias), _) => (alias.clone(), None),
+            (None, 22) => (host, None),
+            (None, port) => (format!("[{host}]:{port}"), Some(host)),
+        };
+        if resolution.trusts_localhost {
+            connect = connect.with_option("NoHostAuthenticationForLocalhost=no".into());
+        }
         Self {
-            entry: resolution
-                .host_key_alias
-                .clone()
-                .unwrap_or_else(|| address_entry(endpoint)),
+            entry,
+            entry_without_port,
             user_files: resolution.user_known_hosts.clone(),
             global_files: resolution.global_known_hosts.clone(),
             revoked_keys: resolution.revoked_host_keys.clone(),
+            known_hosts_command: resolution.known_hosts_command,
             connect,
         }
     }
@@ -50,25 +59,16 @@ impl KnownHost {
     #[must_use]
     pub fn remembers_accepted_keys(&self) -> bool {
         self.user_files
-            .iter()
-            .any(|file| file != Path::new("/dev/null"))
-    }
-}
-
-/// OpenSSH files an address in lower case and names its port unless it is 22.
-fn address_entry(endpoint: &SshEndpoint) -> String {
-    let host = endpoint.host.to_ascii_lowercase();
-    match endpoint.port {
-        22 => host,
-        port => format!("[{host}]:{port}"),
+            .first()
+            .is_some_and(|file| file != Path::new("/dev/null"))
     }
 }
 
 /// The `ssh` command that reaches a Host and asks about its key.
 ///
-/// `StrictHostKeyChecking=ask` is named so the person always sees the key and
-/// decides, also where their configuration would refuse a new key outright or
-/// accept one without asking.
+/// It names `StrictHostKeyChecking=ask` and `BatchMode=no` so the person
+/// always sees the key and decides, also where their configuration would
+/// refuse a new key outright, accept one without asking, or never ask.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectCommand {
     options: Vec<String>,
@@ -76,17 +76,32 @@ pub struct ConnectCommand {
 }
 
 impl ConnectCommand {
-    /// `ssh <alias>` for a Host registered from a config alias, otherwise
-    /// `ssh` to its address.
+    /// `ssh` to a config alias, which names its own account and port.
     #[must_use]
-    pub fn to(endpoint: &SshEndpoint, alias: Option<&str>) -> Self {
-        let mut options = vec!["-o".into(), "StrictHostKeyChecking=ask".into()];
-        if alias.is_none() && endpoint.port != 22 {
-            options.extend(["-p".into(), endpoint.port.to_string()]);
+    pub fn to_alias(alias: &str) -> Self {
+        Self::to(alias, None, None)
+    }
+
+    /// `ssh` to the account `user` at an address.
+    #[must_use]
+    pub fn to_address(endpoint: &SshEndpoint, user: &str) -> Self {
+        let port = (endpoint.port != 22).then(|| endpoint.port.to_string());
+        Self::to(&endpoint.host, port.as_deref(), Some(user))
+    }
+
+    pub(super) fn to(destination: &str, port: Option<&str>, user: Option<&str>) -> Self {
+        let mut options = ["-o", "StrictHostKeyChecking=ask", "-o", "BatchMode=no"]
+            .map(String::from)
+            .to_vec();
+        if let Some(port) = port {
+            options.extend(["-p".into(), port.into()]);
+        }
+        if let Some(user) = user.filter(|user| !user.is_empty()) {
+            options.extend(["-l".into(), user.into()]);
         }
         Self {
             options,
-            destination: alias.unwrap_or(&endpoint.host).to_string(),
+            destination: destination.to_string(),
         }
     }
 
@@ -101,6 +116,13 @@ impl ConnectCommand {
     pub fn asking_for_a_plain_key(self) -> Self {
         let algorithms = openssh_host_key_algorithms();
         self.with_option(format!("HostKeyAlgorithms={algorithms}"))
+    }
+
+    /// The same command for a Host that a `KnownHostsCommand` vouches for, so
+    /// that its key is asked about and kept in known_hosts.
+    #[must_use]
+    pub fn without_known_hosts_command(self) -> Self {
+        self.with_option("KnownHostsCommand=none".into())
     }
 }
 
@@ -129,51 +151,38 @@ fn shell_word(word: &str) -> String {
 mod tests {
     use super::*;
 
-    fn endpoint(host: &str, port: u16) -> SshEndpoint {
-        SshEndpoint {
+    fn address(host: &str, port: u16, user: &str) -> String {
+        let endpoint = SshEndpoint {
             host: host.into(),
             port,
-        }
-    }
-
-    #[test]
-    fn an_address_is_filed_in_lower_case_with_its_port() {
-        assert_eq!(address_entry(&endpoint("DB.Corp", 22)), "db.corp");
-        assert_eq!(
-            address_entry(&endpoint("10.0.0.5", 2222)),
-            "[10.0.0.5]:2222"
-        );
+        };
+        ConnectCommand::to_address(&endpoint, user).to_string()
     }
 
     #[test]
     fn the_connect_command_always_asks_and_never_reads_the_host_as_an_option() {
-        let address = ConnectCommand::to(&endpoint("10.0.0.5", 2222), None);
+        const ASKING: &str = "ssh -o StrictHostKeyChecking=ask -o BatchMode=no";
         assert_eq!(
-            address.to_string(),
-            "ssh -o StrictHostKeyChecking=ask -p 2222 -- 10.0.0.5"
+            address("10.0.0.5", 2222, "ops"),
+            format!("{ASKING} -p 2222 -l ops -- 10.0.0.5")
         );
-        let standard = ConnectCommand::to(&endpoint("10.0.0.5", 22), None);
+        assert_eq!(address("10.0.0.5", 22, ""), format!("{ASKING} -- 10.0.0.5"));
         assert_eq!(
-            standard.to_string(),
-            "ssh -o StrictHostKeyChecking=ask -- 10.0.0.5"
-        );
-        // OpenSSH names the alias's own port.
-        let alias = ConnectCommand::to(&endpoint("10.0.0.5", 2222), Some("db.corp"));
-        assert_eq!(
-            alias.to_string(),
-            "ssh -o StrictHostKeyChecking=ask -- db.corp"
+            ConnectCommand::to_alias("db.corp").to_string(),
+            format!("{ASKING} -- db.corp")
         );
     }
 
     #[test]
-    fn a_host_name_a_shell_would_act_on_is_quoted() {
+    fn what_a_shell_would_act_on_is_quoted() {
         for (host, quoted) in [
             ("a;rm -rf ~", "'a;rm -rf ~'"),
             ("$(id)", "'$(id)'"),
             ("it's", "'it'\\''s'"),
         ] {
-            let command = ConnectCommand::to(&endpoint(host, 22), None).to_string();
+            let command = address(host, 22, "");
             assert!(command.ends_with(&format!(" -- {quoted}")), "{command}");
         }
+        assert!(address("10.0.0.5", 22, "a b").contains(" -l 'a b' "));
     }
 }

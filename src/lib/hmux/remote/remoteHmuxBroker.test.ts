@@ -84,7 +84,11 @@ describe("remote Hmux broker boundary", () => {
 	});
 
 	it("carries the SSH config alias whose route reaches the host", () => {
-		const routed = { ...host, sshConfigAlias: " db-via-bastion " };
+		const routed = {
+			...host,
+			sshConfigAlias: " db-via-bastion ",
+			followsSshConfig: true as const,
+		};
 		expect(
 			planRemoteHmuxCatalogTarget([routed], "host-1", trust),
 		).toMatchObject({
@@ -93,7 +97,15 @@ describe("remote Hmux broker boundary", () => {
 		});
 		expect(
 			planRemoteHmuxCatalogTarget(
-				[{ ...host, sshConfigAlias: " " }],
+				[{ ...routed, sshConfigAlias: " " }],
+				"host-1",
+				trust,
+			),
+		).not.toHaveProperty("sshConfigAlias");
+		// An alias that only says where the host was imported from.
+		expect(
+			planRemoteHmuxCatalogTarget(
+				[{ ...routed, followsSshConfig: undefined }],
 				"host-1",
 				trust,
 			),

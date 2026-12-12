@@ -8,6 +8,7 @@ import {
   normalizeSshConfigAlias,
   type SshConfigHostDraft,
   sshConfigHostDraft,
+  sshConfigRoute,
 } from "@/lib/ssh/sshConfigRegistration";
 import {
   createSshHostDurably,
@@ -60,7 +61,13 @@ export function AddSshHostDialog({
 }) {
   const seed = existing ?? prefill;
   const [name, setName] = useState(seed?.name ?? "");
-  const [sshConfigAlias, setSshConfigAlias] = useState(seed?.sshConfigAlias);
+  // Where the Host came from, and whether it follows that alias.
+  const [source, setSource] = useState<
+    Pick<SshHostConfig, "sshConfigAlias" | "followsSshConfig">
+  >({
+    sshConfigAlias: normalizeSshConfigAlias(seed?.sshConfigAlias),
+    followsSshConfig: seed?.followsSshConfig,
+  });
   const [host, setHost] = useState(seed?.host ?? "");
   const [port, setPort] = useState(String(seed?.port ?? 22));
   const [user, setUser] = useState(seed?.user ?? "");
@@ -74,7 +81,7 @@ export function AddSshHostDialog({
   const hostInput = useRef<HTMLInputElement>(null);
   // OpenSSH takes these three from the alias on every connection, so a value
   // typed here would be ignored.
-  const alias = normalizeSshConfigAlias(sshConfigAlias);
+  const alias = sshConfigRoute(source).sshConfigAlias;
   // Select triggers cannot receive FormField's auto-generated id (the Radix
   // root renders no DOM), so those rows wire htmlFor to explicit trigger ids.
   const fieldId = useId();
@@ -109,7 +116,10 @@ export function AddSshHostDialog({
     if (!picked) return;
     setConfigPick(key);
     setName(picked.draft.name);
-    setSshConfigAlias(picked.draft.sshConfigAlias);
+    setSource({
+      sshConfigAlias: picked.draft.sshConfigAlias,
+      followsSshConfig: picked.draft.followsSshConfig,
+    });
     setHost(picked.draft.host);
     setPort(String(picked.draft.port));
     setUser(picked.draft.user);
@@ -120,7 +130,7 @@ export function AddSshHostDialog({
   /** Leaves the alias: the Host is dialled at the address typed here. */
   const enterByHand = () => {
     flushSync(() => {
-      setSshConfigAlias(undefined);
+      setSource({});
       setConfigPick("");
     });
     hostInput.current?.focus();
@@ -137,7 +147,7 @@ export function AddSshHostDialog({
     setError(null);
     const data = {
       name: name.trim() || `${user.trim()}@${host.trim()}`,
-      sshConfigAlias: alias,
+      ...source,
       host: host.trim(),
       port: parsedPort.port,
       user: user.trim(),
@@ -154,10 +164,11 @@ export function AddSshHostDialog({
           next: data,
           password,
         });
-      } else if (data.sshConfigAlias) {
+      } else if (alias) {
         await registerSshConfigHostDurably({
           ...data,
-          sshConfigAlias: data.sshConfigAlias,
+          sshConfigAlias: alias,
+          followsSshConfig: true,
         }, password);
       } else {
         await createSshHostDurably(data, password);

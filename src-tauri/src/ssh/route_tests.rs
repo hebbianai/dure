@@ -150,8 +150,8 @@ impl Lab {
 
     /// The jump host is trusted by its `HostKeyAlias`; `*.lab` names the
     /// endpoint's real address, port, account and key name only in a wildcard
-    /// block. `first` comes ahead of both. New keys are refused outright, as
-    /// many configurations have it.
+    /// block. `first` comes ahead of both. New keys are refused outright and
+    /// nothing is ever asked, as careful configurations have it.
     fn configure(&self, first: &str) {
         let config = self.home().join(".ssh").join("config");
         std::fs::write(
@@ -162,7 +162,8 @@ impl Lab {
                  IdentityFile {d}/client_key\n IdentitiesOnly yes\n HostKeyAlias jump-trust\n\
                  Host *.lab\n HostName 127.0.0.1\n Port {port}\n User {user}\n \
                  HostKeyAlias db-trust\n ProxyJump jump\n\
-                 Host *\n StrictHostKeyChecking yes\n IdentityAgent none\n \
+                 Host *\n StrictHostKeyChecking yes\n BatchMode yes\n IdentityAgent none\n \
+                 IdentitiesOnly yes\n IdentityFile {d}/no_key\n \
                  UserKnownHostsFile {known_hosts}\n GlobalKnownHostsFile {d}/global_hosts\n",
                 port = self.port,
                 user = current_username(),
@@ -177,10 +178,15 @@ impl Lab {
     /// known_hosts holds the jump host's key and these `(name, key)` lines. A
     /// name can carry a marker, as `@revoked *`.
     fn trust(&self, entries: &[(&str, &str)]) {
-        let mut lines = format!("jump-trust {}\n", self.key_line("host_key"));
-        for (name, key) in entries {
-            lines.push_str(&format!("{name} {}\n", self.key_line(key)));
-        }
+        let jump = ("jump-trust", "host_key");
+        self.trust_only(&[&[jump][..], entries].concat());
+    }
+
+    fn trust_only(&self, entries: &[(&str, &str)]) {
+        let lines = entries
+            .iter()
+            .map(|(name, key)| format!("{name} {}\n", self.key_line(key)))
+            .collect::<String>();
         std::fs::write(self.known_hosts(), lines).unwrap();
     }
 
@@ -196,7 +202,8 @@ impl Lab {
         let before = std::fs::read_to_string(self.known_hosts()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            // It ends at the login: the lab gives the endpoint no key to use.
+            // It ends at the login: the lab names a key that does not exist, so
+            // none of the person's own is offered.
             let output = Command::new("/bin/sh")
                 .args(["-c", &script])
                 .env("LAB_CONFIG", self.home().join(".ssh").join("config"))
@@ -286,7 +293,11 @@ fn a_request_without_fingerprints_is_pinned_to_known_hosts() {
         impostor.starts_with(&format!(
             "ssh host key rejected: 127.0.0.1:{} offered",
             lab.port
-        )) && impostor.contains(&format!("-p {} -- 127.0.0.1`: OpenSSH names", lab.port)),
+        )) && impostor.contains(&format!(
+            "-p {} -l {} -- 127.0.0.1`: OpenSSH names",
+            lab.port,
+            current_username()
+        )),
         "{impostor}"
     );
     assert_eq!(lab.logins(), 0);
@@ -334,7 +345,8 @@ fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
     };
 
     // Never trusted: the remote Hmux trust command and libssh2 refuse alike.
-    let russh = local.host_fingerprints(&direct, None).unwrap_err();
+    let user = current_username();
+    let russh = local.host_fingerprints(&direct, &user, None).unwrap_err();
     let libssh2 = lab.run(&lab.direct()).unwrap_err();
     assert_eq!(russh, libssh2);
 
@@ -347,7 +359,7 @@ fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
         (&registered, Some("db.lab"), aliased(&lab, "db.lab")),
     ] {
         // What remote Hmux pins the Host to...
-        let pins = local.host_fingerprints(endpoint, alias).unwrap();
+        let pins = local.host_fingerprints(endpoint, &user, alias).unwrap();
         // ...is what libssh2 checks, whether it is handed those pins or
         // looks them up itself.
         assert_eq!(lab.run(&opts).unwrap(), "routed");
@@ -370,7 +382,7 @@ fn a_host_known_only_by_its_rsa_key_is_asked_for_that_key() {
         host: "127.0.0.1".into(),
         port: lab.port,
     };
-    let pins = lab.local().host_fingerprints(&endpoint, None).unwrap();
+    let pins = lab.local().host_fingerprints(&endpoint, "", None).unwrap();
     assert_eq!(
         known_hosts::types_of(&pins, || panic!("the lookup knows the type")),
         ["ssh-rsa"]
@@ -386,7 +398,12 @@ fn a_certificate_authority_does_not_hide_a_key_and_is_not_one() {
     lab.trust(&[(authority, "other_key"), (&endpoint, "host_key")]);
     assert_eq!(lab.run(&lab.direct()).unwrap(), "routed");
 
-    lab.trust(&[(authority, "other_key")]);
+    // Filed without the port it is found as well, as OpenSSH finds it.
+    for authority in [authority, "@cert-authority 127.0.0.1"] {
+        lab.trust(&[(authority, "other_key")]);
+        let refusal = lab.run(&lab.direct()).unwrap_err();
+        assert!(refusal.contains("certificate authority"), "{refusal}");
+    }
     let only_authority = lab.run(&lab.direct()).unwrap_err();
     assert!(
         only_authority.contains("trusted only through a certificate authority"),
@@ -459,8 +476,9 @@ fn each_host_is_trusted_by_its_own_known_hosts_files() {
         &included,
         format!(
             "Host own.lab\n UserKnownHostsFile \"{}/own known hosts.%k\"\n\
-             Host forgetful.lab\n UserKnownHostsFile /dev/null\n",
-            lab.directory.path().display()
+             Host forgetful.lab\n UserKnownHostsFile /dev/null {}\n",
+            lab.directory.path().display(),
+            lab.known_hosts().display()
         ),
     )
     .unwrap();
@@ -470,6 +488,7 @@ fn each_host_is_trusted_by_its_own_known_hosts_files() {
     assert_eq!(lab.run(&aliased(&lab, "own.lab")).unwrap(), "routed");
     let other = lab.run(&aliased(&lab, "db.lab")).unwrap_err();
     assert!(other.contains("no enrolled known_hosts key"), "{other}");
+    // `ssh` stores an accepted key in the first file only.
     let forgetful = lab.run(&aliased(&lab, "forgetful.lab")).unwrap_err();
     assert!(
         forgetful.contains("a key you accept would be forgotten"),
@@ -489,13 +508,16 @@ fn a_hashed_entry_is_found_for_a_name_in_another_case() {
         host: "LocalHost".into(),
         port: lab.port,
     };
-    let refusal = lab.local().host_fingerprints(&endpoint, None).unwrap_err();
+    let refusal = lab
+        .local()
+        .host_fingerprints(&endpoint, "", None)
+        .unwrap_err();
     lab.follow(&refusal);
     let enrolled = std::fs::read_to_string(lab.known_hosts()).unwrap();
     assert!(enrolled.contains("\n|1|"), "{enrolled}");
     assert_eq!(
         lab.local()
-            .host_fingerprints(&endpoint, None)
+            .host_fingerprints(&endpoint, "", None)
             .unwrap()
             .len(),
         1
@@ -512,6 +534,89 @@ fn a_configured_name_does_not_move_the_command_to_another_machine() {
     assert!(refusal.contains("-o HostName=127.0.0.1 "), "{refusal}");
     lab.follow(&refusal);
     assert_eq!(lab.run(&lab.direct()).unwrap(), "routed");
+}
+
+/// OpenSSH falls back to a key filed without its port, but only while none is
+/// filed with it.
+#[test]
+fn a_key_filed_without_its_port_is_the_fallback_openssh_makes_it() {
+    let lab = Lab::start();
+    let endpoint = format!("[127.0.0.1]:{}", lab.port);
+
+    lab.trust(&[("127.0.0.1", "host_key")]);
+    assert_eq!(lab.run(&lab.direct()).unwrap(), "routed");
+
+    lab.trust(&[(&endpoint, "other_key"), ("127.0.0.1", "host_key")]);
+    let changed = lab.run(&lab.direct()).unwrap_err();
+    assert!(changed.starts_with("ssh host key rejected"), "{changed}");
+
+    for revoked in ["@revoked 127.0.0.1", &format!("@revoked {endpoint}")] {
+        lab.trust(&[("127.0.0.1", "host_key"), (revoked, "host_key")]);
+        let refusal = lab.run(&lab.direct()).unwrap_err();
+        assert!(
+            refusal.contains("marked as revoked"),
+            "{revoked}: {refusal}"
+        );
+    }
+    assert_eq!(lab.logins(), 1);
+}
+
+/// Each setting keeps OpenSSH from asking, or makes it file the key elsewhere,
+/// and the command still enrols it.
+#[test]
+fn the_suggested_command_works_whatever_the_configuration_says() {
+    let lab = Lab::start();
+    let own = lab.path("own_hosts");
+    let keys = lab.path("command_keys");
+    std::fs::write(
+        &keys,
+        format!("[127.0.0.1]:{} {}\n", lab.port, lab.key_line("host_key")),
+    )
+    .unwrap();
+    for setting in [
+        "NoHostAuthenticationForLocalhost yes".to_string(),
+        format!("KnownHostsCommand /bin/cat {}", keys.display()),
+        format!(
+            "Match user {}\n UserKnownHostsFile {} {}\nMatch all",
+            current_username(),
+            lab.known_hosts().display(),
+            own.display()
+        ),
+    ] {
+        lab.trust(&[]);
+        lab.configure(&setting);
+        let refusal = lab.run(&lab.direct()).unwrap_err();
+        lab.follow(&refusal);
+        assert_eq!(lab.run(&lab.direct()).unwrap(), "routed", "{setting}");
+    }
+}
+
+/// `ssh` meets the jump host first, and its options do not reach that far.
+#[test]
+fn an_unknown_jump_host_is_named_before_the_host_behind_it() {
+    let lab = Lab::start();
+    let alias = aliased(&lab, "db.lab");
+    lab.trust_only(&[("db-trust", "host_key")]);
+    let refusal = lab.run(&alias).unwrap_err();
+    assert!(
+        refusal.contains("the jump host jump-trust has no enrolled")
+            && refusal.contains("-- jump`"),
+        "{refusal}"
+    );
+    assert_eq!(lab.logins(), 0);
+    lab.follow(&refusal);
+    assert_eq!(lab.run(&alias).unwrap(), "routed");
+
+    // Only `ssh` passes the jump host, so what only `ssh` can check is enough.
+    lab.trust_only(&[
+        ("@cert-authority jump-trust", "other_key"),
+        ("db-trust", "host_key"),
+    ]);
+    let dialled = lab.run(&alias).unwrap_err();
+    assert!(
+        !dialled.contains("has no enrolled known_hosts key"),
+        "{dialled}"
+    );
 }
 
 /// Without its block the alias is only a name, and whoever answers to it would

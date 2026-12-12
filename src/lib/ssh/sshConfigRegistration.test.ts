@@ -30,6 +30,7 @@ describe("sshConfigHostDraft", () => {
     expect(sshConfigHostDraft(configHost(), "kattpish")).toEqual({
       name: "gate1",
       sshConfigAlias: "gate1",
+      followsSshConfig: true,
       host: "10.0.0.1",
       port: 22,
       user: "kattpish",
@@ -47,6 +48,7 @@ describe("sshConfigHostDraft", () => {
     ).toEqual({
       name: "gate1",
       sshConfigAlias: "gate1",
+      followsSshConfig: true,
       host: "10.0.0.1",
       port: 2222,
       user: "root",
@@ -108,6 +110,7 @@ describe("드래그 페이로드", () => {
     expect(parsed).toEqual({
       name: "gate1",
       sshConfigAlias: "gate1",
+      followsSshConfig: true,
       host: "10.0.0.1",
       port: 22,
       user: "kattpish",

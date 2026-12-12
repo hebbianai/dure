@@ -1,7 +1,4 @@
-import {
-	normalizeSshConfigAlias,
-	type SshConfigHostDraft,
-} from "@/lib/ssh/sshConfigRegistration";
+import type { SshConfigHostDraft } from "@/lib/ssh/sshConfigRegistration";
 import {
 	createSshHostDurably,
 	type SshHostCredentialUpdate,
@@ -10,16 +7,27 @@ import {
 } from "@/lib/ssh/sshCredentialLifecycle";
 import type { SshHostConfig } from "@/types";
 
+/** Makes a Host saved before aliases were followed follow the one it came from.
+ *  One whose address or account differs was edited by the person, and stays
+ *  where they pointed it. */
 export function sshConfigRouteAdoptionUpdate(
 	host: SshHostConfig,
 	draft: SshConfigHostDraft,
 ): SshHostCredentialUpdate | undefined {
-	if (normalizeSshConfigAlias(host.sshConfigAlias)) return undefined;
+	if (
+		host.followsSshConfig ||
+		host.host !== draft.host ||
+		host.port !== draft.port ||
+		host.user !== draft.user
+	) {
+		return undefined;
+	}
 	return {
 		expected: host,
 		next: {
 			name: host.name,
 			sshConfigAlias: draft.sshConfigAlias,
+			followsSshConfig: true,
 			host: host.host,
 			port: host.port,
 			user: host.user,

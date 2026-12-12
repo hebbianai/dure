@@ -96,6 +96,7 @@ export function sameSshHostOperationalIdentity(
 			current.id === expected.id &&
 			current.registrationGeneration === expected.registrationGeneration &&
 			current.sshConfigAlias === expected.sshConfigAlias &&
+			current.followsSshConfig === expected.followsSshConfig &&
 			current.host === expected.host &&
 			current.port === expected.port &&
 			current.user === expected.user &&

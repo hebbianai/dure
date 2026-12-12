@@ -145,6 +145,7 @@ describe("trusted SSH target", () => {
 		id: "host-ssh-config-db",
 		name: "db.corp",
 		sshConfigAlias: "db.corp",
+		followsSshConfig: true as const,
 		host: "db.corp",
 		port: 22,
 		user: "agent",
@@ -158,7 +159,7 @@ describe("trusted SSH target", () => {
 
 		expect(mocks.invoke).toHaveBeenCalledWith(
 			"remote_hmux_known_host_fingerprints",
-			{ host: "db.corp", port: 22, sshConfigAlias: "db.corp" },
+			{ host: "db.corp", port: 22, user: "agent", sshConfigAlias: "db.corp" },
 		);
 		expect(prepared).toMatchObject({
 			hostId: routed.id,
@@ -180,8 +181,9 @@ describe("trusted SSH target", () => {
 			keyPath: undefined,
 			sshConfigAlias: "db.corp",
 		});
+		// Saved while the alias only said where it was imported from.
 		expect(
-			hostToOpts({ ...routed, sshConfigAlias: undefined }),
+			hostToOpts({ ...routed, followsSshConfig: undefined }),
 		).not.toHaveProperty("sshConfigAlias");
 	});
 });

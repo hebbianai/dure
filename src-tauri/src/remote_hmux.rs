@@ -964,6 +964,7 @@ fn hub_remote_target(
         host_key_fingerprints: known_hosts::host_fingerprints(
             &ssh.host,
             ssh.port,
+            &ssh.user,
             ssh.ssh_config_alias.as_deref(),
         )?,
         ssh_config_alias: ssh.ssh_config_alias.clone(),
@@ -1840,10 +1841,11 @@ pub(crate) async fn remote_hmux_standalone_abandon_unpresented(
 pub(crate) async fn remote_hmux_known_host_fingerprints(
     host: String,
     port: u16,
+    user: String,
     ssh_config_alias: Option<String>,
 ) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        known_hosts::host_fingerprints(&host, port, ssh_config_alias.as_deref())
+        known_hosts::host_fingerprints(&host, port, &user, ssh_config_alias.as_deref())
     })
         .await
         .map_err(|error| format!("remote_hmux_known_host_task_failed: {error}"))?
@@ -1947,10 +1949,11 @@ fn build_config(request: &RemoteHmuxTargetRequest) -> Result<SshExecConfig, Stri
         let _ = known_hosts::host_fingerprints(
             &request.host,
             request.port,
+            &request.user,
             request.ssh_config_alias.as_deref(),
         );
     });
-    let remedy = known_hosts::changed_key_remedy(&route.connect_command(&endpoint));
+    let remedy = known_hosts::changed_key_remedy(&route.connect_command(&endpoint, &request.user));
     let host_key = HostKeyPolicy::pinned(pins.iter().cloned())
         .of_types(known_types)
         .with_remedy(remedy);

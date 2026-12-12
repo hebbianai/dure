@@ -12,7 +12,6 @@ import {
 import { requireFollowableSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import {
 	findRegisteredHost,
-	normalizeSshConfigAlias,
 	sshConfigHostId,
 	sshConfigRoute,
 } from "@/lib/ssh/sshConfigRegistration";
@@ -74,6 +73,7 @@ function changedOperationalFields(update: SshHostCredentialUpdate): boolean {
 	return (
 		!expected.registrationGeneration ||
 		expected.sshConfigAlias !== next.sshConfigAlias ||
+		expected.followsSshConfig !== next.followsSshConfig ||
 		expected.host !== next.host ||
 		expected.port !== next.port ||
 		expected.user !== next.user ||
@@ -95,7 +95,7 @@ async function requireFollowableRoute(
 	const { sshConfigAlias } = sshConfigRoute(next);
 	if (
 		sshConfigAlias &&
-		sshConfigAlias !== normalizeSshConfigAlias(previous?.sshConfigAlias)
+		sshConfigAlias !== (previous && sshConfigRoute(previous).sshConfigAlias)
 	) {
 		await requireFollowableSshConfigAlias(sshConfigAlias);
 	}
@@ -272,12 +272,18 @@ function createHostWithIdentity(
 	) => SshHostMatch,
 ): Promise<SshHostRegistrationResult> {
 	return withSshCredentialLifecycle(async () => {
-		const existing = await durableAppStorage.read(
+		const aliasId = next.sshConfigAlias && sshConfigHostId(next.sshConfigAlias);
+		const { existing, aliasIdTaken } = await durableAppStorage.read(
 			DURABLE_APP_STORE_NAME,
-			(current) =>
-				current
-					? findExisting(normalizePersistedState(current.state).sshHosts, next)
-					: ({ kind: "missing" } as const),
+			(current): { existing: SshHostMatch; aliasIdTaken: boolean } => {
+				const hosts = current
+					? normalizePersistedState(current.state).sshHosts
+					: [];
+				return {
+					existing: findExisting(hosts, next),
+					aliasIdTaken: hosts.some((host) => host.id === aliasId),
+				};
+			},
 		);
 		if (existing.kind === "ambiguous") {
 			throw new Error("SSH destination became ambiguous during registration");
@@ -289,9 +295,9 @@ function createHostWithIdentity(
 
 		await requireFollowableRoute(next);
 
-		const id = next.sshConfigAlias
-			? sshConfigHostId(next.sshConfigAlias)
-			: `host-${nanoid(8)}`;
+		// A Host that left its alias keeps the ID its projects and sessions
+		// name, so the alias added again is another Host.
+		const id = aliasId && !aliasIdTaken ? aliasId : `host-${nanoid(8)}`;
 		const registrationGeneration = nanoid(16);
 		const credential =
 			next.auth === "password"
@@ -460,6 +466,7 @@ export async function migrateLegacySshCredentials(): Promise<void> {
 				next: {
 					name: host.name,
 					sshConfigAlias: host.sshConfigAlias,
+					followsSshConfig: host.followsSshConfig,
 					host: host.host,
 					port: host.port,
 					user: host.user,

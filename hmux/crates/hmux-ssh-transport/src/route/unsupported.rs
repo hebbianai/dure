@@ -3,7 +3,7 @@
 //! a route through a proxy is refused rather than dialled directly. The stream
 //! types have no values, so the SSH client compiles unchanged.
 
-use super::resolve::Proxy;
+use super::resolve::{JumpHost, Proxy};
 use super::{OpenSsh, route_error};
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
@@ -56,6 +56,11 @@ impl PendingProxy {
 
     pub(super) fn description(&self) -> &str {
         &self.description
+    }
+
+    /// None are taken where the route is refused.
+    pub(super) fn jump_hosts(&self) -> &[JumpHost] {
+        &[]
     }
 
     pub(super) fn refusal(&self) -> Option<SshTransportError> {

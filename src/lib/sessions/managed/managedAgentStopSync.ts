@@ -29,6 +29,7 @@ import {
 } from "@/lib/ipc";
 import { hasOnlyKeys, isRecord } from "@/lib/payloadGuards";
 import type { requireAnyManagedAgentBinding } from "@/lib/sessions/managed/managedAgentTarget";
+import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
 import {
 	parseTrustedSshTargetV1,
 	type TrustedSshTargetV1,
@@ -177,7 +178,7 @@ function configuredSshStopAuthorityIdentity(
 				sshHostSecretId(host) ?? null,
 				host.password ?? null,
 				host.keyPath ?? null,
-				host.sshConfigAlias ?? null,
+				sshConfigRoute(host).sshConfigAlias ?? null,
 			])
 		: undefined;
 }

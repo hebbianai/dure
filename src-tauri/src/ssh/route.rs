@@ -10,8 +10,8 @@
 use super::known_hosts;
 use super::SshOptions;
 use hmux_ssh_transport::{
-    ask_for_known_types_first, ConnectCommand, OpenSsh, RouteProcess, SshEndpoint,
-    SshTransportError,
+    ask_for_known_types_first, ConnectCommand, Destination, KnownHost, OpenSsh, RouteProcess,
+    SshEndpoint, SshTransportError,
 };
 use serde::Serialize;
 use ssh2::Session;
@@ -43,6 +43,36 @@ impl Local {
         }
     }
 
+    /// Where a Host goes, and where OpenSSH trusts its key.
+    fn locate(
+        &self,
+        endpoint: &SshEndpoint,
+        user: &str,
+        ssh_config_alias: Option<&str>,
+    ) -> Result<(Destination, KnownHost), String> {
+        self.openssh
+            .locate(endpoint, user, ssh_config_alias, CONNECT_TIMEOUT)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The keys the endpoint must offer, when `ssh` can get that far. A jump
+    /// host `ssh` would refuse is named first, with the command that enrols
+    /// it: neither Dure nor the endpoint's own command gets past it.
+    fn pins(
+        &self,
+        destination: &Destination,
+        known_host: &KnownHost,
+    ) -> Result<Vec<String>, String> {
+        for hop in destination.jump_hosts() {
+            let jump_host = self
+                .openssh
+                .locate_jump_host(hop, CONNECT_TIMEOUT)
+                .map_err(|error| error.to_string())?;
+            known_hosts::require_known_jump_host(&jump_host)?;
+        }
+        known_hosts::fingerprints(known_host)
+    }
+
     /// The keys a Host's endpoint must offer. The russh trust command and
     /// every libssh2 connection that carries no fingerprints both take this
     /// one lookup, so a Host trusted for remote Hmux is trusted here too.
@@ -50,13 +80,11 @@ impl Local {
     pub(super) fn host_fingerprints(
         &self,
         endpoint: &SshEndpoint,
+        user: &str,
         ssh_config_alias: Option<&str>,
     ) -> Result<Vec<String>, String> {
-        let (_, known_host) = self
-            .openssh
-            .locate(endpoint, "", ssh_config_alias, CONNECT_TIMEOUT)
-            .map_err(|error| error.to_string())?;
-        known_hosts::fingerprints(&known_host)
+        let (destination, known_host) = self.locate(endpoint, user, ssh_config_alias)?;
+        self.pins(&destination, &known_host)
     }
 }
 
@@ -113,17 +141,10 @@ pub(super) fn attach(
         host: opts.host.clone(),
         port: opts.port.unwrap_or(22),
     };
-    let (mut destination, known_host) = local
-        .openssh
-        .locate(
-            &endpoint,
-            &opts.user,
-            opts.ssh_config_alias.as_deref(),
-            CONNECT_TIMEOUT,
-        )
-        .map_err(|error| error.to_string())?;
+    let (mut destination, known_host) =
+        local.locate(&endpoint, &opts.user, opts.ssh_config_alias.as_deref())?;
     let pins = if opts.host_key_fingerprints.is_empty() {
-        known_hosts::fingerprints(&known_host)?
+        local.pins(&destination, &known_host)?
     } else {
         opts.host_key_fingerprints.clone()
     };

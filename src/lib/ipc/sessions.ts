@@ -477,14 +477,22 @@ export async function remoteHmuxAbandonUnpresented(input: {
  *  name OpenSSH looks the Host up by, through its SSH config alias when it
  *  was registered from one. */
 export async function remoteHmuxKnownHostTrust(
-	host: Pick<SshHostConfig, "id" | "host" | "port" | "sshConfigAlias">,
+	host: Pick<
+		SshHostConfig,
+		"id" | "host" | "port" | "user" | "sshConfigAlias" | "followsSshConfig"
+	>,
 ): Promise<RemoteHmuxHostTrustV1> {
 	if (!(await backendSupports(BACKEND_FEATURES.hmuxRemoteKnownHostTrust))) {
 		throw new Error("remote_hmux_known_host_trust_backend_unavailable");
 	}
 	const fingerprints = await invoke<unknown>(
 		"remote_hmux_known_host_fingerprints",
-		{ host: host.host, port: host.port, ...sshConfigRoute(host) },
+		{
+			host: host.host,
+			port: host.port,
+			user: host.user,
+			...sshConfigRoute(host),
+		},
 	);
 	const trust = {
 		schemaVersion: 1,

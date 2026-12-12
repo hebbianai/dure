@@ -13,10 +13,16 @@ use std::time::{Duration, Instant};
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
-/// Puts `command`'s child in a process group of its own.
+/// Puts `command`'s child in a process group of its own, or on Windows gives
+/// it no console window.
 pub(super) fn isolate(command: &mut Command) -> &mut Command {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+    }
     command
 }
 

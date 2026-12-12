@@ -12,7 +12,7 @@
 //! `ProxyJump`.
 
 use super::process::{self, POLL_INTERVAL};
-use super::resolve::Proxy;
+use super::resolve::{JumpHost, Proxy};
 use super::{OpenSsh, route_error};
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
@@ -84,6 +84,7 @@ fn profile_text(user_config: &Path) -> Result<String, String> {
 pub(super) struct PendingProxy {
     alias: String,
     description: String,
+    jump_hosts: Vec<JumpHost>,
     command: Command,
     profile: Profile,
 }
@@ -103,14 +104,13 @@ impl PendingProxy {
             alias,
         };
         let description = proxy.description();
+        let mut jump_hosts = Vec::new();
         let command = match proxy {
             Proxy::Jump(hops) => {
+                let hops = expand(&hops, &tokens)?;
+                jump_hosts = JumpHost::list(&hops)?;
                 let mut command = Command::new(&openssh.program);
-                command.args(jump_arguments(
-                    profile.0.path(),
-                    &expand(&hops, &tokens)?,
-                    endpoint,
-                )?);
+                command.args(jump_arguments(profile.0.path(), &hops, endpoint)?);
                 command
             }
             Proxy::Command(template) => {
@@ -123,9 +123,14 @@ impl PendingProxy {
         Ok(Self {
             alias: alias.to_string(),
             description,
+            jump_hosts,
             command,
             profile,
         })
+    }
+
+    pub(super) fn jump_hosts(&self) -> &[JumpHost] {
+        &self.jump_hosts
     }
 
     pub(super) fn description(&self) -> &str {
@@ -186,7 +191,7 @@ fn jump_arguments(
         Some((earlier, last)) => (Some(earlier), last),
         None => (None, hops),
     };
-    let last = Hop::parse(last)?;
+    let last = JumpHost::parse(last)?;
     let mut arguments: Vec<OsString> = vec!["-F".into(), profile.into()];
     if let Some(user) = last.user {
         arguments.extend(["-l".into(), user.into()]);
@@ -203,56 +208,6 @@ fn jump_arguments(
         last.destination.into(),
     ]);
     Ok(arguments)
-}
-
-/// One `ProxyJump` hop, split as OpenSSH splits `[user@]host[:port]`. An
-/// `ssh://` hop is already a destination `ssh` accepts as written.
-struct Hop<'a> {
-    user: Option<&'a str>,
-    destination: &'a str,
-    port: Option<&'a str>,
-}
-
-impl<'a> Hop<'a> {
-    fn parse(hop: &'a str) -> Result<Self, String> {
-        let invalid = || format!("the ProxyJump hop {hop:?} is not [user@]host[:port]");
-        if hop.starts_with("ssh://") {
-            return Ok(Self {
-                user: None,
-                destination: hop,
-                port: None,
-            });
-        }
-        let (user, address) = match hop.rsplit_once('@') {
-            Some((user, address)) => (Some(user).filter(|user| !user.is_empty()), address),
-            None => (None, hop),
-        };
-        let (host, port) = match address.strip_prefix('[') {
-            Some(bracketed) => {
-                let (host, rest) = bracketed.split_once(']').ok_or_else(invalid)?;
-                match rest {
-                    "" => (host, None),
-                    rest => (host, Some(rest.strip_prefix(':').ok_or_else(invalid)?)),
-                }
-            }
-            None => match address.split_once(':') {
-                Some((host, port)) => (host, Some(port)),
-                None => (address, None),
-            },
-        };
-        if host.is_empty()
-            || host.starts_with('-')
-            || user.is_some_and(|user| user.starts_with('-'))
-            || port.is_some_and(|port| port.parse::<u16>().is_err())
-        {
-            return Err(invalid());
-        }
-        Ok(Self {
-            user,
-            destination: host,
-            port,
-        })
-    }
 }
 
 /// How OpenSSH runs a `ProxyCommand`: `exec` under the user's shell.

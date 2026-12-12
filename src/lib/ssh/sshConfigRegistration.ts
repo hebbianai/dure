@@ -23,7 +23,10 @@ export function readSshConfigHostDragData(
 
 /** 등록 전 초안 — 저장소가 id를 붙이기 전 상태. */
 type SshHostDraft = Omit<SshHostConfig, "id" | "registrationGeneration">;
-export type SshConfigHostDraft = SshHostDraft & { sshConfigAlias: string };
+export type SshConfigHostDraft = SshHostDraft & {
+  sshConfigAlias: string;
+  followsSshConfig: true;
+};
 
 const AUTH_MODES: ReadonlySet<string> = new Set(["auto", "password", "key"]);
 
@@ -33,13 +36,13 @@ export function normalizeSshConfigAlias(alias: string | undefined): string | und
 }
 
 /** What every SSH connection request carries about a Host's route: the alias
- *  whose ProxyJump or ProxyCommand the connection follows, as `ssh <alias>`
- *  does, when the Host was registered from one. */
+ *  whose address, account and ProxyJump or ProxyCommand the connection follows,
+ *  as `ssh <alias>` does, when the Host was registered to follow one. */
 export function sshConfigRoute(
-  host: Pick<SshHostConfig, "sshConfigAlias">,
+  host: Pick<SshHostConfig, "sshConfigAlias" | "followsSshConfig">,
 ): { sshConfigAlias?: string } {
   const alias = normalizeSshConfigAlias(host.sshConfigAlias);
-  return alias ? { sshConfigAlias: alias } : {};
+  return alias && host.followsSshConfig ? { sshConfigAlias: alias } : {};
 }
 
 /** `~/.ssh/config` 호스트 → 등록 호스트 초안. `User`가 없으면 로컬 사용자명을 쓴다. */
@@ -50,6 +53,7 @@ export function sshConfigHostDraft(
   return {
     name: host.alias,
     sshConfigAlias: host.alias.trim(),
+    followsSshConfig: true,
     host: host.hostName,
     port: host.port ?? 22,
     user: host.user ?? defaultUser,
@@ -63,7 +67,7 @@ export function sshConfigHostDraft(
  *  Manual rows never pass through this identity policy. */
 export function findRegisteredHost(
   hosts: readonly SshHostConfig[],
-  draft: SshConfigHostDraft,
+  draft: Omit<SshConfigHostDraft, "followsSshConfig">,
 ): SshHostConfig | undefined {
   const alias = draft.sshConfigAlias.toLowerCase();
   const routed = hosts.find(
@@ -137,6 +141,7 @@ function parseSshHostDraftValue(
   return {
     name,
     sshConfigAlias: normalizedAlias,
+    followsSshConfig: true,
     host,
     port,
     user,

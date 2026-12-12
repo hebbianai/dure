@@ -43,6 +43,7 @@ pub use known_host::{ConnectCommand, KnownHost};
 use proxy::PendingProxy;
 #[cfg(unix)]
 pub use proxy::{ProxyStream, RouteProcess};
+pub use resolve::JumpHost;
 #[cfg(not(unix))]
 use unsupported::PendingProxy;
 #[cfg(not(unix))]
@@ -97,14 +98,13 @@ impl SshRoute {
         }
     }
 
-    /// The command a person reaches `endpoint` with over this route.
+    /// The command a person reaches `user` at `endpoint` with over this route.
     #[must_use]
-    pub fn connect_command(&self, endpoint: &SshEndpoint) -> ConnectCommand {
-        let alias = match self {
-            Self::Direct => None,
-            Self::ConfigAlias { alias, .. } => Some(alias.as_str()),
-        };
-        ConnectCommand::to(endpoint, alias)
+    pub fn connect_command(&self, endpoint: &SshEndpoint, user: &str) -> ConnectCommand {
+        match self {
+            Self::Direct => ConnectCommand::to_address(endpoint, user),
+            Self::ConfigAlias { alias, .. } => ConnectCommand::to_alias(alias),
+        }
     }
 }
 
@@ -165,6 +165,18 @@ impl OpenSsh {
             })?;
         Ok((Destination::direct(endpoint.clone(), user), known_host))
     }
+
+    /// Where the key of one of a destination's [`Destination::jump_hosts`] is
+    /// trusted, as `ssh -G` says within `limit`.
+    pub fn locate_jump_host(
+        &self,
+        hop: &JumpHost,
+        limit: Duration,
+    ) -> Result<KnownHost, SshTransportError> {
+        resolve::jump_host(self, hop, limit).map_err(|detail| SshTransportError::KnownHosts {
+            detail: format!("{}: {detail}", hop.destination),
+        })
+    }
 }
 
 /// Where a connection goes.
@@ -174,12 +186,16 @@ pub struct Destination {
     pub endpoint: SshEndpoint,
     /// The account it authenticates as.
     pub user: String,
+    /// The host name the configuration itself gives, before a search list
+    /// completes it.
+    configured_host: String,
     proxy: Option<PendingProxy>,
 }
 
 impl Destination {
     fn direct(endpoint: SshEndpoint, user: &str) -> Self {
         Self {
+            configured_host: endpoint.host.clone(),
             endpoint,
             user: user.to_string(),
             proxy: None,
@@ -190,7 +206,7 @@ impl Destination {
     /// takes the alias itself for a host name, and whoever answers to it would
     /// be offered the credentials saved for `registered`.
     fn still_names(&self, alias: &str, registered: &SshEndpoint) -> Result<(), SshTransportError> {
-        if self.endpoint.host.eq_ignore_ascii_case(alias)
+        if self.configured_host.eq_ignore_ascii_case(alias)
             && !registered.host.eq_ignore_ascii_case(alias)
         {
             return Err(route_error(
@@ -211,6 +227,13 @@ impl Destination {
     #[must_use]
     pub fn proxy(&self) -> Option<&str> {
         self.proxy.as_ref().map(PendingProxy::description)
+    }
+
+    /// The `ProxyJump` hosts on the way, first to last. OpenSSH connects to
+    /// them by itself and refuses one whose key is not known yet.
+    #[must_use]
+    pub fn jump_hosts(&self) -> &[JumpHost] {
+        self.proxy.as_ref().map_or(&[], PendingProxy::jump_hosts)
     }
 
     /// Why this platform cannot follow the route, if it cannot.

@@ -122,6 +122,10 @@ export interface SshHostConfig {
   name: string;
   /** Opaque `ssh(1)` destination retained when this host came from SSH config. */
   sshConfigAlias?: string;
+  /** The Host goes where `ssh <sshConfigAlias>` goes. Absent on one saved while
+   *  the alias only recorded where it was imported from: its address may have
+   *  been edited since, so it is dialled as saved. */
+  followsSshConfig?: true;
   host: string;
   port: number;
   user: string;
