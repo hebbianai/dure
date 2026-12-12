@@ -641,8 +641,6 @@ describe("Pro conversation view", () => {
 		).toBeTruthy();
 		expect(composer().value).toBe("");
 		expect(screen.queryByRole("status")).toBeNull();
-		fireEvent.change(composer(), { target: { value: "One more" } });
-		expect(send().disabled).toBe(true);
 
 		// The turn took it up; the next read shows it where the agent did.
 		mocks.read.mockResolvedValue(
@@ -655,7 +653,162 @@ describe("Pro conversation view", () => {
 		await screen.findByText("The logs are clean");
 		expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
 		expect(screen.queryByText(t("agents.chat.queuedInput"))).toBeNull();
+	});
+
+	it("queues a second and a third message during one turn, in the order sent", async () => {
+		mocks.inputWhileWorking = "accepted";
+		runtime("working", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		const followUps = ["Also check the logs", "Then the metrics", "Keep it short"];
+		for (const [index, text] of followUps.entries()) {
+			fireEvent.change(composer(), { target: { value: text } });
+			expect(send().disabled).toBe(false);
+			fireEvent.click(send());
+			await waitFor(() =>
+				expect(screen.getAllByText(t("agents.chat.queuedInput"))).toHaveLength(
+					index + 1,
+				),
+			);
+			expect(composer().value).toBe("");
+		}
+		expect(mocks.send.mock.calls.map(([, text]) => text)).toEqual(followUps);
+		const shown = () =>
+			followUps
+				.map((text) => screen.getByText(text))
+				.sort((left, right) =>
+					left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING
+						? -1
+						: 1,
+				)
+				.map((element) => element.textContent);
+		expect(shown()).toEqual(followUps);
+
+		// No step of the turn took them up, so the agent runs them together as
+		// the next turn. The read at the turn's end holds all three.
+		const taken = followUps.map((text) => ({ role: "user", text }) as const);
+		mocks.read.mockResolvedValue(history([...taken]));
+		runtime("waiting", "2");
+		await waitFor(() =>
+			expect(screen.queryByText(t("agents.chat.queuedInput"))).toBeNull(),
+		);
+		expect(shown()).toEqual(followUps);
+		// The Host counts that turn's end too, which brings its answer in.
+		mocks.read.mockResolvedValue(
+			history([...taken, { role: "agent", text: "All three are done" }]),
+		);
+		runtime("waiting", "3");
+		await screen.findByText("All three are done");
+		expect(shown()).toEqual(followUps);
+	});
+
+	/** The turn goes on past an approval, which reads the conversation again. */
+	const turnGoesOn = (
+		...taken: readonly { role: "user" | "agent"; text: string }[]
+	) => {
+		mocks.read.mockResolvedValue(history([...taken]));
+		runtime("blocked", "1");
+		runtime("working", "1");
+	};
+
+	it("shows messages taken up during the turn once, and what stays queued after them", async () => {
+		mocks.inputWhileWorking = "accepted";
+		runtime("working", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		// `/status` opens in the terminal and leaves nothing to read.
+		const queue = async (text: string, count: number) => {
+			fireEvent.change(composer(), { target: { value: text } });
+			fireEvent.click(send());
+			await waitFor(() =>
+				expect(screen.getAllByText(t("agents.chat.queuedInput"))).toHaveLength(
+					count,
+				),
+			);
+		};
+		await queue("/status", 1);
+		await queue("Also check the logs", 2);
+		await queue("Then the metrics", 3);
+
+		turnGoesOn({ role: "user", text: "Also check the logs" });
+		await waitFor(() =>
+			expect(screen.getAllByText(t("agents.chat.queuedInput"))).toHaveLength(1),
+		);
+		expect(screen.queryByText("/status")).toBeNull();
+		expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
+		expect(screen.getAllByText("Then the metrics")).toHaveLength(1);
+	});
+
+	it("shows a message queued behind one sent before the first read once each", async () => {
+		mocks.inputWhileWorking = "accepted";
+		mocks.read.mockRejectedValueOnce(new Error("read failed"));
+		render(view());
+		showConversation();
+		await screen.findByText(t("agents.nativeChat.transcriptUnavailable"));
+		await sendPrompt("Look at the logs");
+		turnGoesOn({ role: "user", text: "Look at the logs" });
+		await screen.findByText("First answer");
+		fireEvent.change(composer(), { target: { value: "Then the metrics" } });
+		fireEvent.click(send());
+		await screen.findByText(t("agents.chat.queuedInput"));
+
+		turnGoesOn(
+			{ role: "user", text: "Look at the logs" },
+			{ role: "user", text: "Then the metrics" },
+		);
+		await waitFor(() =>
+			expect(screen.queryByText(t("agents.chat.queuedInput"))).toBeNull(),
+		);
+		expect(screen.getAllByText("Look at the logs")).toHaveLength(1);
+		expect(screen.getAllByText("Then the metrics")).toHaveLength(1);
+	});
+
+	it("keeps the text of an unconfirmed message the turn ended without", async () => {
+		mocks.inputWhileWorking = "accepted";
+		mocks.send.mockRejectedValueOnce({
+			code: "agent_runtime_native_input_unconfirmed",
+		});
+		runtime("working", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		fireEvent.change(composer(), { target: { value: "Also check the logs" } });
+		fireEvent.click(send());
+		await screen.findByRole("alert");
+
+		// It never reached the terminal: the running turn ends as it would have.
+		mocks.read.mockResolvedValue(
+			history([{ role: "agent", text: "The turn is over" }]),
+		);
+		runtime("waiting", "2");
+		await screen.findByText("The turn is over");
 		await waitFor(() => expect(send().disabled).toBe(false));
+		expect(composer().value).toBe("Also check the logs");
+	});
+
+	it("keeps the next message in the box when the terminal holds a person's unsent text", async () => {
+		mocks.inputWhileWorking = "accepted";
+		runtime("working", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		fireEvent.change(composer(), { target: { value: "Also check the logs" } });
+		fireEvent.click(send());
+		await screen.findByText(t("agents.chat.queuedInput"));
+
+		// The person typed in the terminal meanwhile: the Host refuses.
+		mocks.send.mockRejectedValueOnce({ code: "hmux_input_draft_pending" });
+		fireEvent.change(composer(), { target: { value: "Then the metrics" } });
+		fireEvent.click(send());
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain(
+			t("agents.nativeChat.error.terminalDraft"),
+		);
+		expect(screen.getAllByText(t("agents.chat.queuedInput"))).toHaveLength(1);
+		expect(composer().value).toBe("Then the metrics");
+		expect(send().disabled).toBe(false);
 	});
 
 	it("holds an unconfirmed send like a sent one so it is never queued twice", async () => {

@@ -23,11 +23,11 @@ import {
 } from "@/lib/agents/chat/nativeAgentApproval";
 import {
 	nativeAgentChatDraftIdentity,
+	nativeAgentChatPendingAfterSend,
 	nativeAgentChatSeenUnconfirmed,
 	nativeAgentInputFailure,
 	nativeAgentInputMayHaveBeenWritten,
 	nativeAgentPromptBackendProfileId,
-	nativeTranscriptUserEntries,
 	presentNativeAgentInputError,
 } from "@/lib/agents/chat/nativeAgentChat";
 import {
@@ -133,11 +133,15 @@ export function NativeAgentChatComposer({
 	// seen the draft goes, so Send cannot queue it a second time.
 	const seenUnconfirmed = nativeAgentChatSeenUnconfirmed(pending, snapshot);
 	useEffect(() => {
-		if (seenUnconfirmed === undefined || !pending) return;
+		if (seenUnconfirmed === undefined) return;
 		chatDraft.updateDraft((current) =>
-			nativeAgentDraftAfterSend(current, seenUnconfirmed),
+			nativeAgentDraftAfterSend(current, seenUnconfirmed.draft),
 		);
-		setPending({ ...pending, unconfirmed: false });
+		setPending(
+			pending.map((prompt) =>
+				prompt === seenUnconfirmed ? { ...prompt, unconfirmed: false } : prompt,
+			),
+		);
 	}, [seenUnconfirmed]);
 
 	const approval = pendingApproval(runtime);
@@ -213,9 +217,6 @@ export function NativeAgentChatComposer({
 			text,
 			draft: taken,
 			sentAtMs: Date.now(),
-			userEntriesAtSend: snapshot
-				? nativeTranscriptUserEntries(snapshot.transcript)
-				: null,
 			turnCompletedCountAtSend: count,
 			whileWorking: composer.whileWorking === true,
 		};
@@ -231,13 +232,15 @@ export function NativeAgentChatComposer({
 			);
 			// The Host may have admitted it at another state than the one
 			// shown: a turn that started meanwhile queues it too.
-			setPending({
-				...sent,
-				whileWorking:
-					sent.whileWorking ||
-					(receipt.admittedRevision !== undefined &&
-						receipt.admittedRevision !== renderedRevision),
-			});
+			setPending(
+				nativeAgentChatPendingAfterSend(livePending, snapshot, {
+					...sent,
+					whileWorking:
+						sent.whileWorking ||
+						(receipt.admittedRevision !== undefined &&
+							receipt.admittedRevision !== renderedRevision),
+				}),
+			);
 			chatDraft.updateDraft((current) =>
 				nativeAgentDraftAfterSend(current, taken),
 			);
@@ -245,7 +248,12 @@ export function NativeAgentChatComposer({
 			const failure = nativeAgentInputFailure(cause);
 			setSendError(failure);
 			if (nativeAgentInputMayHaveBeenWritten(failure)) {
-				setPending({ ...sent, unconfirmed: true });
+				setPending(
+					nativeAgentChatPendingAfterSend(livePending, snapshot, {
+						...sent,
+						unconfirmed: true,
+					}),
+				);
 			}
 		} finally {
 			setSending(undefined);

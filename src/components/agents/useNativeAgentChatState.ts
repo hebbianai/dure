@@ -2,6 +2,7 @@ import {
 	useCallback,
 	useEffect,
 	useLayoutEffect,
+	useMemo,
 	useState,
 	useSyncExternalStore,
 } from "react";
@@ -14,6 +15,8 @@ import {
 	nativeAgentChatPendingIdleDeadline,
 } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
+
+const NONE_SENT: readonly NativeAgentChatPendingPrompt[] = [];
 
 /** The conversation's runtime-owned state, kept by the surface that shows
  * it (the pane, a Work column) rather than by the view: hiding the view or a
@@ -34,8 +37,8 @@ export function useNativeAgentChatState(ownerKey: string, idle: boolean) {
 		nativeTranscriptReads.subscribe,
 		useCallback(() => nativeTranscriptReads.readFailure(ownerKey), [ownerKey]),
 	);
-	const [pending, setPending] =
-		useRuntimeOwnedValue<NativeAgentChatPendingPrompt>(ownerKey);
+	const [pending = NONE_SENT, setPending] =
+		useRuntimeOwnedValue<readonly NativeAgentChatPendingPrompt[]>(ownerKey);
 	const [sendError, setSendError] =
 		useRuntimeOwnedValue<NativeAgentInputFailure>(ownerKey);
 	const [sending, setSending] = useRuntimeOwnedValue<boolean>(ownerKey);
@@ -47,28 +50,32 @@ export function useNativeAgentChatState(ownerKey: string, idle: boolean) {
 		setIdleSinceMs(idle ? Date.now() : undefined);
 	}, [idle]);
 
-	// A prompt nothing recorded (TUI-only input) releases the composer once
-	// the runtime has stayed idle through the grace period; its row stays as a
-	// sent message. Leaving idle cancels the timer.
-	const idleDeadline = pending
-		? nativeAgentChatPendingIdleDeadline(pending, idleSinceMs)
-		: undefined;
+	// Prompts nothing recorded (TUI-only input) release the composer once the
+	// runtime has stayed idle through the grace period; their rows stay as sent
+	// messages. Leaving idle cancels the timer.
+	const idleDeadline = nativeAgentChatPendingIdleDeadline(pending, idleSinceMs);
 	useEffect(() => {
-		if (!pending || idleDeadline === undefined) return;
+		if (idleDeadline === undefined) return;
 		const timer = setTimeout(
-			() => setPending({ ...pending, released: true }),
+			() =>
+				setPending(pending.map((prompt) => ({ ...prompt, released: true }))),
 			Math.max(0, idleDeadline - Date.now()),
 		);
 		return () => clearTimeout(timer);
 	}, [pending, idleDeadline, setPending]);
+
+	const livePending = useMemo(
+		() => nativeAgentChatLivePending(pending, snapshot),
+		[pending, snapshot],
+	);
 
 	return {
 		ownerKey,
 		snapshot,
 		readFailure,
 		pending,
-		/** The sent prompt while the newest read has not shown it. */
-		livePending: nativeAgentChatLivePending(pending, snapshot),
+		/** The sent prompts the newest read has not shown, in order. */
+		livePending,
 		setPending,
 		sendError,
 		setSendError,

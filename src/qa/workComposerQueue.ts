@@ -23,7 +23,8 @@ interface Fixture {
 	project: string;
 	working: {
 		prompt: string;
-		queued: string;
+		/** Sent one after the other during the one turn. */
+		queued: readonly string[];
 		answer: string;
 	};
 	approval: { prompt: string; typed: string };
@@ -194,6 +195,17 @@ function asHostFromBeforeTheUpdate(key: string): () => void {
 				.setHmuxSessionMetadata({ ...summary, capabilities: advertised });
 		}
 	};
+}
+
+/** The Work detail's conversation shows each of `texts`, in this order. */
+function inOrder(agentId: string, texts: readonly string[]) {
+	const { transcript } = column(agentId);
+	let from = 0;
+	return texts.every((text) => {
+		const at = transcript.indexOf(text, from);
+		from = at + text.length;
+		return at >= 0;
+	});
 }
 
 function runtimeOf(agentId: string) {
@@ -561,8 +573,8 @@ async function captureBoth(step: Step, phase: string, facts: () => object) {
 /** Inside the real App in WKWebView: a real Claude Code agent, started the
  * way the Add Agent dialog starts one, first stands for one whose Host
  * started before the update, so its pane and the Work detail say why Send
- * waits and offer the pane's rehost; it then takes a message from the Work
- * detail while it works and shows where it took it up; its next turn asks
+ * waits and offer the pane's rehost; it then takes three messages from the
+ * Work detail during one turn and shows where it took them up; its next turn asks
  * to run a command, which the Work detail offers on its approval card while
  * typed text waits in the composer. */
 async function run(report: Report) {
@@ -640,14 +652,14 @@ async function run(report: Report) {
 	const queuedCaption = t("agents.chat.queuedInput");
 
 	// Working, with the composer open for a message. The stand-in API holds
-	// the turn's second step until the message is queued and captured.
+	// the turn's second step until the messages are queued and captured.
 	await waitFor(
 		"The turn did not start in the Work detail",
 		() => working(id) && Boolean(column(id).input),
 		180_000,
 		() => describe(id),
 	);
-	const submitQueued = type(id, fixture.working.queued, "click");
+	const submitFirst = type(id, fixture.working.queued[0], "click");
 
 	// The same turn on a Host started before the update: Send waits, and the
 	// composer says why and offers the pane's rehost, in the Work detail and
@@ -753,42 +765,54 @@ async function run(report: Report) {
 		rehost,
 	}));
 
-	// Queued at the end of the conversation; the composer is just the field.
-	submitQueued();
+	// Each queues at the end of the conversation, below the ones before it;
+	// the composer is just the field, open for the next.
 	const refusal = () =>
 		column(id).composer?.querySelector('[role="alert"]')?.textContent;
-	await waitFor(
-		"The message did not queue",
-		() =>
-			Boolean(refusal()) ||
-			(column(id).transcript.includes(queuedCaption) &&
-				column(id).transcript.includes(fixture.working.queued)),
-		30_000,
-		() => describe(id),
-	);
-	if (refusal()) {
-		throw new Error(
-			`The send was refused: ${JSON.stringify(await refusalFacts(id))}`,
+	for (const [index, text] of fixture.working.queued.entries()) {
+		if (index === 0) submitFirst();
+		else {
+			const submit = type(id, text, "click");
+			await waitFor(
+				`Send did not open for queued message ${index + 1}`,
+				() => column(id).send?.disabled === false,
+				10_000,
+				() => describe(id),
+			);
+			submit();
+		}
+		await waitFor(
+			`Message ${index + 1} did not queue`,
+			() =>
+				Boolean(refusal()) ||
+				(column(id).transcript.split(queuedCaption).length === index + 2 &&
+					inOrder(id, fixture.working.queued.slice(0, index + 1))),
+			30_000,
+			() => describe(id),
 		);
+		if (refusal()) {
+			throw new Error(
+				`The send was refused: ${JSON.stringify(await refusalFacts(id))}`,
+			);
+		}
+		check(working(id), "The turn ended before the messages queued");
+		check(
+			column(id).input?.value === "" && !column(id).status,
+			`The composer kept the queued message: ${JSON.stringify(describe(id))}`,
+		);
+		// A person takes longer than this to type the next one.
+		await new Promise((done) => setTimeout(done, 1_000));
 	}
-	check(working(id), "The turn ended before the message queued");
-	check(
-		!column(id).composer?.textContent?.includes(fixture.working.queued) &&
-			column(id).send?.disabled === true &&
-			!column(id).status,
-		`The composer kept the queued message: ${JSON.stringify(describe(id))}`,
-	);
 	await captureBoth(step, "queued", () => ({ working: working(id) }));
 	await step({ release: "working-turn" });
 
-	// The agent took it up at its next step and answered it.
+	// The agent took them up at its next step and answered them.
 	const answer = fixture.working.answer.split("`").join("");
 	await waitFor(
-		"The agent did not take up the queued message",
+		"The agent did not take up the queued messages",
 		() =>
 			!working(id) &&
-			column(id).transcript.includes(fixture.working.queued) &&
-			column(id).transcript.includes(answer) &&
+			inOrder(id, [...fixture.working.queued, answer]) &&
 			!column(id).transcript.includes(queuedCaption),
 		180_000,
 		() => describe(id),

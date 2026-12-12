@@ -82,7 +82,9 @@ const COMPOSER_BY_DISPLAY_STATE: Readonly<
  * chat shows is answered there and any other wait for the person in the
  * terminal; during a turn it names what keeps the message out (the
  * provider, a Host older than the capability, or the program not saying it
- * works); and one sent prompt waits to be seen before the next. */
+ * works). A prompt sent at an idle prompt waits to be seen before the next;
+ * during a turn the provider queues each message after the ones before it,
+ * so only one that came back unconfirmed holds the next. */
 export function nativeAgentChatComposerState({
 	runtime,
 	state,
@@ -94,10 +96,11 @@ export function nativeAgentChatComposerState({
 	runtime: ComposerRuntime | undefined;
 	state: AgentDisplayState;
 	sending: boolean;
-	/** The sent prompt the newest read has not shown yet. */
-	pending:
-		| Pick<NativeAgentChatPendingPrompt, "released" | "whileWorking">
-		| undefined;
+	/** The sent prompts the newest read has not shown yet. */
+	pending: readonly Pick<
+		NativeAgentChatPendingPrompt,
+		"released" | "whileWorking" | "unconfirmed"
+	>[];
 	inputWhileWorking?: AgentInputWhileWorking;
 	approvalShown?: boolean;
 }): NativeAgentChatComposerState {
@@ -124,10 +127,14 @@ export function nativeAgentChatComposerState({
 			(runtime.programStatus?.state === "working" ? null : "unreported");
 		if (reason) return { kind: "disabled", reason };
 	}
-	if (pending && !pending.released) {
+	const unseen = pending.filter(({ released }) => !released);
+	const holdsNext = duringTurn
+		? unseen.find(({ unconfirmed }) => unconfirmed)
+		: unseen[0];
+	if (holdsNext) {
 		return {
 			kind: "disabled",
-			reason: nativeAgentChatPendingQueued(pending) ? "queued" : "pending",
+			reason: nativeAgentChatPendingQueued(holdsNext) ? "queued" : "pending",
 		};
 	}
 	if (shown !== "prompt") return { kind: "disabled", reason: "unavailable" };
@@ -150,7 +157,7 @@ export function nativeAgentChatIdle({
 			runtime,
 			state,
 			sending: false,
-			pending: undefined,
+			pending: [],
 		}).kind === "ready"
 	);
 }
