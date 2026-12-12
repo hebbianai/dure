@@ -45,6 +45,7 @@ import {
 	MAX_READ_EVENTS_BATCH_ITEMS,
 } from "@/lib/ipc/dureOrchestrationContract";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
+import { inboxWakeReceipt } from "@/lib/ipc/inboxWakeReceipt";
 import {
 	positiveInteger as positive,
 	asRecord as record,
@@ -1454,6 +1455,13 @@ export function createDureOrchestrationTransport(options?: {
 				"interaction.decision.answer.exact-session",
 				{ ...body },
 				(value) => answerReceipt(value, body),
+				routeAuthority,
+			),
+		inspectWake: (routeAuthority, reference) =>
+			request(
+				"interaction.wake.inspect",
+				{ schemaVersion: 1, reference },
+				(value) => inboxWakeReceipt(value, reference),
 				routeAuthority,
 			),
 	};

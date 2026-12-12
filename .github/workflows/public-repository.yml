@@ -27,7 +27,8 @@ concurrency:
   # overlap, so a push waits for the running push run, and the hosted macOS
   # pool holds at most one push fan-out. A rerun of an older push run gets its
   # own group, so it cannot replace HEAD's waiting run. Every manual dispatch and
-  # every merge queue entry has its own group and finishes.
+  # every merge queue entry has its own group and finishes, unless GitHub
+  # replaces the entry (merge-queue-cleanup.yml).
   group: public-repository-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && github.run_attempt == '1' && github.ref_name || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -42,6 +43,8 @@ jobs:
       # job would be skipped on pull requests, and GitHub then also skips every
       # job below it whose condition has no status function.
       actions: read
+      # Only the step that looks for a label on the pull request reads it.
+      pull-requests: read
     outputs:
       push_base: ${{ steps.push-base.outputs.sha }}
       comparison_base: ${{ steps.plan.outputs.comparison_base }}
@@ -50,6 +53,9 @@ jobs:
       run_app_checks: ${{ steps.plan.outputs.run_app_checks }}
       run_desktop_checks: ${{ steps.plan.outputs.run_desktop_checks }}
       run_relay_checks: ${{ steps.plan.outputs.run_relay_checks }}
+      run_shared_protocol_checks: ${{ steps.plan.outputs.run_shared_protocol_checks }}
+      run_macos_turn: ${{ steps.plan.outputs.run_macos_turn }}
+      macos_in_queue: ${{ steps.plan.outputs.macos_in_queue }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,6 +76,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_HEAD_SHA: ${{ github.sha }}
         run: node scripts/public-ci.mjs push-base
+      # A pull request leaves its macOS checks to the merge queue unless a label
+      # asks for them or it changes what only a Mac can check. A dispatch on its
+      # branch runs all of them, too.
+      - name: Look for a label that asks for the macOS checks
+        id: macos
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: node scripts/public-ci.mjs macos-request
       # A push base that no successful run checked selects every check.
       - name: Classify the complete change
         id: plan
@@ -77,6 +93,7 @@ jobs:
           CI_EVENT_NAME: ${{ github.event_name }}
           CI_BASE_SHA: ${{ env.EVENT_BASE_SHA || steps.push-base.outputs.checked == 'true' && steps.push-base.outputs.sha || '' }}
           CI_HEAD_SHA: ${{ github.sha }}
+          CI_MACOS_REQUEST: ${{ steps.macos.outputs.reason }}
         run: node scripts/public-ci.mjs plan
 
   documentation:
@@ -360,24 +377,49 @@ jobs:
 
   # Pull request jobs on hosted macOS wait here while push, merge queue and
   # dispatch runs need those runners first (#836). The matrix's other runners
-  # wait with them.
+  # wait with them. A change that needs no hosted macOS job skips the turn, and
+  # other runs then know from its result that this one needs none (the name is
+  # TURN_JOB_NAME in scripts/lib/hosted-macos-line.mjs).
   macos-turn:
     name: Hosted macOS turn
     needs: plan
-    if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
+    if: ${{ needs.plan.outputs.run_macos_turn == 'true' }}
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/hosted-macos-turn.yml
+
+  # One line on the pull request's page. Its name is the message.
+  macos-in-queue:
+    name: macOS checks run in the merge queue
+    needs: plan
+    if: ${{ needs.plan.outputs.macos_in_queue == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Say how to run them earlier
+        run: |
+          {
+            echo "The macOS checks of this change run in the merge queue, on the commit it puts on main."
+            echo "To run them on the pull request, start this workflow on its branch, or set the label \`ci: macos\` before the next push."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   shared-protocol:
     name: Shared protocol (${{ matrix.os }})
     needs: [plan, macos-turn]
-    if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
+    # Its macOS part runs only with a turn. Without one the turn is skipped, and
+    # GitHub would then skip this job as well if the condition had no status
+    # function.
+    if: >-
+      ${{ needs.plan.outputs.run_shared_protocol_checks == 'true' && !cancelled() &&
+      needs.macos-turn.result == (needs.plan.outputs.run_macos_turn == 'true' && 'success' || 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025, macos-15]
+        exclude:
+          - os: ${{ needs.plan.outputs.run_macos_turn == 'true' && 'none' || 'macos-15' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -627,6 +669,7 @@ jobs:
       - scripts-process
       - mobile-web
       - macos-turn
+      - macos-in-queue
       - shared-protocol
       - hmux
       - app
@@ -655,6 +698,9 @@ jobs:
           RUN_APP_CHECKS: ${{ needs.plan.outputs.run_app_checks }}
           RUN_DESKTOP_CHECKS: ${{ needs.plan.outputs.run_desktop_checks }}
           RUN_RELAY_CHECKS: ${{ needs.plan.outputs.run_relay_checks }}
+          RUN_SHARED_PROTOCOL_CHECKS: ${{ needs.plan.outputs.run_shared_protocol_checks }}
+          RUN_MACOS_TURN: ${{ needs.plan.outputs.run_macos_turn }}
+          MACOS_IN_QUEUE: ${{ needs.plan.outputs.macos_in_queue }}
           DOCUMENTATION_RESULT: ${{ needs.documentation.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           SCRIPTS_VITEST_RESULT: ${{ needs.scripts-vitest.result }}
@@ -663,6 +709,7 @@ jobs:
           SCRIPTS_PROCESS_RESULT: ${{ needs.scripts-process.result }}
           MOBILE_WEB_RESULT: ${{ needs.mobile-web.result }}
           MACOS_TURN_RESULT: ${{ needs.macos-turn.result }}
+          MACOS_IN_QUEUE_RESULT: ${{ needs.macos-in-queue.result }}
           SHARED_PROTOCOL_RESULT: ${{ needs.shared-protocol.result }}
           HMUX_RESULT: ${{ needs.hmux.result }}
           APP_RESULT: ${{ needs.app.result }}

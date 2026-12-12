@@ -48,6 +48,7 @@ export const terminalEnglishTranslations = {
 	"terminal.commandPane.openFailed":
 		"Could not open the command pane: {detail}",
 	"terminal.chrome.kill": "Kill",
+	"terminal.largeView.open": "Open in a large window",
 	"terminal.largeView.bringToFront": "Bring the large window forward",
 	"terminal.largeView.openNotice": "Open in a large window",
 	"terminal.bell.rang": "Terminal bell rang",
