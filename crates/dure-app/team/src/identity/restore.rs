@@ -43,7 +43,10 @@ pub struct Reader<'a> {
     /// What the app has seen, as its record keeps it.
     pub seen: &'a Seen,
     /// Whether this person's device may attest with presence, which an owner
-    /// needs (4.7 rule 2). The app knows it from their device certificate.
+    /// needs (4.7 rule 2). The app answers from the device certificate kept
+    /// with the person's certificate, and `false` when it has none: an owner
+    /// is never signed for a device not known to attest, though the way back
+    /// may then say a new invite where signing would have worked.
     pub may_attest: &'a dyn Fn(&Member) -> bool,
 }
 
