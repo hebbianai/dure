@@ -10,7 +10,7 @@ use dure_app::{
     supersede_agent_runtime_transition_with_native_rehost_v1,
 };
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqlitePool};
 
 use crate::SqliteDomainStore;
 use crate::agent_runtime_close::{
@@ -635,21 +635,10 @@ pub(crate) async fn selection_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
 ) -> Result<Option<AgentRuntimeSelectionV1>, DomainStoreErrorV1> {
-    let row = sqlx::query(
-        r#"
-        SELECT
-            agent_id,
-            schema_version,
-            provider_id,
-            interaction_profile,
-            revision,
-            selected_by_operation_id,
-            selection_json,
-            updated_at_ms
-        FROM agent_runtime_selections
-        WHERE agent_id = ?1
-        "#,
-    )
+    let row = sqlx::query(AssertSqlSafe(format!(
+        "SELECT {SELECTION_COLUMNS} FROM agent_runtime_selections AS selections \
+         WHERE selections.agent_id = ?1"
+    )))
     .bind(agent_id.as_str())
     .fetch_optional(&mut *connection)
     .await
@@ -657,7 +646,18 @@ pub(crate) async fn selection_on(
     row.map(selection_from_row).transpose()
 }
 
-fn selection_from_row(row: SqliteRow) -> Result<AgentRuntimeSelectionV1, DomainStoreErrorV1> {
+/// What `selection_from_row` reads, of the row `selections`.
+pub(crate) const SELECTION_COLUMNS: &str = "selections.agent_id, selections.schema_version, \
+    selections.provider_id, selections.interaction_profile, selections.revision, \
+    selections.selected_by_operation_id, selections.selection_json, selections.updated_at_ms";
+
+/// A runtime change that has not settled. One Agent has at most one.
+pub(crate) const ACTIVE_TRANSITION: &str =
+    "state NOT IN ('committed', 'source_retained', 'superseded')";
+
+pub(crate) fn selection_from_row(
+    row: SqliteRow,
+) -> Result<AgentRuntimeSelectionV1, DomainStoreErrorV1> {
     let selection_json: String = row
         .try_get("selection_json")
         .map_err(|error| corrupt_row("agent_runtime_selections", error))?;
@@ -878,7 +878,7 @@ pub(crate) async fn active_transition_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
 ) -> Result<Option<AgentRuntimeTransitionRecordV1>, DomainStoreErrorV1> {
-    let row = sqlx::query(
+    let row = sqlx::query(AssertSqlSafe(format!(
         r#"
         SELECT
             operation_id,
@@ -890,9 +890,9 @@ pub(crate) async fn active_transition_on(
             created_at_ms,
             updated_at_ms
         FROM agent_runtime_transitions
-        WHERE agent_id = ?1 AND state NOT IN ('committed', 'source_retained', 'superseded')
+        WHERE agent_id = ?1 AND {ACTIVE_TRANSITION}
         "#,
-    )
+    )))
     .bind(agent_id.as_str())
     .fetch_optional(&mut *connection)
     .await

@@ -232,36 +232,52 @@ impl UsableAccounts<'_> {
     }
 }
 
-/// The accounts recovery may move an Agent on `source` to: never the source's
-/// own login, one in `unusable`, one an Agent found signed out since its last
-/// reading, or one at its limit.
-pub(crate) async fn usable_on<'a>(
-    connection: &mut SqliteConnection,
-    accounts: &'a [ProviderRecoveryAccountV1],
-    source: &AgentExecutionProfileV1,
-    unusable: &[ProviderCredentialProfileV1],
-    observed_at_ms: i64,
-) -> Result<UsableAccounts<'a>, DomainStoreErrorV1> {
-    let mut usable = Vec::new();
-    for account in accounts {
-        let source_login = match source {
+/// The accounts of a pool the store does not know to be unusable, in policy
+/// order, each with the share of its limit a recent reading shows used: not
+/// one an Agent found signed out since its last reading, and not one at its
+/// limit. They are the same for every Agent the pool serves.
+pub(crate) struct OpenAccounts(Vec<(ProviderRecoveryAccountV1, f64)>);
+
+impl OpenAccounts {
+    /// The accounts recovery may move an Agent on `source` to: never the
+    /// source's own login, or one in `unusable`.
+    pub(crate) fn usable_from(
+        &self,
+        source: &AgentExecutionProfileV1,
+        unusable: &[ProviderCredentialProfileV1],
+    ) -> UsableAccounts<'_> {
+        let source_login = |profile: &ProviderCredentialProfileV1| match source {
             AgentExecutionProfileV1::CredentialReference {
                 reference_id,
                 credential_generation,
             } => {
-                reference_id == &account.profile.reference_id
-                    || credential_generation.as_ref()
-                        == Some(&account.profile.credential_generation)
+                reference_id == &profile.reference_id
+                    || credential_generation.as_ref() == Some(&profile.credential_generation)
             }
             AgentExecutionProfileV1::ProviderDefault => false,
         };
-        if source_login
-            || unusable
+        UsableAccounts(
+            self.0
                 .iter()
-                .any(|profile| same_login(profile, &account.profile))
-        {
-            continue;
-        }
+                .filter(|(account, _)| {
+                    !source_login(&account.profile)
+                        && !unusable
+                            .iter()
+                            .any(|profile| same_login(profile, &account.profile))
+                })
+                .map(|(account, used)| (account, *used))
+                .collect(),
+        )
+    }
+}
+
+pub(crate) async fn open_accounts_on(
+    connection: &mut SqliteConnection,
+    accounts: &[ProviderRecoveryAccountV1],
+    observed_at_ms: i64,
+) -> Result<OpenAccounts, DomainStoreErrorV1> {
+    let mut open = Vec::new();
+    for account in accounts {
         let row = sqlx::query(AssertSqlSafe(format!(
             "SELECT used_percent, observed_at_ms, reported_at_ms, {SIGNED_OUT} AS signed_out \
             FROM provider_recovery_usage \
@@ -297,9 +313,9 @@ pub(crate) async fn usable_on<'a>(
         if usage.is_some_and(|used| used >= 100.0) {
             continue;
         }
-        usable.push((account, usage.unwrap_or(f64::INFINITY)));
+        open.push((account.clone(), usage.unwrap_or(f64::INFINITY)));
     }
-    Ok(UsableAccounts(usable))
+    Ok(OpenAccounts(open))
 }
 
 /// The best of the accounts recovery may move an Agent on `source` to.
@@ -310,8 +326,9 @@ pub(crate) async fn select_on(
     unusable: &[ProviderCredentialProfileV1],
     observed_at_ms: i64,
 ) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
-    usable_on(connection, accounts, source, unusable, observed_at_ms)
+    open_accounts_on(connection, accounts, observed_at_ms)
         .await?
+        .usable_from(source, unusable)
         .best_on(connection)
         .await
 }
@@ -392,5 +409,62 @@ mod tests {
         assert_eq!(signed_out.len(), 1);
         assert_eq!(signed_out[0].profile.reference_id, "credential.account-a");
         assert_eq!(signed_out[0].signed_out_at_ms, 200);
+    }
+
+    /// One reading of a pool answers for every Agent on it: each is offered
+    /// all but its own login, whichever ID names it, and nobody one that is
+    /// signed out or at its limit.
+    #[tokio::test]
+    async fn agents_on_one_pool_are_each_offered_the_others_logins() {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("pool.sqlite"))
+            .await
+            .unwrap();
+        let mut connection = store.pool.acquire().await.unwrap();
+        let provider_id = ProviderIdV1::new("claude").unwrap();
+        let login = |name: &str| AgentExecutionProfileV1::CredentialReference {
+            reference_id: format!("credential.{name}"),
+            credential_generation: Some(format!("generation-{name}")),
+        };
+        for (name, cause) in [
+            ("out", AccountRecoveryCauseV1::SignedOut),
+            ("full", AccountRecoveryCauseV1::Limit),
+        ] {
+            report_on(&mut connection, &provider_id, &login(name), cause, 200)
+                .await
+                .unwrap();
+        }
+        let pool = ["a", "out", "b", "full", "c"].map(|name| ProviderRecoveryAccountV1 {
+            profile: ProviderCredentialProfileV1 {
+                schema_version: dure_app::PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: provider_id.clone(),
+                reference_id: format!("credential.{name}"),
+                credential_generation: format!("generation-{name}"),
+            },
+            name: name.into(),
+        });
+
+        let open = open_accounts_on(&mut connection, &pool, 300).await.unwrap();
+
+        let offered = |source: &AgentExecutionProfileV1, unusable: &[_]| {
+            let UsableAccounts(accounts) = open.usable_from(source, unusable);
+            accounts
+                .into_iter()
+                .map(|(account, _)| account.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(offered(&login("a"), &[]), ["b", "c"]);
+        assert_eq!(offered(&login("b"), &[]), ["a", "c"]);
+        assert_eq!(offered(&login("elsewhere"), &[]), ["a", "b", "c"]);
+        assert_eq!(
+            offered(&AgentExecutionProfileV1::ProviderDefault, &[]),
+            ["a", "b", "c"]
+        );
+        let renamed = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "credential.another-id".into(),
+            credential_generation: Some("generation-c".into()),
+        };
+        assert_eq!(offered(&renamed, &[]), ["a", "b"]);
+        assert_eq!(offered(&login("a"), &[pool[2].profile.clone()]), ["c"]);
     }
 }
