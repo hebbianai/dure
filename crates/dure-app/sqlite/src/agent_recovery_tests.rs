@@ -2016,6 +2016,77 @@ mod native {
         );
     }
 
+    /// The list names two other accounts, and neither an expired sign-in nor
+    /// a limit moves the Agent to one.
+    #[tokio::test]
+    async fn an_unlisted_native_source_waits_for_the_reset_instead_of_moving() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("native-unlisted.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            ProviderRecoveryPolicyPutV1 {
+                continue_after_reset: true,
+                ..policy_without_the_source()
+            },
+        )
+        .await;
+        let signed_out = failure(
+            AgentTurnFailureReasonV1::AuthenticationFailed,
+            "attention-3",
+        );
+        let record = prepare_native(&store, &signed_out).await.unwrap();
+        assert_eq!(record.target, None);
+        assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Exhausted));
+
+        let record = prepare_native(&store, &reset_failure("attention-4", 10_000))
+            .await
+            .unwrap();
+        assert_eq!(record.target, None);
+        assert_eq!(record.held(), Some(dure_app::AgentRecoveryHoldV1::Unlisted));
+        assert_eq!(record.stopped, None);
+        let resume_at_ms = record.resume_at_ms.unwrap();
+        assert!((70_000..=190_000).contains(&resume_at_ms), "{resume_at_ms}");
+    }
+
+    #[tokio::test]
+    async fn a_native_source_taken_off_the_list_before_its_move_stays() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("native-delisted.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let limit = failure(AgentTurnFailureReasonV1::UsageLimit, "attention-3");
+        let record = prepare_native(&store, &limit).await.unwrap();
+        assert!(record.target.is_some());
+        store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    expected_revision: 1,
+                    idempotency_key: "leave-the-source-out".into(),
+                    ..policy_without_the_source()
+                },
+                250,
+            )
+            .await
+            .unwrap();
+        let attempt = store
+            .reselect_agent_recovery_target(
+                &record.attempt_id,
+                &AgentRecoverySetAsideV1::default(),
+                None,
+                300,
+            )
+            .await
+            .unwrap();
+        assert_eq!(attempt.target(), None);
+        assert_eq!(
+            attempt.held(),
+            Some(dure_app::AgentRecoveryHoldV1::Unlisted)
+        );
+    }
+
     #[tokio::test]
     async fn native_attempt_rows_stay_out_of_conversation_queries() {
         let root = TempDir::new().unwrap();
