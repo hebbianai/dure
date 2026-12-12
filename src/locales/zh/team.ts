@@ -99,6 +99,7 @@ export const team: Record<string, string> = {
 	"team.notice.unknownMessage": "这条消息已不存在。",
 	"team.notice.tooManyReactions": "这条消息的表情回应已达上限。",
 	"team.notice.nameTaken": "已有同名频道。",
+	"team.notice.nameInvisible": "名字中含有无法显示的字符。请使用文字、数字或表情符号。",
 	"team.notice.unavailable": "无法连接到此组织的主机。请重试。",
 	"team.notice.notDone": "操作没有完成。",
 	"team.memory.notice": "Dure 在此处核验的记录已在应用外被更改，因此没有消息显示为已签名。",

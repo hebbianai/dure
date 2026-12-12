@@ -42,6 +42,8 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["unknown_message", "team.notice.unknownMessage"],
 	["too_many_reactions", "team.notice.tooManyReactions"],
 	["name_taken", "team.notice.nameTaken"],
+	["invalid_name.invisible_character", "team.notice.nameInvisible"],
+	["invalid_name.too_long", "team.notice.nameLong"],
 	[UNAVAILABLE, "team.notice.unavailable"],
 	// The workspace flows' reasons (`flows/flowsModel.ts` lists the app's own).
 	["presence.cancelled", "team.notice.presenceCancelled"],

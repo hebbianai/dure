@@ -100,6 +100,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.notice.unknownMessage": "This message no longer exists.",
 	"team.notice.tooManyReactions": "This message holds as many reactions as it can.",
 	"team.notice.nameTaken": "A channel with this name already exists.",
+	"team.notice.nameInvisible": "This name has characters that don't show. Use letters, numbers or emoji.",
 	"team.notice.unavailable": "Couldn't reach this organization's host. Try again.",
 	"team.notice.notDone": "That didn't go through.",
 	"team.memory.notice": "Dure's record of what it checked here was changed outside the app, so nothing shows as signed.",

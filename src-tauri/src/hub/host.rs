@@ -148,8 +148,13 @@ impl AppEffects for Desktop {
     ) -> Result<Arc<Attachment>, String> {
         let (screen, channel) = (screen.clone(), self.channel.clone());
         let takes = takes_alert_rules(features);
-        self.blocking(move |app| attach(app, screen, &channel, takes, ended))
-            .await
+        let attached = self
+            .blocking(move |app| attach(app, screen, &channel, takes, ended))
+            .await?;
+        // The task attaches to each backend once, when its hub hosts.
+        let hosts_again = super::team_commands::hosts_again(self.app.clone(), features.to_vec());
+        tauri::async_runtime::spawn(hosts_again);
+        Ok(attached)
     }
 
     async fn act(&self, action: Action) -> Result<(), String> {

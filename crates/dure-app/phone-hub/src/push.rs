@@ -18,8 +18,18 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
-/// Names the push service's base URL in a host's environment.
+/// Names the push service's send URL in a host's environment, as
+/// `https://<service>/v1/send`. Registration goes to `register` beside it.
 pub const ENDPOINT_ENV: &str = "DURE_PUSH_ENDPOINT";
+
+/// Names, in a debug build only, a file that takes each signed request in
+/// place of the push service, answered as taken. Native QA reads it where a
+/// test service's certificate cannot be trusted without changing the
+/// computer's own trust store (#1246 S3 design 11).
+pub const RECORD_ENV: &str = "DURE_QA_PUSH_RECORD";
+
+/// The endpoint a recording service is reached at: never dialed.
+const RECORDED_ENDPOINT: &str = "https://push.qa.invalid/v1/send";
 
 const SIGNING_CONTEXT: &[u8] = b"dure-push-request-v1\0";
 static SEND_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
@@ -225,8 +235,8 @@ impl Delivery {
 
 /// The push service a hub's host configured, and the client that reaches it.
 pub struct PushService {
-    /// The service's base URL as configured. None when this computer has no
-    /// push service.
+    /// The service's send URL as configured ([`ENDPOINT_ENV`]). None when this
+    /// computer has no push service.
     endpoint: Option<String>,
     http: Arc<dyn PushHttp>,
 }
@@ -240,6 +250,21 @@ impl PushService {
     /// The service at `endpoint`, through a given client.
     pub fn reached_through(endpoint: Option<String>, http: Arc<dyn PushHttp>) -> Self {
         Self { endpoint, http }
+    }
+
+    /// The service this host's environment names ([`ENDPOINT_ENV`]), or in a
+    /// debug build the file [`RECORD_ENV`] names.
+    #[must_use]
+    pub fn from_environment() -> Self {
+        if cfg!(debug_assertions)
+            && let Some(path) = std::env::var_os(RECORD_ENV)
+        {
+            return Self::reached_through(
+                Some(RECORDED_ENDPOINT.to_owned()),
+                Arc::new(Recorded { path: path.into() }),
+            );
+        }
+        Self::new(std::env::var(ENDPOINT_ENV).ok())
     }
 
     /// Whether this host was given a service it can send to. A backend reads
@@ -470,6 +495,44 @@ fn deliver(
     Ok(outcome)
 }
 
+/// Signed requests appended to a file, one JSON line each, with the path
+/// they were posted to ([`RECORD_ENV`]).
+struct Recorded {
+    path: std::path::PathBuf,
+}
+
+impl Recorded {
+    /// The file, this user's alone: each line holds a phone's push token and a
+    /// request the service would take. A link, or a file others can open, is
+    /// refused.
+    fn open(&self) -> std::io::Result<std::fs::File> {
+        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&self.path)?;
+        let found = file.metadata()?;
+        if !found.is_file() || found.mode() & 0o077 != 0 {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(file)
+    }
+}
+
+impl PushHttp for Recorded {
+    fn post(&self, url: &Url, request: &SignedRequest) -> Result<Answer, Unreachable> {
+        use std::io::Write as _;
+        let mut line = serde_json::json!({ "path": url.path(), "request": request }).to_string();
+        line.push('\n');
+        self.open()
+            .and_then(|mut file| file.write_all(line.as_bytes()))
+            .map_err(|_| Unreachable)?;
+        Ok(Answer::from(200))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,6 +597,70 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("APNs alert: passed"));
+    }
+
+    /// In place of the service, each signed request is one line of the file,
+    /// with the path it was posted to, answered as taken (`RECORD_ENV`).
+    #[test]
+    fn a_recording_service_appends_each_signed_request_as_taken() {
+        let root = tempfile::tempdir().unwrap();
+        let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+        let request = sign_request(&certificate, &subscription(&"ab".repeat(32)), None, 1).unwrap();
+        let path = root.path().join("pushes.jsonl");
+        let recorded = Recorded { path: path.clone() };
+        let send = Url::parse(RECORDED_ENDPOINT).unwrap();
+        let register = send.join("register").unwrap();
+        assert_eq!(recorded.post(&register, &request), Ok(Answer::from(200)));
+        assert_eq!(recorded.post(&send, &request), Ok(Answer::from(200)));
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let line = |path: &str| {
+            serde_json::json!({
+                "path": path,
+                "request": serde_json::to_value(&request).unwrap(),
+            })
+        };
+        assert_eq!(lines, [line("/v1/register"), line("/v1/send")]);
+        let service = PushService::reached_through(
+            Some(RECORDED_ENDPOINT.to_owned()),
+            Arc::new(Recorded { path }),
+        );
+        assert!(service.configured());
+    }
+
+    /// What it records could be sent by whoever reads it: the file is this
+    /// user's alone, and neither a link nor a file others can read takes it.
+    #[test]
+    fn a_recording_service_writes_only_to_a_file_of_this_user_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+        let request = sign_request(&certificate, &subscription(&"ab".repeat(32)), None, 1).unwrap();
+        let send = Url::parse(RECORDED_ENDPOINT).unwrap();
+        let record = |name: &str| {
+            let path = root.path().join(name);
+            Recorded { path }.post(&send, &request)
+        };
+        let mode = |name: &str| {
+            let found = std::fs::metadata(root.path().join(name)).unwrap();
+            found.permissions().mode() & 0o777
+        };
+        assert_eq!(record("new"), Ok(Answer::from(200)));
+        assert_eq!(mode("new"), 0o600);
+
+        std::os::unix::fs::symlink(root.path().join("new"), root.path().join("link")).unwrap();
+        let before = std::fs::read(root.path().join("new")).unwrap();
+        assert_eq!(record("link"), Err(Unreachable));
+        assert_eq!(std::fs::read(root.path().join("new")).unwrap(), before);
+
+        std::fs::write(root.path().join("shared"), "").unwrap();
+        let shared = std::fs::Permissions::from_mode(0o644);
+        std::fs::set_permissions(root.path().join("shared"), shared).unwrap();
+        assert_eq!(record("shared"), Err(Unreachable));
+        assert_eq!(std::fs::read(root.path().join("shared")).unwrap(), b"");
     }
 
     #[test]

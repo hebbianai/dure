@@ -144,6 +144,7 @@ describe("readTeamError", () => {
 	it.each([
 		[{ refused: "denied", why: "no_grant" }, { reason: "denied" }],
 		[{ refused: "invalid_body", why: "too_long" }, { reason: "invalid_body.too_long" }],
+		[{ refused: "invalid_name", why: "invisible_character" }, { reason: "invalid_name.invisible_character" }],
 		[{ refused: "limited", why: { limit: "member.mentions", digest: false, untilMs: 600000 } }, { reason: "member.mentions", untilMs: 600000 }],
 		[{ refused: "limited", why: { limit: "member.storage", digest: false, untilMs: null } }, { reason: "member.storage" }],
 		[{ refused: "unknown_message" }, { reason: "unknown_message" }],
