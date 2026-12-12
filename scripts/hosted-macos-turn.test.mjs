@@ -526,6 +526,10 @@ describe("hosted macOS turn wiring", () => {
       const allowed = {
         "release-host": [macosRunner, "always() && needs.source.result == 'success' && inputs.macos_runner != 'github-hosted'"],
         "linux-sign": ["${{ fromJSON(needs.source.outputs.linux_signing_runner) }}", job.if],
+        // An entitled build's launch check (#1441), which the draft waits for.
+        // Its jobs, once queued, are the release's hosted macOS jobs waiting
+        // for a runner, so the release has the line again until they start.
+        launch: [undefined, "always() && !cancelled() && needs.build.result == 'success' && needs.build.outputs.entitled == 'true'"],
       };
       expect([job["runs-on"], job.if], name).toEqual(allowed[name]);
     }
