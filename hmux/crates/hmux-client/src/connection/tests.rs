@@ -2419,6 +2419,19 @@ fn write_viewport_revision(host: &mut impl FrameWriter, revision: u64) {
     );
 }
 
+/// Writes a frame the Host took in the middle of a synchronized update.
+#[cfg(feature = "terminal-state-stream")]
+fn write_unfinished_viewport_revision(host: &mut impl FrameWriter, revision: u64) {
+    use terminal_state_protocol::{encode_record, terminal_state_record};
+
+    let mut record = viewport_record_at(revision, &format!("frame-{revision}"));
+    let Some(terminal_state_record::Body::ViewportFrame(frame)) = record.body.as_mut() else {
+        unreachable!()
+    };
+    frame.input_modes.as_mut().unwrap().synchronized_output = true;
+    write_opaque_payload(host, &encode_record(revision, &record).unwrap());
+}
+
 /// Writes a bell that rang at `revision`, a record no frame replaces.
 #[cfg(feature = "terminal-state-stream")]
 fn write_bell(host: &mut impl FrameWriter, record_id: u64, revision: u64) {
@@ -2679,6 +2692,83 @@ fn held_delivery_lets_the_newest_frame_go_once_somebody_looks() {
 
     assert!(Instant::now() < hold.due);
     assert_eq!(delivered_viewport_title(delivered), "frame-3");
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn held_delivery_lets_a_still_screen_go_once_somebody_looks() {
+    struct Glance {
+        until: Instant,
+    }
+    impl crate::FrameHold for Glance {
+        fn due(&self) -> Instant {
+            self.until + Duration::from_secs(60)
+        }
+        fn is_over(&self) -> bool {
+            Instant::now() >= self.until
+        }
+    }
+    let (mut surface, mut host) = agent_prompt_surface();
+    // Nothing follows this frame, so no arrival can end its wait. Nobody looks
+    // yet when the hold is asked for the first few times.
+    write_viewport_revision(&mut host, 2);
+    let hold = Glance {
+        until: Instant::now() + Duration::from_millis(500),
+    };
+
+    let delivered = surface.read_held_delivery_record(&hold).unwrap();
+
+    let delivered_at = Instant::now();
+    assert!(delivered_at >= hold.until);
+    assert!(delivered_at < crate::FrameHold::due(&hold));
+    assert_eq!(delivered_viewport_title(delivered), "frame-2");
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn held_delivery_swaps_a_due_frame_for_the_end_of_its_synchronized_update() {
+    struct Repaint {
+        host: std::cell::RefCell<PeerNotifyingEndpoint>,
+        ended: std::cell::Cell<bool>,
+    }
+    impl crate::FrameHold for Repaint {
+        fn due(&self) -> Instant {
+            Instant::now()
+        }
+        fn is_over(&self) -> bool {
+            if !self.ended.replace(true) {
+                write_viewport_revision(&mut *self.host.borrow_mut(), 3);
+            }
+            false
+        }
+    }
+    let delivered = || {
+        let (mut surface, mut host) = agent_prompt_surface();
+        write_unfinished_viewport_revision(&mut host, 2);
+        let hold = Repaint {
+            host: std::cell::RefCell::new(host),
+            ended: std::cell::Cell::new(false),
+        };
+        delivered_viewport_title(surface.read_held_delivery_record(&hold).unwrap())
+    };
+
+    // A reader that stalls past the extra wait lets the unfinished frame go.
+    assert!((0..5).any(|_| delivered() == "frame-3"));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn held_delivery_does_not_wait_for_a_synchronized_update_without_end() {
+    let (mut surface, mut host) = agent_prompt_surface();
+    write_unfinished_viewport_revision(&mut host, 2);
+    let due = Instant::now();
+
+    let delivered = surface
+        .read_held_delivery_record(&HeldUntil(|| due))
+        .unwrap();
+
+    assert!(Instant::now() >= due + Duration::from_millis(100));
+    assert_eq!(delivered_viewport_title(delivered), "frame-2");
 }
 
 #[cfg(feature = "terminal-state-stream")]

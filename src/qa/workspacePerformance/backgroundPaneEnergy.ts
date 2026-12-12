@@ -2,7 +2,7 @@ import { hmux } from "@/lib/ipc";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { type EnergyModeSession, runEnergyWindows } from "./energyWindows";
 import type { WorkspacePerformanceFixture } from "./fixture";
-import { visitSpace } from "./retention";
+import { visitSpace, waitFor } from "./retention";
 
 /** Gives every pane on screen the person's attention once and leaves the last
  * one with it, so each pane tells the native client again where it stands.
@@ -12,29 +12,26 @@ async function tourPanes(
 	publish: typeof hmux.setStructuredTerminalBackground,
 ) {
 	await visitSpace(fixture, fixture.activeSpaceId);
-	const panes = fixture.panelIdsByDesktop[fixture.activeSpaceId];
 	const original = hmux.setStructuredTerminalBackground;
-	const background = new Set<string>();
+	let published = 0;
 	hmux.setStructuredTerminalBackground = (observerId, isBackground) => {
-		if (isBackground) background.add(observerId);
-		else background.delete(observerId);
+		published += 1;
 		return publish(observerId, isBackground);
 	};
 	try {
-		for (const id of panes) {
+		for (const id of fixture.panelIdsByDesktop[fixture.activeSpaceId]) {
 			const panel = getDockview(fixture.activeSpaceId)?.getPanel(id);
 			if (!panel) throw new Error(`background panes: missing pane ${id}`);
+			if (panel.api.isActive) continue;
+			const before = published;
 			panel.api.setActive();
-			// A pane publishes after it rendered its new role.
-			await new Promise((resolve) => setTimeout(resolve, 200));
+			// The pane that loses the person publishes too.
+			await waitFor(`pane ${id} did not publish its turn`, () =>
+				published >= before + 2,
+			);
 		}
 	} finally {
 		hmux.setStructuredTerminalBackground = original;
-	}
-	if (background.size !== panes.length - 1) {
-		throw new Error(
-			`background panes: ${background.size} of ${panes.length - 1} panes published`,
-		);
 	}
 }
 

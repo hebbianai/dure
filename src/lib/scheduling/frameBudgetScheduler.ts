@@ -70,9 +70,9 @@ const GLOBAL_SLICE_BUDGET_MS = 12;
 /** rAF가 이 시간 안에 오지 않으면 타이머로 슬라이스를 강제 구동한다. */
 const FRAME_FALLBACK_DELAY_MS = 250;
 /** The least time between the slices that admit a deferred background unit.
- * Background panes get a frame every 225 ms (structured_terminal_access.rs).
- * This is a little shorter, so a wait between the two wears off instead of
- * lasting for as long as both keep their rhythm. */
+ * Background panes take turns of 225 ms for their frames
+ * (structured_terminal_access.rs). This is a little shorter, so a wait between
+ * the two wears off instead of lasting for as long as both keep their rhythm. */
 const DEFERRED_SLICE_SPACING_MS = 200;
 
 export interface LaneTelemetry {

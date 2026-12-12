@@ -365,6 +365,15 @@ impl TerminalSurfaceFrame {
         &self.viewport
     }
 
+    /// Taken in the middle of a synchronized update (DEC mode 2026). Clients
+    /// keep the picture before it until the update ends.
+    fn is_unfinished(&self) -> bool {
+        self.viewport
+            .input_modes
+            .as_ref()
+            .is_some_and(|modes| modes.synchronized_output)
+    }
+
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
@@ -439,14 +448,24 @@ impl fmt::Debug for TerminalSurfaceEvent {
     }
 }
 
+/// How long a held frame waits before its hold is asked again whether it is
+/// over.
+const FRAME_HOLD_RECHECK: Duration = Duration::from_millis(200);
+
+/// How long after its due time a frame taken in the middle of a synchronized
+/// update still waits for the finished one, which the Host sends 33 ms later.
+const UNFINISHED_FRAME_GRACE: Duration = Duration::from_millis(100);
+
 /// How long [`TerminalSurfaceAttachment::read_held_delivery_record`] keeps a
 /// frame for a newer one.
 pub trait FrameHold {
-    /// Asked once, when a frame's wait begins: when it goes at the latest.
+    /// Asked once, when a frame's wait begins: when it goes at the latest. One
+    /// taken in the middle of a synchronized update may go 100 ms later.
     fn due(&self) -> Instant;
 
-    /// Asked again whenever a newer frame took its place: whether somebody
-    /// looks at the screen by now, so that the newest one goes at once.
+    /// Asked again whenever a newer frame took its place, and a few times a
+    /// second: whether somebody looks at the screen by now, so that the newest
+    /// one goes at once.
     fn is_over(&self) -> bool {
         false
     }
@@ -893,16 +912,24 @@ impl TerminalSurfaceAttachment {
             return Ok(());
         };
         let due = hold.due();
-        while self.holds_only_a_replaceable_viewport() && !hold.is_over() {
-            let step = self.connection.read_record_step(Some(due));
-            if self.absorb_step(step)?.is_none() {
-                break;
+        loop {
+            // A thread that wakes after `due` has not read what arrived before
+            // it. A record behind the frame still ends this, or a frame behind
+            // that record would replace the due one and wait all over again.
+            self.collapse_complete_buffered_viewports(Self::holds_only_a_replaceable_viewport)?;
+            let goes_at = if self.current.is_unfinished() {
+                due + UNFINISHED_FRAME_GRACE
+            } else {
+                due
+            };
+            let now = Instant::now();
+            if now >= goes_at || !self.holds_only_a_replaceable_viewport() || hold.is_over() {
+                return Ok(());
             }
+            let asked_again = goes_at.min(now + FRAME_HOLD_RECHECK);
+            let step = self.connection.read_record_step(Some(asked_again));
+            self.absorb_step(step)?;
         }
-        // A thread that wakes after `due` has not read what arrived before it.
-        // A record behind the frame still ends this, or a frame behind that
-        // record would replace the due one and wait all over again.
-        self.collapse_complete_buffered_viewports(Self::holds_only_a_replaceable_viewport)
     }
 
     /// Only a frame with nothing behind it waits for a newer one.

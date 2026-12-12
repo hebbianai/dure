@@ -1357,7 +1357,7 @@ impl WindowsHmuxState {
                 })?,
             );
         }
-        let delivery = access.delivery();
+        let delivery = access.delivery(&webview_instance_id);
         initial_records.extend(delivery.initial_terminal_records(&surface).iter().cloned());
         let initial_delivery_record_count = initial_records.len();
         let attached = Arc::new(WindowsSurface {
