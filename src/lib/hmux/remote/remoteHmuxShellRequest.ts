@@ -1,4 +1,5 @@
 import { safeOpaqueId } from "@/lib/payloadGuards";
+import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
 import { canonicalSshNetworkHost } from "@/lib/ssh/sshNetworkHost";
 import type { SshHostConfig } from "@/types";
 import {
@@ -100,18 +101,23 @@ export function parseRemoteHmuxShellRequest(
 
 /** A plain destination can select only one registered Dure host. An explicit
  * user/port is an exact fence; a registered display name may imply its saved
- * user/port, while a literal network address without `-p` means port 22. */
+ * user/port, while a literal network address without `-p` means port 22. A Host
+ * that follows an SSH config alias is selected by its name or that alias only:
+ * `ssh` reaches a typed address directly, not by the alias's route. */
 export function matchingRemoteHmuxHosts(
 	hosts: readonly SshHostConfig[],
 	destination: PlainInteractiveSshDestination,
 ): SshHostConfig[] {
 	const networkHost = canonicalSshNetworkHost(destination.host);
 	return hosts.filter((candidate) => {
-		const byName = candidate.name === destination.host;
+		const alias = sshConfigRoute(candidate).sshConfigAlias;
+		const byName =
+			candidate.name === destination.host || alias === destination.host;
 		const byAddress =
-			candidate.host === destination.host ||
-			(networkHost !== undefined &&
-				canonicalSshNetworkHost(candidate.host) === networkHost);
+			alias === undefined &&
+			(candidate.host === destination.host ||
+				(networkHost !== undefined &&
+					canonicalSshNetworkHost(candidate.host) === networkHost));
 		if (!byName && !byAddress) return false;
 		if (destination.user !== undefined && destination.user !== candidate.user) {
 			return false;

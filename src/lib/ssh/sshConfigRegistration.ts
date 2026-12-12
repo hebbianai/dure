@@ -1,5 +1,6 @@
 import type { SshConfigHost, SshHostConfig } from "@/types";
 import { LEGACY_PRODUCT_COMPATIBILITY } from "@/lib/platform/legacyProductCompatibility";
+import { canonicalSshNetworkHost } from "@/lib/ssh/sshNetworkHost";
 
 /** 설정 파일 호스트를 사이드바에서 드래그할 때 쓰는 dataTransfer 타입. */
 export const SSH_CONFIG_HOST_DRAG_TYPE = "dure/ssh-config-host";
@@ -23,13 +24,50 @@ export function readSshConfigHostDragData(
 
 /** 등록 전 초안 — 저장소가 id를 붙이기 전 상태. */
 type SshHostDraft = Omit<SshHostConfig, "id" | "registrationGeneration">;
-export type SshConfigHostDraft = SshHostDraft & { sshConfigAlias: string };
+export type SshConfigHostDraft = SshHostDraft & {
+  sshConfigAlias: string;
+  followsSshConfig: true;
+};
 
 const AUTH_MODES: ReadonlySet<string> = new Set(["auto", "password", "key"]);
+
+/** Where a Host's connections go, and as whom. */
+export type SshHostAddress = Pick<SshHostConfig, "host" | "port" | "user">;
+/** That, and which machine was there. */
+export type SshHostPlace = SshHostAddress & Pick<SshHostConfig, "knownHostsName">;
+
+export function sameSshHostPlace(left: SshHostPlace, right: SshHostPlace): boolean {
+  return sameSshHostAddress(left, right) && left.knownHostsName === right.knownHostsName;
+}
+
+/** OpenSSH prints a literal address in its standard form, whatever way the
+ *  config writes it. */
+const standardHost = (host: string) => canonicalSshNetworkHost(host) ?? host.toLowerCase();
+
+export function sameSshHostAddress(left: SshHostAddress, right: SshHostAddress): boolean {
+  return (
+    standardHost(left.host) === standardHost(right.host) &&
+    left.port === right.port &&
+    left.user === right.user
+  );
+}
 
 export function normalizeSshConfigAlias(alias: string | undefined): string | undefined {
   const normalized = alias?.trim();
   return normalized ? normalized : undefined;
+}
+
+/** What every SSH connection request carries about a Host's route: the alias
+ *  whose address, account and ProxyJump or ProxyCommand the connection follows,
+ *  as `ssh <alias>` does, when the Host was registered to follow one, and the
+ *  machine it led to then. */
+export function sshConfigRoute(
+  host: Pick<SshHostConfig, "sshConfigAlias" | "followsSshConfig" | "knownHostsName">,
+): Pick<SshHostConfig, "sshConfigAlias" | "knownHostsName"> {
+  const alias = normalizeSshConfigAlias(host.sshConfigAlias);
+  if (!alias || !host.followsSshConfig) return {};
+  const { knownHostsName } = host;
+  return { sshConfigAlias: alias, ...(knownHostsName ? { knownHostsName } : {}) };
 }
 
 /** `~/.ssh/config` 호스트 → 등록 호스트 초안. `User`가 없으면 로컬 사용자명을 쓴다. */
@@ -40,6 +78,7 @@ export function sshConfigHostDraft(
   return {
     name: host.alias,
     sshConfigAlias: host.alias.trim(),
+    followsSshConfig: true,
     host: host.hostName,
     port: host.port ?? 22,
     user: host.user ?? defaultUser,
@@ -50,15 +89,21 @@ export function sshConfigHostDraft(
 }
 
 /** Finds one registered projection of an explicitly selected SSH config route.
- *  Manual rows never pass through this identity policy. */
+ *  Manual rows never pass through this identity policy. A Host that follows
+ *  the alias is that route. One that only records it counts while it is saved
+ *  with the draft's address: otherwise the person, or the config since, took
+ *  it elsewhere, and the alias is another Host. */
 export function findRegisteredHost(
   hosts: readonly SshHostConfig[],
-  draft: SshConfigHostDraft,
+  draft: Omit<SshConfigHostDraft, "followsSshConfig">,
 ): SshHostConfig | undefined {
   const alias = draft.sshConfigAlias.toLowerCase();
-  const routed = hosts.find(
+  const imported = hosts.filter(
     (host) => normalizeSshConfigAlias(host.sshConfigAlias)?.toLowerCase() === alias,
   );
+  const routed =
+    imported.find((host) => host.followsSshConfig) ??
+    imported.find((host) => sameSshHostAddress(host, draft));
   if (routed) return routed;
   // Explicit selection is the conservative migration boundary for an
   // untouched pre-provenance import. Ambiguous customized/manual rows remain
@@ -127,6 +172,7 @@ function parseSshHostDraftValue(
   return {
     name,
     sshConfigAlias: normalizedAlias,
+    followsSshConfig: true,
     host,
     port,
     user,

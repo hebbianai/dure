@@ -250,7 +250,7 @@ async function requestRemoteManagedRehost(
 		agent,
 		initial.skipPermissions,
 	);
-	const trust = await remoteHmuxKnownHostTrust(host.id, host.host, host.port);
+	const trust = await remoteHmuxKnownHostTrust(host);
 	const target = planRemoteHmuxCatalogTarget(initial.sshHosts, host.id, trust);
 	if (
 		expectedCatalogTarget &&

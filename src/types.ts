@@ -122,6 +122,13 @@ export interface SshHostConfig {
   name: string;
   /** Opaque `ssh(1)` destination retained when this host came from SSH config. */
   sshConfigAlias?: string;
+  /** The Host goes where `ssh <sshConfigAlias>` goes. Absent on one saved while
+   *  the alias only recorded where it was imported from: its address may have
+   *  been edited since, so it is dialled as saved. */
+  followsSshConfig?: true;
+  /** The known_hosts name of the machine the alias led to when the Host was
+   *  saved. Behind another jump host, the same address can be another one. */
+  knownHostsName?: string;
   host: string;
   port: number;
   user: string;
@@ -142,9 +149,6 @@ export interface SshConfigHost {
   user?: string;
   port?: number;
   identityFile?: string;
-  /** The directive that sends this alias through another host or program.
-   *  Dure's SSH connections dial `hostName` directly and cannot follow it. */
-  proxy?: "ProxyJump" | "ProxyCommand";
 }
 
 /** 설정 파일 하나 = 사이드바의 폴더 하나. */

@@ -9,9 +9,12 @@ import {
 	normalizePersistedState,
 	persistedSlice,
 } from "@/lib/persistence/persistedAppState";
+import { resolveSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import {
 	findRegisteredHost,
+	sameSshHostPlace,
 	sshConfigHostId,
+	sshConfigRoute,
 } from "@/lib/ssh/sshConfigRegistration";
 import {
 	sameSshCredentialClaim,
@@ -71,9 +74,8 @@ function changedOperationalFields(update: SshHostCredentialUpdate): boolean {
 	return (
 		!expected.registrationGeneration ||
 		expected.sshConfigAlias !== next.sshConfigAlias ||
-		expected.host !== next.host ||
-		expected.port !== next.port ||
-		expected.user !== next.user ||
+		expected.followsSshConfig !== next.followsSshConfig ||
+		!sameSshHostPlace(expected, next) ||
 		expected.auth !== next.auth ||
 		expected.keyPath !== next.keyPath ||
 		Boolean(update.password) ||
@@ -81,6 +83,28 @@ function changedOperationalFields(update: SshHostCredentialUpdate): boolean {
 			Boolean(sshHostSecretId(expected)) &&
 			!sshHostCredentialClaim(expected))
 	);
+}
+
+/** A saved Host starts to follow an alias, takes over its new address, or logs
+ *  in with a password there, only while connections to `next` would follow the
+ *  alias. `next` is what the person saw, and the saved password goes to it. */
+async function requireFollowedAddress({
+	expected,
+	next,
+}: SshHostCredentialUpdate): Promise<void> {
+	const { sshConfigAlias } = sshConfigRoute(next);
+	if (
+		!sshConfigAlias ||
+		(sshConfigAlias === sshConfigRoute(expected).sshConfigAlias &&
+			sameSshHostPlace(expected, next) &&
+			expected.auth === next.auth)
+	) {
+		return;
+	}
+	const now = await resolveSshConfigAlias(sshConfigAlias, next);
+	if (now && !now.accepted) {
+		throw new Error(t("ssh.hostDialog.changedDuringSave"));
+	}
 }
 
 function sameExpectedHost(
@@ -254,12 +278,18 @@ function createHostWithIdentity(
 	) => SshHostMatch,
 ): Promise<SshHostRegistrationResult> {
 	return withSshCredentialLifecycle(async () => {
-		const existing = await durableAppStorage.read(
+		const aliasId = next.sshConfigAlias && sshConfigHostId(next.sshConfigAlias);
+		const { existing, aliasIdTaken } = await durableAppStorage.read(
 			DURABLE_APP_STORE_NAME,
-			(current) =>
-				current
-					? findExisting(normalizePersistedState(current.state).sshHosts, next)
-					: ({ kind: "missing" } as const),
+			(current): { existing: SshHostMatch; aliasIdTaken: boolean } => {
+				const hosts = current
+					? normalizePersistedState(current.state).sshHosts
+					: [];
+				return {
+					existing: findExisting(hosts, next),
+					aliasIdTaken: hosts.some((host) => host.id === aliasId),
+				};
+			},
 		);
 		if (existing.kind === "ambiguous") {
 			throw new Error("SSH destination became ambiguous during registration");
@@ -269,9 +299,9 @@ function createHostWithIdentity(
 			return { host: existing.host, created: false };
 		}
 
-		const id = next.sshConfigAlias
-			? sshConfigHostId(next.sshConfigAlias)
-			: `host-${nanoid(8)}`;
+		// A Host that left its alias keeps the ID its projects and sessions
+		// name, so the alias added again is another Host.
+		const id = aliasId && !aliasIdTaken ? aliasId : `host-${nanoid(8)}`;
 		const registrationGeneration = nanoid(16);
 		const credential =
 			next.auth === "password"
@@ -348,6 +378,7 @@ export function updateSshHostCredentialsDurably(
 	update: SshHostCredentialUpdate,
 ): Promise<SshHostConfig> {
 	return withSshCredentialLifecycle(async () => {
+		await requireFollowedAddress(update);
 		const operationalChange = changedOperationalFields(update);
 		const predecessor = sshHostCredentialClaim(update.expected);
 		const registrationGeneration = operationalChange
@@ -439,6 +470,8 @@ export async function migrateLegacySshCredentials(): Promise<void> {
 				next: {
 					name: host.name,
 					sshConfigAlias: host.sshConfigAlias,
+					followsSshConfig: host.followsSshConfig,
+					knownHostsName: host.knownHostsName,
 					host: host.host,
 					port: host.port,
 					user: host.user,

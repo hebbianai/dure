@@ -34,8 +34,13 @@ pub fn execute_bounded_over_ssh(
         .enable_all()
         .build()
         .map_err(SshTransportError::Runtime)?;
+    let deadline = std::time::Instant::now() + timeout;
     let outcome = runtime.block_on(async {
-        tokio::time::timeout(timeout, execute_bounded(&config, MAX_OUTPUT_BYTES)).await
+        tokio::time::timeout_at(
+            deadline.into(),
+            execute_bounded(&config, MAX_OUTPUT_BYTES, deadline),
+        )
+        .await
     });
     match outcome {
         Err(_) => Err(SshTransportError::Timeout {

@@ -1332,10 +1332,17 @@ fn an_unpinned_host_key_is_refused() {
         .expect_err("an unpinned host key must not connect");
 
     match &error {
-        SshTransportError::HostKeyRejected { fingerprint } => {
+        SshTransportError::HostKeyRejected {
+            target,
+            fingerprint,
+            connect,
+        } => {
             // Naming what was offered is what makes a rebuilt box actionable
             // rather than mysterious.
             assert_eq!(fingerprint, &fixture.host_fingerprint);
+            assert_eq!(target, &format!("127.0.0.1:{}", fixture.port));
+            // No OpenSSH enrolled this pin, so there is no command to name.
+            assert_eq!(connect, &None);
         }
         other => panic!("expected a host key refusal, got {other}"),
     }

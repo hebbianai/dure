@@ -6,6 +6,7 @@
 //! closed channel. A phone that can only say "could not connect" sends its user
 //! to the wrong fix.
 
+use crate::route::ConnectCommand;
 use hmux_client::ClientError;
 use std::fmt;
 use std::io;
@@ -17,11 +18,27 @@ pub enum SshTransportError {
     Runtime(io::Error),
     /// No SSH session could be established with the host.
     Connect { target: String, detail: String },
-    /// The host presented a key that was not pinned. Reported with the
-    /// fingerprint the host actually offered, because the legitimate reason to
-    /// see this — a rebuilt box — is only actionable if you can see what to
-    /// re-pin.
-    HostKeyRejected { fingerprint: String },
+    /// The route an SSH config alias takes to the host could not be followed.
+    Route { alias: String, detail: String },
+    /// The SSH config no longer defines the alias a Host follows, so OpenSSH
+    /// would dial a machine with the alias's own name.
+    AliasLost { alias: String, saved_host: String },
+    /// The alias leads elsewhere than the Host was saved with, and the person
+    /// has not accepted that yet.
+    AliasMoved {
+        alias: String,
+        now: String,
+        saved: String,
+    },
+    /// The host presented a key that was not pinned. Reported with the host
+    /// and the fingerprint it actually offered, because the legitimate reason
+    /// to see this — a rebuilt box — is only actionable if you can see what to
+    /// re-pin, and with how the person pins it where the client knows.
+    HostKeyRejected {
+        target: String,
+        fingerprint: String,
+        connect: Option<ConnectCommand>,
+    },
     /// The supplied private key could not be decoded (or needs a passphrase).
     PrivateKey { detail: String },
     /// The selected SSH agent could not provide a usable signer.
@@ -56,10 +73,39 @@ impl fmt::Display for SshTransportError {
             Self::Connect { target, detail } => {
                 write!(formatter, "could not reach {target} over SSH: {detail}")
             }
-            Self::HostKeyRejected { fingerprint } => write!(
+            Self::Route { alias, detail } => write!(
                 formatter,
-                "the host offered an unpinned SSH host key ({fingerprint})"
+                "could not follow the route of SSH config alias {alias}: {detail}"
             ),
+            Self::AliasLost { alias, .. } => write!(
+                formatter,
+                "The SSH config no longer has an address for \u{201c}{alias}\u{201d}. Restore it \
+                 there, or edit the Host and enter the address by hand"
+            ),
+            Self::AliasMoved { alias, now, saved } => write!(
+                formatter,
+                "\u{201c}{alias}\u{201d} in the SSH config now leads to {now}, but this Host was \
+                 saved as {saved}. Edit the Host to check the new address and save it"
+            ),
+            Self::HostKeyRejected {
+                target,
+                fingerprint,
+                connect,
+            } => {
+                write!(
+                    formatter,
+                    "{target} offered an SSH host key that is not trusted for it ({fingerprint})"
+                )?;
+                match connect {
+                    Some(connect) => write!(
+                        formatter,
+                        ". If its key changed on purpose, run `{connect}`: OpenSSH names the \
+                         known_hosts line to remove, and running it again lets you check and \
+                         accept the new key"
+                    ),
+                    None => Ok(()),
+                }
+            }
             Self::PrivateKey { detail } => {
                 write!(formatter, "the SSH private key could not be used: {detail}")
             }
@@ -110,6 +156,9 @@ impl SshTransportError {
         match self {
             Self::Runtime(_) => "hmux_ssh_runtime_unavailable",
             Self::Connect { .. } => "hmux_ssh_unreachable",
+            Self::Route { .. } => "hmux_ssh_route_unavailable",
+            Self::AliasLost { .. } => "hmux_ssh_alias_lost",
+            Self::AliasMoved { .. } => "hmux_ssh_alias_moved",
             Self::HostKeyRejected { .. } => "hmux_ssh_host_key_rejected",
             Self::PrivateKey { .. } => "hmux_ssh_key_unusable",
             Self::Agent { .. } => "hmux_ssh_agent_unavailable",

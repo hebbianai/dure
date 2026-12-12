@@ -144,7 +144,7 @@ async function catalogForAutomaticManagedRehost(
 		return cached.receipt;
 	}
 	try {
-		const trust = await remoteHmuxKnownHostTrust(host.id, host.host, host.port);
+		const trust = await remoteHmuxKnownHostTrust(host);
 		const target = planRemoteHmuxCatalogTarget(state.sshHosts, host.id, trust);
 		const receipt = await remoteHmuxCatalog(target);
 		remoteCatalogCache.set(hostId, {

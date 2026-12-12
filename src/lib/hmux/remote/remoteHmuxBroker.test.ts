@@ -83,6 +83,35 @@ describe("remote Hmux broker boundary", () => {
 		).toThrow("remote_hmux_target_invalid");
 	});
 
+	it("carries the SSH config alias whose route reaches the host", () => {
+		const routed = {
+			...host,
+			sshConfigAlias: " db-via-bastion ",
+			followsSshConfig: true as const,
+		};
+		expect(
+			planRemoteHmuxCatalogTarget([routed], "host-1", trust),
+		).toMatchObject({
+			host: "build.example",
+			sshConfigAlias: "db-via-bastion",
+		});
+		expect(
+			planRemoteHmuxCatalogTarget(
+				[{ ...routed, sshConfigAlias: " " }],
+				"host-1",
+				trust,
+			),
+		).not.toHaveProperty("sshConfigAlias");
+		// An alias that only says where the host was imported from.
+		expect(
+			planRemoteHmuxCatalogTarget(
+				[{ ...routed, followsSshConfig: undefined }],
+				"host-1",
+				trust,
+			),
+		).not.toHaveProperty("sshConfigAlias");
+	});
+
 	it("selects one exact ready session and fails closed on stale identity", () => {
 		const catalog = receipt();
 		expect(

@@ -72,6 +72,9 @@ dure-hub-client = { path = "../crates/dure-hub-client" }
 dure-hub-protocol = { path = "../crates/dure-hub-protocol" }
 hmux-session-protocol = { path = "../hmux/crates/hmux-session-protocol" }
 hmux-runtime-contract = { path = "../hmux/crates/hmux-runtime-contract" }
+# Remote Hosts on every desktop, and the OpenSSH resolution of an SSH config
+# alias's route, which Windows needs too to refuse what it cannot follow.
+hmux-ssh-transport = { path = "../hmux/crates/hmux-ssh-transport" }
 terminal-state-protocol = { path = "../hmux/crates/terminal-state-protocol" }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
 dirs = "7"
@@ -112,7 +115,6 @@ dure-agent-transcripts = { path = "../crates/dure-app/agent-transcripts" }
 dure-phone-hub = { path = "../crates/dure-app/phone-hub" }
 hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
-hmux-ssh-transport = { path = "../hmux/crates/hmux-ssh-transport" }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 # The native confirm of a change the person can't undo (`src/team/commands.rs`

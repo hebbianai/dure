@@ -14,6 +14,7 @@
 
 use crate::channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 use crate::error::SshTransportError;
+use crate::route::{ConnectCommand, Destination, OpenSsh, ProxyStream, SavedHost, SshRoute};
 use russh::client::{Handle, Msg};
 use russh::keys::{
     Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key,
@@ -27,7 +28,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 /// The host-key preference shared by the direct russh client and system
@@ -62,14 +63,32 @@ pub fn openssh_host_key_algorithms() -> String {
         .join(",")
 }
 
-pub(crate) fn client_config() -> Arc<russh::client::Config> {
+/// Moves the algorithms that prove a key of a `known` type to the front, each
+/// group in the order it had. A server with several host keys shows the one it
+/// is asked for first, so without this one that is known only by its RSA key
+/// would show another and look like a stranger. OpenSSH orders its own list
+/// the same way.
+pub fn ask_for_known_types_first<T: AsRef<str>>(algorithms: &mut [T], known: &[String]) {
+    algorithms.sort_by_key(|algorithm| {
+        let key_type = match algorithm.as_ref() {
+            "rsa-sha2-512" | "rsa-sha2-256" => "ssh-rsa",
+            other => other,
+        };
+        !known.iter().any(|known| known == key_type)
+    });
+}
+
+/// A client that asks for host keys of `known_types` first.
+pub(crate) fn client_config(known_types: &[String]) -> Arc<russh::client::Config> {
+    let mut algorithms = HOST_KEY_ALGORITHMS.to_vec();
+    ask_for_known_types_first(&mut algorithms, known_types);
     Arc::new(russh::client::Config {
         // A phone's connection dies quietly. Without keepalives a session that
         // has already gone away stays open until a write eventually fails.
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
         preferred: russh::Preferred {
-            key: Cow::Borrowed(HOST_KEY_ALGORITHMS),
+            key: Cow::Owned(algorithms),
             ..russh::Preferred::default()
         },
         ..russh::client::Config::default()
@@ -122,6 +141,10 @@ impl fmt::Debug for SshAuthentication {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct HostKeyPolicy {
     pinned: Vec<String>,
+    /// The types of the pinned keys, such as `ssh-rsa`, where they are known.
+    known_types: Vec<String>,
+    /// The OpenSSH client whose known_hosts the pins were read from.
+    openssh: Option<OpenSsh>,
 }
 
 impl HostKeyPolicy {
@@ -129,7 +152,25 @@ impl HostKeyPolicy {
     pub fn pinned(fingerprints: impl IntoIterator<Item = String>) -> Self {
         Self {
             pinned: fingerprints.into_iter().collect(),
+            known_types: Vec::new(),
+            openssh: None,
         }
+    }
+
+    /// Asks the host for its keys of these types first
+    /// ([`ask_for_known_types_first`]).
+    #[must_use]
+    pub fn of_types(mut self, known_types: impl IntoIterator<Item = String>) -> Self {
+        self.known_types = known_types.into_iter().collect();
+        self
+    }
+
+    /// Asks `openssh`, whose known_hosts the pins come from, how a person
+    /// enrols another key when the host offers one.
+    #[must_use]
+    pub fn enrolled_with(mut self, openssh: OpenSsh) -> Self {
+        self.openssh = Some(openssh);
+        self
     }
 
     /// Resolve exact endpoint keys from one stable owner-only OpenSSH trust
@@ -157,13 +198,29 @@ impl HostKeyPolicy {
                 detail: format!("no key for {host}:{port}"),
             });
         }
-        Ok(Self::pinned(keys.into_iter().map(|(_, key)| {
-            key.fingerprint(HashAlg::Sha256).to_string()
-        })))
+        let types = keys
+            .iter()
+            .map(|(_, key)| key.algorithm().as_str().to_string())
+            .collect::<Vec<_>>();
+        Ok(Self::pinned(
+            keys.into_iter()
+                .map(|(_, key)| key.fingerprint(HashAlg::Sha256).to_string()),
+        )
+        .of_types(types))
     }
 
     fn accepts(&self, fingerprint: &str) -> bool {
         self.pinned.iter().any(|pinned| pinned == fingerprint)
+    }
+
+    /// Whether a machine that presented the pinned key `fingerprint` is the one
+    /// a Host was saved with. `saved` is the key that was presented there.
+    /// Without one, the pins tell it only while they hold one key of each type.
+    fn tells_saved_machine(&self, saved: Option<&str>, fingerprint: &str) -> bool {
+        match saved {
+            Some(saved) => saved == fingerprint,
+            None => self.pinned.len() == self.known_types.len(),
+        }
     }
 }
 
@@ -213,6 +270,8 @@ fn same_known_hosts_file(left: &std::fs::Metadata, right: &std::fs::Metadata) ->
 #[derive(Clone, Debug)]
 pub struct SshExecConfig {
     pub endpoint: SshEndpoint,
+    /// How the endpoint is reached: dialled directly unless set.
+    pub route: SshRoute,
     pub user: String,
     pub authentication: SshAuthentication,
     pub host_key: HostKeyPolicy,
@@ -250,6 +309,7 @@ impl SshExecConfig {
     ) -> Self {
         Self {
             endpoint,
+            route: SshRoute::Direct,
             user: user.into(),
             authentication,
             host_key,
@@ -349,36 +409,165 @@ pub(crate) type AuthenticatedSession = Handle<ClientHandler>;
 
 pub(crate) async fn connect_authenticated(
     config: &SshExecConfig,
+    deadline: Instant,
 ) -> Result<Handle<ClientHandler>, SshTransportError> {
-    let target = format!("{}:{}", config.endpoint.host, config.endpoint.port);
+    let (destination, proxy) = open_route(config, deadline).await?;
+    let target = format!(
+        "{}:{}",
+        destination.endpoint.host, destination.endpoint.port
+    );
     let offered_fingerprint = Arc::new(std::sync::Mutex::new(None));
     let handler = ClientHandler {
         host_key: config.host_key.clone(),
         offered_fingerprint: Arc::clone(&offered_fingerprint),
     };
 
-    let mut session = russh::client::connect(
-        client_config(),
-        (config.endpoint.host.as_str(), config.endpoint.port),
-        handler,
-    )
-    .await
-    .map_err(|error| {
-        let offered = offered_fingerprint
-            .lock()
-            .expect("offered fingerprint lock")
-            .clone();
-        match offered {
-            Some(fingerprint) => SshTransportError::HostKeyRejected { fingerprint },
-            None => SshTransportError::Connect {
-                target: target.clone(),
-                detail: error.to_string(),
-            },
+    let process = proxy.as_ref().map(ProxyStream::process);
+    let connected = match proxy {
+        None => {
+            russh::client::connect(
+                client_config(&config.host_key.known_types),
+                (
+                    destination.endpoint.host.as_str(),
+                    destination.endpoint.port,
+                ),
+                handler,
+            )
+            .await
         }
-    })?;
+        Some(proxy) => match proxy.into_async() {
+            Ok(stream) => {
+                russh::client::connect_stream(
+                    client_config(&config.host_key.known_types),
+                    stream,
+                    handler,
+                )
+                .await
+            }
+            Err(error) => Err(russh::Error::IO(error)),
+        },
+    };
+    let offered = offered_fingerprint
+        .lock()
+        .expect("offered fingerprint lock")
+        .clone();
+    if let Some(fingerprint) = &offered {
+        require_saved_machine(config, &destination, fingerprint)?;
+    }
+    let mut session = match connected {
+        Ok(session) => session,
+        Err(error) => {
+            return Err(match offered {
+                Some(fingerprint) => SshTransportError::HostKeyRejected {
+                    target,
+                    fingerprint,
+                    connect: enrolling_command(config, deadline).await,
+                },
+                None => SshTransportError::Connect {
+                    target,
+                    detail: match &process {
+                        Some(process) => process.explain(&error),
+                        None => error.to_string(),
+                    },
+                },
+            });
+        }
+    };
 
-    authenticate(&mut session, config).await?;
+    authenticate(&mut session, config, &destination.user, &target).await?;
     Ok(session)
+}
+
+/// Refuses the machine that presented `fingerprint` where an alias leads
+/// elsewhere than the Host was saved with, unless that is the saved machine.
+/// No login has been tried there yet.
+fn require_saved_machine(
+    config: &SshExecConfig,
+    destination: &Destination,
+    fingerprint: &str,
+) -> Result<(), SshTransportError> {
+    let Some(alias) = config.route.alias() else {
+        return Ok(());
+    };
+    let saved = Saved::of(config);
+    let saved = saved.host();
+    let policy = &config.host_key;
+    let where_saved = destination.is_where_saved(saved);
+    // A stranger that answers where the Host was saved is not its machine.
+    if !where_saved || policy.accepts(fingerprint) {
+        destination.place(alias).record_presented(fingerprint);
+    }
+    let is_saved_machine = || {
+        policy.accepts(fingerprint)
+            && policy.tells_saved_machine(saved.place(alias).presented().as_deref(), fingerprint)
+    };
+    if where_saved || is_saved_machine() {
+        return Ok(());
+    }
+    Err(destination.moved(alias, saved))
+}
+
+/// What a configuration's Host was saved with, for the blocking pool.
+struct Saved {
+    endpoint: SshEndpoint,
+    user: String,
+    known_as: Option<String>,
+    sends_password: bool,
+}
+
+impl Saved {
+    fn of(config: &SshExecConfig) -> Self {
+        Self {
+            endpoint: config.endpoint.clone(),
+            user: config.user.clone(),
+            known_as: config.route.known_as().map(str::to_string),
+            sends_password: matches!(config.authentication, SshAuthentication::Password(_)),
+        }
+    }
+
+    fn host(&self) -> SavedHost<'_> {
+        SavedHost {
+            endpoint: &self.endpoint,
+            user: &self.user,
+            known_as: self.known_as.as_deref(),
+            sends_password: self.sends_password,
+        }
+    }
+}
+
+/// The command that enrols another key for this host, from the same lookup its
+/// pins come from. It is asked for only now, and within half of the time left,
+/// so that the refusal itself is never late.
+async fn enrolling_command(config: &SshExecConfig, deadline: Instant) -> Option<ConnectCommand> {
+    let openssh = config.host_key.openssh.clone()?;
+    let alias = config.route.alias().map(str::to_string);
+    let saved = Saved::of(config);
+    let limit = deadline.saturating_duration_since(Instant::now()) / 2;
+    tokio::task::spawn_blocking(move || openssh.locate(saved.host(), alias.as_deref(), limit))
+        .await
+        .ok()?
+        .ok()
+        .map(|(_, known_host)| known_host.connect)
+}
+
+/// Where the connection goes and the stream to it. A config alias is resolved
+/// by `ssh -G` on the blocking pool, bounded by what is left of the caller's
+/// deadline, so an abandoned attempt neither blocks this runtime nor leaves
+/// `ssh` running past it.
+async fn open_route(
+    config: &SshExecConfig,
+    deadline: Instant,
+) -> Result<(Destination, Option<ProxyStream>), SshTransportError> {
+    let route = config.route.clone();
+    let saved = Saved::of(config);
+    let limit = deadline.saturating_duration_since(Instant::now());
+    tokio::task::spawn_blocking(move || {
+        let mut destination = route.resolve(saved.host(), limit)?;
+        let proxy = destination.open()?;
+        Ok((destination, proxy))
+    })
+    .await
+    .map_err(|error| SshTransportError::Runtime(io::Error::other(error)))?
 }
 
 async fn open_exec_channel(
@@ -397,16 +586,18 @@ async fn open_exec_channel(
 async fn authenticate(
     session: &mut Handle<ClientHandler>,
     config: &SshExecConfig,
+    user: &str,
+    target: &str,
 ) -> Result<(), SshTransportError> {
     if matches!(&config.authentication, SshAuthentication::Agent) {
-        return authenticate_with_agent(session, config).await;
+        return authenticate_with_agent(session, user).await;
     }
     let result = match &config.authentication {
         SshAuthentication::Password(password) => session
-            .authenticate_password(config.user.clone(), password.clone())
+            .authenticate_password(user, password.clone())
             .await
             .map_err(|error| SshTransportError::Connect {
-                target: format!("{}:{}", config.endpoint.host, config.endpoint.port),
+                target: target.to_string(),
                 detail: error.to_string(),
             })?,
         SshAuthentication::PrivateKey {
@@ -435,13 +626,10 @@ async fn authenticate(
                 None
             };
             session
-                .authenticate_publickey(
-                    config.user.clone(),
-                    PrivateKeyWithHashAlg::new(Arc::new(key), hash),
-                )
+                .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
                 .await
                 .map_err(|error| SshTransportError::Connect {
-                    target: format!("{}:{}", config.endpoint.host, config.endpoint.port),
+                    target: target.to_string(),
                     detail: error.to_string(),
                 })?
         }
@@ -451,7 +639,7 @@ async fn authenticate(
         Ok(())
     } else {
         Err(SshTransportError::Authentication {
-            user: config.user.clone(),
+            user: user.to_string(),
         })
     }
 }
@@ -459,7 +647,7 @@ async fn authenticate(
 #[cfg(unix)]
 async fn authenticate_with_agent(
     session: &mut Handle<ClientHandler>,
-    config: &SshExecConfig,
+    user: &str,
 ) -> Result<(), SshTransportError> {
     use russh::keys::agent::{AgentIdentity, client::AgentClient};
 
@@ -489,17 +677,12 @@ async fn authenticate_with_agent(
         let result = match identity {
             AgentIdentity::PublicKey { key, .. } => {
                 session
-                    .authenticate_publickey_with(config.user.clone(), key, hash, &mut agent)
+                    .authenticate_publickey_with(user, key, hash, &mut agent)
                     .await
             }
             AgentIdentity::Certificate { certificate, .. } => {
                 session
-                    .authenticate_certificate_with(
-                        config.user.clone(),
-                        certificate,
-                        hash,
-                        &mut agent,
-                    )
+                    .authenticate_certificate_with(user, certificate, hash, &mut agent)
                     .await
             }
         }
@@ -511,14 +694,14 @@ async fn authenticate_with_agent(
         }
     }
     Err(SshTransportError::Authentication {
-        user: config.user.clone(),
+        user: user.to_string(),
     })
 }
 
 #[cfg(not(unix))]
 async fn authenticate_with_agent(
     _session: &mut Handle<ClientHandler>,
-    _config: &SshExecConfig,
+    _user: &str,
 ) -> Result<(), SshTransportError> {
     Err(SshTransportError::Agent {
         detail: "SSH agent authentication is unavailable on this platform".into(),
@@ -570,8 +753,9 @@ async fn start_exec(
 pub(crate) async fn execute_bounded(
     config: &SshExecConfig,
     maximum_output_bytes: usize,
+    deadline: Instant,
 ) -> Result<(Vec<u8>, Vec<u8>, u32), SshTransportError> {
-    let session = connect_authenticated(config).await?;
+    let session = connect_authenticated(config, deadline).await?;
     let channel = open_exec_channel(&session, config).await?;
     let (mut channel, prelude) = start_exec(channel, config).await?;
     // The command has no stdin, so EOF prevents a forced command from waiting
@@ -769,13 +953,39 @@ mod tests {
 
     #[test]
     fn russh_and_openssh_share_one_host_key_preference() {
-        let config = client_config();
+        let config = client_config(&[]);
         assert_eq!(config.preferred.key.as_ref(), HOST_KEY_ALGORITHMS);
         assert_eq!(
             openssh_host_key_algorithms(),
             "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,\
              ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256,ssh-rsa"
         );
+    }
+
+    #[test]
+    fn a_host_is_asked_first_for_the_key_types_it_is_known_by() {
+        let asked = |known: &[&str]| {
+            let known = known.iter().map(|known| (*known).to_string());
+            client_config(&known.collect::<Vec<_>>())
+                .preferred
+                .key
+                .iter()
+                .map(|algorithm| algorithm.as_str().to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        // One RSA key proves itself with three algorithms.
+        assert_eq!(
+            asked(&["ssh-rsa"]),
+            "rsa-sha2-512,rsa-sha2-256,ssh-rsa,ssh-ed25519,ecdsa-sha2-nistp256,\
+             ecdsa-sha2-nistp384,ecdsa-sha2-nistp521"
+        );
+        assert!(
+            asked(&["ssh-rsa", "ecdsa-sha2-nistp384"])
+                .starts_with("ecdsa-sha2-nistp384,rsa-sha2-512,")
+        );
+        // An unfamiliar type changes nothing.
+        assert_eq!(asked(&["ssh-future"]), openssh_host_key_algorithms());
     }
 
     #[test]

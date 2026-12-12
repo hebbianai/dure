@@ -27,9 +27,13 @@ import {
 	type HmuxManagedStopReceipt,
 	prepareTrustedSshTarget,
 } from "@/lib/ipc";
-import { hasOnlyKeys, isRecord, nonEmptyString } from "@/lib/payloadGuards";
+import { hasOnlyKeys, isRecord } from "@/lib/payloadGuards";
 import type { requireAnyManagedAgentBinding } from "@/lib/sessions/managed/managedAgentTarget";
-import type { TrustedSshTargetV1 } from "@/lib/ssh/trustedSshTarget";
+import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
+import {
+	parseTrustedSshTargetV1,
+	type TrustedSshTargetV1,
+} from "@/lib/ssh/trustedSshTarget";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import { bindingForAgent } from "@/lib/terminal/terminalBinding";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
@@ -155,6 +159,8 @@ export function remoteStopAuthorityIdentity(
 		target.secretId ?? null,
 		target.keyPath ?? null,
 		[...target.hostKeyFingerprints].sort(),
+		target.sshConfigAlias ?? null,
+		target.knownHostsName ?? null,
 	]);
 }
 
@@ -173,6 +179,8 @@ function configuredSshStopAuthorityIdentity(
 				sshHostSecretId(host) ?? null,
 				host.password ?? null,
 				host.keyPath ?? null,
+				sshConfigRoute(host).sshConfigAlias ?? null,
+				sshConfigRoute(host).knownHostsName ?? null,
 			])
 		: undefined;
 }
@@ -204,59 +212,11 @@ function parseManagedChainStopAuthority(
 	if (value.source === "local") {
 		return hasOnlyKeys(value, ["source"]) ? { source: "local" } : undefined;
 	}
-	if (
-		value.source !== "ssh" ||
-		!hasOnlyKeys(value, ["source", "target"]) ||
-		!isRecord(value.target)
-	) {
+	if (value.source !== "ssh" || !hasOnlyKeys(value, ["source", "target"])) {
 		return undefined;
 	}
-	const target = value.target;
-	const fingerprints = target.hostKeyFingerprints;
-	if (
-		target.schemaVersion !== 1 ||
-		!nonEmptyString(target.hostId) ||
-		!nonEmptyString(target.host) ||
-		!Number.isSafeInteger(target.port) ||
-		Number(target.port) < 1 ||
-		Number(target.port) > 65_535 ||
-		!nonEmptyString(target.user) ||
-		(target.auth !== "auto" &&
-			target.auth !== "password" &&
-			target.auth !== "key") ||
-		(target.secretId !== undefined && !nonEmptyString(target.secretId)) ||
-		(target.keyPath !== undefined && !nonEmptyString(target.keyPath)) ||
-		!Array.isArray(fingerprints) ||
-		fingerprints.length === 0 ||
-		!fingerprints.every(nonEmptyString) ||
-		!hasOnlyKeys(target, [
-			"schemaVersion",
-			"hostId",
-			"host",
-			"port",
-			"user",
-			"auth",
-			"secretId",
-			"keyPath",
-			"hostKeyFingerprints",
-		])
-	) {
-		return undefined;
-	}
-	return {
-		source: "ssh",
-		target: {
-			schemaVersion: 1,
-			hostId: target.hostId,
-			host: target.host,
-			port: Number(target.port),
-			user: target.user,
-			auth: target.auth,
-			...(target.secretId ? { secretId: target.secretId } : {}),
-			...(target.keyPath ? { keyPath: target.keyPath } : {}),
-			hostKeyFingerprints: [...fingerprints],
-		},
-	};
+	const target = parseTrustedSshTargetV1(value.target);
+	return target ? { source: "ssh", target } : undefined;
 }
 
 function managedStopRegistration(

@@ -36,6 +36,7 @@ import {
 	paneHmuxSessionId,
 } from "@/lib/spaces/hmuxSessionIdentity";
 import { groupSpacesByRepository } from "@/lib/spaces/spaceRepositoryGroups";
+import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import type { SshHostConfig } from "@/types";
 
@@ -80,6 +81,8 @@ interface HubRemoteHost {
 	readonly auth: SshHostConfig["auth"];
 	readonly secret_id?: string;
 	readonly key_path?: string;
+	readonly ssh_config_alias?: string;
+	readonly known_hosts_name?: string;
 }
 
 /**
@@ -284,6 +287,7 @@ export function buildSidebarLayout(
 		.filter((host) => remoteIds.has(host.id))
 		.map((host) => {
 			const secretId = sshHostSecretId(host);
+			const { sshConfigAlias, knownHostsName } = sshConfigRoute(host);
 			return {
 				id: host.id,
 				name: host.name,
@@ -293,6 +297,8 @@ export function buildSidebarLayout(
 				auth: host.auth,
 				...(secretId ? { secret_id: secretId } : {}),
 				...(host.keyPath ? { key_path: host.keyPath } : {}),
+				...(sshConfigAlias ? { ssh_config_alias: sshConfigAlias } : {}),
+				...(knownHostsName ? { known_hosts_name: knownHostsName } : {}),
 			};
 		});
 
