@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	beginHmuxPaneRecovery,
 	clearHmuxPaneHealth,
@@ -232,6 +232,25 @@ describe("a recovery beside the pane's attachment", () => {
 		// What is over goes with the view that showed it.
 		clearHmuxPaneHealth(paneHealthId);
 		expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+	});
+
+	it("starts no second wait for a session, and none once the first is over", () => {
+		vi.useFakeTimers();
+		try {
+			const recovery = beginHmuxPaneRecovery(paneHealthId, "restore all");
+			recovery.restoredElsewhere(1_000);
+			recovery.restoredElsewhere(1_000);
+			expect(vi.getTimerCount()).toBe(1);
+			vi.advanceTimersByTime(1_000);
+			expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+			recovery.restoredElsewhere(1_000);
+			beginHmuxPaneRecovery(paneHealthId, "unattended");
+			recovery.restoredElsewhere(1_000);
+			expect(vi.getTimerCount()).toBe(0);
+			expect(getHmuxPaneHealth(paneHealthId)?.reason).toBe("unattended");
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("hears only the pane's latest recovery", () => {
