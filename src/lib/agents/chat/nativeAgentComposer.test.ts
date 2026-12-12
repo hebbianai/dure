@@ -126,8 +126,7 @@ describe("native conversation composer", () => {
 			});
 		}
 		// One that came back unconfirmed does: its draft is still in the box,
-		// and it may stand in the terminal already. It says so itself in the
-		// conversation, so the composer adds no hint.
+		// and it may stand in the terminal already. The alert says so.
 		const held = nativeAgentChatComposerState({
 			...working,
 			pending: [
@@ -135,7 +134,7 @@ describe("native conversation composer", () => {
 				{ whileWorking: true, unconfirmed: true },
 			],
 		});
-		expect(held).toEqual({ kind: "disabled", reason: "queued" });
+		expect(held).toEqual({ kind: "disabled", reason: "unconfirmed" });
 		expect(nativeAgentChatComposerReason(held)).toBeNull();
 		// The Host reports the turn over while the provider still holds what
 		// was queued into it: that holds nothing either.
@@ -150,6 +149,24 @@ describe("native conversation composer", () => {
 			nativeAgentChatComposerState({
 				...over,
 				pending: [{ whileWorking: true }, {}],
+			}),
+		).toEqual({ kind: "disabled", reason: "pending" });
+		// Told of no begin, it also does while the queued messages run as a
+		// turn of their own, which the program itself says: a message sent then
+		// is queued into that turn.
+		const unannounced = {
+			...over,
+			runtime: { ...idle, programStatus: { state: "working" } },
+			pending: [{}],
+		} as const;
+		expect(nativeAgentChatComposerState(unannounced)).toEqual({
+			kind: "ready",
+			whileWorking: true,
+		});
+		expect(
+			nativeAgentChatComposerState({
+				...unannounced,
+				inputWhileWorking: "idle_only",
 			}),
 		).toEqual({ kind: "disabled", reason: "pending" });
 		// Typed text and Enter would answer an approval: the card answers it.

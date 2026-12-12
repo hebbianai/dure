@@ -47,10 +47,11 @@ export interface NativeAgentChatPendingPrompt {
 	 * (`nativeAgentDraftAfterSend`). */
 	readonly draft: AgentChatDraft;
 	readonly sentAtMs: number;
-	/** User entries known not to be this prompt's: those the newest transcript
-	 * held when a prompt was last sent (`nativeAgentChatPendingAfterSend`).
-	 * Null while none had loaded. */
+	/** User entries known not to be this prompt's: those of the newest read
+	 * that did not show it, or at its send. Null when none had loaded then. */
 	readonly userEntriesBefore: number | null;
+	/** A read showed it; a later one that starts further on may not. */
+	readonly shown?: boolean;
 	readonly turnCompletedCountAtSend: string | undefined;
 	/** The runtime stayed idle through the grace period without the
 	 * transcript or the Host count showing the prompt. The composer reopens;
@@ -67,34 +68,63 @@ export interface NativeAgentChatPendingPrompt {
 }
 
 /** A prompt sent while the agent works that it has not taken up yet. */
-export function nativeAgentChatPendingQueued(
+function nativeAgentChatPendingQueued(
 	pending: Pick<NativeAgentChatPendingPrompt, "released" | "whileWorking">,
 ): boolean {
 	return pending.whileWorking === true && !pending.released;
 }
 
 /** The sent prompts to wait for once `sent` joins those the newest read has
- * not shown (`live`), in the order they were sent. None of the user entries
- * that read holds is theirs. One the grace period released is done with, and
- * so is one sent before any read that this one ends with. */
+ * not shown (`live`), in the order they were sent. One the grace period
+ * released is done with, and so is one sent before any read that this one
+ * ends with. */
 export function nativeAgentChatPendingAfterSend(
 	live: readonly NativeAgentChatPendingPrompt[],
 	snapshot: NativeAgentChatSnapshot | undefined,
 	sent: Omit<NativeAgentChatPendingPrompt, "userEntriesBefore">,
 ): readonly NativeAgentChatPendingPrompt[] {
-	const userEntriesBefore = snapshot
-		? userTexts(snapshot.transcript).length
-		: null;
-	return [
-		...live.filter(
-			(prompt) =>
-				!prompt.released &&
-				!(
-					snapshot && nativeAgentChatPendingEchoed(prompt, snapshot.transcript)
-				),
-		),
-		sent,
-	].map((prompt) => ({ ...prompt, userEntriesBefore }));
+	const waiting = live.filter(({ released }) => !released);
+	if (!snapshot) return [...waiting, { ...sent, userEntriesBefore: null }];
+	const echoed = nativeAgentChatPendingEchoed(waiting, snapshot.transcript);
+	const userEntriesBefore = userTexts(snapshot.transcript).length;
+	return [...waiting.filter((prompt) => !echoed.has(prompt)), sent].map(
+		(prompt) => ({ ...prompt, userEntriesBefore }),
+	);
+}
+
+/** The sent prompts after a read: one that shows there is marked, and the
+ * others are looked for past it from now on. A prompt shows as an entry with
+ * its text, one entry for one prompt, wherever it stands among the new ones:
+ * a command waits for the turn to end while the messages sent after it are
+ * taken up. The transcript reader gives back what was sent, commands and
+ * pastes too. One sent before any read cannot be told from an earlier
+ * message (`nativeAgentChatPendingEchoed`). */
+export function nativeAgentChatPendingAfterRead(
+	pending: readonly NativeAgentChatPendingPrompt[],
+	snapshot: NativeAgentChatSnapshot | undefined,
+): readonly NativeAgentChatPendingPrompt[] {
+	if (!snapshot || pending.length === 0) return pending;
+	const texts = userTexts(snapshot.transcript);
+	const taken = new Set<number>();
+	const after = pending.map((prompt) => {
+		const from = prompt.userEntriesBefore;
+		if (prompt.shown || from === null) return prompt;
+		const sent = comparableText(prompt.text);
+		const at = texts.findIndex(
+			(entry, index) =>
+				index >= from && !taken.has(index) && comparableText(entry) === sent,
+		);
+		if (at >= 0) {
+			taken.add(at);
+			return { ...prompt, shown: true };
+		}
+		return from === texts.length
+			? prompt
+			: { ...prompt, userEntriesBefore: texts.length };
+	});
+	return after.some((prompt, index) => prompt !== pending[index])
+		? after
+		: pending;
 }
 
 /** The transcript is re-read when the Host completes a turn and when work
@@ -217,107 +247,75 @@ function userTexts(
 		.map((entry) => entry.text);
 }
 
-/** A prompt sent before any transcript loaded cannot be told apart from an
- * earlier identical prompt ("continue" after "continue"), so text never
- * settles it. When the transcript already ends with the same text, the row
- * is shown once until the Host count, the next send or the idle grace
- * settles it. */
+/** The prompts sent before any transcript loaded that this one ends with, in
+ * the order they were sent. Such a prompt cannot be told apart from an
+ * earlier identical one ("continue" after "continue"), so text never settles
+ * it: its row is shown once, by the transcript, until the Host count, the
+ * next send or the idle grace settles it. */
 export function nativeAgentChatPendingEchoed(
-	pending: Pick<NativeAgentChatPendingPrompt, "text" | "userEntriesBefore">,
-	transcript: ProviderConversationTranscriptV1,
-): boolean {
-	if (pending.userEntriesBefore !== null) return false;
-	const texts = userTexts(transcript);
-	const last = texts[texts.length - 1];
-	return (
-		last !== undefined && comparableText(last) === comparableText(pending.text)
-	);
-}
-
-/** The sent prompts the transcript shows, one user entry for one prompt: an
- * entry with its text, wherever it stands among the new ones, since a command
- * waits for the turn to end while the messages sent after it are taken up. An
- * entry with no prompt's text is the first missing prompt in the provider's
- * own words (a slash command). One that came back unconfirmed may never have
- * arrived, so only its own text shows it. */
-function shownPrompts(
 	pending: readonly NativeAgentChatPendingPrompt[],
 	transcript: ProviderConversationTranscriptV1,
 ): ReadonlySet<NativeAgentChatPendingPrompt> {
-	const texts = userTexts(transcript).map(comparableText);
-	const shown = new Set<NativeAgentChatPendingPrompt>();
-	const taken = new Set<number>();
-	const take = (
-		prompt: NativeAgentChatPendingPrompt,
-		matches: (entry: string) => boolean,
-	) => {
-		const from = prompt.userEntriesBefore ?? texts.length;
-		const at = texts.findIndex(
-			(entry, index) => index >= from && !taken.has(index) && matches(entry),
-		);
-		if (at < 0) return;
-		taken.add(at);
-		shown.add(prompt);
-	};
-	for (const prompt of pending) {
-		const sent = comparableText(prompt.text);
-		take(prompt, (entry) => entry === sent);
+	const early = pending.filter((prompt) => prompt.userEntriesBefore === null);
+	const texts = userTexts(transcript);
+	for (let held = early.length; held > 0; held -= 1) {
+		const echoed = early.slice(0, held);
+		const from = texts.length - held;
+		if (
+			from >= 0 &&
+			echoed.every(
+				({ text }, index) =>
+					comparableText(texts[from + index] ?? "") === comparableText(text),
+			)
+		) {
+			return new Set(echoed);
+		}
 	}
-	for (const prompt of pending) {
-		if (!shown.has(prompt) && !prompt.unconfirmed) take(prompt, () => true);
-	}
-	return shown;
+	return new Set();
 }
 
-/** Whether the Host completed every turn that could have run the prompt by
- * the count the snapshot was read at: the one it started, or the one it was
- * queued into and the next, which runs what that one left queued. The end of
- * the first alone says nothing of a queued prompt: the Host counts it while
- * the provider's Stop hooks still run, before the prompt is recorded. */
+/** The turns the Host completed after the send, by the count the snapshot
+ * was read at. */
 function turnsCompletedSince(
-	pending: Pick<
-		NativeAgentChatPendingPrompt,
-		"turnCompletedCountAtSend" | "whileWorking"
-	>,
+	pending: Pick<NativeAgentChatPendingPrompt, "turnCompletedCountAtSend">,
 	snapshot: NativeAgentChatSnapshot,
-): boolean {
+): bigint {
 	const before = pending.turnCompletedCountAtSend ?? "0";
 	const after = snapshot.turnCompletedCount;
-	return (
-		isCanonicalDecimalString(after) &&
-		isCanonicalDecimalString(before) &&
-		BigInt(after) - BigInt(before) >= (pending.whileWorking ? 2n : 1n)
-	);
+	return isCanonicalDecimalString(after) && isCanonicalDecimalString(before)
+		? BigInt(after) - BigInt(before)
+		: 0n;
 }
 
-/** The sent prompts to wait for, in the order they were sent: those the
- * newest read does not show, until the Host completed the turns that could
- * have run them and the read at that count still lacks them. */
+/** The sent prompts to wait for, in the order they were sent: those no read
+ * showed, until the turns that could have run them are over. For a prompt
+ * that started a turn that is the one. A queued one may outlast the turn it
+ * was sent into: the Host counts that end while the provider's Stop hooks
+ * still run, before the prompt is recorded. It is over with the next turn, or
+ * once a prompt sent after it showed, as an input that leaves no entry
+ * (`/status`) never does. */
 export function nativeAgentChatLivePending(
 	pending: readonly NativeAgentChatPendingPrompt[],
 	snapshot: NativeAgentChatSnapshot | undefined,
 ): readonly NativeAgentChatPendingPrompt[] {
-	if (!snapshot || pending.length === 0) return pending;
-	const shown = shownPrompts(pending, snapshot.transcript);
-	const live = pending.filter(
-		(prompt) => !shown.has(prompt) && !turnsCompletedSince(prompt, snapshot),
-	);
+	const live = pending.filter((prompt, index) => {
+		if (prompt.shown) return false;
+		if (!snapshot) return true;
+		const turns = turnsCompletedSince(prompt, snapshot);
+		const passed = pending.slice(index + 1).some(({ shown }) => shown);
+		return turns < (prompt.whileWorking && !passed ? 2n : 1n);
+	});
 	return live.length === pending.length ? pending : live;
 }
 
-/** A send that came back unconfirmed and that the transcript has since shown:
- * the draft the composer kept for it goes, so one click cannot queue it
- * twice. Nothing else shows that it arrived, and text that never reached the
+/** A send that came back unconfirmed and that a read has since shown: the
+ * draft the composer kept for it goes, so one click cannot queue it twice.
+ * Nothing else shows that it arrived, and text that never reached the
  * terminal keeps its draft. */
 export function nativeAgentChatSeenUnconfirmed(
 	pending: readonly NativeAgentChatPendingPrompt[],
-	snapshot: NativeAgentChatSnapshot | undefined,
 ): NativeAgentChatPendingPrompt | undefined {
-	if (!snapshot || !pending.some(({ unconfirmed }) => unconfirmed)) {
-		return undefined;
-	}
-	const shown = shownPrompts(pending, snapshot.transcript);
-	return pending.find((prompt) => prompt.unconfirmed && shown.has(prompt));
+	return pending.find(({ unconfirmed, shown }) => unconfirmed && shown);
 }
 
 /** A refused or failed send: the typed token plus the message the error
@@ -579,7 +577,7 @@ function row(
  * stays open while the Agent works. A Host-confirmed prompt the transcript
  * does not yet hold closes that turn and opens a pending one, which stays
  * open until the prompt is released (then it reads as a sent message). A
- * prompt the transcript already ends with (see `nativeAgentChatPendingEchoed`)
+ * prompt the transcript already ends with (`nativeAgentChatPendingEchoed`)
  * is shown once. Prompts queued while the agent worked
  * (`nativeAgentChatPendingQueued`) are queued inputs instead, which the
  * timeline shows after the conversation in the order they were sent
@@ -725,8 +723,9 @@ export function nativeAgentChatPage({
 	pushToolsThrough(entries.length);
 	// A prompt waiting to open its turn keeps that turn open.
 	let opensTurn = false;
+	const echoed = nativeAgentChatPendingEchoed(pending, transcript);
 	for (const prompt of pending) {
-		if (nativeAgentChatPendingEchoed(prompt, transcript)) continue;
+		if (echoed.has(prompt)) continue;
 		// Sends never share a moment: each waits for the one before.
 		const createdAtMs = prompt.sentAtMs;
 		if (nativeAgentChatPendingQueued(prompt)) {

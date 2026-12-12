@@ -12,6 +12,7 @@ import {
 	type NativeAgentChatPendingPrompt,
 	type NativeAgentInputFailure,
 	nativeAgentChatLivePending,
+	nativeAgentChatPendingAfterRead,
 	nativeAgentChatPendingIdleDeadline,
 } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
@@ -37,8 +38,17 @@ export function useNativeAgentChatState(ownerKey: string, idle: boolean) {
 		nativeTranscriptReads.subscribe,
 		useCallback(() => nativeTranscriptReads.readFailure(ownerKey), [ownerKey]),
 	);
-	const [pending = NONE_SENT, setPending] =
+	const [sent = NONE_SENT, setPending] =
 		useRuntimeOwnedValue<readonly NativeAgentChatPendingPrompt[]>(ownerKey);
+	// What a read showed is kept: a long conversation's later reads start
+	// further on. Kept before the composer's effects, which write after it.
+	const pending = useMemo(
+		() => nativeAgentChatPendingAfterRead(sent, snapshot),
+		[sent, snapshot],
+	);
+	useLayoutEffect(() => {
+		if (pending !== sent) setPending(pending);
+	}, [pending, sent, setPending]);
 	const [sendError, setSendError] =
 		useRuntimeOwnedValue<NativeAgentInputFailure>(ownerKey);
 	const [sending, setSending] = useRuntimeOwnedValue<boolean>(ownerKey);

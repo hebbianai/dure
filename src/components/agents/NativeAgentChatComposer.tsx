@@ -131,7 +131,7 @@ export function NativeAgentChatComposer({
 
 	// A send that came back unconfirmed kept its draft; once the prompt is
 	// seen the draft goes, so Send cannot queue it a second time.
-	const seenUnconfirmed = nativeAgentChatSeenUnconfirmed(pending, snapshot);
+	const seenUnconfirmed = nativeAgentChatSeenUnconfirmed(pending);
 	useEffect(() => {
 		if (seenUnconfirmed === undefined) return;
 		chatDraft.updateDraft((current) =>

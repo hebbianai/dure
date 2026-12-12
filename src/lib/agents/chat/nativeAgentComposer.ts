@@ -1,8 +1,5 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import {
-	type NativeAgentChatPendingPrompt,
-	nativeAgentChatPendingQueued,
-} from "@/lib/agents/chat/nativeAgentChat";
+import type { NativeAgentChatPendingPrompt } from "@/lib/agents/chat/nativeAgentChat";
 import {
 	hostPromptTakesMessage,
 	hostTurnRuns,
@@ -23,7 +20,7 @@ type ComposerRuntime = Pick<
 type NativeAgentChatComposerReason =
 	| "sending"
 	| "pending"
-	| "queued"
+	| "unconfirmed"
 	| "working"
 	| "hostOutdated"
 	| "unreported"
@@ -128,18 +125,23 @@ export function nativeAgentChatComposerState({
 			(runtime.programStatus?.state === "working" ? null : "unreported");
 		if (reason) return { kind: "disabled", reason };
 	}
-	const holdsNext = pending.find(
-		({ released, unconfirmed, whileWorking }) =>
-			!released && (unconfirmed || !(duringTurn || whileWorking)),
-	);
-	if (holdsNext) {
-		return {
-			kind: "disabled",
-			reason: nativeAgentChatPendingQueued(holdsNext) ? "queued" : "pending",
-		};
+	// The program's own word counts past a turn the Host reports over too:
+	// queued messages run as a turn of their own, which nothing announces.
+	const whileWorking =
+		inputWhileWorking === "accepted" &&
+		runtime.programStatus?.state === "working" &&
+		!runtime.backgroundWork;
+	const waiting = pending.filter(({ released }) => !released);
+	if (waiting.some(({ unconfirmed }) => unconfirmed)) {
+		return { kind: "disabled", reason: "unconfirmed" };
+	}
+	if (!whileWorking && waiting.some((prompt) => !prompt.whileWorking)) {
+		return { kind: "disabled", reason: "pending" };
 	}
 	if (shown !== "prompt") return { kind: "disabled", reason: "unavailable" };
-	return duringTurn ? { kind: "ready", whileWorking: true } : { kind: "ready" };
+	return whileWorking
+		? { kind: "ready", whileWorking: true }
+		: { kind: "ready" };
 }
 
 /** The Host reports the provider's turn over at a prompt that takes a
@@ -165,7 +167,7 @@ export function nativeAgentChatIdle({
 
 /** What a closed composer says, and what it offers when one action opens
  * it: a Host older than the capability is rehosted on the current build.
- * A queued message says so itself, in the conversation. */
+ * An unconfirmed send says so itself, in its alert. */
 interface ComposerReasonPresentation {
 	readonly remedy?: "rehost";
 }
@@ -176,7 +178,7 @@ const COMPOSER_REASON: Record<
 > = {
 	sending: { copy: "agents.nativeChat.reason.sending" },
 	pending: { copy: "agents.nativeChat.reason.pending" },
-	queued: null,
+	unconfirmed: null,
 	working: { copy: "agents.nativeChat.reason.working" },
 	hostOutdated: {
 		copy: "agents.nativeChat.reason.hostOutdated",

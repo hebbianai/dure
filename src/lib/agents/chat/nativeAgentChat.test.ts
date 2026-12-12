@@ -13,6 +13,7 @@ import {
 	nativeAgentChatLivePending,
 	nativeAgentChatOwnerKey,
 	nativeAgentChatPage,
+	nativeAgentChatPendingAfterRead,
 	nativeAgentChatPendingAfterSend,
 	nativeAgentChatPendingEchoed,
 	nativeAgentChatPendingIdleDeadline,
@@ -260,15 +261,25 @@ describe("native conversation timeline", () => {
 			{ role: "agent", text: "Done." },
 		]);
 		const unread = pending({ text: "continue\n", userEntriesBefore: null });
-		expect(nativeAgentChatPendingEchoed(unread, repeated)).toBe(true);
-		expect(nativeAgentChatPendingEchoed(unread, conversation)).toBe(false);
+		const echoed = (
+			prompts: readonly NativeAgentChatPendingPrompt[],
+			held: ProviderConversationTranscriptV1,
+		) => [...nativeAgentChatPendingEchoed(prompts, held)];
+		expect(echoed([unread], repeated)).toEqual([unread]);
+		expect(echoed([unread], conversation)).toEqual([]);
+		// Two sent before the first read: the one it holds, or both.
+		const next = pending({ text: "next", userEntriesBefore: null });
+		expect(echoed([unread, next], repeated)).toEqual([unread]);
+		expect(
+			echoed(
+				[unread, next],
+				transcript([...repeated.entries, { role: "user", text: "next" }]),
+			),
+		).toEqual([unread, next]);
 		// A known send-time count never hides the row: the count settles it.
 		expect(
-			nativeAgentChatPendingEchoed(
-				pending({ text: "continue", userEntriesBefore: 1 }),
-				repeated,
-			),
-		).toBe(false);
+			echoed([pending({ text: "continue", userEntriesBefore: 1 })], repeated),
+		).toEqual([]);
 		const page = nativeAgentChatPage({
 			source,
 			transcript: repeated,
@@ -705,127 +716,150 @@ describe("native conversation refresh and pending prompt", () => {
 		]),
 		turnCompletedCount,
 	});
-	/** `texts` sent one after the other, each at the read beside it. */
-	const sentInOrder = (
-		...sends: readonly (readonly [
-			text: string,
-			at: NativeAgentChatSnapshot | undefined,
-		])[]
-	) =>
-		sends.reduce<readonly NativeAgentChatPendingPrompt[]>(
-			(waiting, [text, at]) => {
-				const { userEntriesBefore: _, ...sent } = pending({
-					text,
-					whileWorking: true,
-				});
-				return nativeAgentChatPendingAfterSend(
-					nativeAgentChatLivePending(waiting, at),
-					at,
-					sent,
-				);
+	/** A surface's sent prompts as its reads and sends follow each other. */
+	const surface = () => {
+		let snapshot: NativeAgentChatSnapshot | undefined;
+		let waiting: readonly NativeAgentChatPendingPrompt[] = [];
+		const live = () => nativeAgentChatLivePending(waiting, snapshot);
+		return {
+			reads(next: NativeAgentChatSnapshot) {
+				snapshot = next;
+				waiting = nativeAgentChatPendingAfterRead(waiting, next);
+				return this;
 			},
-			[],
-		);
-	const live = (
-		waiting: readonly NativeAgentChatPendingPrompt[],
-		at: NativeAgentChatSnapshot | undefined,
-	) => nativeAgentChatLivePending(waiting, at).map(({ text }) => text);
+			sends(
+				text: string,
+				overrides: Partial<NativeAgentChatPendingPrompt> = {
+					whileWorking: true,
+				},
+			) {
+				waiting = nativeAgentChatPendingAfterSend(
+					live(),
+					snapshot,
+					pending({ text, ...overrides }),
+				);
+				return this;
+			},
+			live: () => live().map(({ text }) => text),
+		};
+	};
 
 	it("waits for a sent prompt until the transcript holds it or a later turn completed", () => {
-		const sent = [pending()];
+		const sent = () => surface().reads(read()).sends("Third question", {});
 		expect(nativeAgentChatLivePending([], undefined)).toEqual([]);
-		expect(nativeAgentChatLivePending(sent, undefined)).toBe(sent);
-		expect(nativeAgentChatLivePending(sent, read())).toBe(sent);
-		expect(live(sent, read(["Third  question\n"]))).toEqual([]);
-		// The provider rewrote it, as Claude Code does a slash command.
-		expect(live(sent, read(["<command-name>/third</command-name>"]))).toEqual(
-			[],
-		);
-		expect(live(sent, read([], "10"))).toEqual([]);
-		expect(
-			live(
-				[
-					pending({
-						userEntriesBefore: null,
-						turnCompletedCountAtSend: undefined,
-					}),
-				],
-				read([], "0"),
-			),
-		).toEqual(["Third question"]);
+		expect(surface().sends("Third question", {}).live()).toEqual([
+			"Third question",
+		]);
+		expect(sent().reads(read()).live()).toEqual(["Third question"]);
+		expect(sent().reads(read(["Third  question\n"])).live()).toEqual([]);
+		expect(sent().reads(read([], "10")).live()).toEqual([]);
+		// What someone else said is not this prompt.
+		expect(sent().reads(read(["typed in the terminal"])).live()).toEqual([
+			"Third question",
+		]);
 	});
 
-	it("settles prompts queued during one turn in the order they were sent", () => {
-		const waiting = sentInOrder(
-			["second", read()],
-			["third", read()],
-			["fourth", read()],
-		);
-		expect(live(waiting, read())).toEqual(["second", "third", "fourth"]);
+	it("takes prompts queued during one turn off in the order they are taken up", () => {
+		const queued = surface()
+			.reads(read())
+			.sends("second")
+			.sends("third")
+			.sends("fourth");
+		expect(queued.live()).toEqual(["second", "third", "fourth"]);
 		// Claude Code takes up what stands queued at one step together; a
 		// message that arrives after it waits for the next.
-		expect(live(waiting, read(["second"]))).toEqual(["third", "fourth"]);
-		expect(live(waiting, read(["second", "third"]))).toEqual(["fourth"]);
-		expect(live(waiting, read(["second", "third", "fourth"]))).toEqual([]);
+		expect(queued.reads(read(["second", "third"])).live()).toEqual(["fourth"]);
+		expect(queued.reads(read(["second", "third", "fourth"])).live()).toEqual(
+			[],
+		);
 	});
 
 	it("takes one entry for one prompt when the same text is sent again", () => {
-		const twice = sentInOrder(["continue", read()], ["continue", read()]);
-		expect(live(twice, read(["continue"]))).toEqual(["continue"]);
-		expect(live(twice, read(["continue", "continue"]))).toEqual([]);
-		// Sent again once the first showed: its entry is not the second's.
-		const again = sentInOrder(
-			["continue", read()],
-			["continue", read(["continue"])],
-			["continue", read(["continue"])],
-		);
-		expect(live(again, read(["continue"]))).toEqual(["continue", "continue"]);
-		expect(live(again, read(["continue", "continue"]))).toEqual(["continue"]);
+		const twice = surface()
+			.reads(read())
+			.sends("continue")
+			.sends("continue")
+			.reads(read(["continue"]));
+		expect(twice.live()).toEqual(["continue"]);
+		// Nor is the entry that showed the first one a later send's.
+		expect(twice.sends("continue").live()).toEqual(["continue", "continue"]);
+		expect(twice.reads(read(["continue", "continue"])).live()).toEqual([
+			"continue",
+		]);
+	});
+
+	it("keeps a shown prompt shown when a later read starts further on", () => {
+		const taken = surface()
+			.reads(read())
+			.sends("second")
+			.reads(read(["second"]));
+		expect(taken.live()).toEqual([]);
+		// The reader bounds a long conversation and drops its oldest entries.
+		const bounded = {
+			...read(["second"]),
+			transcript: transcript([{ role: "user", text: "second" }]),
+		};
+		expect(taken.reads(bounded).live()).toEqual([]);
 	});
 
 	it("keeps a command queued while plain messages sent after it are taken up", () => {
 		// Claude Code steers the plain ones into the turn and runs the command
-		// after it, recorded in its own words. `/status` leaves no entry.
-		const waiting = sentInOrder(
-			["/review the build", read()],
-			["Also check the logs", read()],
-		);
-		const steered = read(["Also check the logs"]);
-		expect(live(waiting, steered)).toEqual(["/review the build"]);
+		// after it.
+		const queued = surface()
+			.reads(read())
+			.sends("/review the build")
+			.sends("Also check the logs");
+		expect(queued.reads(read(["Also check the logs"])).live()).toEqual([
+			"/review the build",
+		]);
 		expect(
-			live(
-				waiting,
-				read([
-					"Also check the logs",
-					"<command-name>/review</command-name> the build",
-				]),
-			),
+			queued.reads(read(["Also check the logs", "/review the build"])).live(),
 		).toEqual([]);
 	});
 
 	it("waits past the end of the turn a message was queued into", () => {
-		const waiting = sentInOrder(["second", read()], ["third", read()]);
+		const queued = () =>
+			surface().reads(read()).sends("second").sends("third");
 		// The Host counts that end while Claude Code still holds them: its
 		// Stop hooks run first.
-		expect(live(waiting, read([], "3"))).toEqual(["second", "third"]);
-		// Sent in that gap: the entries of those before it are not its own.
-		const later = nativeAgentChatPendingAfterSend(
-			nativeAgentChatLivePending(waiting, read([], "3")),
-			read([], "3"),
-			pending({ text: "fourth", turnCompletedCountAtSend: "3" }),
-		);
-		expect(live(later, read(["second", "third"], "3"))).toEqual(["fourth"]);
+		expect(queued().reads(read([], "3")).live()).toEqual(["second", "third"]);
+		expect(
+			queued()
+				.reads(read([], "3"))
+				.sends("fourth", { turnCompletedCountAtSend: "3" })
+				.reads(read(["second", "third"], "3"))
+				.live(),
+		).toEqual(["fourth"]);
 		// The turn that runs what was left queued has ended too.
-		expect(live(waiting, read([], "4"))).toEqual([]);
+		expect(queued().reads(read([], "4")).live()).toEqual([]);
+	});
+
+	it("drops an input that leaves no entry once a later prompt shows past that end", () => {
+		const status = () => surface().reads(read()).sends("/status");
+		expect(
+			status()
+				.sends("Also check the logs")
+				.reads(read(["Also check the logs"]))
+				.live(),
+		).toEqual(["/status"]);
+		expect(
+			status()
+				.reads(read([], "3"))
+				.sends("next", { turnCompletedCountAtSend: "3" })
+				.reads(read(["next"], "3"))
+				.live(),
+		).toEqual([]);
 	});
 
 	it("looks for a prompt sent before any transcript loaded once one has", () => {
+		const early = () => surface().sends("first", {});
 		// The read holds it already, or it does not yet.
-		const shown = sentInOrder(["first", undefined], ["second", read(["first"])]);
-		expect(live(shown, read(["first"]))).toEqual(["second"]);
-		const unread = sentInOrder(["first", undefined], ["second", read()]);
-		expect(live(unread, read())).toEqual(["first", "second"]);
-		expect(live(unread, read(["first"]))).toEqual(["second"]);
+		expect(early().reads(read(["first"])).sends("second").live()).toEqual([
+			"second",
+		]);
+		const unread = early().reads(read()).sends("second");
+		expect(unread.live()).toEqual(["first", "second"]);
+		expect(unread.reads(read(["first"])).live()).toEqual(["second"]);
 	});
 
 	it("drops what the grace period released when the next prompt is sent", () => {
@@ -907,24 +941,25 @@ describe("an unconfirmed send", () => {
 	});
 
 	it("clears its kept draft once the transcript shows its text, and only then", () => {
+		const seen = (
+			prompt: NativeAgentChatPendingPrompt,
+			at: NativeAgentChatSnapshot,
+		) =>
+			nativeAgentChatSeenUnconfirmed(
+				nativeAgentChatPendingAfterRead([prompt], at),
+			)?.text;
 		const held = pending({ text: "entry 2", unconfirmed: true });
-		expect(nativeAgentChatSeenUnconfirmed([held], snapshot(2))).toBeUndefined();
-		expect(nativeAgentChatSeenUnconfirmed([held], snapshot(3))).toBe(held);
+		expect(seen(held, snapshot(2))).toBeUndefined();
+		expect(seen(held, snapshot(3))).toBe("entry 2");
 		// Another entry or the end of a turn is not this one being seen: what
 		// never reached the terminal keeps its draft.
-		const lost = { ...held, text: "never arrived" };
 		expect(
-			nativeAgentChatSeenUnconfirmed([lost], snapshot(3, "9")),
+			seen({ ...held, text: "never arrived" }, snapshot(3, "9")),
 		).toBeUndefined();
 		// The grace period only reopens the composer.
-		const released = { ...held, released: true };
-		expect(nativeAgentChatSeenUnconfirmed([released], snapshot(3))).toBe(
-			released,
-		);
+		expect(seen({ ...held, released: true }, snapshot(3))).toBe("entry 2");
 		// Confirmed all along: the draft is not touched.
-		expect(
-			nativeAgentChatSeenUnconfirmed([pending({ text: "entry 2" })], snapshot(3)),
-		).toBeUndefined();
+		expect(seen({ ...held, unconfirmed: false }, snapshot(3))).toBeUndefined();
 	});
 
 	it.each([
