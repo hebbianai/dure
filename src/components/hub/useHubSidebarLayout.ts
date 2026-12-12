@@ -211,6 +211,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					displayState: presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
 					activityAt: agentRowActivityAt(sessionActivity[agent.sessionId], conversationActivityAt(agent.id, managedConversationId(agent))),
 					detail: agentRowPrompt(sessionActivity[agent.sessionId], conversationPrompt(agent.id, managedConversationId(agent))),
+					detailSource: "activity",
 					approval: pendingApproval(runtimeStates[agent.sessionId]),
 					notificationsMuted: agentNotificationsMuted(agent),
 					...recoveryOf(agent),

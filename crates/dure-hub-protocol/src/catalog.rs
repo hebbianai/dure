@@ -135,6 +135,12 @@ pub struct SessionPresentation {
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Where `detail` came from (`spaceRowDetail.ts`), so the phone sets a
+    /// path in mono and a message in its UI font. A word, so a newer
+    /// desktop's source never fails the catalog. Absent without a detail and
+    /// from older desktops; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<SessionGitSummary>,
     /// The provider account this session runs on.
@@ -457,6 +463,7 @@ mod tests {
             pinned: Some(true),
             activity_at: Some(1_700_000_000_000),
             detail: Some("Working on the session list".into()),
+            detail_source: Some("activity".into()),
             git: Some(SessionGitSummary {
                 committed: 2,
                 worktree: 51,

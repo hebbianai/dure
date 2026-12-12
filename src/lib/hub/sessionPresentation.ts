@@ -9,6 +9,7 @@ import {
 	type CatalogDisplayState,
 	catalogDisplayState,
 } from "@/lib/hub/catalogDisplayState";
+import type { SpaceRowDetail } from "@/lib/spaces/spaceRowDetail";
 import type { SpacesFacetSource } from "@/lib/spaces/spacesViewProjection";
 
 /** The catalog's account line. Mirrors `SessionAccountSummary` in the hub
@@ -30,6 +31,10 @@ export interface SessionPresentation
 		CatalogDisplayState {
 	readonly pinned?: boolean;
 	readonly detail?: string;
+	/** Where `detail` came from (`spaceRowDetail.ts`), so the phone sets a
+	 * path in mono and a message in its UI font. A word on the wire; absent
+	 * without a detail and from older desktops. */
+	readonly detailSource?: string;
 	readonly git?: {
 		readonly ahead: number;
 		readonly behind: number;
@@ -106,6 +111,7 @@ export type SessionAgentRelation = Pick<
 /** What the desktop knows of a row beyond its Spaces facets. */
 type PresentationRow = SpacesFacetSource & {
 	readonly detail?: string;
+	readonly detailSource?: SpaceRowDetail["source"];
 	readonly pinned?: boolean;
 	readonly approval?: PendingApproval;
 	readonly notificationsMuted?: boolean;
@@ -150,6 +156,7 @@ export function sessionPresentation(
 		hostLabel: row.hostLabel,
 		provider: row.provider,
 		detail: row.detail,
+		...(row.detail && row.detailSource ? { detailSource: row.detailSource } : {}),
 		...(git
 			? {
 					git: {

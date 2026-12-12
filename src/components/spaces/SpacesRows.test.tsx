@@ -339,7 +339,10 @@ describe("OpenSpaceRow managed promotion", () => {
     // Flat, so the space ("Review") is stated; it is no field's to select.
     expect(
       screen.getByText(
-        "SSH · Review · agent/facets · builder · Fix the projection",
+        (_text, node) =>
+          node?.getAttribute("data-slot") === "overflow-reveal-text-content" &&
+          node.textContent ===
+            "SSH · Review · agent/facets · builder · Fix the projection",
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/분 전$/)).toBeNull();
@@ -418,7 +421,9 @@ describe("OpenSpaceRow managed promotion", () => {
       const detail =
         "chat-pane · make the focused pane border glow a little darker";
       render(row(handlers(), { ...space, detail }));
-      const text = screen.getByText(detail);
+      const text = screen
+        .getByText(detail)
+        .closest<HTMLElement>('[data-slot="overflow-reveal-text-content"]') as HTMLElement;
       const viewport = text.parentElement;
       expect(viewport).toBeTruthy();
       Object.defineProperty(viewport, "clientWidth", {
@@ -873,7 +878,9 @@ describe("UnopenedAgentRow diff badge", () => {
         prompt: "Restore my prompt",
       });
     });
-    expect(screen.getByText("repo · Restore my prompt")).toBeTruthy();
+    const line = screen.getByText("repo · Restore my prompt");
+    // Words read in the UI font; a path or branch would stand in mono.
+    expect(line.querySelector(".font-mono")).toBeNull();
   });
 
   it("loads the exact provider history into the scrolling details body", async () => {
