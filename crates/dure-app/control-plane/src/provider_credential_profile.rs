@@ -18,6 +18,7 @@ use serde::Deserialize;
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
 
+use crate::listed_sign_ins::ListedSignIns;
 use crate::provider_login_observation::{ProviderLoginObservationV1, RegisteredLoginObservationV1};
 use dure_provider_profile::claude_login::{self, StoredCredential};
 use marker::{
@@ -598,6 +599,7 @@ pub struct ProviderCredentialProfileRegistry<S> {
     home: PathBuf,
     store: Arc<S>,
     launch_preparer: Arc<dyn ProviderCredentialProfileLaunchPreparer>,
+    listed_sign_ins: ListedSignIns,
 }
 
 impl<S> ProviderCredentialProfileRegistry<S>
@@ -639,6 +641,7 @@ where
             home,
             store,
             launch_preparer,
+            listed_sign_ins: ListedSignIns::default(),
         }
     }
 
@@ -1185,7 +1188,11 @@ where
             Some(false) => Some(false),
             _ => match native_provider_state_environment(provider_id, Some(&resolved)) {
                 Ok(environment) => {
-                    self.listed_sign_in(provider_id, &environment, observed_at_ms)
+                    self.listed_sign_ins
+                        .signed_in(
+                            &profile.credential_generation,
+                            self.listed_sign_in(provider_id, &environment, observed_at_ms),
+                        )
                         .await
                 }
                 Err(_) => None,
@@ -2439,6 +2446,28 @@ mod tests {
         let mut expected = [canonical("claude-out"), canonical("claude-work")];
         expected.sort();
         assert_eq!(asked, expected);
+        // Listed again at once, only the login found signed out is asked
+        // about. Recovery asks about either.
+        registry
+            .observe_registered_logins(&claude, &claude_profiles, NOW_S * 1000)
+            .await;
+        assert_eq!(
+            preparer.asked.lock().unwrap()[2..],
+            [canonical("claude-out")]
+        );
+        let signed_in = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-work-a".into(),
+            credential_generation: Some(generation("acc-work-a")),
+        };
+        assert!(
+            !registry
+                .login_signed_out(&claude, &signed_in, NOW_S * 1000)
+                .await
+        );
+        assert_eq!(
+            preparer.asked.lock().unwrap()[3..],
+            [canonical("claude-work")]
+        );
         // A check that found the login signed out needs no question.
         let codex = ProviderIdV1::new("codex").unwrap();
         let codex_logins = registry
@@ -2454,7 +2483,7 @@ mod tests {
                 .and_then(|check| check.error.as_deref()),
             Some("codex_usage_not_signed_in")
         );
-        assert_eq!(preparer.asked.lock().unwrap().len(), 2);
+        assert_eq!(preparer.asked.lock().unwrap().len(), 4);
     }
 
     #[tokio::test]
