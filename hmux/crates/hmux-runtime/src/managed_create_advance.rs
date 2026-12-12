@@ -10,7 +10,7 @@ use hmux_client::recovery_journal::{
 };
 use hmux_runtime_contract::{
     MANAGED_CONVERSATION_WRITER_CONFLICT_CODE, MANAGED_CREATE_RETIRED_EXACT_CODE,
-    MANAGED_CREATE_REQUEST_DIGEST_CONFLICT_CODE, MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES,
+    MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES,
     ManagedCreateAdvanceBrokerResponse, ManagedCreateAdvanceRequest,
     ManagedCreateReconcileBrokerResponse, ManagedCreateReconcileRequest, ManagedCreateRequest,
     ManagedRehostSourceRecipe, ManagedStopRequest, read_managed_create_advance_request,
@@ -112,15 +112,11 @@ fn execute_advance(mut current_request: ManagedCreateRequest) -> ManagedCreateAd
                     ManagedCreateAdvanceBrokerResponse::Advanced(Box::new(receipt))
                 };
             }
+            // At a successor this is only a terminal one passed through below;
+            // reconciliation decides.
             Err(error)
                 if super::managed_create_failure::canonical_source_changed(error.as_ref()) =>
             {
-                if hop != 0 {
-                    return ManagedCreateAdvanceBrokerResponse::refused(
-                        AUTHORITY_INCONSISTENT_CODE,
-                        "managed create successor changed its immutable canonical request",
-                    );
-                }
                 canonical_source_changed = true;
             }
             Err(error)
@@ -196,6 +192,21 @@ fn execute_advance(mut current_request: ManagedCreateRequest) -> ManagedCreateAd
             {
                 return newly_created_successor_requires_retry(
                     "the newly created managed successor became terminal before advance completed",
+                );
+            }
+            // A successor that may still run keeps the policy it was created
+            // with; only one that never runs again is passed through.
+            if hop != 0
+                && canonical_source_changed
+                && !matches!(
+                    reconciled,
+                    ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion
+                        | ManagedCreateReconcileBrokerResponse::Retired
+                )
+            {
+                return ManagedCreateAdvanceBrokerResponse::refused(
+                    AUTHORITY_INCONSISTENT_CODE,
+                    "managed create successor changed its immutable canonical request",
                 );
             }
             if let Some(message) = writer_conflict.as_ref() {
@@ -301,8 +312,26 @@ fn execute_advance(mut current_request: ManagedCreateRequest) -> ManagedCreateAd
                 Err(error) => return admission_failure(error, durable_effect),
             };
             durable_effect |= created_by_call;
-            let prepared = match prepare_successor(&current_request, successor) {
+            let prepared = match prepare_successor(&current_request, successor.clone()) {
                 Ok(prepared) => prepared,
+                Err(ManagedCreateAdmissionError::SuccessorRequestDigestConflict)
+                    if !created_by_call && stop_request.is_none() =>
+                {
+                    match terminal_successor(discovery_root, &current_request, &successor) {
+                        Some(passed) => {
+                            current_request = passed;
+                            current_edge_created_by_call = false;
+                            hop += 1;
+                            continue;
+                        }
+                        None => {
+                            return admission_failure(
+                                ManagedCreateAdmissionError::SuccessorRequestDigestConflict,
+                                durable_effect,
+                            );
+                        }
+                    }
+                }
                 Err(error) => return admission_failure(error, durable_effect),
             };
             if let Err(error) = persist_successor_policy_projection(
@@ -457,6 +486,33 @@ fn pause_after_successor_persist_for_test() {
 
 #[cfg(not(debug_assertions))]
 fn pause_after_successor_persist_for_test() {}
+
+/// A successor created for another launch policy that already became
+/// terminal, abandoned before completion or retired, never runs again, so it
+/// is passed through: the advance continues from it under the current policy.
+/// This only reads the ledger. A successor that may still run, including one
+/// prepared but not launched yet, keeps the policy it was created with.
+fn terminal_successor(
+    discovery_root: &std::path::Path,
+    current_request: &ManagedCreateRequest,
+    successor: &ManagedCreateSuccessorIdentity,
+) -> Option<ManagedCreateRequest> {
+    let target = current_request
+        .retarget_identity(successor.idempotency_key(), successor.session_id())
+        .ok()?;
+    let identity = ManagedCreateReconcileRequest::new(
+        target.idempotency_key(),
+        target.session_id(),
+        target.workspace_id(),
+    )
+    .ok()?;
+    matches!(
+        managed_create_ledger::reconcile_identity(discovery_root, &identity).ok()?,
+        managed_create_ledger::ManagedCreateReconcileLedgerState::AbandonedBeforeCompletion
+            | managed_create_ledger::ManagedCreateReconcileLedgerState::Retired
+    )
+    .then_some(target)
+}
 
 fn allocate_successor(
     source_request: &ManagedCreateRequest,

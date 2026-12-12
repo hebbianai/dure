@@ -914,3 +914,294 @@ fn refresh_of_a_source_that_died_while_starting_starts_its_target() {
         "Refresh must retire the abandoned source and start its target: {refreshed:?}"
     );
 }
+
+/// The same Refresh with a provider path that does not exist, so its target
+/// fails definitely before it is Ready.
+fn with_missing_provider(request: &ManagedCreateRequest, name: &str) -> ManagedCreateRequest {
+    let mut request = serde_json::to_value(request).unwrap();
+    request["command"] = serde_json::json!([format!("/nonexistent/{name}")]);
+    serde_json::from_value(request).unwrap()
+}
+
+fn with_another_permission_mode(request: &ManagedCreateRequest) -> ManagedCreateRequest {
+    let mut changed = serde_json::to_value(request).unwrap();
+    changed["permissionMode"] = serde_json::json!("bypass_approvals");
+    serde_json::from_value(changed).unwrap()
+}
+
+fn assert_failed(
+    refreshed: &Result<ManagedCreateAdvanceResolution, hmux_client::ManagedCreateError>,
+) {
+    assert!(
+        !matches!(
+            refreshed,
+            Ok(ManagedCreateAdvanceResolution::Current(_)
+                | ManagedCreateAdvanceResolution::Advanced(_))
+        ),
+        "a provider path that does not exist must not start: {refreshed:?}"
+    );
+}
+
+/// A Refresh whose launch failed definitely (a wrong provider path) stopped
+/// the source and left its replacement pending. The app corrects the request:
+/// the next Refresh starts the corrected launch, never the frozen failure.
+#[test]
+fn a_refresh_corrected_after_a_definite_launch_failure_starts() {
+    let fixture = RefreshFixture::new("corrected-refresh");
+    let source = fixture.source();
+    assert_failed(
+        &fixture
+            .creator()
+            .replace_current_and_advance(with_missing_provider(&fixture.request, "first")),
+    );
+    fixture.wait_for_exited(&source);
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the corrected Refresh must start"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    fixture.release(&target);
+}
+
+/// A first correction that still fails definitely is corrected again: the
+/// second correction starts too, past the launch the first one left behind.
+#[test]
+fn a_refresh_corrected_twice_after_definite_launch_failures_starts() {
+    let fixture = RefreshFixture::new("twice-corrected-refresh");
+    let source = fixture.source();
+    for name in ["first", "second"] {
+        assert_failed(
+            &fixture
+                .creator()
+                .replace_current_and_advance(with_missing_provider(&fixture.request, name)),
+        );
+    }
+    fixture.wait_for_exited(&source);
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the second correction must start"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    fixture.release(&target);
+}
+
+/// A target that got Ready under the saved launch runs exactly once: a
+/// Refresh that changed its policy before the first one completed adopts it
+/// with that launch, never a second target.
+#[test]
+fn a_started_target_runs_once_when_the_next_refresh_changes_its_policy() {
+    let fixture = RefreshFixture::new("started-target-once");
+    let source = fixture.source();
+    let cut = refresh_broker(
+        &fixture,
+        &fixture.request,
+        &[(
+            "HMUX_TEST_MANAGED_CREATE_ADVANCE_FAULT",
+            "replacement_after_target_ready_before_completion".as_ref(),
+        )],
+    );
+    assert!(cut.is_none(), "the replacement was not cut: {cut:?}");
+    fixture.wait_for_exited(&source);
+    let started = wait_for_ready(&fixture, &replacement_root(&fixture.request));
+
+    let adopted = match fixture
+        .creator()
+        .replace_current_and_advance(with_another_permission_mode(&fixture.request))
+        .expect("the Refresh must answer with the started target")
+    {
+        ManagedCreateAdvanceResolution::Advanced(adopted) => adopted,
+        other => panic!("the Refresh did not answer with a generation: {other:?}"),
+    };
+    let permission_mode = adopted.receipt().permission_mode();
+    let adopted = adopted.session().descriptor().clone();
+    fixture.release(&adopted);
+    assert_eq!(adopted.session_id, started.session_id);
+    assert_eq!(adopted.host_instance_id, started.host_instance_id);
+    assert_eq!(permission_mode, PermissionMode::Default);
+}
+
+/// The same Refresh with an exact-resume rehost recipe for `profile`, as the
+/// desktop sends one that carries the account and permission mode.
+fn with_rehost_profile(request: &ManagedCreateRequest, profile: &str) -> ManagedCreateRequest {
+    request
+        .clone()
+        .with_managed_rehost_recipe(
+            ManagedRehostRecipe::new(
+                vec![
+                    "fixture".into(),
+                    MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
+                ],
+                Some(profile.into()),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+}
+
+/// The correction also changes the rehost recipe (another account or
+/// permission mode): the corrected Refresh starts all the same.
+#[test]
+fn a_refresh_corrected_with_another_rehost_recipe_starts() {
+    let fixture = RefreshFixture::new("corrected-recipe-refresh");
+    let source = fixture.source();
+    let broken = with_missing_provider(&with_rehost_profile(&fixture.request, "first"), "first");
+    assert_failed(&fixture.creator().replace_current_and_advance(broken));
+    fixture.wait_for_exited(&source);
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(with_rehost_profile(&fixture.request, "second"))
+            .expect("the corrected Refresh must start"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    fixture.release(&target);
+}
+
+/// A first correction was cut after it published its successor but before
+/// that successor was recorded or started. The next correction starts.
+#[test]
+fn a_refresh_corrected_after_a_cut_correction_starts() {
+    let fixture = RefreshFixture::new("cut-correction-refresh");
+    let source = fixture.source();
+    assert_failed(
+        &fixture
+            .creator()
+            .replace_current_and_advance(with_missing_provider(&fixture.request, "first")),
+    );
+    fixture.wait_for_exited(&source);
+    let cut = refresh_broker(
+        &fixture,
+        &with_missing_provider(&fixture.request, "second"),
+        &[(
+            "HMUX_TEST_MANAGED_CREATE_ADVANCE_FAULT",
+            "after_successor_persist_before_target_create".as_ref(),
+        )],
+    );
+    assert!(cut.is_none(), "the correction was not cut: {cut:?}");
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the next correction must start"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    fixture.release(&target);
+}
+
+/// The generation a successor chain ends at.
+fn chain_tip(
+    fixture: &RefreshFixture,
+    root: &ManagedCreateReconcileRequest,
+) -> ManagedCreateReconcileRequest {
+    use managed_create_ledger::ManagedCreateSuccessorChainResolution as Chain;
+    match managed_create_ledger::resolve_successor_chain(&fixture.discovery_root, root).unwrap() {
+        Chain::NotFound => root.clone(),
+        Chain::Completed { chain, .. }
+        | Chain::Pending { chain }
+        | Chain::UnbornSuccessor { chain, .. }
+        | Chain::Retiring { chain, .. }
+        | Chain::TerminalWithoutSuccessor { chain, .. } => chain.effective().clone(),
+    }
+}
+
+/// Requests alternate between two conversations, and every launch is cut
+/// after its Host packet, so each target gets Ready only after its launch gave
+/// up. The third request advances the other conversation's retired root to a
+/// successor. The fourth must retire that successor, the newest generation of
+/// the frozen chain, not only its root: nothing keeps running unowned.
+#[test]
+fn a_replan_retires_the_newest_generation_of_the_frozen_chain() {
+    let fixture = RefreshFixture::new("replan-chain-tip");
+    let source = fixture.source();
+    let resume_other = fixture.refresh();
+    let refresh = fixture.request.clone();
+    let cut: [(&str, &std::ffi::OsStr); 1] = [(
+        "HMUX_TEST_MANAGED_CREATE_FAULT",
+        "after_host_launch_packet_write".as_ref(),
+    )];
+
+    let first = refresh_broker(&fixture, &resume_other, &cut);
+    assert!(first.is_none(), "the first launch was not cut: {first:?}");
+    fixture.wait_for_exited(&source);
+    let other_root = wait_for_ready(&fixture, &replacement_root(&resume_other));
+    let second = refresh_broker(&fixture, &refresh, &cut);
+    assert!(
+        second.is_none(),
+        "the second launch was not cut: {second:?}"
+    );
+    fixture.wait_for_exited(&other_root);
+    let own_root = wait_for_ready(&fixture, &replacement_root(&refresh));
+    let third = refresh_broker(&fixture, &resume_other, &cut);
+    assert!(third.is_none(), "the third launch was not cut: {third:?}");
+    fixture.wait_for_exited(&own_root);
+    let successor = chain_tip(&fixture, &replacement_root(&resume_other));
+    assert_ne!(
+        successor,
+        replacement_root(&resume_other),
+        "the retired root must have advanced to a successor"
+    );
+    let successor = wait_for_ready(&fixture, &successor);
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(refresh)
+            .expect("the fourth request must start its conversation"),
+    );
+    fixture.wait_for_exited(&successor);
+    fixture.release(&target);
+}
+
+/// The target got Ready and exited, and the next Refresh was cut while it
+/// retired that target, with the successor already recorded. Finishing that
+/// retirement uncovers the successor, which was created under the old launch
+/// and has to be abandoned too before the plan follows a changed request.
+#[test]
+fn a_changed_refresh_starts_after_a_cut_retirement_left_a_successor() {
+    let fixture = RefreshFixture::new("cut-retirement-successor");
+    let source = fixture.source();
+    let ready = refresh_broker(
+        &fixture,
+        &fixture.request,
+        &[(
+            "HMUX_TEST_MANAGED_CREATE_ADVANCE_FAULT",
+            "replacement_after_target_ready_before_completion".as_ref(),
+        )],
+    );
+    assert!(ready.is_none(), "the replacement was not cut: {ready:?}");
+    fixture.wait_for_exited(&source);
+    let started = wait_for_ready(&fixture, &replacement_root(&fixture.request));
+    let hold_open = fixture.state.path().join("hold-open");
+    fs::remove_file(&hold_open).unwrap();
+    fixture.wait_for_exited(&started);
+    fs::write(&hold_open, b"1").unwrap();
+    let retiring = refresh_broker(
+        &fixture,
+        &fixture.request,
+        &[(
+            "HMUX_TEST_MANAGED_STOP_FAULT",
+            "after_create_ledger_retirement_checkpoint".as_ref(),
+        )],
+    );
+    assert!(
+        retiring.is_none(),
+        "the retirement was not cut: {retiring:?}"
+    );
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(with_another_permission_mode(&fixture.request))
+            .expect("the changed Refresh must start"),
+    );
+    assert_ne!(target.host_instance_id, started.host_instance_id);
+    fixture.release(&target);
+}
