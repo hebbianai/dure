@@ -1149,3 +1149,51 @@ fn two_devices_go_on_through_host_restarts() {
         }
     });
 }
+
+// --- the computer restarts ---------------------------------------------------
+
+use dure_phone_hub::app_host::{self, AppFacts, BackendStatus, Decision, Home};
+
+/// macOS may give the volume of `DURE_HOME` another device number when the
+/// computer starts again. The backend that starts then has its phones back at
+/// the relay by itself, and this app attaches to it: the folder is the one it
+/// was, and nobody has to open Settings.
+#[test]
+#[ignore = "needs a debug dure-control-plane, Hmux and a disposable root"]
+fn phones_are_reached_again_after_a_restart_renumbers_the_volume() {
+    let roots = Roots::checked();
+    let relay = relay().to_string();
+    let mut backend = Backend::start(&roots);
+    let on = tauri::async_runtime::block_on(hub().enable(&relay)).unwrap();
+    until("the phones' hub is at the relay", registered);
+    let generation = backend.generation(&roots);
+    backend.stop("TERM");
+
+    let record = roots.dure_home.join("phone-hub/hub-autostart.json");
+    let mut said: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    let device = said["home"]["device"].as_u64().unwrap();
+    said["home"]["device"] = json!(device.wrapping_add(1));
+    // In place: it stays readable by its owner alone, as it was written.
+    std::fs::write(&record, said.to_string()).unwrap();
+
+    let _restarted = Backend::serve(&roots, Some(&generation));
+    let (hub, endpoint) = until("the phones' hub is at the relay again", registered);
+    assert_eq!(hub.home, Home::Hosted);
+    assert_eq!(endpoint, Some(relay));
+    assert_eq!(hub.server_id, on.hub.server_id);
+    let app = AppFacts {
+        channel: "stable".into(),
+        stable: true,
+        handed_over: true,
+        ..AppFacts::default()
+    };
+    let decided = app_host::decide(&app, &app_host::BackendHub::Status(hub));
+    assert_eq!(decided, Decision::Attach);
+}
+
+/// The hub as it says it is and the relay it is at, once it is registered.
+fn registered() -> Option<(BackendStatus, Option<String>)> {
+    let status = tauri::async_runtime::block_on(hub().status()).ok()?;
+    let endpoint = status.relay.endpoint;
+    status.relay.registered.then_some((status.hub, endpoint))
+}
