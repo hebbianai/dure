@@ -1076,6 +1076,14 @@ impl TerminalReplay {
         &mut self,
         bytes: &[u8],
     ) -> Result<IngestedTerminalOutput, TerminalReplayError> {
+        self.ingest_output_at(bytes, Instant::now())
+    }
+
+    fn ingest_output_at(
+        &mut self,
+        bytes: &[u8],
+        received_at: Instant,
+    ) -> Result<IngestedTerminalOutput, TerminalReplayError> {
         if bytes.is_empty() {
             return Err(TerminalReplayError::EmptyOutput);
         }
@@ -1165,7 +1173,6 @@ impl TerminalReplay {
                 label,
             })
         }));
-        let received_at = Instant::now();
         let program_status = self.program_status.ingest(bytes, received_at);
         #[cfg(feature = "ghostty-core")]
         let state_changed = presentation_changed || !terminal_events.is_empty();

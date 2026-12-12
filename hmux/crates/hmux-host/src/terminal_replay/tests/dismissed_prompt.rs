@@ -197,8 +197,9 @@ fn a_rest_nobody_answered_ends_nothing() {
     assert!(!replay.attention_response_admitted(&question_id));
     let attention_id = report_approval(&mut replay).attention_id.unwrap();
     assert_ne!(attention_id, question_id, "the approval is a new attention");
-    replay.ingest_output(PERMISSION).unwrap();
-    replay.ingest_output(IDLE).unwrap();
+    let later = Instant::now() + Duration::from_secs(2);
+    replay.ingest_output_at(PERMISSION, later).unwrap();
+    replay.ingest_output_at(IDLE, later).unwrap();
     assert_still_asked(&replay, &attention_id);
 }
 
@@ -344,10 +345,15 @@ fn an_approval_a_hook_answered_ends_when_its_work_is_interrupted() {
 /// Where the person's Escape reaches a program that asks, before the
 /// provider's report of the request arrives: what the program reports before
 /// the key and after it, short of `idle`.
-const ESCAPES_BEFORE_THE_REPORT: [(&[&[u8]], &[&[u8]], &str); 3] = [
+const ESCAPES_BEFORE_THE_REPORT: [(&[&[u8]], &[&[u8]], &str); 4] = [
     (&[PERMISSION, WORKING], &[], "over the approved tool"),
     (&[PERMISSION], &[WORKING], "over a dialog the hook answers"),
     (&[PERMISSION], &[], "over a dialog it dismisses"),
+    (
+        &[],
+        &[PERMISSION],
+        "over that dialog, before the Host read it",
+    ),
 ];
 
 fn escaped(before: &[&[u8]], after: &[&[u8]], replaces_an_approval: bool) -> TerminalReplay {
@@ -436,9 +442,10 @@ fn an_approval_the_interrupt_did_not_end_waits() {
 fn an_approval_asked_after_an_escape_that_interrupted_nothing_waits() {
     let mut replay = in_a_turn();
     escape_in_the_terminal(&mut replay);
-    replay.ingest_output(PERMISSION).unwrap();
+    let later = Instant::now() + Duration::from_secs(2);
+    replay.ingest_output_at(PERMISSION, later).unwrap();
     let attention_id = report_approval(&mut replay).attention_id.unwrap();
-    replay.ingest_output(IDLE).unwrap();
+    replay.ingest_output_at(IDLE, later).unwrap();
     assert_still_asked(&replay, &attention_id);
     assert!(replay.attention_response_admitted(&attention_id));
 }

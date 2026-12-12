@@ -703,7 +703,7 @@ impl TerminalReplay {
     /// it, so no attention response is admitted for it any more. While the
     /// program is busy, it may interrupt it (see `provider_prompt`).
     pub fn record_controller_key_input(&mut self) {
-        self.program_status.key_reached_terminal();
+        self.program_status.key_reached_terminal(Instant::now());
         if self
             .agent_runtime_state()
             .is_some_and(|state| state.attention_id.is_some())

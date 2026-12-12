@@ -71,13 +71,11 @@ pub(super) struct ProgramStatus {
     interrupt: Interrupt,
 }
 
-/// One dialog the program reports open: of which kind, since when, and
-/// whether key input reached the terminal while it was.
+/// One dialog the program reports open: of which kind, and since when.
 #[derive(Clone, Copy, Debug)]
 struct OpenDialog {
     kind: Option<ProgramStatusBlockedKind>,
     since: Instant,
-    keys_reached: bool,
 }
 
 impl Default for ProgramStatus {
@@ -119,8 +117,7 @@ impl ProgramStatus {
                 ingest.records_changed = true;
                 let closed = follow_blocked(records, open_dialog, now);
                 ingest.dialog_closed |= closed.is_some();
-                let untouched_dialog_closed = closed.is_some_and(|dialog| !dialog.keys_reached);
-                interrupt.follow(records.root_state(), untouched_dialog_closed, now);
+                interrupt.follow(records.root_state(), closed.map(|dialog| dialog.since), now);
             }
         };
         let mut probe_reply_owed = None;
@@ -226,12 +223,9 @@ impl ProgramStatus {
         }
     }
 
-    /// Key input reached the terminal.
-    pub(super) fn key_reached_terminal(&mut self) {
-        if let Some(dialog) = &mut self.open_dialog {
-            dialog.keys_reached = true;
-        }
-        self.interrupt.key_reached(self.records.root_state());
+    /// Key input reached the terminal at `now`.
+    pub(super) fn key_reached_terminal(&mut self, now: Instant) {
+        self.interrupt.key_reached(self.records.root_state(), now);
     }
 
     /// Since when the program is `idle` because key input interrupted it.
@@ -263,11 +257,7 @@ fn follow_blocked(
     let closed = open_dialog.filter(|_| kind.is_none());
     *open_dialog = kind.map(|kind| match *open_dialog {
         Some(open) if open.kind == kind => open,
-        _ => OpenDialog {
-            kind,
-            since: now,
-            keys_reached: false,
-        },
+        _ => OpenDialog { kind, since: now },
     });
     closed
 }
