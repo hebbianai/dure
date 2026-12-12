@@ -4,6 +4,7 @@
 // holds each recovery as one of its own, so its pane says so from the same
 // record as a pane in the main window (#1614).
 
+import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import {
 	beginHmuxPaneRecovery,
 	type HmuxPaneRecovery,
@@ -33,6 +34,16 @@ function isRecoveryReport(value: unknown): value is HmuxPaneRecoveryReport {
 	);
 }
 
+/** The main window ends a recovery once the pane's new session is durable.
+ * Until this window has read it, its pane still shows the lost one. */
+async function endOnceRead(recoveries: readonly HmuxPaneRecovery[]) {
+	try {
+		await recoverCurrentDurableStoreProjection();
+	} finally {
+		for (const recovery of recoveries) recovery.end();
+	}
+}
+
 /** Holds each recovery until the main window says how it went. */
 function holdPaneRecoveries(): MainWindowFactHolder<PaneRecoveries> {
 	/** Every recovery the latest publication names, without a hold on one that
@@ -40,13 +51,18 @@ function holdPaneRecoveries(): MainWindowFactHolder<PaneRecoveries> {
 	 * is newer. */
 	const known = new Map<string, HmuxPaneRecovery | undefined>();
 	let following = false;
-	const apply = (reports: PaneRecoveries) => {
+	/** Lets go of every recovery these reports don't name. */
+	const takeUnnamed = (reports: PaneRecoveries): HmuxPaneRecovery[] => {
 		const named = new Set(reports.map(({ recoveryId }) => recoveryId));
-		for (const [recoveryId, recovery] of known) {
-			if (named.has(recoveryId)) continue;
-			recovery?.end();
+		return [...known].flatMap(([recoveryId, recovery]) => {
+			if (named.has(recoveryId)) return [];
 			known.delete(recoveryId);
-		}
+			return recovery ? [recovery] : [];
+		});
+	};
+	const apply = (reports: PaneRecoveries) => {
+		const over = takeUnnamed(reports);
+		if (over.length > 0) void endOnceRead(over).catch(() => {});
 		for (const { paneHealthId, recoveryId, reason, running } of reports) {
 			if (!known.has(recoveryId)) {
 				known.set(
@@ -61,7 +77,7 @@ function holdPaneRecoveries(): MainWindowFactHolder<PaneRecoveries> {
 		following = true;
 	};
 	const releaseAll = () => {
-		apply([]);
+		for (const recovery of takeUnnamed([])) recovery.end();
 		following = false;
 	};
 	return { apply, releaseAll };

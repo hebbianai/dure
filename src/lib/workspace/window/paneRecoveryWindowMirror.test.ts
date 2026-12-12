@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HmuxPaneRecoveryReport } from "@/lib/terminal/hmuxPaneHealthStore";
+import { managedAgentFixture } from "@/test/agentFixtures";
 import { mainWindowMirrorBus } from "@/test/mainWindowMirrorBus";
 
 const COALESCE_MS = 100;
@@ -12,19 +13,25 @@ const OTHER_PANE = "space:agent:two";
 /** One window's own copy of the modules: windows share no memory. */
 async function openWindow() {
 	vi.resetModules();
-	const [store, { recoverPanesInTurn }, { paneRecoveryWindowMirror }] =
-		await Promise.all([
-			import("@/lib/terminal/hmuxPaneHealthStore"),
-			import("@/lib/sessions/managed/recoverPanesInTurn"),
-			import("./paneRecoveryWindowMirror"),
-		]);
+	const [
+		paneHealth,
+		{ recoverPanesInTurn },
+		{ paneRecoveryWindowMirror },
+		{ useStore },
+	] = await Promise.all([
+		import("@/lib/terminal/hmuxPaneHealthStore"),
+		import("@/lib/sessions/managed/recoverPanesInTurn"),
+		import("./paneRecoveryWindowMirror"),
+		import("@/store"),
+	]);
 	const says = (paneHealthId = PANE) => {
-		const health = store.getHmuxPaneHealth(paneHealthId);
+		const health = paneHealth.getHmuxPaneHealth(paneHealthId);
 		return health && `${health.state}: ${health.reason}`;
 	};
 	return {
-		...store,
+		...paneHealth,
 		recoverPanesInTurn,
+		useStore,
 		mirror: paneRecoveryWindowMirror,
 		says,
 	};
@@ -83,6 +90,32 @@ describe("a pane in another window", () => {
 			undefined,
 			undefined,
 		]);
+	});
+
+	it("goes on saying it until this window has read the pane's new session", async () => {
+		const { main, second, settle } = await twoWindows();
+		const session = (sessionId: string) => ({
+			agents: [managedAgentFixture({ id: "one", sessionId })],
+		});
+		main.useStore.setState(session("lost"));
+		second.useStore.setState(session("lost"));
+		const seen: string[] = [];
+		const look = () =>
+			seen.push(
+				`${second.useStore.getState().agents[0]?.sessionId} ${second.says()}`,
+			);
+		second.subscribeHmuxPaneRecoveries(look);
+
+		await main.recoverPanesInTurn(
+			[{ desktopId: "space", panelId: "agent:one" }],
+			"reboot",
+			async () => {
+				await settle();
+				main.useStore.setState(session("successor"));
+			},
+		);
+		await settle();
+		expect(seen).toEqual(["lost recovering: reboot", "successor undefined"]);
 	});
 
 	it("says why the recovery gave up, until it begins again", async () => {
