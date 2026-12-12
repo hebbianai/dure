@@ -622,32 +622,6 @@ describe("NativeAgentPanel mount", () => {
 		expect(screen.getByTestId("agent-exited-recovery")).toBeTruthy();
 	});
 
-	it("lets the terminal's text go while the exit message covers it", () => {
-		const agent = mountedAgent(0);
-		render(
-			<NativeAgentPanel
-				agent={agent}
-				backendManaged
-				panelProps={panelProps(agent.id)}
-				launchSelection={launchSelection()}
-				switchCredential={vi.fn()}
-				switchToStructuredChat={vi.fn()}
-			/>,
-		);
-		const covered = () =>
-			screen
-				.getByTestId("terminal-view")
-				.closest(".group\\/terminal[data-message]");
-		const onMessageChange = mocks.exitedProps?.onMessageChange as (
-			shown: boolean,
-		) => void;
-		expect(covered()).toBeNull();
-		act(() => onMessageChange(true));
-		expect(covered()).not.toBeNull();
-		act(() => onMessageChange(false));
-		expect(covered()).toBeNull();
-	});
-
 	it("wires collision-safe worktree recreation into exact attach recovery", () => {
 		const agent = {
 			...mountedAgent(0),

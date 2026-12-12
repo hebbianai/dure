@@ -136,7 +136,6 @@ export const workspace: Record<string, string> = {
 	"workspace.window.keepOnTop": "Mantener encima",
 	"workspace.statusCard.enlargeForTerminal": "Agranda este panel para ver su terminal",
 	"workspace.statusCard.enlargeForConversation": "Agranda este panel para ver su conversación",
-	"workspace.statusCard.sessionEnded": "Sesión terminada, conversación a salvo.",
 	"workspace.desktopClose.terminatesSessions": "Termina {n} sesiones de terminal/SSH normales. Las sesiones de agentes registrados se mantienen.",
 	"workspace.desktopClose.terminateFailed": "No se pudieron terminar algunas sesiones, así que el escritorio se mantuvo.\n{error}",
 	"workspace.rehost.failed": "Error al rehospedar: {error}",

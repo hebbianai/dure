@@ -15,14 +15,6 @@ import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParam
  * Either kind shows its status card instead of its live view while the pane
  * is too small to read; this router owns that one size observation. */
 export function AgentPanel(props: AgentPanelDockProps) {
-	return (
-		<PaneRehostBoundary paneId={props.api.id}>
-			<AgentPanelContent {...props} />
-		</PaneRehostBoundary>
-	);
-}
-
-function AgentPanelContent(props: AgentPanelDockProps) {
 	const agentId = agentIdFromPaneParameters(props.params);
 	const controller = useAgentPanelState(agentId ?? "", props.api.id);
 	const historyActionLease = useAgentConversationHistoryActionLease();
@@ -32,45 +24,47 @@ function AgentPanelContent(props: AgentPanelDockProps) {
 		return <PanelStatus>{t("common.unavailable")}</PanelStatus>;
 	}
 	return (
-		<div ref={statusCard.ref} className="h-full min-h-0">
-			{agent.interactionProfile?.kind === "structured_protocol" ? (
-				<StructuredAgentPanel
-					agent={agent}
-					historyActionLease={historyActionLease}
-					profile={agent.interactionProfile}
-					panelProps={props}
-					launchSelection={controller.launchSelection}
-					statusCard={statusCard.shown}
-					onRuntimeInvalidated={controller.onStructuredRuntimeInvalidated}
-					switchCredential={(requestedAgentId, targetCredentialId) =>
-						controller.switchAgentCredential(
-							requestedAgentId,
-							targetCredentialId,
-							props.api.id,
-						)
-					}
-					switchToNativeTerminal={
-						controller.switchStructuredAgentToNativeTerminal
-					}
-				/>
-			) : (
-				<NativeAgentPanel
-					agent={agent}
-					historyActionLease={historyActionLease}
-					backendManaged={controller.backendManaged}
-					panelProps={props}
-					launchSelection={controller.launchSelection}
-					statusCard={statusCard.shown}
-					switchCredential={(requestedAgentId, targetCredentialId) =>
-						controller.switchAgentCredential(
-							requestedAgentId,
-							targetCredentialId,
-							props.api.id,
-						)
-					}
-					switchToStructuredChat={controller.switchAgentToStructuredChat}
-				/>
-			)}
-		</div>
+		<PaneRehostBoundary paneId={props.api.id} contentSpeaks={statusCard.shown}>
+			<div ref={statusCard.ref} className="h-full min-h-0">
+				{agent.interactionProfile?.kind === "structured_protocol" ? (
+					<StructuredAgentPanel
+						agent={agent}
+						historyActionLease={historyActionLease}
+						profile={agent.interactionProfile}
+						panelProps={props}
+						launchSelection={controller.launchSelection}
+						statusCard={statusCard.shown}
+						onRuntimeInvalidated={controller.onStructuredRuntimeInvalidated}
+						switchCredential={(requestedAgentId, targetCredentialId) =>
+							controller.switchAgentCredential(
+								requestedAgentId,
+								targetCredentialId,
+								props.api.id,
+							)
+						}
+						switchToNativeTerminal={
+							controller.switchStructuredAgentToNativeTerminal
+						}
+					/>
+				) : (
+					<NativeAgentPanel
+						agent={agent}
+						historyActionLease={historyActionLease}
+						backendManaged={controller.backendManaged}
+						panelProps={props}
+						launchSelection={controller.launchSelection}
+						statusCard={statusCard.shown}
+						switchCredential={(requestedAgentId, targetCredentialId) =>
+							controller.switchAgentCredential(
+								requestedAgentId,
+								targetCredentialId,
+								props.api.id,
+							)
+						}
+						switchToStructuredChat={controller.switchAgentToStructuredChat}
+					/>
+				)}
+			</div>
+		</PaneRehostBoundary>
 	);
 }

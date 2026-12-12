@@ -50,7 +50,7 @@ describe("chatCardMessage", () => {
 
 	it("says the session is gone and offers Resume", () => {
 		expect(chatCardMessage(exited)).toEqual({
-			text: t("workspace.statusCard.sessionEnded"),
+			text: t("sessions.recovery.ended"),
 			action: resume,
 		});
 	});

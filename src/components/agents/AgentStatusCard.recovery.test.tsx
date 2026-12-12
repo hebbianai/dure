@@ -14,6 +14,7 @@ import {
 } from "@/lib/terminal/hmuxPaneHealthStore";
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
+import { beginPaneActionProgress } from "@/lib/workspace/pane/paneActionRegistry";
 import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
 import { useStore } from "@/store";
 import {
@@ -131,7 +132,7 @@ describe("a status card whose agent is gone", () => {
 		render(<Card />);
 		expect(screen.getByText("Fix the build")).toBeTruthy();
 		expect(screen.getByRole("status").textContent).toContain(
-			t("workspace.statusCard.sessionEnded"),
+			t("sessions.recovery.ended"),
 		);
 		expect(usualHint()).toBeNull();
 		expect(button("terminal.largeView.openNotice")).toBeNull();
@@ -179,7 +180,7 @@ describe("a status card whose agent is gone", () => {
 		act(() => recovery?.fail("automatic_reboot_recovery_failed"));
 		expect(button("terminal.recovery.resume")).toBeTruthy();
 		expect(screen.getByRole("status").textContent).toContain(
-			t("workspace.statusCard.sessionEnded"),
+			t("sessions.recovery.ended"),
 		);
 	});
 
@@ -194,7 +195,23 @@ describe("a status card whose agent is gone", () => {
 		await act(async () => button("terminal.recovery.resume")?.click());
 		// One message: the failure stands in for the line above its button.
 		expect(screen.getByText(t("terminal.recovery.resumeFailed"))).toBeTruthy();
-		expect(screen.queryByText(t("workspace.statusCard.sessionEnded"))).toBeNull();
+		expect(screen.queryByText(t("sessions.recovery.ended"))).toBeNull();
+		expect(button("terminal.recovery.resume")).toBeTruthy();
+	});
+
+	it("says that it is refreshed in its one line, whatever else it had to say", () => {
+		render(<Card />);
+		let finish!: () => void;
+		act(() => {
+			finish = beginPaneActionProgress(paneId, "rehost");
+		});
+		expect(screen.getByText("Fix the build")).toBeTruthy();
+		expect(screen.getAllByRole("status").map((line) => line.textContent)).toEqual([
+			t("workspace.rehost.progress"),
+		]);
+		expect(button("terminal.recovery.resume")).toBeNull();
+		expect(usualHint()).toBeNull();
+		act(finish);
 		expect(button("terminal.recovery.resume")).toBeTruthy();
 	});
 

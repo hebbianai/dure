@@ -11,6 +11,7 @@ import {
 } from "@/lib/terminal/hmuxPaneHealthStore";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { paneActionSnapshot } from "@/lib/workspace/pane/paneActionRegistry";
+import { SessionRegion } from "@/components/terminal/SessionRegion";
 import { StructuredTerminalRecoveryStatus } from "./StructuredTerminalRecoveryStatus";
 
 afterEach(cleanup);
@@ -51,29 +52,70 @@ it.each(["committed", "failed"])(
 	},
 );
 
-it("covers a pane without painting it, and says so while it is there", () => {
-	const onPresentationChange = vi.fn();
-	const status = (error: string | undefined) => (
+it("docks below the session, at the same height while it is reopened, and frees the dock after", async () => {
+	let finish!: () => void;
+	const resume = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+	const pane = (error: string | undefined) => (
+		<SessionRegion>
+			<p>last screen</p>
+			<StructuredTerminalRecoveryStatus
+				paneId="agent:docked"
+				error={error}
+				attachRecovery={{
+					intent: "resume" as const,
+					ownerKey: "fixture-runtime",
+					context: "pane=agent:docked",
+					resume,
+				}}
+			/>
+		</SessionRegion>
+	);
+	const view = render(pane("session_exited"));
+	const region = view.container.firstElementChild as HTMLElement;
+	const [session, dock] = [...region.children] as HTMLElement[];
+	// Its own row: the last screen stays, and nothing lies over it.
+	expect(region.hasAttribute("data-docked")).toBe(true);
+	expect(session?.textContent).toBe("last screen");
+	expect(dock?.textContent).toContain(t("sessions.recovery.ended"));
+	expect(view.container.querySelector(".absolute, .fixed")).toBeNull();
+
+	await act(async () =>
+		screen.getByRole("button", { name: t("terminal.recovery.resume") }).click(),
+	);
+	expect(dock?.textContent).toBe(t("terminal.recovery.resuming"));
+	expect(session?.textContent).toBe("last screen");
+	await act(async () => finish());
+
+	view.rerender(pane(undefined));
+	expect(dock?.childElementCount).toBe(0);
+	expect(region.hasAttribute("data-docked")).toBe(false);
+});
+
+it("says that the session is being reopened to the person who asked for it, and not for another replacement", async () => {
+	const status = (transitioning: boolean) => (
 		<StructuredTerminalRecoveryStatus
-			paneId="agent:cover"
-			error={error}
+			paneId="agent:asked"
+			error="session_exited"
 			attachRecovery={{
 				intent: "resume" as const,
 				ownerKey: "fixture-runtime",
-				context: "pane=agent:cover",
-				resume: vi.fn(async () => {}),
+				context: "pane=agent:asked",
+				resume: () => new Promise(() => {}),
+				transitioning,
 			}}
-			onPresentationChange={onPresentationChange}
 		/>
 	);
-	const view = render(status("session_exited"));
-	// The pane's surfaces are translucent, and its own colour must stay: the
-	// pane hides its text instead, for as long as it is told to.
-	const cover = screen.getByRole("status").closest(".absolute.inset-0") as HTMLElement;
-	expect(cover.className).not.toMatch(/(^|\s)bg-/);
-	expect(onPresentationChange).toHaveBeenLastCalledWith(true);
-	view.rerender(status(undefined));
-	expect(onPresentationChange).toHaveBeenLastCalledWith(false);
+	const view = render(status(true));
+	expect(screen.queryByRole("status")).toBeNull();
+	view.rerender(status(false));
+	await act(async () =>
+		screen.getByRole("button", { name: t("terminal.recovery.resume") }).click(),
+	);
+	// The pane's owner marks the replacement as running from here.
+	view.rerender(status(true));
+	expect(screen.getByRole("status").textContent).toBe(
+		t("terminal.recovery.resuming"),
+	);
 });
 
 it.each([
@@ -194,7 +236,6 @@ it("a sign-in exit does not self-heal and offers the pane's sign-in recovery", a
 	// Starting the same signed-out account again would park on the same
 	// sign-in screen, so the one-shot self-heal stays off.
 	expect(resume).not.toHaveBeenCalled();
-	expect(screen.getByText(t("terminal.recovery.signInTitle"))).toBeTruthy();
 	expect(
 		screen.getByText(t("terminal.recovery.signInBody", { account: "Work" })),
 	).toBeTruthy();

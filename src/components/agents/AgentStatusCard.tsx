@@ -7,8 +7,10 @@ import {
 	useAgentRowFacts,
 } from "@/components/agents/useAgentRowFacts";
 import { useAgentAttentionPlacement } from "@/components/agents/useNextUp";
+import { StatusCardMessage } from "@/components/common/StatusCardMessage";
 import { Button } from "@/components/ui/button";
 import { useAgentLargeViewSource } from "@/components/workspace/AgentLargeViewSourceProxy";
+import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
 import { t } from "@/lib/i18n";
@@ -65,6 +67,7 @@ export function AgentStatusCard({
 					desktopId ? `${desktopId}:${paneId}` : undefined,
 				)
 		: undefined;
+	const rehosting = usePaneActionPending(paneId, "rehost");
 	const usual = (
 		<div className="flex flex-col items-start gap-1 px-1">
 			{openLargeWindow && (
@@ -94,7 +97,13 @@ export function AgentStatusCard({
 					onSelect={openLargeWindow}
 				/>
 			)}
-			{message ? message(usual) : usual}
+			{rehosting ? (
+				<StatusCardMessage text={t("workspace.rehost.progress")} />
+			) : message ? (
+				message(usual)
+			) : (
+				usual
+			)}
 			{children && (
 				<div className="flex flex-wrap items-center gap-1 px-1 empty:hidden">
 					{children}

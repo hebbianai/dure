@@ -44,6 +44,23 @@ it("keeps the pane mounted, blocks stale input, and restores it after Rehost", (
 	expect(view.queryByRole("status")).toBeNull();
 });
 
+it("leaves content that speaks for itself in view, and only blocks its input", () => {
+	const finish = beginPaneActionProgress("agent:card", "rehost");
+	try {
+		const view = render(
+			<PaneRehostBoundary paneId="agent:card" contentSpeaks>
+				<button type="button">Card</button>
+			</PaneRehostBoundary>,
+		);
+		const card = view.getByRole("button", { name: "Card" });
+		expect(card.closest("[inert]")).not.toBeNull();
+		expect(card.closest("[data-replaced]")).toBeNull();
+		expect(view.queryByRole("status")).toBeNull();
+	} finally {
+		finish();
+	}
+});
+
 it("does not show another pane's Rehost progress", () => {
 	const finish = beginPaneActionProgress("term:other", "rehost");
 	try {

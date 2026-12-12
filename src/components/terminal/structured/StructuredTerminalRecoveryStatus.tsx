@@ -10,10 +10,10 @@ import {
 } from "react";
 import { CopyFailureDetailsButton } from "@/components/common/FailureDetails";
 import {
+	SessionMessage,
+	type SessionMessagePlacement,
 	type SessionRecoveryAction,
 	SessionRecoveryMessage,
-	type SessionRecoveryPlacement,
-	SessionRecoveryProgress,
 } from "@/components/terminal/structured/SessionRecoveryMessage";
 import { usePaneRecoveryRunning } from "@/components/terminal/usePaneRecoveryRunning";
 import { Alert } from "@/components/ui/alert";
@@ -45,7 +45,7 @@ interface StructuredTerminalRecoveryStatusProps {
 	 *  self-healing. */
 	readonly signInRequired?: boolean;
 	readonly onPresentationChange?: (visible: boolean) => void;
-	readonly placement?: SessionRecoveryPlacement;
+	readonly placement?: SessionMessagePlacement;
 	/** What the place shows while there is nothing to say. */
 	readonly fallback?: ReactNode;
 }
@@ -95,17 +95,12 @@ export function StructuredTerminalRecoveryStatus({
 				worktreeStatus === "occupied" ||
 				worktreeStatus === "unavailable"),
 	);
-	// The app brings the session back by itself, or a person has asked for it.
-	// A cover gets out of the way of a replacement, which the pane under it
-	// shows; a card has nothing under it, so the card says it.
+	// The app brings the session back by itself, or a person asked for it here.
 	const broughtBack = usePaneRecoveryRunning(paneId);
 	const card = placement === "card";
+	const attempting = resumeState === "resuming" || resumeState === "recreating";
 	const recovering =
-		automaticResumeReady ||
-		broughtBack ||
-		(card && replacing) ||
-		resumeState === "resuming" ||
-		resumeState === "recreating";
+		automaticResumeReady || broughtBack || attempting || (card && replacing);
 	useLayoutEffect(() => {
 		onPresentationChange?.(recoveryVisible);
 		return () => {
@@ -283,7 +278,9 @@ export function StructuredTerminalRecoveryStatus({
 		.filter(Boolean)
 		.join("\n");
 
-	if (!error || (replacing && !card)) return fallback;
+	// The terminal shows a replacement that something else started. Only a card,
+	// which shows no terminal, and the person who asked for it are told.
+	if (!error || (replacing && !card && !attempting)) return fallback;
 	if (!attachRecovery) {
 		const visibleError = errorMessageId ? t(errorMessageId) : error;
 		// Only the failure owner can acknowledge an operation notice. A
@@ -304,7 +301,7 @@ export function StructuredTerminalRecoveryStatus({
 
 	if (recovering) {
 		return (
-			<SessionRecoveryProgress
+			<SessionMessage
 				placement={placement}
 				text={t(
 					resumeState === "recreating"

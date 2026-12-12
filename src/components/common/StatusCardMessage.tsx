@@ -15,8 +15,10 @@ export function StatusCardMessage({
 	children?: ReactNode;
 }) {
 	return (
-		<div role="status" className="flex flex-col items-start gap-1.5 px-3">
-			<p className="text-meta leading-4 text-muted-foreground">{text}</p>
+		<div className="flex flex-col items-start gap-1.5 px-3">
+			<p role="status" className="text-meta leading-4 text-muted-foreground">
+				{text}
+			</p>
 			{actions && (
 				<div className="flex max-w-full flex-wrap items-center gap-1.5">
 					{actions}

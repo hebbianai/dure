@@ -242,6 +242,27 @@ describe("a recovery beside the pane's attachment", () => {
 		expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("connecting");
 	});
 
+	it("stands against an attachment that only goes on retrying the lost session", () => {
+		observe(frame);
+		const recovery = beginHmuxPaneRecovery(paneHealthId, "reboot");
+		recovery.fail("folder missing");
+		const failed = { state: "error", reason: "folder missing" };
+		for (const reason of ["reattach", "connection refused"]) {
+			observe({ kind: "connection", state: "recovering", reason });
+			expect(getHmuxPaneHealth(paneHealthId)).toMatchObject(failed);
+		}
+		// The attachment gave up as well: that is newer, and no less true.
+		observe({ kind: "connection", state: "error", reason: "reconnect limit" });
+		expect(getHmuxPaneHealth(paneHealthId)).toMatchObject({
+			state: "error",
+			reason: "reconnect limit",
+		});
+
+		beginHmuxPaneRecovery(paneHealthId, "reboot").fail("folder missing");
+		observe(frame);
+		expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("live");
+	});
+
 	it("runs on when the pane's view goes away, and still says how it ended", () => {
 		observe(frame);
 		const recovery = beginHmuxPaneRecovery(paneHealthId, "restore all");

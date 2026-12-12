@@ -15,10 +15,14 @@ const SELF_RESOLVING_RECOVERY_REASONS = new Set(["render_backlog"]);
  *  `connecting` deliberately gets nothing: the first attach is the expected
  *  path, and the activity dot already pulses for it — a chip would turn every
  *  pane's opening frames into a status report. Everything else that is neither
- *  live nor a self-resolving renderer catch-up earns one chip. */
+ *  live nor a self-resolving renderer catch-up earns one chip.
+ *
+ *  `retryingEnded`: the session ended and only its old attachment still tries.
+ *  The pane says it ended and offers Resume, so nothing is recovering. */
 export function paneHealthChip(
   state: HmuxPaneHealthState | undefined,
   reason: string | undefined,
+  retryingEnded = false,
 ): PaneHealthChip | null {
   switch (state) {
     case "error":
@@ -26,7 +30,8 @@ export function paneHealthChip(
     case "stale":
       return "notResponding";
     case "recovering":
-      return reason && SELF_RESOLVING_RECOVERY_REASONS.has(reason)
+      return retryingEnded ||
+        (reason && SELF_RESOLVING_RECOVERY_REASONS.has(reason))
         ? null
         : "recovering";
     default:

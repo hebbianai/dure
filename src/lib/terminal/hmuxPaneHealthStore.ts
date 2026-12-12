@@ -123,8 +123,10 @@ function commitHealth(paneHealthId: string, facts: HmuxPaneHealthFacts): void {
 }
 
 /** Reduce one exact observation of the pane's own attachment. A frame proves
- * the pane shows a session, so it ends any recovery's word on it; every other
- * observation waits behind a recovery that still runs. */
+ * the pane shows a session, so it ends any recovery's word on it. Every other
+ * observation waits behind a recovery that still runs, and an attachment that
+ * only goes on retrying the lost session has nothing newer to say than a
+ * recovery that gave up. */
 export function publishHmuxPaneHealthObservation(
 	paneHealthId: string,
 	observation: HmuxPaneHealthObservation,
@@ -139,8 +141,13 @@ export function publishHmuxPaneHealthObservation(
 	const attachment = sameHmuxPaneHealth(previous?.attachment, observed)
 		? previous?.attachment
 		: observed;
-	const recovery =
-		observation.kind === "connection" ? runningRecovery(previous) : undefined;
+	const retries =
+		observation.kind === "connection" && observation.state === "recovering";
+	const recovery = retries
+		? previous?.recovery
+		: observation.kind === "connection"
+			? runningRecovery(previous)
+			: undefined;
 	if (
 		attachment === previous?.attachment &&
 		recovery === previous?.recovery

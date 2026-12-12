@@ -24,7 +24,6 @@ import {
 	remoteHmuxStandaloneBinding,
 	type TerminalPaneBindingV1,
 } from "@/lib/terminal/terminalBinding";
-import { GONE_UNDER_MESSAGE } from "@/lib/ui/terminalMessage";
 import { setAgentSessionSourceOpen } from "@/lib/workspace/window/agentSessionWindowSource";
 
 const structuredLifecycle = vi.hoisted(() => ({
@@ -32,7 +31,6 @@ const structuredLifecycle = vi.hoisted(() => ({
 	unmount: vi.fn(),
 	paintOnMount: true,
 	paintedText: undefined as string | undefined,
-	onMessageChange: undefined as ((shown: boolean) => void) | undefined,
 }));
 const windowLifecycle = vi.hoisted(() => ({
 	openAgentSessionWindow: vi.fn(async () => {}),
@@ -53,16 +51,13 @@ vi.mock("@/components/terminal/structured/StructuredTerminalView", () => ({
 		binding,
 		presentationRole,
 		onFirstPaint,
-		onAttachRecoveryPresentationChange,
 	}: {
 		surfaceId: string;
 		paneHealthId?: string;
 		binding: { sessionId: string };
 		presentationRole?: string;
 		onFirstPaint?: () => void;
-		onAttachRecoveryPresentationChange?: (shown: boolean) => void;
 	}) => {
-		structuredLifecycle.onMessageChange = onAttachRecoveryPresentationChange;
 		useLayoutEffect(() => {
 			if (structuredLifecycle.paintOnMount) onFirstPaint?.();
 		}, [onFirstPaint]);
@@ -138,30 +133,25 @@ afterEach(() => {
 });
 
 describe("TerminalView presentation route", () => {
-	it("keeps the terminal's surface and lets its text go while a message covers it", () => {
-		const onAttachRecoveryPresentationChange = vi.fn();
+	it("keeps a terminal's grid while a message is docked below it, and lets it scroll", () => {
 		render(
 			<TerminalView
 				sessionId="lost"
 				kind="pty"
 				binding={hmuxManagedBinding("lost", "workspace-a")}
-				onAttachRecoveryPresentationChange={onAttachRecoveryPresentationChange}
 			/>,
 		);
-		// The live text and its retained copy both sit under this surface.
-		const retained = screen.getByTestId("terminal-presentation-snapshot");
-		expect(retained.className).toContain(GONE_UNDER_MESSAGE);
-		const surface = retained.closest('[data-pane-surface="own"]') as HTMLElement;
-		expect(surface.contains(screen.getByTestId("structured-terminal"))).toBe(true);
-		expect(surface.className).toContain("group/terminal");
-		expect(surface.className).toContain("bg-surface-terminal");
-		expect(surface.hasAttribute("data-message")).toBe(false);
-
-		act(() => structuredLifecycle.onMessageChange?.(true));
-		expect(surface.hasAttribute("data-message")).toBe(true);
-		expect(onAttachRecoveryPresentationChange).toHaveBeenLastCalledWith(true);
-		act(() => structuredLifecycle.onMessageChange?.(false));
-		expect(surface.hasAttribute("data-message")).toBe(false);
+		const surface = document.querySelector('[data-pane-surface="own"]') as HTMLElement;
+		const grid = surface.firstElementChild as HTMLElement;
+		// The live text and its retained copy share the grid's box.
+		expect(grid.contains(screen.getByTestId("structured-terminal"))).toBe(true);
+		expect(
+			grid.contains(screen.getByTestId("terminal-presentation-snapshot")),
+		).toBe(true);
+		// The box is the region's own height while the dock is taken.
+		expect(surface.className).toContain("group-data-docked/session:overflow-y-auto");
+		expect(grid.className).toContain("group-data-docked/session:h-[100cqh]");
+		expect(surface.closest(".group\\/session")).not.toBeNull();
 	});
 
 	it("routes every Hmux binding to the structured surface and legacy bindings to the retirement notice", async () => {
@@ -683,10 +673,6 @@ describe("TerminalView presentation route", () => {
 				);
 			}
 			expect(screen.queryByTestId("structured-terminal")).toBeNull();
-			// Its notice gives way to a message about the session like the text.
-			expect(
-				document.querySelector("[data-agent-session-window-proxy]")?.className,
-			).toContain(GONE_UNDER_MESSAGE);
 			expect(screen.getByTestId("pane-health").textContent).toBe("unobserved");
 			expect(getHmuxPaneHealth(source.paneOwnerId)).toBeUndefined();
 			publishFirstPaint = true;

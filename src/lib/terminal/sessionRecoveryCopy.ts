@@ -1,16 +1,17 @@
 import { t } from "@/lib/i18n";
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
 
-/** What a pane that lost its session says about it. */
+/** What a pane that lost its session says about it: docked below the last
+ * screen, or on a status card, which has room for one short line. */
 export interface SessionRecoveryCopy {
-	readonly title: string;
-	readonly body: string;
-	/** All of it in one line, for a status card: it has room for that and the
-	 * ways on. */
+	readonly pane: string;
 	readonly card: string;
-	/** The checkout the message is about. */
-	readonly path?: string;
 }
+
+const everywhere = (text: string): SessionRecoveryCopy => ({
+	pane: text,
+	card: text,
+});
 
 export function sessionRecoveryCopy(
 	recovery: Pick<
@@ -25,49 +26,38 @@ export function sessionRecoveryCopy(
 	},
 ): SessionRecoveryCopy {
 	if (found.worktreeMissing && recovery.worktree) {
-		const title = t("terminal.recovery.worktreeMissingTitle");
 		return {
-			title,
-			card: title,
-			body: t("terminal.recovery.worktreeMissingBody", {
+			pane: t("terminal.recovery.worktreeMissingBody", {
 				branch: recovery.worktree.branch,
 			}),
-			path: recovery.worktree.path,
+			card: t("terminal.recovery.worktreeMissingTitle"),
 		};
 	}
 	if (found.signInRequired) {
 		const account = recovery.signIn?.accountName;
-		const title = t("terminal.recovery.signInTitle");
 		return {
-			title,
-			card: title,
-			body: account
+			pane: account
 				? t("terminal.recovery.signInBody", { account })
 				: t("terminal.recovery.signInBodyUnnamed"),
+			card: t("terminal.recovery.signInTitle"),
 		};
 	}
-	const title = t("terminal.recovery.title");
 	if (recovery.continuation) {
-		const body = t("terminal.recovery.continuesBody", {
-			name: recovery.continuation.agentName,
-		});
-		return { title, body, card: body };
+		return everywhere(
+			t("terminal.recovery.continuesBody", {
+				name: recovery.continuation.agentName,
+			}),
+		);
 	}
 	if (recovery.intent === "reconnect") {
-		const title = t("terminal.failure.connection");
-		return { title, body: t("terminal.recovery.connectionBody"), card: title };
+		return everywhere(t("terminal.failure.connection"));
 	}
 	if (recovery.intent === "start_fresh") {
 		// No conversation is known that a person could go on with.
 		return {
-			title,
-			body: t("agents.conversation.sessionEnded"),
-			card: title,
+			pane: t("agents.conversation.sessionEnded"),
+			card: t("terminal.recovery.title"),
 		};
 	}
-	return {
-		title,
-		body: t("terminal.recovery.body"),
-		card: t("workspace.statusCard.sessionEnded"),
-	};
+	return everywhere(t("sessions.recovery.ended"));
 }

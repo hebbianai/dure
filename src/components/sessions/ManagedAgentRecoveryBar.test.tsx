@@ -613,9 +613,10 @@ describe("ManagedAgentRecoveryBar", () => {
 			mocks.inspectDisconnectedManagedAgentRecovery,
 		).not.toHaveBeenCalled();
 		expect(onAvailabilityChange).toHaveBeenCalledWith(true, false);
-		expect(container.firstElementChild?.classList.contains("max-h-[50%]")).toBe(
-			true,
-		);
+		// It docks, and leaves the session at least half of the pane.
+		expect(
+			container.querySelector('[data-slot="session-message"]')?.className,
+		).toContain("max-h-[50cqh]");
 	});
 
 	it("leaves a normal exited pane to its terminal actions when inspection is disabled", async () => {

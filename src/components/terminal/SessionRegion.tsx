@@ -1,0 +1,74 @@
+import {
+	createContext,
+	type ReactNode,
+	useContext,
+	useLayoutEffect,
+	useMemo,
+	useState,
+} from "react";
+import { createPortal } from "react-dom";
+
+interface SessionDock {
+	readonly element: HTMLElement | null;
+	/** Takes the dock until the returned function is called. */
+	occupy(): () => void;
+}
+
+const SessionDockContext = createContext<SessionDock | undefined>(undefined);
+
+/** The part of a pane that shows a session, and below it the dock for what
+ * Dure says about that session.
+ *
+ * A message docks; it never lies over the session. The last screen often says
+ * why an agent stopped, and the pane's surfaces let what is behind them
+ * through, so a cover would hide the one or mix with it (#1623). While the
+ * dock is taken the session has that much less height, and a terminal keeps
+ * its grid and scrolls (`data-docked`, VisibilityRetainedStructuredTerminal).
+ *
+ * A pane that composes its session with more than the terminal makes its own
+ * region; inside one, another is only its content. */
+export function SessionRegion({ children }: { children: ReactNode }) {
+	const outer = useContext(SessionDockContext);
+	const [element, setElement] = useState<HTMLElement | null>(null);
+	const [occupants, setOccupants] = useState(0);
+	const dock = useMemo<SessionDock>(
+		() => ({
+			element,
+			occupy: () => {
+				setOccupants((count) => count + 1);
+				return () => setOccupants((count) => count - 1);
+			},
+		}),
+		[element],
+	);
+	if (outer) return children;
+	return (
+		<SessionDockContext.Provider value={dock}>
+			<div
+				data-docked={occupants > 0 || undefined}
+				className="group/session flex h-full min-h-0 flex-col [container-type:size]"
+			>
+				<div className="relative min-h-0 flex-1">{children}</div>
+				<div ref={setElement} className="shrink-0" />
+			</div>
+		</SessionDockContext.Provider>
+	);
+}
+
+/** A message about the region's session, on the terminal's own surface with a
+ * hairline above it. It takes at most half of the region and scrolls. */
+export function DockedSessionMessage({ children }: { children: ReactNode }) {
+	const dock = useContext(SessionDockContext);
+	const occupy = dock?.occupy;
+	useLayoutEffect(() => occupy?.(), [occupy]);
+	const message = (
+		<div
+			data-slot="session-message"
+			className="max-h-[50cqh] overflow-y-auto border-t border-glass-hairline bg-surface-terminal px-3 py-2"
+		>
+			{children}
+		</div>
+	);
+	if (!dock) return message;
+	return dock.element && createPortal(message, dock.element);
+}

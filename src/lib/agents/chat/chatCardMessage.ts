@@ -40,7 +40,7 @@ export function chatCardMessage(
 	if (reconnecting) return { text: reconnecting };
 	if (!ended || session.phase !== "ready") return undefined;
 	return {
-		text: ended.outcome?.message ?? t("workspace.statusCard.sessionEnded"),
+		text: ended.outcome?.message ?? t("sessions.recovery.ended"),
 		action: { run: "resumeProvider", label: ended.action },
 	};
 }

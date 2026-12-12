@@ -195,6 +195,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     agentSshHost,
     hmuxSessionMetadata,
     hmuxHealth,
+    agentExited,
     getHmuxHealthSnapshot,
     pinned,
     togglePanePin,
@@ -431,7 +432,11 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     hmuxHealth?.state,
   );
   const healthChip = showsHmux
-    ? paneHealthChip(hmuxHealthState, hmuxHealth?.reason)
+    ? paneHealthChip(
+        hmuxHealthState,
+        hmuxHealth?.reason,
+        agentExited && !hmuxHealth?.recoveryRunning,
+      )
     : null;
   const conversion = usePaneSessionConversion({
     binding: hmuxBinding,

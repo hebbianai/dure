@@ -421,7 +421,7 @@ describe("StructuredAgentPanel mount", () => {
 		const view = render(<StructuredAgentPanel {...props} />);
 		const card = within(screen.getByTestId("agent-status-card"));
 		expect(card.getByRole("status").textContent).toContain(
-			t("workspace.statusCard.sessionEnded"),
+			t("sessions.recovery.ended"),
 		);
 		expect(card.queryByTestId("usual-line")).toBeNull();
 		const resume = () =>
