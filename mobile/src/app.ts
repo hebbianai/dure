@@ -2728,6 +2728,7 @@ export function startApp(root: HTMLElement): () => void {
         details: state.settings.alertDetails,
         approve: t("home.needsYou.approve"),
         deny: t("home.needsYou.deny"),
+        more: t("notifications.push.approvalMore"),
         failed: t("notifications.push.answer.failed"),
         reply: t("home.needsYou.reply"),
         send: t("chat.composer.send"),

@@ -85,6 +85,7 @@ fn asking(attention_id: &str) -> WatchedApproval {
                 tool_name: "Bash".into(),
                 summary: Some("ls -la".into()),
                 choices: vec!["approve".into(), "approve_always".into(), "deny".into()],
+                exact: true,
             },
         },
     }
@@ -279,14 +280,16 @@ fn the_newest_read_512_are_held() {
 
 /// The approval is what the desktop publishes of the Host's request: the
 /// characters that only format text are dropped, so no request reads as
-/// another, and a summary with nothing left is none.
+/// another, and a summary with nothing left is none. `exact` says whether any
+/// were there.
 #[test]
 fn the_approval_is_what_the_desktop_publishes() {
-    let request = |summary: &str| AgentApprovalRequest {
-        tool_name: "Ba\u{200B}sh".into(),
+    let asks = |tool_name: &str, summary: &str| AgentApprovalRequest {
+        tool_name: tool_name.into(),
         summary: summary.into(),
         choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
     };
+    let request = |summary: &str| asks("Ba\u{200B}sh", summary);
     let shown = approval("attention-1", &request("rm -rf\u{202E}gpj.exe\n\tbuild"));
     assert_eq!(
         shown,
@@ -296,9 +299,20 @@ fn the_approval_is_what_the_desktop_publishes() {
                 tool_name: "Bash".into(),
                 summary: Some("rm -rfgpj.exe\n\tbuild".into()),
                 choices: vec!["approve".into(), "deny".into()],
+                exact: false,
             },
         }
     );
+    for (tool_name, summary, exact) in [
+        ("Bash", "rm -rf build\n\tls", true),
+        ("Bash", "", true),
+        ("Bash", "rm -rf\u{202E}gpj.exe", false),
+        ("Bash", "\u{FEFF}", false),
+        ("Ba\u{200B}sh", "ls", false),
+    ] {
+        let shown = approval("attention-1", &asks(tool_name, summary));
+        assert_eq!(shown.request.exact, exact, "{tool_name:?} {summary:?}");
+    }
     for nothing in ["", "\u{200B}\u{FEFF}"] {
         assert_eq!(
             approval("attention-1", &request(nothing)).request.summary,

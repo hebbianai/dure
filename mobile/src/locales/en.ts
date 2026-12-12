@@ -15,6 +15,7 @@ export const en: Record<string, string> = {
   "work.list.ended": "Ended",
   "pairing.scanner.failed": "The camera scanner could not start. Try again or paste a pairing code.",
   "notifications.push.approvalBody": "An agent is waiting for your approval.",
+  "notifications.push.approvalMore": "There is more. Open Dure to read the whole request.",
   "notifications.push.doneBody": "An agent finished its turn.",
   "notifications.push.inputBody": "An agent is waiting for your answer.",
   "notifications.push.messageBody": "An agent sent you a message.",

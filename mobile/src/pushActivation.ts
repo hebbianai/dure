@@ -39,6 +39,8 @@ export interface AlertActions {
 	readonly details: boolean;
 	readonly approve: string;
 	readonly deny: string;
+	/** What an approval alert says under a request it does not show all of. */
+	readonly more: string;
 	/** What the phone says when an answer from an alert did not land. */
 	readonly failed: string;
 	/** A finished turn's reply action, its send button and placeholder. */

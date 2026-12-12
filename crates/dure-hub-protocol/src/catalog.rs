@@ -275,6 +275,11 @@ pub struct SessionApprovalRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     pub choices: Vec<String>,
+    /// The computer took no character out of `tool_name` or `summary`. The
+    /// characters it does take out are invisible, so the text cannot say so
+    /// itself. A computer that predates this never says it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exact: bool,
 }
 
 /// The account line the desktop draws for one session.
@@ -520,6 +525,7 @@ mod tests {
                     tool_name: "Bash".into(),
                     summary: Some("cargo test".into()),
                     choices: vec!["approve".into(), "deny".into()],
+                    exact: true,
                 },
             }),
             ..Default::default()
@@ -535,8 +541,18 @@ mod tests {
                     "toolName": "Bash",
                     "summary": "cargo test",
                     "choices": ["approve", "deny"],
+                    "exact": true,
                 },
             })
+        );
+        // A desktop that predates `exact`, or took a character out, does not
+        // say it.
+        let request: SessionApprovalRequest =
+            serde_json::from_str(r#"{"toolName":"Bash","choices":["approve","deny"]}"#).unwrap();
+        assert!(!request.exact);
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({ "toolName": "Bash", "choices": ["approve", "deny"] })
         );
 
         let older: SessionPresentation =

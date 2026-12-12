@@ -7,8 +7,8 @@
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
 
-// The alert's whole JSON payload in; a JSON object with `title`, `body` and an
-// optional `subtitle` out, or NULL to keep the alert as it is.
+// The alert's whole JSON payload in; a JSON object with `title`, `body` and
+// optional `subtitle` and `category` out, or NULL to keep the alert as it is.
 extern char *dure_alert_text(const uint8_t *payload, size_t length);
 extern void dure_alert_text_free(char *text);
 
@@ -66,11 +66,14 @@ extern void dure_alert_text_free(char *text);
     NSString *title = text[@"title"];
     NSString *subtitle = text[@"subtitle"];
     NSString *body = text[@"body"];
+    NSString *category = text[@"category"];
     if (![title isKindOfClass:[NSString class]] || ![body isKindOfClass:[NSString class]]) return nil;
     UNMutableNotificationContent *content = [delivered mutableCopy];
     content.title = title;
     content.body = body;
     if ([subtitle isKindOfClass:[NSString class]]) content.subtitle = subtitle;
+    // Which actions the new text allows: Allow once only beside a whole request.
+    if ([category isKindOfClass:[NSString class]]) content.categoryIdentifier = category;
     return content;
 }
 

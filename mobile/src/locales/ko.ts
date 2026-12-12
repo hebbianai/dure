@@ -15,6 +15,7 @@ export const ko: Record<string, string> = {
   "work.list.ended": "종료됨",
   "pairing.scanner.failed": "카메라 스캐너를 시작할 수 없습니다. 다시 시도하거나 페어링 코드를 붙여넣으세요.",
   "notifications.push.approvalBody": "에이전트가 승인을 기다립니다.",
+  "notifications.push.approvalMore": "내용이 더 있습니다. Dure를 열어 요청 전체를 확인하세요.",
   "notifications.push.doneBody": "에이전트가 작업을 마쳤습니다.",
   "notifications.push.inputBody": "에이전트가 답을 기다립니다.",
   "notifications.push.messageBody": "에이전트가 메시지를 보냈습니다.",

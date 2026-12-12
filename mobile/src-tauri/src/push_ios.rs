@@ -256,7 +256,8 @@ define_class!(
             // once it landed or failed.
             if let Some(choice) = crate::push::action_choice(&id) {
                 let settle = settle(app, Completion(completion.copy()));
-                crate::push::answer_from_alert(app, &payload, choice, settle);
+                let shown = request.content().body().to_string();
+                crate::push::answer_from_alert(app, &payload, shown, choice, settle);
                 return;
             }
             if id == crate::push::REPLY_ACTION {

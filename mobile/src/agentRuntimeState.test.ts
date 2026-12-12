@@ -57,6 +57,7 @@ describe("parseAgentRuntimeRecord", () => {
       toolName: "Bash",
       summary: "cargo test\n  --all",
       choices: ["approve", "approve_always", "deny"],
+      exact: true,
     });
     for (const malformed of [
       "Bash",

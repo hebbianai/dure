@@ -213,7 +213,7 @@ describe("needsYou", () => {
 		const [answerable] = cardsOf([
 			session("a", "blocked", { presentation: { approval } }),
 		]);
-		expect(answerable.approval).toEqual(approval);
+		expect(answerable.approval).toMatchObject(approval);
 
 		// The same validator as the Host's own record: a malformed request, or
 		// a computer that does not answer approvals, leaves the card to open the agent.
@@ -531,6 +531,7 @@ describe("answering from home", () => {
 			details: true,
 			approve: t("home.needsYou.approve"),
 			deny: t("home.needsYou.deny"),
+			more: t("notifications.push.approvalMore"),
 			failed: t("notifications.push.answer.failed"),
 			reply: t("home.needsYou.reply"),
 			send: t("chat.composer.send"),

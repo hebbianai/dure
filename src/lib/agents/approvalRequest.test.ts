@@ -31,13 +31,18 @@ describe("parseAgentApprovalRequest", () => {
 			toolName: "Bash",
 			summary: "cargo test\n  --all",
 			choices: ["approve", "approve_always", "deny"],
+			exact: true,
 		});
 		expect(
 			parseAgentApprovalRequest({
 				toolName: "Read",
 				choices: ["approve", "deny"],
 			}),
-		).toEqual({ toolName: "Read", choices: ["approve", "deny"] });
+		).toEqual({
+			toolName: "Read",
+			choices: ["approve", "deny"],
+			exact: true,
+		});
 	});
 
 	it("drops formatting characters that could reorder what is approved", () => {
@@ -48,6 +53,22 @@ describe("parseAgentApprovalRequest", () => {
 				choices: ["approve", "deny"],
 			})?.summary,
 		).toBe("rm fdp.txt");
+	});
+
+	it("says it took nothing out only when that is so", () => {
+		for (const [toolName, summary] of [
+			["Bash", "rm \u202efdp.txt"],
+			["Bash", "\u200b"],
+			["Ba\u200bsh", "ls"],
+		]) {
+			expect(
+				parseAgentApprovalRequest({
+					toolName,
+					summary,
+					choices: ["approve", "deny"],
+				}),
+			).not.toHaveProperty("exact");
+		}
 	});
 
 	it("leaves anything malformed absent instead of failing the state", () => {

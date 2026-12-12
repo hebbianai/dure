@@ -157,8 +157,14 @@ pub struct PushApproval {
     pub terminal_epoch: PushId,
 }
 
-/// The alert category whose Allow once and Deny actions answer [`PushApproval`].
+/// The category the push service gives an alert about a [`PushApproval`]. The
+/// service never sees the request, so the alert may not show it: its only
+/// action is Deny, and a tap opens the agent.
 pub const PUSH_APPROVAL_CATEGORY: &str = "dure.approval";
+
+/// The category the phone itself moves such an alert to once its text is the
+/// whole request: Allow once and Deny.
+pub const PUSH_WHOLE_APPROVAL_CATEGORY: &str = "dure.approval.whole";
 
 /// The process a finished turn's alert was raised in: a reply from the
 /// alert is a prompt the Host admits only while that process is idle.

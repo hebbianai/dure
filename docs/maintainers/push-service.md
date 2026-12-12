@@ -75,6 +75,14 @@ for the phone to ask that computer for the text. A `notice` on another kind,
 or without an agent, is refused. A phone set to approvals only gets
 `200 filtered` for every kind but `approval`.
 
+An alert offers Allow once only when it shows the whole request. The service
+never sees the request, so on the phone `dure.approval` has one action, Deny.
+The phone's notification service reads the request from the computer and, when
+the alert's text is all of it, moves the alert to the category
+`dure.approval.whole`, which also has Allow once. The app checks the text
+against the request again when Allow once is pressed. The service never sends
+that second category.
+
 ## Limits
 
 Keyed by the client address (`Fly-Client-IP`; an IPv6 address by its /64), before anything is verified:

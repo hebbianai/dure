@@ -13,6 +13,10 @@ export interface AgentApprovalRequest {
 	readonly toolName: string;
 	readonly summary?: string;
 	readonly choices: readonly AgentApprovalChoice[];
+	/** This reading took nothing out of the tool name or the summary. What it
+	 * takes out is invisible, so the text cannot say so itself. The phone
+	 * learns from it whether an alert can show the whole request. */
+	readonly exact?: true;
 }
 
 const CHOICES: ReadonlySet<string> = new Set<AgentApprovalChoice>([
@@ -67,12 +71,14 @@ export function parseAgentApprovalRequest(
 	) {
 		return undefined;
 	}
-	const shown =
-		typeof summary === "string" ? summary.replace(FORMATTING, "") : "";
+	const asked = typeof summary === "string" ? summary : "";
+	const shown = asked.replace(FORMATTING, "");
+	const tool = toolName.replace(FORMATTING, "");
 	return {
-		toolName: toolName.replace(FORMATTING, ""),
+		toolName: tool,
 		...(shown ? { summary: shown } : {}),
 		choices: choices as AgentApprovalChoice[],
+		...(tool === toolName && shown === asked ? { exact: true as const } : {}),
 	};
 }
 
