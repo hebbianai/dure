@@ -40,6 +40,16 @@ fn presses_enter(replay: &mut TerminalReplay) {
         .unwrap();
 }
 
+/// The provider reports a whole turn.
+fn runs_a_turn(replay: &mut TerminalReplay) {
+    for observation in [
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+        AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+    ] {
+        replay.observe_agent_runtime_state(observation).unwrap();
+    }
+}
+
 fn admission(replay: &TerminalReplay) -> AgentPromptAdmission {
     replay.agent_prompt_admission(&existing_conversation_prompt_target())
 }
@@ -309,12 +319,7 @@ fn a_second_enter_before_the_redraw_teaches_no_prompt() {
     presses_enter(&mut replay);
     presses_enter(&mut replay);
     draws(&mut replay, WORKING);
-    for observation in [
-        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
-        AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
-    ] {
-        replay.observe_agent_runtime_state(observation).unwrap();
-    }
+    runs_a_turn(&mut replay);
     draws(&mut replay, DONE);
     draws(&mut replay, &input_box(30, 100, &[""]));
     // The same text is back on the line, and a resize moves it.
@@ -323,6 +328,53 @@ fn a_second_enter_before_the_redraw_teaches_no_prompt() {
     ticks_for(&mut replay, LONG);
     assert!(replay.has_unsubmitted_controller_draft());
     assert_waits(&replay, "the line still holds the text");
+}
+
+#[test]
+fn an_enter_on_a_recalled_line_the_host_gave_up_on_teaches_no_prompt() {
+    // The program draws the recalled line only after the Host ended its
+    // draft, so the Enter counts as one on an empty line, and the cursor
+    // stands after the recalled text.
+    let recall = |replay: &mut TerminalReplay| {
+        replay
+            .record_controller_draft_edit(
+                ControllerDraftEdit::InsertedUncounted,
+                ProgramStatusRead::Unsettled,
+            )
+            .unwrap();
+    };
+    let mut replay = resting_after_a_turn();
+    recall(&mut replay);
+    ticks_for(&mut replay, LINE_SETTLE * 2);
+    assert!(!replay.has_unsubmitted_controller_draft());
+    draws(&mut replay, &input_box(30, 100, &["go"]));
+    presses_enter(&mut replay);
+    draws(&mut replay, WORKING);
+    runs_a_turn(&mut replay);
+    draws(&mut replay, DONE);
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    // The same line is recalled, and a resize moves it.
+    recall(&mut replay);
+    draws(&mut replay, &input_box(28, 100, &["go"]));
+    ticks_for(&mut replay, LONG);
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert_waits(&replay, "the line still holds the text");
+}
+
+#[test]
+fn an_enter_on_a_line_the_screen_shows_cleared_is_judged_at_once() {
+    // Two Escapes clear Claude's line, and the Enter after them draws nothing.
+    let mut replay = resting_after_a_turn();
+    types(&mut replay, "go");
+    draws(&mut replay, &input_box(30, 100, &["go"]));
+    replay.record_controller_interrupt_request().unwrap();
+    replay.record_controller_interrupt_request().unwrap();
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    assert!(replay.has_unsubmitted_controller_draft(), "still counted");
+    presses_enter(&mut replay);
+    assert_waits(&replay, "just pressed");
+    ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE);
+    assert_released(&replay, "the Enter submitted nothing");
 }
 
 #[test]

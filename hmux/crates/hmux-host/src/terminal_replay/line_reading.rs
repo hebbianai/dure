@@ -256,8 +256,7 @@ pub(super) struct LineView {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct KnownPrompt {
     frame: Option<PromptFrame>,
-    /// Where the last submitted line started, until a turn follows it: the
-    /// prompt that Enter was pressed at, if a rule closes it there.
+    /// Where the last submitted line started, until a turn follows it.
     submitted: Option<LineAnchor>,
 }
 
@@ -279,14 +278,30 @@ impl LineView {
         };
     }
 
-    /// An Enter submitted the line, which started at `anchor` if it left an
-    /// empty prompt with that Enter. Unless the line was `empty`, its text is
-    /// on the screen until the program draws again. The look for the prompt
-    /// starts over.
-    pub(super) fn submitted(&mut self, anchor: Option<LineAnchor>, empty: bool) {
-        self.prompt.submitted = anchor.or_else(|| self.anchor.take());
-        self.text_undrawn |= !empty;
+    /// An Enter submitted the line, which started at `start` if it left an
+    /// empty prompt with that Enter. Its text is on the screen until the
+    /// program draws again, unless the screen showed the line `cleared`
+    /// (`shows_empty`). Returns the prompt it was pressed at, if a rule closes
+    /// it there.
+    pub(super) fn submitted(
+        &mut self,
+        start: Option<LineAnchor>,
+        cleared: bool,
+    ) -> Option<PromptFrame> {
+        self.prompt.submitted = start.or_else(|| self.anchor.take());
+        self.text_undrawn |= !cleared;
         self.empty_since = None;
+        self.prompt.submitted.as_ref().and_then(PromptFrame::around)
+    }
+
+    /// An Enter was pressed at `start` with no text the Host knows of. Such an
+    /// Enter starts no turn, so the next one teaches no prompt: text the Host
+    /// stopped following may stand before the cursor. Returns the prompt it
+    /// was pressed at, if a rule closes it there.
+    pub(super) fn entered_empty(&mut self, start: Option<LineAnchor>) -> Option<PromptFrame> {
+        self.prompt.submitted = None;
+        self.empty_since = None;
+        start.as_ref().and_then(PromptFrame::around)
     }
 
     /// The provider reports a turn the last submitted line started.
@@ -380,10 +395,11 @@ impl LineView {
         true
     }
 
-    /// The prompt the last Enter was pressed at, if a rule closes it there.
+    /// Whether `row` shows the line empty once all text typed so far was
+    /// drawn: the text the Host still counts was cleared.
     #[must_use]
-    pub(super) fn submitted_at(&self) -> Option<PromptFrame> {
-        self.prompt.submitted.as_ref().and_then(PromptFrame::around)
+    pub(super) fn shows_empty(&self, row: &CursorRow) -> bool {
+        !self.text_undrawn && self.line_on(row).is_some_and(|text| text.chars() == 0)
     }
 
     /// The line at the known prompt, or else at the one `pressed_at` names,

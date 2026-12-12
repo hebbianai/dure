@@ -15,8 +15,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use super::agent_runtime::{ControllerDraft, ControllerDraftEdit, ProgramStatusRead};
-use super::line_reading::{CursorRow, LineAnchor};
+use super::agent_runtime::{ControllerDraft, ControllerDraftEdit, ProgramStatusRead, SubmitWrite};
+use super::line_reading::{CursorRow, LineAnchor, PromptFrame};
 use super::{DraftText, TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, HeldDraftProjection,
@@ -92,6 +92,33 @@ impl TerminalReplay {
         if self.line_view.key_reached_line(Instant::now(), inserts) {
             self.draft_revision = next_draft_revision();
         }
+    }
+
+    /// An Enter reached the line, before the submit empties the draft. Returns
+    /// the prompt it was pressed at, if a rule closes it there.
+    ///
+    /// A line that left an empty prompt with its Enter, whether that write
+    /// carried its text or there was none, starts where the cursor stands. An
+    /// Enter alone after one nothing acknowledged yet may find that earlier
+    /// line still drawn, so it marks no start.
+    pub(super) fn enter_reached_line(&mut self, write: SubmitWrite) -> Option<PromptFrame> {
+        let left_empty_prompt = self.unsubmitted_controller_draft.is_empty();
+        let alone = left_empty_prompt && write == SubmitWrite::OrdinaryEnter;
+        let follows_another = self
+            .pending_controller_input
+            .unacknowledged_submit()
+            .is_some();
+        let start = (left_empty_prompt && !(alone && follows_another))
+            .then(|| self.line_anchor_now())
+            .flatten();
+        if alone {
+            return self.line_view.entered_empty(start);
+        }
+        let cleared = write == SubmitWrite::OrdinaryEnter
+            && self
+                .cursor_row()
+                .is_ok_and(|row| self.line_view.shows_empty(&row));
+        self.line_view.submitted(start, cleared)
     }
 
     /// Whether keys written now reach the line editor: no dialog, question

@@ -890,20 +890,7 @@ impl TerminalReplay {
         {
             self.record_controller_write();
         }
-        // A line that left an empty prompt with its Enter, whether that
-        // write carried its text or there was none, starts where the cursor
-        // stands. After an Enter nothing acknowledged yet, a bare one may
-        // find that earlier line still drawn, so it marks no start.
-        let left_empty_prompt = self.unsubmitted_controller_draft.is_empty();
-        let bare = left_empty_prompt && write == SubmitWrite::OrdinaryEnter;
-        let after_unacknowledged = self
-            .pending_controller_input
-            .unacknowledged_submit()
-            .is_some();
-        let anchor = (left_empty_prompt && !(bare && after_unacknowledged))
-            .then(|| self.line_anchor_now())
-            .flatten();
-        self.line_view.submitted(anchor, bare);
+        let pressed_at = self.enter_reached_line(write);
         // The submit bytes already crossed the PTY boundary, so the draft is
         // no longer unsubmitted even if the fallible provider fold fails, and
         // the turn it starts has its own reports to answer an earlier Escape.
@@ -915,7 +902,7 @@ impl TerminalReplay {
         self.interrupt_requested = false;
         if provider_reports_turns {
             self.remember_submit_over_turn(submitted);
-            self.note_program_at_submit();
+            self.note_program_at_submit(pressed_at);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);

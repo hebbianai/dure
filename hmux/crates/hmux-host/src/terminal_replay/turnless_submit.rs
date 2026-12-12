@@ -49,10 +49,9 @@ pub(super) struct RestingSubmit {
 
 impl TerminalReplay {
     /// Notes how the program stood as an Enter arrived, and the prompt it was
-    /// pressed at. An Enter after another that nothing acknowledged yet shares
-    /// that one's note, as it shares its wait.
-    pub(super) fn note_program_at_submit(&mut self) {
-        let pressed_at = self.line_view.submitted_at();
+    /// `pressed_at`. An Enter after another that nothing acknowledged yet
+    /// shares that one's note, as it shares its wait.
+    pub(super) fn note_program_at_submit(&mut self, pressed_at: Option<PromptFrame>) {
         if self
             .pending_controller_input
             .unacknowledged_submit()
