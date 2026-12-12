@@ -2200,8 +2200,10 @@ fn a_first_reading_waits_for_a_log_read_that_reached_the_hosts_end() {
         .unwrap();
     assert!(!read(&organization).unwrap().0.gone_known);
     // A reading that reaches the host's end: Mina, who had gone, is noted
-    // with no marks.
-    host.then(opens(2, super::super::test_host::page(&[])));
+    // with no marks. Until one did, a reading begins with the newest entry
+    // the app holds, which the host still has.
+    let newest = &organization.log[organization.log.len() - 1..];
+    host.then(opens(2, super::super::test_host::page(newest)));
     client.follow(kept).unwrap();
     client
         .remembered(kept, vec![page(&general, vec![])])

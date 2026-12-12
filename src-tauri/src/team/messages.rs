@@ -323,7 +323,7 @@ impl DeviceClient {
                     message
                         .written(&name, place, root.as_ref())
                         .and_then(|(written, signature)| {
-                            trust.message(&followed.devices, &written, signature).ok()
+                            trust.message(followed.devices(), &written, signature).ok()
                         })
                 });
             verdicts.push(match signed_by {
@@ -745,11 +745,12 @@ impl DeviceClient {
         }
     }
 
-    /// The newest entry of the log this device follows, read first when
-    /// it has read none.
+    /// The newest entry of the log this device follows, read first when no
+    /// reading in this process reached the host's end: the log kept beside
+    /// the record is where a reading starts, not what a message names.
     fn head(&self, kept: &Kept) -> Result<LogHead, ClientError> {
         let followed = self.followed(kept).map_err(|failed| failed.error)?;
-        if lock(&followed).log_head() == 0
+        if !lock(&followed).read_through()
             && self.follow(kept).map_err(|failed| failed.error)? == Reading::Removed
         {
             return Err(ClientError::Removed);

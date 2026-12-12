@@ -1,7 +1,7 @@
-//! The chains kept beside a record: the memory (`held.rs`), and the changes
-//! sent and not yet answered (`pending.rs`). Each is a base, and a journal
-//! of what each save changed since, with its own key and its own link in the
-//! record.
+//! The chains kept beside a record: the memory (`held.rs`), the changes
+//! sent and not yet answered (`pending.rs`), and the membership log this app
+//! verified (`kept_log.rs`). Each is a base, and a journal of what each save
+//! changed since, with its own key and its own link in the record.
 //!
 //! Every save is one link of a chain. Its tag is the chain key's over the
 //! record, the link's count, the tag of the link before it and what it
@@ -38,15 +38,21 @@ pub(in crate::team) enum Chain {
     /// The changes it signed and sent that the host has not answered: sent
     /// again as they are, never signed anew.
     Pending,
+    /// The membership log it verified, where its next reading starts.
+    Log,
 }
 
 impl Chain {
+    /// Every chain, for what drops them all.
+    pub(in crate::team) const ALL: [Self; 3] = [Self::Held, Self::Pending, Self::Log];
+
     /// The generation of its key: one no record reaches. It goes with the
     /// record's other seals.
     fn seal(self) -> u64 {
         match self {
             Self::Held => u64::MAX,
             Self::Pending => u64::MAX - 1,
+            Self::Log => u64::MAX - 2,
         }
     }
 
@@ -56,6 +62,7 @@ impl Chain {
         match self {
             Self::Held => b"dure-team-memory",
             Self::Pending => b"dure-team-pending",
+            Self::Log => b"dure-team-log",
         }
     }
 
@@ -64,6 +71,7 @@ impl Chain {
         match self {
             Self::Held => (&files.held, &files.journal),
             Self::Pending => (&files.pending, &files.pending_journal),
+            Self::Log => (&files.log, &files.log_journal),
         }
     }
 
@@ -71,6 +79,7 @@ impl Chain {
         match self {
             Self::Held => &progress.held,
             Self::Pending => &progress.pending,
+            Self::Log => &progress.log,
         }
     }
 
@@ -78,6 +87,16 @@ impl Chain {
         match self {
             Self::Held => &mut progress.held,
             Self::Pending => &mut progress.pending,
+            Self::Log => &mut progress.log,
+        }
+    }
+
+    /// The most its base may hold. The membership log's is small in tests,
+    /// so that a test reaches it.
+    fn max_base(self) -> u64 {
+        match self {
+            Self::Log if cfg!(test) => 8 * 1024,
+            Self::Held | Self::Pending | Self::Log => MAX_BASE_BYTES,
         }
     }
 
@@ -86,6 +105,7 @@ impl Chain {
         match self {
             Self::Held => ".held.",
             Self::Pending => ".pending.",
+            Self::Log => ".log.",
         }
     }
 }
@@ -108,6 +128,15 @@ pub(in crate::team) const MAX_LESSON_BYTES: u64 = 1024 * 1024;
 
 /// The most a journal is read for: as large as the largest base, and a line.
 const MAX_JOURNAL_BYTES: u64 = MAX_BASE_BYTES + MAX_LESSON_BYTES;
+
+/// What one save writes: `lesson`, what changed, as a journal line; `base`,
+/// the whole chain, when it is written as the base instead; and `also`, a
+/// change to the record's progress in the same write as the link.
+pub(in crate::team) struct Saving<'a, B, A> {
+    pub(in crate::team) lesson: &'a str,
+    pub(in crate::team) base: B,
+    pub(in crate::team) also: A,
+}
 
 /// A base as it is kept: the whole memory, as the link `counter`.
 #[derive(Deserialize, Serialize)]
@@ -489,6 +518,7 @@ impl Organizations {
     /// instead. Refused as `Stale` when the record or the files are not as
     /// they were at `at`: another program saved since. A record that is gone
     /// gets no memory.
+    #[cfg(test)]
     pub(in crate::team) fn save_chain(
         &self,
         kept: &Kept,
@@ -498,6 +528,30 @@ impl Organizations {
         lesson: &str,
         base: impl FnOnce() -> Result<String, RecordError>,
     ) -> Result<HeldAt, RecordError> {
+        let saving = Saving {
+            lesson,
+            base,
+            also: |_: &mut Progress| (),
+        };
+        self.save_chain_with(kept, chain, key, at, saving)
+    }
+
+    /// As [`Self::save_chain`], and `saving.also` changes the record's
+    /// progress in the same write as the link: what a reading saw goes with
+    /// the log it read, and no stop leaves them apart.
+    pub(in crate::team) fn save_chain_with<B, A>(
+        &self,
+        kept: &Kept,
+        chain: Chain,
+        key: &HeldKey,
+        at: &HeldAt,
+        saving: Saving<'_, B, A>,
+    ) -> Result<HeldAt, RecordError>
+    where
+        B: FnOnce() -> Result<String, RecordError>,
+        A: FnOnce(&mut Progress),
+    {
+        let Saving { lesson, base, also } = saving;
         let _lock = self.lock(Lock::Write)?;
         self.tidy();
         let current = self.open(&kept.id)?;
@@ -537,7 +591,7 @@ impl Organizations {
                 seal: tag.clone(),
             })
             .map_err(io)?;
-            if bytes.len() as u64 > MAX_BASE_BYTES {
+            if bytes.len() as u64 > chain.max_base() {
                 return Err(RecordError::Invalid("size"));
             }
             self.replace_base(chain, base_path, &bytes)?;
@@ -554,7 +608,7 @@ impl Organizations {
             count: counter,
             tag,
         };
-        self.set_mark(current, chain, mark.clone())?;
+        self.set_mark_with(current, chain, mark.clone(), also)?;
         if compact {
             crash_point("held compacted");
             // The base holds these lines now. One left is no link after it,
@@ -601,7 +655,7 @@ impl Organizations {
         let mut before = HeldMark::default();
         let mut base = None;
         let mut base_bytes = 0;
-        if let Some(bytes) = read_if_there(base_path, MAX_BASE_BYTES)? {
+        if let Some(bytes) = read_if_there(base_path, chain.max_base())? {
             let Ok(saved) = serde_json::from_slice::<SavedBase>(&bytes) else {
                 return tampered();
             };
@@ -692,8 +746,20 @@ impl Organizations {
 
     /// Writes the record with `chain`'s link `mark`.
     fn set_mark(&self, current: Kept, chain: Chain, mark: HeldMark) -> Result<(), RecordError> {
+        self.set_mark_with(current, chain, mark, |_| ())
+    }
+
+    /// The same, with `also`'s change to the progress in the same write.
+    fn set_mark_with(
+        &self,
+        current: Kept,
+        chain: Chain,
+        mark: HeldMark,
+        also: impl FnOnce(&mut Progress),
+    ) -> Result<(), RecordError> {
         let mut joined = current.joined;
         *chain.mark_mut(&mut joined.progress) = mark;
+        also(&mut joined.progress);
         let next = next(current.id, current.generation + 1, &joined)?;
         self.write(&Record::of(&next), State::Kept, current.generation)?;
         self.place(&Record::of(&next));
@@ -726,7 +792,7 @@ impl Organizations {
 
 /// Deletes a forgotten record's chains: their files, then their keys.
 pub(super) fn drop_chains(keystore: &Keystore, files: &Files, id: &str) -> Result<(), RecordError> {
-    for chain in [Chain::Held, Chain::Pending] {
+    for chain in Chain::ALL {
         let (base, journal) = chain.paths(files);
         remove(base)?;
         remove(journal)?;

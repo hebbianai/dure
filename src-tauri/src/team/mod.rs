@@ -17,6 +17,7 @@ mod e2e_tests;
 pub(crate) mod hosting;
 mod join;
 mod join_record;
+mod kept_log;
 mod keys;
 mod keystore;
 mod management;
