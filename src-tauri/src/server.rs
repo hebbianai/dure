@@ -132,6 +132,28 @@ fn claimed_by_alerting_window(action: &str) -> bool {
     action == "agent.notify"
 }
 
+/// The window a request must find open to be delivered. Every window hears
+/// it, so one the alerting window claims still reaches a torn-out window a
+/// person went on in after closing main; every other request, and one that
+/// names its window, keeps `window_label`.
+fn delivering_window_label(
+    action: &str,
+    params: &Value,
+    window_label: &str,
+    is_open: impl Fn(&str) -> bool,
+    any_open_full_window: impl FnOnce() -> Option<String>,
+) -> String {
+    if claimed_by_alerting_window(action)
+        && params.get("windowLabel").is_none()
+        && !is_open(window_label)
+    {
+        if let Some(label) = any_open_full_window() {
+            return label;
+        }
+    }
+    window_label.to_owned()
+}
+
 fn claimed_request_timeout(action: &str) -> Duration {
     match action {
         "agent.present" | "browser.present" | "hmux.attach" | "pane.act" | "pane.open"
@@ -1496,20 +1518,16 @@ fn serve_frontend_route(
             return;
         }
     };
-    // Every window hears the request. One the alerting window claims still
-    // reaches a torn-out window a person went on in after closing main.
-    let window_label = match app.try_state::<crate::full_window::FullWindows>() {
-        Some(full_windows)
-            if claimed_by_alerting_window(action)
-                && params.get("windowLabel").is_none()
-                && app.get_webview_window(window_label).is_none() =>
-        {
-            full_windows
-                .any_open()
-                .unwrap_or_else(|| window_label.to_owned())
-        }
-        _ => window_label.to_owned(),
-    };
+    let window_label = delivering_window_label(
+        action,
+        &params,
+        window_label,
+        |label| app.get_webview_window(label).is_some(),
+        || {
+            app.try_state::<crate::full_window::FullWindows>()
+                .and_then(|full_windows| full_windows.any_open())
+        },
+    );
     if dispatch {
         let Some(layout_coordinator) = app.get_webview_window(&window_label) else {
             broker.cancel(&req_id);
@@ -2361,6 +2379,38 @@ mod tests {
     }
 
     #[test]
+    fn dure_notify_reaches_a_torn_out_window_while_main_is_closed() {
+        let torn_out = || Some("win-100-0".to_owned());
+        let main_closed = |label: &str| label != "main";
+        let none = serde_json::json!({});
+        // Main closed: `dure notify` goes through the torn-out window.
+        assert_eq!(
+            delivering_window_label("agent.notify", &none, "main", main_closed, torn_out),
+            "win-100-0"
+        );
+        // Main open, or no full window at all: main, as before.
+        assert_eq!(
+            delivering_window_label("agent.notify", &none, "main", |_| true, torn_out),
+            "main"
+        );
+        assert_eq!(
+            delivering_window_label("agent.notify", &none, "main", main_closed, || None),
+            "main"
+        );
+        // A request that names its window keeps it.
+        let named = serde_json::json!({ "windowLabel": "win-200-0" });
+        assert_eq!(
+            delivering_window_label("agent.notify", &named, "win-200-0", |_| false, torn_out),
+            "win-200-0"
+        );
+        // Every other route keeps main, and fails fast while it is closed.
+        assert_eq!(
+            delivering_window_label("pane.open", &none, "main", main_closed, torn_out),
+            "main"
+        );
+    }
+
+    #[test]
     fn scope_is_resolved_for_every_known_route() {
         assert_eq!(
             required_scope(&Method::Post, "/agent/launch-preference"),
@@ -2374,8 +2424,6 @@ mod tests {
             frontend_action(&Method::Post, "/agent/notify"),
             Some(("agent.notify", true))
         );
-        // `dure notify` follows the window that shows the app's alerts; other
-        // routes keep the window they name, or main.
         assert!(claimed_by_alerting_window("agent.notify"));
         assert!(!claimed_by_alerting_window("pane.open"));
         assert_eq!(
