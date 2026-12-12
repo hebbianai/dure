@@ -5,7 +5,10 @@ import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { useInboxWake } from "@/components/agents/chat/useInboxWake";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { messageLang, t } from "@/lib/i18n";
-import type { InboxMessagePresentation } from "@/lib/interactions/inboxWakePresentation";
+import {
+	type InboxMessagePresentation,
+	inboxWakeLabel,
+} from "@/lib/interactions/inboxWakePresentation";
 import type { InboxWakeV1 } from "@/lib/interactions/inboxWakeReads";
 
 /** Who sent a message and its title, in what is left of one line. */
@@ -97,9 +100,7 @@ export function ChatInboxWake({
 			{!first ? (
 				<p className={LINE}>
 					{glyph}
-					{count === 1
-						? t("agents.chat.inbox.message")
-						: t("agents.chat.inbox.digest", { n: count })}
+					{inboxWakeLabel(count)}
 				</p>
 			) : count === 1 ? (
 				<InboxDisclosure
@@ -121,7 +122,7 @@ export function ChatInboxWake({
 					line={
 						<>
 							{glyph}
-							{t("agents.chat.inbox.digest", { n: count })}
+							{inboxWakeLabel(count)}
 						</>
 					}
 				>

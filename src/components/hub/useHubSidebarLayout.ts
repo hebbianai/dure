@@ -68,10 +68,11 @@ import {
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
-import { agentRowActivityAt } from "@/lib/spaces/unopenedAgentPresentation";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { selectUnopenedAgents } from "@/lib/workspace/layout/agentPaneLocations";
 import {
+	agentRowActivityAt,
+	agentRowPrompt,
 	indexUnopenedAgentConversations,
 	resolveUnopenedAgentPresentation,
 	unopenedAgentConversation,
@@ -209,7 +210,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					hostLabel: sshHosts.find(host => host.id === project?.sshHostId)?.name,
 					displayState: presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
 					activityAt: agentRowActivityAt(sessionActivity[agent.sessionId], conversationActivityAt(agent.id, managedConversationId(agent))),
-					detail: sessionActivity[agent.sessionId]?.text || conversationPrompt(agent.id, managedConversationId(agent)),
+					detail: agentRowPrompt(sessionActivity[agent.sessionId], conversationPrompt(agent.id, managedConversationId(agent))),
 					approval: pendingApproval(runtimeStates[agent.sessionId]),
 					notificationsMuted: agentNotificationsMuted(agent),
 					...recoveryOf(agent),

@@ -41,8 +41,9 @@ struct RequestTarget<'a> {
     claude_project: String,
 }
 
-/// One positional observation: the local `Metadata` shape plus the token the
-/// next request echoes, or `unchanged` when the echoed token still holds.
+/// One positional observation, as the host answers it and as the app receives
+/// it: the local `Metadata` shape plus the token the next request echoes, or
+/// `unchanged` when the echoed token still holds.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteMetadata {
@@ -52,7 +53,7 @@ pub(crate) struct RemoteMetadata {
     pub(crate) title: Option<String>,
     #[serde(default)]
     pub(crate) activity_at: Option<String>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "super::recent_prompts::serialize")]
     pub(crate) recent_prompts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) observed: Option<String>,

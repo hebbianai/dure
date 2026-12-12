@@ -28,6 +28,7 @@ const MAX_CACHED_FILES: usize = 512;
 pub(crate) struct Metadata {
     title: Option<String>,
     activity_at: Option<String>,
+    #[serde(serialize_with = "super::recent_prompts::serialize")]
     recent_prompts: Vec<String>,
 }
 
@@ -188,7 +189,7 @@ fn read_activity(
     Some(metadata)
 }
 
-fn file_activity(provider: &str, id: &str, path: &Path) -> Option<Metadata> {
+pub(super) fn file_activity(provider: &str, id: &str, path: &Path) -> Option<Metadata> {
     if !path.is_file() {
         return None;
     }

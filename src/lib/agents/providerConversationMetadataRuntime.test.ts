@@ -9,7 +9,13 @@ import {
 	installProviderConversationMetadataRuntime,
 	REMOTE_REFRESH_INTERVAL_MS,
 } from "@/lib/agents/providerConversationMetadataRuntime";
-import type { ProviderConversationMetadata } from "@/lib/ipc/conversations";
+import { t } from "@/lib/i18n";
+import { InboxWakeReads } from "@/lib/interactions/inboxWakeReads";
+import type {
+	ProviderConversationMetadata,
+	ProviderConversationMetadataTarget,
+} from "@/lib/ipc/conversations";
+import type { InboxWakeReceiptV1 } from "@/lib/ipc/inboxWakeReceipt";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type { AgentRuntimeBindingV1, SshHostConfig } from "@/types";
 
@@ -37,6 +43,11 @@ function sshBindingFixture(
 		...patch,
 	};
 }
+
+/** A backend that names no message. */
+const noWakes = { read: () => Promise.resolve(undefined) };
+
+const said = (text: string) => ({ role: "user" as const, text });
 
 describe("providerConversationMetadataRuntime", () => {
 	it("releases the default browser timer without changing its receiver", async () => {
@@ -95,6 +106,7 @@ describe("providerConversationMetadataRuntime", () => {
 			}),
 			subscribe: () => () => undefined,
 			load,
+			wakes: noWakes,
 			publish: publishConversationMetadata,
 			setInterval: vi.fn(() => 42 as never),
 			clearInterval,
@@ -146,6 +158,7 @@ describe("providerConversationMetadataRuntime", () => {
 			readState: () => ({ agents, accounts: [], sshHosts: [] }),
 			subscribe: () => () => undefined,
 			load,
+			wakes: noWakes,
 			publish,
 			setInterval: vi.fn(() => 42 as never),
 			clearInterval: vi.fn(),
@@ -179,7 +192,7 @@ describe("providerConversationMetadataRuntime", () => {
 			{
 				title: null,
 				activityAt: "2026-09-12T10:00:00Z",
-				recentPrompts: ["첫 프롬프트", "계속해"],
+				recentPrompts: [said("첫 프롬프트"), said("계속해")],
 			},
 		]);
 		const stop = installProviderConversationMetadataRuntime({
@@ -190,6 +203,7 @@ describe("providerConversationMetadataRuntime", () => {
 			}),
 			subscribe: () => () => undefined,
 			load,
+			wakes: noWakes,
 			publish: publishConversationMetadata,
 			setInterval: vi.fn(() => 42 as never),
 			clearInterval: vi.fn(),
@@ -237,6 +251,7 @@ describe("providerConversationMetadataRuntime", () => {
 				return () => undefined;
 			},
 			load,
+			wakes: noWakes,
 			publish: vi.fn(),
 			setInterval: vi.fn(() => 42 as never),
 			clearInterval: vi.fn(),
@@ -297,6 +312,7 @@ describe("providerConversationMetadataRuntime", () => {
 				return () => undefined;
 			},
 			load,
+			wakes: noWakes,
 			publish: vi.fn(),
 			setInterval: vi.fn(() => 42 as never),
 			clearInterval: vi.fn(),
@@ -328,7 +344,7 @@ describe("providerConversationMetadataRuntime", () => {
 				{
 					title: null,
 					activityAt: "2026-09-12T10:00:00Z",
-					recentPrompts: ["계속해"],
+					recentPrompts: [said("계속해")],
 					observed: "120:1757671200000000000",
 				},
 			])
@@ -345,6 +361,7 @@ describe("providerConversationMetadataRuntime", () => {
 				return () => undefined;
 			},
 			load,
+			wakes: noWakes,
 			publish,
 			setInterval: vi.fn(() => 42 as never),
 			clearInterval: vi.fn(),
@@ -360,9 +377,9 @@ describe("providerConversationMetadataRuntime", () => {
 			conversationId: "remote-thread-1",
 			observed: "120:1757671200000000000",
 		});
-		await Promise.resolve();
-		await Promise.resolve();
-		expect(publish).toHaveBeenCalledOnce();
+		// What was read before stands.
+		await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+		expect(publish.mock.calls[1]).toEqual(publish.mock.calls[0]);
 		stop();
 	});
 
@@ -385,6 +402,7 @@ describe("providerConversationMetadataRuntime", () => {
 			}),
 			subscribe: () => () => undefined,
 			load,
+			wakes: noWakes,
 			publish: vi.fn(),
 			setInterval: vi.fn(() => 42 as never),
 			clearInterval: vi.fn(),
@@ -396,5 +414,165 @@ describe("providerConversationMetadataRuntime", () => {
 			undefined,
 		);
 		stop();
+	});
+
+	describe("when Dure's inbox wake is the last thing the agent was told", () => {
+		const woken = (messages: number) => ({
+			...said("Dure inbox message: 02cd4ff143f1\nRead it."),
+			origin: {
+				kind: "inbox_wake" as const,
+				reference: "02cd4ff143f1",
+				messages,
+			},
+		});
+		const receipt: InboxWakeReceiptV1 = {
+			messages: [
+				{
+					interactionId: "message.1",
+					kind: "message",
+					title: "[dure send · from lead]",
+					text: "Check the changelog links.\n\nThen report.",
+					recordedAtMs: 1,
+				},
+			],
+			total: 1,
+		};
+
+		/** One agent, whose files say `prompts`, on this computer or `host`. */
+		function running(
+			id: string,
+			prompts: () => ProviderConversationMetadata["recentPrompts"],
+			readWake: () => Promise<InboxWakeReceiptV1>,
+			host?: SshHostConfig,
+		) {
+			const agent = managedAgentFixture({
+				id,
+				provider: "claude",
+				conversationId: "thread-1",
+				...(host ? { runtimeBinding: sshBindingFixture() } : {}),
+			});
+			let now = 0;
+			let refresh: () => void = () => undefined;
+			const read = vi.fn(readWake);
+			const load = vi.fn(
+				async (targets: readonly ProviderConversationMetadataTarget[]) =>
+					targets.map(({ observed }) =>
+						observed
+							? { title: null, activityAt: null, unchanged: true }
+							: {
+									title: null,
+									activityAt: null,
+									recentPrompts: prompts(),
+									...(host ? { observed: "120:1" } : {}),
+								},
+					),
+			);
+			const stop = installProviderConversationMetadataRuntime({
+				readState: () => ({
+					agents: [agent],
+					accounts: [],
+					sshHosts: host ? [host] : [],
+				}),
+				subscribe: () => () => undefined,
+				load,
+				wakes: new InboxWakeReads(read, () => now),
+				publish: publishConversationMetadata,
+				setInterval: (listener) => {
+					refresh = listener;
+					return 42 as never;
+				},
+				clearInterval: vi.fn(),
+				now: () => now,
+			});
+			return {
+				read,
+				load,
+				stop,
+				line: () => conversationPrompt(id, "thread-1"),
+				later: (ms: number) => {
+					now += ms;
+					refresh();
+				},
+			};
+		}
+
+		it("says a message came, then shows its own words", async () => {
+			let answer: (receipt: InboxWakeReceiptV1) => void = () => undefined;
+			const agent = running(
+				"agent-woken",
+				() => [said("Earlier prompt"), woken(1)],
+				() => new Promise((resolve) => (answer = resolve)),
+			);
+			await vi.waitFor(() =>
+				expect(agent.line()).toBe(t("agents.chat.inbox.message")),
+			);
+			answer(receipt);
+			await vi.waitFor(() =>
+				expect(agent.line()).toBe("Check the changelog links."),
+			);
+			expect(agent.read).toHaveBeenCalledWith("local", "02cd4ff143f1");
+			// Every later read of the agent's files keeps those words.
+			agent.later(3_600_000);
+			await vi.waitFor(() => expect(agent.load).toHaveBeenCalledTimes(2));
+			expect(agent.line()).toBe("Check the changelog links.");
+			expect(agent.read).toHaveBeenCalledOnce();
+			agent.stop();
+		});
+
+		it("counts a digest's messages and asks the backend nothing", async () => {
+			const agent = running(
+				"agent-digest",
+				() => [woken(7)],
+				async () => receipt,
+			);
+			await vi.waitFor(() =>
+				expect(agent.line()).toBe(t("agents.chat.inbox.digest", { n: 7 })),
+			);
+			expect(agent.read).not.toHaveBeenCalled();
+			agent.stop();
+		});
+
+		it("asks again for an idle agent whose transcript on its host stays as it was", async () => {
+			const answers = [
+				() => Promise.reject(new Error("the backend is starting")),
+				() => Promise.resolve(receipt),
+			];
+			const agent = running(
+				"agent-remote-woken",
+				() => [woken(1)],
+				() => (answers.shift() as () => Promise<InboxWakeReceiptV1>)(),
+				remoteHost,
+			);
+			await vi.waitFor(() => expect(agent.read).toHaveBeenCalledOnce());
+			expect(agent.line()).toBe(t("agents.chat.inbox.message"));
+			// The remote cadence counts from the completed read.
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			agent.later(60_000);
+			await vi.waitFor(() =>
+				expect(agent.line()).toBe("Check the changelog links."),
+			);
+			expect(agent.load).toHaveBeenCalledTimes(2);
+			agent.stop();
+		});
+
+		it("keeps a newer prompt when the answer comes late", async () => {
+			let prompts = [woken(1)] as ProviderConversationMetadata["recentPrompts"];
+			let answer: (receipt: InboxWakeReceiptV1) => void = () => undefined;
+			const agent = running(
+				"agent-moved-on",
+				() => prompts,
+				() => new Promise((resolve) => (answer = resolve)),
+			);
+			await vi.waitFor(() =>
+				expect(agent.line()).toBe(t("agents.chat.inbox.message")),
+			);
+			prompts = [woken(1), said("Never mind")];
+			agent.later(5_000);
+			await vi.waitFor(() => expect(agent.line()).toBe("Never mind"));
+			answer(receipt);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(agent.line()).toBe("Never mind");
+			agent.stop();
+		});
 	});
 });

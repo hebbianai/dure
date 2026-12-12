@@ -1,4 +1,3 @@
-import { promptSummary } from "@/lib/agents/chat/messageImages";
 import { sanitizeSessionTitle } from "@/lib/sessions/sessionTitle";
 
 /** Shared provider presentation for headers and Spaces. Structured timelines
@@ -9,6 +8,7 @@ interface ConversationPresentation {
 	title?: string;
 	conversationId?: string;
 	activityAt?: number;
+	/** What the agent was last told, on one line. */
 	prompt?: string;
 }
 
@@ -41,7 +41,11 @@ export function conversationTitle(
 export function publishConversationMetadata(
 	agentId: string,
 	conversationId: string,
-	metadata: { title: string | null; activityAt: string | null; recentPrompts?: string[] },
+	metadata: {
+		title: string | null;
+		activityAt: string | null;
+		prompt?: string;
+	},
 ): void {
 	const previous = presentations.get(agentId);
 	const parsedAt =
@@ -55,11 +59,7 @@ export function publishConversationMetadata(
 				: undefined),
 		activityAt:
 			Number.isFinite(parsedAt) && parsedAt >= 0 ? parsedAt : undefined,
-		prompt: metadata.recentPrompts
-			?.map((prompt) => sanitizeSessionTitle(promptSummary(prompt)))
-			.filter(Boolean)
-			.pop()
-			?.slice(0, 200),
+		prompt: metadata.prompt,
 	};
 	if (
 		previous?.conversationId === next.conversationId &&
