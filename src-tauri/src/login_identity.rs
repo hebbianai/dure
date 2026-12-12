@@ -187,15 +187,7 @@ pub(crate) fn claude_oauth_login(
 pub(crate) fn read_claude_keychain_credential(
     config_root: &str,
 ) -> Result<Option<Vec<u8>>, String> {
-    read_claude_keychain_credential_from(config_root, None)
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn read_claude_keychain_credential_from(
-    config_root: &str,
-    keychain: Option<&Path>,
-) -> Result<Option<Vec<u8>>, String> {
-    read_claude_keychain_login(Some(config_root), keychain)
+    read_claude_keychain_login(Some(config_root), None)
 }
 
 /// The stored Claude login Claude Code keeps in the Keychain for one config
