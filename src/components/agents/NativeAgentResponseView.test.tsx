@@ -128,6 +128,8 @@ function runtime(
 	state: AgentDisplayState,
 	count = "1",
 	terminalEpoch = "epoch-one",
+	// Claude Code says it is working through its own status.
+	programWorks = state === "working",
 ) {
 	act(() => {
 		useAgentAttention.setState({ displayStates: { [agent.id]: state } });
@@ -140,10 +142,7 @@ function runtime(
 					source: "provider_event",
 					lifecycle: "running",
 					activity: state === "working" ? "working" : "waiting",
-					// Claude Code says it is working through its own status.
-					...(state === "working"
-						? { programStatus: { state: "working" } }
-						: {}),
+					...(programWorks ? { programStatus: { state: "working" } } : {}),
 					attention:
 						state === "blocked"
 							? "approval_required"
@@ -665,7 +664,11 @@ describe("Pro conversation view", () => {
 		render(view());
 		showConversation();
 		await screen.findByText("First answer");
-		const followUps = ["Also check the logs", "Then the metrics", "Keep it short"];
+		const followUps = [
+			"Also check the logs",
+			"Then the metrics",
+			"Keep it short",
+		];
 		for (const [index, text] of followUps.entries()) {
 			fireEvent.change(composer(), { target: { value: text } });
 			expect(send().disabled).toBe(false);
@@ -885,6 +888,36 @@ describe("Pro conversation view", () => {
 		// It holds nothing: the next message can go.
 		fireEvent.change(composer(), { target: { value: "Then the metrics" } });
 		expect(send().disabled).toBe(false);
+	});
+
+	it("keeps a message queued through Stop hooks longer than the idle grace", async () => {
+		mocks.inputWhileWorking = "accepted";
+		runtime("working", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		fireEvent.change(composer(), { target: { value: "Also check the logs" } });
+		fireEvent.click(send());
+		await screen.findByText(t("agents.chat.queuedInput"));
+
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			runtime("waiting", "2", "epoch-one", true);
+			await act(async () => {
+				vi.advanceTimersByTime(NATIVE_AGENT_PENDING_IDLE_GRACE_MS * 2);
+			});
+			expect(screen.getByText(t("agents.chat.queuedInput"))).toBeTruthy();
+			fireEvent.change(composer(), { target: { value: "Then the metrics" } });
+			fireEvent.click(send());
+			await waitFor(() =>
+				expect(screen.getAllByText(t("agents.chat.queuedInput"))).toHaveLength(
+					2,
+				),
+			);
+			expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("keeps the text of an unconfirmed message the turn ended without", async () => {

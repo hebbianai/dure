@@ -90,9 +90,7 @@ describe("native conversation composer", () => {
 			inputWhileWorking: "accepted",
 		} as const;
 		// It goes in during the turn, so it shows queued until taken up.
-		expect(
-			nativeAgentChatComposerState({ ...working, pending: [] }),
-		).toEqual({
+		expect(nativeAgentChatComposerState({ ...working, pending: [] })).toEqual({
 			kind: "ready",
 			whileWorking: true,
 		});
@@ -187,10 +185,24 @@ describe("native conversation composer", () => {
 				pending: [],
 			}),
 		).toEqual({ kind: "disabled", reason: "attention" });
-		// The working turn is never an idle prompt for idle-only rules.
+		// The working turn is never an idle prompt for idle-only rules, nor is
+		// one the program still works past: its Stop hooks run, or the messages
+		// queued into it do.
 		expect(nativeAgentChatIdle({ runtime: busy, state: "working" })).toBe(
 			false,
 		);
+		for (const [program, idles] of [
+			["working", false],
+			["done", true],
+			["idle", true],
+		] as const) {
+			expect(
+				nativeAgentChatIdle({
+					runtime: { ...idle, programStatus: { state: program } },
+					state: "waiting",
+				}),
+			).toBe(idles);
+		}
 	});
 
 	/** A lead whose turn ended with child agents, shells, monitors or a
@@ -225,6 +237,19 @@ describe("native conversation composer", () => {
 			}
 		}
 		expect(nativeAgentChatIdle(background)).toBe(true);
+		// Messages queued into the turn may still wait for its Stop hooks, and
+		// the provider takes this one after them.
+		expect(
+			nativeAgentChatComposerState({
+				...background,
+				runtime: {
+					...background.runtime,
+					programStatus: { state: "working" },
+				},
+				pending: [{ whileWorking: true }],
+				inputWhileWorking: "accepted",
+			}),
+		).toEqual({ kind: "ready", whileWorking: true });
 		// A dialog or a wait for the person still holds it.
 		expect(
 			nativeAgentChatComposerState({

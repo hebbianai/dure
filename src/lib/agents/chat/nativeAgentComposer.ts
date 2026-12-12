@@ -81,8 +81,8 @@ const COMPOSER_BY_DISPLAY_STATE: Readonly<
  * provider, a Host older than the capability, or the program not saying it
  * works). A prompt that starts a turn waits to be seen before the next. The
  * provider queues each message sent during a turn after the ones before it,
- * so those hold nothing, also once the turn is over; only one that came back
- * unconfirmed does. */
+ * so those hold nothing, also once the turn is over, and the next goes in
+ * behind them; only one that came back unconfirmed holds it. */
 export function nativeAgentChatComposerState({
 	runtime,
 	state,
@@ -125,13 +125,14 @@ export function nativeAgentChatComposerState({
 			(runtime.programStatus?.state === "working" ? null : "unreported");
 		if (reason) return { kind: "disabled", reason };
 	}
-	// The program's own word counts past a turn the Host reports over too:
-	// queued messages run as a turn of their own, which nothing announces.
+	const waiting = pending.filter(({ released }) => !released);
+	// A program that works with only background work left takes a message at
+	// once, unless it still holds those queued before it.
 	const whileWorking =
 		inputWhileWorking === "accepted" &&
-		runtime.programStatus?.state === "working" &&
-		!runtime.backgroundWork;
-	const waiting = pending.filter(({ released }) => !released);
+		(programWorksTurn(runtime) ||
+			(runtime.programStatus?.state === "working" &&
+				waiting.some((prompt) => prompt.whileWorking)));
 	if (waiting.some(({ unconfirmed }) => unconfirmed)) {
 		return { kind: "disabled", reason: "unconfirmed" };
 	}
@@ -144,10 +145,18 @@ export function nativeAgentChatComposerState({
 		: { kind: "ready" };
 }
 
-/** The Host reports the provider's turn over at a prompt that takes a
- * message, idle or with only background work left running: the composer
- * would be ready with nothing sent or in flight, whatever the provider does
- * with input during a turn. */
+/** Whether the program itself says its turn runs. That counts past a turn the
+ * Host reports over: the turn's Stop hooks run on, and the messages queued
+ * into it then run as a turn of their own, which nothing announces. Only
+ * background work left running says it too, for as long as it runs. */
+function programWorksTurn(runtime: ComposerRuntime): boolean {
+	return runtime.programStatus?.state === "working" && !runtime.backgroundWork;
+}
+
+/** The provider's turn is over at a prompt that takes a message, idle or with
+ * only background work left running, and so is what was queued into it: the
+ * composer would be ready with nothing sent or in flight, whatever the
+ * provider does with input during a turn. */
 export function nativeAgentChatIdle({
 	runtime,
 	state,
@@ -156,6 +165,8 @@ export function nativeAgentChatIdle({
 	state: AgentDisplayState;
 }): boolean {
 	return (
+		runtime !== undefined &&
+		!programWorksTurn(runtime) &&
 		nativeAgentChatComposerState({
 			runtime,
 			state,

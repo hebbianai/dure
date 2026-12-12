@@ -217,7 +217,7 @@ export function NativeAgentChatComposer({
 			text,
 			draft: taken,
 			sentAtMs: Date.now(),
-			turnCompletedCountAtSend: count,
+			turnCompletedCountBefore: count,
 			whileWorking: composer.whileWorking === true,
 		};
 		const renderedRevision = runtime.revision;
