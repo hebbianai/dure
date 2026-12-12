@@ -277,3 +277,84 @@ async fn the_next_terminal_session_is_told_what_was_scheduled_after_a_failed_one
     assert_eq!(successor.intent.pending_scheduled_prompts, Some(Vec::new()));
     assert!(launcher.requests()[1].initial_prompt.is_some());
 }
+
+/// Commits `admitted` through the journal, without a Host: its target is a
+/// terminal session the fake Host never started.
+async fn commit_to_a_terminal(state: &ServiceState, admitted: &AgentRuntimeTransitionRecordV1) {
+    let operation_id = &admitted.intent.operation_id;
+    let launch = dure_app::agent_runtime_native_launch_identity_v1(operation_id);
+    let at_ms = admitted.updated_at_ms;
+    let mut authority = state
+        .store
+        .agent_checkpoint_binding_authority(&admitted.intent.source.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    authority.binding.binding_generation += 1;
+    authority.binding.session_id = launch.session_id;
+    // The switch is to the provider's default login.
+    authority.binding.credential_reference_id = None;
+    authority.binding.bound_at_ms = at_ms;
+    authority.host_instance_id = "switched-host".into();
+    authority.terminal_epoch = "switched-terminal".into();
+    authority.updated_at_ms = at_ms;
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&authority)
+        .await
+        .unwrap();
+    let mut revision = admitted.journal_revision;
+    for advance in [
+        AgentRuntimeTransitionAdvanceV1::SourceStopped,
+        AgentRuntimeTransitionAdvanceV1::TargetStarted {
+            workspace: None,
+            launch_idempotency_key: Some(launch.launch_idempotency_key),
+            authority: Box::new(AgentRuntimeBindingAuthorityV1::NativeCli { authority }),
+        },
+        AgentRuntimeTransitionAdvanceV1::Committed,
+    ] {
+        revision = state
+            .store
+            .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: operation_id.clone(),
+                expected_journal_revision: revision,
+                advance,
+                advanced_at_ms: at_ms,
+            })
+            .await
+            .unwrap()
+            .journal_revision;
+    }
+}
+
+/// The answer to the switch names what it ended, also when it is asked again.
+/// A later request for the runtime that is already selected ended nothing, so
+/// its answer names nothing.
+#[tokio::test]
+async fn only_the_switch_that_ended_a_schedule_reports_it() {
+    let (_root, _destination, mut state, _launcher) = setup(Vec::new()).await;
+    write_runtime_inspection(&mut state, only_scheduled(), false);
+    let switch = switch_to(AgentInteractionProfileV1::NativeCli);
+    let _ = agent_runtime_transition_apply::apply(&state, "scheduled-ended", switch.clone()).await;
+    commit_to_a_terminal(&state, &active_switch(&state).await.unwrap()).await;
+
+    for (attempt, body, reported) in [
+        ("scheduled-ended", switch.clone(), Some(&json!([]))),
+        (
+            "already-selected",
+            agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+                expected_source_revision: Some(2),
+                ..switch
+            },
+            None,
+        ),
+    ] {
+        let receipt = agent_runtime_transition_apply::apply(&state, attempt, body)
+            .await
+            .unwrap();
+        let receipt = serde_json::to_value(&receipt).unwrap();
+        assert_eq!(receipt["selectionRevision"], 2, "{receipt}");
+        assert_eq!(receipt.get("scheduledBeforeRestart"), reported, "{receipt}");
+    }
+}

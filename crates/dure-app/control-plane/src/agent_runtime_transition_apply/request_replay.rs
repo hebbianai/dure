@@ -122,9 +122,11 @@ pub(super) async fn respond(
             {
                 return Err("agent_runtime_transition_commit_stale".into());
             }
-            stable_runtime_receipt(state, &selection, &authority)
-                .await
-                .map_err(Into::into)
+            let mut receipt = stable_runtime_receipt(state, &selection, &authority).await?;
+            // This request ended no provider; the switch that made the
+            // selection did, and its own answer says so.
+            receipt.scheduled_before_restart = None;
+            Ok(receipt)
         }
     }
 }
