@@ -13,8 +13,8 @@ use dure_hub_protocol::push::{
     PushApproval, PushId, PushKind, PushReply, PushSubscription, PushSubscriptionResult,
 };
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
@@ -203,6 +203,16 @@ pub enum Delivery {
 }
 
 impl Delivery {
+    /// The service has not taken this phone, so nothing was asked of it. The
+    /// alert is tried again as if it had not answered.
+    #[must_use]
+    pub fn not_taken() -> Self {
+        Self::Later {
+            retry_after: None,
+            why: "The push service has not taken this phone yet".to_owned(),
+        }
+    }
+
     /// Nothing is left to do for this phone.
     #[must_use]
     pub fn settled(&self) -> bool {
@@ -239,7 +249,13 @@ pub struct PushService {
     /// computer has no push service.
     endpoint: Option<String>,
     http: Arc<dyn PushHttp>,
+    /// The phones whose registration is being asked about again, by device
+    /// id ([`Self::ask_once`]).
+    asking: Mutex<HashMap<String, Asking>>,
 }
+
+/// One request under way, and what came of it.
+type Asking = Arc<OnceLock<Result<(), String>>>;
 
 impl PushService {
     /// The service at `endpoint`, over HTTPS.
@@ -249,7 +265,11 @@ impl PushService {
 
     /// The service at `endpoint`, through a given client.
     pub fn reached_through(endpoint: Option<String>, http: Arc<dyn PushHttp>) -> Self {
-        Self { endpoint, http }
+        Self {
+            endpoint,
+            http,
+            asking: Mutex::default(),
+        }
     }
 
     /// The service this host's environment names ([`ENDPOINT_ENV`]), or in a
@@ -265,6 +285,27 @@ impl PushService {
             );
         }
         Self::new(std::env::var(ENDPOINT_ENV).ok())
+    }
+
+    /// Run `ask` for the phone `device_id` unless that is under way. Then
+    /// wait for it and take what came of it: a burst of refused alerts asks
+    /// once.
+    fn ask_once(
+        &self,
+        device_id: &str,
+        ask: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let asking = || self.asking.lock().unwrap_or_else(PoisonError::into_inner);
+        let flight = Arc::clone(asking().entry(device_id.to_owned()).or_default());
+        let came = flight.get_or_init(ask).clone();
+        let mut asking = asking();
+        if asking
+            .get(device_id)
+            .is_some_and(|now| Arc::ptr_eq(now, &flight))
+        {
+            asking.remove(device_id);
+        }
+        came
     }
 
     /// Whether this host was given a service it can send to. A backend reads
@@ -536,11 +577,19 @@ fn deliver(
             continue;
         };
         // A queued send cannot outlive revocation or a newer preference/token.
-        let current = registry.load().map_err(|error| error.to_string())?;
-        if !current
-            .iter()
-            .any(|d| d.device_id == device.device_id && d.push.as_ref() == Some(&subscription))
-        {
+        let current = || -> Result<Option<identity::DeviceToken>, String> {
+            let devices = registry.load().map_err(|error| error.to_string())?;
+            Ok(devices.into_iter().find(|now| {
+                now.device_id == device.device_id && now.push.as_ref() == Some(&subscription)
+            }))
+        };
+        let Some(now) = current()? else {
+            continue;
+        };
+        // Another alert learned, while this one waited, that the service
+        // takes the phone no more.
+        if registered && !now.registered {
+            outcome.push((device.device_id.clone(), Delivery::not_taken()));
             continue;
         }
         let issued_at = SystemTime::now()
@@ -552,14 +601,20 @@ fn deliver(
         // It may no longer take this computer, or not this one alert: a bare
         // 403 does not say. Refused as a whole, the phone is sent nothing
         // more until the service takes it again.
-        if registered
-            && matches!(answer, Ok(Answer { status: 403, .. }))
-            && let Ok(Registration::Refused(_)) =
-                ask_to_register(registry, Some(push), &subscription)
-        {
-            registry
-                .note_registration(&device.device_id, &subscription, false)
-                .map_err(|error| error.to_string())?;
+        if registered && matches!(answer, Ok(Answer { status: 403, .. })) {
+            push.ask_once(&device.device_id, || {
+                // The one before may have learned it.
+                let taken = current()?.is_some_and(|now| now.registered);
+                if taken
+                    && let Registration::Refused(_) =
+                        ask_to_register(registry, Some(push), &subscription)?
+                {
+                    registry
+                        .note_registration(&device.device_id, &subscription, false)
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            })?;
         }
         let delivery = Delivery::of(answer);
         if delivery == Delivery::Retired {
@@ -1018,6 +1073,129 @@ mod tests {
                 "{send}, {register:?}"
             );
         }
+    }
+
+    /// Forbids every alert, once `alerts` of them are there, and refuses the
+    /// registration.
+    struct Forbidding {
+        alerts: std::sync::Barrier,
+        sent: std::sync::atomic::AtomicUsize,
+        registrations: std::sync::atomic::AtomicUsize,
+    }
+
+    impl PushHttp for Forbidding {
+        fn post(&self, url: &Url, _: &SignedRequest) -> Result<Answer, Unreachable> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if url.path() == "/v1/register" {
+                self.registrations.fetch_add(1, SeqCst);
+                std::thread::sleep(Duration::from_millis(50));
+            } else {
+                self.sent.fetch_add(1, SeqCst);
+                self.alerts.wait();
+            }
+            Ok(Answer::from(403))
+        }
+    }
+
+    /// A burst of forbidden alerts asks about the phone once, and an alert
+    /// that waited meanwhile is not sent.
+    #[tokio::test]
+    async fn a_burst_of_forbidden_alerts_asks_about_the_registration_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        const BURST: usize = 4;
+        let root = tempfile::tempdir().unwrap();
+        identity::load_or_create_certificate(root.path()).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let phone = registry.register("Phone".into()).unwrap();
+        let wish = Some(subscription("aaaa"));
+        answer_subscription(&registry, Some(&service(Some(200), None)), &phone, wish);
+        let taken = registry.load().unwrap();
+        assert!(taken[0].registered);
+
+        let answers = Arc::new(Forbidding {
+            alerts: std::sync::Barrier::new(BURST),
+            sent: AtomicUsize::new(0),
+            registrations: AtomicUsize::new(0),
+        });
+        let endpoint = Some("https://push.invalid/v1/send".into());
+        let push = Arc::new(PushService::reached_through(endpoint, answers.clone()));
+        let event = |turn: usize| -> PushEvent {
+            serde_json::from_value(serde_json::json!({
+                "kind": "done",
+                "eventId": format!("hmux:pane-1:7:turn:{turn}"),
+            }))
+            .unwrap()
+        };
+        let alerts: Vec<_> = (0..BURST)
+            .map(|turn| {
+                let (registry, push) = (Arc::clone(&registry), Arc::clone(&push));
+                tokio::spawn(deliver_alert(registry, push, event(turn), None, None))
+            })
+            .collect();
+        for alert in alerts {
+            let outcome = alert.await.unwrap().unwrap();
+            assert!(matches!(outcome[..], [(_, Delivery::Refused(_))]));
+        }
+        assert_eq!(answers.sent.load(SeqCst), BURST);
+        assert_eq!(answers.registrations.load(SeqCst), 1);
+        assert!(!registry.load().unwrap()[0].registered);
+        assert!(push.asking.lock().unwrap().is_empty());
+
+        // It was let through while the service still took the phone.
+        let outcome = deliver(&registry, &push, &event(BURST), taken).unwrap();
+        assert_eq!(outcome, [(phone.device_id, Delivery::not_taken())]);
+        assert_eq!(answers.sent.load(SeqCst), BURST);
+    }
+
+    /// Forbids an alert after `registry`'s phone lost its registration, as by
+    /// another alert's answer.
+    struct Overtaken {
+        registry: Arc<DeviceRegistry>,
+        registrations: std::sync::atomic::AtomicUsize,
+    }
+
+    impl PushHttp for Overtaken {
+        fn post(&self, url: &Url, _: &SignedRequest) -> Result<Answer, Unreachable> {
+            if url.path() == "/v1/register" {
+                let asked = &self.registrations;
+                asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            } else {
+                let phone = self.registry.load().unwrap().remove(0);
+                self.registry
+                    .note_registration(&phone.device_id, &phone.push.unwrap(), false)
+                    .unwrap();
+            }
+            Ok(Answer::from(403))
+        }
+    }
+
+    /// An alert forbidden after another one already learned that the service
+    /// takes the phone no more has nothing left to ask.
+    #[tokio::test]
+    async fn a_forbidden_alert_that_comes_late_does_not_ask_again() {
+        let root = tempfile::tempdir().unwrap();
+        identity::load_or_create_certificate(root.path()).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let phone = registry.register("Phone".into()).unwrap();
+        let wish = Some(subscription("aaaa"));
+        answer_subscription(&registry, Some(&service(Some(200), None)), &phone, wish);
+        let answers = Arc::new(Overtaken {
+            registry: Arc::clone(&registry),
+            registrations: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let endpoint = Some("https://push.invalid/v1/send".into());
+        let push = PushService::reached_through(endpoint, answers.clone());
+        let event = serde_json::from_value(serde_json::json!({
+            "kind": "done",
+            "eventId": "hmux:pane-1:7:turn:1",
+        }))
+        .unwrap();
+        deliver_alert(Arc::clone(&registry), Arc::new(push), event, None, None)
+            .await
+            .unwrap();
+        assert!(!registry.load().unwrap()[0].registered);
+        let asked = &answers.registrations;
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     /// The app hosting the hub sends to a phone the service never took, as it

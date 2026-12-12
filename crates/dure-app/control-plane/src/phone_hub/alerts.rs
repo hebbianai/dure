@@ -442,11 +442,7 @@ impl AlertOwner {
         // The service has not taken these, so nothing is asked of it. They
         // are tried again as if it had not answered: an episode still open
         // once it takes one is told then, and a finished turn gets old.
-        delivered.extend(later.into_iter().map(|id| {
-            let why = "The push service has not taken this phone yet".to_owned();
-            let retry_after = None;
-            (id, Delivery::Later { retry_after, why })
-        }));
+        delivered.extend(later.into_iter().map(|id| (id, Delivery::not_taken())));
         let phones = delivered
             .iter()
             .filter(|(_, delivery)| *delivery == Delivery::Delivered)

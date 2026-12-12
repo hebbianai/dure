@@ -20,9 +20,9 @@ A backend sends to a phone only once the service took its registration with a
 `200`. Until then it keeps the phone's choice and asks again: about 15 s after
 no answer or a 5xx, growing to 5 min, and an hour after a refusal such as a
 `403`. With no phone taken it does not watch its agents either. A `403` to an
-alert has it ask at once whether the service still takes the phone. So a
-computer added to the service starts to alert within about an hour, or when
-the phone next opens Dure.
+alert has it ask at once, once for a burst, whether the service still takes
+the phone. So a computer added to the service starts to alert within about an
+hour, or when the phone next opens Dure.
 
 ## Who may send
 
