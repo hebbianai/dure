@@ -470,7 +470,10 @@ fn local_location(cwd: &str) -> LocalLocation {
 /// Puts each local record where its working directory is now. Every answer
 /// walks the disk up to the directory's repository and many conversations
 /// share one, so a scan asks once per directory, and only for what it lists.
-fn place_local_records(records: &mut [ProviderConversationRecord]) {
+fn place_local_records(
+    records: &mut [ProviderConversationRecord],
+    locate: impl Fn(&str) -> LocalLocation,
+) {
     let mut locations = HashMap::new();
     for record in records
         .iter_mut()
@@ -478,7 +481,7 @@ fn place_local_records(records: &mut [ProviderConversationRecord]) {
     {
         let location: &LocalLocation = locations
             .entry(record.cwd.clone())
-            .or_insert_with(|| local_location(&record.cwd));
+            .or_insert_with(|| locate(&record.cwd));
         (
             record.cwd,
             record.repository_root,
@@ -2616,7 +2619,7 @@ fn finalize(mut candidates: Vec<Candidate>) -> Vec<ProviderConversationRecord> {
         .map(|candidate| candidate.record)
         .take(MAX_DISCOVERED_SESSIONS)
         .collect::<Vec<_>>();
-    place_local_records(&mut records);
+    place_local_records(&mut records, local_location);
     records
 }
 
@@ -4188,6 +4191,39 @@ mod tests {
         let record = finalize(candidates).into_iter().next().unwrap();
 
         assert!(record.recent_turns.is_empty());
+    }
+
+    #[test]
+    fn a_working_directory_many_conversations_share_is_looked_up_once() {
+        let mut records = ["/work/a", "/work/b", "/work/a", "/work/a"]
+            .iter()
+            .enumerate()
+            .map(|(index, cwd)| {
+                record("claude", &format!("id-{index}"), cwd, None, "Claude", 1, None)
+                    .unwrap()
+                    .record
+            })
+            .collect::<Vec<_>>();
+        records[1].execution_location = ExecutionLocation::Ssh;
+        let asked = std::cell::RefCell::new(Vec::new());
+        place_local_records(&mut records, |cwd| {
+            asked.borrow_mut().push(cwd.to_string());
+            (format!("{cwd}/real"), None, None, None, true)
+        });
+
+        assert_eq!(asked.into_inner(), ["/work/a"]);
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| (record.cwd.as_str(), record.working_directory_available))
+                .collect::<Vec<_>>(),
+            [
+                ("/work/a/real", true),
+                ("/work/b", false),
+                ("/work/a/real", true),
+                ("/work/a/real", true),
+            ]
+        );
     }
 
     #[test]

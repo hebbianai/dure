@@ -42,19 +42,25 @@ struct CachedActivity {
     read_to: Option<ReadEnd>,
 }
 
-/// The line boundary a read ended on. Providers only append to a transcript,
-/// so the next read takes what follows, if this still stands there.
+/// The last line end a read came to, and what the file said up to there.
+/// Providers only append to a transcript, so the next read takes what follows,
+/// if this still stands there.
 #[derive(Clone)]
 struct ReadEnd {
     at: u64,
     bytes: Vec<u8>,
+    metadata: Metadata,
 }
 
 impl ReadEnd {
     /// `None` while the provider is still writing the last line.
-    fn of(file: &mut (impl Read + Seek), size: u64) -> Option<Self> {
+    fn of(file: &mut (impl Read + Seek), size: u64, metadata: &Metadata) -> Option<Self> {
         let bytes = Self::bytes(file, size)?;
-        (bytes.last() == Some(&b'\n')).then_some(Self { at: size, bytes })
+        (bytes.last() == Some(&b'\n')).then(|| Self {
+            at: size,
+            bytes,
+            metadata: metadata.clone(),
+        })
     }
 
     fn stands_in(&self, file: &mut (impl Read + Seek)) -> bool {
@@ -168,30 +174,30 @@ fn read_activity(
     read_lines(file, floor, size, floor == 0, provider)
 }
 
-/// What `kept` says with the lines appended since. `None` when the file did
-/// not simply grow, or grew past the window: it then has to be read anew.
+/// What the file said up to `read_to`, with the lines appended since. `None`
+/// when it did not simply grow, or grew past the window: it then has to be
+/// read anew.
 fn read_appended(
     file: &mut (impl Read + Seek),
     size: u64,
-    kept: &CachedActivity,
+    read_to: &ReadEnd,
     provider: &str,
 ) -> Option<Metadata> {
-    let read_to = kept.read_to.as_ref()?;
-    if size <= read_to.at
+    if size < read_to.at
         || size - read_to.at > PROMPT_WINDOW_BYTES
         || !read_to.stands_in(file)
     {
         return None;
     }
     let appended = read_lines(file, read_to.at, size, true, provider)?;
-    let mut recent_prompts = kept.metadata.recent_prompts.clone();
+    let mut recent_prompts = read_to.metadata.recent_prompts.clone();
     recent_prompts.extend(appended.recent_prompts);
     recent_prompts.drain(..recent_prompts.len().saturating_sub(MAX_RECENT_PROMPTS));
     Some(Metadata {
         title: None,
         activity_at: appended
             .activity_at
-            .or_else(|| kept.metadata.activity_at.clone()),
+            .or_else(|| read_to.metadata.activity_at.clone()),
         recent_prompts,
     })
 }
@@ -276,12 +282,17 @@ fn file_activity(provider: &str, id: &str, path: &Path) -> Option<Metadata> {
         return Some(kept.metadata.clone());
     }
     let mut file = fs::File::open(path).ok()?;
-    let metadata = match kept.and_then(|kept| read_appended(&mut file, stamp.size, &kept, provider))
-    {
-        Some(metadata) => metadata,
-        None => read_activity(&mut file, stamp.size, provider, id)?,
+    let appended = kept.and_then(|kept| kept.read_to).and_then(|read_to| {
+        let metadata = read_appended(&mut file, stamp.size, &read_to, provider)?;
+        Some((metadata, read_to))
+    });
+    let (metadata, before) = match appended {
+        Some((metadata, read_to)) => (metadata, Some(read_to)),
+        None => (read_activity(&mut file, stamp.size, provider, id)?, None),
     };
-    let read_to = ReadEnd::of(&mut file, stamp.size);
+    // While the last line is being written, the next read goes on from the
+    // line end before it.
+    let read_to = ReadEnd::of(&mut file, stamp.size, &metadata).or(before);
     if let Ok(mut entries) = cache().lock() {
         if entries.len() >= MAX_CACHED_FILES {
             entries.clear();

@@ -135,23 +135,10 @@ fn codex_identity_is_checked_before_reading_the_tail() {
     assert!(reader.bytes <= 4096);
 }
 
-/// Reads `bytes` up to `size` as a poll that had read up to `kept` before.
-fn read_grown(
-    reader: &mut CountedReader,
-    size: u64,
-    kept: &CachedActivity,
-    provider: &str,
-) -> Option<Metadata> {
-    reader.bytes = 0;
-    read_appended(reader, size, kept, provider)
-}
-
-fn kept_at(reader: &mut CountedReader, size: u64, provider: &str) -> CachedActivity {
-    CachedActivity {
-        stamp: FileStamp::default(),
-        metadata: read_activity(reader, size, provider, "thread").unwrap(),
-        read_to: ReadEnd::of(reader, size),
-    }
+/// The end of a poll that read up to `size`.
+fn read_to(reader: &mut CountedReader, size: u64, provider: &str) -> ReadEnd {
+    let metadata = read_activity(reader, size, provider, "thread").unwrap();
+    ReadEnd::of(reader, size, &metadata).unwrap()
 }
 
 #[test]
@@ -168,13 +155,14 @@ fn a_transcript_that_grew_is_read_from_where_the_last_read_ended() {
         bytes.extend(prompt(provider, "a second one").as_bytes());
         let asked = bytes.len() as u64;
         let mut reader = CountedReader::new(bytes);
-        let kept = kept_at(&mut reader, before, provider);
+        let end = read_to(&mut reader, before, provider);
 
-        let grown = read_grown(&mut reader, quiet, &kept, provider).unwrap();
-        assert_eq!(grown, kept.metadata, "tool output is no activity");
+        reader.bytes = 0;
+        let grown = read_appended(&mut reader, quiet, &end, provider).unwrap();
+        assert_eq!(grown, end.metadata, "tool output is no activity");
         assert!(reader.bytes < 1024, "read {} bytes", reader.bytes);
 
-        let grown = read_grown(&mut reader, asked, &kept, provider).unwrap();
+        let grown = read_appended(&mut reader, asked, &end, provider).unwrap();
         assert_eq!(
             grown.recent_prompts,
             vec!["the only request", "a second one"]
@@ -200,10 +188,10 @@ fn reading_on_gives_what_reading_everything_gives() {
     }
     let mut reader = CountedReader::new(bytes);
     for (index, from) in ends.iter().enumerate() {
-        let kept = kept_at(&mut reader, *from, "claude");
+        let end = read_to(&mut reader, *from, "claude");
         for to in &ends[index + 1..] {
             assert_eq!(
-                read_grown(&mut reader, *to, &kept, "claude"),
+                read_appended(&mut reader, *to, &end, "claude"),
                 read_activity(&mut reader, *to, "claude", "thread"),
                 "from {from} to {to}"
             );
@@ -216,18 +204,36 @@ fn a_transcript_that_did_not_simply_grow_is_read_anew() {
     let first = prompt("claude", "first").into_bytes();
     let mut reader = CountedReader::new(first.clone());
     let size = first.len() as u64;
-    let kept = kept_at(&mut reader, size, "claude");
+    let end = read_to(&mut reader, size, "claude");
 
     // Another file took its place.
     let mut other = prompt("claude", "other").into_bytes();
     other.extend(prompt("claude", "another").as_bytes());
     let longer = other.len() as u64;
-    assert!(read_grown(&mut CountedReader::new(other), longer, &kept, "claude").is_none());
-    // Nothing was appended, whatever the modified time says.
-    assert!(read_grown(&mut reader, size, &kept, "claude").is_none());
-    // The last line was still being written, so it is read again as a whole.
-    let mut partial = CountedReader::new(first[..first.len() - 4].to_vec());
-    assert!(ReadEnd::of(&mut partial, size - 4).is_none());
+    assert!(read_appended(&mut CountedReader::new(other), longer, &end, "claude").is_none());
+    // It was cut short.
+    assert!(read_appended(&mut reader, size - 4, &end, "claude").is_none());
+    // A last line still being written is no end to go on from.
+    assert!(ReadEnd::of(&mut reader, size - 4, &end.metadata).is_none());
+}
+
+#[test]
+fn the_only_request_stays_known_however_much_output_follows() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("thread.jsonl");
+    let output = format!("{{\"type\":\"tool\",\"output\":\"{}\"}}\n", "x".repeat(3 << 20));
+    let (half, rest) = output.split_at(output.len() / 2);
+    let mut file = fs::File::create(&path).unwrap();
+    // Four of these fill the window. One look falls into a half-written line.
+    let request = prompt("claude", "the only request");
+    for written in [&request, &output, &output, half, rest, &output, &output] {
+        file.write_all(written.as_bytes()).unwrap();
+        assert_eq!(
+            file_activity("claude", "thread", &path).unwrap().recent_prompts,
+            vec!["the only request"]
+        );
+    }
+    assert!(fs::metadata(&path).unwrap().len() > PROMPT_WINDOW_BYTES);
 }
 
 #[test]
