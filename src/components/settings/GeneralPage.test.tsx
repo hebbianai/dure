@@ -11,6 +11,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllEnvs();
   useStore.setState({
+    language: "system",
     uiPrefs: { ...DEFAULT_UI_PREFS },
     providerLaunchDefaults: null,
     providerLaunchDefaultsBackend: null,
@@ -74,6 +75,19 @@ describe("GeneralPage", () => {
     render(<GeneralPage />);
     expect(screen.queryByRole("radio", { name: t("settings.general.interfaceMode.pro") })).toBeNull();
     expect(screen.getByRole("radio", { name: t("common.terminal") }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("offers every language under its own name and stores the one chosen", () => {
+    render(<GeneralPage />);
+    fireEvent.click(
+      screen.getAllByRole("combobox").find((field) => field.textContent === t("settings.language.defaultEnglish"))!,
+    );
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      t("settings.language.defaultEnglish"),
+      "English", "中文", "한국어", "日本語", "Español", "Français", "Português",
+    ]);
+    fireEvent.click(screen.getByRole("option", { name: "Português" }));
+    expect(useStore.getState().language).toBe("pt");
   });
 
   it("세그먼트를 누르면 그 설정이 스토어에 반영된다", () => {

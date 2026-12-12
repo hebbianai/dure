@@ -510,7 +510,6 @@ export const settingsEnglishTranslations = {
 	"settings.general.defaultProvider.title": "Default agent",
 	"settings.general.defaultProvider.desc": "Which agent a new pane starts with. Auto picks the first installed provider.",
 	"settings.general.defaultProvider.auto": "Auto",
-	"settings.language.korean": "한국어",
 	"settings.shortcuts.unassign": "Unassign",
 	"settings.providers.wiring.notApplicable": "Not applicable",
 	"settings.permissions.notAllowed": "Not allowed",

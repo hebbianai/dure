@@ -35,7 +35,7 @@ import { locateSavedGitPanes } from "@/lib/scm/gitPaneTarget";
 import {
   normalizeSshHostCredential,
 } from "@/lib/ssh/sshCredentialClaim";
-import type { LangSetting } from "@/lib/i18n";
+import { type LangSetting, langSettingFrom } from "@/lib/i18n";
 import {
   type AccountProfile,
   type Agent,
@@ -223,9 +223,6 @@ function normalizeCanonicalPersistedState(
 ): HydratedPersistedAppState {
   const raw = recordValue(value);
   const spaces = normalizeSpaces(raw);
-  const language: LangSetting = ["system", "ko", "en"].includes(String(raw.language))
-    ? (raw.language as LangSetting)
-    : "system";
 
   const projects = Array.isArray(raw.projects) ? (raw.projects as Project[]) : [];
   const accounts = Array.isArray(raw.accounts) ? (raw.accounts as AccountProfile[]) : [];
@@ -306,7 +303,7 @@ function normalizeCanonicalPersistedState(
     customThemes,
     skipPermissions: legacySkipPermissions ?? {},
     ...(legacySkipPermissions ? { legacySkipPermissions } : {}),
-    language,
+    language: langSettingFrom(raw.language),
   };
 }
 
