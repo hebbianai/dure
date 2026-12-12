@@ -52,7 +52,7 @@ Beta에서는 Claude Code, Codex, OpenCode, Pi에 구조화된 채팅 통합이 
 
 계정 전환은 제공자 프로세스를 재시작하고 대화를 재개할 수 있습니다. 전환 안내와 로그인 요구를 확인하세요. pane을 옮겨도 계정은 바뀌지 않습니다. 원격 프로젝트는 [원격 호스트](/ko/remote-and-ssh)에도 제공자 설정이 필요합니다.
 
-헤드리스 서버에서는 해당 호스트에서 제공자 CLI로 직접 로그인하세요. 이때 `~/.dure/accounts` 아래의 `codex-work` 같은 디렉터리를 지정하고, 두 폴더 모두 다른 사용자가 접근할 수 없게 합니다(`chmod 700`). 그런 다음 `dure accounts register codex --dir codex-work --backend SERVER`를 실행합니다. 디렉터리 이름이 계정 ID가 되며, 명령을 다시 실행해도 ID는 유지됩니다. 이후 `dure accounts list --backend SERVER`로 등록된 각 로그인과 해당 호스트에서의 로그인 여부, 사용량을 확인할 수 있습니다. Dure는 로그인을 대신 실행하거나 기기 간에 자격 증명을 복사하지 않으며, 이렇게 등록한 계정은 아직 데스크톱 계정 목록에 표시되지 않습니다. 정확한 로그인 명령은 `dure accounts help`에서 확인하세요. 서버의 제공자 기본 로그인을 등록 없이 사용하려면 `dure runs switch-account RUN --account default --confirm-restart`를 실행하세요.
+헤드리스 서버에서는 해당 호스트에서 제공자 CLI로 직접 로그인하세요. 이때 `~/.dure/accounts` 아래의 `codex-work` 같은 디렉터리를 지정하고, 두 폴더 모두 다른 사용자가 접근할 수 없게 합니다(`chmod 700`). 그런 다음 `dure accounts register codex --dir codex-work --backend SERVER`를 실행합니다. 디렉터리 이름이 계정 ID가 되며, 명령을 다시 실행해도 ID는 유지됩니다. 이후 `dure accounts list --backend SERVER`로 등록된 각 로그인과 해당 호스트에서의 로그인 여부, 사용량을 확인할 수 있습니다. Dure는 로그인을 대신 실행하거나 기기 간에 자격 증명을 복사하지 않습니다. 데스크톱 앱이 실행 중인 컴퓨터의 백엔드에 등록한 로그인은 **Settings → AI provider accounts**, 새 에이전트 대화상자 또는 에이전트의 계정 메뉴를 열면 그 앱의 계정 목록에도 추가되며, 다른 서버에 등록한 로그인은 아직 표시되지 않습니다. 정확한 로그인 명령은 `dure accounts help`에서 확인하세요. 서버의 제공자 기본 로그인을 등록 없이 사용하려면 `dure runs switch-account RUN --account default --confirm-restart`를 실행하세요.
 
 ## 사용량과 한도 확인
 
@@ -66,6 +66,6 @@ Claude와 Codex 사용량 컨트롤은 제공자가 반환한 한도와 초기�
 
 최근 사용량에서 여유가 확인된 계정을 우선합니다. 사용량을 모르거나 오래된 값이어도 허용한 계정은 시도할 수 있습니다. 실패하거나 결과가 불확실한 시도는 표시되며 무조건 재전송하지 않습니다. 이후 사람이 보낸 요청이 우선하고 수동 계정 전환도 유지됩니다. 인증 실패는 직접 처리해야 합니다.
 
-`dure recovery get codex --backend SERVER --json`으로 설정과 등록된 계정을, `dure recovery status AGENT_ID --backend SERVER --json`으로 복구 결과를, `dure recovery waits --backend SERVER`로 초기화를 기다리는 에이전트를 확인할 수 있습니다. `dure ls`의 `CONTINUES` 열에는 기다리는 에이전트가 언제 이어서 진행하는지 표시됩니다. 버전을 지정한 설정 변경과 선택적인 사용량 전달 방법은 `dure recovery help`에서 확인하세요. 명령은 선택한 서버에 직접 연결합니다.
+`dure recovery get codex --backend SERVER --json`으로 설정과 등록된 계정을, `dure recovery status NAME --backend SERVER --json`으로 복구 결과를, `dure recovery waits --backend SERVER`로 초기화를 기다리는 에이전트를 확인할 수 있습니다. `dure ls`의 `CONTINUES` 열에는 기다리는 에이전트가 언제 이어서 진행하는지 표시됩니다. 버전을 지정한 설정 변경과 선택적인 사용량 전달 방법은 `dure recovery help`에서 확인하세요. 명령은 선택한 서버에 직접 연결합니다.
 
 기본 제공자와 권한 선택은 **Settings → General**에 있습니다. 실제 작업에 맞게 권한을 선택하세요. [worktree는 샌드박스가 아닙니다](/ko/current-limits#파일-분리와-권한).

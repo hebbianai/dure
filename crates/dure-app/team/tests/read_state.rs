@@ -77,9 +77,11 @@ fn whoever_may_not_read_a_conversation_marks_nothing_there() {
         world.run("prn-theo", mark("plans", 1)),
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
+    // A conversation that does not exist is refused as one he may not
+    // read: nothing says which it is.
     assert_eq!(
         world.run("prn-theo", mark("nowhere", 1)),
-        Err(Refusal::UnknownConversation)
+        Err(Refusal::Denied(DenyReason::NoGrant))
     );
     assert_eq!(world.host.written(), written);
 }
@@ -104,6 +106,7 @@ fn mentions_are_counted_past_the_mark_and_not_for_what_was_deleted() {
     let delete = Command::Delete {
         conversation: conversation("general"),
         seq: third,
+        signed: None,
     };
     assert_eq!(world.run("prn-mina", delete), Ok(Reply::Done));
     assert_eq!(unread(&world, "prn-theo", "general"), (1, 2, 0));

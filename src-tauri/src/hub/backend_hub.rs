@@ -8,6 +8,7 @@
 
 use dure_phone_hub::app_host::BackendStatus;
 use dure_phone_hub::devices::PairedDevice;
+use dure_phone_hub::host::LOCAL_PROFILE;
 use dure_phone_hub::push::PushEvent;
 use dure_phone_hub::relay_dial::RelayStatus;
 use serde::de::DeserializeOwned;
@@ -16,8 +17,6 @@ use serde_json::{json, Value};
 use std::future::Future;
 use std::path::PathBuf;
 
-/// The backend profile that runs on this computer.
-const LOCAL_PROFILE: &str = "local";
 /// The one capability the backend's phone hub takes.
 const CAPABILITY: &str = "phone_hub.v1";
 
@@ -46,10 +45,31 @@ impl BackendHubError {
         }
     }
 
+    /// What the backend's refusal means for the hub, however the request
+    /// reached it.
+    pub(crate) fn from_transport(
+        error: &crate::dure_backend_transport::DureBackendTransportError,
+    ) -> Self {
+        match error.code() {
+            _ if error.missing_capability() == Some(CAPABILITY) => Self::Unsupported,
+            "phone_hub_not_hosted" => Self::NotHosted,
+            code => Self::failed(code, error.message()),
+        }
+    }
+
     fn code(&self) -> Option<&str> {
         match self {
             Self::Failed { code, .. } => Some(code),
             _ => None,
+        }
+    }
+
+    /// The code the backend would give for it, also where it gave none.
+    pub(crate) fn wire_code(&self) -> &str {
+        match self {
+            Self::Unsupported => "phone_hub_unsupported",
+            Self::NotHosted => "phone_hub_not_hosted",
+            Self::Failed { code, .. } => code,
         }
     }
 }
@@ -101,11 +121,7 @@ impl PhoneHubRequests for LocalBackend {
                 "The desktop's request ended early",
             )
         })?
-        .map_err(|error| match error.code() {
-            _ if error.missing_capability() == Some(CAPABILITY) => BackendHubError::Unsupported,
-            "phone_hub_not_hosted" => BackendHubError::NotHosted,
-            code => BackendHubError::failed(code, error.message()),
-        })
+        .map_err(|error| BackendHubError::from_transport(&error))
     }
 }
 
@@ -140,6 +156,63 @@ struct Devices {
 #[derive(Deserialize)]
 struct Revoked {
     revoked: bool,
+}
+
+/// The hub's team operations as the team space founds and seals through
+/// them: each blocks on the hub, so call it off the async runtime.
+pub(crate) struct BackendHosting<R = LocalBackend>(pub BackendHub<R>);
+
+impl<R: PhoneHubRequests> BackendHosting<R> {
+    fn ask(
+        &self,
+        operation: &'static str,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value, crate::team::hosting::HostingError> {
+        tauri::async_runtime::block_on(self.0.team(operation, request))
+            .map_err(|error| crate::team::hosting::HostingError::Hub(error.wire_code().to_owned()))
+    }
+}
+
+impl<R: PhoneHubRequests> crate::team::hosting::HostingHub for BackendHosting<R> {
+    fn fingerprint(&self) -> Result<String, crate::team::hosting::HostingError> {
+        use crate::team::hosting::HostingError;
+        match tauri::async_runtime::block_on(self.0.fingerprint()) {
+            Ok(Some(fingerprint)) => Ok(fingerprint),
+            // No identity yet: it hosts nothing.
+            Ok(None) => Err(HostingError::Hub("phone_hub_identity_absent".to_owned())),
+            Err(error) => Err(HostingError::Hub(error.wire_code().to_owned())),
+        }
+    }
+
+    fn team_create(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<serde_json::Value, crate::team::hosting::HostingError> {
+        self.ask("phone_hub.team_create", request.clone())
+    }
+
+    fn team_seal(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<serde_json::Value, crate::team::hosting::HostingError> {
+        self.ask("phone_hub.team_seal", request.clone())
+    }
+
+    fn team_delete(
+        &self,
+        organization: &dure_team::id::OrgId,
+    ) -> Result<(), crate::team::hosting::HostingError> {
+        self.ask(
+            "phone_hub.team_delete",
+            json!({ "schemaVersion": 1, "organizationId": organization }),
+        )
+        .map(drop)
+    }
+
+    fn team_list(&self) -> Result<Vec<serde_json::Value>, crate::team::hosting::HostingError> {
+        tauri::async_runtime::block_on(self.0.team_list())
+            .map_err(|error| crate::team::hosting::HostingError::Hub(error.wire_code().to_owned()))
+    }
 }
 
 /// The phone hub of this computer's Dure backend.
@@ -227,6 +300,44 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         self.call("phone_hub.pair", json!({ "label": label })).await
     }
 
+    /// The team organizations this backend hosts, as `phone_hub.team_list`
+    /// lists them. Only the app's native side asks it.
+    pub async fn team_list(&self) -> Result<Vec<serde_json::Value>, BackendHubError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            organizations: Vec<serde_json::Value>,
+        }
+        Ok(self
+            .call::<Listed>("phone_hub.team_list", json!({}))
+            .await?
+            .organizations)
+    }
+
+    /// This hub's certificate fingerprint, which the organizations it hosts
+    /// name it by. None while it has no identity.
+    pub async fn fingerprint(&self) -> Result<Option<String>, BackendHubError> {
+        Ok(self.identities().await?.current)
+    }
+
+    /// This hub's identity now, and those Start over set aside in its home.
+    /// A backend from before it kept them gives none.
+    pub async fn identities(
+        &self,
+    ) -> Result<crate::team::commands::HubIdentities, BackendHubError> {
+        let status: serde_json::Value = self.call("phone_hub.status", json!({})).await?;
+        Ok(identities_of(&status))
+    }
+
+    /// A team operation of the hub's (`phone_hub.team_*`), as the hub answers
+    /// it: the answer, or the core's refusal inside it.
+    pub async fn team(
+        &self,
+        operation: &'static str,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value, BackendHubError> {
+        self.call(operation, request).await
+    }
+
     /// The paired phones. A home without an identity has none.
     pub async fn devices(&self) -> Result<Vec<PairedDevice>, BackendHubError> {
         match self.call::<Devices>("phone_hub.devices", json!({})).await {
@@ -256,6 +367,28 @@ impl<R: PhoneHubRequests> BackendHub<R> {
             Err(error) if error.code() != Some(IDENTITY_ABSENT) => Err(error),
             _ => Ok(()),
         }
+    }
+}
+
+/// The identities a hub's status names: its fingerprint, and the
+/// fingerprints it set aside, each kept only as text.
+pub(crate) fn identities_of(status: &serde_json::Value) -> crate::team::commands::HubIdentities {
+    crate::team::commands::HubIdentities {
+        current: status
+            .get("fingerprint")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        retired: status
+            .get("retiredFingerprints")
+            .and_then(serde_json::Value::as_array)
+            .map(|retired| {
+                retired
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -332,6 +465,26 @@ mod tests {
 
     fn hub(script: &ScriptedBackend) -> BackendHub<&ScriptedBackend> {
         BackendHub::new(script, "stable".to_string())
+    }
+
+    /// A hub's identities as its status names them; a backend from before it
+    /// kept those it set aside has none, which proves nothing.
+    #[test]
+    fn a_hub_s_identities_come_from_its_status() {
+        use crate::team::commands::HubIdentities;
+        let told = json!({
+            "fingerprint": "SHA256:now",
+            "retiredFingerprints": ["SHA256:before", 7, null],
+        });
+        assert_eq!(
+            identities_of(&told),
+            HubIdentities {
+                current: Some("SHA256:now".into()),
+                retired: vec!["SHA256:before".into()],
+            }
+        );
+        let older = json!({ "fingerprint": null, "home": "absent" });
+        assert_eq!(identities_of(&older), HubIdentities::default());
     }
 
     #[tokio::test]

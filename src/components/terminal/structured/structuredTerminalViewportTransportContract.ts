@@ -28,7 +28,7 @@ import type { StructuredTerminalRecoveryAdmission } from "@/lib/terminal/structu
 import type { TerminalAttachTimingEvent } from "@/lib/terminal/terminalAttachPerformance";
 import type { HmuxPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import type { TerminalReplicaTiming } from "@/lib/terminal/terminalDeliveryTimingFacts";
-import type { HmuxPaneHealthState } from "@/lib/terminal/terminalHealth";
+import type { HmuxPaneConnectionState } from "@/lib/terminal/terminalHealth";
 
 export interface ViewportIntentInputFence {
 	readonly schemaMinor: number;
@@ -186,7 +186,7 @@ export interface UseStructuredTerminalViewportTransportOptions {
 		receipt: StructuredTerminalViewportFrameReceipt,
 	) => void;
 	readonly onPaneConnectionState?: (
-		state: Extract<HmuxPaneHealthState, "connecting" | "recovering" | "error">,
+		state: HmuxPaneConnectionState,
 		reason?: string,
 	) => void;
 	readonly onExit?: (receipt: HmuxSessionExitReceipt) => void;

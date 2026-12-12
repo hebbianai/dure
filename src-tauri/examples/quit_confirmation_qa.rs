@@ -1,7 +1,8 @@
 //! Native Quit smoke fixture: the production menu/confirmation/exit adapter,
 //! without Dure services, agent sessions, or the user's WebView storage.
 //! Build with `cargo build --example quit_confirmation_qa`. Pass an existing
-//! mktemp directory named dure-quit-native-*; optionally `--without-windows`.
+//! mktemp directory named dure-quit-native-*; optionally `--without-windows`,
+//! and `--background` to never take the desktop focus.
 //! Write `quit` to stdin to exercise Command-Q inside this process only. Never
 //! use global keyboard injection: a frontmost-PID check cannot scope OS shortcuts.
 
@@ -50,7 +51,7 @@ fn main() {
             });
         }
     }
-    let app = tauri::Builder::default()
+    let mut app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(durable_window_exit::NativeQuitState::default())
         .menu(durable_window_exit::macos_menu)
@@ -58,6 +59,11 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             durable_window_exit::set_app_quit_confirmation_copy,
         ])
+        .setup(|_| {
+            let main = objc2::MainThreadMarker::new().expect("setup runs on the main thread");
+            durable_window_exit::quit_request::observe(main)?;
+            Ok(())
+        })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
                 println!("qa_close_requested label={}", window.label());
@@ -65,6 +71,9 @@ fn main() {
         })
         .build(context)
         .unwrap();
+    if std::env::args().any(|arg| arg == "--background") {
+        app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+    }
     let handle = app.handle().clone();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
@@ -82,7 +91,9 @@ fn main() {
                 "qa_ready pid={} windows={}",
                 std::process::id(), app.webview_windows().len()
             ),
-            tauri::RunEvent::Exit => println!("qa_exit"),
+            tauri::RunEvent::Exit => println!(
+                "qa_exit {}", serde_json::to_string(&exit.exit_cause()).unwrap()
+            ),
             _ => {}
         }
         exit.handle(app, event);

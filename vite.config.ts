@@ -18,6 +18,7 @@ import {
   DEV_LAUNCH_SUPERVISOR_SCHEMA_VERSION,
   parseDevLaunchFrontendReady,
 } from "./scripts/lib/dev-launch-contract.mjs";
+import { createContentSecurityPolicyPlugin } from "./scripts/lib/vite-content-security-policy.mjs";
 import { createCoordinatedDeployHmrPlugin } from "./scripts/lib/vite-coordinated-deploy-hmr.mjs";
 import { requireCurrentNodeDependencyInstall } from "./scripts/node-dependency-preflight.mjs";
 import { resolveQaLogPath } from "./scripts/qa/lib/qa-log-receipt.mjs";
@@ -141,10 +142,16 @@ function frontendChunk(id: string): string | undefined {
 
 // dev-only: the app posts runtime logs/errors here so they can be inspected
 // outside the webview (see src/qa.ts)
+function appendQaLog(text: string) {
+  fs.appendFileSync(
+    resolveQaLogPath({ worktreeRoot: __dirname }),
+    `[${new Date().toISOString()}] ${text}\n`,
+  );
+}
+
 const qaLog = (): Plugin => ({
   name: "qa-log",
   configureServer(server) {
-    const logPath = resolveQaLogPath({ worktreeRoot: __dirname });
     server.middlewares.use("/__qa_flag", (_req, res) => {
       const stateRoot = process.env.DURE_QA_STATE_ROOT?.trim();
       const candidates = [
@@ -171,10 +178,7 @@ const qaLog = (): Plugin => ({
       let body = "";
       req.on("data", (c) => (body += c));
       req.on("end", () => {
-        fs.appendFileSync(
-          logPath,
-          `[${new Date().toISOString()}] ${body}\n`,
-        );
+        appendQaLog(body);
         res.end("ok");
       });
     });
@@ -242,6 +246,13 @@ export default defineConfig(async ({ command }) => ({
     ),
     tailwindcss(),
     qaLog(),
+    // `tauri dev` loads pages from this server, so it sends the desktop
+    // policy that Tauri sends with bundled pages (src-tauri/tauri.conf.json).
+    createContentSecurityPolicyPlugin({
+      tauriConfigPath: path.resolve(__dirname, "src-tauri/tauri.conf.json"),
+      connectVariables: ["VITE_DURE_FEEDBACK_ENDPOINT", "VITE_DURE_BROWSER_QA_CHANNEL"],
+      report: appendQaLog,
+    }) as Plugin,
     ...devFrontendAuthority(),
     createCoordinatedDeployHmrPlugin({
       pathname: devDeployLockPath(),

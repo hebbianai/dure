@@ -7,6 +7,7 @@ import { sourceControl } from "./ja/sourceControl";
 import { terminal } from "./ja/terminal";
 import { workspace } from "./ja/workspace";
 import { work } from "./ja/work";
+import { team } from "./ja/team";
 import { agents } from "./ja/agents";
 import { sessions } from "./ja/sessions";
 import { plugins } from "./ja/plugins";
@@ -40,6 +41,7 @@ export const ja: Record<string, string> = {
 	...terminal,
 	...workspace,
 	...work,
+	...team,
 	...agents,
 	...sessions,
 	...plugins,
