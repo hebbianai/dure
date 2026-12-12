@@ -40,6 +40,8 @@ export interface ProviderConversationTranscriptV1 {
     text: string;
     /** What the person attached to their message; absent when nothing. */
     attachments?: ProviderTranscriptAttachmentV1[];
+    /** What wrote a user message the person did not; absent for theirs. */
+    origin?: InboxWakeOriginV1;
   }>;
 }
 
@@ -79,6 +81,16 @@ export type NativeAgentTranscriptSourceResolution =
   | NativeAgentTranscriptSource
   | { kind: "remote" | "identity_unavailable" | "unsupported" };
 
+/** Dure's own prompt telling the agent to read its inbox, which the provider
+ * records as the user's message. */
+export interface InboxWakeOriginV1 {
+  kind: "inbox_wake";
+  /** The delivery the prompt names, which the backend finds its messages by. */
+  reference: string;
+  /** How many messages it stands for: one, or a digest's whole backlog. */
+  messages: number;
+}
+
 export type AgentTranscriptEntryV1 =
   | {
       id: string;
@@ -88,6 +100,8 @@ export type AgentTranscriptEntryV1 =
       text: string;
       /** A provider transcript's references to what the person attached. */
       attachments?: ProviderTranscriptAttachmentV1[];
+      /** What wrote a user message the person did not; absent for theirs. */
+      origin?: InboxWakeOriginV1;
       /** A person's message its agent received but has not taken up yet
        * (`waitingPrompts`); absent otherwise. */
       held?: true;

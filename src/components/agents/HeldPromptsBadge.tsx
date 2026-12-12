@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { useNowTick } from "@/components/spaces/useNowTick";
 import { Button } from "@/components/ui/button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
-import { useHeldSenderAgentNames } from "@/components/agents/useHeldSenderAgentNames";
+import { useSenderAgentNames } from "@/components/agents/useSenderAgentNames";
 import {
 	type HeldDraft,
 	heldPromptsOf,
@@ -47,7 +47,7 @@ export function HeldPromptsBadge({
 	const [open, setOpen] = useState(false);
 	const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
 	const reviewRequested = useHeldDraftReviewRequested(agentId);
-	const agentName = useHeldSenderAgentNames(held?.senders);
+	const agentName = useSenderAgentNames(held?.senders);
 	useEffect(() => {
 		if (held && reviewRequested && takeHeldDraftReview(agentId)) setOpen(true);
 	}, [held, reviewRequested, agentId]);

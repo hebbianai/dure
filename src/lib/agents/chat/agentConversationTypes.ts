@@ -97,6 +97,15 @@ export type AgentTimelineItemBodyV1 =
 	  }
 	| { type: "goal_continuation"; objective: string; goalRevision: number }
 	| {
+			/** Dure's own prompt telling a terminal agent to read its inbox. The
+			 * client holds it: it comes from the provider transcript the rows
+			 * were read from, and who wrote what from the agent's backend. */
+			type: "inbox_wake";
+			agentId: string;
+			reference: string;
+			messages: number;
+	  }
+	| {
 			type: "queued_input";
 			state: AgentQueuedTurnStateV1;
 			/** The queued text, where the client holds it: a terminal agent's

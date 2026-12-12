@@ -10,6 +10,7 @@ import type {
 	DureRequestFailureV1,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import type { InboxWakeReceiptV1 } from "@/lib/ipc/inboxWakeReceipt";
 
 export type OrchestrationSessionGenerationV1 = ExactHmuxManagedSessionV1;
 
@@ -317,4 +318,9 @@ export interface DureOrchestrationTransport {
 		routeAuthority: DureBackendRouteAuthorityV1,
 		request: AnswerExactSessionDecisionRequestV1,
 	): Promise<OrchestrationCall<AnswerDecisionReceiptV1>>;
+	/** What an agent's inbox wake told it about. */
+	inspectWake(
+		routeAuthority: DureBackendRouteAuthorityV1,
+		reference: string,
+	): Promise<OrchestrationCall<InboxWakeReceiptV1>>;
 }
