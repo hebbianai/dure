@@ -276,7 +276,7 @@ impl Destination {
     /// it no address and no proxy, as it gives one that was removed.
     #[must_use]
     pub fn is_own_name(&self, alias: &str) -> bool {
-        self.proxy.is_none() && self.configured.host.eq_ignore_ascii_case(alias)
+        self.arrival().is_own_name(alias)
     }
 
     /// Refuses an alias the configuration no longer defines, for a Host saved
@@ -284,13 +284,7 @@ impl Destination {
     /// a host name, and whoever answers to it would be offered the Host's
     /// credentials.
     pub fn require_defined(&self, alias: &str, saved_host: &str) -> Result<(), SshTransportError> {
-        if self.is_own_name(alias) && !saved_host.eq_ignore_ascii_case(alias) {
-            return Err(SshTransportError::AliasLost {
-                alias: alias.to_string(),
-                saved_host: saved_host.to_string(),
-            });
-        }
-        Ok(())
+        self.arrival().require_defined(alias, saved_host)
     }
 
     /// Whether the configuration leads to the address and account `saved`
@@ -311,6 +305,7 @@ impl Destination {
             user: &self.user,
             configured: &self.configured,
             known_as: &self.known_as,
+            proxied: self.proxy.is_some(),
         }
     }
 
@@ -369,9 +364,25 @@ struct Arrival<'a> {
     user: &'a str,
     configured: &'a SshEndpoint,
     known_as: &'a str,
+    /// Whether the route goes through a `ProxyJump` or `ProxyCommand`.
+    proxied: bool,
 }
 
 impl Arrival<'_> {
+    fn is_own_name(self, alias: &str) -> bool {
+        !self.proxied && self.configured.host.eq_ignore_ascii_case(alias)
+    }
+
+    fn require_defined(self, alias: &str, saved_host: &str) -> Result<(), SshTransportError> {
+        if self.is_own_name(alias) && !saved_host.eq_ignore_ascii_case(alias) {
+            return Err(SshTransportError::AliasLost {
+                alias: alias.to_string(),
+                saved_host: saved_host.to_string(),
+            });
+        }
+        Ok(())
+    }
+
     fn is_where_saved(self, saved: SavedHost<'_>) -> bool {
         self.is_at_saved_address(saved) && self.known_as == saved.name()
     }

@@ -153,6 +153,7 @@ pub struct PrintedConfig {
     configured: SshEndpoint,
     known_as: String,
     canonicalizes: bool,
+    proxied: bool,
 }
 
 impl PrintedConfig {
@@ -167,6 +168,7 @@ impl PrintedConfig {
                 port: resolution.port,
             },
             canonicalizes: resolution.canonicalizes,
+            proxied: resolution.proxy.is_some(),
         })
     }
 
@@ -192,10 +194,28 @@ impl PrintedConfig {
         &self.configured.host
     }
 
+    /// The known_hosts name OpenSSH checks the machine's key under.
+    #[must_use]
+    pub fn known_as(&self) -> &str {
+        &self.known_as
+    }
+
+    /// [`Destination::require_defined`], for this command.
+    pub fn require_defined(&self, alias: &str, saved_host: &str) -> Result<(), SshTransportError> {
+        self.arrival().require_defined(alias, saved_host)
+    }
+
     /// [`Destination::is_where_saved`], for this command.
     #[must_use]
     pub fn is_where_saved(&self, saved: SavedHost<'_>) -> bool {
         self.arrival().is_where_saved(saved)
+    }
+
+    /// Whether this command logs in at the account and address `saved` names,
+    /// whatever the machine there is known as.
+    #[must_use]
+    pub fn is_at_saved_address(&self, saved: SavedHost<'_>) -> bool {
+        self.arrival().is_at_saved_address(saved)
     }
 
     /// [`Destination::moved`], for this command.
@@ -209,6 +229,7 @@ impl PrintedConfig {
             user: &self.user,
             configured: &self.configured,
             known_as: &self.known_as,
+            proxied: self.proxied,
         }
     }
 }

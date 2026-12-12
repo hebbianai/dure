@@ -58,21 +58,46 @@ fn an_alias_that_leads_anywhere_else_is_refused_with_both_addresses() {
             "user root\nhostname db.example\nport 2222\n",
             "root at db.example, port 2222",
         ),
-        // What OpenSSH answers once the SSH config no longer has the alias.
-        (
-            "user dev\nhostname db-via-bastion\nport 2222\n",
-            "dev at db-via-bastion, port 2222",
-        ),
     ] {
         let (_directory, ssh) = printing(config);
         let refusal = check(&ssh, &alias()).unwrap_err();
         assert!(
             refusal.contains(&format!(
-                "now leads to {now}, but this Host was saved as dev at db.example, port 2222"
-            )) && refusal.contains("Nothing was installed"),
+                "now leads to {now}, but this Host was saved as dev at db.example, port 2222. \
+                 Edit the Host"
+            )) && refusal.contains("pairing needs the alias to lead there again")
+                && refusal.contains("Nothing was installed"),
             "{refusal}"
         );
     }
+}
+
+#[test]
+fn an_alias_the_ssh_config_no_longer_has_is_refused_as_lost() {
+    // OpenSSH then takes the alias itself for the host name.
+    let (_directory, ssh) = printing("user dev\nhostname db-via-bastion\nport 2222\n");
+    let refusal = check(&ssh, &alias()).unwrap_err();
+    assert!(
+        refusal
+            .contains("The SSH config no longer has an address for \u{201c}db-via-bastion\u{201d}")
+            && refusal.contains("Nothing was installed"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn a_moved_alias_is_refused_also_when_the_saved_address_cannot_be_looked_up() {
+    let (_directory, ssh) = wrapper(
+        r#"case " $* " in
+  *" -F none "*) echo 'ssh: unreadable' >&2; exit 255 ;;
+  *) printf 'user dev\nhostname 10.0.0.9\nport 2222\n' ;;
+esac"#,
+    );
+    let refusal = check(&ssh, &alias()).unwrap_err();
+    assert!(
+        refusal.contains("now leads to dev at 10.0.0.9, port 2222"),
+        "{refusal}"
+    );
 }
 
 #[test]
@@ -91,20 +116,28 @@ fn the_same_address_under_another_known_hosts_name_is_another_machine() {
             && refusal.contains("saved as dev at db.example, port 2222, known as db-a"),
         "{refusal}"
     );
-    // A Host saved before its name was is known by its address, until it is
-    // saved again.
+    // A Host saved before its name was is checked under its address's name.
+    // Editing it records no name, so the refusal says what does.
     let refusal = check(&ssh, &saved_as(None)).unwrap_err();
-    assert!(refusal.contains("known as [db.example]:2222"), "{refusal}");
+    assert!(
+        refusal.contains(
+            "OpenSSH knows the machine \u{201c}db-via-bastion\u{201d} leads to as db-b, and \
+             this Host was saved before Dure recorded that name"
+        ) && refusal.contains("Import \u{201c}db-via-bastion\u{201d} again from ~/.ssh/config"),
+        "{refusal}"
+    );
 }
 
 #[test]
 fn the_name_the_config_gives_is_compared_before_a_search_list_completes_it() {
+    // Dialled by its coordinates (`-F none`), the Host's name is not completed.
     let (_directory, ssh) = wrapper(
         r#"case " $* " in
-  *" CanonicalizeHostname=no "*) name=DB.Example ;;
-  *) name=db.example.corp.internal ;;
+  *" -F none "*) name=db.example completes=false ;;
+  *" CanonicalizeHostname=no "*) name=DB.Example completes=true ;;
+  *) name=db.example.corp.internal completes=true ;;
 esac
-printf 'user dev\nhostname %s\nport 2222\ncanonicalizehostname true\n' "$name""#,
+printf 'user dev\nhostname %s\nport 2222\ncanonicalizehostname %s\n' "$name" "$completes""#,
     );
     // OpenSSH files the key under the completed name.
     let saved = InventoryHost {

@@ -112,8 +112,9 @@ impl SystemSsh {
     /// blocks resolve as they will for it. The answer is compared as the
     /// desktop compares its own connections: account, address, port and the
     /// known_hosts name of the machine there ([`PrintedConfig::is_where_saved`]).
-    /// A Host with explicit coordinates is dialled as saved, without the SSH
-    /// config.
+    /// A Host saved without a name is checked under its address's name, as
+    /// the desktop checks it. A Host with explicit coordinates is dialled as
+    /// saved, without the SSH config.
     pub(crate) fn require_saved_destination(
         &self,
         host: &InventoryHost,
@@ -150,26 +151,23 @@ impl SystemSsh {
         }
         // OpenSSH writes an address literal in its standard form
         // (`2001:db8::5`, `127.0.0.1`), and a Host imported before the app
-        // saved what `ssh -G` prints keeps the form its config gave.
-        let written = SshEndpoint {
-            host: self
-                .saved_as_openssh_writes_it(host, remote_arguments, deadline)?
-                .host_name()
-                .to_owned(),
-            port: host.port,
-        };
-        if written.host != endpoint.host
-            && printed.is_where_saved(SavedHost {
-                endpoint: &written,
-                ..saved
+        // saved what `ssh -G` prints keeps the form its config gave. Without
+        // that answer the Host is refused as it was saved.
+        let written = self
+            .saved_as_openssh_writes_it(host, remote_arguments, deadline)
+            .ok()
+            .map(|written| SshEndpoint {
+                host: written.host_name().to_owned(),
+                port: host.port,
             })
-        {
+            .filter(|written| written.host != endpoint.host);
+        let as_written = written
+            .as_ref()
+            .map(|endpoint| SavedHost { endpoint, ..saved });
+        if as_written.is_some_and(|as_written| printed.is_where_saved(as_written)) {
             return Ok(());
         }
-        Err(format!(
-            "{}. Nothing was installed, because the phone is given the saved address",
-            printed.moved(alias, saved)
-        ))
+        Err(refusal(alias, &printed, saved, as_written))
     }
 
     /// What `ssh -G` prints for the saved coordinates dialled directly, as
@@ -217,7 +215,10 @@ impl SystemSsh {
             Ok(status) => status,
             Err(error) => {
                 let _ = readers.finish(deadline);
-                return Err(format!("ssh -G for {} failed: {error}", host.name));
+                return Err(format!(
+                    "OpenSSH could not say where it would connect for {}: {error}",
+                    host.name
+                ));
             }
         };
         let output = readers.finish(deadline)?;
@@ -548,6 +549,41 @@ fn join_output(
         return Err(format!("ssh {stream} exceeded the pairing output limit"));
     }
     Ok(String::from_utf8_lossy(&output.bytes).into_owned())
+}
+
+/// Why a Host whose SSH config alias leads elsewhere is not paired, and what
+/// lets it pair. `as_written` is `saved` with its address as OpenSSH writes it.
+fn refusal(
+    alias: &str,
+    printed: &PrintedConfig,
+    saved: SavedHost<'_>,
+    as_written: Option<SavedHost<'_>>,
+) -> String {
+    const NOTHING_INSTALLED: &str =
+        "Nothing was installed, because the phone is given the saved address";
+    if let Err(lost) = printed.require_defined(alias, &saved.endpoint.host) {
+        return format!("{lost}. {NOTHING_INSTALLED}");
+    }
+    let at_saved_address = printed.is_at_saved_address(saved)
+        || as_written.is_some_and(|as_written| printed.is_at_saved_address(as_written));
+    if saved.known_as.is_none() && at_saved_address {
+        // Only the name differs from the one a Host saved without a name is
+        // checked under. Editing such a Host records none; importing the alias
+        // again makes it follow the alias, with the name.
+        return format!(
+            "OpenSSH knows the machine \u{201c}{alias}\u{201d} leads to as {}, and this Host \
+             was saved before Dure recorded that name. {NOTHING_INSTALLED}. Import \
+             \u{201c}{alias}\u{201d} again from ~/.ssh/config to record it, then pair again",
+            printed.known_as()
+        );
+    }
+    // The desktop keeps the saved address where the alias leads to another
+    // address of the same machine, and then saving changes nothing.
+    format!(
+        "{}. If the Host still shows the saved address after that, pairing needs the alias \
+         to lead there again. {NOTHING_INSTALLED}",
+        printed.moved(alias, saved)
+    )
 }
 
 fn wait_until(child: &mut Child, deadline: Instant) -> Result<ExitStatus, String> {
