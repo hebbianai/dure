@@ -72,7 +72,7 @@ pub(super) fn serve(
         HubRequest::UpdatePushSubscriptionV1 { subscription } => write_frame(
             &mut tls,
             frame::encode(
-                &push::answer_subscription(registry, hub.push, &device.token, subscription),
+                &push::answer_subscription(registry, hub.push, device, subscription),
                 dure_hub_protocol::push::MAX_RESULT_BYTES,
             ),
             "the push subscription result",

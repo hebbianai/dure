@@ -1,6 +1,7 @@
 // A conversation's members as its member list shows them: people, then
 // agents as a tree under their managers (#1286 design v2, 9.1 and 9.8).
 import type {
+	ConversationId,
 	PrincipalId,
 	TeamAgent,
 	TeamAgentLiveState,
@@ -71,6 +72,18 @@ export function memberTree(
 		return mine || ownerName(a).localeCompare(ownerName(b));
 	});
 	return { people, agents: roots };
+}
+
+/** How many of a conversation's members its list shows, and whether it
+ * has more than it shows: the host has more to list than its page, or
+ * lists someone this app can't name. */
+export function membersShown(
+	snapshot: Pick<TeamChannelsSnapshot, "directory" | "members" | "moreMembers">,
+	conversation: ConversationId,
+): { count: number; more: boolean } {
+	const ids = new Set(snapshot.members.get(conversation) ?? []);
+	const count = [...ids].filter((id) => snapshot.directory.has(id)).length;
+	return { count, more: count < ids.size || (snapshot.moreMembers?.has(conversation) ?? false) };
 }
 
 /** Whether hanging `node` under `manager` would make the tree a ring. */

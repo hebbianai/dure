@@ -1995,6 +1995,27 @@ mod tests {
     }
 
     #[test]
+    fn backend_release_is_refused_without_contact_for_a_backend_older_than_the_report() {
+        let capability = operation_capability("backend.release").unwrap();
+        assert_eq!(capability, "backend.release.v1");
+        // A profile records its backend's capabilities when it is added, so a
+        // backend from before the release report declares none for it.
+        let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let error = required_capabilities(&selected, capability).unwrap_err();
+        assert_eq!(error.code, "backend_transport_capability_missing");
+        assert_eq!(error.details, Some(json!({ "capability": capability })));
+
+        selected.profile.expected.capabilities.push(capability.into());
+        assert_eq!(
+            required_capabilities(&selected, capability).unwrap(),
+            vec![capability, PERSISTENT_CAPABILITY]
+        );
+    }
+
+    #[test]
     fn checkpoint_binding_uses_its_exact_negotiated_capability() {
         assert_eq!(
             operation_capability("agent_checkpoint.binding.ensure"),

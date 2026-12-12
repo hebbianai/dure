@@ -176,6 +176,11 @@ if (import.meta.env.DEV) {
 			probe.runAgentStatusMarksProbe(),
 		);
 	}
+	if (qaParams.has("qaBackendReleaseChip")) {
+		void import("./qa/backendReleaseChip").then((probe) =>
+			probe.runBackendReleaseChipProbe(),
+		);
+	}
 	if (qaParams.has("qaHeldPromptsWait")) {
 		void import("./qa/heldPromptsWait").then((probe) =>
 			probe.runHeldPromptsWaitProbe(),
