@@ -28,7 +28,7 @@ pub(crate) fn show(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let session = resolve_exact_session(catalog, &args.session_id, args.workspace)?;
     print_inspection(
-        &inspect_local_session(catalog, session.descriptor().clone()),
+        &inspect_local_session(catalog, session.exact_descriptor()),
         json,
     )
 }

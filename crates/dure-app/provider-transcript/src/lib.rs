@@ -15,6 +15,8 @@ use std::{
 mod accounts;
 mod backend_page;
 mod claude_local_command;
+mod claude_pasted_content;
+mod claude_project;
 #[cfg(feature = "hub")]
 pub mod hub;
 mod image_size;
@@ -27,6 +29,8 @@ pub use accounts::{
 };
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
 use claude_local_command::{ClaudeLocalCommand, claude_local_command};
+use claude_pasted_content::claude_pasted_text;
+pub use claude_project::claude_project_key;
 pub use images::{
     MAX_MESSAGE_IMAGES, MAX_RECORD_IMAGE_BYTES, MAX_TRANSCRIPT_IMAGE_BYTES,
     ProviderTranscriptAttachment, TranscriptImage, TranscriptImageReference,
@@ -229,6 +233,7 @@ fn claude_steered_message(value: &Value) -> Option<String> {
         .get("prompt")
         .and_then(text_content)
         .filter(|text| !claude_context_injection(text))
+        .map(claude_pasted_text)
 }
 
 pub fn claude_turn(value: &Value) -> Option<(ConversationTurnRole, String)> {
@@ -252,7 +257,8 @@ pub fn claude_turn(value: &Value) -> Option<(ConversationTurnRole, String)> {
         Some(ClaudeLocalCommand::Input(line)) => Some((role, line)),
         // What it printed, Claude Code wrote, like the records above.
         Some(ClaudeLocalCommand::Output) => None,
-        None => Some((role, text)),
+        // What the person sent, as they sent it, a paste included.
+        None => Some((role, claude_pasted_text(text))),
     }
 }
 

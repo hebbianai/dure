@@ -33,9 +33,13 @@ pub(crate) fn claude_settings(script_path: &Path) -> Value {
     crate::managed_hook_rendering::claude_settings(&script_path.to_string_lossy())
 }
 
+/// Publish Claude's managed settings and hook. The hook hands each event to
+/// the state-report broker of `hmux_runtime`, the runtime this app validated,
+/// whether or not the app runs (#1277).
 pub(crate) fn publish_claude_settings(
     control_dir: &Path,
     resource_dir: &Path,
+    hmux_runtime: &Path,
 ) -> std::io::Result<()> {
     #[cfg(unix)]
     let script_contents = {
@@ -48,31 +52,38 @@ pub(crate) fn publish_claude_settings(
             resource_dir,
         )
         .map_err(std::io::Error::other)?;
-        native_hook_shim(&runtime)?
+        native_hook_shim(&runtime, hmux_runtime)?
     };
     #[cfg(not(unix))]
     let script_contents = {
         let _ = resource_dir;
-        crate::managed_hook_rendering::MANAGED_PROVIDER_HOOK_SCRIPT.to_vec()
+        super::render_managed_provider_hook_script(hmux_runtime)?
     };
     publish_claude_settings_from(control_dir, script_contents)
 }
 
+/// The hook Claude runs: the control-plane companion `runtime`, told which
+/// `hmux-runtime` broker decides its events. The runtime goes in its own line
+/// so the `exec` line stays the one readers of this file match.
 #[cfg(unix)]
-pub(super) fn native_hook_shim(runtime: &Path) -> std::io::Result<Vec<u8>> {
-    if !runtime.is_absolute() {
-        return Err(std::io::Error::other(
-            "managed Claude native runtime must be absolute",
-        ));
-    }
-    let runtime = runtime
-        .to_str()
-        .ok_or_else(|| std::io::Error::other("managed Claude native runtime path must be UTF-8"))?;
+pub(super) fn native_hook_shim(runtime: &Path, hmux_runtime: &Path) -> std::io::Result<Vec<u8>> {
+    let runtime = absolute_utf8(runtime, "managed Claude native runtime")?;
+    let hmux_runtime = absolute_utf8(hmux_runtime, "managed Claude Hmux runtime")?;
     Ok(format!(
-        "#!/bin/sh\nexec {} managed-claude-hook\n",
+        "#!/bin/sh\nexport DURE_HMUX_RUNTIME_EXECUTABLE={}\nexec {} managed-claude-hook\n",
+        crate::shell_words::quote(hmux_runtime),
         crate::shell_words::quote(runtime)
     )
     .into_bytes())
+}
+
+#[cfg(unix)]
+fn absolute_utf8<'a>(path: &'a Path, label: &str) -> std::io::Result<&'a str> {
+    if !path.is_absolute() {
+        return Err(std::io::Error::other(format!("{label} must be absolute")));
+    }
+    path.to_str()
+        .ok_or_else(|| std::io::Error::other(format!("{label} path must be UTF-8")))
 }
 
 pub(super) fn publish_claude_settings_from(
@@ -166,7 +177,9 @@ mod tests {
                 std::fs::create_dir_all(&directory).unwrap();
                 std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
                     .unwrap();
-                let script_contents = native_hook_shim(Path::new(runtime)).unwrap();
+                let script_contents =
+                    native_hook_shim(Path::new(runtime), Path::new("/fixture/bin/hmux-runtime"))
+                        .unwrap();
                 publish_claude_settings_from(&directory, script_contents.clone()).unwrap();
                 let path = claude_settings_path(&directory);
                 // Each app keeps its own receipt; avoid reading another test's
@@ -208,14 +221,21 @@ mod tests {
         assert!(invalidated.is_empty(), "{}", invalidated.join("\n"));
     }
 
+    /// The shim runs the exact companion with no `PATH`, and names the Hmux
+    /// runtime whose broker decides the event (#1277).
     #[test]
     fn native_shim_executes_the_exact_companion_with_an_empty_path() {
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("runtime with 'quotes");
-        std::fs::write(&executable, b"#!/bin/sh\n/usr/bin/printf '%s' \"$1\"\n").unwrap();
+        std::fs::write(
+            &executable,
+            b"#!/bin/sh\n/usr/bin/printf '%s %s' \"$1\" \"$DURE_HMUX_RUNTIME_EXECUTABLE\"\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let hmux_runtime = root.path().join("hmux runtime's");
         let shim = root.path().join("hook.sh");
-        std::fs::write(&shim, native_hook_shim(&executable).unwrap()).unwrap();
+        std::fs::write(&shim, native_hook_shim(&executable, &hmux_runtime).unwrap()).unwrap();
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
         let output = std::process::Command::new(shim)
             .env_clear()
@@ -224,8 +244,12 @@ mod tests {
             .output()
             .unwrap();
         assert!(output.status.success());
-        assert_eq!(output.stdout, b"managed-claude-hook");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("managed-claude-hook {}", hmux_runtime.display())
+        );
         assert!(output.stderr.is_empty());
-        assert!(native_hook_shim(Path::new("relative/runtime")).is_err());
+        assert!(native_hook_shim(Path::new("relative/runtime"), &hmux_runtime).is_err());
+        assert!(native_hook_shim(&executable, Path::new("relative/hmux-runtime")).is_err());
     }
 }

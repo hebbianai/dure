@@ -1,3 +1,4 @@
+import { hasPositiveAgentRuntimeObservation } from "@/lib/agents/agentRuntimeLiveness";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import type { Agent } from "@/types";
 
@@ -35,4 +36,23 @@ export function conversationRegistrationPeers(
 			managedConversationId(candidate) === conversationId
 		);
 	});
+}
+
+type RuntimeObservations = Omit<
+	Parameters<typeof hasPositiveAgentRuntimeObservation>[0],
+	"agent"
+>;
+
+/** The registration peers observed running. An Agent that exited, was closed
+ * or has not been observed since a reload only remembers the conversation:
+ * nothing else is writing it, so there is nothing to review. */
+export function runningConversationPeers(
+	peers: readonly Agent[],
+	observations: RuntimeObservations,
+): readonly Agent[] {
+	return peers.filter(
+		(agent) =>
+			observations.agentActivity[agent.id] !== "exited" &&
+			hasPositiveAgentRuntimeObservation({ agent, ...observations }),
+	);
 }

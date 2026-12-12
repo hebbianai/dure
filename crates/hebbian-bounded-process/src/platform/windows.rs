@@ -20,8 +20,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
     UpdateProcThreadAttribute, WaitForSingleObject,
@@ -91,6 +91,11 @@ fn spawn_suspended(specification: &CommandSpec) -> Result<SpawnedProcess, Comman
     let environment = environment_block
         .as_ref()
         .map_or(null(), |block| block.as_ptr().cast::<c_void>());
+    let priority = if specification.runs_in_background() {
+        BELOW_NORMAL_PRIORITY_CLASS
+    } else {
+        0
+    };
     let mut process_information = PROCESS_INFORMATION::default();
     let created = unsafe {
         CreateProcessW(
@@ -102,7 +107,8 @@ fn spawn_suspended(specification: &CommandSpec) -> Result<SpawnedProcess, Comman
             CREATE_SUSPENDED
                 | CREATE_NO_WINDOW
                 | CREATE_UNICODE_ENVIRONMENT
-                | EXTENDED_STARTUPINFO_PRESENT,
+                | EXTENDED_STARTUPINFO_PRESENT
+                | priority,
             environment,
             current_directory
                 .as_ref()

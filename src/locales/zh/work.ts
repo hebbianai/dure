@@ -29,4 +29,13 @@ export const work: Record<string, string> = {
 	"work.conversation.label": "对话",
 	"work.conversation.none": "这里没有可显示的对话记录。",
 	"work.conversation.ended": "此会话已结束",
+	"work.backgroundWork.failed": "{n} 个失败",
+	"work.backgroundWork.stopped": "{n} 个已停止",
+	"work.backgroundWork.done": "{n} 个完成",
+	"work.backgroundWork.activeAgo": "{age}有活动",
+	"work.backgroundWork.runningFor": "已运行 {elapsed}",
+	"work.backgroundWork.doneAgo": "{age}完成",
+	"work.backgroundWork.failedAgo": "{age}失败",
+	"work.backgroundWork.stoppedAgo": "{age}停止",
+	"work.backgroundWork.readOnly": "只读。需要查看和引导的并行工作，请让代理用 dure run 启动。",
 };

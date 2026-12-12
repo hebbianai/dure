@@ -25,7 +25,7 @@ impl InspectEventsRequest {
         &self.0.authority
     }
 
-    pub(crate) fn as_read_request(&self) -> &ReadEventsRequest {
+    pub fn as_read_request(&self) -> &ReadEventsRequest {
         &self.0
     }
 }

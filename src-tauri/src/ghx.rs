@@ -11,6 +11,7 @@
 
 #[cfg(unix)]
 use crate::provider_preflight::{resolve_login_command_environment, LoginCommandEnvironmentError};
+use dure_source_control::forge::NON_INTERACTIVE_ENVIRONMENT;
 #[cfg(unix)]
 use hmux_client::TerminalEnvironment;
 use serde::Serialize;
@@ -30,24 +31,8 @@ pub struct GhExecOut {
     pub missing: bool,
 }
 
-/// gh가 사람을 기다리지 않게 고정한다.
-///
-/// 대화형 프롬프트 하나가 뜨면 자식이 영원히 멈추고, 그걸 기다리는 UI도 같이
-/// 멈춘다. 페이저도 같은 이유로 끈다 — gh는 TTY가 아니면 대개 끄지만 사용자
-/// 설정(GH_PAGER, core.pager)이 살아 있을 수 있다.
-/// One list for every `gh` the app runs (here and the issue-tracker host),
-/// so a prompt-disabling variable cannot be forgotten by one caller. The
-/// last entry keeps credential prompts from grabbing a terminal as well.
-pub(crate) const NON_INTERACTIVE_ENVIRONMENT: [(&str, &str); 7] = [
-    ("GH_PROMPT_DISABLED", "1"),
-    ("GH_NO_UPDATE_NOTIFIER", "1"),
-    ("GH_PAGER", "cat"),
-    ("PAGER", "cat"),
-    ("NO_COLOR", "1"),
-    ("CLICOLOR", "0"),
-    ("GIT_TERMINAL_PROMPT", "0"),
-];
-
+/// gh가 사람을 기다리지 않게 고정한다. 앱이 띄우는 모든 `gh`가 같은 목록
+/// (`dure_source_control::forge::NON_INTERACTIVE_ENVIRONMENT`)을 쓴다.
 fn non_interactive(command: &mut Command) {
     for (key, value) in NON_INTERACTIVE_ENVIRONMENT {
         command.env(key, value);

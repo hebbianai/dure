@@ -1,5 +1,5 @@
-//! What `git` says about a working tree, in the shapes both of its readers
-//! share.
+//! What `git` and the code host say about a working tree, in the shapes both
+//! of its readers share.
 //!
 //! Two readers answer the phone's source-control screens: the desktop
 //! (`src-tauri/src/diff.rs`) for its own worktrees, and `hmux mobile-gateway`
@@ -8,7 +8,8 @@
 //! gateway's per-tab budget and untracked walk. What they must agree on lives
 //! here once: how git is run ([`GitReader`]: hardened, bounded, owned), the
 //! argv they ask it with, how its answer is parsed, the guard on a revision a
-//! caller supplies, and the limits on what travels. One screen must not render
+//! caller supplies, and the limits on what travels. The same goes for asking
+//! the code host through `gh` ([`forge`]). One screen must not render
 //! differently, or be safer, depending on which side answered.
 //!
 //! Each caller chooses its own [`Budget`]; how a [`ReadFailure`] reaches a
@@ -16,6 +17,7 @@
 //! desktop) stays with the caller too.
 
 mod commits;
+pub mod forge;
 mod numstat;
 mod reader;
 mod revision;

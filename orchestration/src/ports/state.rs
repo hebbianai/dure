@@ -4,6 +4,8 @@ mod inbox;
 mod interaction_progress;
 mod supersede;
 
+pub use event_reads::acknowledgement_key;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -183,7 +185,10 @@ impl StoreState {
                     code: "delivery_event_missing",
                 })?;
             if delivery.receipt.receipt_id
-                != receipt_id(delivery.receipt.event_cursor, &delivery.receipt.participant)?
+                != delivery_receipt_id(
+                    delivery.receipt.event_cursor,
+                    &delivery.receipt.participant,
+                )?
             {
                 return Err(StoreError::Corrupt {
                     code: "delivery_receipt_identity_invalid",
@@ -726,6 +731,11 @@ impl StoreState {
         Ok(receipt)
     }
 
+    /// Reads only the delivery's inbox: the delivery, its Event and that
+    /// Event's Dispatch, the recipient's unacknowledged deliveries on the
+    /// same Dispatch with their Events, and the interactions those Events
+    /// name. An adapter may restore just those rows for it, so a change that
+    /// reads more must widen what adapters restore.
     pub fn transition_delivery_wake(
         &mut self,
         request: TransitionDeliveryWakeRequest,
@@ -1075,7 +1085,7 @@ impl StoreState {
             .ok_or(StoreError::Corrupt {
                 code: "delivery_dispatch_missing",
             })?;
-        let receipt_id = receipt_id(event.cursor, &endpoint.participant)?;
+        let receipt_id = delivery_receipt_id(event.cursor, &endpoint.participant)?;
         if let Some(existing) = self
             .deliveries
             .iter()
@@ -1112,7 +1122,7 @@ impl StoreState {
         wake_capability: Option<CapabilityRef>,
         receipt_ids: &mut std::collections::BTreeSet<DeliveryReceiptId>,
     ) -> Result<DeliveryReceipt, StoreError> {
-        let receipt_id = receipt_id(event.cursor, &participant)?;
+        let receipt_id = delivery_receipt_id(event.cursor, &participant)?;
         if self
             .deliveries
             .iter()
@@ -1227,7 +1237,10 @@ fn valid_store_key(value: &str) -> bool {
     !value.is_empty() && value.len() <= 2_048 && !value.chars().any(char::is_control)
 }
 
-fn receipt_id(
+/// The one delivery of the Event at `cursor` to `participant`: an Event is
+/// delivered at most once to each participant, so a store can find that
+/// delivery by key.
+pub fn delivery_receipt_id(
     cursor: EventCursor,
     participant: &crate::domain::ParticipantRef,
 ) -> Result<DeliveryReceiptId, StoreError> {

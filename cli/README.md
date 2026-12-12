@@ -265,6 +265,25 @@ backend answers, pins its identity and writes an owner-only SSH profile usable a
 `--backend ID`. It installs nothing: with no backend on the host it reports that and
 stops. Run it again to refresh the pin after that backend is upgraded.
 
+On a Linux SSH host (x86_64 or ARM64, 64-bit userland, glibc 2.34 or later),
+`dure backend install ID --host APP_SSH_HOST_ID` sets that backend up first. It
+reads the host without changing it and refuses another system, musl or an older
+glibc, a 32-bit userland, too little free space, or a newer installed release
+(unless `--allow-downgrade`). It then installs this CLI's release there: the
+release's Linux package, checked against the release's recorded digest and Dure's
+release signature, installed in the host user's home without root, and its
+backend activated in the user's login shell, whose environment it keeps. If activation fails, or the backend then running is not that
+build, the host's previous Dure commands are put back. Once the profile is pinned
+it sets up the systemd user service `dure-backend`, which starts the backend when
+the host boots. That needs lingering for the host user, which the install asks for
+without root. It then downloads the Claude chat runtime and lists what is not ready
+yet, from `dure doctor` on the host; if the host will not start its backend at boot,
+that is listed too (`start-at-boot` with `--json`), with the command to run there.
+Setting up or stopping the service leaves a running backend and its agents alone,
+and a service you disable stays disabled. Run the install again after an update to move the host to the
+new release. On the host, `dure backend prepare` downloads the Claude chat runtime
+ahead of the first chat turn.
+
 Add `--register-backend` to make a new local repository usable by `dure run` and
 `dure schedule` in the same command: when the local backend reports the folder as
 unregistered, the CLI runs `projects.register` for it under the same path-derived

@@ -1,0 +1,344 @@
+// What the Channels view reads: an organization's conversations, messages
+// and members as the team host reports them to one person (#1286 design v2,
+// sections 9 to 12). Field names follow the core's serde forms in
+// `crates/dure-app/team` (camelCase), so a client fills these from the wire
+// without renaming. Where the core does not model a thing yet (the
+// directory, milestones, a question's spec) the shape follows the design.
+import type {
+	DecisionAnswerProjection,
+	DecisionResponseProjection,
+} from "@/lib/interactions/interactionProjection";
+import type { Provider } from "@/types";
+
+/** Ids are opaque tokens the core issues; nothing here parses them. */
+export type PrincipalId = string;
+export type OrganizationId = string;
+export type ConversationId = string;
+
+interface TeamOrganization {
+	id: OrganizationId;
+	/** Its name and whether it is the person's own come from the host's
+	 * hello: unknown until then, when the view names it by its id. */
+	name?: string;
+	/** The person's own organization: only they and their agents are in it. */
+	personal?: boolean;
+	/** The actions the host grants the reader on the organization itself,
+	 * such as `conversation.create` and `dm.open`. */
+	granted: readonly string[];
+	/** This app's own record of what it checked there was changed outside
+	 * it: nothing shows as signed until the person resets it. `prompt` says
+	 * whether the system then asks them to confirm it's them, as it does on
+	 * a device whose keys only this app reaches. */
+	memoryBroken?: { prompt: boolean };
+}
+
+/** What an agent's home publishes about it, never stored by the host
+ * (design 9.1). */
+export type TeamAgentLiveState =
+	| "working"
+	| "waiting"
+	| "needs_owner"
+	| "offline";
+
+interface PrincipalCommon {
+	id: PrincipalId;
+	name: string;
+	/** What a mention is written as, without the `@`. */
+	handle: string;
+}
+
+/** A person's role in a workspace, by the log's word for it. */
+export type TeamRole = "member" | "owner" | "viewer";
+
+export interface TeamPerson extends PrincipalCommon {
+	kind: "person";
+	/** As the log this app followed has it. A role this build has no word
+	 * for reads as a member's. */
+	role?: TeamRole;
+}
+
+export interface TeamAgent extends PrincipalCommon {
+	kind: "agent";
+	owner: PrincipalId;
+	/** The agent that manages it, from the one backend-owned manager link
+	 * (design 9.8). A link to another owner's agent carries no authority and
+	 * is shown as outside the tree. */
+	manager?: PrincipalId;
+	provider?: Provider;
+	state?: TeamAgentLiveState;
+	/** Who its owner lets mention it, as the host publishes the owner's
+	 * setting (design 9.6). Owner only for an agent that skips permission
+	 * prompts. */
+	mentionableBy?: "members" | "owner" | "nobody";
+}
+
+export type TeamPrincipal = TeamPerson | TeamAgent;
+
+export interface TeamConversation {
+	id: ConversationId;
+	kind: "channel" | "dm";
+	visibility: "open" | "private";
+	/** A channel's name. A direct conversation has none. */
+	name?: string;
+	/** A direct conversation's two parties. */
+	parties?: readonly [PrincipalId, PrincipalId];
+	lastSeq: number;
+	/** Retention removed every message up to here. */
+	purgedThrough?: number;
+}
+
+/** A conversation as its reader lists it (`host::read::Listed`), with the
+ * actions the host grants the reader there (`Query::Granted`): a client
+ * shows the controls this lists and no others. */
+export interface TeamListedConversation {
+	conversation: TeamConversation;
+	lastReadSeq: number;
+	unread: number;
+	/** Counted up to `MAX_MENTIONS_COUNTED`; that many means "or more". */
+	mentions: number;
+	granted: readonly string[];
+}
+
+export interface TeamReaction {
+	emoji: string;
+	by: readonly PrincipalId[];
+}
+
+export interface TeamAttachment {
+	id: string;
+	name: string;
+	mediaType: string;
+	bytes: number;
+	sha256: string;
+}
+
+/** One agent a message did not reach. `reason` is the core's limit name
+ * (`agent.incoming`, `conversation.agent_run`, ...) or what became of the
+ * delivery (`delivery.refused`, `delivery.expired`). */
+export interface TeamNotDelivered {
+	agent: PrincipalId;
+	reason: string;
+	/** When the reason ends, when a time says so. */
+	untilMs?: number;
+}
+
+/** A message of kind `question` (design 9.5): the one option shape and
+ * answer shape Dure already uses for Decisions. */
+export interface TeamQuestion {
+	response: DecisionResponseProjection;
+	/** Who may answer. By default only the asking agent's owner. */
+	answerers: readonly PrincipalId[] | "members";
+	answer?: {
+		by: PrincipalId;
+		value: DecisionAnswerProjection;
+		atMs: number;
+	};
+}
+
+export interface TeamMessage {
+	id: string;
+	conversation: ConversationId;
+	seq: number;
+	/** The top-level message this one replies to. */
+	threadRoot?: number;
+	author: PrincipalId;
+	/** The people an authoring agent's turn was bounded by, besides its
+	 * owner: whom it was acting for. */
+	onBehalfOf?: readonly PrincipalId[];
+	/** Empty once deleted. */
+	body: string;
+	mentions: readonly PrincipalId[];
+	clientId: string;
+	createdAtMs: number;
+	editedAtMs?: number;
+	deletedAtMs?: number;
+	/** How many replies a top-level message has. */
+	replies: number;
+	/** How this app checked it: a person signed it, or it is an agent's,
+	 * which only the host vouches for, or the host says it was removed (an
+	 * owner's take-down), its word unverified: nothing of it is shown, no one
+	 * is named, and nothing is done to it. Absent where nothing was checked. */
+	shownAs?: "signed" | "agent" | "removed";
+	reactions?: readonly TeamReaction[];
+	attachments?: readonly TeamAttachment[];
+	notDelivered?: readonly TeamNotDelivered[];
+	question?: TeamQuestion;
+}
+
+/** What an agent did, as members may see it (design 10): a kind from the
+ * kind table and only that kind's fixed fields. Never free text. */
+export interface TeamMilestone {
+	id: string;
+	agent: PrincipalId;
+	kind: string;
+	atMs: number;
+	evidence: "observed" | "reported";
+	conversation: ConversationId;
+	/** The thread the agent's turn came from. */
+	threadRoot?: number;
+	fields: Readonly<Record<string, string>>;
+}
+
+/** Everything the Channels view shows to one person. Whatever is keyed by
+ * an id the host chose is a Map, so no id reaches a built-in property the
+ * way `constructor` would on a plain object. */
+export interface TeamChannelsSnapshot {
+	viewer: PrincipalId;
+	/** The person's own organization first. */
+	organizations: readonly TeamOrganization[];
+	/** Who belongs to each organization: whom a direct conversation can
+	 * be started with there. */
+	organizationMembers: ReadonlyMap<OrganizationId, readonly PrincipalId[]>;
+	directory: ReadonlyMap<PrincipalId, TeamPrincipal>;
+	conversations: ReadonlyMap<OrganizationId, readonly TeamListedConversation[]>;
+	members: ReadonlyMap<ConversationId, readonly PrincipalId[]>;
+	/** Top-level messages and replies, in sequence order. */
+	messages: ReadonlyMap<ConversationId, readonly TeamMessage[]>;
+	milestones: ReadonlyMap<ConversationId, readonly TeamMilestone[]>;
+	/** The person's changes the host has not answered, by conversation:
+	 * each is sent again exactly as it went, never discarded. */
+	unsent?: ReadonlyMap<ConversationId, readonly TeamUnsent[]>;
+}
+
+/** A change the person made that the host has not answered yet. */
+export interface TeamUnsent {
+	change: "post" | "edit" | "delete";
+	/** The client id of the message it is a change to (a post's own). */
+	message: string;
+	/** A post's thread. */
+	thread?: number;
+	/** A post's or edit's body. */
+	body?: string;
+}
+
+/** A file the composer holds until the message is posted. */
+export interface TeamDraftFile {
+	fileName: string;
+	mediaType: string;
+	bytes: number;
+}
+
+/** A post as the composer hands it over: the text, the principals chosen in
+ * the composer as mentions, and the files. */
+interface TeamDraft {
+	body: string;
+	mentions: readonly PrincipalId[];
+	files: readonly TeamDraftFile[];
+}
+
+/** What the host says about a request: a refusal (`denied`,
+ * `invalid_body.too_long`, ...) or a limit name, and when it ends. The
+ * notice table says each in words. */
+export interface TeamNotice {
+	reason: string;
+	untilMs?: number;
+	/** For a bound: how many it counts, such as the changes not sent yet. */
+	count?: number;
+}
+
+/** How the host answered a request: taken, perhaps with something to say
+ * (a post that went out while a limit kept agents from getting it), or
+ * refused with its reason. A source answers every request with one and
+ * never rejects: a host it cannot reach is a refusal too. */
+export type TeamOutcome<Taken extends object = object> =
+	| ({ taken: true; notice?: TeamNotice } & Taken)
+	| { taken: false; notice: TeamNotice };
+
+/** A new channel as the core's `CreateChannel` command takes it. The
+ * client id makes a retry name the same channel. */
+interface TeamChannelDraft {
+	name: string;
+	visibility: TeamConversation["visibility"];
+	clientId: string;
+}
+
+/** What the view asks of whoever holds the organization: the fixture now,
+ * the backend's team contract once it is wired. */
+export interface TeamChannelsActions {
+	/** The view shows this conversation, or one thread of it: a source that
+	 * reads from a host reads it now and keeps it current. */
+	show(conversation: ConversationId, threadRoot?: number): void;
+	post(
+		conversation: ConversationId,
+		draft: TeamDraft,
+		threadRoot?: number,
+	): Promise<TeamOutcome>;
+	edit(conversation: ConversationId, seq: number, body: string): Promise<TeamOutcome>;
+	remove(conversation: ConversationId, seq: number): Promise<TeamOutcome>;
+	react(
+		conversation: ConversationId,
+		seq: number,
+		emoji: string,
+		on: boolean,
+	): Promise<TeamOutcome>;
+	answer(
+		conversation: ConversationId,
+		seq: number,
+		value: DecisionAnswerProjection,
+	): Promise<TeamOutcome>;
+	markRead(conversation: ConversationId, seq: number): Promise<TeamOutcome>;
+	/** Takes someone else's message down, as an owner, once the person
+	 * confirmed it at the system's prompt. */
+	takeDown(conversation: ConversationId, seq: number): Promise<TeamOutcome>;
+	/** The bytes of one attachment, for an inline image. Rejects when they
+	 * cannot be read; the thumbnail says so. */
+	readAttachment(
+		conversation: ConversationId,
+		attachment: TeamAttachment,
+	): Promise<{ mime: string; dataB64: string }>;
+	openAttachment(conversation: ConversationId, attachment: TeamAttachment): void;
+	createChannel(
+		organization: OrganizationId,
+		channel: TeamChannelDraft,
+	): Promise<TeamOutcome<{ conversation: ConversationId }>>;
+	/** The direct conversation with `principal`, opened if there is none. */
+	openDirectMessage(
+		organization: OrganizationId,
+		principal: PrincipalId,
+	): Promise<TeamOutcome<{ conversation: ConversationId }>>;
+	/** Sends the person's change to `message` (its client id) in
+	 * `conversation` again, exactly as it went. */
+	tryAgain(conversation: ConversationId, message: string): Promise<TeamOutcome>;
+	/** Sends every change the person made in `organization` that the host has
+	 * not answered again, in order. */
+	tryAllAgain(organization: OrganizationId): Promise<TeamOutcome>;
+	/** Resets this app's record of what it checked in `organization`, which
+	 * no longer holds: what it remembered goes, and it checks everything
+	 * again. Changes not sent yet stay. */
+	resetMemory(organization: OrganizationId): Promise<TeamOutcome>;
+}
+
+export interface TeamChannelsSource {
+	snapshot: TeamChannelsSnapshot;
+	actions: TeamChannelsActions;
+}
+
+export function principalName(
+	directory: TeamChannelsSnapshot["directory"],
+	id: PrincipalId,
+): string {
+	return directory.get(id)?.name ?? id;
+}
+
+/** The conversation's title as a person reads it: a channel's name, or the
+ * other party of a direct conversation. */
+export function conversationTitle(
+	snapshot: Pick<TeamChannelsSnapshot, "directory" | "viewer">,
+	conversation: TeamConversation,
+): string {
+	if (conversation.kind === "channel") return conversation.name ?? "";
+	const other =
+		conversation.parties?.find((party) => party !== snapshot.viewer) ??
+		snapshot.viewer;
+	return principalName(snapshot.directory, other);
+}
+
+/** The other party of a direct conversation, if it is one. */
+export function dmPartner(
+	snapshot: Pick<TeamChannelsSnapshot, "directory" | "viewer">,
+	conversation: TeamConversation,
+): TeamPrincipal | undefined {
+	if (conversation.kind !== "dm") return undefined;
+	const other = conversation.parties?.find((party) => party !== snapshot.viewer);
+	return other === undefined ? undefined : snapshot.directory.get(other);
+}

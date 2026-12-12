@@ -17,6 +17,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 mod client_session_environment;
+mod provider_exit_diagnostic;
 mod standalone_create;
 mod standalone_create_operation;
 mod standalone_recipe;
@@ -25,6 +26,10 @@ pub use standalone_create::{
     STANDALONE_LOCATED_OPERATION_CREATE_CAPABILITY, STANDALONE_OPERATION_BOUND_CREATE_CAPABILITY,
     StandaloneCreateRequest,
 };
+
+pub use provider_exit_diagnostic::HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV;
+#[cfg(unix)]
+pub use provider_exit_diagnostic::leave_provider_exit_diagnostic;
 
 pub use client_session_environment::{
     is_launching_client_session_env_key, launching_client_session_env_keys,
@@ -3195,6 +3200,23 @@ impl ManagedAgentStateReportRequest {
         Ok(request)
     }
 
+    /// One Claude Code hook event, for the broker to decide with the
+    /// provider-owned rules, with the Claude process that ran the hook when
+    /// the hook knows it.
+    pub fn claude_hook(
+        expected_fence: SessionFence,
+        hook: ClaudeHookObservation,
+        announced_by_process: Option<u32>,
+    ) -> Result<Self, RuntimeContractError> {
+        let mut request = Self::observed(
+            expected_fence,
+            ManagedAgentStateObservation::ClaudeHook(hook),
+        )?;
+        request.announced_by_process = announced_by_process;
+        request.validate()?;
+        Ok(request)
+    }
+
     /// The same report, with the provider process that announced its
     /// conversation. Adapters send the field on the wire; only tests build it.
     #[cfg(test)]
@@ -3394,6 +3416,20 @@ impl ManagedAgentStateReportBrokerResponse {
             result: ManagedAgentStateReportResult::Refused(failure),
             reported_conversation_id: None,
         }
+    }
+
+    /// What the Host made of the report, or why the broker refused it.
+    pub fn outcome(&self) -> Result<AgentStateReportOutcome, &ManagedAgentStateReportFailure> {
+        match &self.result {
+            ManagedAgentStateReportResult::Completed(outcome) => Ok(*outcome),
+            ManagedAgentStateReportResult::Refused(failure) => Err(failure),
+        }
+    }
+
+    /// The conversation a completed report named.
+    #[must_use]
+    pub fn reported_conversation_id(&self) -> Option<&str> {
+        self.reported_conversation_id.as_deref()
     }
 }
 
@@ -6341,6 +6377,19 @@ mod tests {
                 .unwrap()
                 .announced_by(4242)
                 .unwrap();
+        // A Rust hook builds the request the script hook sends.
+        assert_eq!(
+            ManagedAgentStateReportRequest::claude_hook(
+                fence.clone(),
+                ClaudeHookObservation {
+                    event: event.clone(),
+                    source_sequence: 17,
+                },
+                Some(4242),
+            )
+            .unwrap(),
+            request
+        );
         let encoded = serde_json::to_value(&request).unwrap();
         assert_eq!(
             encoded,

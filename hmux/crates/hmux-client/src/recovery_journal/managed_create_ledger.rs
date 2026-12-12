@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(any(feature = "local-runtime", test))]
 mod cleanup;
+mod conversation_continuation;
 mod conversation_writer_exit;
 #[cfg(test)]
 mod launch_colour_resolution_tests;
@@ -39,6 +40,7 @@ pub use cleanup::{
     close_abandoned_create, close_exact_create, close_retired_create, closed_retired_chain,
     closed_retired_chain_receipt, resolve_create_origin,
 };
+pub use conversation_continuation::{ConversationContinuationClaim, claim_continued_conversation};
 use conversation_writer_exit::completed_conversation_writer_has_exited;
 use request_admission::decode_canonical_rehost_recipe;
 pub use request_admission::{
@@ -49,6 +51,7 @@ pub use request_admission::{
 use reservation::reserve_with_lineage_admission;
 pub use retirement::{
     ManagedSessionRetirementObservation, final_stop_receipt, observe_session_retirement,
+    retiring_stop_receipt,
 };
 #[cfg(any(feature = "local-runtime", test))]
 pub use retirement::{close_finalized_create, close_stopped_creation};
@@ -73,6 +76,9 @@ const SUCCESSOR_PREDECESSOR_COVERAGE_FILE: &str = "predecessor_coverage_complete
 const SUCCESSOR_PREDECESSOR_COVERAGE_LOCK: &str = "predecessor_coverage.lock";
 const EMPTY_V3_CREATE_SHARD_FENCE_FILE: &str = "create_shard_v3_empty_fence.json";
 const CONVERSATION_WRITER_SCHEMA_VERSION: u16 = 1;
+/// A claim on a conversation its owner's provider continued into. Older
+/// runtimes refuse the whole shard rather than rewrite it without the marker.
+const CONTINUED_CONVERSATION_WRITER_SCHEMA_VERSION: u16 = 2;
 const PROVIDER_RELEASE_GUARD_SCHEMA_VERSION: u16 = 1;
 const MANAGED_STOP_SCHEMA: &str = "hmux-managed-stop-v1";
 const ARCHIVED_UNTOUCHED_STOP_RECEIPT_VERSION: u64 = 3;
@@ -857,6 +863,19 @@ struct ManagedConversationWriterClaim {
     schema_version: u16,
     conversation_identity: ProviderConversationIdentitySeed,
     owner: ManagedConversationWriterOwner,
+    /// The owner's create-time conversation, when its provider continued from
+    /// it into this one. The owner record keeps that create-time identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    continued_from: Option<ProviderConversationIdentitySeed>,
+}
+
+impl ManagedConversationWriterClaim {
+    /// The conversation the owner's create record names.
+    fn owner_conversation(&self) -> &ProviderConversationIdentitySeed {
+        self.continued_from
+            .as_ref()
+            .unwrap_or(&self.conversation_identity)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -5058,7 +5077,12 @@ impl ManagedConversationWriterAdmission {
             schema_version: CONVERSATION_WRITER_SCHEMA_VERSION,
             conversation_identity: identity.clone(),
             owner,
+            continued_from: None,
         };
+        self.write_claim(claim)
+    }
+
+    fn write_claim(&mut self, claim: ManagedConversationWriterClaim) -> Result<(), String> {
         if self.claim() == Some(&claim) {
             return Ok(());
         }
@@ -5118,7 +5142,7 @@ fn ensure_successor_conversation_writer_available(
     source: &ManagedCreateReconcileRequest,
     successor: &ManagedCreateSuccessorIdentity,
 ) -> Result<(), ManagedCreateAdmissionError> {
-    let (Some(admission), Some(identity)) = (admission, expected_identity) else {
+    let (Some(admission), Some(_)) = (admission, expected_identity) else {
         return Ok(());
     };
     let Some(claim) = admission.claim() else {
@@ -5137,7 +5161,7 @@ fn ensure_successor_conversation_writer_available(
         request_digest: successor_canonical_request_digest(successor).to_string(),
     };
     if (claim.owner == source_owner
-        && source_record.conversation_identity.as_ref() == Some(identity))
+        && source_record.conversation_identity.as_ref() == Some(claim.owner_conversation()))
         || claim.owner == target_owner
     {
         return Ok(());
@@ -5282,7 +5306,7 @@ fn conversation_writer_claim_matches_owner_record(
         && record.session_id == claim.owner.session_id
         && record.idempotency_key == claim.owner.idempotency_key
         && record.request_digest == claim.owner.request_digest
-        && record.conversation_identity.as_ref() == Some(&claim.conversation_identity))
+        && record.conversation_identity.as_ref() == Some(claim.owner_conversation()))
 }
 
 fn conversation_writer_owner_is_released(
@@ -5308,7 +5332,7 @@ fn conversation_writer_owner_is_released(
         || record.session_id != claim.owner.session_id
         || record.idempotency_key != claim.owner.idempotency_key
         || record.request_digest != claim.owner.request_digest
-        || record.conversation_identity.as_ref() != Some(&claim.conversation_identity)
+        || record.conversation_identity.as_ref() != Some(claim.owner_conversation())
     {
         return Err(
             "hmux_managed_create_ledger_invalid: conversation writer owner changed".to_string(),
@@ -5337,16 +5361,9 @@ pub fn release_exited_conversation_writer(
 ) -> Result<bool, String> {
     SessionLookupKey::new(workspace_id, session_id)
         .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))?;
-    let directory = discovery_root.join(LEDGER_DIRECTORY);
-    match fs::symlink_metadata(&directory) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(_) => {
-            return Err(
-                "hmux_managed_create_ledger_invalid: ledger directory is unreadable".to_string(),
-            );
-        }
-        Ok(_) => ensure_private_directory(&directory)?,
-    }
+    let Some(directory) = existing_ledger_directory(discovery_root)? else {
+        return Ok(false);
+    };
     let record_key = logical_key(workspace_id, session_id);
     let (lock_path, shard_path) = shard_paths(&directory, &record_key)?;
     if !private_path_exists(&shard_path)? {
@@ -5374,6 +5391,66 @@ pub fn release_exited_conversation_writer(
     shard.records.insert(record_key, released);
     write_shard(&directory, &shard_path, &shard)?;
     Ok(true)
+}
+
+/// The live generation, other than `own`, that holds this exact
+/// conversation's writer claim. A caller that retires its own generation
+/// before it starts a replacement asks this first, so a conflict held by
+/// another generation stops nothing. Only the exit checkpoint every admission
+/// repeats is written.
+pub fn conversation_writer_holder(
+    discovery_root: &Path,
+    identity: &ProviderConversationIdentitySeed,
+    own: &[&ManagedCreateReconcileRequest],
+) -> Result<Option<ManagedCreateReconcileRequest>, String> {
+    let Some(directory) = existing_ledger_directory(discovery_root)? else {
+        return Ok(None);
+    };
+    let admission = begin_conversation_writer_admission(&directory, identity)?;
+    let Some(claim) = admission.claim() else {
+        return Ok(None);
+    };
+    let is_own = |owner: &ManagedConversationWriterOwner| {
+        own.iter().any(|request| {
+            request.workspace_id() == owner.workspace_id
+                && request.session_id() == owner.session_id
+                && request.idempotency_key() == owner.idempotency_key
+        })
+    };
+    if is_own(&claim.owner) {
+        return Ok(None);
+    }
+    let holder = if conversation_writer_owner_is_released(discovery_root, &directory, claim)? {
+        conversation_writer_successor_owner(&directory, claim)?
+    } else {
+        Some(claim.owner.clone())
+    };
+    holder
+        .filter(|owner| !is_own(owner))
+        .map(|owner| {
+            ManagedCreateReconcileRequest::new(
+                owner.idempotency_key,
+                owner.session_id,
+                owner.workspace_id,
+            )
+            .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))
+        })
+        .transpose()
+}
+
+/// The private ledger directory, when one was ever created; never creates it.
+fn existing_ledger_directory(discovery_root: &Path) -> Result<Option<PathBuf>, String> {
+    let directory = discovery_root.join(LEDGER_DIRECTORY);
+    match fs::symlink_metadata(&directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => {
+            Err("hmux_managed_create_ledger_invalid: ledger directory is unreadable".to_string())
+        }
+        Ok(_) => {
+            ensure_private_directory(&directory)?;
+            Ok(Some(directory))
+        }
+    }
 }
 
 fn conversation_writer_is_released(record: &ManagedCreateLedgerRecord) -> bool {
@@ -5421,7 +5498,15 @@ fn validate_conversation_writer_shard(
             &claim.owner.idempotency_key,
             &claim.owner.request_digest,
         )?;
-        if claim.schema_version != CONVERSATION_WRITER_SCHEMA_VERSION
+        let continuation_valid = match &claim.continued_from {
+            None => claim.schema_version == CONVERSATION_WRITER_SCHEMA_VERSION,
+            Some(created) => {
+                claim.schema_version == CONTINUED_CONVERSATION_WRITER_SCHEMA_VERSION
+                    && created.validate().is_ok()
+                    && *created != claim.conversation_identity
+            }
+        };
+        if !continuation_valid
             || conversation_writer_key(&claim.conversation_identity) != *key
             || shard_index(key)? != expected_index
         {

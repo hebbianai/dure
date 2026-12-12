@@ -1,20 +1,20 @@
 import type { IDockviewPanelProps } from "dockview-react";
-import { CornerUpLeft, ImageIcon, Square, X, Zap } from "lucide-react";
+import { CornerUpLeft, Square, X, Zap } from "lucide-react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
+import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
+import { useChatModelPicker } from "@/components/agents/chat/ChatTurnFailureActions";
 import {
 	ChatComposerSendButton,
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
 import { Titled } from "@/components/ui/tooltip";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AgentLaunchSelectionControls } from "@/components/agents/AgentLaunchSelectionControls";
 import { AgentSlackShare } from "@/components/agents/chat/AgentSlackShare";
-import {
-	ChatSlashCommandPalette,
-	chatSlashCommandOptionId,
-} from "@/components/agents/chat/ChatSlashCommandPalette";
+import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
+import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { useChatInputLatency } from "@/components/agents/chat/useChatInputLatency";
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
@@ -28,11 +28,8 @@ import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
-import {
-	continuationTimeLabel,
-	latestTurnFailure,
-	TURN_FAILURE_REASON_COPY,
-} from "@/lib/agents/chat/turnFailureReason";
+import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import {
 	observedProviderCatalog,
 	observedProviderCommands,
@@ -48,7 +45,7 @@ import {
 	slashCommandQuery,
 } from "@/lib/agents/chat/slashCommands";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
-import { currentLang, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import { saveChatAttachments } from "@/lib/ipc";
 import { track } from "@/lib/ipc/telemetry";
 import type { Provider } from "@/types";
@@ -89,28 +86,6 @@ const EMPTY_LAUNCH_SELECTION_VIEW: AgentRuntimeLaunchSelectionView = {
 	dismissError: () => {},
 };
 
-/** Credential recoveries the owning pane can perform. Rendered only for a
- * turn whose provider-reported failure reason justifies them; never inferred
- * from a generic failure. `switchAccount` is the pane-scoped switch to a
- * named other account (the same authority as the toolbar switcher), present
- * only when the pane has one; otherwise the banner offers account management. */
-export interface ChatTurnFailureRecovery {
-	readonly switchAccount?: { readonly targetName: string; readonly run: () => void };
-	readonly manageAccounts: () => void;
-	readonly chooseAccount?: () => void;
-	readonly signIn?: () => void;
-	/** The failure on screen was already answered by an account handoff:
-	 * say what moved where, and offer to resend the message that failed. */
-	readonly handedOff?: {
-		readonly fromName?: string;
-		readonly toName: string;
-		readonly resend?: () => void | Promise<void>;
-	};
-	/** The backend continues the failed turn on the same account at this
-	 * Unix millisecond, after the limit resets. */
-	readonly continuesAtMs?: number;
-}
-
 /** The floating glass composer: session-level error banners, a single-line
  * auto-growing textarea, and a control row below it — launch-selection
  * pickers on the left, send/interrupt on the right. Edits the shared IDE draft. */
@@ -122,7 +97,6 @@ export function ChatComposer({
 	catalogSource,
 	shimmer = false,
 	attachmentsEnabled = true,
-	recovery,
 	onNewConversation,
 }: {
 	session: AgentChatSessionView;
@@ -132,7 +106,6 @@ export function ChatComposer({
 	catalogSource?: ProviderCatalogSource;
 	shimmer?: boolean;
 	attachmentsEnabled?: boolean;
-	recovery?: ChatTurnFailureRecovery;
 	/** The pane's existing "new conversation" control; `/clear` runs it. */
 	onNewConversation?: () => void;
 }) {
@@ -148,9 +121,6 @@ export function ChatComposer({
 	} = chatDraft;
 	const draft = composed.text;
 	const [attachmentError, setAttachmentError] = useState<string | null>(null);
-	const [dismissedFailureItemId, setDismissedFailureItemId] = useState<
-		string | null
-	>(null);
 	const rows = session.page?.rows;
 	const historyFacts = useMemo(() => {
 		const page = rows ? { rows } : undefined;
@@ -160,21 +130,19 @@ export function ChatComposer({
 			commands: observedProviderCommands(page),
 		};
 	}, [rows]);
-	const turnFailure = session.activeTurn
-		? undefined
-		: latestTurnFailure(session.page?.latestFailure);
-	const handedOff =
-		recovery?.handedOff && turnFailure && turnFailure.itemId !== dismissedFailureItemId
-			? { failure: turnFailure, ...recovery.handedOff }
-			: undefined;
-	const failureRecovery =
-		recovery &&
-		!recovery.handedOff &&
-		turnFailure &&
-		turnFailure.recoveries.length > 0 &&
-		turnFailure.itemId !== dismissedFailureItemId
-			? turnFailure
-			: undefined;
+	const latestFailure = session.page?.latestFailure;
+	const pageFailure = useMemo(
+		() => latestTurnFailure(latestFailure, rows),
+		[latestFailure, rows],
+	);
+	// The failed turn offers its recoveries in the transcript; the composer
+	// keeps its model pill on screen while that failure asks for a model.
+	const failureAsksForModel =
+		!session.activeTurn &&
+		pageFailure !== undefined &&
+		presentTurnFailure(pageFailure.reason, pageFailure.cause).recoveries.includes(
+			"choose_model",
+		);
 	const [submittingAuthority, setSubmittingAuthority] = useState<string | null>(
 		null,
 	);
@@ -191,15 +159,12 @@ export function ChatComposer({
 	attachmentsEnabledRef.current = attachmentsEnabled;
 	const provider = binding ? knownProvider(binding.providerId) : null;
 	const runtimeLaunch = launch ?? EMPTY_LAUNCH_SELECTION_VIEW;
-	const launchControlsPresentation =
-		useAgentLaunchControlsPresentation(runtimeLaunch);
-	const [modelPickerRequest, setModelPickerRequest] = useState(0);
-	const [commandNotice, setCommandNotice] = useState<string | null>(null);
-	const [paletteDismissedFor, setPaletteDismissedFor] = useState<string | null>(
-		null,
+	const launchControlsPresentation = useAgentLaunchControlsPresentation(
+		runtimeLaunch,
+		{ modelAttention: failureAsksForModel },
 	);
-	const [activeCommandIndex, setActiveCommandIndex] = useState(0);
-	const paletteId = useId();
+	const modelPicker = useChatModelPicker();
+	const [commandNotice, setCommandNotice] = useState<string | null>(null);
 	// The switch replaces the provider runtime; until the chat session has
 	// reconnected to the replacement, the whole composer treats it as one
 	// in-flight operation.
@@ -283,7 +248,7 @@ export function ChatComposer({
 		if (!mayEditDraft()) return;
 		setDraft("");
 		setCommandNotice(null);
-		if (id === "model") setModelPickerRequest((request) => request + 1);
+		if (id === "model") modelPicker.open();
 		else onNewConversation?.();
 	};
 
@@ -450,11 +415,11 @@ export function ChatComposer({
 	const commandQuery = inputDisabled ? null : slashCommandQuery(draft);
 	const paletteCommands =
 		commandQuery === null ? [] : matchSlashCommands(slashCommands, commandQuery);
-	const paletteOpen =
-		paletteCommands.length > 0 && paletteDismissedFor !== draft;
-	const activeCommand = paletteOpen
-		? Math.min(activeCommandIndex, paletteCommands.length - 1)
-		: -1;
+	const palette = useComposerPalette({
+		items: paletteCommands,
+		draft,
+		onChoose: (command, key) => chooseCommand(command, key === "Tab"),
+	});
 	const chooseCommand = (command: ChatSlashCommand, complete: boolean) => {
 		if (!mayEditDraft()) return;
 		// A command that takes arguments completes into the draft first unless
@@ -501,95 +466,6 @@ export function ChatComposer({
 							>
 								<X aria-hidden="true" />
 							</IconButton>
-						</ChatAlert>
-					)}
-					{handedOff && (
-						<ChatAlert className="mb-2 flex-wrap items-center" icon={false}>
-							<span className="min-w-0 flex-1">
-								{handedOff.fromName
-									? t("agents.chat.recovery.handedOff", {
-											from: handedOff.fromName,
-											to: handedOff.toName,
-										})
-									: t("agents.chat.recovery.handedOffTo", { to: handedOff.toName })}
-							</span>
-							<div className="ml-auto flex flex-wrap justify-end gap-1">
-								{handedOff.resend && (
-									<Button
-										type="button"
-										size="xs"
-										variant="outline"
-										onClick={() => {
-											// The session owns the visible error and any uncertain
-											// request; this button never creates a retry itself.
-											void Promise.resolve(handedOff.resend?.()).catch(() => {});
-										}}
-									>
-										{t("agents.chat.recovery.resend")}
-									</Button>
-								)}
-								<IconButton
-									title={t("common.close")}
-									showTooltip={false}
-									className="-m-1 shrink-0"
-									onClick={() => setDismissedFailureItemId(handedOff.failure.itemId)}
-								>
-									<X aria-hidden="true" />
-								</IconButton>
-							</div>
-						</ChatAlert>
-					)}
-					{failureRecovery && recovery && (
-						<ChatAlert className="mb-2 flex-wrap items-center">
-							<span className="min-w-0 flex-1">
-								{t(TURN_FAILURE_REASON_COPY[failureRecovery.reason])}
-								{recovery.continuesAtMs !== undefined &&
-									` ${t("agents.chat.recovery.continuesAt", {
-										time: continuationTimeLabel(recovery.continuesAtMs, currentLang()),
-									})}`}
-							</span>
-							<div className="ml-auto flex flex-wrap justify-end gap-1">
-								{failureRecovery.recoveries.includes("sign_in") &&
-									recovery.signIn && (
-										<Button
-											type="button"
-											size="xs"
-											variant="outline"
-											onClick={recovery.signIn}
-										>
-											{t("agents.chat.recovery.signIn")}
-										</Button>
-									)}
-								{recovery.switchAccount ? (
-									<Button
-										type="button"
-										size="xs"
-										variant="outline"
-										onClick={recovery.switchAccount.run}
-									>
-										{t("agents.chat.recovery.switchTo", {
-											name: recovery.switchAccount.targetName,
-										})}
-									</Button>
-								) : (
-									<Button
-										type="button"
-										size="xs"
-										variant="outline"
-										onClick={recovery.chooseAccount ?? recovery.manageAccounts}
-									>
-										{t(recovery.chooseAccount ? "agents.chat.recovery.chooseAccount" : "agents.chat.recovery.manageAccounts")}
-									</Button>
-								)}
-								<IconButton
-									title={t("common.close")}
-									showTooltip={false}
-									className="-m-1 shrink-0 text-destructive hover:text-destructive"
-									onClick={() => setDismissedFailureItemId(failureRecovery.itemId)}
-								>
-									<X aria-hidden="true" />
-								</IconButton>
-							</div>
 						</ChatAlert>
 					)}
 					{session.actionError && !exitedSendReturning && (
@@ -731,36 +607,36 @@ export function ChatComposer({
 							)}
 						</div>
 					)}
-					{attachments.length > 0 && (
-						<div className="flex flex-wrap items-center gap-1 px-1 pt-0.5">
-							{attachments.map((file, index) => (
-								<span
-									key={`${index}:${file.fileName}`}
-									className="flex min-w-0 items-center gap-1 rounded-md bg-glass-tint-selected px-1.5 py-0.5 text-[0.85em] text-muted-foreground"
-								>
-									<ImageIcon aria-hidden="true" className="size-3 shrink-0" />
-									<span className="max-w-32 truncate">{file.fileName}</span>
-									<IconButton
-										title={t("agents.chat.attachmentRemove")}
-										className="size-4"
-										onClick={() => removeAttachment(index)}
-									>
-										<X aria-hidden="true" />
-									</IconButton>
-								</span>
-							))}
-						</div>
-					)}
+					<ChatComposerAttachments
+						attachments={attachments}
+						onRemove={removeAttachment}
+					/>
 				</>
 			}
 			popover={
-				paletteOpen && (
-					<ChatSlashCommandPalette
-						id={paletteId}
-						commands={paletteCommands}
-						activeIndex={activeCommand}
-						onActiveIndexChange={setActiveCommandIndex}
+				palette.open && (
+					<ChatComposerPalette
+						{...palette.list}
+						label={t("agents.chat.commandsLabel")}
+						itemKey={(command) => `${command.kind}:${command.name}`}
 						onChoose={(command) => chooseCommand(command, false)}
+						renderItem={(command) => (
+							<>
+								<span className="shrink-0 font-mono text-foreground">
+									/{command.name}
+								</span>
+								{command.argumentHint && (
+									<span className="shrink-0 font-mono text-muted-foreground">
+										{command.argumentHint}
+									</span>
+								)}
+								{command.description && (
+									<span className="min-w-0 truncate text-muted-foreground">
+										{command.description}
+									</span>
+								)}
+							</>
+						)}
 					/>
 				)
 			}
@@ -770,39 +646,11 @@ export function ChatComposer({
 				onValueChange: (value) => {
 					beginInputLatencySample();
 					setDraft(value);
-					setActiveCommandIndex(0);
+					palette.restart();
 					if (commandNotice) setCommandNotice(null);
 				},
-				onKeyDown: (event) => {
-					if (!paletteOpen || event.nativeEvent.isComposing) return;
-					const command = paletteCommands[activeCommand];
-					const count = paletteCommands.length;
-					if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-						event.preventDefault();
-						const step = event.key === "ArrowDown" ? 1 : -1;
-						setActiveCommandIndex((activeCommand + step + count) % count);
-					} else if (event.key === "Escape") {
-						event.preventDefault();
-						event.stopPropagation();
-						setPaletteDismissedFor(draft);
-					} else if (
-						command &&
-						!event.shiftKey &&
-						(event.key === "Tab" || event.key === "Enter")
-					) {
-						event.preventDefault();
-						chooseCommand(command, event.key === "Tab");
-					}
-				},
-				...(paletteOpen
-					? {
-							"aria-controls": paletteId,
-							"aria-activedescendant": chatSlashCommandOptionId(
-								paletteId,
-								activeCommand,
-							),
-						}
-					: {}),
+				onKeyDown: palette.onKeyDown,
+				...palette.inputAria,
 				...attachmentInput,
 				disabled: inputDisabled,
 			}}
@@ -811,9 +659,10 @@ export function ChatComposer({
 					{provider && !replacementInFlight && (
 						<AgentLaunchSelectionControls
 							provider={provider}
+							runtime="chat"
 							launch={runtimeLaunch}
 							presentation={launchControlsPresentation}
-							modelPickerRequest={modelPickerRequest}
+							modelPickerRequest={modelPicker.request}
 							observedModel={historyFacts.model}
 							catalog={historyFacts.catalog}
 							catalogSource={catalogSource}

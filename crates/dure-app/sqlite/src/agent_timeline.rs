@@ -6,13 +6,14 @@ use dure_app::{
     AgentPendingAnswerIntentV1, AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1,
     AgentPendingRequestDraftV1, AgentPendingRequestKindV1, AgentPendingRequestV1,
     AgentPendingSnapshotV1, AgentProviderCursorV1, AgentProviderEventCommitV1, AgentProviderGapV1,
-    AgentProviderMessageIdV1, AgentProviderRuntimeFenceV1, AgentRuntimeReplacementV1,
-    AgentStartTurnIntentV1, AgentTimelineActiveTurnV1, AgentTimelineCommitReceiptV1,
-    AgentTimelineCursorV1, AgentTimelineEpochV1, AgentTimelineFailureV1, AgentTimelineItemBodyV1,
-    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1, AgentTimelineMutationV1,
-    AgentTimelinePageV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
-    AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStreamIdV1, AgentTimelineTextFragmentV1,
+    AgentProviderMessageIdV1, AgentProviderRuntimeFenceV1, AgentRecordV1,
+    AgentRuntimeReplacementV1, AgentStartTurnIntentV1, AgentTimelineActiveTurnV1,
+    AgentTimelineCommitReceiptV1, AgentTimelineCursorV1, AgentTimelineEpochV1,
+    AgentTimelineFailureV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
+    AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1,
+    AgentTimelineMessageRoleV1, AgentTimelineMutationV1, AgentTimelinePageV1,
+    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
+    AgentTimelineRowV1, AgentTimelineStreamIdV1, AgentTimelineTextFragmentV1,
     AgentTimelineTextKindV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, AgentTurnIdV1,
     DomainStoreErrorV1, MAX_AGENT_PENDING_REQUESTS_V1, MAX_AGENT_TIMELINE_LIVE_TEXT_HEADS_V1,
     MAX_AGENT_TIMELINE_TEXT_BYTES_V1, ProviderIdV1,
@@ -24,6 +25,7 @@ use sqlx::{Row, SqliteConnection, SqlitePool};
 
 use crate::agent_runtime_close::{ensure_open_on, ensure_runtime_binding_write_on};
 use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, serialization, storage};
+use crate::records::agent_from_row;
 
 pub(crate) async fn create(
     pool: &SqlitePool,
@@ -189,6 +191,46 @@ pub(crate) async fn bindings_after(
     .await
     .map_err(|error| map_sqlx("read_agent_interactions", error))?;
     rows.into_iter().map(binding_from_row).collect()
+}
+
+/// See [`crate::SqliteDomainStore::possible_chat_agents`].
+pub(crate) async fn possible_chat_agents(
+    pool: &SqlitePool,
+) -> Result<Vec<AgentRecordV1>, DomainStoreErrorV1> {
+    let rows = sqlx::query(
+        r#"
+        SELECT agent.agent_id, agent.workspace_id, agent.provider_id, agent.display_name,
+               agent.created_at_ms, agent.updated_at_ms
+        FROM agent_interaction_sessions AS conversation
+        JOIN agents AS agent ON agent.agent_id = conversation.agent_id
+        LEFT JOIN agent_runtime_selections AS selection
+          ON selection.agent_id = conversation.agent_id
+        WHERE EXISTS (
+            SELECT 1 FROM agent_runtime_transitions AS change
+            WHERE change.agent_id = conversation.agent_id
+              AND change.state NOT IN ('committed', 'source_retained', 'superseded')
+              AND 'structured_protocol' IN (
+                  json_extract(change.record_json, '$.intent.source.interactionProfile'),
+                  json_extract(change.record_json, '$.intent.targetInteractionProfile')
+              )
+        ) OR (
+            selection.interaction_profile = 'structured_protocol'
+            AND NOT EXISTS (
+                SELECT 1 FROM agent_runtime_closes AS stop
+                WHERE stop.agent_id = conversation.agent_id
+                  AND stop.state != 'source_retained'
+                  AND stop.state = 'stopped'
+                  AND CAST(json_extract(stop.record_json, '$.intent.source.revision') AS INTEGER)
+                      = selection.revision
+            )
+        )
+        ORDER BY agent.agent_id
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| map_sqlx("read_possible_chat_agents", error))?;
+    rows.into_iter().map(agent_from_row).collect()
 }
 
 /// Reads backwards from the newest row of the current timeline, so it costs

@@ -11,7 +11,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent_spawn_api::{run_entry, run_page};
-use crate::{BackendDispatchError, ServiceState, child_result_delivery, valid_token};
+use crate::{
+    BackendDispatchError, ServiceState, child_result_delivery, pull_requests, valid_token,
+};
 
 pub(crate) const OPERATION: &str = "agent_spawn.children";
 
@@ -50,7 +52,7 @@ pub(crate) async fn list(
     };
     let (receipts, next_cursor) = run_page(&state.store, body.after.as_ref(), listing).await?;
     // The children are read together, so a page takes as long as its slowest.
-    let runs = join_all(receipts.iter().map(|receipt| async move {
+    let mut runs = join_all(receipts.iter().map(|receipt| async move {
         let mut run = run_entry(receipt);
         if receipt.state == AgentSpawnJournalStateV1::Succeeded {
             run["settlement"] =
@@ -59,5 +61,6 @@ pub(crate) async fn list(
         run
     }))
     .await;
+    pull_requests::attach_to_runs(&state.store, &receipts, &mut runs).await;
     Ok(json!({ "schemaVersion": 1, "runs": runs, "nextCursor": next_cursor }))
 }

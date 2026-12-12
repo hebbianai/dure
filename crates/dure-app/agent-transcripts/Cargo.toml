@@ -1,0 +1,25 @@
+[package]
+name = "dure-agent-transcripts"
+version = "0.1.0"
+edition = "2024"
+# As dure-provider-transcript, whose readers this composes.
+rust-version = "1.87"
+license = "Apache-2.0"
+publish = false
+description = "An agent's provider transcript wherever its Dure account keeps it, read and followed while it is written"
+
+# Shared by every process that reads this user's agents' transcripts for a
+# person: the desktop's conversation views and the phone hub, wherever it is
+# hosted. Each passes its own roots; nothing here reads the environment.
+[dependencies]
+dure-provider-profile = { path = "../provider-profile" }
+# The OS reports each write to a followed transcript (kqueue, inotify,
+# ReadDirectoryChangesW). kqueue rather than FSEvents on macOS: FSEvents reports
+# a write only once the writer closes the file, and Codex appends to a rollout
+# it keeps open. Only the native backends; no polling fallback.
+notify = { version = "8.2", default-features = false, features = ["macos_kqueue"] }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"

@@ -1,0 +1,109 @@
+import { describe, expect, it } from "vitest";
+import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
+import {
+	latestTurnFailure,
+	turnFailureCause,
+} from "@/lib/agents/chat/turnFailureCause";
+
+function row(
+	sequence: number,
+	clientMessageId: string | null,
+	body: AgentTimelineRowV1["item"]["body"],
+): AgentTimelineRowV1 {
+	return {
+		cursor: { epoch: "timeline-1", sequence },
+		item: {
+			itemId: `item-${sequence}`,
+			turnId: null,
+			clientMessageId,
+			providerMessageId: null,
+			body,
+			createdAtMs: sequence,
+		},
+	};
+}
+
+const words =
+	"API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required.";
+// What the backend records for a failed turn: the cause, the provider's
+// words, then the failure itself, all naming the failed prompt.
+const failedTurn = [
+	row(1, "message-1", {
+		type: "provider_evidence",
+		namespace: "provider.claude",
+		kind: "turn_failure_cause",
+		value: { error: "unknown", status: 400, requiredRuntimeVersion: "2.1.290" },
+	}),
+	row(2, "message-1", {
+		type: "error",
+		code: "provider_assistant_error",
+		message: words,
+	}),
+	row(3, "message-1", {
+		type: "lifecycle",
+		state: "turn_failed",
+		detail: "provider_error",
+	}),
+];
+
+describe("turnFailureCause", () => {
+	it("reads the failed turn's cause rows and nothing from another prompt", () => {
+		expect(turnFailureCause(failedTurn, "message-1")).toEqual({
+			error: "unknown",
+			status: 400,
+			words,
+			requiredRuntimeVersion: "2.1.290",
+		});
+		expect(turnFailureCause(failedTurn, "message-2")).toBeUndefined();
+		expect(turnFailureCause(failedTurn, null)).toBeUndefined();
+	});
+
+	it("keeps the words of a failure whose provider reported no class", () => {
+		expect(turnFailureCause(failedTurn.slice(1), "message-1")).toEqual({
+			error: null,
+			status: null,
+			words,
+			requiredRuntimeVersion: null,
+		});
+	});
+});
+
+describe("latestTurnFailure", () => {
+	it("projects retained input and the provider's cause from the loaded rows", () => {
+		expect(
+			latestTurnFailure(
+				{
+					itemId: "item-3",
+					createdAtMs: 3,
+					reason: "provider_error",
+					userInput: "finish this",
+				},
+				failedTurn,
+			),
+		).toEqual({
+			itemId: "item-3",
+			createdAtMs: 3,
+			reason: "provider_error",
+			cause: {
+				error: "unknown",
+				status: 400,
+				words,
+				requiredRuntimeVersion: "2.1.290",
+			},
+			userInput: "finish this",
+		});
+	});
+
+	it("does not invent input, a cause or a failure the store and page lack", () => {
+		expect(latestTurnFailure(null)).toBeUndefined();
+		expect(latestTurnFailure(undefined)).toBeUndefined();
+		expect(
+			latestTurnFailure({
+				itemId: "failed-1",
+				createdAtMs: 10,
+				reason: "usage_limit",
+				userInput: null,
+			}),
+		).toEqual({ itemId: "failed-1", createdAtMs: 10, reason: "usage_limit" });
+	});
+});

@@ -36,6 +36,13 @@ if [ "$DURE_QA_PERFORMANCE_PHASE" = "retention" ]; then
   export DURE_QA_UNIQUE_APP_CHANNEL=1
   export DURE_QA_WINDOW_PLAN_JSON="[{\"label\":\"main\",\"title\":\"Dure workspace retention QA\",\"url\":\"$DURE_QA_WINDOW_URL\",\"width\":1200,\"height\":800,\"x\":-4000,\"y\":-4000,\"visible\":true,\"focus\":false,\"focusable\":false}]"
 fi
+if [ "$DURE_QA_PERFORMANCE_PHASE" = "observers" ] || [ "$DURE_QA_PERFORMANCE_PHASE" = "hidden_spaces" ]; then
+  export DURE_QA_CLIENT="scripts/qa/workspace-energy-client.mjs"
+  export DURE_QA_ARTIFACT_NAME="workspace-energy-$DURE_QA_PERFORMANCE_PHASE"
+  export DURE_QA_LAYER="background"
+  export DURE_QA_UNIQUE_APP_CHANNEL=1
+  export DURE_QA_WINDOW_PLAN_JSON="[{\"label\":\"main\",\"title\":\"Dure workspace energy QA\",\"url\":\"$DURE_QA_WINDOW_URL\",\"width\":1200,\"height\":800,\"x\":-4000,\"y\":-4000,\"visible\":true,\"focus\":false,\"focusable\":false}]"
+fi
 if [ "$DURE_QA_PERFORMANCE_PHASE" = "native_focus" ]; then
   export DURE_QA_CLIENT="scripts/qa/workspace-native-focus-client.mjs"
   export DURE_QA_LAYER="exclusive_focus_workspace_native_input"

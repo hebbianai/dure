@@ -18,6 +18,12 @@ mod durable_window_exit;
 #[cfg(windows)]
 mod files;
 #[cfg(windows)]
+#[allow(
+    dead_code,
+    reason = "the team commands check its record; the Windows shell opens no full window of its own yet (#1470)"
+)]
+mod full_window;
+#[cfg(windows)]
 mod ghx;
 #[cfg(windows)]
 mod git_checkout_instance;
@@ -79,6 +85,13 @@ mod ssh_directory_commands;
 mod sshconfig;
 #[cfg(windows)]
 mod structured_terminal_access;
+#[cfg(windows)]
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "compiled for Windows now; the Windows shell registers the team commands in its own slice (#1422)"
+)]
+mod team;
 #[cfg(windows)]
 mod traffic_lights;
 #[cfg(windows)]

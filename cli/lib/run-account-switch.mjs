@@ -1,18 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
-import { collectManagedRehostNamed, MANAGED_REHOST_RUNNING_GUIDANCE } from "./managed-rehost-named.mjs";
+import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { formatManagedRecoveryCommands } from "./managed-rehost-preview.mjs";
 import { nativeTargetExited } from "./managed-rehost-source-host.mjs";
-import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage } from "./registered-account-profiles.mjs";
-import { agentRuntimeRestartableClosedSource, agentRuntimeSourceUnavailableReason } from "./contracts/agent-runtime.mjs";
+import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccountUnavailableMessage,
+  selectRegisteredAccount } from "./registered-account-profiles.mjs";
+import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
+import { runRecoverySteps } from "./run-recovery.mjs";
+import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSourceUnavailableReason,
+  sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { isSourceBusyRefusal, refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
-/** Prepare an exact invocation of the existing UI/backend transition. This
+/** Prepare an exact invocation of the existing UI/backend transition for the
+ * registered account an ID or name selects. This
  * adapter owns no credential registry or retry policy; `native` reaches the
  * local Hmux only to restart a target that exited as it started. */
 export async function collectRunAccountSwitch({
-  run, observation, account, confirmRestart, backend, requestBackend, native = {},
+  run, observation, account: requested, confirmRestart, backend, requestBackend, native = {},
 }) {
   // A stopped close is restarted from its retained source with the selected
   // account; the backend resumes that source's conversation, as in the app.
@@ -23,7 +27,7 @@ export async function collectRunAccountSwitch({
   // What Apply restarts: a stable source's provider process, which takes the
   // background work it started with it, or a stopped close's retained source.
   const sourceState = closed ? "stopped" : observation.state === "stable" ? "running" : undefined;
-  const base = { agentId: run.agentId, providerId: run.providerId, account,
+  const base = { agentId: run.agentId, providerId: run.providerId, account: requested,
     conversationId: closed ? null : source?.providerConversationRef, execution: "not_requested",
     ...(sourceState ? { source: sourceState } : {}) };
   const failure = (code, message) => ({ ...base, ok: false, error: { code, message } });
@@ -35,28 +39,44 @@ export async function collectRunAccountSwitch({
       ? "Account switching requires an exact provider conversation, and this runtime has none to preserve."
       : `Account switching requires a stable or stopped runtime. ${agentRuntimeSourceUnavailableReason(observation)}`);
   }
-  let credentialGeneration;
-  if (account !== "default") {
+  let profile;
+  let accountLabel;
+  if (requested !== "default") {
     const profiles = await readRegisteredAccountProfiles({ providerId: run.providerId, backend, requestBackend });
     if (!profiles) {
       return failure("account_switch_profiles_invalid", "The backend returned invalid credential profile handles.");
     }
-    const matches = profiles.filter((profile) => profile.referenceId === account);
-    if (matches.length !== 1) {
+    profile = selectRegisteredAccount(profiles, requested);
+    if (!profile) {
       return failure("account_switch_account_unavailable", registeredAccountUnavailableMessage({
-        providerId: run.providerId, account, profiles, backendId: backend.profile.id }));
+        providerId: run.providerId, account: requested, profiles, backendId: backend.profile.id }));
     }
-    credentialGeneration = matches[0].credentialGeneration;
+    accountLabel = registeredAccountLabel(profiles, profile);
   }
+  const account = profile?.referenceId ?? requested;
+  const credentialGeneration = profile?.credentialGeneration;
+  // The backend keeps a running source already on this login as it is, so
+  // the preview offers no Apply; an apply reports the backend's own answer.
+  const unchanged = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ok: true,
+    state: "unchanged", execution: "not_needed", continuation: { resume: resumeCommand(run.agentId, backend),
+      status: statusCommand(run.agentId, backend) } };
+  if (!confirmRestart && !closed &&
+      sameAgentExecutionProfile(source.executionProfile, agentExecutionProfile(account, credentialGeneration))) {
+    return unchanged;
+  }
+  // Read before the switch, which makes it a login an Agent ran on.
+  const accountAgentRan = profile?.agentRan;
   const requestId = randomUUID();
   const target = mode === "native_cli" ? "terminal" : "chat";
+  // A provider's one-time notices are dialogs in its terminal.
+  const firstAgent = target === "terminal" && typeof accountAgentRan === "boolean" ? { accountAgentRan } : {};
   const start = ["runtime", "switch", run.agentId, target, "--account", account,
     ...(credentialGeneration ? ["--credential-generation", credentialGeneration] : []),
     "--expected-revision", String(sourceRevision), "--idempotency-key", requestId,
     "--backend", backend.profile.id, "--json"];
-  const prepared = { ...base, ok: true, state: "preview", continuation: {
+  const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, ok: true, state: "preview", continuation: {
     requestId, start, retry: [...start],
-    status: ["runtime", "get", run.agentId, "--backend", backend.profile.id, "--json"],
+    status: statusCommand(run.agentId, backend),
   } };
   if (!confirmRestart) return prepared;
   const report = await collectAgentRuntimeCommand({
@@ -88,6 +108,9 @@ export async function collectRunAccountSwitch({
     return { ...prepared, ok: false, state: "unconfirmed", execution: "unconfirmed",
       error: { code: "account_switch_receipt_mismatch", message: "Inspect the retained status command; the requested conversation was not confirmed." } };
   }
+  // Every switch selects a new revision; the backend answers a source it
+  // kept, because it already used this login, with that source's revision.
+  if (!closed && receipt.selectionRevision === sourceRevision) return { ...unchanged, result: report.result };
   const completed = { ...prepared, state: "completed", execution: "completed",
     conversationId: receipt.providerConversationRef ?? null, result: report.result };
   // The backend commits a Terminal target whose provider exited as it started,
@@ -115,16 +138,12 @@ export async function collectRunAccountSwitch({
 
 const resumeCommand = (agentId, backend) =>
   ["runs", "resume", agentId, "--confirm-restart", "--backend", backend.profile.id, "--json"];
+const statusCommand = (agentId, backend) => ["runtime", "get", agentId, "--backend", backend.profile.id, "--json"];
 
-/** The switch committed; only a restart that did not finish needs its own commands. */
-function restartLines(report) {
-  if (report.ok) return ["The provider exited as it started on the new account; restarted the same conversation."];
-  // A restart Hmux still holds has its own Finish; resume continues any other.
-  return report.state === "running"
-    ? [MANAGED_REHOST_RUNNING_GUIDANCE, ...formatManagedRecoveryCommands(report.restart.continuation)]
-    : ["The provider exited as it started on the new account, and nothing is running now.",
-      `Resume: ${dureCommandLine(report.continuation.resume)}`];
-}
+/** Said when the selected account is one no Agent ran on through Dure yet:
+ * its provider may open on a one-time notice that waits for a person. */
+const firstAgentLine = ({ selector }) =>
+  `The new session may open on a one-time provider notice; check it with ${dureCommandLine(["read", selector])} before sending.`;
 
 /** What a preview's Apply does to its source, by `report.source`. */
 const SOURCE_PREVIEW = {
@@ -134,23 +153,42 @@ const SOURCE_PREVIEW = {
     "and is not resumed, so let it finish before you apply.",
 };
 
-export function formatRunAccountSwitch(report) {
-  return [
-    `${report.agentId}: account ${report.account} (${report.state ?? "unavailable"})`,
+/** What to run next, by state. The switch is named again while nothing was
+ * admitted; only its exact command repeats one whose outcome is unknown. */
+const NEXT_STEPS = {
+  preview: (_report, reference, account) => [`Apply: ${switchCommandLine(reference, account)}`],
+  refused: (_report, reference, account) => [`Retry once the session is idle: ${switchCommandLine(reference, account)}`],
+  unconfirmed: (report, reference) => [
+    `Status: ${runCommandLine(reference, "show")}`,
+    `Retry: ${dureCommandLine(report.continuation.retry)}`,
+    "The switch may have happened. Only this exact retry is safe to repeat; do not switch by name again.",
+  ],
+  // The switch committed, and Hmux still holds the restart that followed it.
+  running: (report, reference) => runRecoverySteps(report.restart, reference),
+  exited: (report, reference) => [
+    ...(report.restart ? ["The provider exited as it started on the new account, and nothing is running now."] : []),
+    `Resume: ${runCommandLine(reference, "resume", "--confirm-restart")}`,
+  ],
+  completed: (report) => report.restart
+    ? ["The provider exited as it started on the new account; restarted the same conversation."] : [],
+  unchanged: (_report, reference) => [
+    "This Agent already uses this account, so nothing was switched or restarted.",
+    `If its provider has stopped: ${runCommandLine(reference, "resume", "--confirm-restart")}`,
+  ],
+};
+
+const switchCommandLine = (reference, account) =>
+  runCommandLine(reference, "switch-account", "--account", account, "--confirm-restart");
+
+export function formatRunAccountSwitch(report, reference) {
+  const account = report.accountLabel ?? report.account;
+  return withAgentId([
+    `${reference.name}: account ${account} (${report.state ?? "unavailable"})`,
     ...(report.state === "preview" && SOURCE_PREVIEW[report.source] ? [SOURCE_PREVIEW[report.source]] : []),
     ...(report.state === "completed" && report.conversationId ? [`Conversation: ${report.conversationId}`] : []),
-    ...(report.error ? [`${refusalLabel(report.error)}: ${report.error.message ?? "Account switch failed"}`] : []),
-    ...(report.restart ? restartLines(report) : []),
-    ...(report.continuation?.resume && !report.restart ? [
-      `Resume: ${dureCommandLine(report.continuation.resume)}`,
-      `Status: ${dureCommandLine(report.continuation.status)}`,
-    ] : []),
-    ...(report.continuation && !report.continuation.resume && !report.restart ? [
-      `${report.state === "preview" ? "Apply" : "Retry"}: ${dureCommandLine(report.continuation.start)}`,
-      `Status: ${dureCommandLine(report.continuation.status)}`,
-      report.state === "refused"
-        ? "Retry this exact command once the session is idle; do not repeat a name-based switch."
-        : "After an uncertain response, inspect status and retain the exact retry command; do not repeat a name-based switch.",
-    ] : []),
-  ].join("\n");
+    ...(["preview", "completed"].includes(report.state) && report.accountAgentRan === false ? [firstAgentLine(reference)] : []),
+    ...(report.error ? [`${refusalLabel(report.error)}: ` +
+      namedMessage(report.error.message ?? "Account switch failed", reference)] : []),
+    ...(NEXT_STEPS[report.state]?.(report, reference, account) ?? []),
+  ], reference).join("\n");
 }

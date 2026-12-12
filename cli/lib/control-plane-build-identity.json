@@ -27,6 +27,7 @@
       "agent_checkpoint.observe",
       "agent_checkpoint.read",
       "agent_checkpoint.write",
+      "agent_manager.v1",
       "agent_runtime.changes.v1",
       "agent_runtime.hibernate",
       "agent_runtime.idle.configure",
@@ -115,11 +116,13 @@
       "orchestration.interaction.replace_key_v1",
       "orchestration.interaction.answer_sender_v1",
       "orchestration.dispatch.deadline_v1",
+      "phone_hub.v1",
       "plugin.slack",
       "slack.connector.v1",
       "backend.scope.v1",
       "agent_goal.v1",
       "work_claim.v1",
+      "storage.v1",
       "workspace_environment.v1",
       "workflow.delegate_once",
       "workflow.delegate_once.complete",
@@ -127,7 +130,8 @@
       "account_recovery.v1",
       "account_recovery.continue_after_reset.v1",
       "account_recovery.waits.v1",
-      "account_recovery.login_observation.v1"
+      "account_recovery.login_observation.v1",
+      "account_recovery.boundary.v1"
     ]
   }
 }

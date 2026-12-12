@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "vitest";
 import { LOGIN_OBSERVATION_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
 import { parseRecoveryCommand, runRecoveryCommand } from "../cli/lib/recovery-command.mjs";
+import { RECOVERY_BOUNDARY_CAPABILITY } from "../cli/lib/recovery-pin.mjs";
 
 const profile = { schemaVersion: 1, providerId: "codex", referenceId: "team",
   credentialGeneration: "registered-generation" };
@@ -61,6 +62,25 @@ test("continuing after a reset is sent only when on and requires its capability"
     "[]", "--expected-revision", "0", "--continue-after-reset", "yes"]));
 });
 
+test("recovery groups are sent only when named and require the boundary capability", async () => {
+  const requests = [];
+  const f = fixture(async (_, request) => {
+    requests.push(request);
+    return { result: { schemaVersion: 1, policy: { revision: 1 } } };
+  });
+  const groups = [{ name: "Both jobs", accounts: ["team", "default"] }];
+  for (const named of [JSON.stringify(groups), "[]"]) {
+    assert.equal(await runRecoveryCommand(["put", "claude", "--enabled", "true", "--accounts", "[]",
+      "--expected-revision", "0", "--groups", named], f.options), true);
+  }
+  assert.deepEqual(requests.map(({ body, requiredCapabilities }) => [body.groups, requiredCapabilities]), [
+    [groups, ["account_recovery.v1", "account_recovery.boundary.v1"]],
+    [undefined, ["account_recovery.v1"]],
+  ]);
+  assert.throws(() => parseRecoveryCommand(["put", "claude", "--enabled", "true", "--accounts", "[]",
+    "--expected-revision", "0", "--groups", "{}"]));
+});
+
 test("a lost mutation response exposes the same retry identity and does not retry or change accounts", async () => {
   let calls = 0;
   const f = fixture(async () => { calls++; throw new Error("connection closed"); });
@@ -70,16 +90,81 @@ test("a lost mutation response exposes the same retry identity and does not retr
   assert.equal(f.output[0].idempotencyKey, "retain-key");
 });
 
+/** A backend with one Run, `claude-1` (Agent `agent-a`), that answers
+ * recovery reads; every other Agent ID it does not manage. */
+function statusBackend(result) {
+  const requests = [];
+  const run = { agentId: "agent-a", operationId: "operation-a", name: "claude-1", providerId: "claude",
+    workspaceId: "workspace-a", projectId: "project-a", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 2 };
+  const requestBackend = async (_, request) => {
+    requests.push(request);
+    if (request.operation === "agent_spawn.list") {
+      return { result: { schemaVersion: 1, nextCursor: null, runs: [run].filter((entry) =>
+        [entry.name, entry.agentId, entry.operationId].includes(request.body.selector)) } };
+    }
+    if (request.operation === "agent_runtime.projection.inspect") {
+      return { result: { schemaVersion: 1, state: "unmanaged", agentId: request.body.agentId } };
+    }
+    assert.equal(request.operation, "agent_recovery.read");
+    return { result };
+  };
+  return { requests, requestBackend, reads: () => requests.filter((request) =>
+    request.operation === "agent_recovery.read").map((request) => request.body) };
+}
+
+const listed = (...agents) => ({ state: "available", agents });
+
 test("status is read only and returns the backend outcome unchanged", async () => {
   const result = { schemaVersion: 1, recovery: { attemptId: "attempt-a", failureItemId: "failure-a",
     target: accounts[0], stopped: null, turnState: "uncertain", createdAtMs: 123 } };
-  const f = fixture(async (_, request) => {
-    assert.equal(request.operation, "agent_recovery.read");
-    assert.deepEqual(request.body, { schemaVersion: 1, agentId: "agent-a" });
-    return { result };
-  });
+  const backend = statusBackend(result);
+  const f = fixture(backend.requestBackend);
   assert.equal(await runRecoveryCommand(["status", "agent-a"], f.options), true);
+  assert.deepEqual(backend.reads(), [{ schemaVersion: 1, agentId: "agent-a" }]);
   assert.deepEqual(f.output, [result]);
+});
+
+test("status reads the Agent a name selects, as dure runs selects it", async () => {
+  const result = { schemaVersion: 1, recovery: null, moves: [{ attemptId: "attempt-a" }, { attemptId: "attempt-b" }] };
+  const registry = listed({ id: "agent-a", name: "review bot", project: "project-a" });
+  for (const selector of ["agent-a", "claude-1", "review bot", "project-a/review bot"]) {
+    const backend = statusBackend(result);
+    const f = fixture(backend.requestBackend);
+    assert.equal(await runRecoveryCommand(["status", selector, "--backend", "shared"],
+      { ...f.options, loadRegistry: () => registry }), true, selector);
+    assert.deepEqual(backend.reads(), [{ schemaVersion: 1, agentId: "agent-a" }], selector);
+    assert.deepEqual(f.output, [result], selector);
+  }
+});
+
+test("status refuses a selector no Agent on the backend matches instead of reporting no moves", async () => {
+  for (const [selector, registry, message] of [
+    ["review bot", listed(), "No Agent on backend shared matches review bot."],
+    ["ghost", listed(), "Agent ghost has no managed runtime and no Run record on backend shared."],
+    ["review bot", { state: "absent", agents: [] }, "The app's name projection is unavailable to resolve review bot."],
+  ]) {
+    const backend = statusBackend({ schemaVersion: 1, recovery: null, moves: [] });
+    const f = fixture(backend.requestBackend);
+    assert.equal(await runRecoveryCommand(["status", selector], { ...f.options, loadRegistry: () => registry }),
+      false, selector);
+    assert.deepEqual(backend.reads(), [], selector);
+    assert.equal(f.output[0].error.code, "run_not_found", selector);
+    assert.ok(f.output[0].error.message.startsWith(message), f.output[0].error.message);
+  }
+});
+
+test("status refuses a name several Agents share with the command that reads each", async () => {
+  const backend = statusBackend({ schemaVersion: 1, recovery: null, moves: [] });
+  const f = fixture(backend.requestBackend);
+  const registry = listed({ id: "agent-a", name: "reviewer", project: "project-a" },
+    { id: "agent-b", name: "reviewer", project: "project-b" });
+  assert.equal(await runRecoveryCommand(["status", "reviewer"], { ...f.options, loadRegistry: () => registry }), false);
+  assert.deepEqual(backend.reads(), []);
+  assert.equal(f.output[0].error.code, "run_selector_ambiguous");
+  assert.deepEqual(f.output[0].error.candidates.map((candidate) => candidate.retry), [
+    ["recovery", "status", "agent-a", "--backend", "shared"],
+    ["recovery", "status", "agent-b", "--backend", "shared"],
+  ]);
 });
 
 test("waits lists the backend's reset waits read only and requires its capability", async () => {
@@ -199,7 +284,7 @@ test("get lists each login once with its local profile name, usage windows and r
       "full in 1d 19h) · observed 12m ago",
     "                 same login, also registered as acc-work-b",
     "  acc-unmatched  name unknown     usage unknown",
-    "Switch with: dure runs switch-account RUN --account ID. Any ID of one login selects the same credential.",
+    "Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.",
     "Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart",
     "Add a login signed in on this backend's host: dure accounts register claude --dir NAME --backend local (see dure accounts help)",
   ].join("\n"));
@@ -210,7 +295,7 @@ test("get lists each login once with its local profile name, usage windows and r
   assert.deepEqual({ ...report, registeredAccounts: undefined }, { ...result, registeredAccounts: undefined });
   assert.deepEqual(report.registeredAccounts, [
     { referenceId: "acc-personal", aliasReferenceIds: [], credentialGeneration: "credential-v2-personal",
-      name: null, profileName: "claude-personal", signedIn: true, usage: null },
+      name: null, profileName: "claude-personal", signedIn: true, usage: null, organization: null, agentRan: null },
     { referenceId: "acc-work-a", aliasReferenceIds: ["acc-work-b"], credentialGeneration: "credential-v2-work",
       name: null, profileName: "claude-work", signedIn: true, usage: {
         fiveHour: { usedPercent: 42, resetsAtMs: NOW + 2 * HOUR + 10 * MINUTE,
@@ -220,9 +305,37 @@ test("get lists each login once with its local profile name, usage windows and r
           pace: { percentPerHour: (61.4 * HOUR) / (4128 * MINUTE),
             fillsAtMs: NOW - 12 * MINUTE + Math.round((38.6 / ((61.4 * HOUR) / (4128 * MINUTE))) * HOUR) } },
         modelWeekly: [], otherWindows: [],
-        observedAtMs: NOW - 12 * MINUTE, credits: null, usageResetsAvailable: null, lastCheck: null } },
+        observedAtMs: NOW - 12 * MINUTE, credits: null, usageResetsAvailable: null, lastCheck: null },
+      organization: null, agentRan: null },
     { referenceId: "acc-unmatched", aliasReferenceIds: [], credentialGeneration: "credential-v2-elsewhere",
-      name: null, profileName: null, signedIn: null, usage: null },
+      name: null, profileName: null, signedIn: null, usage: null, organization: null, agentRan: null },
+  ]);
+});
+
+test("get marks each login no agent has run on through Dure yet", async () => {
+  const result = { schemaVersion: 1, policy: null, profiles: [
+    claudeProfile("acc-new", "credential-v2-new"),
+    claudeProfile("acc-work-a", "credential-v2-work"),
+    claudeProfile("acc-work-b", "credential-v2-work"),
+  ],
+  // An agent ran on the login under one of its IDs: the login is one.
+  agentRan: [claudeProfile("acc-work-b", "credential-v2-work")],
+  logins: [] };
+  const human = accountsCommand({ result, kind: "ssh" });
+  assert.equal(await human.run(), true);
+  assert.deepEqual(human.output.join("\n").split("\n").slice(1, 5), [
+    "  acc-new     name unknown  usage unknown",
+    "              No agent has run on this account through Dure yet",
+    "  acc-work-a  name unknown  usage unknown",
+    "              same login, also registered as acc-work-b",
+  ]);
+
+  const json = accountsCommand({ result, kind: "ssh", args: ["--json"] });
+  assert.equal(await json.run(), true);
+  assert.deepEqual(JSON.parse(json.output[0]).registeredAccounts.map(({ referenceId, agentRan }) =>
+    ({ referenceId, agentRan })), [
+    { referenceId: "acc-new", agentRan: false },
+    { referenceId: "acc-work-a", agentRan: true },
   ]);
 });
 
@@ -343,7 +456,8 @@ test("a remote backend's usage and sign-in come from its host without this compu
       name: null, profileName: null, signedIn: false, usage: {
         fiveHour: { usedPercent: 5, resetsAtMs: NOW + 5 * HOUR - 10 * MINUTE, pace: null }, weekly: null,
         modelWeekly: [],
-        otherWindows: [], observedAtMs: NOW, credits: null, usageResetsAvailable: null, lastCheck: null } },
+        otherWindows: [], observedAtMs: NOW, credits: null, usageResetsAvailable: null, lastCheck: null },
+      organization: null, agentRan: null },
   ]);
   const human = accountsCommand({ result, kind: "ssh", home, environment });
   assert.equal(await human.run(), true);
@@ -453,7 +567,7 @@ test("a signed-out local login is shown with how to sign its profile directory i
     "  acc-unmatched  name unknown     usage unknown",
     "A signed-out login stops at the provider's sign-in screen. Sign it in on this computer first:",
     "  CLAUDE_CONFIG_DIR=~/.dure/accounts/claude-out claude auth login",
-    "Switch with: dure runs switch-account RUN --account ID. Any ID of one login selects the same credential.",
+    "Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.",
     "Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart",
     "Add a login signed in on this backend's host: dure accounts register claude --dir NAME --backend local (see dure accounts help)",
   ].join("\n"));
@@ -482,19 +596,26 @@ test("the login the backend serves is presented as the control plane's test tabl
   const result = { schemaVersion: 1, policy: null, profiles: [claudeProfile("acc-work", login.credentialGeneration)],
     logins: [login] };
   const now = 2_000_000_000_000;
-  const run = async (args) => {
+  const run = async (args, capabilities = [LOGIN_OBSERVATION_CAPABILITY]) => {
     const output = [];
     assert.equal(await runRecoveryCommand(["get", "claude", ...args], {
       resolveBackend: async () => ({ profile: { id: "shared", transport: { kind: "ssh" },
-        expected: { capabilities: [LOGIN_OBSERVATION_CAPABILITY] } }, transportOptions: {} }),
+        expected: { capabilities } }, transportOptions: {} }),
       requestBackend: async () => ({ result }), output: (text) => output.push(text),
       environment: {}, homeDirectory: "/nonexistent", now: () => now,
     }), true);
     return output.join("\n");
   };
-  assert.equal((await run([])).split("\n")[1], "  acc-work  name unknown  signed out · weekly 40% " +
+  const usage = "weekly 40% " +
     "(reset time unknown) · weekly Fable 100% (resets in 1m) · seven_day_lantern 3% (resets in 1m) · " +
-    "unlimited credits · usage resets 1 · observed 1m ago · check failed <1m ago (rate limited)");
+    "unlimited credits · usage resets 1 · observed 1m ago · check failed <1m ago (rate limited)";
+  // A backend that predates the organization boundary reports no organization.
+  assert.equal((await run([])).split("\n")[1], `  acc-work  name unknown  signed out · ${usage}`);
+  const bounded = (await run([], [LOGIN_OBSERVATION_CAPABILITY, RECOVERY_BOUNDARY_CAPABILITY])).split("\n");
+  assert.equal(bounded[1], `  acc-work  name unknown  signed out · organization Example Team (claude_team) · ${usage}`);
+  assert.ok(bounded.some((line) => line.startsWith("Automatic recovery moves an agent only to an account of its own organization")));
+  assert.deepEqual(JSON.parse(await run(["--json"])).registeredAccounts[0].organization,
+    { id: "org-work", name: "Example Team", plan: "claude_team", kind: "company" });
   assert.deepEqual(JSON.parse(await run(["--json"])).registeredAccounts[0].usage, {
     fiveHour: null, weekly: { usedPercent: 40, resetsAtMs: null, pace: null },
     modelWeekly: [{ model: "Fable", usedPercent: 100, resetsAtMs: now + MINUTE, pace: null }],

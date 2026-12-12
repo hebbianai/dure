@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "gib": 1073741824,
+  "cases": [
+    { "name": "under 20 GiB free on a large disk", "freeGib": 19, "totalGib": 1000, "low": true },
+    { "name": "over 20 GiB free on a large disk", "freeGib": 21, "totalGib": 1000, "low": false },
+    { "name": "under a tenth of a 128 GiB disk", "freeGib": 12, "totalGib": 128, "low": true },
+    { "name": "over a tenth of a 128 GiB disk", "freeGib": 13, "totalGib": 128, "low": false },
+    { "name": "exactly on the 20 GiB line", "freeGib": 20, "totalGib": 500, "low": false },
+    { "name": "a disk that reported no size", "freeGib": 0, "totalGib": 0, "low": false }
+  ]
+}

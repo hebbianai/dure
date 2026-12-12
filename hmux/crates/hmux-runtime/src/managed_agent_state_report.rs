@@ -15,6 +15,7 @@ use hmux_runtime_contract::{
     write_managed_agent_state_report_response,
 };
 use std::io;
+use std::path::{Path, PathBuf};
 
 /// Private runtime ingress for provider lifecycle adapters. It resolves one
 /// exact managed generation, mints the one-use Host authorization grant, and
@@ -43,8 +44,8 @@ fn deliver(
     request: ManagedAgentStateReportRequest,
 ) -> Result<(AgentStateReportOutcome, Option<String>), ManagedAgentStateReportFailure> {
     let (expected_fence, observation, announced_by_process) = request.into_parts();
-    let (mut report, announced_by_process) = match observation {
-        ManagedAgentStateObservation::Report(report) => (*report, announced_by_process),
+    let (mut report, announced_by_process, transcript) = match observation {
+        ManagedAgentStateObservation::Report(report) => (*report, announced_by_process, None),
         ManagedAgentStateObservation::ClaudeHook(hook) => {
             match decide_claude_hook(hook, announced_by_process)? {
                 Some(decided) => decided,
@@ -72,9 +73,13 @@ fn deliver(
             message: "managed agent state report source generation changed".to_string(),
         });
     }
-    if let Some(process_id) = announced_by_process {
-        continue_announced_conversation(&catalog, session.descriptor(), process_id, &mut report);
-    }
+    continue_conversation(
+        &catalog,
+        session.descriptor(),
+        announced_by_process,
+        transcript.as_deref(),
+        &mut report,
+    );
 
     // Preserve the pre-capability behavior for an already-running older Host:
     // completion still converges, while a current Host keeps source-id
@@ -95,14 +100,17 @@ fn deliver(
         .map_err(client_failure)
 }
 
-/// Decides a Claude hook event with the provider-owned rules the desktop
-/// applies to local sessions, or `None` when the event reports nothing. The
-/// process that announced a conversation goes only with a report that names
-/// one; the hook keeps the announcement until such a report reaches the Host.
+/// Decides a Claude hook event with the provider-owned rules, or `None` when
+/// the event reports nothing. The process that announced a conversation goes
+/// only with a report that names one; the hook keeps the announcement until
+/// such a report reaches the Host. The transcript the event names goes with
+/// it, as the evidence of a continuation Claude wrote down.
+#[allow(clippy::type_complexity)]
 fn decide_claude_hook(
     hook: ClaudeHookObservation,
     announced_by_process: Option<u32>,
-) -> Result<Option<(AgentStateReport, Option<u32>)>, ManagedAgentStateReportFailure> {
+) -> Result<Option<(AgentStateReport, Option<u32>, Option<PathBuf>)>, ManagedAgentStateReportFailure>
+{
     let Some(decided) =
         dure_provider_hooks::claude::claude_hook_report(&hook.event, Some(hook.source_sequence))
             .map_err(|error| request_failure(error.to_string()))?
@@ -114,38 +122,63 @@ fn decide_claude_hook(
         announced_by_process.filter(|_| report.conversation_identity.is_some());
     validate_managed_agent_state_report(&report, announced_by_process)
         .map_err(|error| request_failure(error.to_string()))?;
-    Ok(Some((report, announced_by_process)))
+    let transcript = decided
+        .transcript_path
+        .filter(|_| report.causality.is_some());
+    Ok(Some((report, announced_by_process, transcript)))
 }
 
-/// A provider can move its own process to another conversation in place,
-/// as Claude does for `/clear`, `/resume` and `/branch`, and write no link
-/// from the old conversation that a reader could follow. That process
-/// announcing the move is the evidence: the reported conversation continues
-/// the one the Host runs now. Another process that inherited the provider's
-/// environment and fence, such as a background copy of the provider, is not
-/// the Host's provider process, and a gone generation's process id may name a
-/// later process, so neither continues anything. The Host still accepts the
-/// continuation only from the exact conversation it runs.
-fn continue_announced_conversation(
+/// Whether the reported conversation continues the one the Host runs now,
+/// on one of two pieces of evidence:
+///
+/// - **Announced.** A provider can move its own process to another
+///   conversation in place, as Claude does for `/clear`, `/resume` and
+///   `/branch`, and write no link a reader could follow. That process
+///   announcing the move is the evidence. Another process that inherited the
+///   provider's environment and fence, such as a background copy of the
+///   provider, is not the Host's provider process, and a gone generation's
+///   process id may name a later process, so neither continues anything.
+/// - **Written down.** Claude continues a conversation in another transcript
+///   and writes a forward link in the current one's
+///   (`claude_transcript_continues`). An unrelated conversation using the same
+///   hook environment has no such link.
+///
+/// The Host still accepts the continuation only from the exact conversation
+/// it runs.
+fn continue_conversation(
     catalog: &LocalSessionCatalog,
     descriptor: &SessionDescriptor,
-    process_id: u32,
+    announced_by_process: Option<u32>,
+    transcript: Option<&Path>,
     report: &mut AgentStateReport,
 ) {
     let Some(identity) = report.conversation_identity.as_mut() else {
         return;
     };
-    if !descriptor.names_live_provider_process(process_id, provider_generation_is_live) {
+    let announced = announced_by_process.is_some_and(|process_id| {
+        descriptor.names_live_provider_process(process_id, provider_generation_is_live)
+    });
+    if !announced && transcript.is_none() {
         return;
     }
     let observed = inspect_local_session(catalog, descriptor.clone());
     if !observed.descriptor.same_generation(descriptor) {
         return;
     }
-    if let Some(current) = observed.provider_conversation_identity.filter(|current| {
+    let Some(current) = observed.provider_conversation_identity.filter(|current| {
         current.provider_id == identity.provider_id
             && current.conversation_id != identity.conversation_id
-    }) {
+    }) else {
+        return;
+    };
+    let written_down = transcript.is_some_and(|transcript| {
+        dure_provider_hooks::claude_continuation::claude_transcript_continues(
+            transcript,
+            &current.conversation_id,
+            &identity.conversation_id,
+        )
+    });
+    if announced || written_down {
         identity.previous_conversation_id = Some(current.conversation_id);
     }
 }

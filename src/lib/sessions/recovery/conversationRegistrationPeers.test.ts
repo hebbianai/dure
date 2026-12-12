@@ -5,7 +5,10 @@ import {
 	stopFenceFixture,
 } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
-import { conversationRegistrationPeers } from "./conversationRegistrationPeers";
+import {
+	conversationRegistrationPeers,
+	runningConversationPeers,
+} from "./conversationRegistrationPeers";
 
 const source = managedAgentFixture({ conversationId: "shared-conversation" });
 const peer = managedAgentFixture({
@@ -103,5 +106,34 @@ describe("saved conversation registration peers", () => {
 				source.id,
 			),
 		).toEqual([]);
+	});
+});
+
+describe("running conversation peers", () => {
+	const running = {
+		lifecycle: "running",
+	} as NonNullable<
+		Parameters<
+			typeof runningConversationPeers
+		>[1]["sessionAgentRuntimeState"][string]
+	>;
+	it.each([
+		["a peer at its prompt", { [peer.id]: "waiting" as const }, {}, true],
+		["a peer its Host reports running", {}, { [peer.sessionId]: running }, true],
+		["an exited peer", { [peer.id]: "exited" as const }, {}, false],
+		[
+			"an exited peer whose last Host state was not replaced",
+			{ [peer.id]: "exited" as const },
+			{ [peer.sessionId]: running },
+			false,
+		],
+		["a peer nothing has observed", {}, {}, false],
+	])("counts %s: %#", (_, agentActivity, sessionAgentRuntimeState, counted) => {
+		expect(
+			runningConversationPeers([peer], {
+				agentActivity,
+				sessionAgentRuntimeState,
+			}),
+		).toEqual(counted ? [peer] : []);
 	});
 });

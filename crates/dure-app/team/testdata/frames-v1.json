@@ -1,0 +1,54 @@
+{
+  "about": {
+    "frames": "Each frame as a peer writes it (D0 9.2). `side` says who writes it and `is` which frame it is. `text` is exactly what this build writes for it: a command's attestation signs those bytes. A document of a core type that has a written form (query, command, reply) is read and written with that type; any other is passed on as JSON, and its shape is its own type's to test.",
+    "read": "What a peer of another version may write, and the frame this build reads it as (`as`). A field this build does not know is passed over: an attestation covers the bytes as they were sent, so a newer device may add one.",
+    "unknown": "A frame of a kind this build does not know. A watcher passes it over and anything else ends the exchange; it is never written.",
+    "notFrames": "Text that is no frame of its side: a frame and its document are JSON objects, and a frame names itself and each field once. Reading it fails, and the exchange ends."
+  },
+  "frames": [
+    { "name": "the host opens a device's session", "side": "host", "is": "open", "text": "{\"frame\":\"open\",\"uses\":17}" },
+    { "name": "the host opens an invite's session", "side": "host", "is": "open", "text": "{\"frame\":\"open\"}" },
+    { "name": "the host is too busy", "side": "host", "is": "refused", "text": "{\"frame\":\"refused\",\"document\":{\"refused\":\"busy\",\"why\":{\"retryAfterMs\":2000}}}" },
+    { "name": "a question", "side": "device", "is": "query", "text": "{\"frame\":\"query\",\"requires\":[\"conversations.read.v1\"],\"document\":{\"read\":\"timeline\",\"conversation\":\"general\",\"range\":{\"before\":9},\"limit\":50}}" },
+    { "name": "its answer", "side": "host", "is": "answer", "text": "{\"frame\":\"answer\",\"document\":{\"answer\":\"example\"}}" },
+    { "name": "a change", "side": "device", "is": "command", "text": "{\"frame\":\"command\",\"requires\":[\"messages.post.v1\"],\"document\":{\"do\":\"post\",\"conversation\":\"general\",\"thread\":4,\"body\":\"hello\",\"mentions\":[\"prn-theo\"],\"clientId\":\"c-1\"}}" },
+    { "name": "the device's word for it", "side": "device", "is": "attestation", "text": "{\"frame\":\"attestation\",\"device\":\"mdev-7f3a\",\"presence\":false,\"signature\":\"abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"}" },
+    { "name": "its outcome", "side": "host", "is": "reply", "text": "{\"frame\":\"reply\",\"document\":{\"reply\":\"done\"}}" },
+    { "name": "a first watch", "side": "device", "is": "watch", "text": "{\"frame\":\"watch\",\"requires\":[\"watch.v1\"]}" },
+    { "name": "a watch that goes on", "side": "device", "is": "watch", "text": "{\"frame\":\"watch\",\"requires\":[\"watch.v1\"],\"cursor\":\"c-1\"}" },
+    { "name": "what the watcher may see", "side": "host", "is": "watched", "text": "{\"frame\":\"watched\",\"document\":{\"cursor\":\"c-2\",\"events\":[],\"gap\":true,\"more\":false}}" },
+    { "name": "nothing happened", "side": "host", "is": "quiet", "text": "{\"frame\":\"quiet\",\"cursor\":\"c-3\"}" },
+    { "name": "the watcher is there", "side": "device", "is": "ping", "text": "{\"frame\":\"ping\"}" }
+  ],
+  "read": [
+    { "name": "a field a newer host adds is passed over", "side": "host", "text": "{\"frame\":\"open\",\"uses\":17,\"since\":1}", "as": "{\"frame\":\"open\",\"uses\":17}" },
+    { "name": "a field a newer device adds to a change is passed over", "side": "device", "is": "command", "text": "{\"frame\":\"command\",\"requires\":[\"messages.post.v1\"],\"document\":{\"do\":\"post\",\"conversation\":\"general\",\"thread\":4,\"body\":\"hello\",\"mentions\":[\"prn-theo\"],\"clientId\":\"c-1\"},\"since\":1}", "as": "{\"frame\":\"command\",\"requires\":[\"messages.post.v1\"],\"document\":{\"do\":\"post\",\"conversation\":\"general\",\"thread\":4,\"body\":\"hello\",\"mentions\":[\"prn-theo\"],\"clientId\":\"c-1\"}}" },
+    { "name": "a field a newer device adds to its word is passed over", "side": "device", "is": "attestation", "text": "{\"frame\":\"attestation\",\"device\":\"mdev-7f3a\",\"presence\":false,\"signature\":\"abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\",\"since\":1}", "as": "{\"frame\":\"attestation\",\"device\":\"mdev-7f3a\",\"presence\":false,\"signature\":\"abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"}" },
+    { "name": "requires left out is none", "side": "device", "text": "{\"frame\":\"watch\"}", "as": "{\"frame\":\"watch\",\"requires\":[]}" }
+  ],
+  "unknown": [
+    { "name": "a newer host's frame", "side": "host", "text": "{\"frame\":\"typing\",\"conversation\":\"general\"}" },
+    { "name": "a newer device's frame", "side": "device", "text": "{\"frame\":\"hello_again\"}" }
+  ],
+  "notFrames": [
+    { "name": "no frame name", "side": "host", "text": "{\"uses\":17}" },
+    { "name": "a count below zero", "side": "host", "text": "{\"frame\":\"open\",\"uses\":-1}" },
+    { "name": "quiet without a cursor", "side": "host", "text": "{\"frame\":\"quiet\"}" },
+    { "name": "an empty cursor", "side": "host", "text": "{\"frame\":\"quiet\",\"cursor\":\"\"}" },
+    { "name": "a refusal without its document", "side": "host", "text": "{\"frame\":\"refused\"}" },
+    { "name": "a question without its document", "side": "device", "text": "{\"frame\":\"query\",\"requires\":[]}" },
+    { "name": "requires that is not a list", "side": "device", "text": "{\"frame\":\"query\",\"requires\":\"watch.v1\",\"document\":{}}" },
+    { "name": "an attestation without its signature", "side": "device", "text": "{\"frame\":\"attestation\",\"device\":\"mdev-7f3a\",\"presence\":false}" },
+    { "name": "a frame name that is not text", "side": "device", "text": "{\"frame\":7}" },
+    { "name": "an array naming a host's frame", "side": "host", "text": "[\"open\",17]" },
+    { "name": "an array naming a device's frame", "side": "device", "text": "[\"ping\"]" },
+    { "name": "an array naming an unknown frame", "side": "host", "text": "[\"typing\"]" },
+    { "name": "a frame name alone", "side": "device", "text": "\"ping\"" },
+    { "name": "nothing", "side": "host", "text": "null" },
+    { "name": "a document that is an array", "side": "host", "text": "{\"frame\":\"reply\",\"document\":[\"done\"]}" },
+    { "name": "a refusal that is a number", "side": "host", "text": "{\"frame\":\"refused\",\"document\":7}" },
+    { "name": "a question that is a name", "side": "device", "text": "{\"frame\":\"query\",\"requires\":[],\"document\":\"timeline\"}" },
+    { "name": "the frame named twice", "side": "host", "text": "{\"frame\":\"open\",\"frame\":\"quiet\",\"cursor\":\"c-1\"}" },
+    { "name": "a field given twice", "side": "device", "text": "{\"frame\":\"watch\",\"cursor\":\"c-1\",\"cursor\":\"c-2\"}" }
+  ]
+}

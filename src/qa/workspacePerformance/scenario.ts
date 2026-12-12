@@ -18,6 +18,8 @@ export type WorkspacePerformanceQaPhase =
 	| "focus"
 	| "sash"
 	| "retention"
+	| "observers"
+	| "hidden_spaces"
 	| "native_focus";
 
 export function workspacePerformanceScenario(
@@ -61,6 +63,8 @@ export function workspacePerformanceQaPhaseFromLocation(
 		phase !== "focus" &&
 		phase !== "sash" &&
 		phase !== "retention" &&
+		phase !== "observers" &&
+		phase !== "hidden_spaces" &&
 		phase !== "native_focus"
 	) {
 		throw new Error(`unknown workspace performance phase: ${phase}`);

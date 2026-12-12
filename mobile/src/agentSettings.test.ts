@@ -1,6 +1,11 @@
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import { beforeEach, describe, expect, it } from "vitest";
-import { agentSettingActions, agentSettingRefusalText, agentSettingShown } from "./agentSettings";
+import {
+  agentSettingActions,
+  agentSettingMenuItem,
+  agentSettingRefusalText,
+  agentSettingShown,
+} from "./agentSettings";
 import type { HubSessions } from "./allSessions";
 import type { HubProbeSession } from "./ipc";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
@@ -78,6 +83,42 @@ describe("agentSettingActions", () => {
     }
   });
 
+  /** #1329: the desktop account menu's switch, where the computer knows the
+   * agent's pin; it sits above the mute, next to Switch account. */
+  it("offers the switch that keeps an agent on its account, showing its pin", () => {
+    const pinnable = { agentId: "agent-1", agentSettings: ["notifications_muted", "recovery_pinned"] };
+    const [off, mute] = agentSettingActions([hub("hub-a", [row("s-1", pinnable)])], "s-1");
+    expect(off).toMatchObject({
+      id: "setting-recovery_pinned",
+      label: "Keep on this account",
+      checked: false,
+      setting: { kind: "recovery_pinned", pinned: true },
+      done: "Kept on this account",
+    });
+    expect(mute).not.toHaveProperty("checked");
+    // The menu draws the switch with its state; an action stays an action.
+    const run = () => {};
+    expect(agentSettingMenuItem(off, run)).toEqual({
+      id: "setting-recovery_pinned",
+      label: "Keep on this account",
+      icon: off.icon,
+      checked: false,
+      run,
+    });
+    expect(agentSettingMenuItem(mute, run)).not.toHaveProperty("checked");
+
+    const [on] = agentSettingActions(
+      [hub("hub-a", [row("s-1", { ...pinnable, recoveryPinned: true })])],
+      "s-1",
+    );
+    expect(on).toMatchObject({
+      label: "Keep on this account",
+      checked: true,
+      setting: { kind: "recovery_pinned", pinned: false },
+      done: "No longer kept on this account",
+    });
+  });
+
   it("asks the reachable computer that names the agent", () => {
     const hubs = [hub("away", [row("s-1", offered)], false), hub("here", [row("s-1", offered)])];
 
@@ -94,6 +135,15 @@ describe("agentSettingShown", () => {
       .toBe(true);
   });
 
+  it("waits for a pin as for a mute", () => {
+    const pinnable = { agentId: "agent-1", agentSettings: ["recovery_pinned"] };
+    const [keep] = agentSettingActions([hub("hub-a", [row("s-1", pinnable)])], "s-1");
+    expect(agentSettingShown([hub("hub-a", [row("s-1", pinnable)])], keep)).toBe(false);
+    expect(
+      agentSettingShown([hub("hub-a", [row("s-1", { ...pinnable, recoveryPinned: true })])], keep),
+    ).toBe(true);
+  });
+
   it("reads only the computer that applied it, and stops waiting for a row that is gone", () => {
     const elsewhere = hub("hub-b", [row("s-1", { ...offered, notificationsMuted: true })]);
 
@@ -108,6 +158,9 @@ describe("agentSettingRefusalText", () => {
       "Dure is not open on the computer. Open it and try again.",
     );
     expect(agentSettingRefusalText("agent_unknown")).toBe("The computer no longer has this agent.");
+    expect(agentSettingRefusalText("apply_failed")).toBe(
+      "The computer could not change the setting. Try again.",
+    );
     for (const code of ["unknown", "invalid_request", null] as const) {
       expect(agentSettingRefusalText(code), String(code)).toBe("The computer did not change the setting.");
     }

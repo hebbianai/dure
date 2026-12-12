@@ -45,7 +45,11 @@
 				"ssh-keygen",
 				"flock",
 				"dpkg-deb",
-				"readelf"
+				"readelf",
+				"wmctrl",
+				"xdotool",
+				"import",
+				"dbus-run-session"
 			]
 		},
 		"cli": {

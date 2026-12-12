@@ -28,6 +28,14 @@ export interface TerminalAttachSignInRecovery {
 	readonly switchAccount?: () => void;
 }
 
+/** Another running Agent holds this pane's conversation. A conversation has
+ * one writer, so resuming it here would be refused. */
+interface TerminalAttachContinuation {
+	readonly agentName: string;
+	/** Bring that Agent forward. */
+	readonly show: () => void;
+}
+
 export interface TerminalAttachRecovery {
 	/** Exact source and chosen recovery target, independent of display text. */
 	readonly ownerKey: string;
@@ -44,4 +52,6 @@ export interface TerminalAttachRecovery {
 	readonly worktree?: TerminalAttachWorktreeRecovery;
 	/** Offered instead of self-healing after a sign-in exit. */
 	readonly signIn?: TerminalAttachSignInRecovery;
+	/** Offered instead of every way to resume while it is present. */
+	readonly continuation?: TerminalAttachContinuation;
 }
