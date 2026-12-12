@@ -1316,8 +1316,8 @@ describe("reading the workspaces again", () => {
 		const { host, store, asked, turn } = refusing(1);
 		turn.refuse = () => ({ refused: { reason: "busy", retryAfterMs: 60_000 } });
 		await store.start();
-		await soon(30);
 		const then = asked.length;
+		await soon(30);
 		host.restartLog("org-studio");
 		await soon(30);
 		expect(asked).toHaveLength(then);
@@ -1360,6 +1360,21 @@ describe("reading the workspaces again", () => {
 			host.admit("org-studio", { ...ZOE, id: `prn-${id}`, name: id });
 			await vi.waitFor(() => expect(workspace()?.people.get(`prn-${id}`)?.name).toBe(id));
 		}
+	});
+
+	it("asks for the people at once for a change told while it waits to try again: the host is there", async () => {
+		// Waits far longer than the test.
+		const { host, store, asked, turn, workspace } = refusing(60_000);
+		await store.start();
+		turn.refuse = (read) => (read === "people" ? AWAY : undefined);
+		const before = asked.length;
+		host.admit("org-studio", { ...ZOE, id: "prn-kai", name: "Kai" });
+		await vi.waitFor(() => expect(asked.slice(before)).toContain("people"));
+		await soon(5);
+		turn.refuse = () => undefined;
+		host.admit("org-studio", ZOE);
+		await vi.waitFor(() => expect(workspace()?.people.get("prn-zoe")?.name).toBe("Zoe"));
+		expect(workspace()?.people.get("prn-kai")?.name).toBe("Kai");
 	});
 
 	it("keeps asking for the people for a change that came after it was stopped and started again", async () => {

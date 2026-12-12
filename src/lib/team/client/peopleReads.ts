@@ -1,7 +1,7 @@
 // Who is in an organization, as the store reads it: an older answer never
 // replaces a newer one, and a change is asked about until it is answered.
 import type { TeamAnswer, TeamRefused } from "@/lib/team/client/contract";
-import { retries } from "@/lib/team/client/pacing";
+import { type Retries, retries } from "@/lib/team/client/pacing";
 import { type AskHost, unread } from "@/lib/team/client/reads";
 import type { OrganizationId } from "@/lib/team/teamModel";
 
@@ -17,6 +17,7 @@ interface Reading {
 	busy: boolean;
 	/** Whether a change is still to be asked about, as the newest one said. */
 	still: () => boolean;
+	tries: Retries;
 }
 
 export function createPeopleReads(askHost: AskHost, retryMs: number) {
@@ -24,7 +25,7 @@ export function createPeopleReads(askHost: AskHost, retryMs: number) {
 	const readingOf = (organization: OrganizationId) => {
 		let reading = readings.get(organization);
 		if (!reading) {
-			reading = { began: 0, taken: 0, due: false, busy: false, still: () => false };
+			reading = { began: 0, taken: 0, due: false, busy: false, still: () => false, tries: retries(retryMs) };
 			readings.set(organization, reading);
 		}
 		return reading;
@@ -50,17 +51,18 @@ export function createPeopleReads(askHost: AskHost, retryMs: number) {
 			const reading = readingOf(organization);
 			reading.due = true;
 			reading.still = still;
+			// Told of it, the host is there: a read that waits for it goes now.
+			reading.tries.wake();
 			if (reading.busy) return;
 			reading.busy = true;
-			let tries = retries(retryMs);
 			try {
 				while (reading.due && reading.still()) {
 					reading.due = false;
 					const answer = await read(organization);
 					if (unread(answer)) {
 						reading.due = true;
-						await tries.wait(answer.refused.retryAfterMs);
-					} else tries = retries(retryMs);
+						await reading.tries.wait(answer.refused.retryAfterMs);
+					}
 				}
 			} finally {
 				reading.busy = false;

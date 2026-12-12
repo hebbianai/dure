@@ -28,8 +28,8 @@ export interface Retries {
 	/** Waits before the next try: longer each time up to the longest, and
 	 * never shorter than the host asked for. */
 	wait(askedMs?: number): Promise<void>;
-	/** The host was just found: a wait of the store's own ends, and the next
-	 * starts short again. One the host asked for goes on. */
+	/** The host was just found: the wait goes on only for what is left of
+	 * what the host asked for, and the next starts short again. */
 	wake(): void;
 }
 
@@ -39,15 +39,17 @@ export function retries(firstMs: number): Retries {
 	return {
 		async wait(askedMs = 0) {
 			// Spread below the hour, so it is never the same for two windows.
-			const pause = spread(Math.min(Math.max(own, askedMs), MAX_BUSY_MS / 1.5));
+			const spreadBelow = (ms: number) => spread(Math.min(ms, MAX_BUSY_MS / 1.5));
+			const asked = spreadBelow(askedMs);
+			const pause = Math.max(spreadBelow(own), asked);
 			own = Math.min(own * 2, MAX_RETRY_MS);
+			const from = performance.now();
 			await new Promise<void>((resume) => {
 				const timer = setTimeout(resume, pause);
-				if (askedMs === 0)
-					end = () => {
-						clearTimeout(timer);
-						resume();
-					};
+				end = () => {
+					clearTimeout(timer);
+					setTimeout(resume, Math.max(0, asked - (performance.now() - from)));
+				};
 			});
 			end = () => {};
 		},

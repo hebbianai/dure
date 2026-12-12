@@ -41,10 +41,16 @@ describe("retries", () => {
 		expect(await lasts(tries.wait())).toBe(1_000);
 	});
 
-	it("lets a wait the host asked for go on", async () => {
+	it("lets a wait the host asked for go on, and no longer than it asked", async () => {
 		const tries = retries(1_000);
 		const asked = tries.wait(5_000);
 		tries.wake();
 		expect(await lasts(asked)).toBe(5_000);
+		// The store's own wait had grown past what the host asks.
+		for (let each = 0; each < 5; each += 1) await lasts(tries.wait());
+		const long = tries.wait(2_000);
+		await vi.advanceTimersByTimeAsync(500);
+		tries.wake();
+		expect(await lasts(long)).toBe(1_500);
 	});
 });
