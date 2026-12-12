@@ -130,13 +130,39 @@ has_backend() { owned_listing "$root" | grep -Fq "$cli_install/versions/$build/b
 ) >"$log" 2>&1 &
 app_pid=$!
 
+# How the app ended, once it has, into $ended: its exit status or the signal
+# that stopped it, and the app's last output. When SIGKILL stopped it, also
+# amfid's latest complaint about its code signature, which names the
+# executable by its real path. amfid also logs about ad-hoc code it lets run,
+# so a complaint counts only beside a kill. It waits in this shell, the app's
+# parent, so never in a subshell.
+app_ended() {
+  status=0
+  wait "$app_pid" 2>/dev/null || status=$?
+  if [ "$status" -gt 128 ]; then
+    ended="killed by signal $((status - 128))"
+  else
+    ended="exit status $status"
+  fi
+  if [ "$status" = 137 ]; then
+    real="$(cd "$(dirname "$executable")" && pwd -P)/$(basename "$executable")"
+    refusal=$(/usr/bin/log show --style compact --last 10m --predicate 'process == "amfid"' 2>/dev/null |
+      grep -F -- "$real not valid" | sed -n 's/.*Code=\(-[0-9]*\) "\([^"]*\)".*/\2 (\1)/p' | tail -n 1 || true)
+    [ -z "$refusal" ] || ended="$ended; the system refused its code signature: $refusal"
+  fi
+  last=$(tail -n 3 "$log" 2>/dev/null | tr '\n' ' ' | sed 's/ *$//' || true)
+  [ -z "$last" ] || ended="$ended; its last output: $last"
+}
+
 wait_for() {
   description=$1
   shift
   elapsed=0
   until "$@"; do
-    kill -0 "$app_pid" 2>/dev/null ||
-      fail "the app exited before $description$( [ -f "$log" ] && echo ": $(tail -n 3 "$log" | tr '\n' ' ')")"
+    if ! kill -0 "$app_pid" 2>/dev/null; then
+      app_ended
+      fail "the app exited before $description: $ended"
+    fi
     [ "$elapsed" -lt "$seconds" ] || fail "the app did not reach $description within ${seconds}s"
     sleep 2
     elapsed=$((elapsed + 2))
@@ -148,7 +174,10 @@ wait_for "an install of its packaged Dure CLI $build" has_cli
 wait_for "a backend running from Dure CLI $build" has_backend
 # Let the interface load, then require the app to still be running.
 sleep 20
-kill -0 "$app_pid" 2>/dev/null || fail "the app exited after its backend started"
+if ! kill -0 "$app_pid" 2>/dev/null; then
+  app_ended
+  fail "the app exited after its backend started: $ended"
+fi
 if grep -q 'backend reconcile failed' "$log"; then
   grep 'backend reconcile failed' "$log" | tail -n 3 >&2
   fail "the app reported a backend failure"
