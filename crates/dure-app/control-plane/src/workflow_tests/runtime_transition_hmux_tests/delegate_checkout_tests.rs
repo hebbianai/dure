@@ -502,19 +502,13 @@ async fn recover_interrupted_removal(
         reopen_fixture_service_state(&fixture.state, fixture.state.store.database_path()).await;
     let restarted = Arc::new(restarted);
     let recovery = tokio::spawn(crate::agent_runtime_recovery::run(Arc::clone(&restarted)));
-    let completed = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if restarted
-                .store
-                .agent_runtime_removal(&close.intent.operation_id)
-                .await
-                .unwrap()
-                .is_some_and(|removal| removal.completed_at_ms.is_some())
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    let completed = eventually(async || {
+        restarted
+            .store
+            .agent_runtime_removal(&close.intent.operation_id)
+            .await
+            .unwrap()
+            .is_some_and(|removal| removal.completed_at_ms.is_some())
     })
     .await;
     recovery.abort();

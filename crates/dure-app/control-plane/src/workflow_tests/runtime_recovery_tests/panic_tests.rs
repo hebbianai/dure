@@ -154,30 +154,19 @@ async fn startup_worker_panic_does_not_cancel_other_candidates_and_retries_once(
     let state = Arc::new(state);
     let recovery = tokio::spawn(agent_runtime_recovery::run(Arc::clone(&state)));
 
-    tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        first_attach_entered.wait(),
-    )
-    .await
-    .expect("both startup candidates must enter their first attach");
+    tokio::time::timeout(HANG_DEADLINE, first_attach_entered.wait())
+        .await
+        .expect("both startup candidates must enter their first attach");
 
     let panicking_candidate_recovered =
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while panicking_attach_successes.load(Ordering::SeqCst) == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .is_ok();
+        eventually(async || panicking_attach_successes.load(Ordering::SeqCst) > 0)
+            .await
+            .is_ok();
     healthy_attach_release.add_permits(1);
     let healthy_candidate_recovered =
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while healthy_attach_successes.load(Ordering::SeqCst) == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .is_ok();
+        eventually(async || healthy_attach_successes.load(Ordering::SeqCst) > 0)
+            .await
+            .is_ok();
 
     recovery.abort();
     let _ = recovery.await;

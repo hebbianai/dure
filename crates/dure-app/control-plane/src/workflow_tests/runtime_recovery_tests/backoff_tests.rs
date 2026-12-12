@@ -140,16 +140,13 @@ async fn persistent_failure_backs_off_until_its_durable_state_changes() {
     .await;
     tokio::time::resume();
     let converged = match &observed {
-        Ok(close_id) => tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while state
+        Ok(close_id) => eventually(async || {
+            state
                 .store
                 .agent_runtime_close(close_id)
                 .await
                 .unwrap()
-                .is_none_or(|close| close.state != AgentRuntimeCloseStateV1::Stopped)
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+                .is_some_and(|close| close.state == AgentRuntimeCloseStateV1::Stopped)
         })
         .await
         .is_ok(),
