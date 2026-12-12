@@ -741,12 +741,12 @@ describe("the Channels view", () => {
 	function withHostShowing({
 		organization = {},
 		listed = {},
-		owner = false,
+		owner,
 		missing,
 	}: {
 		organization?: Partial<Organization>;
 		listed?: Partial<Listed>;
-		owner?: boolean;
+		owner?: true;
 		missing?: TeamChannelsSnapshot["missing"];
 	}) {
 		const given = actions();
@@ -754,8 +754,7 @@ describe("the Channels view", () => {
 			const viewer = snapshot();
 			const [shown, setShown] = useState<TeamChannelsSnapshot>({
 				...viewer,
-				...(owner ? { directory: new Map(viewer.directory).set("mina", { kind: "person", id: "mina", name: MINA.name, handle: MINA.handle, role: "owner" }) } : {}),
-				organizations: [{ ...viewer.organizations[0], ...organization }],
+				organizations: [{ ...viewer.organizations[0], ...organization, ...(owner ? { owner } : {}) }],
 				conversations: new Map([["o", (viewer.conversations.get("o") ?? []).map((each) => ({ ...each, ...listed }))]]),
 				...(missing ? { missing } : {}),
 			});
@@ -877,6 +876,38 @@ describe("the Channels view", () => {
 		rerender(shown());
 		fireEvent.keyDown(edit(), { key: "Enter" });
 		expect(given.edit).toHaveBeenCalledWith("c", 1, "hello, again");
+	});
+
+	it("offers no deletion that would send a kept edit first from a closed conversation", () => {
+		const viewer = snapshot();
+		const shown = (notice?: "closed", change?: "edit") => (
+			<TeamChannelsProvider
+				source={{
+					snapshot: {
+						...viewer,
+						conversations: new Map([
+							["o", (viewer.conversations.get("o") ?? []).map((each) => ({ ...each, placeNotice: notice }))],
+						]),
+						...(change ? { unsent: new Map([["c", [{ change, message: message().clientId, body: "kept" }]]]) } : {}),
+					},
+					actions: actions(),
+				}}
+			>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const remove = () => screen.queryByRole("button", { name: t("team.message.delete") });
+		const { rerender } = render(shown("closed"));
+		expect(remove()).toBeTruthy();
+		rerender(shown(undefined, "edit"));
+		const asked = remove();
+		if (!asked) throw new Error("no way to delete");
+		// Asked already when it closes: there is nothing to confirm any more.
+		fireEvent.click(asked);
+		expect(screen.getByRole("alertdialog")).toBeTruthy();
+		rerender(shown("closed", "edit"));
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(remove()).toBeNull();
 	});
 
 	it("closes an open thread's composer with the conversation's", () => {

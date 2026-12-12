@@ -75,7 +75,11 @@ export function channelsSnapshot(
 	return {
 		viewer: shown?.workspace.principal ?? "",
 		organizations: workspaces.map(
-			({ workspace, granted, memoryBroken, membershipConflict, placeConflicts, listed }: WorkspaceState) => {
+			({ workspace, people, granted, memoryBroken, membershipConflict, placeConflicts, listed }: WorkspaceState) => {
+				const reader = people.get(workspace.principal);
+				// Before the log says it, or where the host shows another one:
+				// whoever created the workspace.
+				const owner = reader ? reader.kind === "person" && reader.role === "owner" : workspace.founded === true;
 				const leftOut = [...placeConflicts].some(([id, conflict]) => conflict.now && !listed.has(id));
 				return {
 					id: workspace.id,
@@ -83,6 +87,7 @@ export function channelsSnapshot(
 					personal: workspace.personal,
 					granted,
 					...(memoryBroken ? { memoryBroken: { prompt: workspace.prompts === true } } : {}),
+					...(owner ? { owner: true as const } : {}),
 					...(membershipConflict ? { membershipConflict: true as const } : {}),
 					...(leftOut ? { leftOut: true as const } : {}),
 				};

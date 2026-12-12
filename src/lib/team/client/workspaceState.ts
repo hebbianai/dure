@@ -170,7 +170,7 @@ const withEntry = <K, V>(map: ReadonlyMap<K, V>, key: K, value: V): ReadonlyMap<
  * found nothing clears nothing: most look at less than the whole. A record
  * that does not hold stays so until it is reset, and what the host shows
  * otherwise until a read of all of it (`answerOnto`) has it as it was. */
-function noteChecked(state: WorkspaceState, checked: TeamChecked | undefined): WorkspaceState {
+export function noteChecked(state: WorkspaceState, checked: TeamChecked | undefined): WorkspaceState {
 	if (!checked) return state;
 	const placeConflicts = withPlaceConflicts(state.placeConflicts, checked.placeConflicts ?? []);
 	const memoryBroken = state.memoryBroken || checked.memoryBroken === true;
@@ -501,7 +501,9 @@ export function applyWatched(state: WorkspaceState, watched: TeamWatched): Works
 function missingAt(state: WorkspaceState, { conversation, thread, seq }: TeamMissing): WorkspaceState {
 	const into = <K>(windows: ReadonlyMap<K, MessageWindow>, key: K) => {
 		const window = windows.get(key);
-		return window?.atLatest ? withEntry(windows, key, withMissing(window, seq)) : windows;
+		// Before the messages held, it is a page still to be read.
+		const within = window?.atLatest && seq > (window.messages[0]?.seq ?? 0);
+		return window && within ? withEntry(windows, key, withMissing(window, seq)) : windows;
 	};
 	return thread === undefined
 		? { ...state, timelines: into(state.timelines, conversation) }

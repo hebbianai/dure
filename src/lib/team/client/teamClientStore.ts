@@ -20,6 +20,7 @@ import { closedPlaces, type FoundPlaceConflict } from "@/lib/team/client/placeCo
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
 import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
 import {
+	noteChecked,
 	applyWatched,
 	emptyWorkspace,
 	type FollowUps,
@@ -80,7 +81,10 @@ interface Watching {
 	 * log position stays with the device client), to replay over a read's
 	 * answer. */
 	recent: { at: number; event: TeamEvent }[];
-	/** How many events were received. */
+	/** What this app's check found on the batches lately received, numbered
+	 * with the events: an older read's answer does not take it back. */
+	found: { at: number; checked: TeamChecked }[];
+	/** How many events, and batches with something found, were received. */
 	received: number;
 	/** Counts the gaps: a read asked before the latest gap has nothing to
 	 * replay over it, since what is shown is read again. */
@@ -208,17 +212,16 @@ export function createTeamClientStore(
 			// gap, everything since that gap (all the watch keeps), so it
 			// never undoes what came since. The re-read the gap started
 			// follows it all the same.
-			const since = !watch
-				? []
-				: (watch.epoch === epoch ? watch.recent.filter((entry) => entry.at > at) : watch.recent).map(
-						(entry) => entry.event,
-					);
+			const later = <Entry extends { at: number }>(entries: readonly Entry[]) =>
+				watch?.epoch === epoch ? entries.filter((entry) => entry.at > at) : entries;
+			const since = watch ? later(watch.recent).map((entry) => entry.event) : [];
+			const found = watch ? later(watch.found).map((entry) => entry.checked) : [];
 			// The watch asked for the list when those events came; a read from
 			// before the gap asks for it only if it is the list.
 			const acrossGap = !!watch && watch.epoch !== epoch;
 			let due: FollowUps | undefined;
 			update(organization, (held) => {
-				const taken = withAnswer(held, answer, asked);
+				const taken = found.reduce(noteChecked, withAnswer(held, answer, asked));
 				const owed = followUps(taken, since);
 				due = {
 					...owed,
@@ -456,6 +459,7 @@ export function createTeamClientStore(
 			stop: () => {},
 			stopped: false,
 			recent: [],
+			found: [],
 			received: 0,
 			epoch: 0,
 			due: { roots: new Map(), list: false, people: false },
@@ -473,12 +477,17 @@ export function createTeamClientStore(
 			if (watched.gap) {
 				watch.epoch += 1;
 				watch.recent = [];
+				watch.found = [];
 			}
 			const numbered = watched.events.map((event) => {
 				watch.received += 1;
 				return { at: watch.received, event };
 			});
 			watch.recent = [...watch.recent, ...numbered].slice(-RECENT);
+			if (watched.checked) {
+				watch.received += 1;
+				watch.found = [...watch.found, { at: watch.received, checked: watched.checked }].slice(-RECENT);
+			}
 			const before = state.workspaces.get(organization);
 			update(organization, (held) => applyWatched(held, watched));
 			// What is due is judged against what was held before the batch:

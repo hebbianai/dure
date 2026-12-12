@@ -1,11 +1,11 @@
 import { TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { CHAT_COMPOSER_BOX } from "@/components/agents/chat/ChatComposerShell";
-import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
-import { type TeamChannelsSnapshot, viewerOwns } from "@/lib/team/teamModel";
+import type { TeamChannelsSnapshot } from "@/lib/team/teamModel";
 import { cn } from "@/lib/utils";
 
 /** One line that heads the Channels view, on the conversation header's size
@@ -30,8 +30,7 @@ export function TeamStrip({ slot, action, children }: { slot: string; action?: R
  * show: above whatever shows. It stays until the host shows it as it was;
  * what to do about it is the people's to settle. */
 export function TeamHostNotice({ organization }: { organization: TeamChannelsSnapshot["organizations"][number] }) {
-	const { snapshot } = useTeamChannels();
-	const owner = viewerOwns(snapshot);
+	const { owner } = organization;
 	return (
 		<>
 			{organization.membershipConflict && (
@@ -48,7 +47,7 @@ export function TeamHostNotice({ organization }: { organization: TeamChannelsSna
  * a line, where what is written there was never for someone alone, or the
  * person writes there anyway. */
 export function TeamPlaceLine() {
-	const { snapshot } = useTeamChannels();
+	const { organization } = useChannelsSelection();
 	return (
 		<p
 			role="status"
@@ -56,7 +55,7 @@ export function TeamPlaceLine() {
 			className="m-0 mb-1.5 flex items-baseline gap-1.5 px-2 text-meta text-muted-foreground"
 		>
 			<TriangleAlert aria-hidden="true" className="size-3 shrink-0 translate-y-0.5 text-status-warn" />
-			<span>{t(viewerOwns(snapshot) ? "team.host.placeTellsOwner" : "team.host.placeTells")}</span>
+			<span>{t(organization?.owner ? "team.host.placeTellsOwner" : "team.host.placeTells")}</span>
 		</p>
 	);
 }
@@ -64,7 +63,7 @@ export function TeamPlaceLine() {
 /** In the composer's place, where others may be able to read what is
  * written for someone: nothing is written there until the person says so. */
 export function TeamComposerClosed({ onWriteAnyway }: { onWriteAnyway(): void }) {
-	const { snapshot } = useTeamChannels();
+	const { organization } = useChannelsSelection();
 	return (
 		<div
 			role="status"
@@ -76,7 +75,7 @@ export function TeamComposerClosed({ onWriteAnyway }: { onWriteAnyway(): void })
 		>
 			<p className="m-0 flex min-w-48 flex-1 gap-2.5 leading-relaxed text-foreground">
 				<TriangleAlert aria-hidden="true" className="mt-[0.25em] size-[1.15em] shrink-0 text-status-warn" />
-				<span>{t(viewerOwns(snapshot) ? "team.host.placeClosedOwner" : "team.host.placeClosed")}</span>
+				<span>{t(organization?.owner ? "team.host.placeClosedOwner" : "team.host.placeClosed")}</span>
 			</p>
 			<Button
 				type="button"

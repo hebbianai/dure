@@ -103,10 +103,17 @@ export function TeamMessageRow({
 	const here = listed.find((each) => each.conversation.id === message.conversation);
 	const place = here?.conversation;
 	const closed = here?.placeNotice === "closed";
+	const unsentChange =
+		message.author === viewer
+			? snapshot.unsent
+					?.get(message.conversation)
+					?.find((kept) => kept.change !== "post" && kept.message === message.clientId)
+			: undefined;
 	const controls = messageControls(granted, message, viewer, inThread, {
 		channel: place?.kind === "channel",
 		organizationGranted: organization?.granted ?? [],
 		closed,
+		keptEdit: unsentChange?.change === "edit",
 	});
 	// The confirm names the author and the place as the system's prompt
 	// does, so an owner is asked about one message only once in words.
@@ -130,12 +137,6 @@ export function TeamMessageRow({
 	);
 	const deleted = message.deletedAtMs !== undefined;
 	// An edit or deletion of one's own message the host has not answered.
-	const unsentChange =
-		message.author === viewer
-			? snapshot.unsent
-					?.get(message.conversation)
-					?.find((kept) => kept.change !== "post" && kept.message === message.clientId)
-			: undefined;
 	const line = author && teamPrincipalLine(snapshot, author);
 
 	useEffect(() => {
@@ -241,7 +242,7 @@ export function TeamMessageRow({
 				)}
 				{thread && <ThreadLine thread={thread} onOpen={(opener) => onOpenThread(seq, opener)} />}
 				<NotDeliveredLines message={message} />
-				{mode === "confirmDelete" && (
+				{mode === "confirmDelete" && controls.remove && (
 					<InlineConfirmRow
 						question={t("team.message.deleteQuestion")}
 						confirmLabel={t("team.message.delete")}

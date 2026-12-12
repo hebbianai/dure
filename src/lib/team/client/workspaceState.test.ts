@@ -367,6 +367,11 @@ describe("messages that could not be checked", () => {
 			{ read: "timeline", conversation: "c", range: { after: 2 } },
 		);
 		expect(missing(told(older))).toBeUndefined();
+		// One before those held: what is above them is still to be read.
+		const before = read(workspace(), "latest");
+		expect(
+			missing(applyWatched(before, { gap: false, events: [], missing: [{ conversation: "c", seq: 4 }] })),
+		).toBeUndefined();
 		const inThread = told(thread, 1);
 		expect(inThread.threads.get(threadKey("c", 1))?.missing).toBe(9);
 		expect(missing(inThread)).toBeUndefined();

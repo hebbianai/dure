@@ -75,7 +75,7 @@ export function closedPlaces(
 ): ConversationId[] {
 	return [...held].flatMap(([id, conflict]) => {
 		const place = listed.get(id)?.conversation;
-		const closed = place ? placeNotice(place, conflict) === "closed" : conflict.now;
+		const closed = place ? placeNotice(place, conflict) === "closed" : !conflict.writing;
 		return closed ? [id] : [];
 	});
 }

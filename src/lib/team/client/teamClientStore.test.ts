@@ -1190,6 +1190,59 @@ describe("a host that shows something else than this app held", () => {
 		store.stop();
 	});
 
+	it("keeps what the watch told over the answer to a read asked before it", async () => {
+		const host = createFakeTeamHost(seed());
+		let watched: ((watched: TeamWatched) => void) | undefined;
+		const client: TeamClient = {
+			...host.client,
+			watch: (_organization, onWatched) => {
+				watched = onWatched;
+				return () => {};
+			},
+		};
+		const store = createTeamClientStore(client, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		const release = host.holdQueries();
+		// The list and the people are asked for, and the watch is first.
+		const starting = store.start();
+		await vi.waitFor(() => expect(watched).toBeDefined());
+		watched?.({
+			gap: false,
+			events: [],
+			checked: {
+				membershipConflict: true,
+				placeConflicts: [
+					{ id: "cnv-design", told: "private" },
+					{ id: "cnv-gone", told: "private" },
+				],
+			},
+		});
+		release();
+		await starting;
+		const snapshot = channelsSnapshot(store.getState(), "org-studio");
+		expect(snapshot.organizations[0]).toMatchObject({ membershipConflict: true, leftOut: true });
+		expect(snapshot.conversations.get("org-studio")?.map((listed) => listed.placeNotice)).toEqual(["told"]);
+		store.stop();
+	});
+
+	it("knows its person for an owner before the log says who is in, where they created the workspace", async () => {
+		const organizations = seed();
+		const owns = async (founded: boolean, people = organizations[0].people) => {
+			const host = createFakeTeamHost([
+				{ ...organizations[0], workspace: { ...organizations[0].workspace, founded }, people },
+			]);
+			const store = createTeamClientStore(host.client, { visibility: windowShown().visibility });
+			await store.start();
+			const { owner } = channelsSnapshot(store.getState(), "org-studio").organizations[0];
+			store.stop();
+			return owner;
+		};
+		expect(await owns(true, [])).toBe(true);
+		expect(await owns(false, [])).toBeUndefined();
+		// The log's word counts once it is read.
+		expect(await owns(true)).toBeUndefined();
+		expect(await owns(false, [{ kind: "person", id: "prn-mina", name: "Mina", handle: "mina", role: "owner" }])).toBe(true);
+	});
+
 	it("leaves the changes of a closed conversation out when it sends every kept change again", async () => {
 		const organizations = seed();
 		organizations[0].conversations[0].conversation = {

@@ -52,6 +52,7 @@ function readWorkspace(value: unknown): JoinedWorkspace | undefined {
 		...(typeof doc.name === "string" && doc.name ? { name: doc.name } : {}),
 		prompts: doc.prompts === true,
 		manages: doc.manages === true,
+		founded: doc.founded === true,
 	};
 }
 

@@ -71,6 +71,9 @@ describe("a conversation the host tells of as another place", () => {
 		const held = withPlaceConflicts(NONE, found);
 		expect(closedPlaces(held, listed)).toEqual(["private", "gone"]);
 		expect(closedPlaces(writingAnyway(held, "private"), listed)).toEqual(["gone"]);
-		expect(closedPlaces(afterWholeList(held, []), listed)).toEqual(["private"]);
+		// The host goes back to the truth, or stops listing one: what the
+		// person did not open stays as it is.
+		expect(closedPlaces(afterWholeList(held, []), listed)).toEqual(["private", "gone"]);
+		expect(closedPlaces(writingAnyway(afterWholeList(held, []), "gone"), listed)).toEqual(["private"]);
 	});
 });

@@ -30,6 +30,9 @@ interface TeamOrganization {
 	 * whether the system then asks them to confirm it's them, as it does on
 	 * a device whose keys only this app reaches. */
 	memoryBroken?: { prompt: boolean };
+	/** The reader is an owner, as far as this app knows: "ask an owner" is
+	 * no advice to one. */
+	owner?: true;
 	/** The host shows another membership than the log this app followed. */
 	membershipConflict?: true;
 	/** Some conversations are not listed, because the host tells of them as
@@ -360,13 +363,6 @@ export function principalName(
 	id: PrincipalId,
 ): string | undefined {
 	return directory.get(id)?.name;
-}
-
-/** Whether the reader owns the workspace shown, as its log says: "ask an
- * owner" is no advice to one. */
-export function viewerOwns(snapshot: Pick<TeamChannelsSnapshot, "directory" | "viewer">): boolean {
-	const viewer = snapshot.directory.get(snapshot.viewer);
-	return viewer?.kind === "person" && viewer.role === "owner";
 }
 
 /** The conversation's title as a person reads it: a channel's name, or the

@@ -603,18 +603,18 @@ function otherwiseFixture(
 			: conversation.id === start?.conversation,
 	)?.conversation.id;
 	const notice = what === "open" ? "told" : "closed";
-	const viewer = snapshot.directory.get(snapshot.viewer);
 	const held = open ? (snapshot.messages.get(open) ?? []) : [];
 	return {
 		start: { ...start, organization, ...(open ? { conversation: open } : {}) },
 		snapshot: {
 			...snapshot,
-			...(owner && viewer?.kind === "person"
-				? { directory: new Map(snapshot.directory).set(viewer.id, { ...viewer, role: "owner" as const }) }
-				: {}),
 			organizations: snapshot.organizations.map((each) =>
-				what === "members" && each.id === organization
-					? { ...each, membershipConflict: true as const, leftOut: true as const }
+				each.id === organization
+					? {
+							...each,
+							...(owner ? { owner: true as const } : {}),
+							...(what === "members" ? { membershipConflict: true as const, leftOut: true as const } : {}),
+						}
 					: each,
 			),
 			...(what === "missing" && open

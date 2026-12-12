@@ -31,6 +31,9 @@ export interface JoinedWorkspace {
 	/** Whether this device can sign management there: an owner's changes,
 	 * an invite. Elsewhere it reads, posts and leaves only. */
 	manages?: boolean;
+	/** The person created it, and so is an owner: known before the log says
+	 * who is in. */
+	founded?: boolean;
 }
 
 /** A message as the view shows it, by what names it to the host. */
