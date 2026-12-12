@@ -153,7 +153,9 @@ impl ConnectCommand {
         self
     }
 
-    pub(super) fn with_option(mut self, option: String) -> Self {
+    /// The same command with `-o option`, unless it has it already.
+    #[must_use]
+    pub fn with_option(mut self, option: String) -> Self {
         if !self.options.contains(&option) {
             self.options.extend(["-o".into(), option]);
         }

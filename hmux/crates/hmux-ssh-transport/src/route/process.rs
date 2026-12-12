@@ -46,9 +46,11 @@ pub(super) struct Finished {
     pub(super) stderr: String,
 }
 
-/// Runs `command` to completion within `limit`, whatever its exit status. An
-/// output longer than `max_output` bytes, or one that is still open when the
-/// time is up, is an error rather than part of an answer.
+/// Runs `command` to completion within `limit`, whatever its exit status. A
+/// standard output longer than `max_output` bytes, still open when the time is
+/// up, or not readable to its end is an error rather than part of an answer.
+/// Standard error is what has arrived by then: something the command started,
+/// such as a `Match exec` command left running, may still hold it.
 pub(super) fn run_within(
     mut command: Command,
     limit: Duration,
@@ -68,18 +70,18 @@ pub(super) fn run_within(
     })?;
     let stdout = Arc::new(Mutex::new(Vec::new()));
     let stderr = Arc::new(Mutex::new(Vec::new()));
-    let overflow = Arc::new(AtomicBool::new(false));
-    let readers = [
+    let unread = Arc::new(AtomicBool::new(false));
+    let readers = (
         child
             .stdout
             .take()
-            .and_then(|pipe| read_whole(pipe, &stdout, max_output, &overflow)),
+            .and_then(|pipe| read_whole(pipe, &stdout, max_output, &unread)),
         child
             .stderr
             .take()
-            .and_then(|pipe| read_whole(pipe, &stderr, max_output, &overflow)),
-    ];
-    let Some(readers) = readers.into_iter().collect::<Option<Vec<_>>>() else {
+            .and_then(|pipe| read_whole(pipe, &stderr, max_output, &Arc::default())),
+    );
+    let (Some(output_reader), Some(_)) = readers else {
         end(&mut child);
         return Err("its output could not be read".into());
     };
@@ -98,16 +100,18 @@ pub(super) fn run_within(
             }
         }
     };
-    // The process has exited; its output is complete once the pipes close,
-    // unless something it started still holds them.
-    while readers.iter().any(|reader| !reader.is_finished()) && Instant::now() < deadline {
+    // The process has exited; its output is complete once the pipe closes,
+    // unless something it started still holds it.
+    while !output_reader.is_finished() && Instant::now() < deadline {
         thread::sleep(POLL_INTERVAL);
     }
-    if readers.iter().any(|reader| !reader.is_finished()) {
+    if !output_reader.is_finished() {
         return Err(format!("its output was still open after {limit:?}"));
     }
-    if overflow.load(Ordering::Relaxed) {
-        return Err(format!("it wrote more than {max_output} bytes"));
+    if unread.load(Ordering::Relaxed) {
+        return Err(format!(
+            "its output was longer than {max_output} bytes, or could not be read to its end"
+        ));
     }
     let text = |buffer: &Mutex<Vec<u8>>| {
         String::from_utf8_lossy(&buffer.lock().unwrap_or_else(PoisonError::into_inner))
@@ -127,15 +131,16 @@ pub(super) fn not_found(program: &str) -> String {
 }
 
 /// Reads `pipe` to its end on a thread of its own, into `buffer` while it
-/// holds at most `limit` bytes, and marks `overflow` past that.
+/// holds at most `limit` bytes, and marks `unread` past that or when reading
+/// fails.
 fn read_whole(
     pipe: impl Read + Send + 'static,
     buffer: &Arc<Mutex<Vec<u8>>>,
     limit: usize,
-    overflow: &Arc<AtomicBool>,
+    unread: &Arc<AtomicBool>,
 ) -> Option<JoinHandle<()>> {
     let buffer = Arc::clone(buffer);
-    let overflow = Arc::clone(overflow);
+    let unread = Arc::clone(unread);
     thread::Builder::new()
         .name("hmux-ssh-route-output".to_string())
         .spawn(move || {
@@ -147,13 +152,16 @@ fn read_whole(
                     Ok(read) => {
                         let mut buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
                         if buffer.len() + read > limit {
-                            overflow.store(true, Ordering::Relaxed);
+                            unread.store(true, Ordering::Relaxed);
                         } else {
                             buffer.extend_from_slice(&chunk[..read]);
                         }
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(_) => return,
+                    Err(_) => {
+                        unread.store(true, Ordering::Relaxed);
+                        return;
+                    }
                 }
             }
         })
@@ -252,7 +260,7 @@ mod tests {
             4096,
         )
         .unwrap_err();
-        assert!(long.contains("more than 4096 bytes"), "{long}");
+        assert!(long.contains("longer than 4096 bytes"), "{long}");
         let held = run_within(
             shell("(sleep 2 &); echo started"),
             Duration::from_millis(300),
@@ -260,6 +268,14 @@ mod tests {
         )
         .unwrap_err();
         assert!(held.contains("still open"), "{held}");
+        // Something left running that holds only standard error is no reason.
+        let finished = run_within(
+            shell("(sleep 2 >/dev/null &); echo resolved"),
+            Duration::from_millis(300),
+            4096,
+        )
+        .unwrap();
+        assert_eq!(finished.stdout, "resolved");
         let missing = run_within(
             Command::new("/nonexistent/ssh-keygen"),
             Duration::from_secs(1),

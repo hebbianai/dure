@@ -108,6 +108,11 @@ fn read(output: &str) -> Result<Resolution, String> {
             }
             // A connection shared with an earlier `ssh` checks no key at all.
             "controlpath" if set => checks_again_with.push("ControlPath=none"),
+            // A server proved by Kerberos alone shows no host key to check.
+            // Only builds that offer GSSAPI key exchange print the option.
+            "gssapikeyexchange" if is_on(value) => {
+                checks_again_with.push("GSSAPIKeyExchange=no");
+            }
             "canonicalizehostname" => canonicalizes = is_on(value) || value == "always",
             "proxyjump" if set => jump = Some(value.to_string()),
             "proxycommand" if set => command = Some(value.to_string()),
@@ -556,7 +561,7 @@ mod tests {
         let switches = parse(&format!(
             "{RESOLVED}canonicalizehostname always\nnohostauthenticationforlocalhost yes\n\
              nohostauthenticationforproxycommand yes\ncontrolpath /tmp/cm-%C\n\
-             knownhostscommand /usr/bin/keys %H\n"
+             knownhostscommand /usr/bin/keys %H\ngssapikeyexchange yes\n"
         ))
         .unwrap();
         assert!(switches.canonicalizes && switches.known_hosts_command);
@@ -565,7 +570,8 @@ mod tests {
             [
                 "NoHostAuthenticationForLocalhost=no",
                 "NoHostAuthenticationForProxyCommand=no",
-                "ControlPath=none"
+                "ControlPath=none",
+                "GSSAPIKeyExchange=no"
             ]
         );
         assert!(parse("user ops\nport 22\n").is_err());

@@ -2,9 +2,9 @@ use super::fixture::{host, route, trusted_key, wrapper};
 use super::*;
 
 /// An `ssh` that reaches the remote command only when the known_hosts file it
-/// is given holds `accepted`, and keeps the arguments and that file of each
-/// attempt.
-fn proving(accepted: &str) -> (tempfile::TempDir, SystemSsh) {
+/// is given holds `accepted`, and otherwise writes `otherwise` and exits. It
+/// keeps the arguments and that file of each attempt.
+fn proving(accepted: &str, otherwise: &str) -> (tempfile::TempDir, SystemSsh) {
     wrapper(&format!(
         r#"here="$(dirname "$0")"
 attempt="$here/attempt-$(ls "$here" | grep -c '^attempt-')"
@@ -26,22 +26,38 @@ if grep -q ' {accepted}$' "$known"; then
   printf 'done\n'
   exit 0
 fi
-printf 'Host key verification failed.\n' >> "$log"
+printf '%s\n' '{otherwise}' >> "$log"
 exit 255"#
     ))
 }
+
+const REFUSED: &str = "Host key verification failed.";
 
 fn attempt(directory: &tempfile::TempDir, index: usize, file: &str) -> String {
     std::fs::read_to_string(directory.path().join(format!("attempt-{index}/{file}"))).unwrap()
 }
 
-#[test]
-fn ssh_accepts_one_key_per_attempt_and_the_one_it_proved_is_the_pin() {
-    let (directory, ssh) = proving("AAAAsecond");
-    let (mut route, _) = route();
-    route.known_host.known_hosts_command = true;
-    route.checks = vec!["NoHostAuthenticationForLocalhost=no"];
-    let keys = [
+fn attempts(directory: &tempfile::TempDir) -> usize {
+    std::fs::read_dir(directory.path())
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with("attempt-")
+        })
+        .count()
+}
+
+fn options(argv: &str) -> Vec<&str> {
+    argv.lines()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .filter(|pair| pair[0] == "-o")
+        .map(|pair| pair[1])
+        .collect()
+}
+
+fn two_keys() -> [HostKey; 2] {
+    [
         trusted_key(
             "AAAAfirst",
             "SHA256:iyf7zP84DbFOsPg+ZVHGJ+P4mZm20wy24p1qye5pnjk",
@@ -50,7 +66,16 @@ fn ssh_accepts_one_key_per_attempt_and_the_one_it_proved_is_the_pin() {
             "AAAAsecond",
             "SHA256:NFcLH9/wH3EK7sALDPE/VAZ2QF7R6V+zAL2UWC6DAqQ",
         ),
-    ];
+    ]
+}
+
+#[test]
+fn ssh_accepts_one_key_per_attempt_and_the_one_it_proved_is_the_pin() {
+    let (directory, ssh) = proving("AAAAsecond", REFUSED);
+    let (mut route, _) = route();
+    route.known_host.known_hosts_command = true;
+    route.checks = vec!["GSSAPIKeyExchange=no"];
+    let keys = two_keys();
 
     let mut pinned = None;
     let stdout = ssh
@@ -62,6 +87,7 @@ fn ssh_accepts_one_key_per_attempt_and_the_one_it_proved_is_the_pin() {
             Candidates {
                 route: &route,
                 keys: &keys,
+                asking: Asking::AsThePhone,
             },
             |pin| {
                 pinned = Some(pin.as_str().to_owned());
@@ -75,40 +101,69 @@ fn ssh_accepts_one_key_per_attempt_and_the_one_it_proved_is_the_pin() {
     for (index, key) in keys.iter().enumerate() {
         assert_eq!(
             attempt(&directory, index, "known_hosts"),
-            format!("{PINNED_KEY_NAME} ssh-ed25519 {}\n", key.blob)
+            format!("* ssh-ed25519 {}\n", key.blob)
         );
         let argv = attempt(&directory, index, "argv");
-        let options: Vec<&str> = argv
-            .lines()
-            .collect::<Vec<_>>()
-            .windows(2)
-            .filter(|pair| pair[0] == "-o")
-            .map(|pair| pair[1])
-            .collect();
+        let options = options(&argv);
         for expected in [
-            format!("HostKeyAlias={PINNED_KEY_NAME}"),
-            "GlobalKnownHostsFile=/dev/null".to_owned(),
-            "VerifyHostKeyDNS=no".to_owned(),
-            "CheckHostIP=no".to_owned(),
-            "KnownHostsCommand=none".to_owned(),
-            "NoHostAuthenticationForLocalhost=no".to_owned(),
-            "StrictHostKeyChecking=yes".to_owned(),
+            "GlobalKnownHostsFile=/dev/null",
+            "VerifyHostKeyDNS=no",
+            "CheckHostIP=no",
+            "NoHostAuthenticationForLocalhost=no",
+            "KnownHostsCommand=none",
+            "GSSAPIKeyExchange=no",
+            "StrictHostKeyChecking=yes",
         ] {
-            assert!(options.contains(&expected.as_str()), "{expected}: {argv}");
+            assert!(options.contains(&expected), "{expected}: {argv}");
         }
+        assert!(
+            !options
+                .iter()
+                .any(|option| option.starts_with("HostKeyAlias=")),
+            "the configuration's name for the key stays: {argv}"
+        );
+        // Asked as the phone asks, so the key proved is the one it is shown.
         let algorithms: Vec<&&str> = options
             .iter()
             .filter(|option| option.starts_with("HostKeyAlgorithms="))
             .collect();
-        assert_eq!(algorithms, [&"HostKeyAlgorithms=ssh-ed25519"], "{argv}");
+        let as_the_phone = format!("HostKeyAlgorithms={}", openssh_host_key_algorithms());
+        assert_eq!(algorithms, [&as_the_phone.as_str()], "{argv}");
     }
 }
 
 #[test]
-fn no_key_the_server_proves_is_no_pin() {
-    let (_directory, ssh) = proving("AAAAnone");
+fn a_recorded_key_is_asked_for_by_its_type_alone() {
+    let (directory, ssh) = proving("AAAAkey", REFUSED);
     let (route, keys) = route();
-    let refusal = ssh
+    ssh.run_authenticated(
+        &host(SshInvocation::Explicit),
+        &["hmux"],
+        "request\n",
+        None,
+        Candidates {
+            route: &route,
+            keys: &keys,
+            asking: Asking::ForTheKeyTried,
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    let argv = attempt(&directory, 0, "argv");
+    let options = options(&argv);
+    let algorithms: Vec<&&str> = options
+        .iter()
+        .filter(|option| option.starts_with("HostKeyAlgorithms="))
+        .collect();
+    assert_eq!(algorithms, [&"HostKeyAlgorithms=ssh-ed25519"], "{argv}");
+}
+
+#[test]
+fn only_a_refused_key_tries_the_next_one() {
+    let unreachable = "ssh: connect to host db.example port 2222: Connection refused";
+    let (directory, ssh) = proving("AAAAsecond", unreachable);
+    let (route, _) = route();
+    let failure = ssh
         .run_authenticated(
             &host(SshInvocation::Explicit),
             &["hmux"],
@@ -116,13 +171,46 @@ fn no_key_the_server_proves_is_no_pin() {
             None,
             Candidates {
                 route: &route,
-                keys: &keys,
+                keys: &two_keys(),
+                asking: Asking::AsThePhone,
             },
             |_| panic!("no key was proved"),
         )
         .unwrap_err();
+    assert_eq!(attempts(&directory), 1);
+    assert!(!failure.key_refused);
     assert!(
-        refusal.contains("before it ran the remote command: Host key verification failed."),
-        "{refusal}"
+        failure.message.ends_with(unreachable),
+        "{}",
+        failure.message
+    );
+}
+
+#[test]
+fn no_key_the_server_proves_is_no_pin() {
+    let (directory, ssh) = proving("AAAAnone", REFUSED);
+    let (route, _) = route();
+    let failure = ssh
+        .run_authenticated(
+            &host(SshInvocation::Explicit),
+            &["hmux"],
+            "request\n",
+            None,
+            Candidates {
+                route: &route,
+                keys: &two_keys(),
+                asking: Asking::AsThePhone,
+            },
+            |_| panic!("no key was proved"),
+        )
+        .unwrap_err();
+    assert_eq!(attempts(&directory), 2);
+    assert!(failure.key_refused);
+    assert!(
+        failure
+            .message
+            .ends_with("before it ran the remote command: Host key verification failed."),
+        "{}",
+        failure.message
     );
 }

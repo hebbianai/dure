@@ -561,14 +561,7 @@ fn remove_ssh_keys(
     reach: KeysOf,
     forget_unreachable: bool,
 ) -> Result<Vec<PairingRevokeFailure>, String> {
-    // Only the ids are read here; checking every server's key would ask
-    // OpenSSH about each one.
-    let listing = Command::new(binary)
-        .arg("pair")
-        .arg("list")
-        .arg("--no-key-check")
-        .arg("--json")
-        .output()
+    let listing = list_pairings(binary)
         .map_err(|error| format!("Could not read the paired device list: {error}"))?;
     if !listing.status.success() {
         // 물어보지도 못한 채 허브 토큰만 지우면, 서버의 키는 남고 그것을 부를
@@ -619,6 +612,27 @@ fn remove_ssh_keys(
         }
     }
     Ok(all_failures)
+}
+
+/// `hmux pair list --json`. Only the ids are read here, so the servers' keys
+/// are not checked, which would ask OpenSSH about each one. An installed hmux
+/// from before `--no-key-check` refuses it and is asked again without it.
+fn list_pairings(binary: &std::path::Path) -> std::io::Result<std::process::Output> {
+    let list = |skip_key_check: bool| {
+        let mut command = Command::new(binary);
+        command.arg("pair").arg("list");
+        if skip_key_check {
+            command.arg("--no-key-check");
+        }
+        command.arg("--json").output()
+    };
+    let listing = list(true)?;
+    if !listing.status.success()
+        && String::from_utf8_lossy(&listing.stderr).contains("--no-key-check")
+    {
+        return list(false);
+    }
+    Ok(listing)
 }
 
 fn pairing_revoke_failures(report: &str) -> Result<Vec<PairingRevokeFailure>, String> {

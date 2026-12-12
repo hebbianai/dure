@@ -610,7 +610,10 @@ fn a_server_that_proves_no_key_known_hosts_holds_for_it_is_not_paired() {
     );
     let failure = build["failure"].as_str().unwrap();
     assert!(
-        failure.contains("before it ran the remote command: Host key verification failed."),
+        failure.starts_with(
+            "build.example shows the key the phone will check, and known_hosts holds another one \
+             for it. Connect once with `ssh -F none -o StrictHostKeyChecking=ask"
+        ),
         "{failure}"
     );
     assert!(
@@ -799,6 +802,20 @@ fn a_recorded_key_known_hosts_no_longer_holds_is_listed_and_left_to_remove_by_ha
     let still_listed = fixture.command().args(["pair", "list"]).output().unwrap();
     assert!(
         String::from_utf8(still_listed.stdout)
+            .unwrap()
+            .contains(&device_id)
+    );
+
+    // Dropped only when the owner says so.
+    let forgotten = fixture
+        .command()
+        .args(["pair", "revoke", &device_id, "--forget-unreachable"])
+        .output()
+        .unwrap();
+    assert!(forgotten.status.success());
+    let after = fixture.command().args(["pair", "list"]).output().unwrap();
+    assert!(
+        !String::from_utf8(after.stdout)
             .unwrap()
             .contains(&device_id)
     );

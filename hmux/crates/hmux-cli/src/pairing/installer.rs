@@ -34,8 +34,10 @@
 
 use super::authorized_keys::{AppliedChange, AuthorizedKeysFile};
 use super::inventory::{HostTarget, InventoryHost};
-use super::system_ssh::{Candidates, KeyRoute, SystemSsh};
-use hmux_ssh_transport::{HostKey, KnownHost, host_key_type_rank, trusted_keys};
+use super::system_ssh::{Asking, Candidates, KeyRoute, SystemSsh};
+use hmux_ssh_transport::{
+    HostKey, KnownHost, host_key_type_rank, openssh_host_key_algorithms, trusted_keys,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -175,17 +177,37 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
             .ssh
             .require_saved_destination(host, &remote_arguments, deadline)?;
         let keys = keys_to_ask_for(&route.known_host)?;
-        let stdout = self.ssh.run_authenticated(
-            host,
-            &remote_arguments,
-            &request,
-            deadline,
-            Candidates {
-                route: &route,
-                keys: &keys,
-            },
-            |pin| before_mutation(pin.as_str()),
-        )?;
+        let stdout = self
+            .ssh
+            .run_authenticated(
+                host,
+                &remote_arguments,
+                &request,
+                deadline,
+                Candidates {
+                    route: &route,
+                    keys: &keys,
+                    asking: Asking::AsThePhone,
+                },
+                |pin| before_mutation(pin.as_str()),
+            )
+            .map_err(|failure| {
+                if !failure.key_refused {
+                    return failure.message;
+                }
+                // The server showed the key the phone will be shown, and
+                // known_hosts holds another one.
+                let connect = route.known_host.connect.clone().with_option(format!(
+                    "HostKeyAlgorithms={}",
+                    openssh_host_key_algorithms()
+                ));
+                format!(
+                    "{} shows the key the phone will check, and known_hosts holds another one \
+                     for it. Connect once with `{connect}`, check the key it shows and accept \
+                     it, then pair again. Nothing was installed",
+                    route.known_host.entry
+                )
+            })?;
         parse_receipt(&stdout, host).map(|receipt| receipt.installed)
     }
 
@@ -210,17 +232,31 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
             .recorded_key(host, expected_host_key_fingerprint)
             .map_err(|unchecked| unchecked.refusal(marker))?;
         let remote_arguments = [self.remote_hmux.as_str(), "pair", "remove-authorized-key"];
-        let stdout = self.ssh.run_authenticated(
-            host,
-            &remote_arguments,
-            &format!("{request}\n"),
-            None,
-            Candidates {
-                route: &route,
-                keys: std::slice::from_ref(&key),
-            },
-            |_| Ok(()),
-        )?;
+        let stdout = self
+            .ssh
+            .run_authenticated(
+                host,
+                &remote_arguments,
+                &format!("{request}\n"),
+                None,
+                Candidates {
+                    route: &route,
+                    keys: std::slice::from_ref(&key),
+                    asking: Asking::ForTheKeyTried,
+                },
+                |_| Ok(()),
+            )
+            .map_err(|failure| {
+                if !failure.key_refused {
+                    return failure.message;
+                }
+                format!(
+                    "{}. Nothing was removed there. If that server no longer has the key \
+                     recorded for it ({}), remove the line ending `{marker}` from its \
+                     authorized_keys by hand",
+                    failure.message, key.fingerprint
+                )
+            })?;
         Ok(parse_receipt(&stdout, host)?.installed)
     }
 }
@@ -307,8 +343,8 @@ impl Unchecked {
 }
 
 /// The keys known_hosts holds for the server pairing reaches, of the types
-/// the phone checks, in the order it asks for them. The pin is one of them,
-/// the one that server proves it holds.
+/// the phone checks, in the order it asks for them. The pin is the one the
+/// server proves it holds when asked as the phone asks.
 fn keys_to_ask_for(known_host: &KnownHost) -> Result<Vec<HostKey>, String> {
     let mut keys = trusted_keys(known_host).map_err(|untrusted| {
         format!(

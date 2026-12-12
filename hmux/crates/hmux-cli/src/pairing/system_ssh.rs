@@ -92,14 +92,11 @@ impl KeyRoute {
     }
 }
 
-/// The name the one key a connection accepts is filed under, in a known_hosts
-/// file of its own.
-const PINNED_KEY_NAME: &str = "hmux-pairing-pinned-key";
-
 /// What lets `ssh` accept one key and no other, so that the connection proves
-/// the server holds it: a known_hosts file holding only that key under a fixed
-/// [`PINNED_KEY_NAME`], no other file, no DNS record and no command vouching
-/// for a key, and only the algorithms of that key's type.
+/// the server holds it: a known_hosts file holding only that key, filed under
+/// `*` for whatever name `ssh` looks the server up by, no other file, no DNS
+/// record, no command and no Kerberos exchange vouching for a server, and the
+/// check made for `localhost` as for any server.
 pub(crate) struct Proof {
     _known_hosts: tempfile::NamedTempFile,
     host_key_algorithms: String,
@@ -107,29 +104,18 @@ pub(crate) struct Proof {
 }
 
 impl Proof {
-    fn new(route: &KeyRoute, key: &HostKey) -> Result<Self, String> {
-        let algorithms = host_key_algorithms_for(&key.key_type);
-        if algorithms.is_empty() {
-            return Err(format!(
-                "pairing does not ask a server for {} host keys",
-                key.key_type
-            ));
-        }
+    fn new(route: &KeyRoute, key: &HostKey, host_key_algorithms: String) -> Result<Self, String> {
         let mut known_hosts = tempfile::NamedTempFile::new()
             .map_err(|error| format!("could not create a known_hosts file: {error}"))?;
-        writeln!(
-            known_hosts,
-            "{PINNED_KEY_NAME} {} {}",
-            key.key_type, key.blob
-        )
-        .and_then(|()| known_hosts.flush())
-        .map_err(|error| format!("could not write a known_hosts file: {error}"))?;
+        writeln!(known_hosts, "* {} {}", key.key_type, key.blob)
+            .and_then(|()| known_hosts.flush())
+            .map_err(|error| format!("could not write a known_hosts file: {error}"))?;
         let mut options = vec![
-            format!("HostKeyAlias={PINNED_KEY_NAME}"),
             format!("UserKnownHostsFile=\"{}\"", option_path(known_hosts.path())),
             format!("GlobalKnownHostsFile={NO_FILE}"),
             "VerifyHostKeyDNS=no".to_owned(),
             "CheckHostIP=no".to_owned(),
+            "NoHostAuthenticationForLocalhost=no".to_owned(),
         ];
         if route.known_host.known_hosts_command {
             options.push("KnownHostsCommand=none".to_owned());
@@ -137,16 +123,17 @@ impl Proof {
         options.extend(route.checks.iter().map(|option| (*option).to_owned()));
         Ok(Self {
             _known_hosts: known_hosts,
-            host_key_algorithms: algorithms.join(","),
+            host_key_algorithms,
             options,
         })
     }
 }
 
 /// `path` as an OpenSSH option value reads it, in double quotes: OpenSSH reads
-/// a backslash there as an escape, so a Windows path is given with slashes.
+/// a backslash there as an escape, so a Windows path is given with slashes,
+/// and expands `%` tokens, so a `%` is doubled.
 fn option_path(path: &Path) -> String {
-    let path = path.display().to_string();
+    let path = path.display().to_string().replace('%', "%%");
     if cfg!(windows) {
         path.replace('\\', "/")
     } else {
@@ -157,19 +144,56 @@ fn option_path(path: &Path) -> String {
 /// A file name OpenSSH reads as no file.
 const NO_FILE: &str = if cfg!(windows) { "none" } else { "/dev/null" };
 
-/// The keys a connection may be proved with, one per attempt, and the route
-/// they are known for.
+/// The keys a connection may be proved with, one per attempt, the route they
+/// are known for, and which key types it asks the server for.
 #[derive(Clone, Copy)]
 pub(crate) struct Candidates<'a> {
     pub(crate) route: &'a KeyRoute,
     pub(crate) keys: &'a [HostKey],
+    pub(crate) asking: Asking,
+}
+
+/// Which host keys a connection asks the server for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Asking {
+    /// Every type, in the order the phone asks: the key the server proves is
+    /// the one it will show the phone.
+    AsThePhone,
+    /// Only the type of the key tried.
+    ForTheKeyTried,
+}
+
+/// Why a pairing command did not run.
+#[derive(Debug)]
+pub(crate) struct Failure {
+    pub(crate) message: String,
+    /// `ssh` refused the key the server showed: none of the keys tried.
+    pub(crate) key_refused: bool,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            key_refused: false,
+        }
+    }
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> Self {
+        failure.message
+    }
 }
 
 /// How waiting for the remote command ended without it.
 enum Waited {
-    /// `ssh` exited first: the server could not be reached, or did not prove
-    /// the key.
-    Ended(String),
+    /// `ssh` exited first: the server could not be reached, or did not show
+    /// the key tried (`key_refused`).
+    Ended {
+        message: String,
+        key_refused: bool,
+    },
     Failed(String),
 }
 
@@ -184,10 +208,10 @@ impl SystemSsh {
     /// Runs a mutation on the server a route reaches once `ssh` itself has
     /// proved that server holds one of the `candidates`, tried in their order.
     ///
-    /// Each attempt lets `ssh` accept that one key and no other: a known_hosts
-    /// file of its own holding only that key, under a fixed name ([`Proof`]).
+    /// Each attempt lets `ssh` accept that one key and no other ([`Proof`]).
     /// The key whose attempt reaches the remote command is the pin `authorize`
-    /// is given; an attempt that ends before it tries the next key.
+    /// is given. Only an attempt whose key `ssh` refused tries the next one;
+    /// any other failure is the answer.
     ///
     /// Input is withheld until OpenSSH has authenticated and sent the remote
     /// command, then `authorize` runs while that process is blocked on stdin.
@@ -201,17 +225,32 @@ impl SystemSsh {
         deadline: Option<Instant>,
         candidates: Candidates<'_>,
         authorize: F,
-    ) -> Result<String, String>
+    ) -> Result<String, Failure>
     where
         F: FnOnce(&HostKeyPin) -> Result<(), String>,
     {
         let deadline = self.bounded(deadline);
-        let Candidates { route, keys } = candidates;
-        let mut ended = None;
+        let Candidates {
+            route,
+            keys,
+            asking,
+        } = candidates;
+        let mut refused = None;
         for key in keys {
             pairing_time_remaining(deadline).map_err(str::to_owned)?;
             let pin = HostKeyPin::parse(&key.fingerprint)?;
-            let proof = Proof::new(route, key)?;
+            let algorithms = match asking {
+                Asking::AsThePhone => openssh_host_key_algorithms(),
+                Asking::ForTheKeyTried => host_key_algorithms_for(&key.key_type).join(","),
+            };
+            if algorithms.is_empty() {
+                return Err(format!(
+                    "pairing does not ask a server for {} host keys",
+                    key.key_type
+                )
+                .into());
+            }
+            let proof = Proof::new(route, key, algorithms)?;
             let debug_log = tempfile::NamedTempFile::new().map_err(|error| {
                 format!("could not create the private OpenSSH debug log: {error}")
             })?;
@@ -219,22 +258,32 @@ impl SystemSsh {
                 self.spawn(host, remote_arguments, Some(debug_log.path()), Some(&proof))?;
             match self.wait_for_command(&mut child, debug_log.path(), host, deadline) {
                 Ok(()) => {}
-                Err(Waited::Ended(error)) => {
-                    ended = Some(error);
+                Err(Waited::Ended {
+                    message,
+                    key_refused: true,
+                }) => {
+                    refused = Some(message);
                     continue;
                 }
+                Err(Waited::Ended { message, .. }) => return Err(message.into()),
                 Err(Waited::Failed(error)) => {
                     terminate(&mut child);
-                    return Err(error);
+                    return Err(error.into());
                 }
             }
             if let Err(error) = authorize(&pin) {
                 terminate(&mut child);
-                return Err(error);
+                return Err(error.into());
             }
-            return self.send_and_finish(child, host, input, deadline);
+            return Ok(self.send_and_finish(child, host, input, deadline)?);
         }
-        Err(ended.unwrap_or_else(|| format!("there is no key to check {} with", host.name)))
+        Err(refused.map_or_else(
+            || format!("there is no key to check {} with", host.name).into(),
+            |message| Failure {
+                message,
+                key_refused: true,
+            },
+        ))
     }
 
     /// Where OpenSSH looks up the key of the server pairing's command
@@ -531,11 +580,16 @@ impl SystemSsh {
             if let Some(status) = ended {
                 // What ssh wrote just before it exited.
                 let log = read_bounded_debug_log(debug_log).map_err(Waited::Failed)?;
-                return Err(Waited::Ended(format!(
-                    "ssh to {} ended ({status}) before it ran the remote command: {}",
-                    host.host,
-                    last_line(&log)
-                )));
+                return Err(Waited::Ended {
+                    message: format!(
+                        "ssh to {} ended ({status}) before it ran the remote command: {}",
+                        host.host,
+                        last_line(&log)
+                    ),
+                    key_refused: log
+                        .lines()
+                        .any(|line| line == "Host key verification failed."),
+                });
             }
             thread::sleep(DEBUG_LOG_POLL);
         }

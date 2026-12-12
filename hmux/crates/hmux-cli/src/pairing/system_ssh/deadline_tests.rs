@@ -14,10 +14,16 @@ fn authentication_cannot_reset_the_fleet_deadline_to_a_per_host_timeout() {
         Candidates {
             route: &route.0,
             keys: &route.1,
+            asking: Asking::AsThePhone,
         },
         |_| panic!("an unauthenticated connection must not be authorized"),
     );
-    assert!(result.unwrap_err().contains("pairing_deadline_elapsed"));
+    assert!(
+        result
+            .unwrap_err()
+            .message
+            .contains("pairing_deadline_elapsed")
+    );
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
@@ -44,13 +50,19 @@ printf '%s' "$payload" > "$(dirname "$0")/mutated"
         Candidates {
             route: &route.0,
             keys: &route.1,
+            asking: Asking::AsThePhone,
         },
         |_| {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
             Ok(())
         },
     );
-    assert!(result.unwrap_err().contains("pairing_deadline_elapsed"));
+    assert!(
+        result
+            .unwrap_err()
+            .message
+            .contains("pairing_deadline_elapsed")
+    );
     assert!(
         !directory.path().join("mutated").exists(),
         "an expired exchange sent the key"
@@ -69,9 +81,15 @@ fn expired_deadline_does_not_spawn_the_next_ssh_process() {
         Candidates {
             route: &route.0,
             keys: &route.1,
+            asking: Asking::AsThePhone,
         },
         |_| panic!("an expired exchange must not begin authentication"),
     );
-    assert!(result.unwrap_err().contains("pairing_deadline_elapsed"));
+    assert!(
+        result
+            .unwrap_err()
+            .message
+            .contains("pairing_deadline_elapsed")
+    );
     assert!(!directory.path().join("spawned").exists());
 }
