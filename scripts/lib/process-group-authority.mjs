@@ -486,18 +486,14 @@ async function freezeExactProcessGroup(groupId, anchor, deadline) {
       const signalableBefore = orderedExactMembers(before, anchor.pid);
       for (const member of signalableBefore) {
         if (member.state === "stopped") continue;
-        if (!await signalProcessGeneration(
-          member,
-          "SIGSTOP",
-          retirementObservationOptions(deadline),
-        )) {
+        const key = `${member.pid}:${member.processIdentity}`;
+        const options = retirementObservationOptions(deadline);
+        // Recorded first, so a stop whose answer was lost is resumed too.
+        stoppedByAuthority.set(key, member);
+        if (!await signalProcessGeneration(member, "SIGSTOP", options)) {
+          stoppedByAuthority.delete(key);
           departed.set(member.pid, member.processIdentity);
-          continue;
         }
-        stoppedByAuthority.set(
-          `${member.pid}:${member.processIdentity}`,
-          member,
-        );
       }
 
       // Nothing can be signalled without the anchor, so nothing stays stopped

@@ -588,46 +588,108 @@ it.each([
   expect(nativeBoundary.signalProcessGeneration).not.toHaveBeenCalled();
 });
 
-it.each([
-  { departure: "exits", resumed: false },
-  { departure: "moves to its own group", resumed: true },
-])(
-  "goes on without a member that $departure before its stop takes effect",
-  async ({ resumed }) => {
-    const withoutChild = groupObservation([
-      member(owner, "stopped"),
-      member(owner.processGroup.witness, "stopped"),
-    ]);
-    observeScenario([
-      groupObservation([
-        member(owner),
-        member(child),
-        member(owner.processGroup.witness),
-      ]),
-      withoutChild,
-      withoutChild,
-      withoutChild,
-    ]);
-    nativeBoundary.signalProcessGeneration.mockImplementation(
-      async (identity, signal) =>
-        signal === "SIGCONT" && identity.pid === child.pid ? resumed : true,
-    );
+it("goes on without a member that leaves before its stop takes effect", async () => {
+  const withoutChild = groupObservation([
+    member(owner, "stopped"),
+    member(owner.processGroup.witness, "stopped"),
+  ]);
+  observeScenario([
+    groupObservation([
+      member(owner),
+      member(child),
+      member(owner.processGroup.witness),
+    ]),
+    withoutChild,
+    withoutChild,
+    withoutChild,
+  ]);
 
-    await expect(signalOwnedProcessGroup(owner, "SIGKILL")).resolves.toBe(true);
-    expect(
-      nativeBoundary.signalProcessGeneration.mock.calls.map(
-        ([identity, signal]) => `${identity.pid}:${signal}`,
-      ),
-    ).toEqual([
-      `${owner.pid}:SIGSTOP`,
-      `${child.pid}:SIGSTOP`,
-      `${owner.processGroup.witness.pid}:SIGSTOP`,
-      `${child.pid}:SIGCONT`,
-      `${owner.pid}:SIGKILL`,
-      `${owner.processGroup.witness.pid}:SIGKILL`,
-    ]);
+  await expect(signalOwnedProcessGroup(owner, "SIGKILL")).resolves.toBe(true);
+  expect(
+    nativeBoundary.signalProcessGeneration.mock.calls.map(
+      ([identity, signal]) => `${identity.pid}:${signal}`,
+    ),
+  ).toEqual([
+    `${owner.pid}:SIGSTOP`,
+    `${child.pid}:SIGSTOP`,
+    `${owner.processGroup.witness.pid}:SIGSTOP`,
+    `${child.pid}:SIGCONT`,
+    `${owner.pid}:SIGKILL`,
+    `${owner.processGroup.witness.pid}:SIGKILL`,
+  ]);
+});
+
+it.each([
+  {
+    moment: "a member it let go comes back",
+    groups: [
+      [member(child), member(owner.processGroup.witness)],
+      [member(owner.processGroup.witness, "stopped")],
+      [member(child), member(owner.processGroup.witness, "stopped")],
+    ],
+    message: "an exact process group member reappeared while freezing",
   },
-);
+  {
+    moment: "a member seen stopped is alive outside the empty group",
+    groups: [
+      [member(child), member(owner.processGroup.witness)],
+      [
+        member(child, "stopped"),
+        member(owner.processGroup.witness, "stopped"),
+      ],
+      [],
+    ],
+    points: [[member(child, "stopped", 91_002)]],
+    message: "exact process group anchor is unavailable",
+  },
+  {
+    moment: "the answer to a delivered stop is lost",
+    groups: [[member(child), member(owner.processGroup.witness)]],
+    lostAnswer: "SIGSTOP",
+    message: "lost signal answer",
+  },
+  {
+    moment: "the first resume after the anchor left fails",
+    groups: [[member(child), member(owner.processGroup.witness)]],
+    anchorGone: true,
+    failedSignal: "SIGCONT",
+    message: "failed signal",
+  },
+])("leaves nothing stopped when $moment", async ({
+  anchorGone = false,
+  failedSignal,
+  groups,
+  lostAnswer,
+  message,
+  points = [],
+}) => {
+  observeScenario(groups.map(groupObservation), { pointObservations: points });
+  const stopped = new Set();
+  let injected = false;
+  nativeBoundary.signalProcessGeneration.mockImplementation(
+    async ({ pid }, signal) => {
+      if (anchorGone && pid === owner.processGroup.witness.pid) return false;
+      const inject = !injected && pid === child.pid;
+      if (inject && signal === failedSignal) {
+        injected = true;
+        throw new Error("failed signal");
+      }
+      if (signal === "SIGSTOP") stopped.add(pid);
+      if (signal === "SIGCONT") stopped.delete(pid);
+      if (inject && signal === lostAnswer) {
+        injected = true;
+        throw new Error("lost signal answer");
+      }
+      return true;
+    },
+  );
+
+  await expect(signalOwnedProcessGroup(owner, "SIGKILL")).rejects.toThrow(message);
+  expect([...stopped]).toEqual([]);
+  expect(
+    nativeBoundary.signalProcessGeneration.mock.calls.map(([, signal]) => signal),
+  ).not.toContain("SIGKILL");
+});
 
 it("refuses an anchor that moved out of its empty group and resumes it", async () => {
   observeScenario(
