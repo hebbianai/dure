@@ -196,6 +196,20 @@ process.exit(receipts[process.argv[2]] ? 0 : 9);
   };
 }
 
+// A reboot can mount the installation's filesystems with other device numbers.
+function recordOtherDeviceNumbers(state) {
+  const { descriptor } = state;
+  for (const [record, key] of [
+    [descriptor.controlPlaneIdentity, "executableDevice"],
+    [descriptor, "hmuxExecutableDevice"],
+    [descriptor, "hmuxRuntimeExecutableDevice"],
+    [descriptor, "hmuxDiscoveryDevice"],
+  ]) {
+    record[key] = String(BigInt(record[key]) + 1n);
+  }
+  state.writeDescriptor();
+}
+
 describe("older CLI joining a newer local backend", () => {
   it("uses a ready compatible generation without running the older binary or rewriting its descriptor", async () => {
     const state = await fixture();
@@ -295,6 +309,26 @@ describe("older CLI joining a newer local backend", () => {
       code: "local_backend_executable_changed",
     });
     expect(state.requests).toEqual([]);
+  });
+
+  it("checks a remounted installation exactly once the service answers", async () => {
+    const state = await fixture();
+    recordOtherDeviceNumbers(state);
+    await expect(state.select()).rejects.toMatchObject({
+      code: "local_backend_executable_changed",
+    });
+    expect(state.requests).toHaveLength(1);
+    expect(readFileSync(state.log, "utf8")).toBe("");
+  });
+
+  it("finds a stopped remounted installation unavailable, not changed", async () => {
+    const state = await fixture();
+    await state.closeBackend();
+    recordOtherDeviceNumbers(state);
+    await expect(state.select()).rejects.toMatchObject({
+      code: "backend_transport_unavailable",
+    });
+    expect(readFileSync(state.log, "utf8")).toBe("");
   });
 
   it("refuses a legacy descriptor without executable identity", async () => {
@@ -484,9 +518,13 @@ describe("compatible same-build backend reuse", () => {
     expect(commands.filter((args) => args[0] === "serve")).toEqual([]);
   });
 
-  it("keeps exact-generation restart when the matching endpoint is unavailable", async () => {
+  it.each([
+    ["the same device numbers", () => {}],
+    ["remounted device numbers", recordOtherDeviceNumbers],
+  ])("keeps exact-generation restart when the matching endpoint is unavailable (%s)", async (_, remount) => {
     const state = await fixture({ sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES });
     await state.closeBackend();
+    remount(state);
     await expect(state.select()).rejects.toMatchObject({ code: "recovering" });
     const commands = readFileSync(state.log, "utf8").trim().split("\n").map(JSON.parse);
     const launches = commands.filter((args) => args[0] === "serve");

@@ -3,6 +3,7 @@ import { fileURLToPath, URL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
 	DURABLE_STORE_REHYDRATED_EVENT,
+  FILE_PRESENTATION_WINDOW_LABEL,
   GLASS_WINDOW_NATIVE_OPTIONS,
   nativeShellRadius,
 	rehydrateDurableStore,
@@ -10,6 +11,7 @@ import {
   rememberMainDesktopId,
   SECONDARY_WINDOW_LABEL_PREFIX,
 } from "@/lib/workspace/window/windows";
+import { popoutWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { SHELL_CORNER_RADIUS } from "@/lib/workspace/window/windowShellShape";
 import { durableAppStorage, useStore } from "@/store";
 
@@ -18,12 +20,27 @@ interface Capability {
   permissions?: (string | { identifier: string; allow?: { path?: string }[] })[];
 }
 
-const capability = JSON.parse(
-  readFileSync(
-    fileURLToPath(new URL("../../../../src-tauri/capabilities/default.json", import.meta.url)),
-    "utf8",
-  ),
-) as Capability;
+const readCapability = (file: string) =>
+  JSON.parse(
+    readFileSync(
+      fileURLToPath(new URL(`../../../../src-tauri/capabilities/${file}`, import.meta.url)),
+      "utf8",
+    ),
+  ) as Capability;
+const capability = readCapability("default.json");
+
+/** Whether one of a capability's window globs (`*`, `[0-9]`) takes `label`. */
+const covers = (granted: Capability, label: string) =>
+  (granted.windows ?? []).some((pattern) =>
+    new RegExp(
+      `^${pattern
+        .split(/(\*|\[[^\]]*\])/)
+        .map((part) =>
+          part === "*" ? ".*" : part.startsWith("[") ? part : escapeRegExp(part),
+        )
+        .join("")}$`,
+    ).test(label),
+  );
 
 /** A window whose label matches no capability gets zero core-plugin commands:
  *  no event listening (so no live terminal output), no clipboard, no dialogs.
@@ -33,16 +50,13 @@ describe("secondary window capability", () => {
   const permissionIds = (capability.permissions ?? []).map((permission) =>
     typeof permission === "string" ? permission : permission.identifier,
   );
-  const matches = (label: string) =>
-    (capability.windows ?? []).some((pattern) =>
-      new RegExp(`^${pattern.split("*").map(escapeRegExp).join(".*")}$`).test(label),
-    );
+  const matches = (label: string) => covers(capability, label);
 
   it("covers the main window", () => {
     expect(matches("main")).toBe(true);
   });
 
-  it("covers labels produced by openDesktopWindow", () => {
+  it("covers the labels the native app mints for full windows", () => {
     expect(matches(`${SECONDARY_WINDOW_LABEL_PREFIX}1751234567890-0`)).toBe(true);
   });
 
@@ -68,6 +82,36 @@ describe("secondary window capability", () => {
     expect(typeof openPath === "string" ? undefined : openPath?.allow).toContainEqual({
       path: "$HOME/**",
     });
+  });
+});
+
+/** Only windows whose panes open other windows may create one, so a page in
+ *  any other window cannot give a new window a label a capability trusts.
+ *  The Rust tests (full_window_tests.rs) check the same through the app's ACL. */
+describe("window creation capability", () => {
+  const creation = readCapability("window-creation.json");
+
+  it("is granted only by its own capability", () => {
+    expect(creation.permissions).toEqual(["core:webview:allow-create-webview-window"]);
+    expect(capability.permissions).not.toContain("core:webview:allow-create-webview-window");
+  });
+
+  it.each([
+    "main",
+    `${SECONDARY_WINDOW_LABEL_PREFIX}1751234567890-0`,
+    popoutWindowLabel("desk-a"),
+    `${SECONDARY_WINDOW_LABEL_PREFIX}session-agent-1`,
+  ])("covers %s, which opens windows", (label) => {
+    expect(covers(creation, label)).toBe(true);
+  });
+
+  it.each([
+    FILE_PRESENTATION_WINDOW_LABEL,
+    `${SECONDARY_WINDOW_LABEL_PREFIX}diff-agent-1`,
+    `${SECONDARY_WINDOW_LABEL_PREFIX}source-control`,
+    "desktop-hmux-qa-run-a",
+  ])("leaves out %s, which opens none", (label) => {
+    expect(covers(creation, label)).toBe(false);
   });
 });
 

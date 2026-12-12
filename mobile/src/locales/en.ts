@@ -162,7 +162,13 @@ export const en: Record<string, string> = {
   "spaces.pane.viewOptions": "View options",
   "terminal.input": "Terminal input",
   "terminal.chrome.scrollToBottom": "Scroll to bottom",
+  "pairing.error.codeSpent": "This pairing code has expired or was already used. Show a new code on the computer and try again",
+  "pairing.error.listFull": "This phone's list of computers is full. Remove one in Settings and try again",
   "pairing.error.notCode": "This is not an hmux pairing code",
+  "pairing.notice.listUnread": "{computer} is paired. Dure keeps trying to load its sessions",
+  "home.awaiting.one": "Waiting for {computer}",
+  "home.awaiting.many": "Waiting for {count} computers",
+  "home.awaiting.body": "Dure keeps trying. Sessions appear here as soon as they load.",
   "launch.provider.checkOnStart": "Installation on {host} is unknown. It will be checked when you start.",
   "launch.worktree.unsupported": "Worktrees are not supported on this host. Turn this off to start in the original folder.",
   "launch.worktree.originalFolder": "Starts in the original folder. Worktrees are not supported on this host.",
@@ -346,7 +352,7 @@ export const en: Record<string, string> = {
   "인터넷 릴레이가 없습니다 · 다시 페어링하세요":
     "No internet relay · Pair again",
   "저장된 컴퓨터를 읽지 못했습니다: {message}": "Could not read the saved computers: {message}",
-  "{box}에 {device}(으)로 연결했습니다 · 세션 {count}개":
+  "{box}에 연결했습니다 · 이 기기: {device} · 세션 {count}개":
     "Connected to {box} as {device} · {count} session(s)",
   "잊어도 노트북의 기기 목록에는 남습니다 — 해지는 노트북에서 합니다.":
     "Forgetting here leaves the laptop's device list untouched — revoke it there.",

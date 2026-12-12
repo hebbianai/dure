@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 
 use dure_team::id::{Action, PrincipalId, ResourceId};
 use dure_team::policy::{
-    AccessRequest, Actor, Context, ListError, MAX_PAGE, PageRequest, Policy, PolicySnapshot,
-    authorize, authorized_objects, authorized_subjects,
+    AccessRequest, Actor, Attested, Context, ListError, MAX_PAGE, PageRequest, Policy,
+    PolicySnapshot, authorize, authorized_objects, authorized_subjects,
 };
 use dure_team::resource::{ResourceRef, Scope};
 
@@ -26,11 +26,11 @@ fn contexts(now_ms: i64) -> [Context; 2] {
     [
         Context {
             now_ms,
-            attested: true,
+            attested: Attested::Present,
         },
         Context {
             now_ms,
-            attested: false,
+            attested: Attested::No,
         },
     ]
 }
@@ -38,7 +38,7 @@ fn contexts(now_ms: i64) -> [Context; 2] {
 fn allows(
     policy: &Policy,
     facts: &PolicySnapshot,
-    principal: &PrincipalId,
+    actor: &Actor,
     action: &Action,
     resource: &ResourceRef,
     context: &Context,
@@ -47,7 +47,7 @@ fn allows(
         policy,
         facts,
         &AccessRequest {
-            actor: Actor::of(principal.clone()),
+            actor: actor.clone(),
             action: action.clone(),
             resource: resource.clone(),
             context: context.clone(),
@@ -59,20 +59,19 @@ fn allows(
 fn all_objects(
     policy: &Policy,
     facts: &PolicySnapshot,
-    principal: &PrincipalId,
+    actor: &Actor,
     action: &Action,
     scope: &Scope,
     context: &Context,
     limit: usize,
 ) -> BTreeSet<ResourceRef> {
-    let actor = Actor::of(principal.clone());
     let mut found = BTreeSet::new();
     let mut after: Option<ResourceId> = None;
     loop {
         let page = authorized_objects(
             policy,
             facts,
-            &actor,
+            actor,
             action,
             scope,
             context,
@@ -148,6 +147,7 @@ fn the_objects_listed_for_a_principal_are_exactly_those_a_check_allows() {
 
     for context in contexts(fixture.now_ms) {
         for principal in fixture.principals() {
+            let actor = fixture.on_own_device(&principal);
             for action in listable(&policy) {
                 let kind = &policy.action(&action).expect("known").on;
                 for scope in fixture.scopes() {
@@ -156,13 +156,12 @@ fn the_objects_listed_for_a_principal_are_exactly_those_a_check_allows() {
                         .into_iter()
                         .filter(|resource| resource.scope == scope && &resource.kind == kind)
                         .filter(|resource| {
-                            allows(&policy, &facts, &principal, &action, resource, &context)
+                            allows(&policy, &facts, &actor, &action, resource, &context)
                         })
                         .collect();
                     for limit in PAGE_SIZES {
-                        let listed = all_objects(
-                            &policy, &facts, &principal, &action, &scope, &context, limit,
-                        );
+                        let listed =
+                            all_objects(&policy, &facts, &actor, &action, &scope, &context, limit);
                         assert_eq!(
                             listed, expected,
                             "{principal} {action} in {scope:?}, pages of {limit}"
@@ -193,7 +192,14 @@ fn the_subjects_listed_for_a_resource_are_exactly_those_a_check_allows() {
                     .principals()
                     .into_iter()
                     .filter(|principal| {
-                        allows(&policy, &facts, principal, &action, &resource, &context)
+                        allows(
+                            &policy,
+                            &facts,
+                            &Actor::of(principal.clone()),
+                            &action,
+                            &resource,
+                            &context,
+                        )
                     })
                     .collect();
                 for limit in PAGE_SIZES {
@@ -218,7 +224,7 @@ fn a_page_says_until_when_it_holds() {
     let read = Action::new("conversation.read").expect("valid");
     let context = Context {
         now_ms: fixture.now_ms,
-        attested: true,
+        attested: Attested::Present,
     };
     let harbor = support::scope("org-harbor");
 
@@ -278,7 +284,7 @@ fn a_reserved_or_unknown_action_cannot_be_listed() {
     let facts = fixture.snapshot();
     let context = Context {
         now_ms: fixture.now_ms,
-        attested: true,
+        attested: Attested::Present,
     };
     let general = support::resource("org-harbor/conversation/general");
     let list = |action: &str| {

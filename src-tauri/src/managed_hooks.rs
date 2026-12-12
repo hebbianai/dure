@@ -77,7 +77,7 @@ fn codex_notify_script_path(control_dir: &Path) -> PathBuf {
 
 /// owner-only 원자 발행 — Claude settings 쓰기와 같은 계약(create_new 임시
 /// 파일, symlink 교체 거부, rename). `mode`는 unix 전용(스크립트는 0o700).
-fn write_owner_only_file(
+pub(crate) fn write_owner_only_file(
     control_dir: &Path,
     path: &Path,
     contents: &[u8],

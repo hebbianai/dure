@@ -14,6 +14,7 @@ import {
 	accountMenuLimit,
 } from "@/components/usage/AccountMenuLabel";
 import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
+import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
 import { t } from "@/lib/i18n";
 import { providerAccountMeter } from "@/lib/usage/accountUsageMeter";
 import { PROVIDERS, type Provider } from "@/types";
@@ -64,6 +65,9 @@ export function CredentialAccountMenu({
 	onManageAccounts?: () => void;
 }) {
 	const usage = useAccountUsageReport(provider, open && localUsage);
+	// Opening the menu lists the logins registered from the CLI too; the
+	// caller's `accounts` follow the app's account list.
+	useRegisteredAccountSync(open);
 	const limit = (account?: CredentialAccountChoice) => {
 		return accountMenuLimit(
 			usage

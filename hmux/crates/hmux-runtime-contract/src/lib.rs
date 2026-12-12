@@ -17,6 +17,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 mod client_session_environment;
+mod provider_exit_diagnostic;
 mod standalone_create;
 mod standalone_create_operation;
 mod standalone_recipe;
@@ -25,6 +26,10 @@ pub use standalone_create::{
     STANDALONE_LOCATED_OPERATION_CREATE_CAPABILITY, STANDALONE_OPERATION_BOUND_CREATE_CAPABILITY,
     StandaloneCreateRequest,
 };
+
+pub use provider_exit_diagnostic::HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV;
+#[cfg(unix)]
+pub use provider_exit_diagnostic::leave_provider_exit_diagnostic;
 
 pub use client_session_environment::{
     is_launching_client_session_env_key, launching_client_session_env_keys,

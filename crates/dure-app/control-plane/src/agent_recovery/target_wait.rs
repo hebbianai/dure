@@ -90,10 +90,10 @@ pub(super) fn next_step(
 /// notice a changed policy or an ended Host, which the scan does not show.
 const LOOK_AGAIN: Duration = Duration::from_secs(5 * 60);
 
-/// The runtimes recovery waits on and what their Hosts last showed. The
-/// scanner reads them in the probe it already makes of every open Agent, and
-/// wakes the owner for a change instead of on every scan. In memory only: a
-/// restarted backend looks at each once and waits again.
+/// The runtimes recovery waits on and what their Hosts last showed.
+/// Recovery's reader of the Host pass compares them with what the pass
+/// reads, and wakes the owner for a change instead of on every pass. In
+/// memory only: a restarted backend looks at each once and waits again.
 #[derive(Default)]
 pub(crate) struct TargetWatches(Mutex<BTreeMap<AgentIdV1, TargetWatch>>);
 
@@ -160,7 +160,7 @@ impl TargetWatches {
         self.with(|watches| watches.remove(agent_id));
     }
 
-    /// Whether the scanner's probe decides when the owner looks again.
+    /// Whether the Host pass's reading decides when the owner looks again.
     pub(super) fn watches(&self, agent_id: &AgentIdV1, terminal_epoch: &str) -> bool {
         self.with(|watches| {
             watches.get(agent_id).is_some_and(|watch| {

@@ -1,3 +1,4 @@
+import { t } from "@/lib/i18n";
 import { readFile } from "@/lib/ipc/files";
 import { useStore } from "@/store";
 
@@ -17,6 +18,17 @@ export async function waitFor(
 	while (!ready()) {
 		check(performance.now() < deadline, message);
 		await new Promise((done) => setTimeout(done, 50));
+	}
+}
+
+/** A fresh home raises first-run notices over the window; close them the
+ * way a person would, leaving a dialog's own close button alone. */
+export function dismissNotices() {
+	const close = JSON.stringify(t("common.close"));
+	for (const button of document.querySelectorAll<HTMLButtonElement>(
+		`section > div > button[aria-label=${close}]`,
+	)) {
+		if (!button.closest('[role="dialog"]')) button.click();
 	}
 }
 

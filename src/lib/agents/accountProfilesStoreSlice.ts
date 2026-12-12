@@ -5,18 +5,40 @@
 // no-op semantics are unchanged. Running Agent credentials are backend-owned
 // runtime transitions and are intentionally absent from this settings slice.
 import { nanoid } from "nanoid";
+import type {
+	RecoveryPolicy,
+	RecoveryProfile,
+} from "@/lib/agents/accountRecoveryContract";
 import {
 	ProviderCredentialUnsupportedError,
 	providerSupportsAccountProfiles,
 } from "@/lib/agents/providerCredentials";
+import {
+	accountUsingDirectory,
+	unlistedLoginAccounts,
+} from "@/lib/agents/registeredLoginAccounts";
 import type { AccountProfile, Provider } from "@/types";
+
+/** One provider's logins in the registry of this computer's backend, and the
+ * directory that holds their profile directories. */
+interface RegisteredLoginRegistry {
+	providerId: Provider;
+	profiles: readonly RecoveryProfile[];
+	policy: RecoveryPolicy | null;
+	accountsRoot: string;
+}
 
 export interface AccountProfilesStoreSlice {
 	accounts: AccountProfile[];
 	/** provider별 활성 계정 id (없으면 기본 계정) */
 	activeAccounts: Partial<Record<Provider, string>>;
 
+	/** Adds an account, or returns the one already using its directory, so
+	 * one login keeps one entry. */
 	addAccount: (a: Omit<AccountProfile, "id">) => AccountProfile;
+	/** Adds the registry's logins the list lacks, such as those registered
+	 * from the CLI (see unlistedLoginAccounts). */
+	addRegisteredLogins: (registry: RegisteredLoginRegistry) => void;
 	renameAccount: (id: string, name: string) => void;
 	removeAccount: (id: string) => void;
 	setActiveAccount: (provider: Provider, id?: string) => void;
@@ -32,7 +54,7 @@ type SliceSet = (
 
 export function createAccountProfilesStoreSlice(
 	set: SliceSet,
-	_get: () => AccountProfilesHostState,
+	get: () => AccountProfilesHostState,
 ): AccountProfilesStoreSlice {
 	return {
 		accounts: [],
@@ -42,10 +64,24 @@ export function createAccountProfilesStoreSlice(
 			if (!providerSupportsAccountProfiles(a.provider)) {
 				throw new ProviderCredentialUnsupportedError(a.provider);
 			}
+			const existing = accountUsingDirectory(get().accounts, a);
+			if (existing) return existing;
 			const acc: AccountProfile = { ...a, id: `acc-${nanoid(8)}` };
 			set((s) => ({ accounts: [...s.accounts, acc] }));
 			return acc;
 		},
+
+		addRegisteredLogins: ({ providerId, profiles, policy, accountsRoot }) =>
+			set((s) => {
+				const added = unlistedLoginAccounts({
+					provider: providerId,
+					profiles,
+					policy,
+					accounts: s.accounts,
+					accountsRoot,
+				});
+				return added.length ? { accounts: [...s.accounts, ...added] } : s;
+			}),
 
 		renameAccount: (id, name) =>
 			set((s) => ({

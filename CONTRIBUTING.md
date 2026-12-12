@@ -345,7 +345,7 @@ independently, and every reader refuses a list longer than its own limit.
   learn the larger limit first, and builds advertise more only once those
   readers are in use.
 - A new subsystem takes one capability and negotiates its finer features inside
-  its own contract, as the planned `team.v1` and `phone_hub.v1` do. A new
+  its own contract, as `phone_hub.v1` does and the planned `team.v1` will. A new
   feature of an existing operation takes its own capability only when an older
   backend would refuse or misread the request without it.
 - `scripts/backend-capability-limits.test.mjs` keeps two slots free and states
@@ -379,6 +379,8 @@ pnpm verify:frontend
 pnpm test:scripts
 pnpm verify:push:mobile-web
 pnpm hub-protocol:verify
+pnpm hub-client:verify
+pnpm team-qa:verify
 pnpm verify:push:hmux-core
 pnpm app:verify
 ```
@@ -447,8 +449,8 @@ searches the 500 first-parent commits before the run's commit. If the lookup
 fails, the run fails; if it finds no checked commit, the run starts from the
 oldest commit searched and runs the complete checks. Manual dispatches are never
 cancelled. Mobile web, app core and relay
-checks run on Linux, and the shared desktop/mobile protocol is formatted, tested
-and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
+checks run on Linux, and the shared desktop/mobile protocol and the hub client
+that speaks it are formatted, tested and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
 terminal core that Hmux and the desktop's Hmux runtime sidecar link. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native

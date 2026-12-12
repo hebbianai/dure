@@ -109,6 +109,14 @@ function DialogContent({
         }}
         onEscapeKeyDown={(event) => {
           if (dismiss === "none") event.preventDefault()
+          // An in-place confirmation's Escape cancels that confirmation, not
+          // the dialog around it. Radix hears Escape on the document in the
+          // capture phase, before the row's own handler can stop it.
+          if (
+            event.target instanceof Element &&
+            event.target.closest('[data-slot="inline-confirm"]')
+          )
+            event.preventDefault()
           onEscapeKeyDown?.(event)
         }}
         // A caller's own choice of focus wins; otherwise a dialog opened by

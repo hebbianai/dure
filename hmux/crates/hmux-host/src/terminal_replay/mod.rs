@@ -3,6 +3,7 @@ mod agent_progress;
 mod agent_runtime;
 mod canonical_snapshot;
 mod causal_reports;
+mod choice_keys;
 #[cfg(feature = "ghostty-core")]
 mod cold_history;
 #[cfg(feature = "ghostty-core")]
@@ -27,6 +28,7 @@ mod osc_scanner;
 mod person_wait;
 mod process_load;
 mod program_status;
+mod provider_prompt;
 mod terminal_core;
 mod terminal_dialog;
 #[cfg(feature = "ghostty-core")]
@@ -61,6 +63,7 @@ pub use execution_location::ExecutionLocationObservation;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
+use provider_prompt::ProviderPrompt;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use terminal_dialog::SignInConfirmation;
 
@@ -624,14 +627,15 @@ pub struct TerminalReplay {
     // on the wire: a new attention identity clears it. See
     // `attention_response_admitted`.
     attention_input_since_raised: bool,
-    // The question or approval prompt the provider last reported is still
-    // open. Host-owned and not on the wire: it follows the attention episode
-    // like the projected startup gate, except that a completed turn closes
-    // it. The projection keeps that episode's attention through the
+    // The question or approval prompt the provider last reported: open, left
+    // by key input the program's closed dialog showed answered it, or
+    // closed. Host-owned and not on the wire: it follows the attention
+    // episode like the projected startup gate, except that a completed turn
+    // closes it. The projection keeps that episode's attention through the
     // completion unless key input since it was raised may have answered it,
     // but the turn could only end once its prompt was answered or dismissed.
-    // See `has_open_provider_prompt`.
-    provider_prompt_open: bool,
+    // See `provider_prompt`.
+    provider_prompt: ProviderPrompt,
     // The confirmation the provider shows once it signed in, which its
     // program status does not report as a dialog. Host-owned and not on the
     // wire: while it holds the keys (`terminal_dialog_open`), the published
@@ -961,7 +965,7 @@ impl TerminalReplay {
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
             attention_input_since_raised: false,
-            provider_prompt_open: false,
+            provider_prompt: ProviderPrompt::Closed,
             sign_in_confirmation: SignInConfirmation::Closed,
             limits,
         })
@@ -1017,7 +1021,7 @@ impl TerminalReplay {
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
             attention_input_since_raised: false,
-            provider_prompt_open: false,
+            provider_prompt: ProviderPrompt::Closed,
             sign_in_confirmation: SignInConfirmation::Closed,
             limits,
         })
@@ -1163,9 +1167,12 @@ impl TerminalReplay {
         self.pending_output_geometry = None;
         self.output_seq = output_seq;
         self.retained.push(delta.clone());
+        if presentation_changed {
+            self.line_view.program_drew();
+        }
         let line_changed = self.read_person_line(received_at);
         let agent_runtime_state = if program_status.records_changed {
-            self.program_status_changed(received_at)?
+            self.program_status_changed(program_status.dialog_closed, received_at)?
         } else if line_changed {
             self.republish_presentation(received_at)?
         } else {
@@ -1699,7 +1706,7 @@ impl TerminalReplay {
                 // A completed turn is past any question or approval it
                 // asked, and any confirmation. Its projected gate ends when
                 // the completion settles.
-                self.provider_prompt_open = false;
+                self.provider_prompt = ProviderPrompt::Closed;
                 self.sign_in_confirmation = SignInConfirmation::Closed;
                 return Ok(
                     input_projection.map_or(AgentStateReportFold::NoOp, |projection| {
@@ -1826,12 +1833,11 @@ impl TerminalReplay {
             self.remember_report_causality(&report);
         }
         // A question or approval opens a prompt; the episode's idle reports
-        // keep it open, and every other report, a completion included, means
-        // the provider moved past it.
-        self.provider_prompt_open = matches!(
-            report.attention,
-            AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired
-        ) || (keeps_attention_episode && self.provider_prompt_open);
+        // keep it, and every other report, a completion included, means the
+        // provider moved past it.
+        self.provider_prompt = self
+            .provider_prompt
+            .after_report(report.attention, keeps_attention_episode);
         // Every later report supersedes a pending candidate, even when its
         // activity is unchanged. Retire only after the fallible fold succeeds.
         self.retire_pending_turn_completion();
@@ -1921,10 +1927,11 @@ impl TerminalReplay {
             return Ok(Some(projection));
         }
         // The person's line read once the program drew the last key, which
-        // may end a draft whose keys put nothing there. A dialog the program
-        // reports open, or prompts unsent text holds, is raised once its
-        // grace is up.
+        // may end a draft whose keys put nothing there, or whose text the
+        // program took off the line. A dialog the program reports open, or
+        // prompts unsent text holds, is raised once its grace is up.
         self.read_person_line(now);
+        self.end_counted_draft_gone_from_line(now);
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
         }
