@@ -483,6 +483,7 @@ describe("hosted macOS turn wiring", () => {
       "public-repository.yml hmux",
       "public-repository.yml shared-protocol",
       "release-build-rehearsal-build.yml build",
+      "release-launch-check.yml launch",
       "windows-desktop.yml supply",
     ]);
   });

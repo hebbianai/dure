@@ -26,10 +26,11 @@ export const COMPATIBILITY_REPOSITORY = "hebbianai/hebbian-releases";
 
 /** Jobs of the release run whose signed Linux packages belong to its draft. */
 export const LINUX_SIGNING_JOB = "linux-sign";
-const LINUX_PACKAGE_JOB_PREFIX = "linux-packages / ";
-// Every job of the release workflow, by the name its run lists. The reusable
-// Linux package workflow's jobs are listed under LINUX_PACKAGE_JOB_PREFIX.
-// Draft recovery accepts no run with any other job.
+// The jobs of the workflows the release calls, as its run lists them: the
+// Linux packages, and the launch check of the final macOS app (#1441).
+const CALLED_JOB_PREFIXES = Object.freeze(["linux-packages / ", "launch / "]);
+// Every job of the release workflow, by the name its run lists, besides those
+// under CALLED_JOB_PREFIXES. Draft recovery accepts no run with any other job.
 export const RELEASE_RUN_JOBS = Object.freeze([
   "source",
   "candidate",
@@ -44,7 +45,7 @@ export const RELEASE_RUN_JOBS = Object.freeze([
 ]);
 
 export function isReleaseRunJob(name) {
-  return RELEASE_RUN_JOBS.includes(name) || name.startsWith(LINUX_PACKAGE_JOB_PREFIX);
+  return RELEASE_RUN_JOBS.includes(name) || CALLED_JOB_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
 
 /** Whether a ref name has the shape of a release tag, such as v0.2.84. */

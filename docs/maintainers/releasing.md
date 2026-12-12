@@ -83,6 +83,9 @@ certificate above:
 - One notarization route: `APPLE_ID`, app-specific `APPLE_PASSWORD` and
   `APPLE_TEAM_ID`; or `APPLE_API_ISSUER`, `APPLE_API_KEY`, `APPLE_API_KEY_PATH`.
   The API private-key file must already be privately provisioned on the runner.
+- Optionally `APPLE_PROVISIONING_PROFILE`: the Developer ID provisioning profile
+  that lets the main executable carry the keychain entitlement. See
+  [Keychain entitlement](#keychain-entitlement).
 - `TAURI_SIGNING_PRIVATE_KEY` and, when required, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
   Preserve the existing updater key: installed clients trust its shipped public
   key. Do not rotate it as a repository migration shortcut.
@@ -113,6 +116,71 @@ signed files.
 The hosted version job uses its scoped `GITHUB_TOKEN` to create only the release
 branch/tag and request exact-tag CI; it does not need a private-repository deploy
 key or a main-branch protection bypass.
+
+### Keychain entitlement
+
+Once `APPLE_PROVISIONING_PROFILE` is set, a release signs its main executable,
+and nothing else in the bundle, with the entitlements in
+[`src-tauri/macos-release.entitlements`](../../src-tauri/macos-release.entitlements):
+the App ID `8L5WFHS4F9.io.hebbian.ade` and that App ID as its keychain access
+group (#1441). Every one of them is restricted. The system starts the app only
+when the Developer ID provisioning profile embedded beside them authorizes them.
+An app it refuses is stopped at launch and can't update itself. Without the
+secret, a release is signed as before and its build summary says so.
+
+Make the profile once, in the Apple developer account, as the Account Holder or
+an Admin:
+
+1. **App ID** (skip it if `io.hebbian.ade` is already listed). Open
+   [Identifiers](https://developer.apple.com/account/resources/identifiers/list)
+   and click **+**. Choose **App IDs**, then **App**. Enter the description
+   `Dure desktop` and the **Explicit** Bundle ID `io.hebbian.ade`, tick no
+   capability, then click **Continue** and **Register**.
+2. **Profile.** Open [Profiles](https://developer.apple.com/account/resources/profiles/list)
+   and click **+**. Under **Distribution**, choose **Developer ID**. Choose the
+   type **Mac** and the App ID `Dure desktop (8L5WFHS4F9.io.hebbian.ade)`. If
+   asked for a certificate authority, choose **G2 Sub-CA**. Select the Developer
+   ID Application certificate that `APPLE_SIGNING_IDENTITY` names, name the
+   profile `Dure Developer ID`, then click **Generate** and **Download**.
+3. **Secret.** The profile is not secret, since every shipped app carries it, but
+   it stays with the other release material:
+
+   ```sh
+   base64 -i ~/Downloads/Dure_Developer_ID.provisionprofile | gh secret set APPLE_PROVISIONING_PROFILE --env macos-release --repo hebbianai/dure
+   ```
+
+Make a new profile and replace the secret when the build says the profile has
+less than a year left, or when the Developer ID certificate is replaced: a
+profile authorizes only the certificates it lists.
+
+A release with the profile does this in its `build` job:
+
+- `scripts/check-macos-provisioning.mjs`, before anything is built, refuses a
+  profile that isn't a macOS Developer ID profile of this team for exactly that
+  App ID, doesn't authorize every entitlement, doesn't list the signing
+  certificate, or has less than 365 days left. It then signs a throwaway bundle
+  of `scripts/native/keychain-access-probe.c` with the same profile,
+  entitlements and identity. The bundle must start and get its access group, and
+  must be refused a group it doesn't hold. An ad-hoc copy must be refused too.
+  The probe only looks up an item that never exists.
+- Tauri signs every target with one entitlements file. The Hmux sidecars it
+  would reach are copied out of the bundle, where no profile vouches for them,
+  and the system would stop them. So Tauri builds and signs without
+  entitlements and without notarizing. `scripts/entitle-macos-release.mjs` then
+  embeds the profile, signs the outer bundle again with the entitlements,
+  notarizes and staples it, and packs and signs the updater archive of that
+  final app, binding the version Tauri bound.
+- `validate-release-assets.mjs` requires the entitlements on the main
+  executable only, beside the checked profile. A release without the profile
+  must carry neither.
+
+**Going back.** To release without the entitlement again, for example after a
+launch problem shows up once published, set the repository variable
+`DURE_RELEASE_ENTITLEMENTS` to `off` (Settings → Secrets and variables →
+Actions → Variables) and dispatch a release. Delete the variable, or set it to
+`on`, to use the profile again. Any other value stops the build. An installed
+app that still starts updates to the unentitled build as usual. An app that
+can't start has to be replaced from the DMG by hand.
 
 ## Reconcile versions after each release
 
@@ -324,6 +392,18 @@ passes it writes `receipt.json`, which records each asset's size and SHA-256,
 and then deletes the downloaded copies (`original/`, `downloaded/` and
 `anonymous/`, about 1 GB). The selection record and receipt stay. A command that
 fails keeps every downloaded copy for reconciliation.
+
+The run's `launch` jobs ([release launch check](../../.github/workflows/release-launch-check.yml))
+start the final app on macOS 15 and 26, the versions hosted runners offer for
+Apple silicon. Each starts it once from a fresh DMG install, and once as an
+update from the release the beta feed offers: that release starts first, then
+its bundle is swapped for this one the way the updater does it. Each must reach a
+running app with a window, its packaged CLI installed and its backend up. For a
+release signed with the keychain entitlement, the draft waits for these jobs.
+Without the entitlement they only report. To rehearse the check on a published
+release, dispatch it with `-f tag=vX.Y.Z`. No runner offers macOS 11 to 14 or
+versions newer than 26: start the app on a Mac with those versions as part of
+the acceptance below, at least the newest one.
 
 Before publishing, inspect the unchanged signed DMG and mode-preserved archive:
 download them into a separate disposable directory, check them against the

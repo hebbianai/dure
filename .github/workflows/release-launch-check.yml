@@ -1,0 +1,109 @@
+name: Release launch check
+
+# Starts a macOS release's final app on every macOS version that hosted
+# runners offer for Apple silicon, from a fresh DMG install and as an update
+# from the release in the beta feed, and requires each to reach a running app
+# (scripts/qa/macos-release-launch-check.sh). An app whose provisioning profile
+# the system refuses is stopped at launch and can't update itself (#1441).
+# The Release workflow calls it before its draft. A maintainer can dispatch it
+# for a published release to rehearse the check on its own.
+#
+# Hosted runners offer macOS 15 and 26 for Apple silicon. macOS 11 to 14, and
+# versions newer than 26, are accepted by the operator on a Mac that has them.
+on:
+  workflow_call:
+    inputs:
+      assets_artifact:
+        description: This run's artifact holding Dure_*.dmg and Dure.app.tar.gz
+        required: true
+        type: string
+      report_only:
+        description: Report a failure without failing the run, for a release the check does not gate
+        required: false
+        default: false
+        type: boolean
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release whose macOS files to start (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # A dispatch from another branch waits here while main and release runs need
+  # hosted macOS first (#836); the release's own call never waits.
+  macos-turn:
+    name: Hosted macOS turn
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/hosted-macos-turn.yml
+
+  launch:
+    name: Launch on ${{ matrix.os }}
+    needs: macos-turn
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    continue-on-error: ${{ inputs.report_only == true }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.assets_artifact != ''
+        with:
+          name: ${{ inputs.assets_artifact }}
+          path: ${{ runner.temp }}/assets
+      - name: Download the published release's macOS files
+        if: inputs.assets_artifact == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/assets" --pattern 'Dure_*.dmg' --pattern 'Dure.app.tar.gz'
+      # The release people have now is the one the beta feed offers, read
+      # from the endpoint the app itself asks.
+      - name: Find the release people have now
+        id: previous
+        run: |
+          feed=$(node -p 'require("./src-tauri/tauri.beta.conf.json").plugins.updater.endpoints[0]')
+          url=$(curl -fsSL --retry 3 "$feed" | node -e 'let s="";process.stdin.on("data",(c)=>s+=c).on("end",()=>console.log(JSON.parse(s).platforms["darwin-aarch64"].url))')
+          case "$url" in
+            https://github.com/hebbianai/dure/releases/download/*/Dure.app.tar.gz) ;;
+            *) echo "unexpected archive URL in the beta feed: $url" >&2; exit 1 ;;
+          esac
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Updates from $url" >> "$GITHUB_STEP_SUMMARY"
+      - name: Start the app from the DMG and as an update
+        env:
+          DURE_MACOS_SMOKE_EVIDENCE: ${{ runner.temp }}/launch-evidence
+          PREVIOUS: ${{ steps.previous.outputs.url }}
+        run: |
+          sh scripts/qa/macos-release-launch-check.sh "$RUNNER_TEMP/assets" "$PREVIOUS" | tee "$RUNNER_TEMP/launch.log"
+          tail -n 1 "$RUNNER_TEMP/launch.log" >> "$GITHUB_STEP_SUMMARY"
+      - name: Report a failed launch
+        if: failure()
+        env:
+          REPORT_ONLY: ${{ inputs.report_only == true }}
+        run: |
+          if [ "$REPORT_ONLY" = true ]; then
+            echo "::warning::The app did not start on ${{ matrix.os }}; this release is not held for it. See the job log and launch-evidence-${{ matrix.os }}."
+          fi
+          echo "The app did not start on ${{ matrix.os }}: see the job log and launch-evidence-${{ matrix.os }}." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: launch-evidence-${{ matrix.os }}
+          path: ${{ runner.temp }}/launch-evidence
+          if-no-files-found: ignore
+          retention-days: 14

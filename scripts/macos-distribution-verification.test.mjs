@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { verifyMacosDistribution } from "./lib/macos-distribution-verification.mjs";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { verifyMacosDistribution, verifyReleaseEntitlements } from "./lib/macos-distribution-verification.mjs";
 
 const identity = "Developer ID Application: Fixture (TEAM123456)";
 let root;
@@ -112,4 +112,82 @@ test("refuses a truncated Mach-O resource instead of skipping its signature", ()
 	const check = vi.fn(() => hardened);
 	expect(() => verifyMacosDistribution(assets, identity, check)).toThrow("header_invalid");
 	expect(check.mock.calls.some(([stage]) => stage === "app_ticket")).toBe(false);
+});
+
+describe("the keychain entitlement in the bundle (#1441)", () => {
+	const keychain = Object.freeze({
+		"com.apple.application-identifier": "TEAM123456.io.hebbian.ade",
+		"keychain-access-groups": ["TEAM123456.io.hebbian.ade"],
+	});
+	let bundle;
+	let profilePath;
+	beforeEach(() => {
+		const executable = (relative) => {
+			const file = path.join(assets.app, relative);
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			const header = Buffer.alloc(32);
+			header.writeUInt32LE(0xfeedfacf, 0);
+			header.writeUInt32LE(2, 12); // MH_EXECUTE
+			fs.writeFileSync(file, header, { mode: 0o755 });
+			return file;
+		};
+		bundle = { app: assets.app, executable: executable("Contents/MacOS/dure") };
+		executable("Contents/MacOS/hmux-runtime");
+		executable("Contents/Resources/resources/dure-cli/bin/node");
+		profilePath = path.join(root, "checked.provisionprofile");
+		fs.writeFileSync(profilePath, "checked profile bytes");
+	});
+	const embed = (bytes) => fs.writeFileSync(path.join(assets.app, "Contents/embedded.provisionprofile"), bytes);
+	const reading = (byFile) => (file) => byFile[path.relative(assets.app, file)] ?? {};
+
+	test("an entitled release has the entitlement on its main executable only, beside the checked profile", () => {
+		embed("checked profile bytes");
+		const read = vi.fn(reading({
+			"Contents/MacOS/dure": keychain,
+			// Vendor-signed Node keeps its own, unrelated entitlements.
+			"Contents/Resources/resources/dure-cli/bin/node": { "com.apple.security.cs.allow-jit": true },
+		}));
+		verifyReleaseEntitlements(bundle, { entitlements: keychain, profilePath }, read);
+		expect(read.mock.calls.map(([file]) => path.relative(assets.app, file))).toEqual([
+			"Contents/MacOS/dure",
+			"Contents/MacOS/hmux-runtime",
+			"Contents/Resources/resources/dure-cli/bin/node",
+		]);
+	});
+
+	test("a sidecar that claims any of it is refused", () => {
+		embed("checked profile bytes");
+		const read = reading({
+			"Contents/MacOS/dure": keychain,
+			"Contents/MacOS/hmux-runtime": { "keychain-access-groups": ["TEAM123456.io.hebbian.ade"] },
+		});
+		expect(() => verifyReleaseEntitlements(bundle, { entitlements: keychain, profilePath }, read)).toThrow(
+			"macos_distribution_entitlement_leak: Contents/MacOS/hmux-runtime claims keychain-access-groups",
+		);
+	});
+
+	test("a main executable without it, or with more, is refused", () => {
+		embed("checked profile bytes");
+		for (const claimed of [{}, { ...keychain, "com.apple.security.get-task-allow": true }]) {
+			expect(() =>
+				verifyReleaseEntitlements(bundle, { entitlements: keychain, profilePath }, reading({ "Contents/MacOS/dure": claimed })),
+			).toThrow("macos_distribution_entitlements_drift");
+		}
+	});
+
+	test("a missing or different embedded profile is refused", () => {
+		const read = reading({ "Contents/MacOS/dure": keychain });
+		expect(() => verifyReleaseEntitlements(bundle, { entitlements: keychain, profilePath }, read)).toThrow("profile_drift");
+		embed("another profile");
+		expect(() => verifyReleaseEntitlements(bundle, { entitlements: keychain, profilePath }, read)).toThrow("profile_drift");
+	});
+
+	test("a release without the entitlement carries none and embeds no profile, as before", () => {
+		verifyReleaseEntitlements(bundle, null, reading({}));
+		expect(() => verifyReleaseEntitlements(bundle, null, reading({ "Contents/MacOS/dure": keychain }))).toThrow(
+			"macos_distribution_entitlements_drift",
+		);
+		embed("checked profile bytes");
+		expect(() => verifyReleaseEntitlements(bundle, null, reading({}))).toThrow("macos_distribution_profile_unexpected");
+	});
 });

@@ -1,19 +1,38 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { parseArgs } from "node:util";
 import { inspectReleaseBundle } from "./lib/release-bundle-contract.mjs";
-import { verifyMacosDistribution } from "./lib/macos-distribution-verification.mjs";
+import { verifyMacosDistribution, verifyReleaseEntitlements } from "./lib/macos-distribution-verification.mjs";
+import { readEntitlements } from "./lib/macos-provisioning.mjs";
 
-const [bundleRoot, githubOutput] = process.argv.slice(2);
-if (!bundleRoot || !githubOutput) {
-  console.error(
-    "usage: validate-release-assets.mjs <tauri-bundle-root> <github-output>",
-  );
+const usage =
+  "usage: validate-release-assets.mjs <tauri-bundle-root> <github-output> [--entitlements <file> --profile <checked profile>]";
+let options;
+try {
+  options = parseArgs({
+    allowPositionals: true,
+    options: { entitlements: { type: "string" }, profile: { type: "string" } },
+  });
+} catch {
+  console.error(usage);
+  process.exit(2);
+}
+const [bundleRoot, githubOutput] = options.positionals;
+const { entitlements, profile } = options.values;
+// A release signed with the keychain entitlement names both; one without it
+// names neither and is held to carrying none (#1441).
+if (!bundleRoot || !githubOutput || Boolean(entitlements) !== Boolean(profile)) {
+  console.error(usage);
   process.exit(2);
 }
 
 try {
   const assets = inspectReleaseBundle(bundleRoot);
   verifyMacosDistribution(assets, process.env.APPLE_SIGNING_IDENTITY);
+  verifyReleaseEntitlements(
+    assets,
+    profile ? { entitlements: readEntitlements(entitlements), profilePath: profile } : null,
+  );
   fs.appendFileSync(
     githubOutput,
     [`dmg=${assets.dmg}`, `tarball=${assets.tarball}`, `sig=${assets.signature}`].join(

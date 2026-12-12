@@ -28,6 +28,7 @@
 				"@bufbuild/protoc-gen-es"
 			],
 			"ignoreBinaries": [
+				"ditto",
 				"hdiutil",
 				"osacompile",
 				"osascript",
@@ -41,6 +42,7 @@
 				"where.exe",
 				"openssl",
 				"plutil",
+				"xattr",
 				"mkfifo",
 				"ssh-keygen",
 				"flock",
