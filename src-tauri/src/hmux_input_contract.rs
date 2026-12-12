@@ -3,10 +3,38 @@ use std::time::Duration;
 use dure_app::{AgentProviderPromptTargetV1, ProviderIdV1};
 use dure_provider_adapter::native_provider_prompt_target;
 use hmux_client::{
-    ClientError, TerminalAgentPromptError, TerminalAgentPromptReceipt, TerminalCommandInputError,
-    TerminalCommandInputReceipt, TerminalSurfaceAttachment,
+    ClientError, SessionFence, SessionSelector, TerminalAgentPromptError,
+    TerminalAgentPromptReceipt, TerminalCommandInputError, TerminalCommandInputReceipt,
+    TerminalSurfaceAttachment,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+use crate::hmux::wire::{session::ManagedStopFence, validate_identifier};
+
+/// Text the frontend types into one session's terminal, optionally submitted.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HmuxCommandInputRequest {
+    pub(crate) session_id: String,
+    pub(crate) workspace_id: String,
+    pub(crate) expected_fence: Option<ManagedStopFence>,
+    pub(crate) text: String,
+    pub(crate) submit: bool,
+    /// Present for automated input that must not merge into a person's
+    /// unsubmitted draft; absent for the user's own UI actions.
+    #[serde(default)]
+    pub(crate) draft_guard_wait_ms: Option<u32>,
+}
+
+/// The first prompt for a fresh managed agent, fenced to its generation.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HmuxInitialAgentPromptRequest {
+    pub(crate) session_id: String,
+    pub(crate) workspace_id: String,
+    pub(crate) expected_fence: ManagedStopFence,
+    pub(crate) prompt: String,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +114,49 @@ impl HmuxInputFailure {
             delivery_state: error.delivery_state(),
         }
     }
+}
+
+/// The exact session an input names, refused before anything is written when
+/// either identifier is malformed.
+pub(crate) fn input_selector(
+    session_id: &str,
+    workspace_id: &str,
+) -> Result<SessionSelector, HmuxInputFailure> {
+    validate_identifier("session id", session_id)
+        .map_err(|message| HmuxInputFailure::not_written("hmux_command_input_invalid", message))?;
+    validate_identifier("workspace id", workspace_id)
+        .map_err(|message| HmuxInputFailure::not_written("hmux_command_input_invalid", message))?;
+    Ok(SessionSelector::new(
+        session_id,
+        Some(workspace_id.to_string()),
+    ))
+}
+
+/// The generation a managed input write must match, refused before anything
+/// is written when the expected fence is malformed.
+pub(crate) fn input_fence(
+    session_id: &str,
+    workspace_id: &str,
+    expected: &ManagedStopFence,
+) -> Result<SessionFence, HmuxInputFailure> {
+    expected.validate().map_err(|message| {
+        HmuxInputFailure::not_written("hmux_expected_generation_invalid", message)
+    })?;
+    let channel_epoch = expected.channel_epoch.parse::<u64>().map_err(|_| {
+        HmuxInputFailure::not_written(
+            "hmux_expected_generation_invalid",
+            "managed input channel epoch is invalid",
+        )
+    })?;
+    Ok(SessionFence {
+        workspace_id: workspace_id.to_string(),
+        session_id: session_id.to_string(),
+        runner_principal: expected.runner_principal.clone(),
+        runner_instance: expected.runner_instance.clone(),
+        channel_epoch,
+        host_instance_id: expected.host_instance_id.clone(),
+        terminal_epoch: expected.terminal_epoch.clone(),
+    })
 }
 
 impl std::fmt::Display for HmuxInputFailure {

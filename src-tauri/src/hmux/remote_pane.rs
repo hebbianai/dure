@@ -1,6 +1,5 @@
-use super::structured_terminal::{
-    StructuredTerminalAttachFailure, StructuredTerminalAttachReceipt, StructuredTerminalReservation,
-};
+use super::structured_terminal::StructuredTerminalReservation;
+use super::wire::stream::{StructuredTerminalAttachFailure, StructuredTerminalAttachReceipt};
 use super::{retirement::PaneAttachmentIdentity, validate_identifier, HmuxManager};
 use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
 use hmux_ssh_transport::{

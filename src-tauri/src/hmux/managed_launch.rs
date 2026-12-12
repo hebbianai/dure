@@ -1,8 +1,6 @@
-use super::managed_create::{
-    advance_managed_create as execute_managed_create_advance, ManagedCreateSummary,
-};
+use super::managed_create::advance_managed_create as execute_managed_create_advance;
 use super::managed_create_timing::ManagedCreateTiming;
-use super::{validate_identifier, HmuxManager};
+use super::{validate_identifier, HmuxManager, ManagedCreateSummary};
 use crate::managed_create_resolution::ManagedCreateAdvanceCommandResolution;
 use hmux_client::{
     ManagedCreateRequest, ProviderConversationIdentitySeed, ProviderStateEnvironment,

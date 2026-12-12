@@ -1,22 +1,12 @@
 use dure_app::provider_credential_environment_policy_v1;
 use hmux_client::{
-    inspect_local_sessions, inspect_local_sessions_exact_isolated, project_agent_identity,
-    project_agent_runtime_state, project_provider_conversation_identity,
-    project_working_directory_projection, AgentIdentityDescriptor,
-    AgentIdentitySource, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentRuntimeStateDescriptor, AgentRuntimeStateSource, ClientError, ConnectionInterrupt,
-    ConnectionRecord, CreatedManagedSession, CreatedStandaloneSession, ExactDiscoveryWorker,
-    ExactSessionProbeResult,
-    FrameBody, LocalSessionCatalog, ManagedCreateChainStopReceiptV2,
-    ManagedCreateOutcome, ManagedCreateReconcileRequest, ManagedCreateRequest,
-    ManagedSessionStopper, ManagedStopRequest, PermissionMode,
-    ProviderConversationIdentityDescriptor, ProviderConversationIdentitySeed,
-    ProviderConversationIdentitySource, ProviderStateEnvironment, RetryDirective, SessionClass,
-    SessionDescriptor, SessionFence, SessionHealth, SessionInspection, SessionLifecycle,
-    SessionRetirementPolicy, SessionRetirementReceipt, SessionRetirementReceiptReason,
-    SessionRetirementReceiptState, SessionSelector,
-    TerminalDefaultColors, TerminalEnvironment, TerminalSurfaceAccess,
-    TerminalSurfaceAttachment,
+    inspect_local_sessions, inspect_local_sessions_exact_isolated, ClientError,
+    ConnectionInterrupt, ConnectionRecord, CreatedManagedSession, CreatedStandaloneSession,
+    ExactDiscoveryWorker, LocalSessionCatalog, ManagedCreateChainStopReceiptV2,
+    ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedSessionStopper, ManagedStopRequest,
+    PermissionMode, ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionClass,
+    SessionDescriptor, SessionRetirementPolicy, SessionSelector, TerminalDefaultColors,
+    TerminalEnvironment, TerminalSurfaceAccess, TerminalSurfaceAttachment,
     TerminalSurfaceDetachHandle, TerminalUpstreamHandles,
     MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
 };
@@ -32,9 +22,23 @@ use std::time::Duration;
 use tauri::ipc::{CommandArg, CommandItem, InvokeBody, InvokeError, Response};
 use tauri::{Runtime, State};
 
+use crate::hmux::wire::retirement::{
+    preserved_receipt, project_receipt, PaneAttachmentStatus, PaneDepartureReceipt,
+};
+use crate::hmux::wire::session::{
+    project_exact_session_inspection, project_inspection, project_managed_create, project_session,
+    ClientSelectionKind, ExactSessionInspectionResult, ExactSessionTarget, ManagedCreateEcho,
+    ManagedCreateSummary, ManagedStopFence, ProbeHealth, SessionPlatform, SessionSummary,
+};
+use crate::hmux::wire::stream::{
+    encode_closed_pull_record, encode_control_pull_record, encode_initial_records,
+    StructuredTerminalAttachFailure, StructuredTerminalAttachReceipt,
+};
+use crate::hmux::wire::validate_identifier;
 use crate::hmux_input_contract::{
-    send_command_input, send_fresh_agent_prompt, HmuxCommandInputReceipt,
-    HmuxInitialAgentPromptReceipt, HmuxInputFailure,
+    input_fence, input_selector, send_command_input, send_fresh_agent_prompt,
+    HmuxCommandInputReceipt, HmuxCommandInputRequest, HmuxInitialAgentPromptReceipt,
+    HmuxInitialAgentPromptRequest, HmuxInputFailure,
 };
 use crate::managed_create_resolution::{
     project_checkout_advance, ManagedCreateAdvanceCommandResolution,
@@ -56,316 +60,47 @@ const PROVIDER_VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const PROVIDER_VERSION_OUTPUT_LIMIT: usize = 8 * 1024;
 const APP_STANDALONE_RETIREMENT_GRACE_MS: u64 = 2_000;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WindowsSessionSummary {
-    session_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    session_name: Option<String>,
-    workspace_id: String,
-    session_class: &'static str,
-    lifecycle: &'static str,
-    manifest_lifecycle: &'static str,
-    health: &'static str,
-    host_build_version: String,
-    client_selection: &'static str,
-    input_allowed: bool,
-    detach_only: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    diagnostic: Option<WindowsSessionDiagnostic>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    failure: Option<WindowsSessionFailure>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    runtime_host: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    host_process_alive: Option<bool>,
-    terminal_epoch: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stop_fence: Option<WindowsManagedStopFence>,
-    output_seq: String,
-    capabilities: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    retirement_policy: Option<WindowsRetirementPolicy>,
-}
+/// The Windows runtime manager, as the facts a session projection asks of
+/// it. This build reaches every Host through the direct client and keeps no
+/// build, process or socket census, so a projection claims only what the
+/// direct probe proved.
+struct WindowsRuntime;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WindowsSessionDiagnostic {
-    code: &'static str,
-    message: &'static str,
-    retry: &'static str,
-}
+impl SessionPlatform for WindowsRuntime {
+    fn client_selection(&self, _session: &SessionDescriptor) -> ClientSelectionKind {
+        ClientSelectionKind::DirectRust
+    }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WindowsSessionFailure {
-    correlation_id: String,
-    session_id: String,
-    workspace_id: String,
-    terminal_epoch: String,
-    code: String,
-    phase: String,
-    summary: String,
-    exit_kind: String,
-    exit_code: Option<i32>,
-    occurred_unix_ms: String,
-    retry_posture: String,
-}
+    fn healthy(&self, _session: &SessionDescriptor) -> ProbeHealth {
+        ProbeHealth::CurrentHealthy
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct WindowsManagedStopFence {
-    runner_principal: String,
-    runner_instance: String,
-    channel_epoch: String,
-    host_instance_id: String,
-    terminal_epoch: String,
-}
+    fn host_process_definitely_dead(&self, _session: &SessionDescriptor) -> bool {
+        false
+    }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WindowsRetirementPolicy {
-    kind: &'static str,
-    grace_period_ms: u64,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct WindowsExactSessionTarget {
-    session_id: String,
-    workspace_id: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(
-    tag = "outcome",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub(crate) enum WindowsExactSessionInspectionResult {
-    Found {
-        session: Box<WindowsSessionSummary>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        agent_runtime_state: Option<WindowsAgentRuntimeState>,
-    },
-    NotFound {
-        session_id: String,
-        workspace_id: String,
-    },
-    LookupFailed {
-        session_id: String,
-        workspace_id: String,
-        error_code: String,
-    },
-    Unprobed {
-        session_id: String,
-        workspace_id: String,
-    },
-}
-
-#[derive(Clone, Copy)]
-enum ProjectedHealth {
-    Healthy,
-    StaleTransport,
-    IncompatibleProtocol,
-    Exited,
-    GenerationChanged,
-    Unprobed,
-}
-
-fn project_inspection(inspection: SessionInspection) -> WindowsSessionSummary {
-    let health = match inspection.health {
-        SessionHealth::Healthy => ProjectedHealth::Healthy,
-        SessionHealth::StaleTransport => ProjectedHealth::StaleTransport,
-        SessionHealth::IncompatibleProtocol => ProjectedHealth::IncompatibleProtocol,
-        SessionHealth::Exited => ProjectedHealth::Exited,
-        SessionHealth::GenerationChanged => ProjectedHealth::GenerationChanged,
-        SessionHealth::Unprobed => ProjectedHealth::Unprobed,
-    };
-    project_descriptor(inspection.descriptor, health)
-}
-
-fn project_descriptor(
-    descriptor: SessionDescriptor,
-    health: ProjectedHealth,
-) -> WindowsSessionSummary {
-    let manifest_lifecycle = match descriptor.lifecycle {
-        SessionLifecycle::Ready => "ready",
-        SessionLifecycle::Exited => "exited",
-    };
-    let (lifecycle, health, input_allowed, detach_only, diagnostic) = match health {
-        ProjectedHealth::Healthy => ("ready", "current_healthy", true, false, None),
-        ProjectedHealth::StaleTransport => (
-            "unavailable",
-            "stale_transport",
-            false,
-            true,
-            Some(WindowsSessionDiagnostic {
-                code: "hmux_stale_transport",
-                message: "The manifest is ready but the bounded Hmux handshake failed.",
-                retry: "detach_only",
-            }),
-        ),
-        ProjectedHealth::IncompatibleProtocol => (
-            "unavailable",
-            "incompatible_protocol",
-            false,
-            true,
-            Some(WindowsSessionDiagnostic {
-                code: "hmux_incompatible_protocol",
-                message: "The live Hmux Host rejected the direct client protocol.",
-                retry: "version_matched_client_required",
-            }),
-        ),
-        ProjectedHealth::Exited => ("exited", "exited", false, true, None),
-        ProjectedHealth::GenerationChanged => (
-            "unavailable",
-            "generation_changed",
-            false,
-            true,
-            Some(WindowsSessionDiagnostic {
-                code: "hmux_session_generation_changed",
-                message: "The session generation changed while its health was being verified.",
-                retry: "refresh_session_census",
-            }),
-        ),
-        ProjectedHealth::Unprobed => (
-            "unavailable",
-            "unprobed",
-            false,
-            true,
-            Some(WindowsSessionDiagnostic {
-                code: "hmux_health_unprobed",
-                message: "The session was not probed before the bounded census deadline.",
-                retry: "refresh_session_census",
-            }),
-        ),
-    };
-    let stop_fence =
-        (descriptor.session_class == SessionClass::Managed).then(|| WindowsManagedStopFence {
-            runner_principal: descriptor.runner_principal.clone(),
-            runner_instance: descriptor.runner_instance.clone(),
-            channel_epoch: descriptor.channel_epoch.clone(),
-            host_instance_id: descriptor.host_instance_id.clone(),
-            terminal_epoch: descriptor.terminal_epoch.clone(),
-        });
-    WindowsSessionSummary {
-        session_id: descriptor.session_id,
-        session_name: descriptor.session_name,
-        workspace_id: descriptor.workspace_id,
-        session_class: match descriptor.session_class {
-            SessionClass::Managed => "managed",
-            SessionClass::Standalone => "standalone",
-        },
-        lifecycle,
-        manifest_lifecycle,
-        health,
-        host_build_version: descriptor.host_build_version,
-        client_selection: "direct_rust",
-        input_allowed,
-        detach_only,
-        diagnostic,
-        failure: descriptor.failure.map(|failure| WindowsSessionFailure {
-            correlation_id: failure.correlation_id,
-            session_id: failure.session_id,
-            workspace_id: failure.workspace_id,
-            terminal_epoch: failure.terminal_epoch,
-            code: failure.code,
-            phase: failure.phase,
-            summary: failure.summary,
-            exit_kind: failure.exit_kind,
-            exit_code: failure.exit_code,
-            occurred_unix_ms: failure.occurred_unix_ms,
-            retry_posture: failure.retry_posture,
-        }),
-        runtime_host: descriptor.runtime_host,
-        host_process_alive: None,
-        terminal_epoch: descriptor.terminal_epoch,
-        stop_fence,
-        output_seq: descriptor.output_seq,
-        capabilities: descriptor.capabilities,
-        retirement_policy: descriptor
-            .retirement_policy
-            .map(|policy| WindowsRetirementPolicy {
-                kind: "after_graceful_last_client_departure_v1",
-                grace_period_ms: policy.grace_period_ms(),
-            }),
+    fn host_socket_owner_absent(&self, _session: &SessionDescriptor) -> bool {
+        false
     }
 }
 
 fn project_windows_managed_create(
     created: CreatedManagedSession,
-    cwd: Option<PathBuf>,
+    cwd: &Path,
     credential_id: Option<String>,
     credential_generation: Option<u64>,
     initial_prompt_accepted: bool,
-) -> Result<WindowsManagedCreateSummary, String> {
-    let idempotency_key = created.receipt().idempotency_key().to_string();
-    let descriptor = created.session().descriptor().clone();
-    if descriptor.session_class != SessionClass::Managed {
-        return Err("Windows Hmux runtime returned a standalone session".to_string());
-    }
-    Ok(WindowsManagedCreateSummary {
-        session: project_descriptor(descriptor, ProjectedHealth::Healthy),
-        idempotency_key,
-        cwd: cwd.map(|path| path.to_string_lossy().into_owned()),
-        credential_id,
-        credential_generation,
-        outcome: match created.receipt().outcome() {
-            ManagedCreateOutcome::Created => "created",
-            ManagedCreateOutcome::Reused => "reused",
+) -> Result<ManagedCreateSummary, String> {
+    project_managed_create(
+        &WindowsRuntime,
+        created,
+        ManagedCreateEcho {
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            credential_id,
+            credential_generation,
+            initial_prompt_accepted,
         },
-        initial_prompt_accepted,
-    })
-}
-
-fn exact_selector_identity(selector: SessionSelector) -> (String, String) {
-    (
-        selector.session_id,
-        selector
-            .workspace_id
-            .expect("validated exact selector has a workspace id"),
     )
-}
-
-fn project_exact(result: ExactSessionProbeResult) -> WindowsExactSessionInspectionResult {
-    match result {
-        ExactSessionProbeResult::Inspection(inspection) => {
-            let agent_runtime_state = inspection
-                .agent_runtime_state
-                .clone()
-                .map(project_agent_runtime_record);
-            WindowsExactSessionInspectionResult::Found {
-                session: Box::new(project_inspection(*inspection)),
-                agent_runtime_state,
-            }
-        }
-        ExactSessionProbeResult::NotFound(selector) => {
-            let (session_id, workspace_id) = exact_selector_identity(selector);
-            WindowsExactSessionInspectionResult::NotFound {
-                session_id,
-                workspace_id,
-            }
-        }
-        ExactSessionProbeResult::LookupFailed {
-            selector,
-            error_code,
-        } => {
-            let (session_id, workspace_id) = exact_selector_identity(selector);
-            WindowsExactSessionInspectionResult::LookupFailed {
-                session_id,
-                workspace_id,
-                error_code: error_code.to_string(),
-            }
-        }
-        ExactSessionProbeResult::Unprobed(selector) => {
-            let (session_id, workspace_id) = exact_selector_identity(selector);
-            WindowsExactSessionInspectionResult::Unprobed {
-                session_id,
-                workspace_id,
-            }
-        }
-    }
 }
 
 pub(crate) use crate::standalone_create_request::AppStandaloneCreateRequest as WindowsStandaloneCreateRequest;
@@ -496,100 +231,6 @@ impl<'de, R: Runtime> CommandArg<'de, R> for WindowsManagedShellCreateCommand {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct WindowsManagedCreateSummary {
-    session: WindowsSessionSummary,
-    idempotency_key: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cwd: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    credential_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    credential_generation: Option<u64>,
-    outcome: &'static str,
-    initial_prompt_accepted: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WindowsStructuredTerminalAttachReceipt {
-    terminal_epoch: String,
-    through_output_seq: String,
-    state_revision: String,
-    initial_delivery_record_count: usize,
-    selected_capabilities: Vec<String>,
-    session: WindowsSessionSummary,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WindowsStructuredAttachFailure {
-    code: String,
-    message: String,
-    retry_directive: RetryDirective,
-}
-
-impl WindowsStructuredAttachFailure {
-    fn adapter(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            retry_directive: RetryDirective::Never,
-        }
-    }
-
-    fn client(error: ClientError) -> Self {
-        Self {
-            code: error.code().to_string(),
-            message: error.to_string(),
-            retry_directive: error.retry_directive(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WindowsPaneDepartureReceipt {
-    state: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    policy: Option<WindowsRetirementPolicy>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WindowsPaneAttachmentStatus {
-    owner_id: String,
-    session_id: String,
-    workspace_id: String,
-    state: &'static str,
-    observer_attached: bool,
-    controller_attached: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct WindowsCommandInputRequest {
-    session_id: String,
-    workspace_id: String,
-    expected_fence: Option<WindowsManagedStopFence>,
-    text: String,
-    submit: bool,
-    #[serde(default)]
-    draft_guard_wait_ms: Option<u32>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct WindowsInitialAgentPromptRequest {
-    session_id: String,
-    workspace_id: String,
-    expected_fence: WindowsManagedStopFence,
-    prompt: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct WindowsProviderPreflight {
     provider: String,
     command: String,
@@ -616,215 +257,6 @@ pub(crate) struct WindowsProviderPreflight {
     effective_no_color: Option<String>,
     recovery_requires_user_approval: bool,
     suggested_recovery: Vec<String>,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum AdapterRecord<'a> {
-    Control {
-        body: &'a FrameBody,
-    },
-    AgentIdentity {
-        identity: WindowsAgentIdentity,
-    },
-    AgentRuntimeState {
-        state: WindowsAgentRuntimeState,
-    },
-    WorkingDirectory {
-        /// Explicit rename: the container's `rename_all` renames variants, not
-        /// struct-variant fields.
-        #[serde(rename = "workingDirectory")]
-        working_directory: WindowsWorkingDirectory,
-    },
-    ProviderConversationIdentity {
-        identity: WindowsProviderConversationIdentity,
-    },
-    Closed {
-        code: &'a str,
-        message: String,
-        #[serde(rename = "retryDirective")]
-        retry_directive: RetryDirective,
-    },
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WindowsAgentIdentity {
-    terminal_epoch: String,
-    observed_through_output_seq: String,
-    agent: Option<&'static str>,
-    source: &'static str,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WindowsWorkingDirectory {
-    terminal_epoch: String,
-    observed_through_output_seq: String,
-    path: String,
-    source: &'static str,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WindowsAgentRuntimeState {
-    terminal_epoch: String,
-    revision: String,
-    observed_through_output_seq: String,
-    lifecycle: &'static str,
-    activity: &'static str,
-    attention: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    attention_id: Option<String>,
-    source: &'static str,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    progress: Option<hmux_client::AgentProgressProjection>,
-    turn_completed_count: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WindowsProviderConversationIdentity {
-    session_id: String,
-    workspace_id: String,
-    runner_principal: String,
-    runner_instance: String,
-    channel_epoch: String,
-    host_instance_id: String,
-    terminal_epoch: String,
-    revision: String,
-    observed_through_output_seq: String,
-    provider_id: String,
-    conversation_id: String,
-    source: &'static str,
-}
-
-fn project_agent_identity_record(identity: AgentIdentityDescriptor) -> WindowsAgentIdentity {
-    WindowsAgentIdentity {
-        terminal_epoch: identity.terminal_epoch,
-        observed_through_output_seq: identity.observed_through_output_seq,
-        agent: identity.agent.map(|agent| agent.as_str()),
-        source: match identity.source {
-            AgentIdentitySource::ProcessInspection => "process_inspection",
-        },
-    }
-}
-
-fn project_working_directory_record(
-    working_directory: hmux_client::WorkingDirectoryDescriptor,
-) -> WindowsWorkingDirectory {
-    WindowsWorkingDirectory {
-        terminal_epoch: working_directory.terminal_epoch,
-        observed_through_output_seq: working_directory.observed_through_output_seq,
-        path: working_directory.path,
-        source: match working_directory.source {
-            hmux_client::WorkingDirectorySource::LaunchFallback => "launch_fallback",
-            hmux_client::WorkingDirectorySource::Osc7 => "osc7",
-            hmux_client::WorkingDirectorySource::ProcessInspection => "process_inspection",
-        },
-    }
-}
-
-fn project_agent_runtime_record(state: AgentRuntimeStateDescriptor) -> WindowsAgentRuntimeState {
-    WindowsAgentRuntimeState {
-        terminal_epoch: state.terminal_epoch,
-        revision: state.revision,
-        observed_through_output_seq: state.observed_through_output_seq,
-        lifecycle: match state.lifecycle {
-            AgentRuntimeLifecycle::Starting => "starting",
-            AgentRuntimeLifecycle::Running => "running",
-            AgentRuntimeLifecycle::Exited => "exited",
-        },
-        activity: match state.activity {
-            AgentRuntimeActivity::Working => "working",
-            AgentRuntimeActivity::Waiting => "waiting",
-        },
-        attention: match state.attention {
-            AgentRuntimeAttention::None => "none",
-            AgentRuntimeAttention::InputRequired => "input_required",
-            AgentRuntimeAttention::ApprovalRequired => "approval_required",
-            AgentRuntimeAttention::Error => "error",
-        },
-        attention_id: state.attention_id,
-        source: match state.source {
-            AgentRuntimeStateSource::ProviderEvent => "provider_event",
-            AgentRuntimeStateSource::OrchestrationEvent => "orchestration_event",
-            AgentRuntimeStateSource::ControllerInput => "controller_input",
-            AgentRuntimeStateSource::ProcessLifecycle => "process_lifecycle",
-        },
-        progress: state.progress,
-        turn_completed_count: state.turn_completed_count,
-    }
-}
-
-fn project_conversation_record(
-    identity: ProviderConversationIdentityDescriptor,
-) -> WindowsProviderConversationIdentity {
-    WindowsProviderConversationIdentity {
-        session_id: identity.session_id,
-        workspace_id: identity.workspace_id,
-        runner_principal: identity.runner_principal,
-        runner_instance: identity.runner_instance,
-        channel_epoch: identity.channel_epoch,
-        host_instance_id: identity.host_instance_id,
-        terminal_epoch: identity.terminal_epoch,
-        revision: identity.revision,
-        observed_through_output_seq: identity.observed_through_output_seq,
-        provider_id: identity.provider_id,
-        conversation_id: identity.conversation_id,
-        source: match identity.source {
-            ProviderConversationIdentitySource::LaunchRequest => "launch_request",
-            ProviderConversationIdentitySource::ProviderEvent => "provider_event",
-        },
-    }
-}
-
-fn encode_json(record: &impl Serialize) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(record)
-        .map_err(|error| format!("encode Windows structured terminal record failed: {error}"))
-}
-
-fn encode_control(body: &FrameBody) -> Result<(Vec<u8>, bool), String> {
-    let record = match body {
-        FrameBody::AgentIdentity(identity) => AdapterRecord::AgentIdentity {
-            identity: project_agent_identity_record(project_agent_identity(identity.clone())),
-        },
-        FrameBody::AgentRuntimeState(state) => AdapterRecord::AgentRuntimeState {
-            state: project_agent_runtime_record(
-                project_agent_runtime_state(state.clone())
-                    .map_err(|error| format!("{}: {error}", error.code()))?,
-            ),
-        },
-        FrameBody::WorkingDirectory(projection) => AdapterRecord::WorkingDirectory {
-            working_directory: project_working_directory_record(
-                project_working_directory_projection(projection.clone()),
-            ),
-        },
-        FrameBody::ProviderConversationIdentity(identity) => {
-            AdapterRecord::ProviderConversationIdentity {
-                identity: project_conversation_record(project_provider_conversation_identity(
-                    identity.clone(),
-                )),
-            }
-        }
-        body => AdapterRecord::Control { body },
-    };
-    Ok((
-        encode_json(&record)?,
-        matches!(body, FrameBody::Exit(_) | FrameBody::Error(_)),
-    ))
-}
-
-fn encode_closed(error: &ClientError) -> Vec<u8> {
-    serde_json::to_vec(&AdapterRecord::Closed {
-        code: error.code(),
-        message: error.to_string(),
-        retry_directive: error.retry_directive(),
-    })
-    .unwrap_or_else(|_| {
-        br#"{"kind":"closed","code":"hmux_adapter_encoding_failed","retryDirective":"never"}"#
-            .to_vec()
-    })
 }
 
 struct SurfacePullState {
@@ -889,18 +321,18 @@ impl WindowsSurface {
         match self.delivery.read(surface) {
             Ok(ConnectionRecord::TerminalState(record)) => Ok(record),
             Ok(ConnectionRecord::Control(body)) => {
-                let (record, terminal) = encode_control(body.as_ref())?;
-                if terminal {
+                let record = encode_control_pull_record(body.as_ref())?;
+                if record.terminal {
                     self.ended.store(true, Ordering::Release);
                 }
-                Ok(record)
+                Ok(record.encoded)
             }
             Err(_) if self.stopping.load(Ordering::Acquire) => {
                 Err("hmux_structured_pull_retired: attachment is retired".to_string())
             }
             Err(error) => {
                 self.ended.store(true, Ordering::Release);
-                Ok(encode_closed(&error))
+                Ok(encode_closed_pull_record(&error).encoded)
             }
         }
     }
@@ -1008,7 +440,7 @@ impl WindowsHmuxState {
         }
     }
 
-    fn list_sessions(&self) -> Result<Vec<WindowsSessionSummary>, String> {
+    fn list_sessions(&self) -> Result<Vec<SessionSummary>, String> {
         let catalog = self.catalog()?;
         let descriptors = catalog.list().map_err(client_message)?;
         Ok(inspect_local_sessions(
@@ -1018,14 +450,14 @@ impl WindowsHmuxState {
             LIST_DISCOVERY_BUDGET,
         )
         .into_iter()
-        .map(project_inspection)
+        .map(|inspection| project_inspection(&WindowsRuntime, inspection))
         .collect())
     }
 
     fn inspect_sessions_exact(
         &self,
-        targets: Vec<WindowsExactSessionTarget>,
-    ) -> Result<Vec<WindowsExactSessionInspectionResult>, String> {
+        targets: Vec<ExactSessionTarget>,
+    ) -> Result<Vec<ExactSessionInspectionResult>, String> {
         let selectors = targets
             .into_iter()
             .map(|target| {
@@ -1046,14 +478,19 @@ impl WindowsHmuxState {
             EXACT_DISCOVERY_WORKERS,
             EXACT_DISCOVERY_BUDGET,
         )
-        .map(|results| results.into_iter().map(project_exact).collect())
+        .map(|results| {
+            results
+                .into_iter()
+                .map(|result| project_exact_session_inspection(&WindowsRuntime, result))
+                .collect()
+        })
         .map_err(|error| error.to_string())
     }
 
     fn create_standalone(
         &self,
         request: WindowsStandaloneCreateRequest,
-    ) -> Result<WindowsSessionSummary, String> {
+    ) -> Result<SessionSummary, String> {
         let command = match request.command_line.as_deref().map(str::trim) {
             Some("") => return Err("standalone command line must be non-empty".to_string()),
             Some(command) => windows_command_line(command),
@@ -1081,13 +518,13 @@ impl WindowsHmuxState {
             .lock()
             .map_err(|_| "Windows Hmux pending create registry poisoned".to_string())?
             .insert(descriptor.session_id.clone(), created);
-        Ok(project_descriptor(descriptor, ProjectedHealth::Healthy))
+        Ok(project_session(&WindowsRuntime, descriptor))
     }
 
     fn advance_managed_create(
         &self,
         request: WindowsManagedCreatePayload,
-    ) -> Result<ManagedCreateAdvanceCommandResolution<WindowsManagedCreateSummary>, String> {
+    ) -> Result<ManagedCreateAdvanceCommandResolution<ManagedCreateSummary>, String> {
         let prepared = prepare_windows_managed_create(request)?;
         self.advance_managed_create_request(
             prepared.request,
@@ -1102,7 +539,7 @@ impl WindowsHmuxState {
     fn create_managed_shell(
         &self,
         request: WindowsManagedShellCreatePayload,
-    ) -> Result<WindowsManagedCreateSummary, String> {
+    ) -> Result<ManagedCreateSummary, String> {
         let WindowsManagedShellCreatePayload {
             idempotency_key,
             session_id,
@@ -1146,7 +583,7 @@ impl WindowsHmuxState {
             Some(self.catalog()?.discovery_root().to_path_buf()),
             create,
         )?;
-        project_windows_managed_create(created, Some(cwd), None, None, false)
+        project_windows_managed_create(created, &cwd, None, None, false)
     }
 
     fn advance_managed_create_request(
@@ -1157,7 +594,7 @@ impl WindowsHmuxState {
         credential_id: Option<String>,
         credential_generation: Option<u64>,
         initial_prompt_accepted: bool,
-    ) -> Result<ManagedCreateAdvanceCommandResolution<WindowsManagedCreateSummary>, String> {
+    ) -> Result<ManagedCreateAdvanceCommandResolution<ManagedCreateSummary>, String> {
         let _operation = self
             .operations
             .lock()
@@ -1177,7 +614,7 @@ impl WindowsHmuxState {
                 Ok(ManagedCreateAdvanceCommandResolution::Current {
                     receipt: project_windows_managed_create(
                         created,
-                        Some(cwd),
+                        &cwd,
                         credential_id,
                         credential_generation,
                         initial_prompt_accepted,
@@ -1188,7 +625,7 @@ impl WindowsHmuxState {
                 Ok(ManagedCreateAdvanceCommandResolution::Advanced {
                     receipt: project_windows_managed_create(
                         created,
-                        Some(cwd),
+                        &cwd,
                         credential_id,
                         credential_generation,
                         initial_prompt_accepted,
@@ -1218,33 +655,33 @@ impl WindowsHmuxState {
         session_id: String,
         workspace_id: Option<String>,
         access: RequestedTerminalSurfaceAccess,
-    ) -> Result<WindowsStructuredTerminalAttachReceipt, WindowsStructuredAttachFailure> {
+    ) -> Result<StructuredTerminalAttachReceipt, StructuredTerminalAttachFailure> {
         validate_identifier("observer id", &observer_id).map_err(|error| {
-            WindowsStructuredAttachFailure::adapter("hmux_structured_attach_invalid", error)
+            StructuredTerminalAttachFailure::adapter("hmux_structured_attach_invalid", error)
         })?;
         validate_identifier("webview instance id", &webview_instance_id).map_err(|error| {
-            WindowsStructuredAttachFailure::adapter("hmux_structured_attach_invalid", error)
+            StructuredTerminalAttachFailure::adapter("hmux_structured_attach_invalid", error)
         })?;
         validate_identifier("surface id", &surface_id).map_err(|error| {
-            WindowsStructuredAttachFailure::adapter("hmux_structured_attach_invalid", error)
+            StructuredTerminalAttachFailure::adapter("hmux_structured_attach_invalid", error)
         })?;
         validate_identifier("session id", &session_id).map_err(|error| {
-            WindowsStructuredAttachFailure::adapter("hmux_structured_attach_invalid", error)
+            StructuredTerminalAttachFailure::adapter("hmux_structured_attach_invalid", error)
         })?;
         if let Some(workspace_id) = workspace_id.as_deref() {
             validate_identifier("workspace id", workspace_id).map_err(|error| {
-                WindowsStructuredAttachFailure::adapter("hmux_structured_attach_invalid", error)
+                StructuredTerminalAttachFailure::adapter("hmux_structured_attach_invalid", error)
             })?;
         }
         let _operation = self.operations.lock().map_err(|_| {
-            WindowsStructuredAttachFailure::adapter(
+            StructuredTerminalAttachFailure::adapter(
                 "hmux_structured_registry_failed",
                 "Windows Hmux operation lock poisoned",
             )
         })?;
         {
             let surfaces = self.surfaces.lock().map_err(|_| {
-                WindowsStructuredAttachFailure::adapter(
+                StructuredTerminalAttachFailure::adapter(
                     "hmux_structured_registry_failed",
                     "Windows Hmux structured terminal registry poisoned",
                 )
@@ -1254,7 +691,7 @@ impl WindowsHmuxState {
                     .values()
                     .any(|surface| surface.surface_id == surface_id)
             {
-                return Err(WindowsStructuredAttachFailure::adapter(
+                return Err(StructuredTerminalAttachFailure::adapter(
                     "hmux_structured_attach_conflict",
                     "observer or surface is already attached",
                 ));
@@ -1264,7 +701,7 @@ impl WindowsHmuxState {
             .pending_standalone
             .lock()
             .map_err(|_| {
-                WindowsStructuredAttachFailure::adapter(
+                StructuredTerminalAttachFailure::adapter(
                     "hmux_structured_registry_failed",
                     "Windows Hmux pending create registry poisoned",
                 )
@@ -1280,17 +717,17 @@ impl WindowsHmuxState {
             Some(session) => session,
             None => {
                 let catalog = self.catalog().map_err(|error| {
-                    WindowsStructuredAttachFailure::adapter("hmux_catalog_failed", error)
+                    StructuredTerminalAttachFailure::adapter("hmux_catalog_failed", error)
                 })?;
                 let selector = SessionSelector::new(session_id, workspace_id);
                 let discovered = catalog
                     .open(&selector)
-                    .map_err(WindowsStructuredAttachFailure::client)?;
+                    .map_err(StructuredTerminalAttachFailure::from)?;
                 match discovered.descriptor().session_class {
                     SessionClass::Standalone => Ok(discovered),
                     SessionClass::Managed => catalog.open_current_managed(&selector),
                 }
-                .map_err(WindowsStructuredAttachFailure::client)?
+                .map_err(StructuredTerminalAttachFailure::from)?
             }
         };
         let descriptor = session.descriptor().clone();
@@ -1299,66 +736,20 @@ impl WindowsHmuxState {
                 access.surface_access(),
                 None,
             ))
-            .map_err(WindowsStructuredAttachFailure::client)?;
+            .map_err(StructuredTerminalAttachFailure::from)?;
         let surface = TerminalSurfaceAttachment::from_connection(connection)
-            .map_err(WindowsStructuredAttachFailure::client)?;
+            .map_err(StructuredTerminalAttachFailure::from)?;
         let frame = surface.current_frame().clone();
         let selected_capabilities = surface.selected_capabilities().to_vec();
-        let mut initial_records = VecDeque::new();
-        if let Some(identity) = surface.initial_agent_identity().cloned() {
-            initial_records.push_back(
-                encode_json(&AdapterRecord::AgentIdentity {
-                    identity: project_agent_identity_record(identity),
-                })
-                .map_err(|error| {
-                    WindowsStructuredAttachFailure::adapter(
-                        "hmux_structured_record_encoding_failed",
-                        error,
-                    )
-                })?,
-            );
-        }
-        if let Some(state) = surface.initial_agent_runtime_state().cloned() {
-            initial_records.push_back(
-                encode_json(&AdapterRecord::AgentRuntimeState {
-                    state: project_agent_runtime_record(state),
-                })
-                .map_err(|error| {
-                    WindowsStructuredAttachFailure::adapter(
-                        "hmux_structured_record_encoding_failed",
-                        error,
-                    )
-                })?,
-            );
-        }
-        if let Some(working_directory) = surface.initial_working_directory().cloned() {
-            initial_records.push_back(
-                encode_json(&AdapterRecord::WorkingDirectory {
-                    working_directory: project_working_directory_record(working_directory),
-                })
-                .map_err(|error| {
-                    WindowsStructuredAttachFailure::adapter(
-                        "hmux_structured_record_encoding_failed",
-                        error,
-                    )
-                })?,
-            );
-        }
-        if let Some(identity) = surface.initial_provider_conversation_identity().cloned() {
-            initial_records.push_back(
-                encode_json(&AdapterRecord::ProviderConversationIdentity {
-                    identity: project_conversation_record(identity),
-                })
-                .map_err(|error| {
-                    WindowsStructuredAttachFailure::adapter(
-                        "hmux_structured_record_encoding_failed",
-                        error,
-                    )
-                })?,
-            );
-        }
         let delivery = access.delivery();
-        initial_records.extend(delivery.initial_terminal_records(&surface).iter().cloned());
+        // Windows binds no provider credentials to a conversation yet, so it
+        // observes nothing before the identity record is encoded.
+        let initial_records = encode_initial_records(&surface, delivery, |_| {}).map_err(|error| {
+            StructuredTerminalAttachFailure::adapter(
+                "hmux_structured_record_encoding_failed",
+                error,
+            )
+        })?;
         let initial_delivery_record_count = initial_records.len();
         let attached = Arc::new(WindowsSurface {
             webview_instance_id,
@@ -1369,7 +760,7 @@ impl WindowsHmuxState {
             departure: surface.detach_handle(),
             interrupt: surface
                 .interrupt_handle()
-                .map_err(WindowsStructuredAttachFailure::client)?,
+                .map_err(StructuredTerminalAttachFailure::from)?,
             pull: Mutex::new(SurfacePullState {
                 initial_records,
                 surface: Some(surface),
@@ -1379,7 +770,7 @@ impl WindowsHmuxState {
             ended: AtomicBool::new(false),
         });
         let mut surfaces = self.surfaces.lock().map_err(|_| {
-            WindowsStructuredAttachFailure::adapter(
+            StructuredTerminalAttachFailure::adapter(
                 "hmux_structured_registry_failed",
                 "Windows Hmux structured terminal registry poisoned",
             )
@@ -1391,7 +782,7 @@ impl WindowsHmuxState {
         {
             drop(surfaces);
             let _ = attached.stop_confirmed();
-            return Err(WindowsStructuredAttachFailure::adapter(
+            return Err(StructuredTerminalAttachFailure::adapter(
                 "hmux_structured_attach_conflict",
                 "observer or surface was attached concurrently",
             ));
@@ -1400,19 +791,20 @@ impl WindowsHmuxState {
         self.pending_standalone
             .lock()
             .map_err(|_| {
-                WindowsStructuredAttachFailure::adapter(
+                StructuredTerminalAttachFailure::adapter(
                     "hmux_structured_registry_failed",
                     "Windows Hmux pending create registry poisoned",
                 )
             })?
             .remove(&descriptor.session_id);
-        Ok(WindowsStructuredTerminalAttachReceipt {
+        Ok(StructuredTerminalAttachReceipt {
             terminal_epoch: frame.terminal_epoch().to_string(),
             through_output_seq: frame.through_output_seq().to_string(),
             state_revision: frame.state_revision().to_string(),
             initial_delivery_record_count,
             selected_capabilities,
-            session: project_descriptor(descriptor, ProjectedHealth::Healthy),
+            backend_command_us: None,
+            session: Some(project_session(&WindowsRuntime, descriptor)),
         })
     }
 
@@ -1476,7 +868,7 @@ impl WindowsHmuxState {
         &self,
         session_id: String,
         workspace_id: String,
-    ) -> Result<WindowsPaneDepartureReceipt, String> {
+    ) -> Result<PaneDepartureReceipt, String> {
         validate_identifier("session id", &session_id)?;
         validate_identifier("workspace id", &workspace_id)?;
         let _operation = self
@@ -1489,19 +881,19 @@ impl WindowsHmuxState {
             .map_err(|_| "Windows Hmux pending create registry poisoned".to_string())?
             .remove(&session_id);
         let Some(created) = created else {
-            return Ok(preserved_departure("creation_authority_unavailable", None));
+            return Ok(preserved_receipt("creation_authority_unavailable", None));
         };
         if created.session().descriptor().workspace_id != workspace_id {
             self.pending_standalone
                 .lock()
                 .map_err(|_| "Windows Hmux pending create registry poisoned".to_string())?
                 .insert(session_id, created);
-            return Ok(preserved_departure("generation_changed", None));
+            return Ok(preserved_receipt("generation_changed", None));
         }
         let policy = created.session().descriptor().retirement_policy;
         Ok(match created.abandon_unpresented_creation() {
-            Ok(receipt) => project_departure(receipt, policy),
-            Err(error) => preserved_departure(error.code(), policy),
+            Ok(receipt) => project_receipt(receipt, policy),
+            Err(error) => preserved_receipt(error.code(), policy),
         })
     }
 
@@ -1510,7 +902,7 @@ impl WindowsHmuxState {
         owner_id: String,
         session_id: String,
         workspace_id: String,
-    ) -> Result<WindowsPaneAttachmentStatus, String> {
+    ) -> Result<PaneAttachmentStatus, String> {
         validate_identifier("pane owner id", &owner_id)?;
         validate_identifier("session id", &session_id)?;
         validate_identifier("workspace id", &workspace_id)?;
@@ -1524,7 +916,7 @@ impl WindowsHmuxState {
                     && !surface.stopping.load(Ordering::Acquire)
                     && !surface.ended.load(Ordering::Acquire)
             });
-        Ok(WindowsPaneAttachmentStatus {
+        Ok(PaneAttachmentStatus {
             owner_id,
             session_id,
             workspace_id,
@@ -1543,7 +935,7 @@ impl WindowsHmuxState {
         owner_id: String,
         session_id: String,
         workspace_id: String,
-    ) -> Result<WindowsPaneDepartureReceipt, String> {
+    ) -> Result<PaneDepartureReceipt, String> {
         validate_identifier("pane owner id", &owner_id)?;
         validate_identifier("session id", &session_id)?;
         validate_identifier("workspace id", &workspace_id)?;
@@ -1563,11 +955,11 @@ impl WindowsHmuxState {
             observer_id.and_then(|observer_id| surfaces.remove(&observer_id))
         };
         let Some(attached) = attached else {
-            return Ok(preserved_departure("not_attached", None));
+            return Ok(preserved_receipt("not_attached", None));
         };
         let attached_generation = attached.session.clone();
         if attached.stop_confirmed().is_err() {
-            return Ok(preserved_departure(
+            return Ok(preserved_receipt(
                 "observer_detach_ack_unavailable",
                 attached_generation.retirement_policy,
             ));
@@ -1577,10 +969,10 @@ impl WindowsHmuxState {
         let session = match catalog.open(&selector) {
             Ok(session) => session,
             Err(error) if error.is_session_absent() => {
-                return Ok(preserved_departure("session_absent", None));
+                return Ok(preserved_receipt("session_absent", None));
             }
             Err(error) => {
-                return Ok(preserved_departure(
+                return Ok(preserved_receipt(
                     error.code(),
                     attached_generation.retirement_policy,
                 ));
@@ -1588,17 +980,17 @@ impl WindowsHmuxState {
         };
         let policy = session.descriptor().retirement_policy;
         if !attached_generation.same_generation(session.descriptor()) {
-            return Ok(preserved_departure("generation_changed", policy));
+            return Ok(preserved_receipt("generation_changed", policy));
         }
         Ok(match session.depart_gracefully() {
-            Ok(receipt) => project_departure(receipt, policy),
-            Err(error) => preserved_departure(error.code(), policy),
+            Ok(receipt) => project_receipt(receipt, policy),
+            Err(error) => preserved_receipt(error.code(), policy),
         })
     }
 
     fn command_input(
         &self,
-        request: WindowsCommandInputRequest,
+        request: HmuxCommandInputRequest,
     ) -> Result<HmuxCommandInputReceipt, HmuxInputFailure> {
         let mut surface = self.command_input_writer(
             &request.session_id,
@@ -1618,14 +1010,14 @@ impl WindowsHmuxState {
 
     fn initial_agent_prompt(
         &self,
-        request: WindowsInitialAgentPromptRequest,
+        request: HmuxInitialAgentPromptRequest,
     ) -> Result<HmuxInitialAgentPromptReceipt, HmuxInputFailure> {
         let (catalog, selector) = self.input_target(&request.session_id, &request.workspace_id)?;
         let provider_id = catalog
             .find(&selector)
             .map_err(HmuxInputFailure::from_client)?
             .provider_id;
-        let fence = windows_input_fence(
+        let fence = input_fence(
             &request.session_id,
             &request.workspace_id,
             &request.expected_fence,
@@ -1646,7 +1038,7 @@ impl WindowsHmuxState {
         &self,
         session_id: &str,
         workspace_id: &str,
-        expected_fence: Option<&WindowsManagedStopFence>,
+        expected_fence: Option<&ManagedStopFence>,
     ) -> Result<TerminalSurfaceAttachment, HmuxInputFailure> {
         let (catalog, selector) = self.input_target(session_id, workspace_id)?;
         let descriptor = catalog
@@ -1660,7 +1052,7 @@ impl WindowsHmuxState {
                         "managed command input requires a complete generation fence",
                     )
                 })?;
-                let fence = windows_input_fence(session_id, workspace_id, expected)?;
+                let fence = input_fence(session_id, workspace_id, expected)?;
                 catalog
                     .open_current_managed_for_mutation(&selector, &fence)
                     .map_err(HmuxInputFailure::from_client)?
@@ -1692,19 +1084,11 @@ impl WindowsHmuxState {
         session_id: &str,
         workspace_id: &str,
     ) -> Result<(LocalSessionCatalog, SessionSelector), HmuxInputFailure> {
-        validate_identifier("session id", session_id).map_err(|message| {
-            HmuxInputFailure::not_written("hmux_command_input_invalid", message)
-        })?;
-        validate_identifier("workspace id", workspace_id).map_err(|message| {
-            HmuxInputFailure::not_written("hmux_command_input_invalid", message)
-        })?;
-        let catalog = self.catalog().map_err(|message| {
-            HmuxInputFailure::not_written("hmux_catalog_failed", message)
-        })?;
-        Ok((
-            catalog,
-            SessionSelector::new(session_id, Some(workspace_id.to_string())),
-        ))
+        let selector = input_selector(session_id, workspace_id)?;
+        let catalog = self
+            .catalog()
+            .map_err(|message| HmuxInputFailure::not_written("hmux_catalog_failed", message))?;
+        Ok((catalog, selector))
     }
 
     fn terminate_standalone(&self, session_id: &str, workspace_id: &str) -> Result<(), String> {
@@ -1748,13 +1132,7 @@ impl WindowsHmuxState {
                     stop_id,
                     descriptor.session_id.clone(),
                     descriptor.workspace_id.clone(),
-                    WindowsManagedStopFence {
-                        runner_principal: descriptor.runner_principal.clone(),
-                        runner_instance: descriptor.runner_instance.clone(),
-                        channel_epoch: descriptor.channel_epoch.clone(),
-                        host_instance_id: descriptor.host_instance_id.clone(),
-                        terminal_epoch: descriptor.terminal_epoch.clone(),
-                    },
+                    ManagedStopFence::of(descriptor),
                 )?;
                 Ok(receipt.outcome())
             },
@@ -1766,7 +1144,7 @@ impl WindowsHmuxState {
         stop_id: String,
         session_id: String,
         workspace_id: String,
-        expected_fence: WindowsManagedStopFence,
+        expected_fence: ManagedStopFence,
     ) -> Result<hmux_client::ManagedStopReceipt, String> {
         let _operation = self
             .operations
@@ -1780,12 +1158,12 @@ impl WindowsHmuxState {
         stop_id: String,
         session_id: String,
         workspace_id: String,
-        expected_fence: WindowsManagedStopFence,
+        expected_fence: ManagedStopFence,
     ) -> Result<hmux_client::ManagedStopReceipt, String> {
         validate_identifier("managed stop id", &stop_id)?;
         validate_identifier("session id", &session_id)?;
         validate_identifier("workspace id", &workspace_id)?;
-        validate_stop_fence(&expected_fence)?;
+        expected_fence.validate()?;
         let channel_epoch = expected_fence
             .channel_epoch
             .parse::<u64>()
@@ -1864,69 +1242,6 @@ fn surface_matches_pane(
     owner_matches
         && surface.session.session_id == session_id
         && surface.session.workspace_id == workspace_id
-}
-
-fn project_retirement_policy(policy: SessionRetirementPolicy) -> WindowsRetirementPolicy {
-    match policy {
-        SessionRetirementPolicy::AfterGracefulLastClientDepartureV1 { grace_period_ms } => {
-            WindowsRetirementPolicy {
-                kind: "after_graceful_last_client_departure_v1",
-                grace_period_ms,
-            }
-        }
-    }
-}
-
-fn preserved_departure(
-    reason: impl Into<String>,
-    policy: Option<SessionRetirementPolicy>,
-) -> WindowsPaneDepartureReceipt {
-    WindowsPaneDepartureReceipt {
-        state: "session_preserved",
-        reason: Some(reason.into()),
-        policy: policy.map(project_retirement_policy),
-    }
-}
-
-fn project_departure(
-    receipt: SessionRetirementReceipt,
-    fallback_policy: Option<SessionRetirementPolicy>,
-) -> WindowsPaneDepartureReceipt {
-    WindowsPaneDepartureReceipt {
-        state: match receipt.state {
-            SessionRetirementReceiptState::PolicyUpdated => "policy_updated",
-            SessionRetirementReceiptState::RetirementArmed => "retirement_armed",
-            SessionRetirementReceiptState::Eligible => "eligible",
-            SessionRetirementReceiptState::SessionPreserved => "session_preserved",
-            SessionRetirementReceiptState::Refused => "refused",
-        },
-        reason: receipt
-            .reason
-            .map(project_retirement_reason)
-            .map(str::to_string),
-        policy: receipt
-            .policy
-            .or(fallback_policy)
-            .map(project_retirement_policy),
-    }
-}
-
-fn project_retirement_reason(reason: SessionRetirementReceiptReason) -> &'static str {
-    match reason {
-        SessionRetirementReceiptReason::PolicyNotConfigured => "policy_not_configured",
-        SessionRetirementReceiptReason::OtherClientsAttached => "other_clients_attached",
-        SessionRetirementReceiptReason::ProviderBusy => "provider_busy",
-        SessionRetirementReceiptReason::ProviderIdentityChanged => "provider_identity_changed",
-        SessionRetirementReceiptReason::ProcessObservationUnavailable => {
-            "process_observation_unavailable"
-        }
-        SessionRetirementReceiptReason::PersistenceUnavailable => "persistence_unavailable",
-        SessionRetirementReceiptReason::SessionExited => "session_exited",
-        SessionRetirementReceiptReason::GenerationChanged => "generation_changed",
-        SessionRetirementReceiptReason::HostExiting => "host_exiting",
-        SessionRetirementReceiptReason::ManagedSession => "managed_session",
-        SessionRetirementReceiptReason::UnsupportedAction => "unsupported_action",
-    }
 }
 
 fn run_provider_preflight(
@@ -2099,7 +1414,7 @@ pub(crate) async fn provider_preflight(
 #[tauri::command]
 pub(crate) async fn hmux_list_sessions(
     state: State<'_, Arc<WindowsHmuxState>>,
-) -> Result<Vec<WindowsSessionSummary>, String> {
+) -> Result<Vec<SessionSummary>, String> {
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || state.list_sessions())
         .await
@@ -2109,8 +1424,8 @@ pub(crate) async fn hmux_list_sessions(
 #[tauri::command]
 pub(crate) async fn hmux_inspect_sessions_exact(
     state: State<'_, Arc<WindowsHmuxState>>,
-    targets: Vec<WindowsExactSessionTarget>,
-) -> Result<Vec<WindowsExactSessionInspectionResult>, String> {
+    targets: Vec<ExactSessionTarget>,
+) -> Result<Vec<ExactSessionInspectionResult>, String> {
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || state.inspect_sessions_exact(targets))
         .await
@@ -2121,7 +1436,7 @@ pub(crate) async fn hmux_inspect_sessions_exact(
 pub(crate) async fn hmux_standalone_create(
     state: State<'_, Arc<WindowsHmuxState>>,
     request: WindowsStandaloneCreateRequest,
-) -> Result<WindowsSessionSummary, String> {
+) -> Result<SessionSummary, String> {
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || state.create_standalone(request))
         .await
@@ -2133,7 +1448,7 @@ pub(crate) async fn hmux_standalone_abandon_unpresented(
     state: State<'_, Arc<WindowsHmuxState>>,
     session_id: String,
     workspace_id: String,
-) -> Result<WindowsPaneDepartureReceipt, String> {
+) -> Result<PaneDepartureReceipt, String> {
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         state.abandon_unpresented_creation(session_id, workspace_id)
@@ -2148,7 +1463,7 @@ pub(crate) async fn hmux_pane_depart_gracefully(
     owner_id: String,
     session_id: String,
     workspace_id: String,
-) -> Result<WindowsPaneDepartureReceipt, String> {
+) -> Result<PaneDepartureReceipt, String> {
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         state.depart_pane_gracefully(owner_id, session_id, workspace_id)
@@ -2163,7 +1478,7 @@ pub(crate) async fn hmux_pane_attachment_status(
     owner_id: String,
     session_id: String,
     workspace_id: String,
-) -> Result<WindowsPaneAttachmentStatus, String> {
+) -> Result<PaneAttachmentStatus, String> {
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         state.pane_attachment_status(owner_id, session_id, workspace_id)
@@ -2177,7 +1492,7 @@ pub(crate) async fn hmux_managed_create_advance_v1(
     state: State<'_, Arc<WindowsHmuxState>>,
     request: WindowsManagedCreatePayload,
     broker_timing: Option<bool>,
-) -> Result<ManagedCreateAdvanceCommandResolution<WindowsManagedCreateSummary>, String> {
+) -> Result<ManagedCreateAdvanceCommandResolution<ManagedCreateSummary>, String> {
     if broker_timing == Some(true) {
         return Ok(ManagedCreateAdvanceCommandResolution::Rejected {
             code: "managed_broker_timing_unavailable".into(),
@@ -2194,7 +1509,7 @@ pub(crate) async fn hmux_managed_create_advance_v1(
 pub(crate) async fn hmux_managed_shell_create(
     state: State<'_, Arc<WindowsHmuxState>>,
     payload: WindowsManagedShellCreateCommand,
-) -> Result<WindowsManagedCreateSummary, String> {
+) -> Result<ManagedCreateSummary, String> {
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || state.create_managed_shell(payload.0))
         .await
@@ -2210,7 +1525,7 @@ pub(crate) async fn hmux_structured_terminal_attach(
     session_id: String,
     workspace_id: Option<String>,
     access: RequestedTerminalSurfaceAccess,
-) -> Result<WindowsStructuredTerminalAttachReceipt, WindowsStructuredAttachFailure> {
+) -> Result<StructuredTerminalAttachReceipt, StructuredTerminalAttachFailure> {
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         state.attach_structured_terminal(
@@ -2224,7 +1539,7 @@ pub(crate) async fn hmux_structured_terminal_attach(
     })
     .await
     .map_err(|error| {
-        WindowsStructuredAttachFailure::adapter(
+        StructuredTerminalAttachFailure::adapter(
             "hmux_structured_attach_task_failed",
             format!("attach Windows structured terminal task failed: {error}"),
         )
@@ -2269,7 +1584,7 @@ pub(crate) fn hmux_structured_terminal_upstream(
 #[tauri::command]
 pub(crate) async fn hmux_command_input(
     state: State<'_, Arc<WindowsHmuxState>>,
-    request: WindowsCommandInputRequest,
+    request: HmuxCommandInputRequest,
 ) -> Result<HmuxCommandInputReceipt, HmuxInputFailure> {
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || state.command_input(request))
@@ -2282,7 +1597,7 @@ pub(crate) async fn hmux_command_input(
 #[tauri::command]
 pub(crate) async fn hmux_initial_agent_prompt(
     state: State<'_, Arc<WindowsHmuxState>>,
-    request: WindowsInitialAgentPromptRequest,
+    request: HmuxInitialAgentPromptRequest,
 ) -> Result<HmuxInitialAgentPromptReceipt, HmuxInputFailure> {
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || state.initial_agent_prompt(request))
@@ -2331,7 +1646,7 @@ pub(crate) async fn hmux_managed_stop(
     stop_id: String,
     session_id: String,
     workspace_id: String,
-    expected_fence: WindowsManagedStopFence,
+    expected_fence: ManagedStopFence,
 ) -> Result<hmux_client::ManagedStopReceipt, String> {
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
@@ -2410,58 +1725,12 @@ fn with_default_provider_state_environment(
         .map_err(|error| error.to_string())
 }
 
-fn validate_stop_fence(fence: &WindowsManagedStopFence) -> Result<(), String> {
-    validate_identifier("managed stop runner principal", &fence.runner_principal)?;
-    validate_identifier("managed stop runner instance", &fence.runner_instance)?;
-    validate_identifier("managed stop channel epoch", &fence.channel_epoch)?;
-    validate_identifier("managed stop Host instance id", &fence.host_instance_id)?;
-    validate_identifier("managed stop terminal epoch", &fence.terminal_epoch)
-}
-
-fn windows_input_fence(
-    session_id: &str,
-    workspace_id: &str,
-    fence: &WindowsManagedStopFence,
-) -> Result<SessionFence, HmuxInputFailure> {
-    validate_stop_fence(fence).map_err(|message| {
-        HmuxInputFailure::not_written("hmux_expected_generation_invalid", message)
-    })?;
-    let channel_epoch = fence.channel_epoch.parse::<u64>().map_err(|_| {
-        HmuxInputFailure::not_written(
-            "hmux_expected_generation_invalid",
-            "managed input channel epoch is invalid",
-        )
-    })?;
-    Ok(SessionFence {
-        workspace_id: workspace_id.to_string(),
-        session_id: session_id.to_string(),
-        runner_principal: fence.runner_principal.clone(),
-        runner_instance: fence.runner_instance.clone(),
-        channel_epoch,
-        host_instance_id: fence.host_instance_id.clone(),
-        terminal_epoch: fence.terminal_epoch.clone(),
-    })
-}
-
 fn validate_provider_token(label: &str, value: &str) -> Result<(), String> {
     if value.is_empty()
         || value.len() > 128
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'+' | b'-'))
-    {
-        return Err(format!("{label} is invalid"));
-    }
-    Ok(())
-}
-
-fn validate_identifier(label: &str, value: &str) -> Result<(), String> {
-    if value.is_empty()
-        || value.len() > 512
-        || !value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(byte, b'.' | b'_' | b':' | b'+' | b'-' | b'/' | b'@')
-        })
     {
         return Err(format!("{label} is invalid"));
     }
@@ -2760,14 +2029,14 @@ mod tests {
         assert_eq!(replay.record.terminal_epoch, attached.terminal_epoch);
 
         let exact = state
-            .inspect_sessions_exact(vec![WindowsExactSessionTarget {
+            .inspect_sessions_exact(vec![ExactSessionTarget {
                 session_id: session_id.clone(),
                 workspace_id: workspace_id.clone(),
             }])
             .unwrap();
         assert!(matches!(
             exact.as_slice(),
-            [WindowsExactSessionInspectionResult::Found { .. }]
+            [ExactSessionInspectionResult::Found { .. }]
         ));
         state.detach_structured_terminal(&observer_two).unwrap();
         state
