@@ -115,6 +115,67 @@ describe("dispatchCliPaneActionRequest", () => {
 		);
 	});
 
+	it("leaves a pane detached here to the window where its terminal is attached", async () => {
+		const input = vi.fn().mockResolvedValue(undefined);
+		const waits: number[] = [];
+		const mount = (attached: boolean) =>
+			registerPaneActions({
+				owner: {},
+				paneId: "agent:two-windows",
+				status: attached ? "attached" : "detached",
+				actions: attached ? { "terminal.input": input } : {},
+			});
+		const send = (isFallbackWindow: boolean, meanwhile?: () => void) => {
+			const deps = dependencies({
+				isFallbackWindow: () => isFallbackWindow,
+				delay: async (milliseconds) => {
+					waits.push(milliseconds);
+					meanwhile?.();
+				},
+			});
+			return dispatchCliPaneActionRequest(
+				{
+					reqId: "two-windows",
+					action: "pane.act",
+					params: {
+						targetPanelId: "agent:two-windows",
+						actionId: "terminal.input",
+					},
+				},
+				deps,
+			).then(() => deps);
+		};
+
+		// The window with the terminal claims at once, before the other's wait ends.
+		unregister = mount(true);
+		await send(false);
+		expect(waits).toEqual([]);
+		expect(input).toHaveBeenCalledTimes(1);
+		unregister();
+
+		// No other window answered: this one does, for the pane it has.
+		unregister = mount(false);
+		const detached = await send(false);
+		expect(waits).toEqual([450]);
+		expect(detached.complete.mock.calls[0][1].error.code).toBe(
+			"pane_action_unavailable",
+		);
+
+		// The pane closed here while this window waited. Only the main window
+		// says so, and only after the wait it owes every other window.
+		waits.length = 0;
+		const closed = await send(false, unregister);
+		expect(waits).toEqual([450]);
+		expect(closed.claim).not.toHaveBeenCalled();
+		waits.length = 0;
+		unregister = mount(false);
+		const closedInMain = await send(true, unregister);
+		expect(waits).toEqual([450, 450]);
+		expect(closedInMain.complete.mock.calls[0][1].error.code).toBe(
+			"pane_not_found",
+		);
+	});
+
 	it("stays silent for unmounted panes on non-fallback windows", async () => {
 		const deps = dependencies({ isFallbackWindow: () => false });
 		await expect(

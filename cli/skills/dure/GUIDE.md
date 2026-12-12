@@ -363,14 +363,15 @@ Missing, ambiguous, incomplete, or changed lifecycle evidence fails closed.
 
 ## Choose a Run account
 
-A current connected app supplies the selected account for the requested provider,
-including headless Runs. Use `dure run --account ACCOUNT_ID ...` to pin an exact
-app account, or `--account default` for the provider default. A CLI without a
-connected app supporting account selection uses the provider default when the
-option is omitted; an explicit unavailable account fails before launch.
-When the app cannot be reached, an account registered on the backend (`dure
-recovery get PROVIDER` lists them) still starts the Run; an omitted `--account`
-fails before launch, because the app's selected account is unknown.
+Without `--account` a Run, headless or not, uses the provider account selected in
+the app. While the app is closed it uses the account the app last selected, or the
+provider's default login when the app selected none or never ran on this computer.
+A last-selected account that is signed out or no longer on the backend is refused
+by name before anything starts; the Run never moves to another login.
+Use `dure run --account ACCOUNT_ID ...` to pin an exact app account or one
+registered on the backend (`dure recovery get PROVIDER` lists them), also while the
+app is closed, or `--account default` for the provider's default login. An explicit
+unavailable account fails before launch.
 The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
 shows the account from a current client projection, or `unknown` when unavailable.
@@ -785,8 +786,14 @@ dure client host add --hostname example.com --user ec2-user --identity-file ~/.s
 To tidy a Space, `dure spaces show <space-id>` lists every saved pane with its
 session's `LIVE` state (`alive`, `exited`, `unknown`) and `IDLE` time, including
 panes no window has mounted; `client pane state` answers only mounted panes and
-returns `pane_not_found` for the rest. Close a pane whose session exited with
-`client pane close`, or every such pane in the Space at once:
+returns `pane_not_found` for the rest. Status `detached` is a mounted pane that
+shows no terminal now: it is too small and shows a status card, it is hidden
+behind another tab, Space or window, or its large window has the terminal. That
+says nothing about the session (`dure ls` does), and the actions the pane lists
+need no terminal; `terminal.input` comes back with it.
+`diagnostics.connection` (`--json`) has the connection's last `state`, `reason`
+and `updatedAtMs`, or null when nothing reported one. Close a pane whose session
+exited with `client pane close`, or every such pane in the Space at once:
 
 ```sh
 dure client pane close --space-id <space-id> --exited        # lists them, closes nothing

@@ -192,6 +192,9 @@ export interface TeamChannelsSnapshot {
 	directory: ReadonlyMap<PrincipalId, TeamPrincipal>;
 	conversations: ReadonlyMap<OrganizationId, readonly TeamListedConversation[]>;
 	members: ReadonlyMap<ConversationId, readonly PrincipalId[]>;
+	/** Conversations with more members than `members` lists: the host
+	 * lists them a page at a time. */
+	moreMembers?: ReadonlySet<ConversationId>;
 	/** Top-level messages and replies, in sequence order. */
 	messages: ReadonlyMap<ConversationId, readonly TeamMessage[]>;
 	milestones: ReadonlyMap<ConversationId, readonly TeamMilestone[]>;
@@ -232,6 +235,9 @@ interface TeamDraft {
 export interface TeamNotice {
 	reason: string;
 	untilMs?: number;
+	/** For a host too busy: how long it asked to be left before the next
+	 * try. The device client's own "busy" says none. */
+	retryAfterMs?: number;
 	/** For a bound: how many it counts, such as the changes not sent yet. */
 	count?: number;
 }

@@ -461,6 +461,43 @@ describe("the Channels view", () => {
 		expect(reply()).toBeNull();
 	});
 
+	it("counts the members the host listed, with a plus and a line in their list while it has more", () => {
+		const live = snapshot();
+		const view = (value: TeamChannelsSnapshot) => (
+			<TeamChannelsProvider source={{ snapshot: value, actions: actions() }}>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(view({ ...live, moreMembers: new Set(["c"]) }));
+		fireEvent.click(screen.getByRole("button", { name: t("team.members.show", { count: "3+" }) }));
+		expect(screen.getByText(t("team.members.more"))).toBeTruthy();
+		rerender(view(live));
+		expect(screen.getByRole("button", { name: t("team.members.show", { count: "3" }) })).toBeTruthy();
+		expect(screen.queryByText(t("team.members.more"))).toBeNull();
+		// Someone the list can't name is not counted, and is said to be there.
+		rerender(view({ ...live, members: new Map([["c", ["mina", "ray", "theo", "zed"]]]) }));
+		expect(screen.getByRole("button", { name: t("team.members.show", { count: "3+" }) })).toBeTruthy();
+		expect(screen.getByText(t("team.members.more"))).toBeTruthy();
+	});
+
+	it("heads the people among a channel's members only while agents are listed too", () => {
+		const live = snapshot();
+		const view = (value: TeamChannelsSnapshot) => (
+			<TeamChannelsProvider source={{ snapshot: value, actions: actions() }}>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(view(live));
+		fireEvent.click(screen.getByRole("button", { name: t("team.members.show", { count: "3" }) }));
+		const heading = (name: string) => screen.queryByRole("heading", { name });
+		expect(heading(t("team.members.people"))).toBeTruthy();
+		expect(heading(t("team.members.agents"))).toBeTruthy();
+		rerender(view({ ...live, members: new Map([["c", ["mina", "ray"]]]) }));
+		expect(heading(t("team.members.people"))).toBeNull();
+		expect(heading(t("team.members.agents"))).toBeNull();
+		expect(screen.getByText(t("team.members.you"))).toBeTruthy();
+	});
+
 	it("moves focus into a thread when it opens and back to its opener when it closes", () => {
 		withSource(<TeamChannelsMain />);
 		const opener = screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) });

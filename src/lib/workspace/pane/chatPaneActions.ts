@@ -5,6 +5,7 @@
  * turn is active and no interrupt is already in flight — so an agent invoking
  * it gets the same handler the button calls. */
 
+import { agentPaneContext } from "@/lib/workspace/pane/agentPaneContext";
 import type {
 	ChatPaneStatus,
 	PaneActionEntry,
@@ -71,18 +72,6 @@ function chatPaneStatus(session: ChatPaneSessionFacts): ChatPaneStatus {
 	}
 }
 
-/** Same identity line the copy-details button assembles for terminal panes. */
-function chatPaneContext(identity: ChatPaneIdentity): string {
-	return [
-		`agent=${identity.agentId}`,
-		`pane=${identity.paneId}`,
-		`session=${identity.interactionSessionId}`,
-		...(identity.conversationId
-			? [`conversation=${identity.conversationId}`]
-			: []),
-	].join(" ");
-}
-
 export function chatPaneActionEntry(
 	identity: ChatPaneIdentity,
 	session: ChatPaneSessionFacts,
@@ -108,7 +97,10 @@ export function chatPaneActionEntry(
 		paneId: identity.paneId,
 		status,
 		...(error !== undefined ? { error } : {}),
-		context: chatPaneContext(identity),
+		context: agentPaneContext({
+			...identity,
+			sessionId: identity.interactionSessionId,
+		}),
 		actions: {
 			...(interruptOffered ? { interrupt: handlers.interrupt } : {}),
 			...(idleActionsOffered && handlers.resendLastMessage

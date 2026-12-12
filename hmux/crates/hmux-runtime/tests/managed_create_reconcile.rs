@@ -1736,6 +1736,9 @@ fn chain_stop_converges_every_precheckpoint_host_cut_without_releasing_provider(
 #[test]
 fn terminal_identity_advance_persists_one_successor_before_target_create() {
     let state = tempfile::tempdir().unwrap();
+    // The successor must outlive every replay below, however slow the machine:
+    // its provider runs until this directory goes.
+    fs::write(state.path().join("hold-open"), b"1").unwrap();
     let discovery_root = state.path().join("discovery");
     let provider_spawns = state.path().join("provider-spawns");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
@@ -1890,9 +1893,9 @@ fn terminal_identity_advance_persists_one_successor_before_target_create() {
     let (status, response) =
         run_managed_create_advance(&discovery_root, &cwd, &presentation_changed, None);
     assert!(status.success());
-    let ManagedCreateAdvanceBrokerResponse::Advanced(presentation_replay) = response.unwrap()
-    else {
-        panic!("presentation-only color drift must replay the durable successor")
+    let response = response.unwrap();
+    let ManagedCreateAdvanceBrokerResponse::Advanced(presentation_replay) = response else {
+        panic!("presentation-only color drift must replay the durable successor: {response:?}")
     };
     assert_eq!(presentation_replay.session_id(), persisted_session);
     assert_eq!(presentation_replay.idempotency_key(), persisted_create);
@@ -1908,10 +1911,10 @@ fn terminal_identity_advance_persists_one_successor_before_target_create() {
         None,
     );
     assert!(status.success());
-    let ManagedCreateAdvanceBrokerResponse::Advanced(presentation_readmission) = response.unwrap()
-    else {
+    let response = response.unwrap();
+    let ManagedCreateAdvanceBrokerResponse::Advanced(presentation_readmission) = response else {
         panic!(
-            "presentation-only color drift after target admission must replay the durable successor"
+            "presentation-only color drift after target admission must replay the durable successor: {response:?}"
         )
     };
     assert_eq!(presentation_readmission.session_id(), persisted_session);
@@ -1974,8 +1977,9 @@ fn terminal_identity_advance_persists_one_successor_before_target_create() {
     let (status, response) =
         run_managed_create_advance(&discovery_root, &cwd, &presentation_changed, None);
     assert!(status.success());
-    let ManagedCreateAdvanceBrokerResponse::Advanced(replayed) = response.unwrap() else {
-        panic!("an exact retry must replay the same successor")
+    let response = response.unwrap();
+    let ManagedCreateAdvanceBrokerResponse::Advanced(replayed) = response else {
+        panic!("an exact retry must replay the same successor: {response:?}")
     };
     assert_eq!(replayed.session_id(), first.session_id());
     assert_eq!(replayed.idempotency_key(), first.idempotency_key());

@@ -1497,6 +1497,63 @@ describe("NativeAgentPanel mount", () => {
 		view.unmount();
 	});
 
+	it("answers pane state from its status card, and gives way to the terminal's own status", async () => {
+		const agent = mountedAgent(0);
+		const paneId = `agent:${agent.id}`;
+		const props = {
+			agent,
+			backendManaged: true,
+			panelProps: panelProps(agent.id),
+			launchSelection: launchSelection(),
+			switchCredential: vi.fn(),
+			switchToStructuredChat: vi.fn().mockResolvedValue(undefined),
+		};
+		const view = render(<NativeAgentPanel {...props} statusCard />);
+
+		// `dure client pane state` reads this snapshot; before the panel owned a
+		// status it answered pane_not_found for a pane that is on screen.
+		const card = paneActionSnapshot(paneId);
+		expect(card).toMatchObject({
+			status: "detached",
+			context: `agent=${agent.id} pane=${paneId} session=${agent.sessionId}`,
+		});
+		expect(card?.error).toBeUndefined();
+		expect(card?.actions).toContain("switch_runtime:chat");
+		const complete = vi.fn(async () => {});
+		await dispatchCliPaneActionRequest(
+			{
+				reqId: "card-action",
+				action: "pane.act",
+				params: { targetPanelId: paneId, actionId: "switch_runtime:chat" },
+			},
+			{
+				claim: async () => true,
+				complete,
+				isFallbackWindow: () => false,
+				delay: async () => {},
+			},
+		);
+		expect(complete).toHaveBeenCalledWith(
+			"card-action",
+			{
+				ok: true,
+				pane: { paneId, invoked: "switch_runtime:chat", status: "detached" },
+			},
+			"pane.act",
+		);
+
+		mocks.terminalError = "attach failed";
+		view.rerender(<NativeAgentPanel {...props} statusCard={false} />);
+		expect(paneActionSnapshot(paneId)).toMatchObject({
+			status: "attach_failed",
+			error: "attach failed",
+		});
+		view.rerender(<NativeAgentPanel {...props} statusCard />);
+		expect(paneActionSnapshot(paneId)?.status).toBe("detached");
+		view.unmount();
+		expect(paneActionSnapshot(paneId)).toBeUndefined();
+	});
+
 	it("brings the toolbar back over a card while the recovery cover's account menu is open", () => {
 		useStore.setState((state) => ({
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },

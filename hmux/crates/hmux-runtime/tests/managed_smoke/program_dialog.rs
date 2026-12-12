@@ -1,6 +1,7 @@
 //! A dialog the agent's program reports open (OSC 7501 `blocked`): sends
-//! never answer it, even while its bytes still sit in the PTY, and the settle
-//! that reads those bytes never wedges a managed stop.
+//! never answer it, even while its bytes still sit in the PTY, the person's
+//! key that answers it is no unsent draft, and the settle that reads those
+//! bytes never wedges a managed stop.
 
 use std::sync::mpsc;
 
@@ -35,6 +36,21 @@ fn answered_dialog_provider() -> String {
          printf 'DIALOG_OPEN{BLOCKED}\\r\\n'; \
          IFS= read -r answer; \
          printf '{IDLE}DIALOG_CLOSED\\r\\n'; \
+         while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
+         printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done"
+    )
+}
+
+/// Draws a dialog and reports it open once `$1.open` appears, takes one key
+/// as the person's answer, as a dialog whose options answer to their digit
+/// does, reports the dialog closed with that key, then reads prompts.
+fn key_answered_dialog_provider() -> String {
+    format!(
+        "stty -echo; \
+         while [ ! -e \"$1.open\" ]; do sleep 0.02; done; \
+         printf 'DIALOG_OPEN{BLOCKED}\\r\\n'; \
+         stty raw -echo; answer=$(dd bs=1 count=1 2>/dev/null); stty -raw -echo; \
+         printf '{IDLE}DIALOG_CLOSED:%s\\r\\n' \"$answer\"; \
          while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
          printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done"
     )
@@ -204,6 +220,43 @@ fn a_fresh_brief_outlasts_the_keys_that_answer_the_dialog() {
         "the brief\n"
     );
     fixture.stop("fresh-answer");
+}
+
+/// The person answers the dialog with one key, as Claude Code's permission
+/// dialog takes `1` for its first option (#1585). The dialog took that key,
+/// so once the program reports the dialog closed nothing of the person's is
+/// unsent: a prompt to the running conversation is admitted and arrives on
+/// its own.
+#[test]
+fn a_key_that_answers_the_dialog_is_no_unsent_draft() {
+    let fixture =
+        UnixAgentPromptFixture::with_provider_script("key-answer", &key_answered_dialog_provider());
+    let conversation_id = "conversation-key-answer";
+    fixture.report_waiting(conversation_id);
+    let expected = ProviderConversationIdentitySeed::new("codex", conversation_id).unwrap();
+    fs::write(fixture.marker("open"), b"").unwrap();
+    wait_for_screen_text(fixture.created.session(), &["DIALOG_OPEN"]);
+
+    fixture.created.session().send_input(b"1".to_vec()).unwrap();
+    wait_for_screen_text(fixture.created.session(), &["DIALOG_CLOSED:1"]);
+    let mut surface = fixture.surface();
+    surface
+        .send_existing_idle_agent_prompt_confirmed(
+            "after the answer".into(),
+            &expected,
+            Duration::from_secs(3),
+        )
+        .expect("the key the dialog took holds no prompt back");
+    surface.detach().unwrap();
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["AGENT_PROMPT_CONSUMED:after the answer"],
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.received_prompt).unwrap(),
+        "after the answer\n"
+    );
+    fixture.stop("key-answer");
 }
 
 /// The program closed its dialog and reported rest, but the Host's output

@@ -1,5 +1,5 @@
 use super::*;
-use crate::local_protocol::{AgentStateReportCausality, ProgramStatusState};
+use crate::local_protocol::{AgentStartupGate, AgentStateReportCausality, ProgramStatusState};
 
 const DIALOG_OPEN: &[u8] = b"\x1b]7501;state=blocked:app=claude-code\x07";
 const DONE: &[u8] = b"\x1b]7501;state=done:app=claude-code\x07";
@@ -583,9 +583,18 @@ fn approve_in_the_terminal(replay: &mut TerminalReplay) {
 
 /// The turn's Stop as report `sequence`, settled.
 fn stop(replay: &mut TerminalReplay, sequence: u64, now: Instant) {
+    stop_settling_over(replay, sequence, now, &[]);
+}
+
+/// The turn's Stop as report `sequence`, with what the program writes
+/// between its delivery and its settlement.
+fn stop_settling_over(replay: &mut TerminalReplay, sequence: u64, now: Instant, program: &[&[u8]]) {
     replay
         .apply_agent_state_report_at(report(sequence, "turn-1", true), now)
         .unwrap();
+    for status in program {
+        replay.ingest_output(status).unwrap();
+    }
     replay
         .expire_agent_runtime_state(now + Duration::from_secs(1))
         .unwrap();
@@ -601,8 +610,9 @@ fn attention_and_turns(replay: &TerminalReplay) -> (AgentRuntimeAttention, bool,
     )
 }
 
-/// Nothing reached the terminal since the approval was raised. Its turn's
-/// completion counts and keeps the approval, as any idle report does.
+/// Nothing reached the terminal since the approval was raised, and the
+/// program still reports its dialog open. The turn's completion counts and
+/// keeps the approval, as any idle report does.
 #[test]
 fn an_approval_nobody_answered_stays_through_the_completion() {
     let (mut replay, now) = approval_asked_in_a_turn();
@@ -636,6 +646,64 @@ fn an_approval_answered_in_the_terminal_ends_with_its_turn() {
             (AgentRuntimeAttention::None, false, 1),
             "next tool call reported: {next_tool_call_reported}"
         );
+    }
+}
+
+/// The person's own hook approves the request (#1595), so no key reaches
+/// the terminal: the program closes its dialog and works on. The turn's Stop
+/// ends the approval and counts, whether the program closes its dialog and
+/// reports its turn done before that or while it settles, and whether or not
+/// it then shows a dialog of its own.
+#[test]
+fn an_approval_a_hook_answered_ends_with_its_turn() {
+    for (before_the_stop, while_it_settles) in [
+        (&[WORKING, DONE][..], &[][..]),
+        (&[WORKING], &[DONE]),
+        (&[WORKING], &[DONE, DIALOG_OPEN]),
+        (&[], &[WORKING, DONE]),
+    ] {
+        let (mut replay, now) = approval_asked_in_a_turn();
+        for status in before_the_stop {
+            replay.ingest_output(status).unwrap();
+        }
+        stop_settling_over(&mut replay, 3, now, while_it_settles);
+        let state = replay.agent_runtime_state.as_ref().unwrap();
+        assert_eq!(
+            (
+                state.attention,
+                state.attention_id.as_deref(),
+                state.turn_completed_count
+            ),
+            (AgentRuntimeAttention::None, None, 1),
+            "{before_the_stop:?}, {while_it_settles:?}"
+        );
+    }
+}
+
+/// A program that shows no dialog says nothing of a failure or a sign-in:
+/// neither is a dialog's to answer, so the turn's end keeps them.
+#[test]
+fn a_completion_without_a_dialog_keeps_a_failure_and_a_sign_in() {
+    for (attention, startup_gate) in [
+        (AgentRuntimeAttention::Error, None),
+        (
+            AgentRuntimeAttention::InputRequired,
+            Some(AgentStartupGate::Login),
+        ),
+    ] {
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        let now = Instant::now();
+        replay
+            .apply_agent_state_report_at(report(1, "turn-1", false), now)
+            .unwrap();
+        replay.ingest_output(WORKING).unwrap();
+        let mut stopped = report(2, "turn-1", false);
+        stopped.activity = AgentRuntimeActivity::Waiting;
+        stopped.attention = attention;
+        stopped.startup_gate = startup_gate;
+        replay.apply_agent_state_report_at(stopped, now).unwrap();
+        stop(&mut replay, 3, now);
+        assert_eq!(attention_and_turns(&replay), (attention, true, 1));
     }
 }
 
@@ -690,6 +758,165 @@ fn a_prompt_typed_over_an_approval_waits_for_its_own_turn() {
             attention_and_turns(&replay).2,
             1,
             "answered first: {answered_first}"
+        );
+    }
+}
+
+/// The person types `text` in the terminal, the Host having read the
+/// program `read` before it.
+fn type_in_terminal(replay: &mut TerminalReplay, text: &str, read: ProgramStatusRead) {
+    replay.record_controller_key_input();
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::inserted(text), read)
+        .unwrap();
+}
+
+/// Claude Code's permission dialog takes `1` as its first option with no
+/// Enter (#1585). The dialog took the key, so the line holds nothing: the
+/// key waits as an Enter's answer does while the approved tool runs, until
+/// the provider reports or the program rests. Once the person interrupted
+/// the tool and the program rests, nothing is pending and prompts are
+/// admitted. Claude Code 2.1.346 reports no hook while the approved tool
+/// runs; a provider that does acknowledges the answer earlier.
+#[test]
+fn a_digit_that_answers_a_dialog_is_no_draft() {
+    for tool_reported in [false, true] {
+        let (mut replay, now) = approval_asked_in_a_turn();
+        type_in_terminal(&mut replay, "1", ProgramStatusRead::Settled);
+        assert!(!replay.has_unsubmitted_controller_draft());
+        assert!(
+            replay.has_pending_controller_input(),
+            "it waits as an answer"
+        );
+
+        replay.ingest_output(WORKING).unwrap();
+        if tool_reported {
+            replay
+                .apply_agent_state_report_at(report(3, "turn-1", false), now)
+                .unwrap();
+        }
+        assert_eq!(
+            replay.has_pending_controller_input(),
+            !tool_reported,
+            "tool reported: {tool_reported}"
+        );
+        replay.record_controller_interrupt_request().unwrap();
+        replay.ingest_output(IDLE).unwrap();
+        assert!(!replay.has_pending_controller_input(), "{tool_reported}");
+        assert!(
+            !replay.has_unsubmitted_controller_draft(),
+            "{tool_reported}"
+        );
+        assert_eq!(
+            admission(&replay),
+            AgentPromptAdmission::Eligible,
+            "tool reported: {tool_reported}"
+        );
+    }
+}
+
+/// The approved turn ends with its Stop. The digit's answer belongs to that
+/// turn, which ends the approval and counts, and prompts are admitted once
+/// the program rests.
+#[test]
+fn a_digit_answer_ends_its_approval_with_the_turn() {
+    let (mut replay, now) = approval_asked_in_a_turn();
+    type_in_terminal(&mut replay, "1", ProgramStatusRead::Settled);
+    stop(&mut replay, 3, now);
+    assert_eq!(
+        attention_and_turns(&replay),
+        (AgentRuntimeAttention::None, false, 1)
+    );
+    replay.ingest_output(IDLE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+}
+
+/// A digit that answers a dialog begins no conversation, as an Enter that
+/// answers it does not, so a fresh agent's brief keeps its one attempt and
+/// is admitted once the program rests.
+#[test]
+fn a_digit_answer_keeps_a_fresh_briefs_attempt() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    type_in_terminal(&mut replay, "1", ProgramStatusRead::Settled);
+    let fresh = fresh_agent_prompt_target();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Pending
+    );
+    replay.ingest_output(IDLE).unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Eligible
+    );
+}
+
+/// Down moves the dialog's selection and Escape dismisses it. Neither puts
+/// anything into the line, so nothing is pending once the program rests.
+#[test]
+fn keys_that_choose_in_a_dialog_leave_no_draft_after_it_closed() {
+    let (mut replay, _) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    replay.record_controller_key_input();
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::InsertedUncounted,
+            ProgramStatusRead::Settled,
+        )
+        .unwrap();
+    assert!(!replay.has_unsubmitted_controller_draft());
+    replay.record_controller_interrupt_request().unwrap();
+    replay.ingest_output(IDLE).unwrap();
+    assert!(!replay.has_pending_controller_input());
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+}
+
+/// A key in the terminal, as the Host folds it.
+#[derive(Clone, Copy, Debug)]
+enum Key {
+    Typed(&'static str, ProgramStatusRead),
+    Escape,
+    /// Ctrl+C, or the Host's own answer to an approval.
+    NonInserting,
+}
+
+/// Only a key the dialog surely took is its own. A key after one that may
+/// have answered or dismissed the dialog, the rest of a write after its
+/// first character, or a key the Host did not read the program before, may
+/// have reached the prompt past a close the Host has not read, so it stays
+/// the person's draft.
+#[test]
+fn keys_that_may_have_reached_the_prompt_stay_a_draft() {
+    use Key::{Escape, NonInserting, Typed};
+    use ProgramStatusRead::{Settled, Unsettled};
+
+    let cases = [
+        vec![Typed("1", Settled), Typed("x", Settled)],
+        vec![Escape, Typed("x", Settled)],
+        vec![NonInserting, Typed("x", Settled)],
+        vec![Typed("1x", Settled)],
+        vec![Typed("1", Unsettled)],
+    ];
+    for keys in cases {
+        let (mut replay, _) = turn_ended();
+        replay.ingest_output(DIALOG_OPEN).unwrap();
+        for key in keys.iter().copied() {
+            match key {
+                Typed(text, read) => type_in_terminal(&mut replay, text, read),
+                Escape => {
+                    replay.record_controller_interrupt_request().unwrap();
+                }
+                NonInserting => {
+                    replay.record_controller_non_inserting_key().unwrap();
+                }
+            }
+        }
+        replay.ingest_output(DONE).unwrap();
+        assert!(replay.has_unsubmitted_controller_draft(), "{keys:?}");
+        assert_eq!(
+            admission(&replay),
+            AgentPromptAdmission::Refused,
+            "{keys:?}"
         );
     }
 }

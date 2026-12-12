@@ -21,22 +21,18 @@ pub mod follow;
 
 use dure_provider_profile::background_work::{BackgroundWorkList, read_claude_background_work};
 use dure_provider_profile::transcript::{
-    ActivityPage, ProviderConversationActivity, ProviderConversationTranscript, ProviderStateRoots,
-    activity_page_from_file, newest_conversation_file, transcript_from_file, turn_parser,
+    ActivityPage, MAX_ACCOUNT_PROFILES, MAX_ACCOUNT_ROOT_ENTRIES, ProviderConversationActivity,
+    ProviderConversationTranscript, TranscriptRoots, activity_page_from_file,
+    newest_conversation_file, read_newest,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// The most entries of Dure's account root one read looks through, and the
-/// most profiles of one provider it searches.
-const MAX_ACCOUNT_ROOT_ENTRIES: usize = 256;
-const MAX_ACCOUNT_PROFILES: usize = 32;
 
 /// Where one user's agents keep their transcripts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TranscriptLocations {
     /// The providers' own default roots.
-    pub roots: ProviderStateRoots,
+    pub roots: TranscriptRoots,
     /// The home whose Dure account profiles are searched as well. None
     /// searches the default roots alone.
     pub home: Option<PathBuf>,
@@ -44,33 +40,18 @@ pub struct TranscriptLocations {
 
 impl TranscriptLocations {
     /// Where this process's user keeps the transcripts, with each provider's
-    /// root resolved as the provider resolves it: `CLAUDE_CONFIG_DIR` or
-    /// `~/.claude`, `CODEX_HOME` or `~/.codex`, and
-    /// `PI_CODING_AGENT_SESSION_DIR`, or `PI_CODING_AGENT_DIR` (or
-    /// `~/.pi/agent`) with `sessions`. An empty variable is no variable, as for
-    /// the providers. Without `HOME`, no account profile is searched.
+    /// root resolved as the provider resolves it
+    /// ([`TranscriptRoots::resolve`]). Without `HOME`, no account profile is
+    /// searched.
     #[must_use]
     pub fn from_environment() -> Self {
-        let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-        let home = variable("HOME").map(PathBuf::from);
-        let base = home.clone().unwrap_or_default();
-        let pi_sessions = variable("PI_CODING_AGENT_SESSION_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                variable("PI_CODING_AGENT_DIR")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| base.join(".pi/agent"))
-                    .join("sessions")
-            });
+        let home = std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from);
         Self {
-            roots: ProviderStateRoots {
-                pi_sessions: Some(pi_sessions),
-                ..ProviderStateRoots::resolve(
-                    &base,
-                    variable("CLAUDE_CONFIG_DIR"),
-                    variable("CODEX_HOME"),
-                )
-            },
+            roots: TranscriptRoots::resolve(home.as_deref().unwrap_or(Path::new("")), |name| {
+                std::env::var_os(name)
+            }),
             home,
         }
     }
@@ -103,10 +84,12 @@ impl TranscriptLocations {
         provider: &str,
         conversation_id: &str,
     ) -> Result<ProviderConversationTranscript, String> {
-        let parse = turn_parser(provider)
-            .ok_or_else(|| "provider transcript export is unsupported".to_string())?;
-        let path = self.file(provider, conversation_id)?;
-        transcript_from_file(&path, provider, conversation_id, parse)
+        read_newest(
+            &self.roots,
+            &self.account_profiles(provider),
+            provider,
+            conversation_id,
+        )
     }
 
     /// One page of the conversation's messages with the tool calls between

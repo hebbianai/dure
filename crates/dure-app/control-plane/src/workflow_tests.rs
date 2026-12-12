@@ -904,10 +904,9 @@ fn request() -> DelegateOnceRequestV1 {
 /// Transcript roots no fixture writes to.
 fn no_transcripts() -> dure_agent_transcripts::TranscriptLocations {
     dure_agent_transcripts::TranscriptLocations {
-        roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+        roots: dure_provider_profile::transcript::TranscriptRoots::resolve(
             Path::new("/nonexistent-home"),
-            None,
-            None,
+            |_| None,
         ),
         home: None,
     }
@@ -8618,6 +8617,19 @@ async fn exact_session_decision_answer_derives_authority_after_validating_opaque
                 .unwrap()[..12]
         )
     );
+    // A view showing this wake reads the Decision's title and the answer.
+    let woken = invoke_orchestration(
+        &state,
+        "exact-decision-answer-woken",
+        "interaction.wake.inspect",
+        json!({ "schemaVersion": 1, "reference": worker_delivery["receiptId"] }),
+    )
+    .await;
+    assert_eq!(woken["receipt"]["total"], 1);
+    let message = &woken["receipt"]["messages"][0];
+    assert_eq!(message["kind"], "answer");
+    assert_eq!(message["title"], "Choose the deployment scope");
+    assert_eq!(message["text"], "Local");
     let exact_replay = invoke_orchestration(
         &state,
         "exact-decision-answer-replay",

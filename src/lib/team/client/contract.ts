@@ -42,11 +42,12 @@ export type TeamQuery =
 			limit: number;
 	  }
 	| { read: "granted"; resource: TeamResourceRef }
-	// Not in the core yet: the people directory and a conversation's members
-	// come with membership (lane C1). Until then a source answers these from
-	// what it holds, and the names stay this client's.
-	| { read: "people" }
-	| { read: "members"; conversation: ConversationId };
+	/** Who is in a conversation, in principal id order after `after`: the
+	 * host's word, asked only by whoever may read it. */
+	| { read: "channel_members"; conversation: ConversationId; after?: PrincipalId; limit: number }
+	// Not a read of the host: who is in the organization comes from the
+	// membership log the device client followed.
+	| { read: "people" };
 
 export type TeamCommand =
 	| {
@@ -145,7 +146,8 @@ export type TeamAnswer =
 	| ({ answer: "messages" } & TeamMessagePage)
 	| { answer: "granted"; actions: readonly string[] }
 	| { answer: "people"; people: readonly TeamPrincipal[] }
-	| { answer: "members"; members: readonly PrincipalId[] }
+	/** A page of who is in a conversation; `next` while more may follow. */
+	| { answer: "channel_members"; members: readonly PrincipalId[]; next?: PrincipalId }
 	| { answer: "unknown" };
 
 export type TeamReply =
@@ -330,6 +332,8 @@ function readRefusal(value: unknown): TeamRefused | undefined {
 	}
 	if (text(why) && doc.refused.startsWith("invalid_"))
 		return { refused: { reason: `${doc.refused}.${why}` } };
+	const retryAfterMs = record(why)?.retryAfterMs;
+	if (doc.refused === "busy" && count(retryAfterMs)) return { refused: { reason: "busy", retryAfterMs } };
 	return { refused: { reason: doc.refused } };
 }
 
@@ -409,6 +413,18 @@ export function readShown(value: unknown): TeamAnswer | TeamRefused {
 		}
 		case "granted":
 			return { answer: "granted", actions: texts(doc?.with) ?? [] };
+		case "channel_members":
+			if (!body) return UNREADABLE;
+			return {
+				answer: "channel_members",
+				// Each by their principal: the roles of their rows there are
+				// not shown.
+				members: each(body.members, (item) => {
+					const principal = record(item)?.principal;
+					return text(principal) ? principal : undefined;
+				}),
+				...(text(body.next) ? { next: body.next } : {}),
+			};
 		default:
 			return UNREADABLE;
 	}

@@ -213,6 +213,8 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.record_controller_write();
         self.record_unfollowed_draft_key();
+        // Ctrl+C or the Host's own answer may have closed a dialog.
+        self.program_status.dialog_may_be_answered();
         self.republish_presentation(Instant::now())
     }
 

@@ -141,7 +141,7 @@ mod tests {
     /// A store from before the choice column keeps every pin it holds, and
     /// can then record that a person turned recovery on for an Agent.
     #[tokio::test]
-    async fn schema_sixty_five_keeps_its_pins_and_gains_the_choice() {
+    async fn schema_sixty_six_keeps_its_pins_and_gains_the_choice() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
         let store = SqliteDomainStore::open(&path).await.unwrap();
@@ -150,7 +150,7 @@ mod tests {
             "DROP TABLE agent_recovery_pins",
             CREATE_PINS,
             "INSERT INTO agent_recovery_pins (agent_id, pinned_at_ms) VALUES ('agent-kept', 10)",
-            "UPDATE store_metadata SET schema_version = 65",
+            "UPDATE store_metadata SET schema_version = 66",
         ] {
             sqlx::query(statement)
                 .execute(&mut *connection)
