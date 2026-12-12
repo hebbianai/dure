@@ -391,56 +391,70 @@ fn a_fresh_brief_keeps_waiting_through_a_raised_dialog() {
     }
 }
 
-/// The person picks an option and confirms it in the terminal. That Enter
-/// answers the dialog (#880), so it holds prompts until the program reports
-/// itself at rest, and the wait stays raised until then too.
+/// The person picks an option and confirms it in the terminal: an arrow and
+/// Enter (#880), or the option's digit alone, as Claude Code's permission
+/// dialog takes it (#1585). That answers the dialog, so it holds prompts
+/// until the program reports itself at rest, and the wait stays raised until
+/// then too.
 #[test]
 fn a_raised_dialog_answered_in_the_terminal_ends_once_the_program_rests() {
-    let (mut replay, _) = provider_ready_for_agent_prompt();
-    let (raised, _) = raise_dialog(&mut replay);
-    replay.record_controller_key_input();
-    replay.record_controller_input();
-    // The Enter may answer it, so the raised wait ends with it and its end
-    // is published at once: whatever the program shows next starts an
-    // episode of its own.
-    let answering = replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+    for digit in [false, true] {
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        let (raised, _) = raise_dialog(&mut replay);
+        replay.record_controller_key_input();
+        // The answer may close it, so the raised wait ends with it and its
+        // end is published at once: whatever the program shows next starts
+        // an episode of its own.
+        let answering = if digit {
+            replay.record_controller_draft_edit(
+                ControllerDraftEdit::inserted("1"),
+                ProgramStatusRead::Settled,
+            )
+        } else {
+            replay.record_controller_input();
+            replay.record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        }
         .unwrap()
-        .expect("the Enter ends the raised wait");
-    assert_eq!(
-        (answering.attention, answering.input_reason),
-        (AgentRuntimeAttention::None, None)
-    );
-    assert_eq!(answering.revision, raised.revision + 1);
-    assert!(replay.has_pending_controller_input());
-    assert_eq!(
-        replay.agent_prompt_admission(&existing_conversation_prompt_target()),
-        AgentPromptAdmission::Refused,
-        "the program's dialog still holds prompts"
-    );
-    assert!(
-        replay
-            .expire_agent_runtime_state(Instant::now())
-            .unwrap()
-            .is_none(),
-        "a dialog still reported waits a grace from the keys"
-    );
+        .expect("the answer ends the raised wait");
+        assert_eq!(
+            (answering.attention, answering.input_reason),
+            (AgentRuntimeAttention::None, None),
+            "digit: {digit}"
+        );
+        assert_eq!(answering.revision, raised.revision + 1, "digit: {digit}");
+        assert!(replay.has_pending_controller_input(), "digit: {digit}");
+        assert_eq!(
+            replay.agent_prompt_admission(&existing_conversation_prompt_target()),
+            AgentPromptAdmission::Refused,
+            "the program's dialog still holds prompts (digit: {digit})"
+        );
+        assert!(
+            replay
+                .expire_agent_runtime_state(Instant::now())
+                .unwrap()
+                .is_none(),
+            "a dialog still reported waits a grace from the keys (digit: {digit})"
+        );
 
-    let closed = reported(replay.ingest_output(b"\x1b]7501;state=done\x07").unwrap());
-    assert_eq!(
-        person_wait(&closed),
-        (
-            AgentRuntimeActivity::Waiting,
-            AgentRuntimeAttention::None,
-            None
-        )
-    );
-    assert!(!replay.has_pending_controller_input());
-    assert_eq!(
-        replay.agent_prompt_admission(&existing_conversation_prompt_target()),
-        AgentPromptAdmission::Eligible
-    );
-    assert!(replay.is_semantically_quiescent());
+        let closed = reported(replay.ingest_output(b"\x1b]7501;state=done\x07").unwrap());
+        assert_eq!(
+            person_wait(&closed),
+            (
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::None,
+                None
+            ),
+            "digit: {digit}"
+        );
+        assert!(!replay.has_pending_controller_input(), "digit: {digit}");
+        assert!(!replay.has_unsubmitted_controller_draft(), "digit: {digit}");
+        assert_eq!(
+            replay.agent_prompt_admission(&existing_conversation_prompt_target()),
+            AgentPromptAdmission::Eligible,
+            "digit: {digit}"
+        );
+        assert!(replay.is_semantically_quiescent(), "digit: {digit}");
+    }
 }
 
 /// Keys that only choose in the dialog, such as Down moving its selection,
