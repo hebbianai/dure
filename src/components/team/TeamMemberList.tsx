@@ -4,11 +4,12 @@ import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { TeamSidePanel } from "@/components/team/TeamSidePanel";
+import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { t } from "@/lib/i18n";
-import { type AgentNode, memberTree, membersShown, subtreeStates } from "@/lib/team/memberTree";
+import { type AgentNode, memberTree, membersLeftOut, subtreeStates } from "@/lib/team/memberTree";
 import { principalName, type TeamChannelsActions, type TeamNotice, type TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState, settle } from "@/lib/team/teamNotices";
 import { cn } from "@/lib/utils";
@@ -116,7 +117,9 @@ function AgentBranch({ node, depth }: { node: AgentNode; depth: number }) {
 	);
 }
 
-/** Under the members listed, while the host has more: lists the next ones. */
+/** Under the members listed, while the host has more: lists the next ones.
+ * Never disabled while they are on their way, which would take the focus
+ * from whoever presses it again for the page after. */
 function ShowMore({ onShow }: { onShow(): ReturnType<TeamChannelsActions["showMoreMembers"]> }) {
 	const [busy, setBusy] = useState(false);
 	const [refused, setRefused] = useState<TeamNotice>();
@@ -126,9 +129,11 @@ function ShowMore({ onShow }: { onShow(): ReturnType<TeamChannelsActions["showMo
 				type="button"
 				size="xs"
 				variant="ghost"
-				className="text-muted-foreground"
-				disabled={busy}
+				className="text-muted-foreground aria-busy:pointer-events-none aria-busy:opacity-50"
+				aria-busy={busy}
+				aria-disabled={busy}
 				onClick={async () => {
+					if (busy) return;
 					setBusy(true);
 					const outcome = await settle(onShow);
 					setBusy(false);
@@ -160,8 +165,9 @@ export function TeamMemberList({
 	const { snapshot, actions } = useTeamChannels();
 	const members = snapshot.members.get(conversation);
 	const tree = useMemo(() => memberTree(snapshot, members ?? []), [snapshot, members]);
-	const shown = membersShown(snapshot, conversation);
-	const hostHasMore = shown !== undefined && snapshot.moreMembers?.has(conversation) === true;
+	const { organization } = useChannelsSelection();
+	const leftOut = organization && membersLeftOut(snapshot, organization.id, conversation);
+	const hostHasMore = leftOut === "page";
 	// Show more goes with the last page: focus stays with the list it was in.
 	const list = useRef<HTMLDivElement>(null);
 	const asked = useRef(false);
@@ -208,7 +214,7 @@ export function TeamMemberList({
 						}}
 					/>
 				) : (
-					shown?.more && (
+					leftOut === "unnamed" && (
 						<p className="m-0 px-4 pb-3 text-meta text-muted-foreground">{t("team.members.more")}</p>
 					)
 				)}

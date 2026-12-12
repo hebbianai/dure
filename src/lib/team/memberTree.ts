@@ -2,6 +2,7 @@
 // agents as a tree under their managers (#1286 design v2, 9.1 and 9.8).
 import type {
 	ConversationId,
+	OrganizationId,
 	PrincipalId,
 	TeamAgent,
 	TeamAgentLiveState,
@@ -89,6 +90,20 @@ export function membersShown(
 	const count = [...ids].filter((id) => snapshot.directory.has(id)).length;
 	const more = count < ids.size || (snapshot.moreMembers?.has(conversation) ?? false);
 	return count === 0 && more ? undefined : { count, more };
+}
+
+/** What a conversation's member list leaves out: a further page the host
+ * has, or else someone this app can't name. Nothing until the
+ * organization's people are read, when it can name nobody yet. */
+export function membersLeftOut(
+	snapshot: Pick<TeamChannelsSnapshot, "directory" | "members" | "moreMembers" | "organizationMembers">,
+	organization: OrganizationId,
+	conversation: ConversationId,
+): "page" | "unnamed" | undefined {
+	if (!snapshot.organizationMembers.get(organization)?.length) return undefined;
+	if (snapshot.moreMembers?.has(conversation)) return "page";
+	const members = snapshot.members.get(conversation) ?? [];
+	return members.some((id) => !snapshot.directory.has(id)) ? "unnamed" : undefined;
 }
 
 /** Whether hanging `node` under `manager` would make the tree a ring. */

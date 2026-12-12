@@ -139,11 +139,18 @@ export function createTeamClientStore(
 	let generation = 0;
 	/** Started and not stopped since: only then does a refresh list again. */
 	let running = false;
-	/** What the view shows, read again after a watch gap: with how many
-	 * pages of a conversation's members, where more than the first. */
+	/** What the view shows, read again after a watch gap. */
 	const shown = new Map<
 		OrganizationId,
-		{ conversations: Set<ConversationId>; threads: Set<string>; memberPages: Map<ConversationId, number> }
+		{
+			conversations: Set<ConversationId>;
+			threads: Set<string>;
+			/** How many pages of a conversation's members it lists. */
+			memberPages: Map<ConversationId, number>;
+			/** A page more of them asked for, by where it goes on from, until
+			 * it is answered. */
+			nextMembers: Map<ConversationId, { after: PrincipalId; outcome: Promise<TeamOutcome> }>;
+		}
 	>();
 
 	const stopWatching = () => {
@@ -162,7 +169,7 @@ export function createTeamClientStore(
 	const shownIn = (organization: OrganizationId) => {
 		let entry = shown.get(organization);
 		if (!entry) {
-			entry = { conversations: new Set(), threads: new Set(), memberPages: new Map() };
+			entry = { conversations: new Set(), threads: new Set(), memberPages: new Map(), nextMembers: new Map() };
 			shown.set(organization, entry);
 		}
 		return entry;
@@ -344,8 +351,17 @@ export function createTeamClientStore(
 			from = next;
 		}
 	};
-	const memberPages = (organization: OrganizationId, conversation: ConversationId) =>
-		shownIn(organization).memberPages.get(conversation) ?? 1;
+	/** Where the members listed go on from, while the host has more. */
+	const membersEnd = (organization: OrganizationId, conversation: ConversationId) =>
+		state.workspaces.get(organization)?.moreMembers.get(conversation);
+	/** How many pages of members a read from the start brings: those listed,
+	 * and one more while the person waits for it. */
+	const memberPages = (organization: OrganizationId, conversation: ConversationId) => {
+		const { memberPages: listed, nextMembers } = shownIn(organization);
+		const waited = nextMembers.get(conversation);
+		const more = waited !== undefined && waited.after === membersEnd(organization, conversation);
+		return (listed.get(conversation) ?? 1) + (more ? 1 : 0);
+	};
 	/** A conversation's members from the start: every page the view shows,
 	 * applied as one list once all are read, so it never shrinks meanwhile
 	 * and a page refused leaves it as it was. */
@@ -360,10 +376,29 @@ export function createTeamClientStore(
 				return answered(organization, answer, asked, when);
 			members.push(...answer.members);
 			// Asked each time: the person may show more while these are read.
-			if (answer.next === undefined || answer.next === after || page >= memberPages(organization, conversation))
+			if (answer.next === undefined || answer.next === after || page >= memberPages(organization, conversation)) {
+				shownIn(organization).memberPages.set(conversation, page);
 				return answered(organization, { ...answer, members }, asked, when);
+			}
 			after = answer.next;
 		}
+	};
+	/** The page of members that goes on after `after`, put under those
+	 * listed, unless a read from the start brought it meanwhile. */
+	const readNextMembers = async (
+		organization: OrganizationId,
+		conversation: ConversationId,
+		after: PrincipalId,
+	): Promise<TeamOutcome> => {
+		const when = askedAt(organization);
+		const answer = await askMembers(organization, conversation, after);
+		const awaited = membersEnd(organization, conversation) === after;
+		answered(organization, answer, { read: "channel_members", conversation, after }, when);
+		if (!awaited) return { taken: true };
+		if ("refused" in answer) return { taken: false, notice: answer.refused };
+		const { memberPages: listed } = shownIn(organization);
+		listed.set(conversation, (listed.get(conversation) ?? 1) + 1);
+		return { taken: true };
 	};
 	/** Everything the workspace shows, read from the start: on joining it,
 	 * and after a watch gap. Not reached when the host could not be
@@ -713,24 +748,20 @@ export function createTeamClientStore(
 				if (!held?.threads.has(threadKey(conversation, root))) await readThread(organization, conversation, root);
 			}
 		},
-		/** Shows a page more of a conversation's members, and keeps it shown
-		 * when they are read again. */
-		async showMoreMembers(organization: OrganizationId, conversation: ConversationId): Promise<TeamOutcome> {
-			const after = state.workspaces.get(organization)?.moreMembers.get(conversation);
-			if (after === undefined) return { taken: true };
-			// Counted first, so a whole read under way brings it too.
-			const { memberPages: pages } = shownIn(organization);
-			pages.set(conversation, memberPages(organization, conversation) + 1);
-			const when = askedAt(organization);
-			const answer = answered(
-				organization,
-				await askMembers(organization, conversation, after),
-				{ read: "channel_members", conversation, after },
-				when,
-			);
-			if (!("refused" in answer)) return { taken: true };
-			pages.set(conversation, memberPages(organization, conversation) - 1);
-			return { taken: false, notice: answer.refused };
+		/** Lists a page more of a conversation's members, and keeps it listed
+		 * when they are read again. Asked again for the page under way, it
+		 * waits for that one. */
+		showMoreMembers(organization: OrganizationId, conversation: ConversationId): Promise<TeamOutcome> {
+			const after = membersEnd(organization, conversation);
+			if (after === undefined) return Promise.resolve({ taken: true });
+			const { nextMembers } = shownIn(organization);
+			const waited = nextMembers.get(conversation);
+			if (waited?.after === after) return waited.outcome;
+			const outcome = readNextMembers(organization, conversation, after).finally(() => {
+				if (nextMembers.get(conversation)?.outcome === outcome) nextMembers.delete(conversation);
+			});
+			nextMembers.set(conversation, { after, outcome });
+			return outcome;
 		},
 		/** Resets this app's record of what it checked in `organization`, which
 		 * does not hold. Once taken, everything shown is read again through
