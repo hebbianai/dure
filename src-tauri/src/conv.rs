@@ -91,9 +91,15 @@ fn path_mtime_secs(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// The most of a title the app gets. An unnamed conversation is titled by its
+/// last message, which `dure send` may have put a header of well over 64
+/// characters ahead of; the app takes that off (`withReadableTitles`) and
+/// needs words behind it. Each list cuts what its row can't show.
+const MAX_TITLE_CHARS: usize = 256;
+
 fn clip(s: &str) -> String {
     let t = s.trim();
-    t.chars().take(64).collect()
+    t.chars().take(MAX_TITLE_CHARS).collect()
 }
 
 /// JSON 값에서 사용자 텍스트를 추출 (content: string | [{type:text,text}]).
@@ -163,18 +169,25 @@ fn list_claude_from_root(cwd: &str, root: &Path) -> Vec<Conversation> {
     out
 }
 
-/// The person's latest message in a Codex rollout, as a title: Codex's own
-/// context in user records is left out.
-fn latest_codex_title(content: &str) -> Option<String> {
+/// The messages of a Codex rollout, in order: Codex's own context in user
+/// records is left out.
+fn codex_messages(content: &str) -> impl DoubleEndedIterator<Item = String> + '_ {
     content
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter_map(|value| codex_user_text(&value))
         .filter(|text| !provider_context_injection(text))
-        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|text| !text.is_empty())
-        .map(|text| clip(&text))
-        .next_back()
+}
+
+/// `text` as a one-line title, or none when it says nothing.
+fn title_line(text: &str) -> Option<String> {
+    let line = clip(&text.split_whitespace().collect::<Vec<_>>().join(" "));
+    (!line.is_empty()).then_some(line)
+}
+
+/// The latest message in a Codex rollout, as a title.
+fn latest_codex_title(content: &str) -> Option<String> {
+    codex_messages(content).filter_map(|text| title_line(&text)).next_back()
 }
 
 /// 파일 끝쪽 max_bytes를 읽는다. 경계에서 잘린 앞부분의 불완전한 줄 하나는
@@ -838,7 +851,7 @@ cwd=sys.argv[1]; prov=sys.argv[2]; home=os.path.expanduser("~"); profile=sys.arg
 profile_root=os.path.join(home,profile) if profile else None
 limit=1024*1024; safe_id=re.compile(r"^[A-Za-z0-9._:+-]{1,256}$")
 CODEX_TEXT_PARTS=__CODEX_TEXT_PARTS__; CODEX_CONTEXT_PREFIXES=__CODEX_CONTEXT_PREFIXES__
-def clip(value): return str(value).strip()[:64]
+def clip(value): return str(value).strip()[:__MAX_TITLE_CHARS__]
 def same(left,right):
   return isinstance(left,str) and isinstance(right,str) and bool(left) and bool(right) and os.path.realpath(left)==os.path.realpath(right)
 def text(value):
@@ -1042,9 +1055,10 @@ pub fn remote_list_command(
     )?;
     Ok(format!(
         "python3 -c {} {} {} {} {} 2>/dev/null || echo '[]'",
-        shell_words::quote(&remote_provider_rules::with_provider_rules(
-            REMOTE_LIST_SCRIPT
-        )),
+        shell_words::quote(
+            &remote_provider_rules::with_provider_rules(REMOTE_LIST_SCRIPT)
+                .replace("__MAX_TITLE_CHARS__", &MAX_TITLE_CHARS.to_string())
+        ),
         shell_words::quote(cwd),
         shell_words::quote(provider),
         shell_words::quote(credential_profile_directory.unwrap_or_default()),

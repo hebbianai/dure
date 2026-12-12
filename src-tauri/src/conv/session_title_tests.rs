@@ -157,3 +157,58 @@ fn claude_generated_session_name_is_used_until_the_user_names_it() {
     writeln!(file, "{}", serde_json::json!({"type": "ai-title", "aiTitle": "Later generated title", "sessionId": "generated-session"})).unwrap();
     assert_eq!(discover(), "My session name");
 }
+
+/// `dure_provider_profile::transcript::inbox_wake` owns these words.
+const WAKE: &str = "Dure inbox message: 02cd4ff143f1\nRead and acknowledge it with the installed dure-orchestration tools.";
+
+fn claude_says(messages: &[&str]) -> String {
+    let records = messages.iter().map(|text| {
+        serde_json::json!({"type": "user", "message": {"content": text}}).to_string()
+    });
+    records.collect::<Vec<_>>().join("\n")
+}
+
+fn codex_says(messages: &[&str]) -> String {
+    let records = messages.iter().map(|text| {
+        serde_json::json!({"type": "event_msg", "payload": {"type": "user_message", "message": text}})
+            .to_string()
+    });
+    records.collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn an_inbox_wake_leaves_the_message_before_it_as_the_title() {
+    let pasted = format!("\n\n<pasted_content id=\"49de\">\n{WAKE}\n</pasted_content id=\"49de\">\n");
+    for wake in [WAKE, pasted.as_str()] {
+        let messages = ["Fix the flaky test", wake];
+        assert_eq!(
+            last_claude_message_title(&claude_says(&messages)).as_deref(),
+            Some("Fix the flaky test")
+        );
+    }
+    assert_eq!(
+        last_codex_message_title(&codex_says(&["Fix the flaky test", WAKE])).as_deref(),
+        Some("Fix the flaky test")
+    );
+    assert_eq!(last_claude_message_title(&claude_says(&[WAKE])), None);
+}
+
+#[test]
+fn a_dure_send_title_keeps_its_words_behind_the_header() {
+    // The app takes the header off (`withReadableTitles`), so more than a
+    // header's length has to reach it, from a paste too.
+    let sent = format!(
+        "[dure send · from {} · label {}] Check the changelog links.\nThen report.",
+        "a".repeat(64),
+        "b".repeat(64)
+    );
+    let read = sent.replace('\n', " ");
+    let pasted = format!("\n\n<pasted_content id=\"49de\">\n{sent}\n</pasted_content id=\"49de\">\n");
+    for recorded in [sent.as_str(), pasted.as_str()] {
+        assert_eq!(
+            last_claude_message_title(&claude_says(&[recorded])).as_deref(),
+            Some(read.as_str())
+        );
+    }
+    assert_eq!(last_codex_message_title(&codex_says(&[&sent])).as_deref(), Some(read.as_str()));
+}
