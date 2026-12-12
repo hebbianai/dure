@@ -1,0 +1,49 @@
+// What the person read in one window, shown read in every window (#1631):
+// each window's team client store keeps its own read marks and tells the
+// host, and the watch does not carry them, so a conversation read in a
+// torn-out window would stay unread in the others, the app badge with them.
+import {
+	currentWindowLabel,
+	hearWindows,
+	tellWindows,
+} from "@/lib/platform/windowBroadcast";
+import type {
+	ReadMark,
+	TeamClientStore,
+} from "@/lib/team/client/teamClientStore";
+
+const READ_MARK_EVENT = "team:read-mark";
+
+const count = (value: unknown): value is number =>
+	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** A read mark another window told of, when it reads as one. */
+export function readReadMark(value: unknown): ReadMark | undefined {
+	if (typeof value !== "object" || value === null) return undefined;
+	const { organization, conversation, seq } = value as Record<string, unknown>;
+	return typeof organization === "string" &&
+		typeof conversation === "string" &&
+		count(seq)
+		? { organization, conversation, seq }
+		: undefined;
+}
+
+/** Tells every other window what the person reads in this one, and shows
+ * read here what they read in another, until the returned stop. */
+export function shareReadMarks(store: TeamClientStore): () => void {
+	const own = currentWindowLabel();
+	const stopTelling = store.observeReadMarks((mark) =>
+		tellWindows(READ_MARK_EVENT, mark),
+	);
+	const stopHearing = hearWindows(
+		READ_MARK_EVENT,
+		readReadMark,
+		(window, mark) => {
+			if (window !== own) store.heardReadMark(mark);
+		},
+	);
+	return () => {
+		stopTelling();
+		stopHearing();
+	};
+}

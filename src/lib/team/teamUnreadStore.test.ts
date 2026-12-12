@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
 	TeamClientState,
 	TeamClientStore,
@@ -26,7 +26,7 @@ function storeHolding(state: TeamClientState) {
 	};
 }
 
-const holding = (unread: number): TeamClientState => ({
+const holding = (unread: number, mutedUntilMs?: number): TeamClientState => ({
 	workspaces: new Map([
 		[
 			"studio",
@@ -46,6 +46,9 @@ const holding = (unread: number): TeamClientState => ({
 							lastReadSeq: 9 - unread,
 							unread,
 							mentions: 0,
+							...(mutedUntilMs === undefined
+								? {}
+								: { notifications: { level: "all" as const, mutedUntilMs } }),
 						},
 					],
 				},
@@ -56,7 +59,10 @@ const holding = (unread: number): TeamClientState => ({
 	read: true,
 });
 
-afterEach(() => useTeamUnread.setState({ count: 0 }));
+afterEach(() => {
+	useTeamUnread.setState({ count: 0 });
+	vi.useRealTimers();
+});
 
 describe("publishTeamUnread", () => {
 	it("keeps the count on what the store holds, and leaves nothing counted once stopped", () => {
@@ -68,5 +74,20 @@ describe("publishTeamUnread", () => {
 		stop();
 		expect(useTeamUnread.getState().count).toBe(0);
 		expect(held.listeners.size).toBe(0);
+	});
+});
+
+describe("publishTeamUnread when a mute ends", () => {
+	it("counts again at the end of the mute, with nothing else changing", () => {
+		vi.useFakeTimers();
+		const end = Date.now() + 60_000;
+		const held = storeHolding(holding(3, end));
+		const stop = publishTeamUnread(held.store);
+		expect(useTeamUnread.getState().count).toBe(0);
+		vi.advanceTimersByTime(59_999);
+		expect(useTeamUnread.getState().count).toBe(0);
+		vi.advanceTimersByTime(1);
+		expect(useTeamUnread.getState().count).toBe(3);
+		stop();
 	});
 });

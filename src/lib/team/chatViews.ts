@@ -4,9 +4,14 @@
 // while it has the person's focus and its page shows, and says nothing
 // otherwise. Every window keeps what each window said, so whichever window
 // sends the app's alerts knows whether the person is looking at a message.
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
-import { emitWhenReady, listenWhenReady } from "@/lib/platform/tauriBridge";
+import { disposableListener } from "@/lib/platform/disposableListener";
+import { listenWhenReady } from "@/lib/platform/tauriBridge";
+import {
+	currentWindowLabel,
+	hearWindows,
+	tellWindows,
+} from "@/lib/platform/windowBroadcast";
 
 /** A conversation as one window shows it. */
 export interface ChatView {
@@ -88,38 +93,13 @@ export function readChatView(value: unknown): ChatView | null | undefined {
 	};
 }
 
-function windowLabel(): string | undefined {
-	try {
-		return getCurrentWebviewWindow().label;
-	} catch {
-		return undefined;
-	}
-}
-
 /** This window shows `view` now, or nothing of the team space: kept here and
  * told to every other window. */
 export function sayChatView(view: ChatView | null): void {
-	const window = windowLabel();
+	const window = currentWindowLabel();
 	if (window === undefined) return;
 	windowChatViews.said(window, view);
-	void emitWhenReady(CHAT_VIEW_EVENT, { window, view }).catch(() => {});
-}
-
-/** A native subscription held until it is stopped, also one that resolves
- * after its stop. */
-function held(subscribing: Promise<() => void>): () => void {
-	let stopped = false;
-	let unlisten: (() => void) | undefined;
-	void subscribing
-		.then((dispose) => {
-			if (stopped) dispose();
-			else unlisten = dispose;
-		})
-		.catch(() => {});
-	return () => {
-		stopped = true;
-		unlisten?.();
-	};
+	tellWindows(CHAT_VIEW_EVENT, view);
 }
 
 /** Keeps what the other windows tell of their views in `views` until the
@@ -133,7 +113,7 @@ export function listenChatViews(
 		if (destroyed.has(window)) return;
 		destroyed.set(
 			window,
-			held(
+			disposableListener(
 				listenWhenReady<unknown>(
 					WINDOW_DESTROYED_EVENT,
 					() => views.said(window, null),
@@ -142,14 +122,13 @@ export function listenChatViews(
 			),
 		);
 	};
-	const stopTold = held(
-		listenWhenReady<unknown>(CHAT_VIEW_EVENT, ({ payload }) => {
-			const doc = record(payload);
-			const view = readChatView(doc?.view);
-			if (typeof doc?.window !== "string" || view === undefined) return;
-			views.said(doc.window, view);
-			if (view) forgetWhenDestroyed(doc.window);
-		}),
+	const stopTold = hearWindows(
+		CHAT_VIEW_EVENT,
+		readChatView,
+		(window, view) => {
+			views.said(window, view);
+			if (view) forgetWhenDestroyed(window);
+		},
 	);
 	return () => {
 		stopTold();

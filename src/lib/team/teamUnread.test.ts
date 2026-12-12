@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { TeamClientState } from "@/lib/team/client/teamClientStore";
 import { emptyWorkspace, withAnswer } from "@/lib/team/client/workspaceState";
-import { teamUnreadCount, unreadForPerson } from "@/lib/team/teamUnread";
+import {
+	nextCountChange,
+	teamUnreadCount,
+	unreadForPerson,
+} from "@/lib/team/teamUnread";
 import type { TeamListedConversation } from "@/lib/team/teamModel";
 
 type Listed = Omit<TeamListedConversation, "granted">;
@@ -91,5 +95,39 @@ describe("teamUnreadCount", () => {
 		};
 		expect(teamUnreadCount(state, 0)).toBe(6);
 		expect(teamUnreadCount({ workspaces: new Map(), read: false }, 0)).toBe(0);
+	});
+});
+
+describe("nextCountChange", () => {
+	it("is the soonest end of a mute still running", () => {
+		const muted = (until: number, id: string) =>
+			channel(1, 1, {
+				conversation: {
+					id,
+					kind: "channel",
+					visibility: "open",
+					name: id,
+					lastSeq: 9,
+				},
+				notifications: { level: "all", mutedUntilMs: until },
+			});
+		const state: TeamClientState = {
+			workspaces: new Map([
+				[
+					"studio",
+					withAnswer(
+						emptyWorkspace({ id: "studio", principal: "mina" }),
+						{
+							answer: "conversations",
+							items: [muted(50, "a"), muted(30, "b"), muted(5, "c"), dm(1)],
+						},
+						{ read: "conversations", replace: true },
+					),
+				],
+			]),
+			read: true,
+		};
+		expect(nextCountChange(state, 10)).toBe(30);
+		expect(nextCountChange(state, 60)).toBeUndefined();
 	});
 });
