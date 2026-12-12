@@ -16,7 +16,7 @@ use hmux_ssh_transport::{
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long dialling, and resolving an alias before it, may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -251,21 +251,30 @@ pub(super) fn attach(
     })
 }
 
+/// The first address of the endpoint's name that answers, tried in turn as
+/// `ssh` tries them, all within one limit.
 fn dial(endpoint: &SshEndpoint) -> Result<TcpStream, String> {
     use std::net::ToSocketAddrs;
-    let addr = format!("{}:{}", endpoint.host, endpoint.port);
-    let address = match addr.parse() {
-        Ok(address) => address,
-        Err(_) => addr
-            .to_socket_addrs()
-            .map_err(|e| format!("resolve {addr}: {e}"))?
-            .next()
-            .ok_or_else(|| format!("resolve {addr}: no address"))?,
-    };
-    let tcp = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
-        .map_err(|e| format!("connect {addr}: {e}"))?;
-    tcp.set_nodelay(true).ok();
-    Ok(tcp)
+    let SshEndpoint { host, port } = endpoint;
+    let addresses = (host.as_str(), *port)
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve {host}:{port}: {e}"))?;
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let mut failure = "no address".to_string();
+    for address in addresses {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&address, left) {
+            Ok(tcp) => {
+                tcp.set_nodelay(true).ok();
+                return Ok(tcp);
+            }
+            Err(error) => failure = error.to_string(),
+        }
+    }
+    Err(format!("connect {host}:{port}: {failure}"))
 }
 
 /// The Host an alias is looked up for, as it is saved.
