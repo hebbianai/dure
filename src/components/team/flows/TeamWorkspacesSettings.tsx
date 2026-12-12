@@ -23,6 +23,7 @@ import {
 	workspaceSettingsRows,
 } from "@/lib/team/flows/workspaceFlows";
 import type { TeamOutcome } from "@/lib/team/teamModel";
+import { dayLabel } from "@/lib/team/teamTime";
 import { cn } from "@/lib/utils";
 
 /** One person in the workspace, with an owner's Remove. */
@@ -112,6 +113,12 @@ function WorkspaceSection({
 			: t("team.flows.settings.notIn"),
 		row.hosted && t("team.flows.settings.hostedHere"),
 		row.hosted?.state === "frozen" && t("team.flows.settings.frozen"),
+		row.hosted?.state === "unavailable" && t("team.flows.settings.unavailable"),
+		// Why Forget is offered.
+		row.joined?.stranded &&
+			(row.joined.stranded.because === "silent"
+				? t("team.flows.settings.silentSince", { day: dayLabel(row.joined.stranded.sinceMs, Date.now()) })
+				: t("team.flows.settings.hostedElsewhere")),
 	].filter(Boolean);
 	const answer = (request: () => Promise<TeamOutcome>) =>
 		void run(request, () => setQuestion(undefined));
@@ -238,9 +245,23 @@ function WorkspaceSection({
  * computer hosts, with their members, leaving, removing, and the host's
  * freeze, unfreeze and delete. */
 export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
-	const { snapshot } = useTeamFlows();
+	const { snapshot, actions } = useTeamFlows();
 	const openFlow = useTeamFlowsView((view) => view.open);
+	// What the hub says changes on its own (a host silent for a week): read
+	// again each time the page opens.
+	useEffect(() => {
+		void actions.readHosting();
+	}, [actions]);
 	const rows = workspaceSettingsRows(snapshot.workspaces, snapshot.hosted);
+	// Not listed yet: nothing says there is none.
+	if (rows.length === 0 && snapshot.ready === false) {
+		return (
+			<PageTitle
+				title={t("team.flows.settings.title")}
+				desc={t("team.flows.settings.description")}
+			/>
+		);
+	}
 	return (
 		<>
 			<PageTitle
@@ -248,9 +269,37 @@ export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
 				desc={t("team.flows.settings.description")}
 			/>
 			{rows.length === 0 ? (
-				<p className="m-0 pt-2 text-sm text-muted-foreground">
-					{t("team.flows.settings.empty")}
-				</p>
+				// The only way in before there is a workspace: the Channels tab
+				// shows once there is one. Settings closes first; each flow is a
+				// dialog of its own.
+				<div className="flex flex-col items-start gap-3 pt-2">
+					<p className="m-0 text-sm text-muted-foreground">
+						{t("team.flows.settings.empty")}
+					</p>
+					<div className="flex gap-2">
+						<Button
+							type="button"
+							size="sm"
+							onClick={() => {
+								onClose();
+								openFlow({ kind: "create" });
+							}}
+						>
+							{t("team.flows.start.create")}
+						</Button>
+						<Button
+							type="button"
+							size="sm"
+							variant="outline"
+							onClick={() => {
+								onClose();
+								openFlow({ kind: "join" });
+							}}
+						>
+							{t("team.flows.start.join")}
+						</Button>
+					</div>
+				</div>
 			) : (
 				<div className="flex w-full flex-col">
 					{rows.map((row, index) => (

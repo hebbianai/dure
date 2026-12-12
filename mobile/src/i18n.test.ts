@@ -76,7 +76,7 @@ describe("mobile message resolution", () => {
 		],
 		[
 			"ko",
-			"{time}까지 Work에서 대기 (같은 조직 계정 없음)",
+			"{time}까지 Work 계정에서 대기 (같은 조직 계정 없음)",
 			"{time}까지 기본 계정에서 대기",
 		],
 	] as const)("says why a waiting agent stays on its account in %s", (language, organization, pinned) => {

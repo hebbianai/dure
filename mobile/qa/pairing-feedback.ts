@@ -1,9 +1,9 @@
 /**
  * Actual mobile app with disposable IPC fixtures; no camera, pairing or network operations.
  *
- * `?lang=en|ko` picks the language. `?code=spent|unlisted` pastes a one-time computer code and
- * presses Connect on its confirm screen: the computer no longer takes the code, or it pairs and then
- * cannot be reached for its session list.
+ * `?lang=en|ko|auto` picks the language (`auto` follows the device's). `?code=spent|unlisted`
+ * pastes a one-time computer code and presses Connect on its confirm screen: the computer no
+ * longer takes the code, or it pairs and then cannot be reached for its session list.
  */
 import "../src/styles.css";
 import { mockIPC } from "@tauri-apps/api/mocks";
@@ -12,11 +12,12 @@ import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "../src/se
 
 const query = new URLSearchParams(location.search);
 const code = query.get("code");
+const lang = query.get("lang");
 const root = document.querySelector<HTMLElement>("#app")!;
 
 saveSettingsPreferences({
   ...DEFAULT_SETTINGS_PREFERENCES,
-  language: query.get("lang") === "ko" ? "ko" : "en",
+  language: lang === "ko" || lang === "auto" ? lang : "en",
   notifications: "off",
 });
 const computer = {

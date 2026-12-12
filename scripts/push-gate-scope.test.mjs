@@ -180,10 +180,12 @@ describe("push-gate-scope", () => {
   });
 
   // The relay links the protocol crate, not the other way round. A change to
-  // the deployed service must not drag the phone and desktop gates along.
+  // the deployed service must not drag the phone gates along; the desktop
+  // comes along only because its team end-to-end test dials a real relay.
   it("gates a relay change through the suites that dial a real relay", () => {
     expect(classifyChangedPaths(["crates/dure-relay/src/lib.rs"])).toEqual([
       "app-core",
+      "desktop",
       "hub-client",
       "relay",
       "team-qa",

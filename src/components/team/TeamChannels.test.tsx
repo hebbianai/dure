@@ -97,6 +97,7 @@ const TAKEN = { taken: true } as const;
 
 function actions(): TeamChannelsActions {
 	return {
+		show: vi.fn(),
 		post: vi.fn(async () => TAKEN),
 		edit: vi.fn(async () => TAKEN),
 		remove: vi.fn(async () => TAKEN),
@@ -108,6 +109,9 @@ function actions(): TeamChannelsActions {
 		createChannel: vi.fn(async () => ({ taken: true as const, conversation: "c-new" })),
 		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: "d" })),
 		resetMemory: vi.fn(async () => TAKEN),
+		tryAgain: vi.fn(async () => TAKEN),
+		tryAllAgain: vi.fn(async () => TAKEN),
+		takeDown: vi.fn(async () => TAKEN),
 	};
 }
 
@@ -212,6 +216,27 @@ describe("TeamComposer", () => {
 		expect(screen.getByRole("status").textContent).toContain(t("team.notice.tooLong"));
 	});
 
+	it("says how many changes are not sent yet, and sends them all again", async () => {
+		const given = actions();
+		given.post = vi.fn(async () => ({
+			taken: false as const,
+			notice: { reason: "too_many_unsent", count: 256 },
+		}));
+		withSource(<TeamComposer conversation="c" granted={ALL} placeholder="Message #design" />, given);
+		const input = screen.getByRole("textbox", { name: "Message #design" }) as HTMLTextAreaElement;
+		fireEvent.change(input, { target: { value: "one more" } });
+		await act(async () => {
+			fireEvent.keyDown(input, { key: "Enter" });
+		});
+		expect(screen.getByRole("status").textContent).toContain(
+			t("team.notice.tooManyUnsent", { count: 256 }),
+		);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("team.unsent.tryAllAgain") }));
+		});
+		expect(given.tryAllAgain).toHaveBeenCalledWith("o");
+	});
+
 	it("says the conversation is read-only when writing is not granted", () => {
 		withSource(<TeamComposer conversation="c" granted={[]} placeholder="Message #design" />);
 		expect(screen.getByText(t("team.composer.readOnly"))).toBeTruthy();
@@ -229,6 +254,102 @@ describe("TeamMessageRow", () => {
 			onOpenThread={vi.fn()}
 		/>
 	);
+
+	const rays = (extra: Partial<TeamMessage> = {}) => message({ id: "c:3", seq: 3, author: "ray", body: "spam", ...extra });
+
+	/** A row of Ray's channel message, read by an owner. */
+	function ownersView(given: TeamChannelsActions, value = rays()) {
+		const viewer = snapshot();
+		const organization = viewer.organizations[0];
+		return (
+			<TeamChannelsProvider
+				source={{
+					snapshot: {
+						...viewer,
+						organizations: [
+							{
+								...organization,
+								granted: [...organization.granted, "organization.manage", "conversation.moderate"],
+							},
+						],
+					},
+					actions: given,
+				}}
+			>
+				{row(value, ALL)}
+			</TeamChannelsProvider>
+		);
+	}
+
+	function ownersRow(given = actions()) {
+		render(ownersView(given));
+		return given;
+	}
+
+	it("lets an owner take someone else's message down, named as the system's prompt will", async () => {
+		const given = ownersRow();
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDown") }));
+		const question = t("team.message.takeDownPerson", {
+			person: "Ray",
+			handle: "ray",
+			channel: "design",
+			workspace: "Studio",
+		});
+		expect(screen.getByText(question)).toBeTruthy();
+		expect(given.takeDown).not.toHaveBeenCalled();
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDownConfirm") }));
+		});
+		expect(given.takeDown).toHaveBeenCalledWith("c", 3);
+		expect(screen.queryByText(question)).toBeNull();
+	});
+
+	it("reads a take-down that finds the message already gone as done, not as a failure", async () => {
+		const given = actions();
+		given.takeDown = vi.fn(
+			async (): Promise<TeamOutcome> => ({ taken: false, notice: { reason: "not_signed" } }),
+		);
+		ownersRow(given);
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDown") }));
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDownConfirm") }));
+		});
+		expect(screen.getByText(t("team.notice.alreadyTakenDown"))).toBeTruthy();
+	});
+
+	it("keeps focus on the row once the message taken down shows as removed, whichever comes first", async () => {
+		const removed = rays({ body: "", deletedAtMs: 5, shownAs: "removed" });
+		const article = () => screen.getByRole("article", { name: t("team.message.removed") });
+		// The answer first, then the watch.
+		const given = actions();
+		const { rerender } = render(ownersView(given));
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDown") }));
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDownConfirm") }));
+		});
+		const row = document.activeElement;
+		expect(row?.tagName).toBe("ARTICLE");
+		rerender(ownersView(given, removed));
+		expect(document.activeElement).toBe(article());
+		expect(article()).toBe(row);
+		cleanup();
+		// The watch first, while the answer is on its way.
+		let answer: (outcome: TeamOutcome) => void = () => {};
+		const waiting = actions();
+		waiting.takeDown = vi.fn(() => new Promise<TeamOutcome>((resolve) => (answer = resolve)));
+		const later = render(ownersView(waiting));
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDown") }));
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDownConfirm") }));
+		later.rerender(ownersView(waiting, removed));
+		await act(async () => answer({ taken: true }));
+		expect(document.activeElement).toBe(article());
+	});
+
+	it("offers no take-down to someone who is not an owner", () => {
+		// A member of the channel, without the organization's moderation.
+		withSource(row(message({ id: "c:3", seq: 3, author: "ray" }), ALL));
+		expect(screen.queryByRole("button", { name: t("team.message.takeDown") })).toBeNull();
+	});
 
 	it("keeps a refused edit's text, says why, and returns focus to Edit when done", async () => {
 		const given = actions();
@@ -296,6 +417,19 @@ describe("TeamMessageRow", () => {
 		withSource(row(message({ body: "", deletedAtMs: 1 })));
 		expect(screen.getByText(t("team.message.deleted"))).toBeTruthy();
 	});
+
+	it("shows a message the host says was removed as one line naming no one, with nothing to do", () => {
+		withSource(
+			row(message({ id: "c:3", seq: 3, author: "ray", body: "", deletedAtMs: 1, shownAs: "removed" }), [
+				...ALL,
+				"message.moderate",
+			]),
+		);
+		expect(screen.getByText(t("team.message.removed"))).toBeTruthy();
+		expect(screen.queryByText("Ray")).toBeNull();
+		expect(screen.queryByText(t("team.message.deleted"))).toBeNull();
+		expect(screen.queryAllByRole("button")).toEqual([]);
+	});
 });
 
 describe("the Channels view", () => {
@@ -306,6 +440,25 @@ describe("the Channels view", () => {
 			panel: null,
 			creatingChannel: false,
 		});
+	});
+
+	it("offers no reply under a message the host says was removed", () => {
+		const live = snapshot();
+		const view = (value: TeamChannelsSnapshot) => (
+			<TeamChannelsProvider source={{ snapshot: value, actions: actions() }}>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(view(live));
+		fireEvent.click(screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) }));
+		const reply = () => screen.queryByRole("textbox", { name: t("team.composer.replyPlaceholder") });
+		expect(reply()).toBeTruthy();
+		const messages = (live.messages.get("c") ?? []).map((each) =>
+			each.seq === 1 ? { ...each, body: "", deletedAtMs: 5, shownAs: "removed" as const } : each,
+		);
+		rerender(view({ ...live, messages: new Map([["c", messages]]) }));
+		expect(screen.getByRole("heading", { name: t("team.thread.title") })).toBeTruthy();
+		expect(reply()).toBeNull();
 	});
 
 	it("moves focus into a thread when it opens and back to its opener when it closes", () => {
@@ -464,4 +617,54 @@ describe("the Channels view", () => {
 		});
 		expect(screen.getByRole("dialog").textContent).toContain(t("team.notice.memoryHolds"));
 	});
+
+describe("changes not sent yet", () => {
+	function withUnsent(given = actions()) {
+		const viewer = snapshot();
+		render(
+			<TeamChannelsProvider
+				source={{
+					snapshot: {
+						...viewer,
+						unsent: new Map([
+							[
+								"c",
+								[
+									{ change: "edit", message: "x", body: "hello again" },
+									{ change: "post", message: "p-1", body: "is anyone there?" },
+								],
+							],
+						]),
+					},
+					actions: given,
+				}}
+			>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>,
+		);
+		return given;
+	}
+
+	it("says an edit of one's own message is not sent yet, and sends it again as it went", async () => {
+		const given = withUnsent();
+		expect(screen.getByText(t("team.unsent.edit"))).toBeTruthy();
+		const buttons = screen.getAllByRole("button", { name: t("team.unsent.tryAgain") });
+		await act(async () => {
+			fireEvent.click(buttons[0]);
+		});
+		expect(given.tryAgain).toHaveBeenCalledWith("c", "x");
+	});
+
+	it("shows a post not sent yet above the composer with its words, never a way to discard it", async () => {
+		const given = withUnsent();
+		expect(screen.getByText("is anyone there?")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /discard/i })).toBeNull();
+		const buttons = screen.getAllByRole("button", { name: t("team.unsent.tryAgain") });
+		await act(async () => {
+			fireEvent.click(buttons[buttons.length - 1]);
+		});
+		expect(given.tryAgain).toHaveBeenCalledWith("c", "p-1");
+	});
+});
+
 });

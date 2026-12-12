@@ -475,6 +475,51 @@ fn trying_all_again_sends_each_as_it_went_and_stops_at_the_first_with_no_answer(
 }
 
 #[test]
+fn trying_one_again_sends_only_it_as_it_went() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    host.seen();
+    for (n, client_id) in ["c-a", "c-b"].into_iter().enumerate() {
+        host.then(no_answer(3 + n as u64));
+        assert!(not_sent(client.send_change(
+            kept,
+            post(client_id, "hello"),
+            None,
+            None,
+            5
+        )));
+    }
+    let sent: Vec<Vec<u8>> = host
+        .seen()
+        .iter()
+        .map(|seen| seen.frames[0].clone())
+        .collect();
+    // The second alone, the same bytes, answered: only the first stays.
+    host.then(posted(5, 1));
+    let replied = client
+        .try_again(kept, &ClientId::new("c-b").unwrap())
+        .unwrap();
+    assert!(replied.is_some());
+    let resent: Vec<Vec<u8>> = host
+        .seen()
+        .iter()
+        .map(|seen| seen.frames[0].clone())
+        .collect();
+    assert_eq!(resent, [sent[1].clone()]);
+    let left = client.all_unsent(kept).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].message.as_str(), "c-a");
+    // Nothing kept for it: nothing is sent.
+    assert!(client
+        .try_again(kept, &ClientId::new("c-b").unwrap())
+        .unwrap()
+        .is_none());
+    assert!(host.seen().is_empty());
+}
+
+#[test]
 fn trying_the_same_edit_again_only_sends_it_again() {
     let organization = Organization::new();
     let general = conversation(ConversationKind::Channel);
@@ -1001,7 +1046,9 @@ fn a_reset_of_a_tampered_memory_leaves_unsent_changes_and_floors_and_still_refus
     assert_eq!(client.all_unsent(kept).unwrap().len(), 1);
     let client_id = ClientId::new("c-6").unwrap();
     assert_eq!(
-        client.floor(kept, &mine(&organization, &client_id)).unwrap(),
+        client
+            .floor(kept, &mine(&organization, &client_id))
+            .unwrap(),
         Some(1)
     );
     // A host serving the message as before the edit is still refused.

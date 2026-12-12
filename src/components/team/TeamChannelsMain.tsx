@@ -25,6 +25,7 @@ import {
 import type { ChannelsPanel } from "@/lib/team/channelsViewStore";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { timelineRows } from "@/lib/team/timelineRows";
+import { workspaceLabel } from "@/lib/team/workspaceLabel";
 import { cn } from "@/lib/utils";
 
 function ConversationHeader({
@@ -73,7 +74,7 @@ function ConversationHeader({
 }
 
 function Conversation({ listed }: { listed: TeamListedConversation }) {
-	const { snapshot } = useTeamChannels();
+	const { snapshot, actions } = useTeamChannels();
 	const { panel, openPanel } = useChannelsSelection();
 	// The control that opened the side panel, where focus returns when it
 	// closes: the conversation may have been hidden behind it meanwhile.
@@ -98,6 +99,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { conversation } = listed;
 	const readMark = useReadingMark(listed);
+	useEffect(() => actions.show(conversation.id), [actions, conversation.id]);
 	const messages = snapshot.messages.get(conversation.id);
 	const milestones = snapshot.milestones.get(conversation.id);
 	const rows = useMemo(
@@ -188,7 +190,7 @@ export function TeamChannelsMain() {
 			{organization && broken && (
 				<TeamMemoryNotice
 					organization={organization.id}
-					name={organization.name}
+					name={workspaceLabel(organization)}
 					prompt={broken.prompt}
 				/>
 			)}

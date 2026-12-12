@@ -127,6 +127,21 @@ pub(super) enum Action<'a> {
     /// This app's memory of the workspace, which no longer holds, cleared:
     /// it gives up what it remembered against a host going back.
     ResetMemory,
+    /// A workspace this computer hosts, deleted for everyone in it.
+    Delete,
+    /// A workspace its host froze, opened again for everyone in it.
+    Unfreeze,
+    /// A workspace this device can't manage any more, forgotten here only:
+    /// it may still exist for the others in it.
+    Forget,
+    /// The joiner's own confirmation (D0 5.4, 5.5): only if the inviter said
+    /// that the number they heard was this one. The inviter is named as the
+    /// owners' certificates name them, quoted, before the code, and brings no
+    /// number of their own.
+    KeepJoin {
+        code: &'a JoinCode,
+        inviter: &'a str,
+    },
 }
 
 /// Who wrote a message that is taken down.
@@ -154,6 +169,75 @@ pub(super) fn approve(class: Class, request: &Request<'_>) -> Result<Presence, P
     static OPEN: Mutex<()> = Mutex::new(());
     approve_through(class, request, system::languages, |reason| {
         alone(&OPEN, || system::ask(reason))
+    })
+}
+
+/// A question shown in a native dialog, which no page can answer: what a
+/// device whose keystore can't prompt asks before a change it can't undo.
+#[derive(Debug, PartialEq)]
+pub(crate) struct NativeConfirm {
+    pub message: String,
+    pub confirm: String,
+    pub cancel: String,
+}
+
+/// Shows a native confirmation, and says whether the person confirmed.
+pub(crate) type Native = std::sync::Arc<dyn Fn(&NativeConfirm) -> bool + Send + Sync>;
+
+/// Asks the person to confirm `request`, a change they can't undo, where
+/// no page can answer for them: the system's prompt where this build's
+/// keystore lets an approval count, a native dialog with the same words
+/// where it can't (os_unbound), and nobody in a disposable test root. Blocks
+/// until they answer, so never call it on the main thread.
+pub(super) fn confirm(
+    class: Class,
+    request: &Request<'_>,
+    native: &dyn Fn(&NativeConfirm) -> bool,
+) -> Result<(), PresenceError> {
+    if class == Class::OsUnbound {
+        return confirm_natively(request, native);
+    }
+    approve(class, request).map(drop)
+}
+
+/// Asks in a native dialog, with the words the system's prompt would show.
+pub(super) fn confirm_natively(
+    request: &Request<'_>,
+    native: &dyn Fn(&NativeConfirm) -> bool,
+) -> Result<(), PresenceError> {
+    static OPEN: Mutex<()> = Mutex::new(());
+    confirm_natively_in(request, &system::languages(), |asked| {
+        alone(&OPEN, || {
+            if native(asked) {
+                Ok(())
+            } else {
+                Err(PresenceError::Cancelled)
+            }
+        })
+    })
+}
+
+fn confirm_natively_in(
+    request: &Request<'_>,
+    languages: &Languages,
+    ask: impl FnOnce(&NativeConfirm) -> Result<(), PresenceError>,
+) -> Result<(), PresenceError> {
+    let words = request.words(languages)?;
+    let copy = copy(languages.computer.as_deref());
+    // The button says what it does, never a bare OK: only these are asked
+    // about where the system can't ask.
+    let button = match request.action {
+        Action::Leave => "native_leave",
+        Action::Delete => "native_delete",
+        Action::ResetMemory => "native_reset",
+        Action::Forget => "native_forget",
+        _ => return Err(PresenceError::Unnamed),
+    };
+    let workspace = shown(request.workspace, request.organization.as_str());
+    ask(&NativeConfirm {
+        message: fill(&copy["native_confirm"], &[("reason", words)]),
+        confirm: fill(&copy[button], &[("workspace", workspace)]),
+        cancel: copy["native_cancel"].clone(),
     })
 }
 
@@ -223,11 +307,16 @@ impl Request<'_> {
                 handle,
             } => {
                 check_called(person).map_err(|_| PresenceError::Unnamed)?;
+                let [workspace, person, handle] = without_a_number([
+                    values[0].1.clone(),
+                    shown(person, ""),
+                    apart(handle.as_str()),
+                ]);
                 values = vec![
-                    ("workspace", without_a_number(&values[0].1)),
+                    ("workspace", workspace),
                     ("code", compared(code)),
-                    ("person", without_a_number(&shown(person, ""))),
-                    ("handle", without_a_number(&apart(handle.as_str()))),
+                    ("person", person),
+                    ("handle", handle),
                 ];
                 named(role, ADMIT)?
             }
@@ -240,8 +329,22 @@ impl Request<'_> {
                 values.push(("handle", apart(handle.as_str())));
                 "remove"
             }
+            Action::KeepJoin { code, inviter } => {
+                check_called(inviter).map_err(|_| PresenceError::Unnamed)?;
+                let [workspace, inviter] =
+                    without_a_number([values[0].1.clone(), shown(inviter, "")]);
+                values = vec![
+                    ("workspace", workspace),
+                    ("code", compared(code)),
+                    ("inviter", inviter),
+                ];
+                "keep_join"
+            }
             Action::Leave => "leave",
             Action::ResetMemory => "reset_memory",
+            Action::Delete => "delete",
+            Action::Unfreeze => "unfreeze",
+            Action::Forget => "forget",
             Action::TakeDown {
                 author,
                 channel,
@@ -358,18 +461,31 @@ fn cut(value: &str) -> String {
     short
 }
 
-/// Where a code is compared, nobody else's words hold a second one: four
-/// digits or more are blotted out (contract D0, 4.7 rule 1, for names that
-/// rule does not reach). A digit is anything Unicode calls one, or draws like
-/// one (its UTS 39 skeleton is a digit, as Cyrillic З is 3). Unicode draws 0
-/// and 1 like the letters O and l, so those letters stay. Numerals that are
-/// spelled out stay too: many are ordinary parts of a name.
-fn without_a_number(words: &str) -> String {
-    if words.chars().filter(|character| digit(*character)).count() < 4 {
-        return words.to_owned();
+/// Where a code is compared, nobody else's words hold a second one: when
+/// the other values of the prompt hold four digits or more between them,
+/// every digit in them is blotted out, so that no number can be put together
+/// from three values of three digits each (contract D0, 4.7 rule 1, for names
+/// that rule does not reach). A digit is anything Unicode calls one, or draws
+/// like one (its UTS 39 skeleton is a digit, as Cyrillic З is 3). Unicode
+/// draws 0 and 1 like the letters O and l, so those letters stay. Numerals
+/// that are spelled out stay too: many are ordinary parts of a name.
+fn without_a_number<const N: usize>(values: [String; N]) -> [String; N] {
+    let digits: usize = values.iter().map(|words| digits(words)).sum();
+    if digits < 4 {
+        return values;
     }
     let blotted = |character| if digit(character) { '•' } else { character };
-    words.chars().map(blotted).collect()
+    values.map(|words| words.chars().map(blotted).collect())
+}
+
+/// Whether `words` hold four digits or more, counting what is drawn like one:
+/// a name that does could be read as a code (D0 4.7 rule 1).
+pub(super) fn holds_a_number(words: &str) -> bool {
+    digits(words) >= 4
+}
+
+fn digits(words: &str) -> usize {
+    words.chars().filter(|character| digit(*character)).count()
 }
 
 /// Whether `character` is a digit, or is drawn like one. A mark it carries
@@ -479,6 +595,34 @@ mod tests {
 
     fn asked(action: Action<'_>) -> Result<String, PresenceError> {
         asked_in("Harbor", action)
+    }
+
+    /// The joiner keeps a workspace only if the inviter said that the number
+    /// they heard was this one (D0 5.4). The inviter's name is the link's: it
+    /// is quoted after the code and brings no number of its own.
+    #[test]
+    fn the_joiner_keeps_a_join_only_for_the_number_the_inviter_heard() {
+        let code = code();
+        let digits = code.to_string();
+        let compared = format!("{}\u{00A0}{}", &digits[..3], &digits[3..]);
+        let kept = |workspace: &str, inviter: &str| {
+            asked_in(
+                workspace,
+                Action::KeepJoin {
+                    code: &code,
+                    inviter,
+                },
+            )
+        };
+        assert_eq!(
+            kept("Harbor", "Ada").unwrap(),
+            format!("join “Harbor” only if “Ada” told you that {compared} matched")
+        );
+        assert_eq!(
+            kept("Harbor 19", "Ada 51").unwrap(),
+            format!("join “Harbor ••” only if “Ada ••” told you that {compared} matched")
+        );
+        assert_eq!(kept("Harbor", "A\u{202e}da"), Err(PresenceError::Unnamed));
     }
 
     #[test]
@@ -800,6 +944,11 @@ mod tests {
             admitted("Harbor 195 113", "Theo １９５１", "195113"),
             format!("{said}“Harbor ••• •••” as a member. They join as “Theo ••••” (@••••••)")
         );
+        // Nor can three values bring one between them.
+        assert_eq!(
+            admitted("Harbor 19", "Theo 5", "t-13"),
+            format!("{said}“Harbor ••” as a member. They join as “Theo •” (@t-••)")
+        );
         // Fewer digits are no code, and a numeral that is spelled out is as
         // often part of a name.
         assert_eq!(
@@ -919,6 +1068,85 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Where the system can't ask, a native dialog says what its prompt
+    /// would, framed and answered in the computer's language; declined, it
+    /// is a cancel. Where it can, or in a test root, no dialog shows.
+    #[test]
+    fn a_native_confirm_says_what_the_system_would() {
+        let organization = OrgId::new("org-1").unwrap();
+        let request = Request {
+            organization: &organization,
+            workspace: "Harbor",
+            action: Action::Leave,
+        };
+        let languages = Languages {
+            computer: Some("ko-KR".into()),
+            account: Some("en-US".into()),
+        };
+        let mut shown = None;
+        let answer = confirm_natively_in(&request, &languages, |asked| {
+            shown = Some((
+                asked.message.clone(),
+                asked.confirm.clone(),
+                asked.cancel.clone(),
+            ));
+            Err(PresenceError::Cancelled)
+        });
+        assert_eq!(answer, Err(PresenceError::Cancelled));
+        let (message, confirm, cancel) = shown.unwrap();
+        let words = request.words(&languages).unwrap();
+        assert_eq!(message, format!("Dure에서 확인을 요청합니다: {words}"));
+        assert!(message.contains("for good"), "{message}");
+        // The button says what it does, in the computer's language.
+        assert_eq!(
+            confirm.replace(['\u{2068}', '\u{2069}'], ""),
+            "“Harbor”에서 나가기"
+        );
+        assert_eq!(cancel, "취소");
+
+        assert_eq!(
+            confirm_natively_in(&request, &languages, |_| Ok(())),
+            Ok(())
+        );
+        // Each change asked about there has its own words; any other is not
+        // asked about at all.
+        for (action, label) in [
+            (Action::Delete, "Delete “Harbor”"),
+            (Action::ResetMemory, "Reset"),
+        ] {
+            let request = Request { action, ..request };
+            let english = Languages::default();
+            let mut shown = None;
+            confirm_natively_in(&request, &english, |asked| {
+                shown = Some(asked.confirm.replace(['\u{2068}', '\u{2069}'], ""));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(shown.as_deref(), Some(label));
+        }
+        let create = Request {
+            action: Action::Create,
+            ..request
+        };
+        assert_eq!(
+            confirm_natively_in(&create, &languages, |_| panic!("not asked")),
+            Err(PresenceError::Unnamed)
+        );
+        // A test root asks nobody, and shows no dialog.
+        assert_eq!(
+            super::confirm(Class::File, &request, &|_| panic!("no dialog")),
+            Ok(())
+        );
+        assert_eq!(
+            super::confirm(Class::OsUnbound, &request, &|_| false),
+            Err(PresenceError::Cancelled)
+        );
+        assert_eq!(
+            super::confirm(Class::OsUnbound, &request, &|_| true),
+            Ok(())
+        );
     }
 
     /// The app's seven languages, each with every phrase and its places.

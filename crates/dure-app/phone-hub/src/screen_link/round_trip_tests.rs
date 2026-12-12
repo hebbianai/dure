@@ -5,6 +5,7 @@
 use super::ScreenKind;
 use super::hub::{HubLink, Published};
 use super::screen::{self, Answers, Attachment, Dial};
+use crate::alerts::AlertRules;
 use crate::layout::SidebarLayout;
 use crate::roundtrip::RoundTrip;
 use crate::start_agent::LaunchOfferState;
@@ -33,6 +34,7 @@ struct Nothing;
 impl Published for Nothing {
     fn layout(&self, _: SidebarLayout) {}
     fn launch_offer(&self, _: HubLaunchOffer) {}
+    fn alert_rules(&self, _: AlertRules) {}
     fn screen_left(&self) {}
 }
 

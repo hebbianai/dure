@@ -6,7 +6,7 @@ use super::super::keys::KeysError;
 use super::super::keystore::KeystoreError;
 use super::super::record::RecordError;
 use super::super::test_host::{
-    client, opens, page, refused, revoked, Organization, TestHost, THEO,
+    client, opens, page, refused, revoked, Organization, TestHost, OWNER, THEO,
 };
 use super::*;
 use std::sync::{Arc, Mutex};
@@ -396,7 +396,7 @@ fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
     let listed: String = build.split_whitespace().collect();
     assert!(listed.contains(
-        r#".commands(&["workspaces","query","command","unsent","try_all_again","reset_memory","told","watch","watch_stop","hello",])"#
+        r#".commands(&["workspaces","query","command","unsent","try_all_again","try_again","reset_memory","take_down","people","told","watch","watch_stop","hello","invite","invites","cancel_invite","waiting","admit","refuse","read_link","join","joins","confirm_match","cancel_join","dismiss_join","remove_member","leave",])"#
     ));
 
     let team: serde_json::Value =
@@ -530,6 +530,44 @@ fn device(organization: &Organization, host: &TestHost) -> Device {
         client: client(&organization.member, host),
         organizations: organization.member.organizations.clone(),
     }
+}
+
+/// A window asks who is in as soon as it opens, before this process read
+/// the log: it is read to the host's end then, once, rather than showing
+/// nobody. Then it is not asked again.
+#[test]
+fn who_is_in_is_read_from_the_log_the_first_time_a_window_asks() {
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    let device = device(&organization, &host);
+    let kept = &organization.member.kept;
+    let people = people_now(&device, kept).unwrap();
+    let mut principals: Vec<_> = people
+        .iter()
+        .map(|person| (person.principal.as_str(), person.role.as_str()))
+        .collect();
+    principals.sort();
+    assert_eq!(
+        principals,
+        [(OWNER, "organization.owner"), (THEO, "organization.member")]
+    );
+    // Read through: the host, which has nothing more scripted, is not
+    // asked again.
+    assert_eq!(people_now(&device, kept).unwrap(), people);
+}
+
+/// Read then, the log may show the window's person removed: it is told so.
+#[test]
+fn who_is_in_read_the_first_time_may_show_its_person_removed() {
+    let organization = Organization::new();
+    let mut log = organization.log.clone();
+    log.push(organization.next(organization.removal_of(THEO, organization.theo())));
+    let host = TestHost::new(&organization.member.organizations, [opens(1, page(&log))]);
+    let told = people_now(&device(&organization, &host), &organization.member.kept);
+    assert_eq!(told, Err(TeamError::code(REMOVED)));
 }
 
 fn revoked_call(device: &Device, organization: &Organization) -> TeamError {
@@ -804,6 +842,12 @@ fn a_window_reads_conversations_their_messages_and_what_it_may_do_and_nothing_el
             "read": "granted",
             "resource": { "scope": { "in": "organization", "id": "org-harbor" },
                           "kind": "organization", "id": "org-harbor" }
+        })),
+        Ok(true)
+    );
+    assert_eq!(
+        read(json!({
+            "read": "channel_members", "conversation": "general", "after": "prn-mina", "limit": 50
         })),
         Ok(true)
     );
@@ -1124,7 +1168,7 @@ fn a_watch_page_that_could_not_be_checked_is_an_empty_gap_and_the_watch_goes_on(
 /// A team state whose records are in a directory of its own.
 fn state() -> (tempfile::TempDir, TeamState) {
     let home = tempfile::tempdir().unwrap();
-    let state = TeamState::new(Root::At(home.path().to_path_buf()));
+    let state = TeamState::new(Root::At(home.path().to_path_buf()), Arc::new(|_| false));
     (home, state)
 }
 
@@ -1416,14 +1460,208 @@ fn a_watch_page_that_could_not_be_checked_makes_the_next_one_start_a_new_run() {
 }
 
 #[test]
+fn a_window_is_told_why_a_change_it_manages_was_not_made() {
+    use dure_team::identity::{InvalidEntry, NoAuthority};
+    let told = |error| TeamError::from(Failed::from(ClientError::Management(error)));
+    let cancelled = told(NotManaged::Presence(PresenceError::Cancelled));
+    assert_eq!(
+        (cancelled.code, cancelled.because),
+        (NOT_CONFIRMED, Some("cancelled"))
+    );
+    let not_an_owner = told(NotManaged::Log(InvalidEntry::NoAuthority(
+        NoAuthority::NotAnOwner,
+    )));
+    assert_eq!(not_an_owner.code, NOT_AN_OWNER);
+    assert_eq!(told(NotManaged::UnknownAuthor).code, NOT_SIGNED);
+}
+
+#[test]
+fn a_window_is_shown_a_person_by_a_name_it_can_read_or_by_their_handle() {
+    use dure_team::id::{Handle, RoleName};
+    let person = |name: &str| super::super::membership::Person {
+        member: dure_team::identity::Member {
+            principal: PrincipalId::new("prn-mina").unwrap(),
+            person_key: Organization::new().theo(),
+            role: RoleName::new("organization.member").unwrap(),
+            handle: Handle::new("mina").unwrap(),
+            display_name: name.into(),
+        },
+        gone: false,
+    };
+    let shown = serde_json::to_value(TeamPerson::of(person("Mina Park"))).unwrap();
+    assert_eq!(
+        shown,
+        json!({ "principal": "prn-mina", "name": "Mina Park", "handle": "mina", "role": "organization.member" })
+    );
+    // A name that hides what it holds is not shown: the window has the handle.
+    let hidden = TeamPerson::of(person("Mina\u{200b}"));
+    assert_eq!(hidden.name, None);
+}
+
+#[test]
 fn a_window_is_told_whether_the_system_will_ask_the_person() {
     let organization = Organization::new();
-    let shown = TeamWorkspace::of(&organization.member.kept);
+    let shown = TeamWorkspace::of(organization.member.kept.joined());
     // A test root's keys are a plain file: the window's confirm is all.
     assert!(!shown.prompts);
     let told = serde_json::to_value(&shown).unwrap();
     assert_eq!(told["prompts"], json!(false));
+    // Yet it manages: a test root's keys sign as a bound device's would.
+    assert_eq!(told["manages"], json!(true));
     assert_eq!(told["untoldUses"], json!(0));
+}
+
+/// Forgetting here asks the host once more, then the person, by the
+/// workspace's name, and forgets only while this device may: a host that
+/// answers the try, a cancel, and a host that answered while the person was
+/// asked each keep it.
+#[test]
+fn a_workspace_is_forgotten_here_only_while_it_may_be_and_once_confirmed() {
+    use super::super::presence::Action;
+    use super::super::test_host::{answers, failing, following, page};
+    use dure_hub_client::HubClientError;
+    const WEEK: u64 = 7 * 24 * 60 * 60 * 1000;
+    let organization = Organization::new();
+    let (host, client) = following(&organization);
+    let kept = &organization.member.kept;
+    let hub = &HubIdentities {
+        current: Some(kept.joined().host.fingerprint.clone()),
+        retired: Vec::new(),
+    };
+    let still_kept = |device: &Device| {
+        device
+            .organizations
+            .list()
+            .unwrap()
+            .into_iter()
+            .filter_map(Result::ok)
+            .any(|each| each.id() == kept.id())
+    };
+    // Its host has not been silent: nobody, and no host, is asked.
+    let device = Device {
+        client,
+        organizations: organization.member.organizations.clone(),
+    };
+    host.seen();
+    let told = forget_kept(&device, kept, hub, |_, _| panic!("nobody is asked")).unwrap_err();
+    assert_eq!(told.code, NOT_ALLOWED);
+    assert!(host.seen().is_empty());
+    // Silent since a week ago, as the record keeps it, after a restart.
+    let week_ago = || {
+        organization
+            .member
+            .organizations
+            .update_progress(kept, |progress| {
+                progress.silent_since = Some(super::super::now_ms() - WEEK);
+            })
+            .unwrap();
+        super::super::client::quit(&organization.member.organizations);
+        Device {
+            client: super::super::test_host::client(&organization.member, &host),
+            organizations: organization.member.organizations.clone(),
+        }
+    };
+    // The host answers the try: its silence is dropped, nobody is asked.
+    let device = week_ago();
+    host.then(answers(2));
+    let told = forget_kept(&device, kept, hub, |_, _| panic!("nobody is asked")).unwrap_err();
+    assert_eq!(told.code, NOT_ALLOWED);
+    assert_eq!(device.client.silence(kept), Default::default());
+    // Still silent at the try, then cancelled: kept.
+    let device = week_ago();
+    host.then(failing(HubClientError::Silent));
+    let told = forget_kept(&device, kept, hub, |_, request| {
+        assert!(matches!(request.action, Action::Forget));
+        assert_eq!(request.workspace, "Harbor");
+        Err(PresenceError::Cancelled)
+    })
+    .unwrap_err();
+    assert_eq!(
+        (told.code, told.because),
+        (NOT_CONFIRMED, Some("cancelled"))
+    );
+    assert!(still_kept(&device));
+    // The host answers while the person is asked: kept.
+    host.then(failing(HubClientError::Silent));
+    let told = forget_kept(&device, kept, hub, |_, _| {
+        host.then(super::super::test_host::opens(3, page(&[])));
+        device.client.follow(kept).unwrap();
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(told.code, NOT_ALLOWED);
+    assert!(still_kept(&device));
+    // Silent at the try, and confirmed: forgotten, with nothing sent (the
+    // try went no further than the host's silence).
+    let device = week_ago();
+    host.then(failing(HubClientError::Silent));
+    host.seen();
+    forget_kept(&device, kept, hub, |_, _| Ok(())).unwrap();
+    assert!(!still_kept(&device));
+    assert!(host.seen().is_empty());
+}
+
+/// A workspace this device founded at another channel's hub identity, read
+/// from this home, is never this computer's to forget: it is neither
+/// offered nor forgotten, and nobody is asked. One founded at an identity
+/// this home set aside is offered at once.
+#[test]
+fn a_founding_at_another_channel_s_hub_is_neither_offered_nor_forgotten_here() {
+    let organization = Organization::new();
+    let (_host, client) = super::super::test_host::following(&organization);
+    let device = Device {
+        client,
+        organizations: organization.member.organizations.clone(),
+    };
+    let mut founded = organization.member.kept.joined().clone();
+    founded.organization = OrgId::new("org-dock").unwrap();
+    founded.root_key = founded.person_key;
+    let other_channel = format!("SHA256:{}", "B".repeat(43));
+    founded.host.fingerprint = other_channel.clone();
+    let kept = device.organizations.add(founded).unwrap();
+    let this_hub = HubIdentities {
+        current: Some(format!("SHA256:{}", "C".repeat(43))),
+        retired: vec![format!("SHA256:{}", "D".repeat(43))],
+    };
+    let offered = |hub: &HubIdentities| {
+        forgettable_in(&device, hub)
+            .unwrap()
+            .into_iter()
+            .map(|each| each.organization)
+            .collect::<Vec<_>>()
+    };
+    assert!(offered(&this_hub).is_empty());
+    let told =
+        forget_kept(&device, &kept, &this_hub, |_, _| panic!("nobody is asked")).unwrap_err();
+    assert_eq!(told.code, NOT_ALLOWED);
+    assert!(device
+        .organizations
+        .find(&OrgId::new("org-dock").unwrap())
+        .unwrap()
+        .is_some());
+    // Had this home hosted it before it started over: offered at once.
+    let started_over = HubIdentities {
+        retired: vec![other_channel],
+        ..this_hub
+    };
+    assert_eq!(offered(&started_over), ["org-dock"]);
+}
+
+/// A window names a workspace as the person saw it when they created or
+/// joined it, before any host answers; never by a name it may not show.
+#[test]
+fn a_window_is_told_the_name_the_record_keeps() {
+    let organization = Organization::new();
+    let mut joined = organization.member.kept.joined().clone();
+    let named = joined.name.clone();
+    assert!(!named.is_empty());
+    assert_eq!(TeamWorkspace::of(&joined).name, Some(named));
+    for hidden in ["", "Harbor\u{202e}", "\u{200b}"] {
+        joined.name = hidden.into();
+        let shown = TeamWorkspace::of(&joined);
+        assert_eq!(shown.name, None, "{hidden:?}");
+        assert!(serde_json::to_value(&shown).unwrap().get("name").is_none());
+    }
 }
 
 #[test]
@@ -1456,6 +1694,8 @@ fn a_reset_asks_the_person_only_for_a_memory_that_does_not_hold() {
     std::fs::remove_file(journal).unwrap();
     let told = reset(&device, kept, |_, request| {
         assert!(matches!(request.action, Action::ResetMemory));
+        // The workspace by the name the record keeps.
+        assert_eq!(request.workspace, "Harbor");
         Err(PresenceError::Cancelled)
     })
     .unwrap_err();
@@ -1468,4 +1708,288 @@ fn a_reset_asks_the_person_only_for_a_memory_that_does_not_hold() {
     host.then(opens(3, super::super::test_host::page(&[])));
     reset(&device, kept, |_, _| Ok(())).unwrap();
     assert!(device.client.memory_holds(kept).unwrap());
+}
+
+/// A change the person or the sealed record did not allow reaches a window
+/// by one name per kind: the prompt as a reset's is, an owner's authority as
+/// its own, and the rest as `team_not_allowed` with its reason.
+#[test]
+fn a_change_not_managed_is_told_by_its_reason() {
+    use dure_team::identity::{InvalidEntry, NoAuthority};
+    let told = |why: NotManaged| {
+        let error = TeamError::from(Failed::from(ClientError::Management(why)));
+        (error.code, error.because)
+    };
+    let presence = NotManaged::Presence(PresenceError::Cancelled);
+    assert_eq!(told(presence), (NOT_CONFIRMED, Some("cancelled")));
+    let unbound = NotManaged::Presence(PresenceError::Unbound);
+    assert_eq!(told(unbound), (NOT_CONFIRMED, Some("unavailable")));
+    let not_owner = NotManaged::Log(InvalidEntry::NoAuthority(NoAuthority::NotAnOwner));
+    assert_eq!(told(not_owner), (NOT_AN_OWNER, None));
+    assert_eq!(told(NotManaged::UnknownAuthor), (NOT_SIGNED, None));
+    assert_eq!(
+        told(NotManaged::OtherJoin),
+        (NOT_ALLOWED, Some("another_join"))
+    );
+    let last = NotManaged::Log(InvalidEntry::NoAuthority(NoAuthority::LastOwner));
+    assert_eq!(told(last), (NOT_ALLOWED, Some("invalid_entry.last_owner")));
+}
+
+/// The hub's codes reach the window as why a hosting request was not done,
+/// and one this app does not know as a hub it could not reach.
+#[test]
+fn a_hub_s_failure_reaches_the_window_as_why() {
+    let because = |code: &str| {
+        let error = hosting_failed(code);
+        (error.code, error.because)
+    };
+    assert_eq!(
+        because("team_route_unavailable"),
+        (HOSTING_FAILED, Some("route"))
+    );
+    assert_eq!(because("team_host_full"), (HOSTING_FAILED, Some("full")));
+    assert_eq!(
+        because("phone_hub_home_copied"),
+        (HOSTING_FAILED, Some("copied"))
+    );
+    assert_eq!(
+        because("phone_hub_not_hosted"),
+        (HOSTING_FAILED, Some("not_hosted"))
+    );
+    assert_eq!(
+        because("phone_hub_unsupported"),
+        (HOSTING_FAILED, Some("update"))
+    );
+    assert_eq!(
+        because("team_storage_failed"),
+        (HOSTING_FAILED, Some("storage"))
+    );
+    assert_eq!(
+        because("phone_hub_operation_unknown"),
+        (HOSTING_FAILED, Some("update"))
+    );
+    assert_eq!(because("phone_hub_failed"), (UNREACHABLE, None));
+}
+
+/// A delete is confirmed where no page can answer for it, and named as this
+/// device founded it, or by its id: declined, the window is told so, and
+/// the command goes no further.
+#[test]
+fn a_delete_is_asked_about_by_the_name_this_device_founded_it_under() {
+    use super::super::presence::Action;
+    let organization = Organization::new();
+    let device = Device {
+        client: DeviceClient::new(organization.member.organizations.clone()),
+        organizations: organization.member.organizations.clone(),
+    };
+    // Joined, not founded: its name is not this device's to give.
+    let mut asked = None;
+    let told = confirm_delete_with(&device, organization.id(), |request| {
+        assert!(matches!(request.action, Action::Delete));
+        asked = Some(request.workspace.to_owned());
+        Err(PresenceError::Cancelled)
+    })
+    .unwrap_err();
+    assert_eq!(
+        (told.code, told.because),
+        (NOT_CONFIRMED, Some("cancelled"))
+    );
+    assert_eq!(asked.as_deref(), Some(""));
+    confirm_delete_with(&device, organization.id(), |_| Ok(())).unwrap();
+}
+
+/// Deleting at this computer's hub forgets a record only when this device
+/// founded it there: never one it joined, nor one founded at another hub
+/// (another channel's backend, or this one before it started over).
+#[test]
+fn a_delete_here_forgets_only_what_this_device_founded_at_this_hub() {
+    let organization = Organization::new();
+    let mut joined = organization.member.kept.joined().clone();
+    let this_hub = joined.host.fingerprint.clone();
+    assert!(!founded_at(&joined, Some(&this_hub)));
+    joined.root_key = joined.person_key;
+    assert!(founded_at(&joined, Some(&this_hub)));
+    assert!(!founded_at(&joined, Some("SHA256:another-hub")));
+    assert!(!founded_at(&joined, None));
+}
+
+/// The native confirm puts Cancel first, which every system's dialog makes
+/// its default (Return), and confirms by the confirm button alone.
+#[test]
+fn the_native_confirm_s_default_is_cancel() {
+    let asked = presence::NativeConfirm {
+        message: "Leave “Harbor”?".into(),
+        confirm: "Leave “Harbor”".into(),
+        cancel: "Cancel".into(),
+    };
+    assert_eq!(
+        native_buttons(&asked),
+        [("Cancel", false), ("Leave “Harbor”", true)]
+    );
+}
+
+/// On macOS and Windows, rfd answers each button by its label and closing
+/// by `Cancel`: only the confirm's label confirms.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn the_native_confirm_confirms_by_its_confirm_button_only() {
+    use rfd::MessageDialogResult as Answer;
+    let asked = presence::NativeConfirm {
+        message: "Leave “Harbor”?".into(),
+        confirm: "Leave “Harbor”".into(),
+        cancel: "Cancel".into(),
+    };
+    assert!(native_confirmed(
+        &Answer::Custom(asked.confirm.clone()),
+        &asked
+    ));
+    for answer in [
+        Answer::Custom("Cancel".into()),
+        Answer::Cancel,
+        Answer::Ok,
+        Answer::Yes,
+        Answer::No,
+        Answer::Custom("Leave".into()),
+    ] {
+        assert!(!native_confirmed(&answer, &asked), "{answer:?}");
+    }
+}
+
+/// A window gets a removed message as removed, with nothing of what it
+/// said, its signature or its device.
+#[test]
+fn a_window_gets_a_removed_message_as_removed() {
+    use dure_team::conversation::Message;
+    let message: Message = serde_json::from_value(json!({
+        "id": "msg-6", "conversation": "general", "seq": 6, "author": "prn-zoe",
+        "onBehalfOf": [], "body": "", "mentions": [], "clientId": "c-6",
+        "createdAtMs": 1, "deletedAtMs": 2, "replies": 0, "notDelivered": [],
+        "reactions": [], "attachments": [], "device": "mdev-zoe1",
+    }))
+    .unwrap();
+    // The verdict keeps the device for the memory; the window never sees it.
+    assert!(message.device.is_some());
+    let written = shown_message(super::super::messages::Shown::Removed { message });
+    assert_eq!(written["shownAs"], "removed");
+    assert_eq!(written["body"], "");
+    assert_eq!(written["deletedAtMs"], 2);
+    assert!(written.get("device").is_none() && written.get("signature").is_none());
+}
+
+/// A workspace this device can't manage any more may be forgotten here, and
+/// the window is told why: one founded at another hub identity at once, one
+/// joined only after its host has not answered for a week and was silent
+/// within the hour too, so neither a host briefly down nor a silence from
+/// before the app started invites a wipe.
+#[test]
+fn a_workspace_may_be_forgotten_here_only_once_it_can_t_be_managed() {
+    use super::super::client::Silence;
+    const DAY: u64 = 24 * 60 * 60 * 1000;
+    const MINUTE: u64 = 60 * 1000;
+    let organization = Organization::new();
+    let joined = organization.member.kept.joined().clone();
+    let this_hub = joined.host.fingerprint.clone();
+    let now = 30 * DAY;
+    let identities = |current: Option<&str>, retired: &[&str]| HubIdentities {
+        current: current.map(str::to_owned),
+        retired: retired.iter().map(|each| (*each).to_owned()).collect(),
+    };
+    let here = identities(Some(&this_hub), &[]);
+    let hub = &here;
+    let elsewhere = identities(Some("SHA256:another-hub"), &[]);
+    let unknown = HubIdentities::default();
+    let silent = |since: u64, latest: u64| Silence {
+        since_ms: Some(since),
+        latest_ms: Some(latest),
+    };
+    let lately = now - MINUTE;
+    // Joined, its host answering or silent for less than a week: not yet,
+    // wherever it is hosted.
+    assert_eq!(stranded(&joined, Silence::default(), hub, now), None);
+    assert_eq!(stranded(&joined, Silence::default(), &elsewhere, now), None);
+    assert_eq!(
+        stranded(&joined, silent(now - 6 * DAY, lately), hub, now),
+        None
+    );
+    // Silent for a week and lately: yes, since then.
+    let since_ms = now - 7 * DAY;
+    assert_eq!(
+        stranded(&joined, silent(since_ms, lately), hub, now),
+        Some(Stranded::Silent { since_ms })
+    );
+    // Not silent lately, or not heard in this run: no.
+    assert_eq!(
+        stranded(&joined, silent(since_ms, now - 61 * MINUTE), hub, now),
+        None
+    );
+    let unheard = Silence {
+        since_ms: Some(since_ms),
+        latest_ms: None,
+    };
+    assert_eq!(stranded(&joined, unheard, hub, now), None);
+    // Founded here: never on its own at this hub, where Delete is the way
+    // out, nor where this hub can't say what it is, silent or not.
+    let mut founded = joined.clone();
+    founded.root_key = founded.person_key;
+    let week = silent(since_ms, lately);
+    for at in [hub, &unknown] {
+        assert_eq!(stranded(&founded, Silence::default(), at, now), None);
+        assert_eq!(stranded(&founded, week, at, now), None);
+    }
+    // At once at an identity this home hosted and Start over set aside,
+    // even when its host is also silent.
+    let started_over = identities(Some("SHA256:new-hub"), &["SHA256:older", &this_hub]);
+    assert_eq!(
+        stranded(&founded, Silence::default(), &started_over, now),
+        Some(Stranded::HostedElsewhere)
+    );
+    assert_eq!(
+        stranded(&founded, week, &started_over, now),
+        Some(Stranded::HostedElsewhere)
+    );
+    // Never one this home did not host: another channel's hub identity, or
+    // another device's founding, silent or not.
+    for at in [
+        &elsewhere,
+        &identities(Some("SHA256:new-hub"), &["SHA256:older"]),
+    ] {
+        assert_eq!(stranded(&founded, Silence::default(), at, now), None);
+        assert_eq!(stranded(&founded, week, at, now), None);
+    }
+    // Nor one it says it runs now, whatever else it says.
+    assert_eq!(
+        stranded(
+            &founded,
+            Silence::default(),
+            &identities(Some(&this_hub), &[&this_hub]),
+            now
+        ),
+        None
+    );
+    // Where this hub can't say what it is, a joined one's silence counts.
+    assert_eq!(
+        stranded(&joined, week, &unknown, now),
+        Some(Stranded::Silent { since_ms })
+    );
+    // A silence kept from a time still to come is no week.
+    assert_eq!(stranded(&joined, silent(now + DAY, lately), hub, now), None);
+    // The window reads each by its organization and why.
+    let told = serde_json::to_value([
+        Forgettable {
+            organization: "org-a".into(),
+            why: Stranded::Silent { since_ms },
+        },
+        Forgettable {
+            organization: "org-b".into(),
+            why: Stranded::HostedElsewhere,
+        },
+    ])
+    .unwrap();
+    assert_eq!(
+        told,
+        json!([
+            { "organization": "org-a", "because": "silent", "sinceMs": since_ms },
+            { "organization": "org-b", "because": "hosted_elsewhere" },
+        ])
+    );
 }

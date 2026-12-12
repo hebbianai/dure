@@ -47,6 +47,10 @@ pub struct Greeting {
     /// While its host froze it: read-only (D0 6). Not written otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub frozen: bool,
+    /// While it is frozen, the number of the freeze, which an owner's
+    /// unfreeze answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -122,6 +126,7 @@ impl Host<'_> {
                 id: self.organization.clone(),
                 name: charter.name,
                 frozen: self.facts.frozen(),
+                freeze: self.facts.frozen().then(|| self.facts.freezes()),
             },
             host: self.route.clone(),
             you: You {

@@ -18,16 +18,17 @@ use std::sync::{Arc, Mutex};
 
 use dure_team::host::{Answer, Hello, Query, Refusal};
 use dure_team::identity::{
-    Broken, DeviceCertificate, LogEntry, LogHead, Membership, MembershipLog, PersonRef, PublicKey,
-    Seen, Trust, Use,
+    Broken, DeviceCertificate, Gone, LogEntry, LogHead, Membership, MembershipLog, PersonRef,
+    PublicKey, Seen, Trust, Use,
 };
 use serde_json::Value;
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::keys::OrganizationKeys;
 use super::lock;
+use super::management::SealedState;
 use super::reading::heard;
-use super::record::{Joined, Kept};
+use super::record::{Joined, Kept, Note};
 
 /// The most entries asked for at a time (D0 9.5 bounds the page).
 const PAGE: usize = 50;
@@ -49,6 +50,14 @@ pub(super) struct Followed {
     /// Whether a reading in this process reached the host's end: until one
     /// did, what this log holds may stop at a page that failed.
     read_through: bool,
+}
+
+/// Someone the followed log let in, as the app shows them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Person {
+    pub member: dure_team::identity::Member,
+    /// Gone by the log, or because this app saw them go.
+    pub gone: bool,
 }
 
 /// Why a reading stopped before the host's newest entry.
@@ -219,7 +228,7 @@ impl DeviceClient {
             log: &followed.log,
             keys: &keys,
         };
-        let mut removed = trust.was_removed(&me);
+        let mut removed = trust.was_removed(&me) || self.left_in(kept, &followed.log, &me);
         let mut conflict = false;
         if let Some(proof) = read.proof.as_ref().filter(|_| !removed) {
             let in_log = proof
@@ -241,7 +250,8 @@ impl DeviceClient {
                     log: &theirs,
                     ..trust
                 }
-                .was_removed(&me);
+                .was_removed(&me)
+                    || self.left_in(kept, &theirs, &me);
                 conflict = !removed;
             }
         }
@@ -290,7 +300,8 @@ impl DeviceClient {
                 log: &log,
                 keys: &keys,
             }
-            .was_removed(&me);
+            .was_removed(&me)
+                || self.left_in(kept, &log, &me);
             followed.log = log;
             if removed {
                 let seen = followed.log.seen().clone();
@@ -437,13 +448,6 @@ impl DeviceClient {
     }
 
     /// The certificates of members' devices that came with the log so far.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "messages are checked with them once they carry signatures"
-        )
-    )]
     pub(super) fn devices(&self, kept: &Kept) -> Result<Vec<DeviceCertificate>, Failed> {
         let followed = self.followed(kept)?;
         let devices = lock(&followed).devices.clone();
@@ -474,6 +478,74 @@ impl DeviceClient {
         Ok(Some(followed.log.seen().gone().copied().collect()))
     }
 
+    /// What the app's sealed record of `kept` says, as a change it manages
+    /// is judged by: the organization's name, and the membership log as this
+    /// app followed it, with what it has seen. Only once a reading in this
+    /// process reached the host's end, and with what the record has seen
+    /// now: a rule judged on a log that stopped at a page that failed, or
+    /// that does not know whom another program saw go, could let through
+    /// what it should not. Reading the log again settles both. `then` gets
+    /// a copy of the log as it stood, so the system's prompt it may wait on
+    /// holds up no reading; the host judges the change again on its own log.
+    pub(super) fn with_sealed_state<T>(
+        &self,
+        kept: &Kept,
+        then: impl FnOnce(SealedState<'_>) -> T,
+    ) -> Result<T, Failed> {
+        debug_assert!(!kept.is_joining(), "a join manages nothing");
+        let current = self.current_record(kept)?;
+        let log = self
+            .read_through(kept, &current, MembershipLog::clone)?
+            .ok_or(ClientError::Unsignable)?;
+        Ok(then(SealedState {
+            name: &current.joined().name,
+            log: &log,
+        }))
+    }
+
+    /// Everyone the log this app followed let in, with their names and roles
+    /// as it has them, and whether they are gone: by the log, or because
+    /// this app saw them go. None until a reading in this process reached the
+    /// host's end with what the record has seen now: who is in is never the
+    /// host's word, nor a log that stopped short.
+    pub fn people(&self, kept: &Kept) -> Result<Vec<Person>, Failed> {
+        let current = self.current_record(kept)?;
+        let people = self.read_through(kept, &current, |log| {
+            log.people()
+                .filter(|person| person.came.is_some())
+                .map(|person| Person {
+                    gone: !person.is_in() || log.saw_go(&person.member.person_key),
+                    member: person.member.clone(),
+                })
+                .collect()
+        })?;
+        Ok(people.unwrap_or_default())
+    }
+
+    /// What the record of `kept` holds now.
+    fn current_record(&self, kept: &Kept) -> Result<Kept, Failed> {
+        Ok(self
+            .organizations
+            .current(kept)
+            .map_err(ClientError::from)?)
+    }
+
+    /// `then` over the log this app followed, once a reading in this process
+    /// reached the host's end with what `current`, the record, has seen now;
+    /// nothing before. Reading the log again settles both.
+    fn read_through<T>(
+        &self,
+        kept: &Kept,
+        current: &Kept,
+        then: impl FnOnce(&MembershipLog) -> T,
+    ) -> Result<Option<T>, Failed> {
+        let followed = self.followed(kept)?;
+        let followed = lock(&followed);
+        let current =
+            followed.read_through && current.joined().progress.seen == followed.began_with;
+        Ok(current.then(|| then(&followed.log)))
+    }
+
     /// The log this app follows for `kept`, read with what the record has
     /// seen. Every client over one directory of records shares it.
     pub(super) fn followed(&self, kept: &Kept) -> Result<Arc<Mutex<Followed>>, Failed> {
@@ -481,12 +553,12 @@ impl DeviceClient {
         if let Some(followed) = logs.get(kept.id()) {
             return Ok(Arc::clone(followed));
         }
-        // What the record holds now, not what an older copy of it said.
+        // What the record holds now, not what an older copy of it said: an
+        // organization's, or a join's that reads the log before it is one.
         let current = self
             .organizations
-            .find(&kept.joined().organization)
-            .map_err(ClientError::from)?
-            .ok_or(ClientError::Record(super::record::RecordError::Missing))?;
+            .current(kept)
+            .map_err(ClientError::from)?;
         let joined = current.joined();
         let followed = Arc::new(Mutex::new(Followed {
             log: MembershipLog::read_by(joined.person_key, joined.progress.seen.clone()),
@@ -499,10 +571,54 @@ impl DeviceClient {
         Ok(followed)
     }
 
+    /// Whether `log` shows this person's own leave while this device keeps
+    /// the leave it signed noted: the host took it, and it ends here as a
+    /// removal does. Only then: a leave it once signed and no longer keeps
+    /// is no reason to drop anything (`Trust::was_removed`).
+    fn left_in(&self, kept: &Kept, log: &MembershipLog, me: &PersonRef) -> bool {
+        log.person(&me.principal).is_some_and(|logged| {
+            &logged.member.person() == me && matches!(logged.gone, Some(Gone::Left { .. }))
+        }) && self.organizations.noted(Note::Leaving, kept.id())
+    }
+
+    /// The organization is forgotten on this device at the person's word,
+    /// with nothing sent: as `gone`, and a leave it noted goes too.
+    pub(super) fn forget(&self, kept: &Kept) -> Result<(), Failed> {
+        self.gone(kept)?;
+        let _ = self.organizations.unnote(Note::Leaving, kept.id());
+        Ok(())
+    }
+
+    /// The organization is gone for this device by the person's own doing:
+    /// they left it, or deleted the one this computer hosted. It goes as a
+    /// removal the log shows goes, with what the log this app followed saw.
+    pub(super) fn gone(&self, kept: &Kept) -> Result<(), Failed> {
+        let followed = lock(&self.home.logs).get(kept.id()).cloned();
+        let seen = match followed {
+            Some(followed) => lock(&followed).log.seen().clone(),
+            None => kept.joined().progress.seen.clone(),
+        };
+        self.drop_organization(kept, seen)
+    }
+
     /// The organization is gone for this device. The decision and what the
     /// reading that made it saw are sealed in one write, before anything is
     /// dropped; then the record drops its keys and itself.
     fn drop_organization(&self, kept: &Kept, seen: Seen) -> Result<(), Failed> {
+        // A join that sees itself removed ends, and stays the link's: its
+        // record is kept until the link could open nothing (D0 5.2).
+        if kept.is_joining() {
+            self.organizations
+                .end_joining(
+                    kept.id(),
+                    "removed",
+                    |joining| !matches!(joining.stage, super::join::Stage::Ended { .. }),
+                    |progress| progress.seen = seen,
+                )
+                .map_err(ClientError::from)?;
+            lock(&self.home.logs).remove(kept.id());
+            return Ok(());
+        }
         // What the reading saw is kept beside the decision, unless the
         // record cannot hold it: then the record forgets with what it held.
         // A forgotten record's progress is never read again.
@@ -518,6 +634,7 @@ impl DeviceClient {
         lock(&self.home.conversations).remove(kept.id());
         lock(&self.home.held).remove(kept.id());
         lock(&self.home.pending).remove(kept.id());
+        lock(&self.home.silence).remove(kept.id());
         Ok(())
     }
 }

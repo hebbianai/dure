@@ -9,8 +9,10 @@
 
 use std::collections::HashMap;
 
-use dure_team::conversation::{Conversation, Message, Range};
-use dure_team::host::{Answer, Event, Listed, MessagePage, Query, MAX_PAGE_ITEMS};
+use dure_team::conversation::{check_called, Conversation, Message, Range};
+use dure_team::host::{
+    Answer, ChannelMember, ChannelMembersPage, Event, Listed, MessagePage, Query, MAX_PAGE_ITEMS,
+};
 use dure_team::id::{Action, PrincipalId, ResourceId};
 use dure_team::resource::ResourceRef;
 
@@ -31,6 +33,8 @@ const MAX_CONVERSATIONS: usize = 4096;
 const READ: &str = "conversations.read.v1";
 const THREADS: &str = "threads.v1";
 const SIGNATURES: &str = "signatures.v1";
+/// What the host says who is in a conversation with.
+const MEMBERS: &str = "conversations.members.v1";
 
 /// The conversations the app knows, for each organization by record id.
 pub(super) type Conversations = HashMap<String, Known>;
@@ -136,7 +140,9 @@ impl Change {
 /// The message a verdict shows.
 fn shown_message(shown: &Shown) -> &Message {
     match shown {
-        Shown::Signed { message, .. } | Shown::Agent { message } => message,
+        Shown::Signed { message, .. } | Shown::Agent { message } | Shown::Removed { message } => {
+            message
+        }
     }
 }
 
@@ -158,11 +164,12 @@ pub struct MessagesRead {
 /// The message a thread's replies were checked under.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RootShown {
-    /// Checked as a message of the timeline: a person's signed, or an
-    /// agent's.
+    /// Checked as a message of the timeline: a person's signed, an agent's,
+    /// or one the host says was removed, which names no one.
     Checked(Box<Shown>),
-    /// It does not verify, or is deleted: its replies are its authors', and
-    /// it shows only as whose message it was, and where.
+    /// It does not verify, or the memory does not let it show: its replies
+    /// are their authors', and it shows only as whose message it was, and
+    /// where.
     Unverified { seq: u64, author: PrincipalId },
 }
 
@@ -216,6 +223,46 @@ impl DeviceClient {
                         dropped,
                         conflict,
                     },
+                    key_use: answered.key_use,
+                })
+            }
+            _ => Err(not_an_answer(answered.key_use)),
+        }
+    }
+
+    /// Who is in `conversation`, after `after`, as the host says: at most
+    /// `limit` and a page's worth, each with the roles of their own rows
+    /// there. That is the host's word, which nothing signs (D0 12). One the
+    /// app was not listed is not asked about.
+    pub fn channel_members(
+        &self,
+        kept: &Kept,
+        conversation: &ResourceId,
+        after: Option<PrincipalId>,
+        limit: usize,
+    ) -> Result<Answered<ChannelMembersPage>, Failed> {
+        self.conversation(kept, conversation)?;
+        let query = Query::ChannelMembers {
+            conversation: conversation.clone(),
+            after: after.clone(),
+            limit: most(limit),
+        };
+        let answered = self.query::<Answer>(kept, &[MEMBERS], &query)?;
+        match answered.document {
+            // A page that does not go on from where it was asked is no
+            // answer: a window that pages while `next` is set would ask for
+            // ever, or list someone twice.
+            Answer::ChannelMembers(page) if !goes_on(after.as_ref(), &page) => {
+                Err(not_an_answer(answered.key_use))
+            }
+            Answer::ChannelMembers(ChannelMembersPage { mut members, next }) => {
+                // After a cut, the next page starts after the last one kept.
+                let next = match cut(&mut members, limit, Keep::Oldest) {
+                    0 => next,
+                    _ => members.last().map(|member| member.principal.clone()),
+                };
+                Ok(Answered {
+                    document: ChannelMembersPage { members, next },
                     key_use: answered.key_use,
                 })
             }
@@ -709,9 +756,9 @@ impl DeviceClient {
         lock(&self.home.conversations).get_mut(kept.id())?.get(id)
     }
 
-    /// Keeps what makes the place of each of `listed`. One this app holds
-    /// as another place is a fault: it keeps what it held. Says which ids
-    /// those were.
+    /// Keeps what makes the place of each of `listed`, and the name the host
+    /// lists it by now. One this app holds as another place is a fault: it
+    /// keeps what it held. Says which ids those were.
     pub(super) fn keep_conversations<'c>(
         &self,
         kept: &Kept,
@@ -733,14 +780,18 @@ impl DeviceClient {
             let now = known.tick();
             if let Some((held, used)) = known.places.get_mut(&conversation.id) {
                 *used = now;
-                if !same_place(held, conversation) {
+                if same_place(held, conversation) {
+                    held.name = listed_name(conversation);
+                    // What retention took only grows: below it, a thread's
+                    // first message left empty is its mark, not a take-down.
+                    held.purged_through = held.purged_through.max(conversation.purged_through);
+                } else {
                     conflicting.push(conversation.id.clone());
                 }
                 continue;
             }
-            // Only what makes its place: a name can be as long as a page.
             let conversation = Conversation {
-                name: None,
+                name: listed_name(conversation),
                 ..conversation.clone()
             };
             if known.len() >= MAX_CONVERSATIONS {
@@ -759,6 +810,17 @@ impl DeviceClient {
         }
         Ok(conflicting)
     }
+}
+
+/// The name the host lists `conversation` by, when it is one a person can
+/// read: what an owner's take-down quotes, as the host's word. A host can
+/// make one as long as a page, or one that hides what it holds; the app
+/// keeps neither, and the prompt gives the channel's id instead.
+fn listed_name(conversation: &Conversation) -> Option<String> {
+    conversation
+        .name
+        .clone()
+        .filter(|name| check_called(name).is_ok())
 }
 
 /// Whether two are the same place: kind, visibility and parties.
@@ -857,6 +919,24 @@ pub(super) fn told_too(failed: Failed, said: Use) -> Failed {
         key_use: Some(most_telling(said, failed.key_use)),
         ..failed
     }
+}
+
+/// Whether a page of who is in a conversation goes on from `after`: each
+/// member after the one before and after `after`, and its `next`, when it has
+/// one, past `after` and not before its last member.
+fn goes_on(after: Option<&PrincipalId>, page: &ChannelMembersPage) -> bool {
+    let mut last = after;
+    for ChannelMember { principal, .. } in &page.members {
+        if last.is_some_and(|last| principal <= last) {
+            return false;
+        }
+        last = Some(principal);
+    }
+    page.next.as_ref().is_none_or(|next| {
+        let past = |earlier: Option<&PrincipalId>| earlier.is_none_or(|earlier| next > earlier);
+        let last = page.members.last().map(|member| &member.principal);
+        past(after) && last.is_none_or(|last| next >= last)
+    })
 }
 
 /// An answer of another kind than the one asked for.

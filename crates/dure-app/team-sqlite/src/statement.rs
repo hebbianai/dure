@@ -25,7 +25,11 @@ impl Statement {
         connection: &Connection,
         values: impl Params,
     ) -> Result<usize, StoreError> {
-        Ok(connection.prepare_cached(self.sql)?.execute(values)?)
+        let mut statement = connection.prepare_cached(self.sql)?;
+        let written = statement.execute(values)?;
+        #[cfg(test)]
+        meter::count(&statement);
+        Ok(written)
     }
 
     /// Writes exactly one row. Anything else means the change does not fit
@@ -49,8 +53,13 @@ impl Statement {
         read: impl FnOnce(&Row<'_>) -> Result<T, StoreError>,
     ) -> Result<Option<T>, StoreError> {
         let mut statement = connection.prepare_cached(self.sql)?;
-        let mut rows = statement.query(values)?;
-        rows.next()?.map(read).transpose()
+        let found = {
+            let mut rows = statement.query(values)?;
+            rows.next()?.map(read).transpose()
+        };
+        #[cfg(test)]
+        meter::count(&statement);
+        found
     }
 
     pub(crate) fn many<T>(
@@ -59,10 +68,11 @@ impl Statement {
         values: impl Params,
         read: impl FnMut(&Row<'_>) -> Result<T, StoreError>,
     ) -> Result<Vec<T>, StoreError> {
-        connection
-            .prepare_cached(self.sql)?
-            .query_and_then(values, read)?
-            .collect()
+        let mut statement = connection.prepare_cached(self.sql)?;
+        let found = statement.query_and_then(values, read)?.collect();
+        #[cfg(test)]
+        meter::count(&statement);
+        found
     }
 
     /// The one number a statement gives.
@@ -127,7 +137,9 @@ statements! {
     PINNED = "SELECT id FROM organization WHERE one = 1";
     ORGANIZATION = "SELECT kind, person FROM organization WHERE one = 1";
     FROZEN = "SELECT frozen FROM organization WHERE one = 1";
-    SET_FROZEN = "UPDATE organization SET frozen = ?1 WHERE one = 1";
+    FREEZES = "SELECT freeze FROM organization WHERE one = 1";
+    FREEZE = "UPDATE organization SET frozen = 1, freeze = ?1 WHERE one = 1";
+    UNFREEZE = "UPDATE organization SET frozen = 0 WHERE one = 1";
     FOUND_ORGANIZATION = "INSERT INTO organization (one, id, kind, person) VALUES (1, ?1, ?2, ?3)";
 
     PRINCIPAL = "SELECT kind, standing, owner, expires_at_ms FROM principal WHERE id = ?1";
@@ -355,5 +367,31 @@ impl Statement {
 
     pub(crate) fn name(self) -> &'static str {
         self.name
+    }
+}
+
+/// What the statements run on one thread cost, for a test that holds all a
+/// request reads to a bound: the store serves each request on its own thread.
+#[cfg(test)]
+pub(crate) mod meter {
+    use std::cell::Cell;
+
+    use rusqlite::StatementStatus;
+
+    thread_local! {
+        static STEPS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Adds what `statement` did since it was last counted.
+    pub(super) fn count(statement: &rusqlite::Statement<'_>) {
+        let steps = statement.reset_status(StatementStatus::VmStep);
+        STEPS.with(|total| total.set(total.get() + u64::try_from(steps).unwrap_or(0)));
+    }
+
+    /// What it costs this thread to run `work`, in SQLite's VM steps.
+    pub(crate) fn steps<T>(work: impl FnOnce() -> T) -> (T, u64) {
+        let before = STEPS.with(Cell::get);
+        let done = work();
+        (done, STEPS.with(Cell::get) - before)
     }
 }

@@ -275,7 +275,7 @@ pub(super) fn revision_of(command: &Command) -> u64 {
 
 /// How a refusal bears on a change kept.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Refused {
+pub(super) enum Refused {
     /// It says nothing of the change: busy, limited, frozen, low on disk.
     /// The change stays kept.
     Unjudged,
@@ -285,7 +285,7 @@ enum Refused {
     Judged,
 }
 
-fn bearing(document: &Value) -> Refused {
+pub(super) fn bearing(document: &Value) -> Refused {
     match document.get("refused").and_then(Value::as_str) {
         Some("busy" | "limited" | "frozen" | "disk_low") => Refused::Unjudged,
         Some("revoked") => Refused::Revoked,
@@ -702,6 +702,27 @@ impl DeviceClient {
     /// first. The first with no answer, or a refusal that says nothing of
     /// it, stops the rest: the host is not taking them now. Being no longer
     /// in the workspace stops it with that.
+    /// Sends the change kept unsent to the person's message `client_id`
+    /// again, as it went, and settles it: "Try again" on one message.
+    /// Nothing kept for it: nothing is sent.
+    pub fn try_again(
+        &self,
+        kept: &Kept,
+        client_id: &ClientId,
+    ) -> Result<Option<Answered<Reply>>, Failed> {
+        let joined = kept.joined();
+        let message = Mine {
+            principal: &joined.principal,
+            client_id,
+        };
+        let turn = self.changing(kept, client_id);
+        let _turn = lock(&turn);
+        let Some(now) = self.unsent(kept, &message)? else {
+            return Ok(None);
+        };
+        self.send_again(kept, &message, &now).map(Some)
+    }
+
     pub(super) fn send_all_again(&self, kept: &Kept) -> Result<Again, Failed> {
         let joined = kept.joined();
         let all = self.all_unsent(kept)?;

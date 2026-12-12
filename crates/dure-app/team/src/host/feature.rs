@@ -23,6 +23,7 @@ macro_rules! features {
 features! {
     CONVERSATIONS_READ = "conversations.read.v1",
     CONVERSATIONS_MANAGE = "conversations.manage.v1",
+    CONVERSATIONS_MEMBERS = "conversations.members.v1",
     MESSAGES_POST = "messages.post.v1",
     THREADS = "threads.v1",
     REACTIONS = "reactions.v1",
@@ -58,6 +59,7 @@ pub const FEATURES: &[&str] = &[
     SIGNATURES,
     LIMITS,
     MODERATION,
+    CONVERSATIONS_MEMBERS,
 ];
 
 fn offered<'r>(
@@ -154,7 +156,7 @@ impl Command {
             | Self::SeatAgent { .. }
             | Self::UnseatAgent { .. }
             | Self::Settle { .. } => vec![AGENTS],
-            Self::Seal { .. } | Self::Unfreeze | Self::Unsupported => Vec::new(),
+            Self::Seal { .. } | Self::Unfreeze { .. } | Self::Unsupported => Vec::new(),
         }
     }
 }
@@ -167,6 +169,7 @@ impl Query {
             Self::Conversations { .. } | Self::Timeline { .. } | Self::Granted { .. } => {
                 Some(CONVERSATIONS_READ)
             }
+            Self::ChannelMembers { .. } => Some(CONVERSATIONS_MEMBERS),
             Self::Thread { .. } => Some(THREADS),
             Self::Members { .. } => Some(MEMBERS),
             Self::PendingJoins { .. } => Some(JOIN),

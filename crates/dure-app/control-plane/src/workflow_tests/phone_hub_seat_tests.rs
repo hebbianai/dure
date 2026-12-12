@@ -146,6 +146,62 @@ async fn a_worker_started_from_a_plain_shell_is_managed_by_that_shells_row() {
     );
 }
 
+/// For its phone alerts, a worker started from a plain shell has an agent
+/// for its manager only while a provider runs in that shell, as the desktop
+/// reads it. An Agent chosen as its manager is one whatever the shell runs
+/// (#1246 S3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_shell_manages_its_worker_only_while_a_provider_runs_there() {
+    let (root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    make_fixture_mutation_authority(&mut state);
+    let (receipt, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parent": { "sessionId": "plain-shell", "workspaceId": "shell-workspace" } }),
+    )
+    .await;
+    let worker = receipt.plan.agent_id.clone();
+    // An `hmux` whose probe shows the shell as the test writes it.
+    let shown = root.path().join("shell-probe.json");
+    let hmux = root.path().join("shell-hmux");
+    write_fixture_executable(&hmux, format!("#!/bin/sh\ncat '{}'\n", shown.display()));
+    let hmux = crate::resolve_hmux_toolchain_identity(
+        &hmux,
+        &state.hmux_identity.runtime_executable_path,
+        &state.hmux_identity.discovery_root,
+    )
+    .unwrap();
+    let shell = |runtime: Value| {
+        let probe = json!({
+            "sessionId": "plain-shell",
+            "workspaceId": "shell-workspace",
+            "status": "healthy",
+            "agentRuntimeState": runtime,
+        });
+        fs::write(&shown, json!({ "results": [probe] }).to_string()).unwrap();
+    };
+    let managed = || crate::phone_hub::managed_by_an_agent(&state.store, &hmux, &worker);
+
+    shell(Value::Null);
+    assert!(!managed().await, "a person typed into the shell");
+    shell(json!({ "lifecycle": "running" }));
+    assert!(managed().await, "a provider runs in the shell");
+    shell(json!({ "lifecycle": "exited" }));
+    assert!(!managed().await);
+
+    seed_agent(&state, "agent-lead").await;
+    state
+        .store
+        .put_agent_manager_choices(&[AgentManagerChoiceRecordV1 {
+            schema_version: 1,
+            agent_id: worker.clone(),
+            manager_choice: AgentManagerChoiceV1::Agent(AgentIdV1::new("agent-lead").unwrap()),
+            updated_at_ms: 4,
+        }])
+        .await
+        .unwrap();
+    assert!(managed().await);
+}
+
 /// An agent the app launched lives in a bootstrap project, whose name is the
 /// runtime workspace it was made for, and whose folder is that of the first
 /// agent made there, here a worktree. Each agent's seat is named by the folder

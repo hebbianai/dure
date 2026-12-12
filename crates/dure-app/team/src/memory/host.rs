@@ -45,8 +45,10 @@ pub struct MemoryHost {
     people: BTreeMap<PrincipalId, Person>,
     devices: BTreeMap<DeviceId, Device>,
     charter: Option<Charter>,
-    /// Whether its host froze the organization.
+    /// Whether its host froze the organization, and the number of its newest
+    /// freeze.
     frozen: bool,
+    freezes: u64,
     /// The membership log, each entry with its hash. An entry's number is
     /// its place.
     membership: Vec<(identity::LogEntry, EntryHash)>,
@@ -144,6 +146,7 @@ impl MemoryHost {
             devices: BTreeMap::new(),
             charter: None,
             frozen: false,
+            freezes: 0,
             membership: Vec::new(),
             superseded: Vec::new(),
             invites: BTreeMap::new(),
@@ -444,7 +447,10 @@ impl MemoryHost {
                         .add_organization(self.organization.clone(), charter.facts());
                     self.charter = Some(charter);
                 }
-                Change::Freeze => self.frozen = true,
+                Change::Freeze { number } => {
+                    self.frozen = true;
+                    self.freezes = number;
+                }
                 Change::Unfreeze => self.frozen = false,
                 Change::AddPerson { facts, person } => {
                     self.policy.add_principal(person.id.clone(), facts);
@@ -942,6 +948,10 @@ impl HostFacts for MemoryHost {
 
     fn frozen(&self) -> bool {
         self.frozen
+    }
+
+    fn freezes(&self) -> u64 {
+        self.freezes
     }
 
     fn person_record(&self, id: &PrincipalId) -> Option<Person> {

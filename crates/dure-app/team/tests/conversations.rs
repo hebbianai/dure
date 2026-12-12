@@ -151,6 +151,51 @@ fn a_channel_needs_a_free_name_and_someone_who_may_create_it() {
     assert_eq!(readable(&world, "prn-theo"), [id.as_str(), "general"]);
 }
 
+/// A channel's name shows everything it holds, as a person's does: nothing
+/// that is never drawn, turns the reading direction or draws a blank.
+#[test]
+fn a_channel_is_named_with_what_shows() {
+    let mut world = World::harbor();
+    let create = |name: &str, client: &str| Command::CreateChannel {
+        name: name.to_string(),
+        visibility: Visibility::Open,
+        client_id: ClientId::new(client).expect("valid"),
+    };
+    let written = world.host.written();
+    for (unseen, client) in [
+        ("gen\u{200b}eral", "c-zero-width"),
+        ("gen\u{202e}eral", "c-bidi"),
+        ("gen\u{2066}eral", "c-isolate"),
+        ("\u{3164}", "c-filler"),
+        ("\u{3164} \u{3164}", "c-fillers"),
+        ("\u{2800}", "c-braille"),
+        ("\u{200d}", "c-joiner"),
+        ("\u{200c}\u{fe0f}", "c-joiners"),
+        ("general\u{e0061}", "c-tag"),
+    ] {
+        assert_eq!(
+            world.run("prn-theo", create(unseen, client)),
+            Err(Refusal::InvalidName("invisible_character".into())),
+            "{unseen:?}"
+        );
+    }
+    assert_eq!(world.host.written(), written);
+    // What some scripts and some emoji are written with is drawn with them.
+    for (shown, client) in [
+        ("\u{0645}\u{06cc}\u{200c}\u{0646}\u{0627}", "c-script"),
+        ("ship \u{1f469}\u{200d}\u{1f4bb}", "c-emoji"),
+        ("\u{d68c}\u{c758}", "c-hangul"),
+    ] {
+        assert!(
+            matches!(
+                world.run("prn-theo", create(shown, client)),
+                Ok(Reply::Conversation { .. })
+            ),
+            "{shown:?}"
+        );
+    }
+}
+
 #[test]
 fn asking_for_a_channel_twice_makes_it_once() {
     let mut world = World::harbor();

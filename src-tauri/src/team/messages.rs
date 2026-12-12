@@ -6,9 +6,11 @@
 //! agent posts through its owner's backend, and the host vouches for it. It
 //! is shown as an agent's, never with the mark of a person's signature.
 //! Whatever claims a person's authorship without a signature that holds is
-//! dropped and counted, never shown, also briefly.
+//! dropped and counted, never shown, also briefly; but a channel message the
+//! host left as an owner's take-down leaves one, with nothing of it, is shown
+//! as removed: where it was, naming no one.
 
-use dure_team::conversation::{Conversation, Message, Range};
+use dure_team::conversation::{Conversation, ConversationKind, Message, Range};
 use dure_team::host::{Command, Query, SignedDelete, SignedEdit, SignedPost};
 use dure_team::id::{DeviceId, PrincipalId};
 use dure_team::identity::{
@@ -83,6 +85,43 @@ pub enum Shown {
     Signed { message: Message, author: PersonRef },
     /// An agent's, as the host vouches for it. Nobody signed it.
     Agent { message: Message },
+    /// Removed, as the host says: in its place in a channel, deleted, with
+    /// nothing of it left and no signature, as an owner's take-down leaves a
+    /// message. This is the host's word, unverified: a take-down keeps no
+    /// proof today (an owner's signed `Moderate` served as one is a possible
+    /// later addition), and a host can withhold any message anyway. It names
+    /// no one, shows nothing of what was said, and nothing is done to it: no
+    /// reply is signed under it. An author's own deletion, which they sign,
+    /// is `Signed`. Its author, client id and device stay so that the memory
+    /// can tell which message it says is gone; a window gets no device.
+    Removed { message: Message },
+}
+
+/// Whether `message` is left as the host leaves one an owner took down:
+/// deleted, with no text, mentions, files or signature, in a channel (a
+/// direct conversation has no take-down), and above what retention took
+/// away, whose marks of a thread's first message look the same.
+fn removed(conversation: &Conversation, message: &Message) -> bool {
+    conversation.kind == ConversationKind::Channel
+        && message.seq > conversation.purged_through
+        && message.deleted_at_ms.is_some()
+        && message.body.is_empty()
+        && message.mentions.is_empty()
+        && message.attachments.is_empty()
+        && message.signed.is_none()
+}
+
+/// What a removed message keeps: where it was, when it went, and the name
+/// the memory knows it by (author, device and client id).
+fn removed_form(message: Message) -> Message {
+    Message {
+        on_behalf_of: Vec::new(),
+        edited_at_ms: None,
+        not_delivered: Vec::new(),
+        reactions: Vec::new(),
+        sent_at_ms: None,
+        ..message
+    }
 }
 
 impl DeviceClient {
@@ -293,6 +332,9 @@ impl DeviceClient {
                     author,
                 }),
                 None if agents => Some(Shown::Agent { message }),
+                None if in_place && removed(conversation, &message) => Some(Shown::Removed {
+                    message: removed_form(message),
+                }),
                 None => None,
             });
         }
@@ -311,7 +353,7 @@ pub struct Target {
 
 impl Target {
     /// Whether `message` is the one named.
-    fn names(&self, message: &Message) -> bool {
+    pub(super) fn names(&self, message: &Message) -> bool {
         message.author == self.author && message.client_id == self.client_id
     }
 }
@@ -589,7 +631,11 @@ impl DeviceClient {
                     let checked = self
                         .check_messages(kept, &conversation, vec![root.clone()], None)
                         .map_err(|failed| told(failed, said))?;
-                    if checked.shown.is_empty() {
+                    // One the host says was removed shows nothing to answer.
+                    if !matches!(
+                        checked.shown.first(),
+                        Some(Shown::Signed { .. } | Shown::Agent { .. })
+                    ) {
                         return Err(told(unsignable(), said));
                     }
                 }
@@ -638,6 +684,28 @@ impl DeviceClient {
         root: Option<&Message>,
         seq: u64,
     ) -> Result<Answered<Message>, Failed> {
+        let Answered { document, key_use } = self.shown_at(kept, conversation, root, seq)?;
+        match document {
+            Shown::Signed { message, .. } => Ok(Answered {
+                document: message,
+                key_use,
+            }),
+            Shown::Agent { .. } | Shown::Removed { .. } => Err(Failed {
+                error: ClientError::Unsignable,
+                key_use: Some(key_use),
+            }),
+        }
+    }
+
+    /// Message `seq` of `conversation`, under `root` for a reply, as this
+    /// app checks it now, when it shows.
+    pub(super) fn shown_at(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        root: Option<&Message>,
+        seq: u64,
+    ) -> Result<Answered<Shown>, Failed> {
         let unsignable = |key_use| Failed {
             error: ClientError::Unsignable,
             key_use,
@@ -669,11 +737,11 @@ impl DeviceClient {
             .check_messages(kept, conversation, found, root)
             .map_err(|failed| told_too(failed, key_use))?;
         match checked.shown.into_iter().next() {
-            Some(Shown::Signed { message, .. }) => Ok(Answered {
-                document: message,
+            Some(shown) => Ok(Answered {
+                document: shown,
                 key_use,
             }),
-            _ => Err(unsignable(Some(key_use))),
+            None => Err(unsignable(Some(key_use))),
         }
     }
 
