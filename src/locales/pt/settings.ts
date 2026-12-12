@@ -526,6 +526,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.suppressFocused.desc": "Ignora a notificação quando você já está vendo o painel que a acionou.",
 	"settings.notifications.appIconBadge.title": "Indicador no Dock",
 	"settings.notifications.appIconBadge.desc": "Mostra no ícone do Dure no Dock quantos agentes precisam de atenção, mesmo com as notificações desativadas.",
+	"settings.notifications.appIconBadge.descWithTeam": "Mostra no ícone do Dure no Dock quantos agentes precisam de atenção e suas mensagens diretas e menções não lidas, mesmo com as notificações desativadas.",
 	"settings.providers.capability.resumeById": "Retomar uma conversa",
 	"settings.appearance.scheme.import.readFailedCheckPath": "Não foi possível ler o arquivo — verifique o caminho",
 	"settings.general.minimap.desc": "Exibe uma visão geral em minimapa ao editar arquivos.",

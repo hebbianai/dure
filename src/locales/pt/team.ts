@@ -296,4 +296,5 @@ export const team: Record<string, string> = {
 	"team.alert.summaryTitle": "Novas mensagens",
 	"team.alert.summary": "{count} novas mensagens em {conversations} conversas",
 	"team.alert.summaryCount": "{count} novas mensagens",
+	"team.rail.unread": "{count} não lidas",
 };
