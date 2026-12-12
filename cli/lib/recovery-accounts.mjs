@@ -61,12 +61,11 @@ function readLocalProfileNames({ providerId, accountsRoot }) {
   return names;
 }
 
-/** The registered-accounts request body. The backend's observation of each
- * login is asked only of a backend whose profile declares it, since an older
- * backend refuses the field. */
-function registeredAccountsBody(body, profile) {
-  return profile?.expected?.capabilities?.includes(LOGIN_OBSERVATION_CAPABILITY)
-    ? { ...body, observeLogins: true } : body;
+/** Asks the backend to observe every registered login, which asks the provider
+ * about each. Only a backend whose profile declares it is asked, since an
+ * older backend refuses the field. */
+function everyLogin(profile) {
+  return profile?.expected?.capabilities?.includes(LOGIN_OBSERVATION_CAPABILITY) ? { observeLogins: true } : {};
 }
 
 /** Whether the backend runs on this computer, where its profile directories
@@ -77,7 +76,7 @@ export function onThisComputer(profile) {
 
 /** The backend's observation of each login by credential generation, or
  * null from a backend that served none. */
-function observedLogins(result) {
+export function observedLogins(result) {
   if (!Array.isArray(result?.logins)) return null;
   return new Map(result.logins
     .filter((login) => isDureDomainIdV1(login?.credentialGeneration))
@@ -230,12 +229,14 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
 /** One provider's registered logins on a backend: the backend's `result`
  * and, as summarized above, its `accounts` (null when the result is not a
  * profile list). `observed` says whether the backend served its observation
- * of the logins. */
+ * of the logins; `observation` is the request field that asks for it, empty
+ * for a caller that only needs what the backend recorded. */
 export async function readRegisteredAccounts({ providerId, backend, requestBackend,
+  observation = everyLogin(backend.profile),
   environment = process.env, homeDirectory = homedir() }) {
   const { result } = await requestBackend(backend.profile, {
     operation: "provider_recovery.get", requiredCapabilities: ["account_recovery.v1"],
-    body: registeredAccountsBody({ schemaVersion: 1, providerId }, backend.profile),
+    body: { schemaVersion: 1, providerId, ...observation },
   }, backend.transportOptions);
   return { providerId, result, policy: result?.policy ?? null, observed: observedLogins(result) !== null,
     // A backend that predates the boundary neither reports organizations nor keeps to them.

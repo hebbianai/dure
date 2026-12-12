@@ -10,7 +10,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use dure_app::{ProviderOrganizationKindV1, ProviderOrganizationV1};
+use dure_app::{ProviderOrganizationKindV1, ProviderOrganizationV1, ProviderRecoverySignedOutV1};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
@@ -24,6 +24,8 @@ const CLAUDE_USAGE_CACHE: &str = ".dure/usage/claude-rate-limits";
 const CLAUDE_USAGE_CHECK: &str = "claude-usage-snapshots.json";
 const CODEX_USAGE_CACHE: &str = "codex-usage-snapshots.json";
 const CODEX_NOT_SIGNED_IN: &str = "codex_usage_not_signed_in";
+/// The file in CODEX_HOME that Codex keeps a login in.
+pub(crate) const CODEX_CREDENTIAL_FILE: &str = "auth.json";
 /// Where a Codex login's ID token names its ChatGPT plan.
 const CODEX_PLAN_CLAIM: &str = "/https:~1~1api.openai.com~1auth/chatgpt_plan_type";
 const MAX_USAGE_CACHE_BYTES: u64 = 4 * 1024 * 1024;
@@ -188,12 +190,35 @@ pub(crate) struct RegisteredLoginObservationV1 {
     /// Whether a launch with this login finds it signed in, as recovery
     /// would find it; `None` when unknown.
     pub(crate) signed_in: Option<bool>,
+    /// The latest sign that the login was signed in: a usage reading, which
+    /// only a signed-in login produces, or its credential being written.
+    #[serde(skip)]
+    pub(crate) renewed_at_ms: Option<i64>,
     /// `None` when nothing describes the login's use.
     pub(crate) usage: Option<LoginUsageV1>,
     /// The organization the login signs in to; omitted when unknown, which
     /// recovery treats as another organization than any agent's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) organization: Option<ProviderOrganizationV1>,
+}
+
+impl RegisteredLoginObservationV1 {
+    /// Whether this login was signed in after an Agent reported it signed
+    /// out, so the report no longer describes it.
+    pub(crate) fn supersedes(&self, report: &ProviderRecoverySignedOutV1) -> bool {
+        self.credential_generation == report.profile.credential_generation
+            && self.renewed_at_ms > Some(report.signed_out_at_ms)
+    }
+}
+
+/// The login a provider has stored where a launch looks, as far as this host
+/// can say without reading the secret.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct StoredLoginV1 {
+    /// Whether one is stored; `None` when unknown.
+    pub(crate) present: Option<bool>,
+    /// When it was last written, by a sign-in or a renewed token.
+    pub(crate) written_at_ms: Option<i64>,
 }
 
 /// Whether a model selection (`fable`, `claude-fable-5-2`, `opus[1m]`) runs
@@ -280,9 +305,17 @@ pub(crate) fn observe(
             .map(|cache| codex_check(&cache, location.reference_ids, observed_at_ms))
             .unwrap_or_default();
             let auth = match location.profile_directory {
-                Some(directory) => directory.join("auth.json"),
-                None => location.platform_home.join(".codex/auth.json"),
+                Some(directory) => directory.join(CODEX_CREDENTIAL_FILE),
+                None => location
+                    .platform_home
+                    .join(".codex")
+                    .join(CODEX_CREDENTIAL_FILE),
             };
+            // The check finds a login signed out when this file is missing,
+            // so a file here now is a sign-in since.
+            let signed_in = check
+                .signed_in
+                .filter(|_| !fs::metadata(&auth).is_ok_and(|auth| auth.is_file()));
             let auth = read_json(&auth, MAX_LOGIN_RECORD_BYTES);
             let tokens = auth.as_ref().and_then(|auth| auth.get("tokens"));
             let workspace = tokens.and_then(|tokens| tokens.get("account_id"));
@@ -301,6 +334,7 @@ pub(crate) fn observe(
                         .as_ref()
                         .and_then(|claims| claims.pointer(CODEX_PLAN_CLAIM)),
                 ),
+                signed_in,
                 ..check
             }
         }
@@ -321,6 +355,31 @@ pub(crate) fn claude_auth_status(output: &[u8], observed_at_ms: i64) -> Option<b
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
         .is_some_and(|at| at.timestamp_millis() <= observed_at_ms);
     Some(!expired)
+}
+
+/// When a credential file was last written.
+pub(crate) fn file_written_at_ms(path: &Path) -> Option<i64> {
+    let written = fs::metadata(path).ok()?.modified().ok()?;
+    let since_epoch = written.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since_epoch.as_millis()).ok()
+}
+
+/// When a Keychain item was last written, from the attributes `security
+/// find-generic-password` lists: `"mdat"<timedate>=0x… "20261207151500Z\000"`,
+/// in UTC.
+pub(crate) fn keychain_item_written_at_ms(attributes: &[u8]) -> Option<i64> {
+    let written = String::from_utf8_lossy(attributes)
+        .lines()
+        .find_map(|line| {
+            line.trim_start()
+                .strip_prefix("\"mdat\"<timedate>=")?
+                .split('"')
+                .nth(1)
+                .map(|value| value.trim_end_matches("\\000").to_owned())
+        })?;
+    chrono::NaiveDateTime::parse_from_str(&written, "%Y%m%d%H%M%SZ")
+        .ok()
+        .map(|written| written.and_utc().timestamp_millis())
 }
 
 /// Whether the account listing shows a login signed in, from the login

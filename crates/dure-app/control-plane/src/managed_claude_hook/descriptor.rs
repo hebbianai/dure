@@ -6,6 +6,7 @@ use std::{
     time::Instant,
 };
 
+use dure_app::is_app_channel_name_v1;
 use serde::Deserialize;
 
 const MAX_DESCRIPTOR_BYTES: u64 = 16 * 1024;
@@ -68,14 +69,6 @@ pub(super) fn owned_directory(path: &Path) -> bool {
     })
 }
 
-fn valid_channel(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-}
-
 pub(super) fn candidates(root: &Path, deadline: Instant) -> Vec<PathBuf> {
     let mut candidates = Vec::with_capacity(MAX_CANDIDATES + 1);
     let mut consider = |path: PathBuf| {
@@ -93,7 +86,10 @@ pub(super) fn candidates(root: &Path, deadline: Instant) -> Vec<PathBuf> {
                 if Instant::now() >= deadline {
                     break;
                 }
-                if entry.file_name().to_str().is_some_and(valid_channel)
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(is_app_channel_name_v1)
                     && owned_directory(&entry.path())
                 {
                     consider(entry.path().join("server.json"));
@@ -138,7 +134,7 @@ pub(super) fn read(root: &Path, path: &Path) -> Option<Descriptor> {
         parent.file_name()?.to_str()?
     };
     if descriptor.channel != expected_channel
-        || !valid_channel(&descriptor.channel)
+        || !is_app_channel_name_v1(&descriptor.channel)
         || descriptor.port == 0
         || descriptor.process_id == 0
         || !super::identifier(&descriptor.generation)
