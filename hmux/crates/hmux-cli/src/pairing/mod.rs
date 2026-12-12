@@ -697,7 +697,11 @@ fn complete_pairing<I: AuthorizedKeyInstaller>(
             HostInstallResult::Installed => (true, None),
             HostInstallResult::Failed(error) => (false, Some(error)),
         };
-        let fingerprint = device.hosts[index].host_key_fingerprint.clone();
+        // The phone pins only a server its key was installed on. The record
+        // keeps the pin checked before the key was written, for revoking.
+        let fingerprint = installed
+            .then(|| device.hosts[index].host_key_fingerprint.clone())
+            .flatten();
         answers.push(HostAnswer {
             id: host.id.clone(),
             name: host.name.clone(),

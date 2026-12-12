@@ -39,6 +39,7 @@ mod process;
 #[cfg(unix)]
 mod proxy;
 mod resolve;
+mod trusted;
 #[cfg(not(unix))]
 mod unsupported;
 
@@ -54,6 +55,7 @@ use proxy::PendingProxy;
 #[cfg(unix)]
 pub use proxy::{ProxyStream, RouteProcess};
 pub use resolve::{JumpHost, PrintedConfig};
+pub use trusted::{Untrusted, keys_of_one_machine, trusted_fingerprints, types_of};
 #[cfg(not(unix))]
 use unsupported::PendingProxy;
 #[cfg(not(unix))]

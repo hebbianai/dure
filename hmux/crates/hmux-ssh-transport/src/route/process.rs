@@ -4,7 +4,7 @@
 //! whatever it started (a `Match exec` command, the hops of a jump chain).
 
 use std::io::{self, Read};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -28,7 +28,29 @@ pub(super) fn isolate(command: &mut Command) -> &mut Command {
 
 /// Runs `command` to completion within `limit` and returns its standard
 /// output, or why it gave none.
-pub(super) fn output_within(mut command: Command, limit: Duration) -> Result<String, String> {
+pub(super) fn output_within(command: Command, limit: Duration) -> Result<String, String> {
+    let finished = run_within(command, limit, MAX_OUTPUT_BYTES)?;
+    if finished.status.success() {
+        Ok(finished.stdout)
+    } else {
+        Err(format!("{}: {}", finished.status, finished.stderr))
+    }
+}
+
+/// What a child that ran to completion wrote, each output trimmed.
+pub(super) struct Finished {
+    pub(super) status: ExitStatus,
+    pub(super) stdout: String,
+    pub(super) stderr: String,
+}
+
+/// Runs `command` to completion within `limit`, keeping at most the last
+/// `max_output` bytes of each output, whatever its exit status.
+pub(super) fn run_within(
+    mut command: Command,
+    limit: Duration,
+    max_output: usize,
+) -> Result<Finished, String> {
     isolate(&mut command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -40,11 +62,11 @@ pub(super) fn output_within(mut command: Command, limit: Duration) -> Result<Str
         child
             .stdout
             .take()
-            .and_then(|pipe| read_in_background(pipe, &stdout, MAX_OUTPUT_BYTES)),
+            .and_then(|pipe| read_in_background(pipe, &stdout, max_output)),
         child
             .stderr
             .take()
-            .and_then(|pipe| read_in_background(pipe, &stderr, MAX_OUTPUT_BYTES)),
+            .and_then(|pipe| read_in_background(pipe, &stderr, max_output)),
     ];
     let Some(readers) = readers.into_iter().collect::<Option<Vec<_>>>() else {
         end(&mut child);
@@ -75,11 +97,11 @@ pub(super) fn output_within(mut command: Command, limit: Duration) -> Result<Str
             .trim()
             .to_string()
     };
-    if status.success() {
-        Ok(text(&stdout))
-    } else {
-        Err(format!("{status}: {}", text(&stderr)))
-    }
+    Ok(Finished {
+        status,
+        stdout: text(&stdout),
+        stderr: text(&stderr),
+    })
 }
 
 /// Ends a child that has not been reaped, with everything in its group.

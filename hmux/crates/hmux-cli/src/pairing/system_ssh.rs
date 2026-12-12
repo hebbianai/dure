@@ -9,7 +9,9 @@
 use super::inventory::{HostTarget, InventoryHost, SshInvocation};
 use base64::Engine as _;
 use hmux_client::online_pairing::pairing_time_remaining;
-use hmux_ssh_transport::{PrintedConfig, SavedHost, SshEndpoint, openssh_host_key_algorithms};
+use hmux_ssh_transport::{
+    ConnectCommand, KnownHost, PrintedConfig, SavedHost, SshEndpoint, openssh_host_key_algorithms,
+};
 #[cfg(test)]
 use std::ffi::OsStr;
 use std::io::{self, Read, Write as _};
@@ -103,9 +105,15 @@ impl SystemSsh {
         Ok(stdout)
     }
 
-    /// Refuses a Host whose SSH config alias no longer leads where the Host
-    /// was saved. The phone is given the saved address, so a key installed
-    /// through the alias must land on the machine there and nowhere else.
+    /// Where OpenSSH looks up the key of the server pairing's command
+    /// reaches: the name and the known_hosts files `ssh -G` names for that
+    /// command ([`KnownHost`]). A Host with explicit coordinates is dialled as
+    /// saved, without the SSH config (`-F none`).
+    ///
+    /// A Host reached through an SSH config alias is refused when the alias no
+    /// longer leads where the Host was saved. The phone is given the saved
+    /// address, so a key installed through the alias must land on the machine
+    /// there and nowhere else.
     ///
     /// OpenSSH is asked about the very command [`Self::run_authenticated`]
     /// then runs (`ssh -G` with the same arguments, `-l` included), so `Match`
@@ -113,18 +121,30 @@ impl SystemSsh {
     /// desktop compares its own connections: account, address, port and the
     /// known_hosts name of the machine there ([`PrintedConfig::is_where_saved`]).
     /// A Host saved without a name is checked under its address's name, as
-    /// the desktop checks it. A Host with explicit coordinates is dialled as
-    /// saved, without the SSH config.
+    /// the desktop checks it.
     pub(crate) fn require_saved_destination(
         &self,
         host: &InventoryHost,
         remote_arguments: &[&str],
         deadline: Option<Instant>,
-    ) -> Result<(), String> {
-        let HostTarget::Remote(SshInvocation::ConfigAlias(alias)) = &host.target else {
-            return Ok(());
-        };
+    ) -> Result<KnownHost, String> {
         let deadline = self.bounded(deadline);
+        let endpoint = SshEndpoint {
+            host: host.host.clone(),
+            port: host.port,
+        };
+        let alias = match &host.target {
+            HostTarget::Remote(SshInvocation::ConfigAlias(alias)) => alias,
+            HostTarget::Remote(SshInvocation::Explicit) => {
+                let printed = self.print_config(host, remote_arguments, &[], deadline)?;
+                let connect =
+                    ConnectCommand::to_address(&endpoint, &host.user).without_ssh_config();
+                return Ok(printed.known_host(connect));
+            }
+            HostTarget::ThisLaptop => {
+                return Err("system ssh cannot target this laptop's in-process row".into());
+            }
+        };
         let mut printed = self.print_config(host, remote_arguments, &[], deadline)?;
         if printed.canonicalizes() {
             let options = ["-o", "CanonicalizeHostname=no"];
@@ -135,10 +155,6 @@ impl SystemSsh {
                 deadline,
             )?);
         }
-        let endpoint = SshEndpoint {
-            host: host.host.clone(),
-            port: host.port,
-        };
         let saved = SavedHost {
             endpoint: &endpoint,
             user: &host.user,
@@ -146,8 +162,9 @@ impl SystemSsh {
             // Pairing logs in with `BatchMode`, never with a password.
             sends_password: false,
         };
+        let known_host = printed.known_host(ConnectCommand::to_alias(alias).as_user(&host.user));
         if printed.is_where_saved(saved) {
-            return Ok(());
+            return Ok(known_host);
         }
         // OpenSSH writes an address literal in its standard form
         // (`2001:db8::5`, `127.0.0.1`), and a Host imported before the app
@@ -165,7 +182,7 @@ impl SystemSsh {
             .as_ref()
             .map(|endpoint| SavedHost { endpoint, ..saved });
         if as_written.is_some_and(|as_written| printed.is_where_saved(as_written)) {
-            return Ok(());
+            return Ok(known_host);
         }
         Err(refusal(alias, &printed, saved, as_written))
     }

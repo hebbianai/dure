@@ -35,6 +35,7 @@
 use super::authorized_keys::{AppliedChange, AuthorizedKeysFile};
 use super::inventory::{HostTarget, InventoryHost};
 use super::system_ssh::SystemSsh;
+use hmux_ssh_transport::{KnownHost, trusted_fingerprints};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -170,11 +171,21 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
         let remote_arguments = [self.remote_hmux.as_str(), "pair", "apply-authorized-key"];
         // The phone is given the saved address, so the key goes there or
         // nowhere. Revoking needs no such check: the recorded pin fences it.
-        self.ssh
+        let known_host = self
+            .ssh
             .require_saved_destination(host, &remote_arguments, deadline)?;
+        let trusted = trusted_keys(&known_host)?;
         let stdout =
             self.ssh
                 .run_authenticated(host, &remote_arguments, &request, deadline, |pin| {
+                    if !trusted.iter().any(|key| key == pin.as_str()) {
+                        return Err(format!(
+                            "ssh reported the key {} for {}, which is not one known_hosts holds \
+                             for it. Nothing was installed",
+                            pin.as_str(),
+                            known_host.entry
+                        ));
+                    }
                     before_mutation(pin.as_str())
                 })?;
         parse_receipt(&stdout, host).map(|receipt| receipt.installed)
@@ -254,6 +265,18 @@ fn first_line(text: &str) -> String {
     } else {
         line.to_string()
     }
+}
+
+/// The keys OpenSSH accepts for the server pairing reaches without asking:
+/// those known_hosts holds under its name. The pin recorded for it, and given
+/// to the phone, is one of them.
+fn trusted_keys(known_host: &KnownHost) -> Result<Vec<String>, String> {
+    trusted_fingerprints(known_host).map_err(|untrusted| {
+        format!(
+            "{}. Nothing was installed",
+            untrusted.reason(&known_host.entry, known_host)
+        )
+    })
 }
 
 #[cfg(test)]

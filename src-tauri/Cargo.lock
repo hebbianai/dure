@@ -2696,6 +2696,7 @@ dependencies = [
 name = "hmux-ssh-transport"
 version = "0.2.116"
 dependencies = [
+ "base64 0.23.1",
  "hmux-client",
  "hmux-runtime-contract",
  "hmux-session-protocol",
@@ -2703,6 +2704,7 @@ dependencies = [
  "russh",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
 ]

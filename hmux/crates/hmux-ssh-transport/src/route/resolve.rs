@@ -154,6 +154,7 @@ pub struct PrintedConfig {
     known_as: String,
     canonicalizes: bool,
     proxied: bool,
+    resolution: Resolution,
 }
 
 impl PrintedConfig {
@@ -162,14 +163,22 @@ impl PrintedConfig {
         let resolution = read(output)?;
         Ok(Self {
             known_as: entry_of(&resolution),
-            user: resolution.user,
+            user: resolution.user.clone(),
             configured: SshEndpoint {
-                host: resolution.host_name,
+                host: resolution.host_name.clone(),
                 port: resolution.port,
             },
             canonicalizes: resolution.canonicalizes,
             proxied: resolution.proxy.is_some(),
+            resolution,
         })
+    }
+
+    /// Where OpenSSH looks up the key of the machine this command reaches,
+    /// with `connect` for the command a person trusts a new key with.
+    #[must_use]
+    pub fn known_host(&self, connect: ConnectCommand) -> KnownHost {
+        KnownHost::new(&self.resolution, connect)
     }
 
     /// Whether a search list may have completed the host name. The name the

@@ -90,12 +90,14 @@ pub struct ConnectCommand {
 
 impl ConnectCommand {
     /// `ssh` to a config alias, which names its own account and port.
-    pub(super) fn to_alias(alias: &str) -> Self {
+    #[must_use]
+    pub fn to_alias(alias: &str) -> Self {
         Self::to(alias, None, None)
     }
 
     /// `ssh` to the account `user` at an address.
-    pub(super) fn to_address(endpoint: &SshEndpoint, user: &str) -> Self {
+    #[must_use]
+    pub fn to_address(endpoint: &SshEndpoint, user: &str) -> Self {
         let port = (endpoint.port != 22).then(|| endpoint.port.to_string());
         Self::to(&endpoint.host, port.as_deref(), Some(user))
     }
@@ -114,6 +116,24 @@ impl ConnectCommand {
             options,
             destination: destination.to_string(),
         }
+    }
+
+    /// The same command logging in as `user`, as a caller that names the
+    /// account itself does.
+    #[must_use]
+    pub fn as_user(mut self, user: &str) -> Self {
+        if !user.is_empty() {
+            self.options.extend(["-l".into(), user.into()]);
+        }
+        self
+    }
+
+    /// The same command without the SSH config, for a caller that dials the
+    /// address it was given and nothing the config adds.
+    #[must_use]
+    pub fn without_ssh_config(mut self) -> Self {
+        self.options.splice(0..0, ["-F".into(), "none".into()]);
+        self
     }
 
     /// The same command through the jump hosts `hops`, for a hop behind them.

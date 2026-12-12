@@ -129,8 +129,21 @@ impl Fixture {
                  "user":"kattpish","auth":"auto"}]}"#,
         )
         .unwrap();
+        // The remote's key, trusted under both names, as `ssh -G` names the
+        // file for the stub.
+        let remote_key = sample_public_key(REMOTE_WIRE_PUBLIC_KEY_SEED);
+        let remote_key = remote_key.rsplit_once(' ').unwrap().0;
+        std::fs::write(
+            fixture.known_hosts(),
+            format!("build.example {remote_key}\nunreachable.example {remote_key}\n"),
+        )
+        .unwrap();
         fixture.write_ssh_stub();
         fixture
+    }
+
+    fn known_hosts(&self) -> PathBuf {
+        self.path("known_hosts")
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -171,7 +184,8 @@ impl Fixture {
 
     /// Stands in for `ssh`: reachable for `build.example`, timed out for
     /// `unreachable.example`, and it prints a login banner first so the receipt
-    /// parser is exercised the way a real login shell exercises it.
+    /// parser is exercised the way a real login shell exercises it. Asked with
+    /// `-G`, it names the fixture's known_hosts file.
     fn write_ssh_stub(&self) {
         let stub = self.path("ssh-stub.sh");
         std::fs::write(
@@ -196,6 +210,11 @@ for argument in "$@"; do
   esac
   previous="$argument"
 done
+if [ "$1" = "-G" ]; then
+  printf 'user %s\nhostname %s\nport 22\nuserknownhostsfile %s\nglobalknownhostsfile none\n' \
+    "${destination%@*}" "${destination#*@}" "$FAKE_KNOWN_HOSTS"
+  exit 0
+fi
 if [ -n "$FAKE_EXPECT_IDENTITY_FILE" ] && [ "$mode" = "remove-authorized-key" ] && [ "$identity_file" != "$FAKE_EXPECT_IDENTITY_FILE" ]; then
   echo "Load key $identity_file: Operation not permitted" >&2
   exit 255
@@ -227,6 +246,7 @@ exec "$HMUX_UNDER_TEST" pair "$mode"
             .env("HMUX_PAIRING_DEVICES", self.devices())
             .env("HMUX_PAIRING_SSH", self.path("ssh-stub.sh"))
             .env("FAKE_REMOTE_HOME", self.remote_home())
+            .env("FAKE_KNOWN_HOSTS", self.known_hosts())
             .env(
                 "FAKE_REMOTE_HOST_KEY_FINGERPRINT",
                 self.remote_wire_fingerprint(),
@@ -540,6 +560,61 @@ fn a_stand_in_phone_pairs_once_and_the_window_then_stops_accepting() {
     assert!(
         TcpStream::connect((address.as_str(), port)).is_err(),
         "a spent pairing window must stop accepting"
+    );
+}
+
+#[test]
+fn a_server_whose_key_known_hosts_does_not_hold_is_not_paired() {
+    let fixture = Fixture::new();
+    // known_hosts holds another key for both names than the one ssh reports.
+    let other_key = sample_public_key(REMOTE_WIRE_PUBLIC_KEY_SEED + 1);
+    let other_key = other_key.rsplit_once(' ').unwrap().0;
+    std::fs::write(
+        fixture.known_hosts(),
+        format!("build.example {other_key}\nunreachable.example {other_key}\n"),
+    )
+    .unwrap();
+
+    let pairing = fixture.start_pairing();
+    let answer = pairing.request(&pairing.signed_request("kattpish phone", &sample_public_key(1)));
+    assert_eq!(answer["status"], "paired", "{answer}");
+    let build = answer["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|host| host["id"] == "build")
+        .unwrap();
+    assert_eq!(build["installed"], false, "{answer}");
+    assert_eq!(
+        build["host_key_fingerprint"],
+        serde_json::Value::Null,
+        "{answer}"
+    );
+    let failure = build["failure"].as_str().unwrap();
+    assert!(
+        failure.contains(&format!(
+            "ssh reported the key {} for build.example, which is not one known_hosts holds for it",
+            fixture.remote_wire_fingerprint()
+        )),
+        "{failure}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&read(&fixture.remote_authorized_keys()))
+            .contains("hmux-pairing:"),
+        "nothing is installed on that server"
+    );
+    let registry: serde_json::Value = serde_json::from_slice(&read(&fixture.devices())).unwrap();
+    let recorded = registry["devices"][0]["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|host| host["id"] == "build")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        recorded["host_key_fingerprint"],
+        serde_json::Value::Null,
+        "{registry}"
     );
 }
 

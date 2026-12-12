@@ -90,7 +90,8 @@ pub use managed_broker::{
 };
 pub use route::{
     ConnectCommand, Destination, JumpHost, KnownHost, OpenSsh, Place, PrintedConfig, ProxyStream,
-    RouteProcess, SavedHost, SshRoute,
+    RouteProcess, SavedHost, SshRoute, Untrusted, keys_of_one_machine, trusted_fingerprints,
+    types_of,
 };
 pub use session::{
     DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,
