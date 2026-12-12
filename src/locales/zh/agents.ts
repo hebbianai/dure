@@ -140,7 +140,7 @@ export const agents: Record<string, string> = {
 	"agents.catalog.loadFailed": "无法加载模型。请重新打开此菜单重试。",
 	"agents.catalog.modelNeedsNewerRuntime": "需要 {program} {needed}",
 	"agents.catalog.chatRuntimeVersion": "此 Chat 运行的是 {program} {running}",
-	"agents.chat.allow": "允许",
+	"agents.chat.allow": "允许一次",
 	"agents.chat.allowAlways": "始终允许",
 	"agents.chat.answerPlaceholder": "输入回答",
 	"agents.chat.attachmentRemove": "移除附件",

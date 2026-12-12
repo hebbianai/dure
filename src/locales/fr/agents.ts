@@ -139,7 +139,7 @@ export const agents: Record<string, string> = {
 	"agents.catalog.loadFailed": "Impossible de charger les modèles. Rouvrez ce menu pour réessayer.",
 	"agents.catalog.modelNeedsNewerRuntime": "Nécessite {program} {needed}",
 	"agents.catalog.chatRuntimeVersion": "Ce Chat utilise {program} {running}",
-	"agents.chat.allow": "Autoriser",
+	"agents.chat.allow": "Autoriser une fois",
 	"agents.chat.allowAlways": "Toujours autoriser",
 	"agents.chat.answerPlaceholder": "Saisissez une réponse",
 	"agents.chat.attachmentRemove": "Retirer la pièce jointe",
