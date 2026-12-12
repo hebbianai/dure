@@ -1,0 +1,46 @@
+import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import type { AgentChatSessionSnapshot } from "@/lib/agents/chat/agentChatSessionView";
+import { presentProviderExit } from "@/lib/agents/chat/providerExitPresentation";
+import { t } from "@/lib/i18n";
+
+/** What a Chat pane's status card says about a conversation that lost its
+ * session or its connection, and the one way on while there is one. */
+export interface ChatCardMessage {
+	readonly text: string;
+	readonly action?: {
+		readonly run: "resumeProvider" | "retryConnection";
+		readonly label: string;
+	};
+}
+
+/** Undefined while there is nothing to say. The first connection is nothing to
+ * say: the card's row reads connecting for as long as it takes. */
+export function chatCardMessage(
+	session: Pick<
+		AgentChatSessionSnapshot,
+		"phase" | "page" | "reconnecting" | "providerResume"
+	>,
+): ChatCardMessage | undefined {
+	const exit = currentProviderExit(session);
+	const ended = exit && presentProviderExit(exit, session.providerResume);
+	// Resume reads the conversation again as it goes; that is not another event
+	// until it fails.
+	if (ended?.pending && session.phase !== "error") {
+		return { text: t("terminal.recovery.resuming") };
+	}
+	const reconnecting = session.reconnecting
+		? t("agents.chat.reconnecting")
+		: undefined;
+	if (session.phase === "error") {
+		return {
+			text: reconnecting ?? t("agents.chat.loadFailed"),
+			action: { run: "retryConnection", label: t("common.retry") },
+		};
+	}
+	if (reconnecting) return { text: reconnecting };
+	if (!ended || session.phase !== "ready") return undefined;
+	return {
+		text: ended.outcome?.message ?? t("sessions.recovery.ended"),
+		action: { run: "resumeProvider", label: ended.action },
+	};
+}

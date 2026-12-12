@@ -1081,6 +1081,11 @@
 .dockview-theme-abyss .dv-groupview:has([data-pane-surface="own"]) {
     --dv-group-view-background-color: transparent;
 }
+/* A terminal hidden because it is being replaced (PaneRehostBoundary) takes its
+   surface with it, so the group paints that one for it. */
+.dockview-theme-abyss .dv-groupview:has([data-replaced] [data-pane-surface="own"]) {
+    --dv-group-view-background-color: var(--surface-terminal);
+}
 /* 링은 pane 바깥에 앉는다 — 안쪽 1px을 먹으면 탭 스트립과 터미널 첫 줄을
    덮는다(사용자 지시 2026-08-10). 바깥은 box-shadow가 그린다: 그룹에
    overflow:hidden이 걸려 있어 자식 의사요소를 inset:-1px로 밀면 잘리지만,

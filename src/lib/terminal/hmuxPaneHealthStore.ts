@@ -12,6 +12,10 @@ export interface HmuxPaneHealthPresentation {
 	readonly terminalEpoch: HmuxPaneHealth["terminalEpoch"];
 	readonly receivedSequence: HmuxPaneHealth["receivedSequence"];
 	readonly presentedSequence: HmuxPaneHealth["presentedSequence"];
+	/** Whose word this is: that of a recovery outside the pane's own view, which
+	 * brings its session back right now or gave up; absent where the pane's
+	 * attachment speaks, which reads `recovering` and `error` too. */
+	readonly recovery?: "running" | "failed";
 }
 
 /** A recovery that replaces the pane's session from outside its attachment. */
@@ -37,6 +41,7 @@ const presentationListeners = new Map<string, Set<() => void>>();
 
 function projectPresentation(
 	health: HmuxPaneHealth,
+	recovery: HmuxPaneHealthPresentation["recovery"],
 ): HmuxPaneHealthPresentation {
 	return {
 		state: health.state,
@@ -46,6 +51,7 @@ function projectPresentation(
 			health.state === "live" ? undefined : health.receivedSequence,
 		presentedSequence:
 			health.state === "live" ? undefined : health.presentedSequence,
+		...(recovery && { recovery }),
 	};
 }
 
@@ -102,8 +108,14 @@ function commitHealth(paneHealthId: string, facts: HmuxPaneHealthFacts): void {
 		return;
 	}
 	const previous = paneHealth.get(paneHealthId)?.presentation;
-	const next = projectPresentation(health);
-	const unchanged = previous !== undefined && sameHmuxPaneHealth(previous, next);
+	const next = projectPresentation(
+		health,
+		facts.recovery && (facts.recovery.running ? "running" : "failed"),
+	);
+	const unchanged =
+		previous !== undefined &&
+		previous.recovery === next.recovery &&
+		sameHmuxPaneHealth(previous, next);
 	paneHealth.set(paneHealthId, {
 		...facts,
 		presentation: unchanged ? previous : next,
@@ -112,8 +124,10 @@ function commitHealth(paneHealthId: string, facts: HmuxPaneHealthFacts): void {
 }
 
 /** Reduce one exact observation of the pane's own attachment. A frame proves
- * the pane shows a session, so it ends any recovery's word on it; every other
- * observation waits behind a recovery that still runs. */
+ * the pane shows a session, so it ends any recovery's word on it. Every other
+ * observation waits behind a recovery that still runs, and an attachment that
+ * only goes on retrying the lost session has nothing newer to say than a
+ * recovery that gave up. */
 export function publishHmuxPaneHealthObservation(
 	paneHealthId: string,
 	observation: HmuxPaneHealthObservation,
@@ -128,8 +142,13 @@ export function publishHmuxPaneHealthObservation(
 	const attachment = sameHmuxPaneHealth(previous?.attachment, observed)
 		? previous?.attachment
 		: observed;
-	const recovery =
-		observation.kind === "connection" ? runningRecovery(previous) : undefined;
+	const retries =
+		observation.kind === "connection" && observation.state === "recovering";
+	const recovery = retries
+		? previous?.recovery
+		: observation.kind === "connection"
+			? runningRecovery(previous)
+			: undefined;
 	if (
 		attachment === previous?.attachment &&
 		recovery === previous?.recovery

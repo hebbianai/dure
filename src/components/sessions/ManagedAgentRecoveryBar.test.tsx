@@ -13,6 +13,7 @@ import {
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentExitedSessionSurface } from "@/components/agents/AgentExitedSessionSurface";
+import { useManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
 import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
@@ -97,9 +98,14 @@ function RecoverySurfaceHarness() {
 	const activity = useStore(
 		(state) => state.agentActivity[agent.id] ?? "waiting",
 	);
+	const recoveryRequest = useManagedRecoveryRequest(
+		"agent:agent-1",
+		currentAgent?.runtimeBinding,
+	);
 	if (!currentAgent) return null;
 	return (
 		<AgentExitedSessionSurface
+			recoveryRequest={recoveryRequest}
 			agentId={currentAgent.id}
 			panelId="agent:agent-1"
 			binding={currentAgent.runtimeBinding}
@@ -607,9 +613,10 @@ describe("ManagedAgentRecoveryBar", () => {
 			mocks.inspectDisconnectedManagedAgentRecovery,
 		).not.toHaveBeenCalled();
 		expect(onAvailabilityChange).toHaveBeenCalledWith(true, false);
-		expect(container.firstElementChild?.classList.contains("max-h-[50%]")).toBe(
-			true,
-		);
+		// It docks, and leaves the session at least half of the pane.
+		expect(
+			container.querySelector('[data-slot="session-message"]')?.className,
+		).toContain("max-h-[50cqh]");
 	});
 
 	it("leaves a normal exited pane to its terminal actions when inspection is disabled", async () => {

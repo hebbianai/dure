@@ -12,6 +12,11 @@ describe("paneHealthChip", () => {
     expect(paneHealthChip("recovering", "host_restart")).toBe("recovering");
   });
 
+  it("says nothing for the attachment of a session that ended", () => {
+    expect(paneHealthChip("recovering", "structured_terminal_reattach", true)).toBeNull();
+    expect(paneHealthChip("error", "provider exited with status 1", true)).toBeNull();
+  });
+
   it("keeps renderer catch-up out of pane chrome", () => {
     expect(paneHealthChip("recovering", "render_backlog")).toBeNull();
   });

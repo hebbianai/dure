@@ -86,6 +86,10 @@ vi.mock("@/components/terminal/structured/StructuredTerminalView", () => ({
 	},
 }));
 
+import {
+	DockedSessionMessage,
+	SessionRegion,
+} from "@/components/terminal/SessionRegion";
 import { TerminalView } from "@/components/terminal/TerminalView";
 
 const legacyLocalBinding = (sessionId: string) =>
@@ -133,6 +137,44 @@ afterEach(() => {
 });
 
 describe("TerminalView presentation route", () => {
+	it("keeps a terminal's grid box and raises only its text while a message is docked below", () => {
+		const box = vi
+			.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+			.mockReturnValue({ height: 305.6 } as DOMRect);
+		const pane = (message: boolean) => (
+			<SessionRegion>
+				<TerminalView
+					sessionId="lost"
+					kind="pty"
+					binding={hmuxManagedBinding("lost", "workspace-a")}
+				/>
+				{message && <DockedSessionMessage>ended</DockedSessionMessage>}
+			</SessionRegion>
+		);
+		const view = render(pane(false));
+		const grid = screen.getByTestId("terminal-grid-box");
+		const surface = grid.parentElement as HTMLElement;
+		// The live text and its retained copy share the grid's box.
+		expect(grid.contains(screen.getByTestId("structured-terminal"))).toBe(true);
+		expect(
+			grid.contains(screen.getByTestId("terminal-presentation-snapshot")),
+		).toBe(true);
+		expect(grid.style.minHeight).toBe("");
+
+		view.rerender(pane(true));
+		// To the pixel fraction, and without a scrollbar's lane: either would
+		// change the grid and resize the session.
+		expect(grid.style.minHeight).toBe("305.6px");
+		expect(surface.className).toContain("overflow-clip");
+		expect(surface.style.getPropertyValue("--terminal-raised")).toBe("none");
+
+		view.rerender(pane(false));
+		expect(grid.style.minHeight).toBe("");
+		expect(surface.style.getPropertyValue("--terminal-raised")).toBe("");
+		expect(screen.getByTestId("terminal-grid-box")).toBe(grid);
+		box.mockRestore();
+	});
+
 	it("routes every Hmux binding to the structured surface and legacy bindings to the retirement notice", async () => {
 		const hmuxBindings = [
 			hmuxLocalBinding("observer-session", "workspace-a"),

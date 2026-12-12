@@ -179,7 +179,7 @@ export async function runManagedAttachmentHealthReturn(
 				// No root.render(), remount or refresh action follows publication:
 				// the production Zustand subscription must wake the failed surface.
 				if (retryDirective === "manual_reconnect") {
-					check(!container.textContent?.includes(t("terminal.recovery.body")), "Live session was presented as exited");
+					check(!container.textContent?.includes(t("sessions.recovery.ended")), "Live session was presented as exited");
 					const reconnect = Array.from(container.querySelectorAll("button")).find(
 						(button) => button.textContent === t("terminal.recovery.reconnect"),
 					);

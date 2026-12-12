@@ -41,6 +41,23 @@ describe("managedAgentRecoveryEntry", () => {
 		},
 	);
 
+	it.each([
+		["a Host confirmed dead", "working", { ...transportFailure, hostProcessAlive: false }],
+		["an unreachable Host", "working", transportFailure],
+		["an exit nothing confirmed", "exited", undefined],
+	] as const)("offers nothing while the app brings the session back itself: %s", (_label, activity, metadata) => {
+		const entry = (recovery: "running" | undefined) =>
+			managedAgentRecoveryEntry({
+				hasAgent: true,
+				hasBinding: true,
+				activity,
+				metadata,
+				paneHealth: { state: "recovering", recovery },
+			});
+		expect(entry("running")).toEqual(HIDDEN);
+		expect(entry(undefined).visible).toBe(true);
+	});
+
 	it("keeps a healthy managed pane hidden", () => {
 		expect(
 			managedAgentRecoveryEntry({
