@@ -128,6 +128,12 @@ impl Waiting {
                     .collect();
             }
             ActivityEvent::Changes { changes, removed } => {
+                // The list still waits: it is told as of now.
+                if let Some(listed) = &mut self.listed {
+                    let here = changes.iter().map(|agent| agent.agent_id.clone());
+                    listed.agents.extend(here);
+                    listed.agents.retain(|agent| !removed.contains(agent));
+                }
                 self.agents.extend(
                     changes
                         .into_iter()

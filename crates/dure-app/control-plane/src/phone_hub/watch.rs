@@ -227,19 +227,7 @@ impl AlertWatch {
     fn start(state: &ServiceState, on: bool, now_ms: Clock) -> Self {
         let (told, heard) = mpsc::unbounded_channel();
         let behind = Arc::new(AtomicBool::new(false));
-        let watch = Watch {
-            store: Arc::clone(&state.store),
-            conversations: Arc::clone(&state.agent_conversations),
-            chats: None,
-            untold: Untold::new(),
-            hmux: state.hmux_identity.clone(),
-            now_ms: Arc::clone(&now_ms),
-            alerting: None,
-            pass: WatchPass::default(),
-            signing_out: HashMap::new(),
-            behind: Arc::clone(&behind),
-            nudges: state.phone_hub.nudges(),
-        };
+        let watch = Watch::new(state, Arc::clone(&now_ms), Arc::clone(&behind));
         tokio::spawn(watch.run(heard));
         Self {
             on,
@@ -370,6 +358,22 @@ struct Watch {
 }
 
 impl Watch {
+    fn new(state: &ServiceState, now_ms: Clock, behind: Arc<AtomicBool>) -> Self {
+        Self {
+            store: Arc::clone(&state.store),
+            conversations: Arc::clone(&state.agent_conversations),
+            chats: None,
+            untold: Untold::new(),
+            hmux: state.hmux_identity.clone(),
+            now_ms,
+            alerting: None,
+            pass: WatchPass::default(),
+            signing_out: HashMap::new(),
+            behind,
+            nudges: state.phone_hub.nudges(),
+        }
+    }
+
     async fn run(mut self, mut told: mpsc::UnboundedReceiver<Told>) {
         loop {
             let told = tokio::select! {
@@ -510,6 +514,13 @@ impl Watch {
             alerting.approvals.read(&shown.key, shown.asks.clone());
         }
         let owner = &alerting.owner;
+        // A conversation is heard of once its agent runs. Before that it may
+        // still gain history, and its timeline is no known one yet.
+        if runtime == Runtime::Chat && shown.reading.lifecycle != AgentRuntimeLifecycle::Running {
+            owner.chat_rests(&shown.agent_id);
+            owner.looked(&shown.key);
+            return true;
+        }
         let known = owner.heard(runtime, &shown.key);
         let first = owner.first_look(runtime, &shown.agent_id);
         let (mut due, mut heard) = compare(&shown.reading, known.as_ref(), first);

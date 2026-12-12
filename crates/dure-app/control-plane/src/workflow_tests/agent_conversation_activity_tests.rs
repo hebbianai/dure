@@ -357,3 +357,93 @@ async fn a_chat_agent_whose_runtime_is_changing_is_starting() {
     assert_eq!(snapshot[0].agent_id, agent_id);
     assert_eq!(snapshot[0].lifecycle, ActivityLifecycle::Starting);
 }
+
+fn announces(
+    binding: &AgentInteractionBindingV1,
+    kind: crate::agent_conversation::AgentConversationNotificationKindV1,
+) -> crate::agent_conversation::AgentConversationNotificationV1 {
+    crate::agent_conversation::AgentConversationNotificationV1 {
+        interaction_session_id: binding.interaction_session_id.clone(),
+        timeline_cursor: dure_app::AgentTimelineCursorV1 {
+            epoch: binding.timeline_epoch.clone(),
+            sequence: 1,
+        },
+        kinds: vec![kind],
+    }
+}
+
+/// A conversation that could not be read as it changed may wait on a person
+/// and change no more. It is read again soon, also while another one streams.
+#[tokio::test]
+async fn a_conversation_that_could_not_be_read_is_read_again() {
+    let chat = chat_agent().await;
+    let state = &chat.state;
+    let (sender, receiver) = broadcast::channel(1024);
+    let (mut feed, _) = ActivityFeed::open_with(&state.store, receiver, Duration::ZERO)
+        .await
+        .unwrap();
+    let mut conversation = ChatConversation {
+        binding: chat.binding.clone(),
+        sequence: 0,
+    };
+    let ask = conversation.ask("permission-1", AgentPendingRequestKindV1::Permission);
+    conversation.write_unannounced(state, vec![ask]).await;
+    feed.fail_to_read(&chat.binding.interaction_session_id);
+    let text = announces(
+        &chat.binding,
+        crate::agent_conversation::AgentConversationNotificationKindV1::LiveText,
+    );
+    let streams = tokio::spawn(async move {
+        while sender.send(text.clone()).is_ok() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    let change = tokio::time::timeout(Duration::from_secs(60), feed.next(&state.store))
+        .await
+        .expect("it is read again")
+        .unwrap();
+    streams.abort();
+    let waits = reading(
+        &chat.binding,
+        ActivityLifecycle::Running,
+        "waiting",
+        "approval_required",
+        Some("permission-1"),
+        "0",
+    );
+    assert_eq!(
+        change,
+        ActivityEvent::Changes {
+            changes: vec![waits],
+            removed: Vec::new(),
+        }
+    );
+}
+
+/// Streamed text says nothing, and opens no window in which more of it could
+/// fill the channel.
+#[tokio::test]
+async fn streamed_text_is_let_go_as_it_comes() {
+    let chat = chat_agent().await;
+    let (sender, receiver) = broadcast::channel(4);
+    let store = Arc::clone(&chat.state.store);
+    let (mut feed, _) = ActivityFeed::open_with(&store, receiver, Duration::from_secs(1))
+        .await
+        .unwrap();
+    // Time stands still while the test yields, so a window would stay open.
+    tokio::time::pause();
+    let reads = tokio::spawn(async move { feed.next(&store).await });
+    for _ in 0..16 {
+        let text = announces(
+            &chat.binding,
+            crate::agent_conversation::AgentConversationNotificationKindV1::LiveText,
+        );
+        sender.send(text).unwrap();
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(sender.len(), 0);
+    }
+    assert!(!reads.is_finished());
+    reads.abort();
+}

@@ -858,6 +858,12 @@ impl AlertOwner {
         self.state().chats_look.pending.is_none()
     }
 
+    /// The watch saw `agent`, which does not run now: there is nothing to hear
+    /// of it, and its first look is over.
+    pub(crate) fn chat_rests(&self, agent: &AgentIdV1) {
+        self.state().chats_look.heard(agent);
+    }
+
     /// `agent` left the chat runtime. Should it come back, it is new there.
     pub(crate) fn chat_left(&self, agent: &AgentIdV1) {
         let mut state = self.state();

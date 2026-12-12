@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, broadcast};
-use tokio::time::Duration;
+use tokio::time::{Duration, Instant};
 
 use crate::agent_conversation::{
     AgentConversationNotificationKindV1, AgentConversationNotificationV1,
@@ -44,6 +44,13 @@ const SNAPSHOT_PAGE: usize = 256;
 const MAX_SNAPSHOT_AGENTS: usize = 4096;
 /// Changes announced within this window are read once.
 const COALESCE: Duration = Duration::from_millis(250);
+/// How long after a conversation could not be read it is read again, when
+/// nothing is announced meanwhile: it may wait on a person, and change no more.
+const READ_AGAIN: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(5)
+};
 
 /// Whether the chat runtime is starting (a runtime change is in progress),
 /// running, or closed.
@@ -96,6 +103,8 @@ pub(crate) struct ActivityFeed {
     sent: BTreeMap<AgentIdV1, AgentActivityV1>,
     /// The last snapshot holds every chat Agent.
     complete: bool,
+    /// The conversations that could not be read as they changed.
+    unread: BTreeSet<AgentInteractionSessionIdV1>,
     coalesce: Duration,
 }
 
@@ -121,6 +130,7 @@ impl ActivityFeed {
             agents: BTreeMap::new(),
             sent: BTreeMap::new(),
             complete: false,
+            unread: BTreeSet::new(),
             coalesce,
         };
         let snapshot = feed.snapshot(store).await?;
@@ -139,6 +149,7 @@ impl ActivityFeed {
     ) -> Result<Vec<AgentActivityV1>, BackendDispatchError> {
         self.agents.clear();
         self.sent.clear();
+        self.unread.clear();
         self.complete = true;
         let mut after = None;
         'pages: loop {
@@ -156,13 +167,16 @@ impl ActivityFeed {
                     binding.agent_id.clone(),
                 );
                 // An Agent that cannot be read now is left out, as if
-                // unobserved, and read again at its next change.
+                // unobserved, and read again soon.
                 match observe(store, &binding.agent_id).await {
                     Ok(Some(activity)) => {
                         self.sent.insert(binding.agent_id.clone(), activity);
                     }
                     Ok(None) => {}
-                    Err(_) => self.complete = false,
+                    Err(_) => {
+                        self.complete = false;
+                        self.unread.insert(binding.interaction_session_id.clone());
+                    }
                 }
             }
             if page.len() < SNAPSHOT_PAGE {
@@ -181,34 +195,51 @@ impl ActivityFeed {
         &mut self,
         store: &SqliteDomainStore,
     ) -> Result<ActivityEvent, BackendDispatchError> {
+        let mut again = Instant::now() + READ_AGAIN;
         loop {
             let mut changed = BTreeSet::new();
             let mut lagged = false;
-            match self.notifications.recv().await {
-                Ok(notification) => absorb(&mut changed, notification),
-                Err(broadcast::error::RecvError::Lagged(_)) => lagged = true,
-                Err(broadcast::error::RecvError::Closed) => {
+            let announced = if self.unread.is_empty() {
+                Some(self.notifications.recv().await)
+            } else {
+                let announced = self.notifications.recv();
+                tokio::time::timeout_at(again, announced).await.ok()
+            };
+            match announced {
+                Some(Ok(notification)) => absorb(&mut changed, notification),
+                Some(Err(broadcast::error::RecvError::Lagged(_))) => lagged = true,
+                Some(Err(broadcast::error::RecvError::Closed)) => {
                     return Err(BackendDispatchError::from("agent_activity_closed"));
                 }
+                None => changed.append(&mut self.unread),
             }
-            if !self.coalesce.is_zero() {
-                tokio::time::sleep(self.coalesce).await;
+            // Streamed text alone says nothing, and is not waited on: a fast
+            // stream would fill the channel meanwhile.
+            if changed.is_empty() && !lagged {
+                continue;
             }
+            let until = Instant::now() + self.coalesce;
             loop {
-                match self.notifications.try_recv() {
-                    Ok(notification) => absorb(&mut changed, notification),
-                    Err(broadcast::error::TryRecvError::Lagged(_)) => lagged = true,
-                    Err(_) => break,
+                match tokio::time::timeout_at(until, self.notifications.recv()).await {
+                    Ok(Ok(notification)) => absorb(&mut changed, notification),
+                    Ok(Err(broadcast::error::RecvError::Lagged(_))) => lagged = true,
+                    Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => break,
                 }
             }
             if lagged {
                 return Ok(ActivityEvent::Snapshot(self.snapshot(store).await?));
             }
+            changed.append(&mut self.unread);
             let mut changes = Vec::new();
             let mut removed = Vec::new();
             for interaction_session_id in changed {
-                let Some(agent_id) = self.agent_of(store, &interaction_session_id).await else {
-                    continue;
+                let agent_id = match self.agent_of(store, &interaction_session_id).await {
+                    Ok(Some(agent_id)) => agent_id,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        self.unread.insert(interaction_session_id);
+                        continue;
+                    }
                 };
                 match observe(store, &agent_id).await {
                     Ok(Some(activity)) => {
@@ -222,13 +253,15 @@ impl ActivityFeed {
                             removed.push(agent_id);
                         }
                     }
-                    // Read again at the next change.
-                    Err(_) => {}
+                    Err(_) => {
+                        self.unread.insert(interaction_session_id);
+                    }
                 }
             }
             if !changes.is_empty() || !removed.is_empty() {
                 return Ok(ActivityEvent::Changes { changes, removed });
             }
+            again = Instant::now() + READ_AGAIN;
         }
     }
 
@@ -236,17 +269,25 @@ impl ActivityFeed {
         &mut self,
         store: &SqliteDomainStore,
         interaction_session_id: &AgentInteractionSessionIdV1,
-    ) -> Option<AgentIdV1> {
+    ) -> Result<Option<AgentIdV1>, dure_app::DomainStoreErrorV1> {
         if let Some(agent_id) = self.agents.get(interaction_session_id) {
-            return Some(agent_id.clone());
+            return Ok(Some(agent_id.clone()));
         }
-        let binding = store
-            .agent_interaction(interaction_session_id)
-            .await
-            .ok()??;
+        let Some(binding) = store.agent_interaction(interaction_session_id).await? else {
+            return Ok(None);
+        };
         self.agents
             .insert(interaction_session_id.clone(), binding.agent_id.clone());
-        Some(binding.agent_id)
+        Ok(Some(binding.agent_id))
+    }
+
+    /// As if the read of this conversation's last change had failed.
+    #[cfg(test)]
+    pub(crate) fn fail_to_read(&mut self, session: &AgentInteractionSessionIdV1) {
+        if let Some(agent_id) = self.agents.get(session) {
+            self.sent.remove(agent_id);
+        }
+        self.unread.insert(session.clone());
     }
 }
 

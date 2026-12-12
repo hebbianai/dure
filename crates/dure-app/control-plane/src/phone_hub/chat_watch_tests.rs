@@ -104,6 +104,23 @@ fn only_the_newest_state_of_an_agent_waits() {
     assert_eq!(taken(&mut waiting), Vec::<String>::new());
 }
 
+/// An agent that joins, or leaves, while the list still waits for the ones
+/// before it: the list is told as of then, so it drops nothing of the new one.
+#[test]
+fn a_waiting_list_follows_who_joins_and_leaves() {
+    let mut waiting = Waiting::default();
+    let snapshot = vec![activity("a", None), activity("b", None)];
+    waiting.add(ActivityEvent::Snapshot(snapshot), true);
+    assert!(matches!(waiting.take(), Some(ChatNews::Shows(_))));
+    let changes = vec![activity("c", Some(("approval_required", "request-1")))];
+    let removed = vec![AgentIdV1::new("a").unwrap()];
+    waiting.add(ActivityEvent::Changes { changes, removed }, true);
+    assert_eq!(
+        taken(&mut waiting),
+        ["a left", "b none", "c approval_required", "listed b+c true"]
+    );
+}
+
 /// After dropped announcements the list is newer than all that waited, also
 /// for an agent it no longer holds.
 #[test]
