@@ -260,6 +260,23 @@ describe("what the person chose, and is not listed yet", () => {
 		expect(heading()).toBe("cove-general");
 	});
 
+	it("moves no one meanwhile, also when another workspace comes to be listed first", async () => {
+		for (const waits of ["a workspace", "a conversation"]) {
+			const { list } = await view(["org-b"]);
+			act(() => {
+				const { selectOrganization, selectConversation } = useChannelsView.getState();
+				if (waits === "a workspace") selectOrganization("org-c");
+				else selectConversation("org-c", conversationKey("org-c", "general"));
+			});
+			fireEvent.change(composer("cove"), { target: { value: "half a thought" } });
+			await list(["org-a", "org-b"], "org-b");
+			expect(heading(), waits).toBe("cove-general");
+			expect(composer("cove").value, waits).toBe("half a thought");
+			cleanup();
+			useChannelsView.setState(useChannelsView.getInitialState(), true);
+		}
+	});
+
 	it("keeps no one from working in the workspace shown, though it is never listed", async () => {
 		await view(["org-a"]);
 		choose("org-b");

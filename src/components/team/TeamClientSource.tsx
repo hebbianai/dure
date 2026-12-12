@@ -58,7 +58,10 @@ export function TeamClientSource({
 		[store],
 	);
 	const state = useSyncExternalStore(subscribe, getState);
-	const organization = useChannelsView((view) => view.organization);
+	// The people are those of the workspace the view shows (`useChannelsSelection`).
+	const organization = useChannelsView((view) =>
+		view.organization !== null && state.workspaces.has(view.organization) ? view.organization : view.shown,
+	);
 	const actions = useMemo(
 		() => (store ? channelsActions(store) : undefined),
 		[store],

@@ -10,9 +10,9 @@ import { settle } from "@/lib/team/teamNotices";
 export function useChannelsSelection() {
 	const { snapshot } = useTeamChannels();
 	const view = useChannelsView();
-	const organization =
-		snapshot.organizations.find((each) => each.id === view.organization) ??
-		snapshot.organizations[0];
+	const find = (id: string | null) => snapshot.organizations.find((each) => each.id === id);
+	// One chosen and still to be listed moves no one from the one on screen.
+	const organization = find(view.organization) ?? find(view.shown) ?? snapshot.organizations[0];
 	const listed = organization ? (snapshot.conversations.get(organization.id) ?? []) : [];
 	const remembered = organization && view.conversations.get(organization.id);
 	const selected =
