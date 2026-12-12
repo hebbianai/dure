@@ -79,8 +79,8 @@ mod tests {
     /// The transfer asks the Keychain reader for the selected profile's
     /// login alone. The reader here is a map of Claude Code's logins by
     /// Keychain service, so the test checks our calls and never reads or
-    /// changes the host's keychains. `login_identity`'s private-keychain
-    /// tests cover the real reader's lookup by service.
+    /// changes the host's keychains. `login_identity`'s tests read the real
+    /// reader from a private keychain.
     #[test]
     fn transfers_only_the_selected_claude_keychain_profile_without_a_credential_file() {
         let temporary = tempfile::tempdir().unwrap();
