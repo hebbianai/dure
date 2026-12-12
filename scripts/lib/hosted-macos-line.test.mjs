@@ -104,24 +104,55 @@ describe("whose turn it is on the hosted macOS runners", () => {
 });
 
 describe("a release", () => {
-  const release = run(10);
+  const release = (...jobs) => ({ run: run(10), jobs });
+  const named = (name, status, overrides) => mac(status, { name, ...overrides });
+  const preflight = named("host-preflight", "completed");
+  const build = (status, overrides) => named("build", status, overrides);
+  const supply = (status, overrides) => named("linux-packages / Hmux for Linux", status, overrides);
+  const decide = (jobs, overrides = {}) => decideTurn(state({ release: release(...jobs), ...overrides }));
 
-  it("goes first until it finishes, also before an urgent pull request", () => {
-    for (const urgent of [false, true]) {
-      expect(decideTurn(state({ release, urgent, frontSince: NOW - 290 * MINUTE }))).toEqual({
-        start: false,
-        run: release,
-        reason: "starts its hosted macOS jobs in stages and has not finished",
-      });
+  it("goes first until its build and its Linux supply have runners, also before an urgent pull request", () => {
+    for (const [jobs, reason] of [
+      // GitHub lists a stage's jobs only once they are queued.
+      [[], "has not queued its builds yet"],
+      [[linux("completed"), named("host-preflight", "queued")], "has hosted macOS jobs waiting for a runner"],
+      [[preflight], "has not queued its builds yet"],
+      [[preflight, build("in_progress")], "has not queued its builds yet"],
+      [[preflight, build("queued"), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
+      [[preflight, build("in_progress"), supply("queued")], "has hosted macOS jobs waiting for a runner"],
+      // An approval the build waits for, with and without its labels.
+      [[preflight, build("waiting"), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
+      [[preflight, build("waiting", { labels: [] }), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
+    ]) {
+      for (const urgent of [false, true]) {
+        expect(decide(jobs, { urgent, frontSince: NOW - 290 * MINUTE })).toEqual({ start: false, run: run(10), reason });
+      }
     }
   });
 
+  it("lets the line go on for the rest of it, which needs no other hosted macOS runner", () => {
+    expect(decide([preflight, build("in_progress"), supply("in_progress")])).toEqual({ start: true, because: "turn" });
+    expect(decide([preflight, build("completed"), supply("completed"), linux("in_progress")]).start).toBe(true);
+    // A release whose checks failed skips both, and one without Linux skips one.
+    const skipped = { conclusion: "skipped", runner_name: null };
+    expect(decide([named("host-preflight", "completed", { conclusion: "failure" }), build("completed", skipped), named("linux-packages", "completed", skipped)]).start).toBe(true);
+    expect(decide([preflight, build("in_progress"), named("linux-packages", "completed", skipped)]).start).toBe(true);
+    // A build on the maintainers' own machine needs no hosted runner.
+    expect(decide([build("queued", { labels: ["self-hosted", "macOS"] }), supply("in_progress")]).start).toBe(true);
+    // The queue and the run before still count then.
+    expect(decide([preflight, build("in_progress"), supply("in_progress")], { main: [entry(6, mac("queued"))] }).run.id).toBe(6);
+  });
+
+  it("gets the line back while a job it runs again waits for a runner", () => {
+    expect(decide([preflight, build("queued"), supply("completed")])).toMatchObject({ start: false, run: run(10) });
+    expect(decide([preflight, build("in_progress"), supply("completed")]).start).toBe(true);
+  });
+
   it("is let go after the longest time a run may stand at the front", () => {
-    // The longest release so far took 4 h 22 min, and GitHub ends the job that
-    // waits after six hours, which would fail the run's checks.
-    expect(FRONT_LIMIT_MS).toBeGreaterThan(262 * MINUTE);
+    // GitHub ends the job that waits after six hours, which would fail the run's
+    // checks.
     expect(FRONT_LIMIT_MS).toBeLessThan(330 * MINUTE);
-    expect(decideTurn(state({ release, frontSince: NOW - FRONT_LIMIT_MS }))).toEqual({ start: true, because: "front" });
+    expect(decide([build("queued")], { frontSince: NOW - FRONT_LIMIT_MS })).toEqual({ start: true, because: "front" });
   });
 });
 
@@ -185,9 +216,10 @@ describe("the rule switched off", () => {
     expect(off({ main: [entry(1, mac("in_progress"))] })).toEqual({ start: true, because: "switched off" });
   });
 
-  it("is five hours for a release, also since the run asked", () => {
-    const release = run(10);
-    expect(off({ release, askedAt: NOW - 299 * MINUTE })).toMatchObject({ start: false, run: release });
+  it("is five hours for a release until it is finished, also since the run asked", () => {
+    const release = { run: run(10), jobs: [mac("in_progress", { name: "build" }), mac("in_progress", { name: "linux-packages / Hmux for Linux" })] };
+    expect(decideTurn(state({ release })).start).toBe(true);
+    expect(off({ release, askedAt: NOW - 299 * MINUTE })).toMatchObject({ start: false, run: run(10) });
     expect(off({ release, askedAt: NOW - 300 * MINUTE })).toEqual({ start: true, because: "switched off" });
   });
 

@@ -15,7 +15,7 @@ import { appendFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { formatDuration, latestRunJobs } from "./lib/ci-queue-wait.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
-import { decideTurn, lastMove } from "./lib/hosted-macos-line.mjs";
+import { decideTurn, lastMove, releaseNeed } from "./lib/hosted-macos-line.mjs";
 import { MERGE_QUEUE_BRANCH_PREFIX } from "./lib/main-merge-queue.mjs";
 import { isReleaseTag } from "./lib/public-release-contract.mjs";
 
@@ -131,24 +131,31 @@ export function readState({ api, repository, workflow, pullRequest, runId, switc
   };
   const withJobs = (run) => ({ run, jobs: latestRunJobs(api, repository, run.id) });
 
-  // Dispatches first: an unfinished release among them decides by itself.
+  // Dispatches first: a release that still has to get its runners decides alone.
   const dispatches = listRuns(`event=workflow_dispatch&per_page=${RUNS_PER_EVENT}`).filter(isPriorityRun);
-  const release = dispatches.find((run) => run.path === RELEASE_WORKFLOW && UNFINISHED_RUN_STATUSES.has(run.status));
-  if (release) return { release };
+  const releases = dispatches.filter((run) => run.path === RELEASE_WORKFLOW && UNFINISHED_RUN_STATUSES.has(run.status));
+  // Releases run one at a time: one behind another asks for nothing until that ends.
+  const unfinished = releases.find((run) => STARTED_RUN_STATUSES.has(run.status)) ?? releases[0];
+  // The rule before yields to a release whatever its jobs do, so it doesn't read them.
+  if (unfinished && switchedOff) return { release: { run: unfinished, jobs: [] } };
+  const release = unfinished ? withJobs(unfinished) : null;
+  if (release && releaseNeed(release)) return { release };
   // The rule before knew no urgent pull requests and no run before.
-  if (!switchedOff && isUrgent({ api, repository, workflow, pullRequest })) return { release: null, urgent: true };
+  if (!switchedOff && isUrgent({ api, repository, workflow, pullRequest })) return { release, urgent: true };
 
   const landings = ["push", "merge_group"].flatMap((event) =>
     listRuns(`event=${event}&per_page=${RUNS_PER_EVENT}`).filter(isPriorityRun),
   );
-  const main = [...dispatches, ...landings].filter((run) => STARTED_RUN_STATUSES.has(run.status)).map(withJobs);
+  const main = [...dispatches, ...landings]
+    .filter((run) => run.path !== RELEASE_WORKFLOW && STARTED_RUN_STATUSES.has(run.status))
+    .map(withJobs);
   if (switchedOff) return { release: null, main };
   // GitHub calls a run "queued" while one of its jobs waits for a runner, and
   // "pending" while it stands in the line.
   const ahead = listRuns("status=queued&per_page=100")
     .filter((run) => !isPriorityRun(run) && String(run.id) !== String(runId))
     .map(withJobs);
-  return { release: null, urgent: false, main, movedAt: lastMove({ runs: [...dispatches, ...landings], main }), ahead };
+  return { release, urgent: false, main, movedAt: lastMove({ runs: [...dispatches, ...landings], main }), ahead };
 }
 
 const describe = ({ run, reason }) =>

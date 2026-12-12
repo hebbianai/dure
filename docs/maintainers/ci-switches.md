@@ -23,9 +23,13 @@ gh label create "ci: macos line off" --repo hebbianai/dure \
 gh label delete "ci: macos line off" --repo hebbianai/dure --yes
 ```
 
+**While a release runs, this can make the wait longer.** The rule before yields to
+a release until that is finished. The line yields only until the release's builds
+have their runners.
+
 The run at the front reads it every two minutes, before anything else, so it also
-works while GitHub answers only in part. Runs that asked more than 90 minutes ago
-then go one after the other, each in about a minute. The others still give `main`
+works while GitHub answers only in part. When no release runs, the runs that asked
+more than 90 minutes ago then go one after the other, each in about a minute. The others still give `main`
 and the merge queue what is left of their 90 minutes. The label only has to exist;
 it is not put on anything. A repository variable can't do this: its value is fixed
 when a job starts, and a workflow's token may not read it again.

@@ -5,7 +5,13 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { FRONT_LIMIT_MS, STALL_LIMIT_MS, TURN_JOB_NAME } from "./lib/hosted-macos-line.mjs";
+import {
+  FRONT_LIMIT_MS,
+  RELEASE_BUILD_JOB,
+  RELEASE_SUPPLY_JOB,
+  STALL_LIMIT_MS,
+  TURN_JOB_NAME,
+} from "./lib/hosted-macos-line.mjs";
 import {
   API_RESERVE,
   isMainOrReleaseWork,
@@ -130,14 +136,36 @@ const read = (github, overrides = {}) =>
   readState({ api: github.api, repository, workflow: PUBLIC_WORKFLOW, pullRequest: "7", runId: "700", ...overrides });
 
 describe("reading what GitHub knows", () => {
-  it("decides from an unfinished release alone, without another request", () => {
+  const building = [mac("in_progress", { name: "build" }), mac("in_progress", { name: "linux-packages / Hmux for Linux" })];
+
+  it("decides from a release alone while that still has to get its runners", () => {
     for (const status of ["pending", "requested", "queued", "waiting", "in_progress"]) {
-      const github = fakeGitHub({ dispatches: [release(1, { status: "completed" }), release(2, { status })] });
-      for (const switchedOff of [false, true]) {
-        expect(read(github, { switchedOff }), status).toEqual({ release: github.state.dispatches[1] });
-      }
-      expect(github.requested).toHaveLength(4);
+      const github = fakeGitHub({ dispatches: [release(1, { status: "completed" }), release(2, { status })], jobs: { 2: [] } });
+      expect(read(github), status).toEqual({ release: { run: github.state.dispatches[1], jobs: [] } });
+      expect(github.requested).toHaveLength(3);
     }
+  });
+
+  it("reads the rest as well once the release has them, or only the release while the rule is off", () => {
+    const github = fakeGitHub({ dispatches: [release(2)], groups: [queued(6)], jobs: { 2: building, 6: [] }, issues: { 7: labelled() } });
+    const state = read(github);
+    expect(state.release).toEqual({ run: release(2), jobs: building });
+    // The release is not one of main's runs: it would hold the line as such.
+    expect(state.main.map((entry) => entry.run.id)).toEqual([6]);
+    github.requested.length = 0;
+    expect(read(github, { switchedOff: true })).toEqual({ release: { run: release(2), jobs: [] } });
+    expect(github.requested.filter((path) => path.includes("/jobs"))).toEqual([]);
+    github.state.issues[7] = labelled(URGENT_LABEL);
+    expect(read(github)).toEqual({ release: state.release, urgent: true });
+  });
+
+  it("doesn't wait for a release that stands behind another", () => {
+    const behind = release(3, { status: "pending" });
+    const github = fakeGitHub({ dispatches: [behind, release(2)], jobs: { 2: building, 3: [] }, issues: { 7: labelled() } });
+    expect(read(github).release.run.id).toBe(2);
+    expect(read(github).main).toEqual([]);
+    const first = fakeGitHub({ dispatches: [behind], jobs: { 3: [] } });
+    expect(read(first)).toEqual({ release: { run: behind, jobs: [] } });
   });
 
   it("reads the label of an open pull request before anything that only others wait for", () => {
@@ -289,11 +317,11 @@ describe("waiting at the front of the line", () => {
   });
 
   it("looks again every two minutes and names whom it waited for", async () => {
-    const { result, logs } = await wait([{ release: release(10) }, held, free]);
+    const { result, logs } = await wait([{ release: { run: release(10), jobs: [] } }, held, free]);
     expect(RECHECK_MS).toBe(2 * MINUTE);
     expect(result).toMatchObject({ because: "turn", waitedMs: 64 * MINUTE });
     expect(logs).toEqual([
-      "Release run 10 (workflow_dispatch on main) starts its hosted macOS jobs in stages and has not finished; checking again in 2m 00s.",
+      "Release run 10 (workflow_dispatch on main) has not queued its builds yet; checking again in 2m 00s.",
       `Public repository run 6 (merge_group on ${queueBranch(6)}) has hosted macOS jobs waiting for a runner; checking again in 2m 00s.`,
     ]);
     expect(turnSummary(result)).toBe(
@@ -304,7 +332,7 @@ describe("waiting at the front of the line", () => {
         "",
         "At the front of the line it waited for:",
         "",
-        `- Release run [10](https://github.com/${repository}/actions/runs/10) (workflow_dispatch on \`main\`) starts its hosted macOS jobs in stages and has not finished`,
+        `- Release run [10](https://github.com/${repository}/actions/runs/10) (workflow_dispatch on \`main\`) has not queued its builds yet`,
         `- Public repository run [6](https://github.com/${repository}/actions/runs/6) (merge_group on \`${queueBranch(6)}\`) has hosted macOS jobs waiting for a runner`,
         "",
       ].join("\n"),
@@ -469,6 +497,50 @@ describe("hosted macOS turn wiring", () => {
   it("finds a skipped turn under the name the public checks give it", () => {
     const turns = Object.values(workflows["public-repository.yml"].jobs).filter((job) => job.uses === TURN);
     expect(turns.map((job) => job.name)).toEqual([TURN_JOB_NAME]);
+  });
+
+  it("gives the release no hosted macOS job after the build and the Linux supply", () => {
+    // Others stop yielding to a release once those two have runners. Every job has
+    // to be one of the kinds below, so a new way to pick a runner fails here.
+    const { jobs } = workflows["release.yml"];
+    const before = (name, seen = new Set()) => {
+      for (const need of [jobs[name].needs ?? []].flat()) if (!seen.has(need)) before(need, seen.add(need));
+      return seen;
+    };
+    const build = jobs[RELEASE_BUILD_JOB];
+    const supply = jobs[RELEASE_SUPPLY_JOB];
+    const macosRunner = "${{ fromJSON(needs.source.outputs.macos_runner) }}";
+    expect(build["runs-on"]).toBe(macosRunner);
+    expect(supply.uses).toBe("./.github/workflows/linux-desktop-build.yml");
+    // GitHub lists them under these names, and queues them together: neither waits
+    // for the other.
+    expect([build.name, supply.name]).toEqual([undefined, undefined]);
+    expect(before(RELEASE_BUILD_JOB).has(RELEASE_SUPPLY_JOB)).toBe(false);
+    expect(before(RELEASE_SUPPLY_JOB).has(RELEASE_BUILD_JOB)).toBe(false);
+    for (const [name, job] of Object.entries(jobs)) {
+      if (name === RELEASE_BUILD_JOB || name === RELEASE_SUPPLY_JOB || job["runs-on"] === "ubuntu-24.04") continue;
+      if (job["runs-on"] === macosRunner && before(RELEASE_BUILD_JOB).has(name)) continue;
+      // After the build only on the maintainers' own machine, and Linux signing,
+      // which a hosted release does on Linux.
+      const allowed = {
+        "release-host": [macosRunner, "always() && needs.source.result == 'success' && inputs.macos_runner != 'github-hosted'"],
+        "linux-sign": ["${{ fromJSON(needs.source.outputs.linux_signing_runner) }}", job.if],
+      };
+      expect([job["runs-on"], job.if], name).toEqual(allowed[name]);
+    }
+    const runner = jobs.source.steps.find((step) => step.id === "runner").run;
+    expect(runner).toMatch(/github-hosted\) labels='"macos-15"' linux_signing='"ubuntu-24\.04"' ;;/);
+    expect(jobs.source.outputs).toMatchObject({
+      macos_runner: "${{ steps.runner.outputs.labels }}",
+      linux_signing_runner: "${{ steps.runner.outputs.linux_signing_labels }}",
+    });
+
+    // The supply's one hosted macOS job comes first in the workflow it calls.
+    const { supply: hosted, package: packages, ...others } = workflows["linux-desktop-build.yml"].jobs;
+    expect(others).toEqual({});
+    expect([hosted["runs-on"], hosted.needs]).toEqual(["macos-15", undefined]);
+    expect(packages["runs-on"]).toBe("${{ matrix.runner }}");
+    for (const { runner: label } of packages.strategy.matrix.include) expect(label).toMatch(/^ubuntu-/);
   });
 
   it("keeps every workflow but the release to one stage of hosted macOS jobs", () => {

@@ -6,7 +6,7 @@
 // decideTurn() until it may start. The next run then comes to the front.
 //
 // It starts when neither a release, nor main or its merge queue, nor the run that
-// had its turn before still waits for a hosted macOS runner. That last part is
+// had its turn before still has to get a hosted macOS runner. That last part is
 // what keeps the line short: pull requests that all found the way free at the
 // same moment used to put 28 jobs in front of the merge queue's next entry.
 //
@@ -29,8 +29,7 @@ export const STALL_LIMIT_MS = 90 * 60_000;
 // no wait before it has lasted this long at the front.
 export const UNREADABLE_MS = 10 * 60_000;
 // The longest a run stands at the front. GitHub ends a job on a hosted runner
-// after six hours, which would fail the run's checks. The longest release since
-// the line exists (#1108) took 4 h 22 min.
+// after six hours, which would fail the run's checks.
 export const FRONT_LIMIT_MS = 5 * 60 * 60_000;
 
 const isHostedMacos = (job) =>
@@ -39,6 +38,25 @@ const reachedRunner = (job) => Boolean(job?.runner_name);
 const turnSkipped = (job) => job?.name === TURN_JOB_NAME && job.conclusion === "skipped";
 const timeOf = (value) => Date.parse(value ?? "") || 0;
 const waitingMacosJobs = (jobs) => jobs.filter((job) => isHostedMacos(job) && jobIsWaiting(job));
+
+// The release's last jobs on hosted macOS runners, which it queues together.
+export const RELEASE_BUILD_JOB = "build";
+export const RELEASE_SUPPLY_JOB = "linux-packages";
+
+/**
+ * Why an unfinished release still has to get a hosted macOS runner, or null. It
+ * asks for them in stages, and GitHub lists a stage's jobs only once they are
+ * queued, so it goes first until its last stage has its runners. The rest of a
+ * release, an hour or more, needs no others (the wiring test checks this).
+ */
+export function releaseNeed({ jobs }) {
+  const builds = jobs.filter((job) => job.name === RELEASE_BUILD_JOB);
+  const supplies = jobs.filter((job) => job.name === RELEASE_SUPPLY_JOB || job.name.startsWith(`${RELEASE_SUPPLY_JOB} / `));
+  // A build that waits for an approval may be listed without its labels.
+  const unlabelled = builds.some((job) => jobIsWaiting(job) && !job.labels?.length);
+  if (unlabelled || waitingMacosJobs(jobs).length > 0) return "has hosted macOS jobs waiting for a runner";
+  return builds.length > 0 && supplies.length > 0 ? null : "has not queued its builds yet";
+}
 
 /** Why an unfinished main or queue run still needs a hosted macOS runner, or null. */
 function needOf({ jobs }) {
@@ -77,7 +95,7 @@ export function lastMove({ runs, main }) {
  * - `askedAt`, when it joined the line;
  * - `switchedOff`, whether the rule is switched off, also next to a `problem`;
  * - `problem`, why GitHub could not be read, and `problemSince`, or else:
- * - `release`, the unfinished release, or null;
+ * - `release`, the unfinished release with its jobs, or null;
  * - `urgent`, whether the run's pull request carries the urgent label;
  * - `main`, the unfinished main and queue runs with their jobs, and `movedAt`
  *   (see lastMove);
@@ -104,16 +122,12 @@ export function decideTurn(state) {
     // queue for 90 minutes, both since the run asked, and to no other run.
     const waited = now - state.askedAt;
     const holder = state.release
-      ? waited < FRONT_LIMIT_MS && { run: state.release, reason: "has not finished" }
+      ? waited < FRONT_LIMIT_MS && { run: state.release.run, reason: "has not finished" }
       : waited < STALL_LIMIT_MS && state.main.map((entry) => ({ run: entry.run, reason: needOf(entry) })).find(({ reason }) => reason);
     return holder ? { start: false, ...holder } : { start: true, because: "switched off" };
   }
-  if (state.release) {
-    // A release asks for hosted macOS runners in stages (verification, the build
-    // and the Linux supply, then Linux signing), and GitHub lists a stage's jobs
-    // only once they are queued, so everything else waits until it finishes.
-    return { start: false, run: state.release, reason: "starts its hosted macOS jobs in stages and has not finished" };
-  }
+  const needed = state.release && releaseNeed(state.release);
+  if (needed) return { start: false, run: state.release.run, reason: needed };
   if (state.urgent) return { start: true, because: "urgent" };
 
   let because = "turn";
