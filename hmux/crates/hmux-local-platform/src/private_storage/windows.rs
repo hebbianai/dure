@@ -77,17 +77,31 @@ pub fn validate_directory(path: &Path) -> Result<(), StorageError> {
 }
 
 pub fn directory_identity(path: &Path) -> Result<(u64, u64), StorageError> {
+    let identity = private_directory_metadata(path)?.identity;
+    Ok((identity.volume, identity.object))
+}
+
+pub fn private_directory_metadata(path: &Path) -> Result<PrivateFileMetadata, StorageError> {
     let handle = open_path_handle(
         path,
         FILE_READ_ATTRIBUTES | READ_CONTROL,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        "open private directory identity",
+        "open private directory metadata",
     )?;
     let information = validate_handle(path, handle.raw(), ExpectedKind::Directory)?;
-    Ok((
-        u64::from(information.dwVolumeSerialNumber),
-        file_index(&information),
-    ))
+    // SAFETY: ownership of this validated handle moves to File, so metadata
+    // comes from the same directory even if its path is replaced meanwhile.
+    let directory = unsafe { File::from_raw_handle(handle.into_raw()) };
+    let metadata = directory
+        .metadata()
+        .map_err(|error| StorageError::io("inspect private directory metadata", path, error))?;
+    Ok(PrivateFileMetadata {
+        identity: PrivateFileIdentity {
+            volume: u64::from(information.dwVolumeSerialNumber),
+            object: file_index(&information),
+        },
+        metadata,
+    })
 }
 
 pub fn file_facts(path: &Path) -> Result<WindowsFileFacts, StorageError> {

@@ -548,11 +548,61 @@ describe("StructuredTerminalView resize transaction", () => {
 				["session-a", "codex"],
 				["session-a", null],
 			]);
-			expect(mocks.setSessionAgentPin.mock.calls).toEqual([
-				["session-a", null],
-				["session-a", null],
-			]);
 		});
+	});
+
+	it("names a managed agent by its conversation until the Host's first inspection finds it", async () => {
+		// A Host just started: it knows the conversation it launched, and its
+		// inspection has found no agent yet.
+		const notInspected = {
+			terminalEpoch: "terminal-a",
+			observedThroughOutputSeq: "0",
+			agent: null,
+			source: "process_inspection",
+		} as const;
+		const onRecords = installAttachMock(() => ({
+			selectedCapabilities: ["agent_identity_projection_v1"],
+			agentIdentity: notInspected,
+			providerConversationIdentity: {
+				sessionId: "session-a",
+				workspaceId: "workspace-a",
+				runnerPrincipal: "runner-user",
+				runnerInstance: "runner-instance",
+				channelEpoch: "7",
+				hostInstanceId: "host-instance",
+				terminalEpoch: "terminal-a",
+				revision: "1",
+				observedThroughOutputSeq: "0",
+				providerId: "codex",
+				conversationId: "conversation-123",
+				source: "launch_request",
+			},
+		}));
+		renderTerminalView();
+
+		await waitFor(() =>
+			expect(mocks.setSessionAgent.mock.calls).toEqual([
+				["session-a", null],
+				["session-a", "codex"],
+			]),
+		);
+		const found = new TextEncoder().encode(
+			JSON.stringify({
+				kind: "agent_identity",
+				identity: { ...notInspected, agent: "codex" },
+			}),
+		);
+		await act(async () => {
+			onRecords[0]?.(found.buffer as ArrayBuffer);
+			await Promise.resolve();
+		});
+		await waitFor(() =>
+			expect(mocks.setSessionAgent).toHaveBeenLastCalledWith(
+				"session-a",
+				"codex",
+			),
+		);
+		expect(mocks.setSessionAgent).toHaveBeenCalledTimes(3);
 	});
 
 	it("commits Host working-directory projections into the session cwd", async () => {

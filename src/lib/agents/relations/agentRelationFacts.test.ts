@@ -466,7 +466,6 @@ describe("relation facts read from the store", () => {
 			},
 		},
 		spaces: [{ id: "d1", name: "Space" }],
-		sessionAgentPin: {},
 		sessionAgent: {},
 		...patch,
 	});
@@ -619,9 +618,6 @@ describe("relation facts read from the store", () => {
 		// A provider running in the shell started it.
 		expect(
 			isManagedByAnAgent(state({ sessionAgent: { "term-1": "claude" } }), "worker"),
-		).toBe(true);
-		expect(
-			isManagedByAnAgent(state({ sessionAgentPin: { "term-1": "codex" } }), "worker"),
 		).toBe(true);
 	});
 });

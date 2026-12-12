@@ -3,6 +3,7 @@ import {
   actionError,
   actionNotice,
   agentChatActive,
+  agentChatResponding,
   applyTimelineAnswer,
   choose,
   mergeNewest,
@@ -49,6 +50,16 @@ describe("agent chat timeline", () => {
     const polled = mergeNewest(paged, timeline([message(5), message(6), message(7)], 5));
     expect(polled.items.map((item) => (item.kind === "message" ? item.sequence : 0))).toEqual([3, 4, 5, 6, 7]);
     expect(polled.older).toBe(3);
+  });
+
+  it("says a message is held only while the newest page says so", () => {
+    const held = (sequence: number): AgentChatItem => ({ kind: "message", sequence, role: "user", text: "lint", held: true });
+    const first = timeline([held(4), message(5)], 4);
+    // Still on the newest page: it says what the agent holds.
+    expect(mergeNewest(first, timeline([held(4), message(5), message(6)], 4)).items[0]).toEqual(held(4));
+    // Kept from an earlier answer: it may have been taken up since.
+    const polled = mergeNewest(first, timeline([message(5), message(6)], 5));
+    expect(polled.items[0]).toEqual({ ...held(4), held: false });
   });
 
   it("takes the newest page as is when it holds the whole conversation", () => {
@@ -106,6 +117,15 @@ describe("agent chat timeline", () => {
     expect(agentChatActive(timeline([]))).toBe(false);
     expect(agentChatActive({ ...timeline([]), turn: { turn_id: "turn-1" } })).toBe(true);
     expect(agentChatActive({ ...timeline([]), pending: [{ request_id: "r", kind: "unknown" }] })).toBe(true);
+  });
+
+  it("responds to a turn only once the agent has taken up its message", () => {
+    expect(agentChatResponding(timeline([]))).toBe(false);
+    expect(agentChatResponding({ ...timeline([]), turn: { turn_id: "turn-1" } })).toBe(true);
+    const held = { ...timeline([]), turn: { turn_id: "turn-1", held: true } };
+    expect(agentChatResponding(held)).toBe(false);
+    // Still a running turn: the chat keeps asking at the active pace.
+    expect(agentChatActive(held)).toBe(true);
   });
 
   it("asks at the idle pace while the computer tells each change", () => {

@@ -2,7 +2,7 @@
 //! Filesystem stamps invalidate bounded reads; they are never activity evidence.
 
 use super::{
-    codex_context_injection, codex_thread_index, codex_user_text, encode_cwd,
+    claude_project_key, codex_context_injection, codex_thread_index, codex_user_text,
     safe_conversation_id, user_text,
 };
 use crate::usage_cache::FileStamp;
@@ -282,7 +282,7 @@ fn prepare_targets(
                 target
                     .root
                     .join("projects")
-                    .join(encode_cwd(&target.cwd))
+                    .join(claude_project_key(&target.cwd))
                     .join(format!("{}.jsonl", target.conversation_id))
             });
             Some(PreparedTarget {
@@ -559,7 +559,7 @@ mod tests {
     async fn claude_reads_only_the_exact_workspace_and_profile() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        let project = root.join("projects").join(encode_cwd("/repo/worktree"));
+        let project = root.join("projects").join(claude_project_key("/repo/worktree"));
         fs::create_dir_all(&project).unwrap();
         fs::write(
             project.join("thread.jsonl"),

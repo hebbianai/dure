@@ -56,7 +56,6 @@ function input(
 		},
 		sessionCwd: { "shell-1": "/repo" },
 		sessionAgent: { "shell-1": "claude" },
-		sessionAgentPin: {},
 		sessionTitle: { "shell-1": "Tests" },
 		sessionActivity: {},
 		...overrides,

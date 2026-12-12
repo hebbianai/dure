@@ -1,0 +1,296 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { TeamAttachments } from "@/components/team/TeamAttachments";
+import { TeamAvatar } from "@/components/team/TeamAvatar";
+import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { TeamMessageContent } from "@/components/team/TeamMessageContent";
+import {
+	EditBody,
+	MessageActions,
+	NotDeliveredLines,
+	Reactions,
+	ThreadLine,
+} from "@/components/team/TeamMessageParts";
+import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { TeamQuestion } from "@/components/team/TeamQuestion";
+import { TeamUnsentChangeLine } from "@/components/team/TeamUnsent";
+import { useChannelsSelection } from "@/components/team/useChannelsSelection";
+import { InlineConfirmRow } from "@/components/ui/inline-confirm";
+import { t } from "@/lib/i18n";
+import { messageControls } from "@/lib/team/grantedControls";
+import { principalNames, teamPrincipalLine } from "@/lib/team/principalLine";
+import type { TeamMessage, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
+import { settle } from "@/lib/team/teamNotices";
+import { clockTime } from "@/lib/team/teamTime";
+import type { ThreadSummary } from "@/lib/team/timelineRows";
+import { ITALIC_CLASS } from "@/lib/ui/uprightItalic";
+import { cn } from "@/lib/utils";
+
+/** Where focus goes when an edit or a delete is finished: back to the
+ * control that started it, or to the row once the message is gone. */
+type FocusReturn = "edit" | "delete" | "takeDown" | "row";
+
+/** A take-down tried again after one that went out unanswered finds the
+ * message already gone, and the app will not sign for what it cannot see:
+ * that reads as done, not as a failure. */
+function alreadyTakenDown(outcome: TeamOutcome): TeamOutcome {
+	return !outcome.taken && outcome.notice.reason === "not_signed"
+		? { taken: false, notice: { reason: "already_taken_down" } }
+		: outcome;
+}
+
+/** A message the host says was removed, as an owner's take-down leaves one:
+ * its word, unverified. Where the message was, and nothing of it: no author,
+ * no thread, no controls. It is the same element as the row it replaces,
+ * so focus on that row stays. Never grouped, it always opens a run. */
+function removedRow(rowRef: React.RefObject<HTMLElement | null>) {
+	return (
+		<article
+			ref={rowRef}
+			tabIndex={-1}
+			data-slot="team-message"
+			data-removed=""
+			aria-label={t("team.message.removed")}
+			className="-mx-2 mt-3 grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2.5 rounded-md px-2 py-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+		>
+			<p className={cn("col-start-2 m-0 text-meta text-muted-foreground", ITALIC_CLASS)}>
+				{t("team.message.removed")}
+			</p>
+		</article>
+	);
+}
+
+/** One message in a conversation or a thread: its author line (left out
+ * when it continues the same author's run), its body as the one renderer
+ * reads it, then what hangs off it — files, a question, reactions, its
+ * thread, deliveries an agent did not get. Its own controls show on hover
+ * and only for what the host grants; a delete is confirmed in the row. What
+ * the host refuses is said under the message, and a refused edit keeps its
+ * text. One the host says was removed is a muted line in its place. */
+export function TeamMessageRow({
+	message,
+	grouped,
+	thread,
+	granted,
+	inThread,
+	onOpenThread,
+}: {
+	message: TeamMessage;
+	grouped: boolean;
+	thread?: ThreadSummary;
+	granted: readonly string[];
+	inThread: boolean;
+	onOpenThread(root: number, opener: HTMLElement): void;
+}) {
+	const { snapshot, actions } = useTeamChannels();
+	const { directory, viewer } = snapshot;
+	const [mode, setMode] = useState<"read" | "edit" | "confirmDelete" | "confirmTakeDown">(
+		"read",
+	);
+	const [busy, setBusy] = useState(false);
+	const [notice, setNotice] = useState<TeamNotice>();
+	const rowRef = useRef<HTMLElement>(null);
+	const editRef = useRef<HTMLButtonElement>(null);
+	const deleteRef = useRef<HTMLButtonElement>(null);
+	const takeDownRef = useRef<HTMLButtonElement>(null);
+	const focusReturn = useRef<FocusReturn | null>(null);
+	// What the row shows now, for an answer that arrives later: an edit
+	// taken after the person already left it must not move focus again.
+	const modeNow = useRef(mode);
+	modeNow.current = mode;
+	const author = directory.get(message.author);
+	const { organization, listed } = useChannelsSelection();
+	const place = listed.find((each) => each.conversation.id === message.conversation)?.conversation;
+	const controls = messageControls(granted, message, viewer, inThread, {
+		channel: place?.kind === "channel",
+		organizationGranted: organization?.granted ?? [],
+	});
+	// The confirm names the author and the place as the system's prompt
+	// does, so an owner is asked about one message only once in words.
+	const takeDownQuestion =
+		controls.takeDown && author && organization && place?.name
+			? author.kind === "person"
+				? t("team.message.takeDownPerson", {
+						person: author.name,
+						handle: author.handle,
+						channel: place.name,
+						workspace: organization.name ?? organization.id,
+					})
+				: t("team.message.takeDownAgent", {
+						channel: place.name,
+						workspace: organization.name ?? organization.id,
+					})
+			: undefined;
+	const mentioned = useMemo(
+		() => message.mentions.flatMap((id) => directory.get(id) ?? []),
+		[message.mentions, directory],
+	);
+	const deleted = message.deletedAtMs !== undefined;
+	// An edit or deletion of one's own message the host has not answered.
+	const unsentChange =
+		message.author === viewer
+			? snapshot.unsent
+					?.get(message.conversation)
+					?.find((kept) => kept.change !== "post" && kept.message === message.clientId)
+			: undefined;
+	const line = author && teamPrincipalLine(snapshot, author);
+
+	useEffect(() => {
+		const to = focusReturn.current;
+		if (mode !== "read" || !to) return;
+		focusReturn.current = null;
+		const target = { edit: editRef, delete: deleteRef, takeDown: takeDownRef, row: rowRef }[to]
+			.current;
+		(target ?? rowRef.current)?.focus();
+	}, [mode, deleted]);
+
+	const finish = (to: FocusReturn) => {
+		if (modeNow.current === "read") return;
+		focusReturn.current = to;
+		setMode("read");
+	};
+	/** Sends one request and says what the host answered; true when taken. */
+	const request = async (send: () => Promise<TeamOutcome>) => {
+		setBusy(true);
+		const outcome = await settle(send);
+		setBusy(false);
+		setNotice(outcome.notice);
+		return outcome.taken;
+	};
+	const { conversation, seq } = message;
+
+	if (message.shownAs === "removed") return removedRow(rowRef);
+	return (
+		<article
+			ref={rowRef}
+			tabIndex={-1}
+			data-slot="team-message"
+			aria-label={author?.name}
+			className={cn(
+				"group/message relative -mx-2 grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2.5 rounded-md px-2 py-0.5 outline-none hover:bg-glass-tint-hover/60 focus-visible:ring-2 focus-visible:ring-ring/50",
+				!grouped && "mt-3",
+				mode !== "read" && "bg-glass-tint-hover/60",
+			)}
+		>
+			{!grouped && <TeamAvatar principal={author} size={24} className="row-span-2 mt-0.5" />}
+			{!grouped && (
+				<header className="col-start-2 flex h-6 min-w-0 items-baseline gap-1.5 pt-0.5">
+					<span className="truncate text-xs font-medium text-foreground">
+						{author?.name ?? message.author}
+					</span>
+					{line && <span className="shrink-0 truncate text-meta text-muted-foreground">{line}</span>}
+					{message.onBehalfOf && message.onBehalfOf.length > 0 && (
+						<span className="shrink-0 truncate text-meta text-muted-foreground">
+							{t("team.message.forPeople", { names: principalNames(directory, message.onBehalfOf) })}
+						</span>
+					)}
+					<time
+						dateTime={new Date(message.createdAtMs).toISOString()}
+						className="shrink-0 text-meta text-muted-foreground tabular-nums"
+					>
+						{clockTime(message.createdAtMs)}
+					</time>
+					{message.editedAtMs !== undefined && !deleted && (
+						<span className="shrink-0 text-meta text-muted-foreground">
+							{t("team.message.edited")}
+						</span>
+					)}
+				</header>
+			)}
+			<div className="col-start-2 flex min-w-0 flex-col gap-1.5">
+				{deleted ? (
+					<p className={cn("m-0 text-muted-foreground", ITALIC_CLASS)}>{t("team.message.deleted")}</p>
+				) : mode === "edit" ? (
+					<EditBody
+						body={message.body}
+						busy={busy}
+						onCancel={() => {
+							setNotice(undefined);
+							finish("edit");
+						}}
+						onSave={(body) =>
+							void request(() => actions.edit(conversation, seq, body)).then(
+								(taken) => taken && finish("edit"),
+							)
+						}
+					/>
+				) : (
+					<TeamMessageContent
+						body={message.body}
+						mentions={mentioned}
+						viewer={viewer}
+						// A reading line length, whatever the column's width.
+						className="max-w-[75ch]"
+					/>
+				)}
+				{!deleted && <TeamAttachments message={message} />}
+				{!deleted && message.question && <TeamQuestion message={message} />}
+				{!deleted && (
+					<Reactions
+						message={message}
+						viewer={viewer}
+						canReact={controls.react && !busy}
+						onToggle={(emoji, on) =>
+							void request(() => actions.react(conversation, seq, emoji, on))
+						}
+					/>
+				)}
+				{thread && <ThreadLine thread={thread} onOpen={(opener) => onOpenThread(seq, opener)} />}
+				<NotDeliveredLines message={message} />
+				{mode === "confirmDelete" && (
+					<InlineConfirmRow
+						question={t("team.message.deleteQuestion")}
+						confirmLabel={t("team.message.delete")}
+						cancelLabel={t("common.cancel")}
+						busy={busy}
+						onCancel={() => finish("delete")}
+						onConfirm={() =>
+							void request(() => actions.remove(conversation, seq)).then((taken) =>
+								finish(taken ? "row" : "delete"),
+							)
+						}
+					/>
+				)}
+				{unsentChange && <TeamUnsentChangeLine conversation={message.conversation} kept={unsentChange} />}
+				{mode === "confirmTakeDown" && takeDownQuestion && (
+					<InlineConfirmRow
+						question={takeDownQuestion}
+						confirmLabel={t("team.message.takeDownConfirm")}
+						cancelLabel={t("common.cancel")}
+						busy={busy}
+						onCancel={() => finish("takeDown")}
+						onConfirm={() =>
+							void request(() => actions.takeDown(conversation, seq).then(alreadyTakenDown)).then(
+								(taken) => finish(taken ? "row" : "takeDown"),
+							)
+						}
+					/>
+				)}
+				{notice && <TeamInlineNotice notice={notice} />}
+			</div>
+			{mode === "read" && (
+				<MessageActions
+					controls={{ ...controls, takeDown: takeDownQuestion !== undefined }}
+					editRef={editRef}
+					deleteRef={deleteRef}
+					takeDownRef={takeDownRef}
+					onReact={(emoji) => {
+						const given = message.reactions?.some(
+							(reaction) => reaction.emoji === emoji && reaction.by.includes(viewer),
+						);
+						void request(() => actions.react(conversation, seq, emoji, !given));
+					}}
+					onReply={(opener) => onOpenThread(seq, opener)}
+					onEdit={() => {
+						setNotice(undefined);
+						setMode("edit");
+					}}
+					onRemove={() => setMode("confirmDelete")}
+					onTakeDown={() => {
+						setNotice(undefined);
+						setMode("confirmTakeDown");
+					}}
+				/>
+			)}
+		</article>
+	);
+}

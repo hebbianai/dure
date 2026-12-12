@@ -19,6 +19,7 @@ pub struct CommandSpec {
     input: Option<Vec<u8>>,
     capture_stderr: bool,
     output_limit_action: OutputLimitAction,
+    background: bool,
 }
 
 impl CommandSpec {
@@ -33,6 +34,7 @@ impl CommandSpec {
             input: None,
             capture_stderr: false,
             output_limit_action: OutputLimitAction::CloseStream,
+            background: false,
         }
     }
 
@@ -87,6 +89,20 @@ impl CommandSpec {
     pub fn on_output_limit(&mut self, action: OutputLimitAction) -> &mut Self {
         self.output_limit_action = action;
         self
+    }
+
+    /// Starts the program at background priority, for work nobody waits on:
+    /// Darwin's background band (which also throttles its disk and network)
+    /// and nice 19 on macOS, nice 19 and idle IO on Linux, and below-normal
+    /// priority on Windows. What it starts inherits the priority. A refusal
+    /// leaves it at normal priority.
+    pub fn background_priority(&mut self, background: bool) -> &mut Self {
+        self.background = background;
+        self
+    }
+
+    pub(crate) fn runs_in_background(&self) -> bool {
+        self.background
     }
 
     pub(crate) fn output_limit_action(&self) -> OutputLimitAction {

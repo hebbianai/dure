@@ -114,6 +114,15 @@ pub enum AgentExecutionProfileV1 {
 }
 
 impl AgentExecutionProfileV1 {
+    /// The Dure account the profile names, whatever generation its login has.
+    /// `None` is the provider's own default login.
+    pub fn reference_id(&self) -> Option<&str> {
+        match self {
+            Self::ProviderDefault => None,
+            Self::CredentialReference { reference_id, .. } => Some(reference_id),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         match self {
             Self::ProviderDefault => Ok(()),
@@ -321,6 +330,47 @@ pub enum AgentTimelineLifecycleStateV1 {
     TurnFailed,
     TurnCanceled,
 }
+
+/// The provider evidence kind a runtime records about a prompt sent into the
+/// running turn, a turn's own or a steer, that its provider held without
+/// taking it up, with `{"state": <AgentPromptStateV1>}`. Its row names the
+/// prompt by client message id only, so provider history never meets it as a
+/// message the provider recorded. A prompt the provider takes up at once has
+/// none, so a reader shows the newest state of each prompt and otherwise
+/// nothing.
+pub const AGENT_PROMPT_STATE_EVIDENCE_KIND_V1: &str = "prompt_state";
+
+/// What became of a prompt its provider held ([`AGENT_PROMPT_STATE_EVIDENCE_KIND_V1`]).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPromptStateV1 {
+    /// The provider has the prompt and has not taken it up yet: other work
+    /// of its own, such as a background task's report or a long tool call,
+    /// runs ahead of it.
+    Waiting,
+    /// The provider took the prompt up.
+    Started,
+    /// The provider dropped the prompt without taking it up.
+    Canceled,
+}
+
+mod prompt_take_up;
+pub use prompt_take_up::waiting_prompts;
+
+/// The provider evidence kind a runtime records in a failed turn, before its
+/// failure, with `{"error": <provider error class> | null, "status": <HTTP
+/// status> | null}`: the provider's own class for the failure and the HTTP
+/// status of the request that failed, plus `"requiredRuntimeVersion"` when
+/// the provider refused the model for the runtime Dure pinned, naming the
+/// version it needs. The provider's words follow as the
+/// turn's [`AGENT_PROVIDER_ERROR_CODE_V1`] error row, which every reader
+/// shows as is; a reader that knows this kind leads with its own sentence for
+/// the cause and shows those words beneath it.
+pub const AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1: &str = "turn_failure_cause";
+
+/// The error row code for what the provider itself said about a failure, in
+/// its own words.
+pub const AGENT_PROVIDER_ERROR_CODE_V1: &str = "provider_assistant_error";
 
 /// Why a turn ended in `TurnFailed`. Both provider bridges write it as the
 /// lifecycle `detail` token, so every consumer parses one closed vocabulary

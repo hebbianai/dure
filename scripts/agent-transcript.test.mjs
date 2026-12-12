@@ -37,7 +37,22 @@ function row(sequence, body, itemId = `item-${sequence}`) {
   };
 }
 
-function page(rows, { hasMore = false, liveText = [], finalSequence } = {}) {
+function turnRow(sequence, turnId, clientMessageId, body) {
+  const value = row(sequence, body);
+  return { ...value, item: { ...value.item, turnId, clientMessageId } };
+}
+
+/** What the backend records when the agent holds a prompt (`prompt_state`). */
+function promptState(sequence, clientMessageId, state) {
+  return turnRow(sequence, null, clientMessageId, {
+    type: "provider_evidence",
+    namespace: "provider.claude",
+    kind: "prompt_state",
+    value: { state },
+  });
+}
+
+function page(rows, { hasMore = false, liveText = [], finalSequence, activeTurn = null } = {}) {
   return {
     type: "page",
     page: {
@@ -45,7 +60,7 @@ function page(rows, { hasMore = false, liveText = [], finalSequence } = {}) {
       rows,
       liveText,
       pendingRequests: [],
-      activeTurn: null, latestFailure: null,
+      activeTurn, latestFailure: null,
       finalCursor: {
         epoch: "timeline-1",
         sequence: finalSequence ?? rows.at(-1)?.cursor.sequence ?? 0,
@@ -412,6 +427,120 @@ describe("agent transcript policy", () => {
     ]);
     expect(last.entries.map(({ text }) => text)).toEqual(["done", "second"]);
     expect(formatAgentTranscript(last)).not.toContain("queued");
+  });
+
+  it("marks a person's message its agent has not taken up yet", async () => {
+    const activeTurn = { turnId: "turn-2", clientMessageId: "prompt-2" };
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () =>
+        page(
+          [
+            turnRow(1, "turn-1", "prompt-1", { type: "message", role: "user", markdown: "first" }),
+            turnRow(2, "turn-1", "prompt-1", { type: "message", role: "assistant", markdown: "done" }),
+            turnRow(3, "turn-2", "prompt-2", { type: "message", role: "user", markdown: "Fix the build" }),
+            promptState(4, "prompt-2", "waiting"),
+            turnRow(5, "turn-2", "steer-3", { type: "message", role: "user", markdown: "Also run lint" }),
+            promptState(6, "steer-3", "waiting"),
+            promptState(7, "steer-3", "started"),
+            // The agent's reply can carry the prompt's id; only a person's message is held.
+            turnRow(8, "turn-2", "prompt-2", { type: "message", role: "assistant", markdown: "On it" }),
+          ],
+          { activeTurn },
+        ),
+    });
+
+    expect(transcript.entries.map(({ text, held }) => [text, held])).toEqual([
+      ["first", undefined],
+      ["done", undefined],
+      ["Fix the build", true],
+      ["Also run lint", undefined],
+      ["On it", undefined],
+    ]);
+    const markdown = formatAgentTranscript(transcript);
+    expect(markdown).toContain("## User (queued: the agent has not taken it up yet)\n\nFix the build");
+    expect(markdown).toContain("## User\n\nAlso run lint");
+    expect(markdown).not.toContain("prompt_state");
+    expect(JSON.parse(formatAgentTranscript(transcript, { json: true })).entries[2]).toMatchObject({
+      text: "Fix the build",
+      held: true,
+    });
+  });
+
+  it("marks a held message read from an older page by the newest page's state", async () => {
+    const activeTurn = { turnId: "turn-2", clientMessageId: "prompt-2" };
+    const readPage = vi
+      .fn()
+      .mockResolvedValueOnce(
+        page(
+          [
+            promptState(5, "prompt-2", "waiting"),
+            row(6, { type: "reasoning", text: "still on the background report" }),
+          ],
+          { hasMore: true, activeTurn },
+        ),
+      )
+      .mockResolvedValueOnce(
+        page(
+          [
+            turnRow(3, "turn-2", "prompt-2", { type: "message", role: "user", markdown: "Fix the build" }),
+            row(4, { type: "message", role: "assistant", markdown: "earlier report" }),
+          ],
+          { activeTurn, finalSequence: 3 },
+        ),
+      );
+
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: 3,
+      readPage,
+    });
+
+    expect(readPage).toHaveBeenCalledTimes(2);
+    expect(transcript.entries.map(({ text, held }) => [text, held])).toEqual([
+      ["Fix the build", true],
+      ["earlier report", undefined],
+      ["still on the background report", undefined],
+    ]);
+  });
+
+  it("marks nothing once the turn ended or on a timeline without take-up evidence", async () => {
+    const rows = [
+      turnRow(1, "turn-2", "prompt-2", { type: "message", role: "user", markdown: "Fix the build" }),
+      promptState(2, "prompt-2", "waiting"),
+    ];
+    const read = (pageRows, activeTurn) =>
+      collectAgentTranscript({
+        agentId: "agent-1",
+        providerId: "codex",
+        interactionSessionId: "interaction-1",
+        entryLimit: null,
+        readPage: async () => page(pageRows, { activeTurn }),
+      });
+    const ended = await read(rows, null);
+    const untracked = await read(rows.slice(0, 1), { turnId: "turn-2", clientMessageId: "prompt-2" });
+
+    for (const transcript of [ended, untracked]) {
+      expect(transcript.entries).toEqual([expect.not.objectContaining({ held: expect.anything() })]);
+      expect(formatAgentTranscript(transcript)).toContain("## User\n\nFix the build");
+    }
+  });
+
+  it("refuses a page whose running turn is malformed", async () => {
+    await expect(
+      collectAgentTranscript({
+        agentId: "agent-1",
+        providerId: "codex",
+        interactionSessionId: "interaction-1",
+        entryLimit: null,
+        readPage: async () => page([], { activeTurn: { turnId: "turn-2" } }),
+      }),
+    ).rejects.toMatchObject({ code: "agent_transcript_response_invalid" });
   });
 
   it("normalizes raw backend tool fields at the shared transcript boundary", async () => {

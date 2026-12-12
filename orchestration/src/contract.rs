@@ -270,6 +270,11 @@ pub struct AnswerDecisionRequest {
     pub reply_capability: CapabilityRef,
     pub answer: DecisionAnswer,
     pub answered_at_ms: i64,
+    /// Who the answer is given for. As for an opened interaction, the
+    /// hosting service resolves and records it; a request that names it is
+    /// refused as an unknown field.
+    #[serde(skip)]
+    pub sender: Option<InteractionSender>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -634,6 +639,9 @@ impl AnswerDecisionRequest {
         self.answered_by.validate()?;
         self.reply_capability.validate()?;
         validate_timestamp("answeredAtMs", self.answered_at_ms)?;
+        if let Some(sender) = &self.sender {
+            sender.validate_for_answer()?;
+        }
         match &self.answer {
             DecisionAnswer::Text { value } => {
                 if value.len() > crate::domain::MAX_TEXT_ANSWER_BYTES {
@@ -856,6 +864,21 @@ impl TransitionDeliveryWakeRequest {
             });
         }
         Ok(())
+    }
+}
+
+impl EventKind {
+    /// The interaction the Event is about: the one it opens, blocks on,
+    /// answers, unblocks or completes with. A Run's creation names none.
+    pub fn interaction_id(&self) -> Option<&InteractionId> {
+        match self {
+            Self::RunCreated { .. } => None,
+            Self::InteractionOpened { interaction_id } => Some(interaction_id),
+            Self::DispatchBlocked { decision_id }
+            | Self::DecisionAnswered { decision_id }
+            | Self::DispatchUnblocked { decision_id } => Some(decision_id),
+            Self::DispatchCompleted { message_id } => Some(message_id),
+        }
     }
 }
 

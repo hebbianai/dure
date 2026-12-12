@@ -854,6 +854,14 @@ test("input the person ran in Claude Code reads as the command line", async () =
 		record(10, "user", "<bash-stdout>pasted output</bash-stdout> what does this mean?", {
 			origin: { kind: "human" },
 		}),
+		// A prompt Dure writes to a native agent arrives as a paste, which
+		// Claude Code records in its own envelope; it reads as it was sent.
+		record(
+			11,
+			"user",
+			'\n\n<pasted_content id="49de">\nThis is what CI shows.\n\nRead the attached image 1 before starting: /tmp/0-shot.png\n</pasted_content id="49de">\n',
+			{ origin: { kind: "human" } },
+		),
 	];
 	try {
 		await mkdir(path.dirname(file), { recursive: true });
@@ -877,6 +885,11 @@ test("input the person ran in Claude Code reads as the command line", async () =
 				["msg-" + uuid(8), "assistant", "lib.rs has changes"],
 				[uuid(9), "user", "why is <command-name>/loop</command-name> in the history?"],
 				[uuid(10), "user", "<bash-stdout>pasted output</bash-stdout> what does this mean?"],
+				[
+					uuid(11),
+					"user",
+					"This is what CI shows.\n\nRead the attached image 1 before starting: /tmp/0-shot.png",
+				],
 			],
 		);
 		// What each command printed stays durable, hidden evidence under its

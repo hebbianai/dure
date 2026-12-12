@@ -1,5 +1,6 @@
 use super::*;
 use crate::fixture_executable::write_fixture_executable;
+use dure_app::AgentProviderSessionLaunchRequestV1;
 use hmux_client::{MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, ManagedRehostRecipe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -56,14 +57,15 @@ fn session_launch_and_resume_conform_to_the_existing_provider_adapter() {
                 continue;
             }
             let plan = registry
-                .session_launch_plan(
-                    &provider,
-                    &permission,
-                    model.as_ref(),
-                    effort.as_ref(),
-                    conversation,
-                    MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-                )
+                .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+                    provider_id: &provider,
+                    permission_mode: &permission,
+                    model: model.as_ref(),
+                    effort: effort.as_ref(),
+                    provider_conversation_ref: conversation,
+                    conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                    account_moved: false,
+                })
                 .unwrap()
                 .unwrap();
             let expected_launch = registry
@@ -116,14 +118,15 @@ struct ChangingIntegration(AtomicUsize);
 fn pi_native_settings_launch_installs_the_reporter_and_keeps_the_exact_selection() {
     let registry = test_local_agent_provider_registry();
     let plan = registry
-        .session_launch_plan(
-            &ProviderIdV1::new("pi").unwrap(),
-            &ProviderPermissionModeV1::Default,
-            Some(&AgentSpawnModelSelectionV1::parse("fixture/model-b").unwrap()),
-            Some(&AgentSpawnEffortSelectionV1::parse("low").unwrap()),
-            Some(CONVERSATION),
-            MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-        )
+        .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+            provider_id: &ProviderIdV1::new("pi").unwrap(),
+            permission_mode: &ProviderPermissionModeV1::Default,
+            model: Some(&AgentSpawnModelSelectionV1::parse("fixture/model-b").unwrap()),
+            effort: Some(&AgentSpawnEffortSelectionV1::parse("low").unwrap()),
+            provider_conversation_ref: Some(CONVERSATION),
+            conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+            account_moved: false,
+        })
         .unwrap()
         .unwrap();
     assert_eq!(plan.launch.executable, "/fixture/managed-pi-launch.sh");
@@ -158,14 +161,15 @@ fn gemini_fresh_and_exact_resume_share_the_published_native_hook() {
     let provider = ProviderIdV1::new("gemini").unwrap();
     for conversation in [None, Some(CONVERSATION)] {
         let plan = registry
-            .session_launch_plan(
-                &provider,
-                &ProviderPermissionModeV1::AutoEdit,
-                Some(&AgentSpawnModelSelectionV1::parse("gemini-3.5-flash").unwrap()),
-                None,
-                conversation,
-                MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-            )
+            .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+                provider_id: &provider,
+                permission_mode: &ProviderPermissionModeV1::AutoEdit,
+                model: Some(&AgentSpawnModelSelectionV1::parse("gemini-3.5-flash").unwrap()),
+                effort: None,
+                provider_conversation_ref: conversation,
+                conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                account_moved: false,
+            })
             .unwrap()
             .unwrap();
         assert_eq!(plan.launch.executable, "/fixture/managed-gemini-launch.sh");
@@ -220,14 +224,15 @@ fn openclaude_launches_carry_its_activity_reporter_when_published() {
     let provider = ProviderIdV1::new("openclaude").unwrap();
     for conversation in [None, Some(CONVERSATION)] {
         let plan = registry
-            .session_launch_plan(
-                &provider,
-                &ProviderPermissionModeV1::Default,
-                None,
-                None,
-                conversation,
-                MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-            )
+            .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+                provider_id: &provider,
+                permission_mode: &ProviderPermissionModeV1::Default,
+                model: None,
+                effort: None,
+                provider_conversation_ref: conversation,
+                conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                account_moved: false,
+            })
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -355,14 +360,15 @@ fn native_wrapper_preserves_pinned_executable_and_exact_resume_recipe() {
     );
     let codex = ProviderIdV1::new("codex").unwrap();
     let plan = provider
-        .session_launch_plan(
-            &codex,
-            &ProviderPermissionModeV1::Default,
-            None,
-            None,
-            None,
-            MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-        )
+        .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+            provider_id: &codex,
+            permission_mode: &ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            provider_conversation_ref: None,
+            conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+            account_moved: false,
+        })
         .unwrap();
     assert_eq!(plan.launch.executable, "/fixture/channel/native-codex.sh");
     assert_eq!(plan.launch.arguments[0], "/fixture/pinned-codex");
@@ -414,14 +420,15 @@ fn session_launch_reads_the_runtime_integration_once_for_both_commands() {
         false,
     );
     let plan = provider
-        .session_launch_plan(
-            &ProviderIdV1::new("codex").unwrap(),
-            &ProviderPermissionModeV1::Default,
-            None,
-            None,
-            None,
-            MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-        )
+        .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+            provider_id: &ProviderIdV1::new("codex").unwrap(),
+            permission_mode: &ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            provider_conversation_ref: None,
+            conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+            account_moved: false,
+        })
         .unwrap();
     assert_eq!(integration.0.load(Ordering::SeqCst), 1);
     assert_eq!(plan.launch.executable, "/fixture/selected-codex");
@@ -474,14 +481,15 @@ fn launch_only_provider_does_not_inherit_a_recipe_from_its_id() {
         ),
     );
     let plan = registry
-        .session_launch_plan(
-            &ProviderIdV1::new("kimi").unwrap(),
-            &ProviderPermissionModeV1::Default,
-            None,
-            None,
-            None,
-            MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-        )
+        .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+            provider_id: &ProviderIdV1::new("kimi").unwrap(),
+            permission_mode: &ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            provider_conversation_ref: None,
+            conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+            account_moved: false,
+        })
         .unwrap()
         .unwrap();
     assert_eq!(plan.launch.executable, "/fixture/custom-provider");
@@ -585,7 +593,9 @@ fn agent_path_exposes_dure_without_shadowing_the_user_toolchain() {
         executable(&user.join(name));
     }
 
-    let directory = super::launch::agent_command_directory(&bin.join("dure-control-plane"));
+    let directory = dure_provider_adapter::cli_channel::agent_command_directory(
+        &bin.join("dure-control-plane"),
+    );
     let mut plan = AgentProviderLaunchPlanV1 {
         executable: "/bin/sh".into(),
         arguments: vec![
@@ -620,7 +630,9 @@ fn agent_path_exposes_dure_without_shadowing_the_user_toolchain() {
     // A build without the commands directory exposes nothing rather than bin.
     std::fs::remove_dir_all(version.join("commands")).unwrap();
     assert_eq!(
-        super::launch::agent_command_directory(&bin.join("dure-control-plane")),
+        dure_provider_adapter::cli_channel::agent_command_directory(
+            &bin.join("dure-control-plane")
+        ),
         None
     );
 }
@@ -667,7 +679,7 @@ fn an_agent_from_an_installed_channel_runs_its_current_cli_after_an_update() {
 
     // The agent is launched by the control plane of the version current then.
     let control_plane = root.join("versions/0.2.81/bin/dure-control-plane");
-    let directory = super::launch::agent_command_directory(&control_plane);
+    let directory = dure_provider_adapter::cli_channel::agent_command_directory(&control_plane);
     assert_eq!(directory, Some(root.join("bin")));
     let mut recorded = AgentProviderLaunchPlanV1 {
         executable: "/bin/sh".into(),
@@ -797,10 +809,12 @@ fn claude_settings_documents(arguments: &[String]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-#[test]
-fn ultracode_claude_launch_passes_one_settings_document_that_keeps_the_managed_hooks() {
-    let root = tempfile::tempdir().unwrap();
-    let control_dir = root.path().join("control");
+/// A Claude provider whose published settings hold one managed hook, and
+/// those settings' path and hooks.
+fn claude_with_managed_hooks(
+    root: &Path,
+) -> (BundledAgentProvider, std::path::PathBuf, serde_json::Value) {
+    let control_dir = root.join("control");
     fs::create_dir(&control_dir).unwrap();
     fs::set_permissions(&control_dir, fs::Permissions::from_mode(0o700)).unwrap();
     let hooks = serde_json::json!({
@@ -813,7 +827,6 @@ fn ultracode_claude_launch_passes_one_settings_document_that_keeps_the_managed_h
     )
     .unwrap();
     fs::set_permissions(&managed, fs::Permissions::from_mode(0o600)).unwrap();
-    let managed_contents = fs::read(&managed).unwrap();
     let provider = BundledAgentProvider::new(
         "test.bundled.claude",
         "Test Claude",
@@ -824,6 +837,14 @@ fn ultracode_claude_launch_passes_one_settings_document_that_keeps_the_managed_h
         )),
         false,
     );
+    (provider, managed, hooks)
+}
+
+#[test]
+fn ultracode_claude_launch_passes_one_settings_document_that_keeps_the_managed_hooks() {
+    let root = tempfile::tempdir().unwrap();
+    let (provider, managed, hooks) = claude_with_managed_hooks(root.path());
+    let managed_contents = fs::read(&managed).unwrap();
     let claude = ProviderIdV1::new("claude").unwrap();
 
     for (effort, expected) in [
@@ -835,14 +856,15 @@ fn ultracode_claude_launch_passes_one_settings_document_that_keeps_the_managed_h
     ] {
         let effort = AgentSpawnEffortSelectionV1::parse(effort).unwrap();
         let session = provider
-            .session_launch_plan(
-                &claude,
-                &ProviderPermissionModeV1::Default,
-                None,
-                Some(&effort),
-                None,
-                MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-            )
+            .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+                provider_id: &claude,
+                permission_mode: &ProviderPermissionModeV1::Default,
+                model: None,
+                effort: Some(&effort),
+                provider_conversation_ref: None,
+                conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                account_moved: false,
+            })
             .unwrap();
         let launch = provider
             .launch_plan(
@@ -870,4 +892,45 @@ fn ultracode_claude_launch_passes_one_settings_document_that_keeps_the_managed_h
         }
     }
     assert_eq!(fs::read(&managed).unwrap(), managed_contents);
+}
+
+/// Claude Code asks who continues a conversation that began on another
+/// account. Only a conversation Dure moved carries the answer, in the launch
+/// and in the recipe that restarts it.
+#[test]
+fn only_a_moved_claude_conversation_launches_without_the_account_question() {
+    let root = tempfile::tempdir().unwrap();
+    let (provider, _, hooks) = claude_with_managed_hooks(root.path());
+    let claude = ProviderIdV1::new("claude").unwrap();
+    for (account_moved, expected) in [
+        (
+            true,
+            serde_json::json!({
+                "hooks": hooks,
+                "env": { "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" },
+            }),
+        ),
+        (false, serde_json::json!({ "hooks": hooks })),
+    ] {
+        let session = provider
+            .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+                provider_id: &claude,
+                permission_mode: &ProviderPermissionModeV1::Default,
+                model: None,
+                effort: None,
+                provider_conversation_ref: Some(CONVERSATION),
+                conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                account_moved,
+            })
+            .unwrap();
+        for arguments in [
+            &session.launch.arguments,
+            session.resume_arguments.as_ref().unwrap(),
+        ] {
+            assert_eq!(
+                claude_settings_documents(arguments),
+                std::slice::from_ref(&expected)
+            );
+        }
+    }
 }

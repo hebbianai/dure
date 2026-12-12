@@ -16,6 +16,12 @@ export interface RecoveryAccount {
 	profile: RecoveryProfile;
 	name: string;
 }
+/** Accounts a person allowed to share agents whatever their organizations,
+ * by account ID (`default` is the provider's own login). */
+export interface RecoveryGroup {
+	name: string;
+	accounts: string[];
+}
 export interface RecoveryPolicy {
 	schemaVersion: 1;
 	providerId: string;
@@ -24,6 +30,8 @@ export interface RecoveryPolicy {
 	accounts: RecoveryAccount[];
 	/** Continue the same request once when the reported limit resets. */
 	continueAfterReset: boolean;
+	/** Set with the CLI; the app keeps them when it saves the policy. */
+	groups: RecoveryGroup[];
 	activatedAtMs: number | null;
 	updatedAtMs: number;
 }
@@ -68,6 +76,17 @@ export function parseRecoveryProfile(
 	};
 }
 
+function parseGroup(value: unknown): RecoveryGroup | undefined {
+	const group = asRecord(value);
+	return group &&
+		hasOnlyKeys(group, ["name", "accounts"]) &&
+		nonEmptyString(group.name) &&
+		Array.isArray(group.accounts) &&
+		group.accounts.every(nonEmptyString)
+		? { name: group.name, accounts: [...group.accounts] }
+		: undefined;
+}
+
 function parseAccount(value: unknown): RecoveryAccount | undefined {
 	const account = asRecord(value);
 	const profile = parseRecoveryProfile(account?.profile);
@@ -92,6 +111,7 @@ export function parseRecoveryPolicy(
 			"enabled",
 			"accounts",
 			"continueAfterReset",
+			"groups",
 			"activatedAtMs",
 			"updatedAtMs",
 		]) ||
@@ -111,10 +131,18 @@ export function parseRecoveryPolicy(
 	)
 		return;
 	const accounts = policy.accounts.map(parseAccount);
+	// Absent when none, as backends that predate groups send the policy.
+	const groups =
+		policy.groups === undefined
+			? []
+			: Array.isArray(policy.groups)
+				? policy.groups.map(parseGroup)
+				: [undefined];
 	if (
 		accounts.some(
 			(account) => !account || account.profile.providerId !== policy.providerId,
-		)
+		) ||
+		groups.some((group) => !group)
 	)
 		return;
 	return {
@@ -124,6 +152,7 @@ export function parseRecoveryPolicy(
 		enabled: policy.enabled,
 		accounts: accounts as RecoveryAccount[],
 		continueAfterReset: policy.continueAfterReset === true,
+		groups: groups as RecoveryGroup[],
 		activatedAtMs: policy.activatedAtMs,
 		updatedAtMs: policy.updatedAtMs,
 	};
@@ -202,10 +231,168 @@ export interface SignedOutSwitch {
 	stoppedAttentionId?: string;
 }
 
+/** Why recovery keeps an Agent on its own account: a person pinned it
+ * there, or every other allowed account belongs to another organization. */
+export type RecoveryHold = "pinned" | "other_organization";
+
+/** A waiting Agent that recovery keeps on its own account, and why. */
+export interface RecoveryHeld {
+	agentId: string;
+	held: RecoveryHold;
+}
+
 /** What one backend's recovery does for its Agents without a person. */
 export interface RecoveryWaits {
 	waits: RecoveryWait[];
 	signedOutSwitches: SignedOutSwitch[];
+	/** Absent or empty from a backend that predates the list. */
+	held?: RecoveryHeld[];
+	/** Every Agent a person kept on its account, waiting or not. Absent from
+	 * a backend that predates the list, which says nothing either way. */
+	pinned?: string[];
+}
+
+/** The organization a provider reports for a login (Claude's organization,
+ * Codex's ChatGPT workspace). */
+interface RecoveryOrganization {
+	id: string;
+	name?: string;
+	plan?: string;
+}
+
+/** One side of a move: the person's name for the account and its
+ * organization, null when the provider does not report one. */
+interface RecoveryMoveSide {
+	name: string;
+	organization: RecoveryOrganization | null;
+}
+
+/** One account move recovery made for an Agent. A Chat move names the
+ * failed item it answered; a terminal Agent's move has none. */
+export interface RecoveryMove {
+	attemptId: string;
+	failureItemId?: string;
+	from: RecoveryMoveSide;
+	to: RecoveryMoveSide;
+}
+
+/** `agent_recovery.read` beyond its observation: why recovery keeps the Agent
+ * on its account, and every move it made, oldest first. */
+export interface AgentRecoveryRead {
+	held: RecoveryHold | null;
+	moves: RecoveryMove[];
+}
+
+/** Whether a person kept the Agent on its account, and since when. */
+export interface RecoveryPin {
+	agentId: string;
+	pinned: boolean;
+	pinnedAtMs: number | null;
+}
+
+export function isRecoveryHold(value: unknown): value is RecoveryHold {
+	return value === "pinned" || value === "other_organization";
+}
+
+/** A backend's `held` list beside its waits: empty when a backend that
+ * predates it omits it, `undefined` when it is not a list. An entry without
+ * its shape is left out on its own; fields a newer backend adds are ignored. */
+export function parseRecoveryHeld(value: unknown): RecoveryHeld[] | undefined {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) return;
+	return value.flatMap((entry) => {
+		const held = asRecord(entry);
+		return held && isDureDomainIdV1(held.agentId) && isRecoveryHold(held.held)
+			? [{ agentId: held.agentId, held: held.held }]
+			: [];
+	});
+}
+
+/** A backend's `pinned` list of Agent IDs: `null` when a backend that
+ * predates it omits it, `undefined` when it is not a list. An entry that is
+ * no Agent ID is left out on its own. */
+export function parseRecoveryPinned(value: unknown): string[] | null | undefined {
+	if (value === undefined) return null;
+	if (!Array.isArray(value)) return;
+	return value.filter(isDureDomainIdV1);
+}
+
+function parseMoveSide(value: unknown): RecoveryMoveSide | undefined {
+	const side = asRecord(value);
+	if (!side || !nonEmptyString(side.name)) return;
+	if (side.organization === null) return { name: side.name, organization: null };
+	const organization = asRecord(side.organization);
+	if (
+		!organization ||
+		!nonEmptyString(organization.id) ||
+		!optionalNonEmptyString(organization.name) ||
+		!optionalNonEmptyString(organization.plan)
+	)
+		return;
+	return {
+		name: side.name,
+		organization: {
+			id: organization.id,
+			...(organization.name === undefined
+				? {}
+				: { name: organization.name as string }),
+			...(organization.plan === undefined
+				? {}
+				: { plan: organization.plan as string }),
+		},
+	};
+}
+
+/** A backend's `moves`: empty when a backend that predates the list omits
+ * it, `undefined` when it is not a list. An entry without its shape is left
+ * out on its own. */
+export function parseRecoveryMoves(value: unknown): RecoveryMove[] | undefined {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) return;
+	return value.flatMap((entry) => {
+		const move = asRecord(entry);
+		const from = parseMoveSide(move?.from);
+		const to = parseMoveSide(move?.to);
+		return move &&
+			isDureDomainIdV1(move.attemptId) &&
+			(move.failureItemId === undefined ||
+				isDureDomainIdV1(move.failureItemId)) &&
+			from &&
+			to
+			? [
+					{
+						attemptId: move.attemptId,
+						...(move.failureItemId === undefined
+							? {}
+							: { failureItemId: move.failureItemId as string }),
+						from,
+						to,
+					},
+				]
+			: [];
+	});
+}
+
+/** A backend's pin for `agentId`, or undefined when it is not one. */
+export function parseRecoveryPin(
+	value: unknown,
+	agentId: string,
+): RecoveryPin | undefined {
+	const pin = asRecord(value);
+	if (
+		pin?.schemaVersion !== 1 ||
+		pin.agentId !== agentId ||
+		typeof pin.pinned !== "boolean" ||
+		!(pin.pinned
+			? nonNegativeInteger(pin.pinnedAtMs)
+			: pin.pinnedAtMs === null)
+	)
+		return;
+	return {
+		agentId,
+		pinned: pin.pinned,
+		pinnedAtMs: pin.pinnedAtMs as number | null,
+	};
 }
 
 /** A backend's `signedOutSwitches`: empty when a backend that predates the

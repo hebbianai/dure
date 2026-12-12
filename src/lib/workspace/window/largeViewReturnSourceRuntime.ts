@@ -5,15 +5,15 @@ import {
 	parseLargeViewSourcePaneOwnerId,
 } from "./largeViewReturnSourceCoordinator";
 import { LargeViewReturnSourceTransaction } from "./largeViewReturnTransaction";
-import { activateLargeViewSourcePane } from "./largeViewSourcePane";
+import { prepareLargeViewSourcePane } from "./largeViewSourcePane";
 
-function activateExactSourcePane(paneOwnerId: string): boolean {
+function prepareExactSourcePane(paneOwnerId: string): boolean {
 	const target = parseLargeViewSourcePaneOwnerId(paneOwnerId);
-	return target ? activateLargeViewSourcePane(target) : false;
+	return target ? prepareLargeViewSourcePane(target) : false;
 }
 
 const coordinator = new LargeViewReturnSourceCoordinator(
-	activateExactSourcePane,
+	prepareExactSourcePane,
 );
 let stopPreparationListener: (() => void) | undefined;
 

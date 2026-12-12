@@ -1,0 +1,340 @@
+import {
+  ACTIVATE_COMMAND,
+  BOOT_SERVICE_SCRIPT,
+  bootServiceDependency,
+} from "./backend-boot-service.mjs";
+import { comparePackageVersions } from "./package-version.mjs";
+import { LINUX_DEB_DURE_CLI_PAYLOAD } from "./release-assets.mjs";
+
+// What `dure backend install` runs on the host and how it reads the answers.
+// Every script is fixed text. What the host prints is data: each string is
+// cleaned of control characters before it reaches a report or a terminal.
+
+const STEP_MARKER = "dure-backend-install step ";
+const INSTALL_ROOT = "$HOME/.local/share/hebbian-ide-cli";
+const ROLLBACK = "$HOME/.cache/dure-backend-install-rollback";
+const RELEASE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
+const MAX_TEXT_CHARS = 800;
+/** Host words quoted after our own sentence, which must not be cut off. */
+const MAX_QUOTED_CHARS = 400;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
+const CONTROL_BUT_LINES = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
+
+/** The newest glibc symbol the Linux packages' native executables need:
+ * GLIBC_2.34 for the control plane and the Claude process relay (Node needs
+ * 2.28; Hmux is static). They build on Ubuntu 22.04, which has 2.35. */
+const MINIMUM_GLIBC = Object.freeze([2, 34]);
+
+/** `uname -m` values, by the architecture names release packages use. */
+const LINUX_ARCHITECTURES = Object.freeze({
+  x86_64: "x86_64",
+  amd64: "x86_64",
+  aarch64: "aarch64",
+  arm64: "aarch64",
+});
+
+/** Commands and pointers `dure install --global` replaces. The install keeps
+ * what was there, so a failed activation can put it back. */
+const REPLACED_PATHS = Object.freeze([
+  "$HOME/.local/bin/dure",
+  "$HOME/.local/bin/dure-control-plane",
+  "$HOME/.local/bin/hebbian-ade",
+  "$HOME/.local/bin/hebbian-ide",
+  `${INSTALL_ROOT}/current`,
+  `${INSTALL_ROOT}/bin/dure`,
+  `${INSTALL_ROOT}/launcher/dure.mjs`,
+]);
+
+/** Host text a person can read: no control characters, bounded. */
+export function hostText(value, { lines = false, maxChars = MAX_TEXT_CHARS } = {}) {
+  if (typeof value !== "string") return null;
+  const cleaned = value.replace(lines ? CONTROL_BUT_LINES : CONTROL, lines ? "" : " ").trim();
+  return cleaned.length > maxChars ? `…${cleaned.slice(-maxChars)}` : cleaned;
+}
+
+/** Read-only facts, printed as `key=value` lines; nothing on the host changes. */
+export const HOST_FACTS_SCRIPT = `# dure-backend-install facts
+printf 'system=%s\\n' "$(uname -s)"
+printf 'machine=%s\\n' "$(uname -m)"
+printf 'longBit=%s\\n' "$(getconf LONG_BIT 2>/dev/null)"
+printf 'libc=%s\\n' "$( (getconf GNU_LIBC_VERSION 2>/dev/null || ldd --version 2>&1) | head -n 1)"
+printf 'freeKiB=%s\\n' "$(df -Pk "$HOME" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+if [ -x "$HOME/.local/bin/dure" ]; then
+  printf 'installed=%s\\n' "$("$HOME/.local/bin/dure" --version --json </dev/null 2>/dev/null | tr -d '\\n')"
+fi
+`;
+
+export function parseHostFacts(stdout) {
+  const facts = {};
+  for (const line of stdout.toString("utf8").split("\n")) {
+    const separator = line.indexOf("=");
+    if (separator > 0) facts[line.slice(0, separator)] = hostText(line.slice(separator + 1));
+  }
+  return facts;
+}
+
+function installedVersion(text) {
+  try {
+    const version = JSON.parse(text ?? "")?.packageVersion;
+    return RELEASE_VERSION.test(version ?? "") ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+function refusal(code, detail) {
+  return { refusal: { code, detail } };
+}
+
+/**
+ * Whether this release can go on the host: Linux on x86_64 or ARM64 with a
+ * 64-bit userland and glibc of at least MINIMUM_GLIBC, and no newer release
+ * installed unless the caller allows a downgrade. Returns `{ arch,
+ * installedVersion, freeKiB }` or `{ refusal: { code, detail } }`.
+ */
+export function assessHost(facts, { packageVersion, allowDowngrade = false }) {
+  const system = facts.system ?? "";
+  const machine = facts.machine ?? "";
+  if (system === "Darwin") {
+    return refusal("backend_install_host_is_mac", "install the Dure app on that Mac and open it");
+  }
+  const arch = system === "Linux" ? LINUX_ARCHITECTURES[machine] : undefined;
+  if (arch === undefined) {
+    return refusal(
+      "backend_install_host_unsupported",
+      `that host is ${`${system} ${machine}`.trim() || "an unknown system"}`,
+    );
+  }
+  const libc = facts.libc ?? "";
+  const glibc = /(?:glibc|gnu libc)\D*(\d+)\.(\d+)/i.exec(libc);
+  if (glibc === null) {
+    return refusal(
+      "backend_install_libc_unsupported",
+      /musl/i.test(libc) ? "that host uses musl libc" : `that host's C library is ${libc || "unknown"}`,
+    );
+  }
+  const version = [Number(glibc[1]), Number(glibc[2])];
+  if (version[0] * 1000 + version[1] < MINIMUM_GLIBC[0] * 1000 + MINIMUM_GLIBC[1]) {
+    return refusal(
+      "backend_install_libc_unsupported",
+      `that host has glibc ${version.join(".")}; Dure needs ${MINIMUM_GLIBC.join(".")} or later`,
+    );
+  }
+  if (facts.longBit !== "64") {
+    return refusal(
+      "backend_install_host_unsupported",
+      `that host runs a ${facts.longBit || "non-64"}-bit userland on its ${machine} kernel`,
+    );
+  }
+  const installed = installedVersion(facts.installed);
+  if (
+    installed !== null &&
+    comparePackageVersions(installed, packageVersion) > 0 &&
+    !allowDowngrade
+  ) {
+    return refusal(
+      "backend_install_downgrade_refused",
+      `that host has Dure ${installed}, newer than this computer's ${packageVersion}; pass --allow-downgrade to install ${packageVersion} there anyway`,
+    );
+  }
+  const freeKiB = /^\d{1,15}$/.test(facts.freeKiB ?? "") ? Number(facts.freeKiB) : null;
+  return { arch, installedVersion: installed, freeKiB };
+}
+
+/** Room to stage the payload and install it, with the Claude chat runtime:
+ * twice the package's installed size. */
+export function spaceRefusal(freeKiB, installedSizeKiB) {
+  const neededKiB = 2 * installedSizeKiB;
+  if (freeKiB !== null && freeKiB >= neededKiB) return null;
+  const megabytes = (kibibytes) => Math.ceil(kibibytes / 1024);
+  return {
+    code: "backend_install_disk_insufficient",
+    detail:
+      freeKiB === null
+        ? "the host did not report the free space in its home"
+        : `the host's home has ${megabytes(freeKiB)} MB free; installing needs ${megabytes(neededKiB)} MB`,
+  };
+}
+
+/**
+ * Steps the host runs in order, under `set -e`, with the package's data
+ * archive on stdin. Each step names itself first, so a failure names the step
+ * and what it printed. Steps that `rollsBack` can change the global commands;
+ * a failure there restores what `backup` kept.
+ */
+const INSTALL_STEPS = Object.freeze([
+  {
+    name: "extract",
+    rollsBack: false,
+    commands: [`tar -xzf - -C "$staging" ./${LINUX_DEB_DURE_CLI_PAYLOAD} 2>&1`],
+  },
+  {
+    name: "backup",
+    rollsBack: false,
+    commands: [
+      `rm -rf "${ROLLBACK}"`,
+      `mkdir -p "${ROLLBACK}"`,
+      "i=0",
+      `for path in ${REPLACED_PATHS.map((path) => `"${path}"`).join(" ")}; do i=$((i + 1)); echo "$path" >> "${ROLLBACK}/paths"; if [ -e "$path" ] || [ -L "$path" ]; then cp -P "$path" "${ROLLBACK}/$i"; fi; done`,
+    ],
+  },
+  {
+    name: "install",
+    rollsBack: true,
+    commands: [
+      `payload="$staging/${LINUX_DEB_DURE_CLI_PAYLOAD}/current"`,
+      '"$payload/bin/node" "$payload/bin/dure.mjs" install --global --json </dev/null 2>&1',
+    ],
+  },
+  {
+    name: "activate",
+    rollsBack: true,
+    commands: [`"\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json" </dev/null 2>&1`],
+  },
+  {
+    name: "running",
+    rollsBack: true,
+    commands: ['cat "$HOME/.dure/backend/control-plane.json"'],
+  },
+]);
+
+/**
+ * One line for `/bin/sh -c '…'`, which the host's login shell passes on
+ * unchanged: no single quote, backslash or newline. The staging directory
+ * lives under the home, not a possibly noexec /tmp.
+ */
+export const HOST_INSTALL_SCRIPT = [
+  "set -eu",
+  "umask 022",
+  'mkdir -p "$HOME/.cache"',
+  'staging=$(mktemp -d "$HOME/.cache/dure-backend-install.XXXXXX")',
+  'cleanup() { rm -rf "$staging"; }',
+  "trap cleanup EXIT",
+  'trap "exit 129" HUP INT TERM',
+  ...INSTALL_STEPS.flatMap((step) => [`echo "${STEP_MARKER}${step.name}"`, ...step.commands]),
+].join("; ");
+
+export const HOST_INSTALL_COMMAND = `/bin/sh -c '${HOST_INSTALL_SCRIPT}'`;
+
+/** Puts back every replaced path as `backup` kept it; prints `restored`. */
+export const HOST_ROLLBACK_SCRIPT = `# dure-backend-install rollback
+rollback="${ROLLBACK}"
+[ -f "$rollback/paths" ] || exit 0
+i=0
+while IFS= read -r path; do
+  i=$((i + 1))
+  rm -f "$path"
+  if [ -e "$rollback/$i" ] || [ -L "$rollback/$i" ]; then cp -P "$rollback/$i" "$path" || exit 1; fi
+done < "$rollback/paths"
+rm -rf "$rollback"
+echo restored
+`;
+
+/** After the profile is pinned: the start at boot, the Claude chat runtime,
+ * then what is missing. */
+export const HOST_READINESS_SCRIPT = `# dure-backend-install readiness
+rm -rf "${ROLLBACK}"
+echo "${STEP_MARKER}boot"
+${BOOT_SERVICE_SCRIPT}
+echo "${STEP_MARKER}prepare"
+"$HOME/.local/bin/dure" backend prepare --json </dev/null 2>&1
+echo "${STEP_MARKER}check"
+"$HOME/.local/bin/dure" doctor --json </dev/null 2>&1
+exit 0
+`;
+
+/** What the host printed, split by step, and the step it reached last. */
+export function hostSteps(stdout) {
+  const steps = new Map();
+  let last;
+  for (const line of stdout.toString("utf8").split("\n")) {
+    if (line.startsWith(STEP_MARKER)) {
+      last = hostText(line.slice(STEP_MARKER.length));
+      steps.set(last, []);
+    } else if (last !== undefined) {
+      steps.get(last).push(line);
+    }
+  }
+  return { steps, last };
+}
+
+/** Whether a failure in `step` may have changed the global commands. */
+export function stepRollsBack(step) {
+  return INSTALL_STEPS.some((candidate) => candidate.name === step && candidate.rollsBack);
+}
+
+/** What a step printed, for a person reading a failure. */
+export function stepOutput(steps, step) {
+  return hostText((steps.get(step) ?? []).join("\n"), { lines: true });
+}
+
+/** The JSON document a step printed, around any warning lines. */
+function stepDocument(steps, step) {
+  const text = (steps.get(step) ?? []).join("\n");
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end < start) return null;
+  try {
+    return JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The build the install step put in place and whether the backend now running
+ * is that build, as the activation reported it. `activate` can join a running
+ * backend of a newer control-plane build instead of starting this one.
+ */
+export function installedBuild(steps) {
+  const installed = stepDocument(steps, "install");
+  const activated = stepDocument(steps, "activate");
+  const running = stepDocument(steps, "running");
+  if (typeof installed?.buildId !== "string" || typeof installed.installRoot !== "string") {
+    return null;
+  }
+  const expected = `${installed.installRoot}/versions/${installed.buildId}/bin/dure-control-plane`;
+  const executable = running?.controlPlaneIdentity?.executablePath;
+  return {
+    buildId: hostText(installed.buildId),
+    runningExecutable: hostText(executable),
+    current:
+      activated?.status === "ready" &&
+      executable === expected &&
+      typeof running.generation === "string" &&
+      running.generation === activated.authority?.generation,
+  };
+}
+
+/** Whether the host starts its backend when it boots, as the `boot` step found it. */
+function hostBootService(steps) {
+  const lines = steps.get("boot") ?? [];
+  const isFact = (line) => /^[A-Za-z]+=/.test(line);
+  return bootServiceDependency(
+    parseHostFacts(lines.filter(isFact).join("\n")),
+    hostText(lines.filter((line) => !isFact(line)).join("\n"), { maxChars: MAX_QUOTED_CHARS }),
+  );
+}
+
+/** Every dependency the host still misses, from `dure doctor` with the fresher
+ * entry `dure backend prepare` reported in place of doctor's, and the start at
+ * boot. */
+export function hostReadiness(steps) {
+  const entries = new Map();
+  for (const step of ["check", "prepare"]) {
+    const dependencies = stepDocument(steps, step)?.dependencies;
+    for (const dependency of Array.isArray(dependencies) ? dependencies : []) {
+      if (typeof dependency?.id === "string") entries.set(dependency.id, dependency);
+    }
+  }
+  if (entries.size === 0) return null;
+  return [...entries.values(), hostBootService(steps)]
+    .filter((dependency) => dependency.ok !== true)
+    .map((dependency) => ({
+      id: hostText(dependency.id),
+      label: hostText(dependency.label) ?? hostText(dependency.id),
+      state: hostText(dependency.state),
+      fixCommand: hostText(dependency.fixCommand),
+      guidance: hostText(dependency.guidance),
+    }));
+}

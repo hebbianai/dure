@@ -1,0 +1,49 @@
+// The words that place a principal: whose agent it is.
+import { t } from "@/lib/i18n";
+import {
+	type PrincipalId,
+	principalName,
+	type TeamChannelsSnapshot,
+	type TeamPrincipal,
+} from "@/lib/team/teamModel";
+
+/** "Your agent" or "Mina's agent" for an agent; nothing for a person. */
+export function teamPrincipalLine(
+	snapshot: Pick<TeamChannelsSnapshot, "directory" | "viewer">,
+	principal: TeamPrincipal,
+): string | undefined {
+	if (principal.kind !== "agent") return undefined;
+	return principal.owner === snapshot.viewer
+		? t("team.agent.yours")
+		: t("team.agent.of", {
+				owner: principalName(snapshot.directory, principal.owner),
+			});
+}
+
+/** Several principals' names in one line, in the reader's language. */
+export function principalNames(
+	directory: TeamChannelsSnapshot["directory"],
+	ids: readonly PrincipalId[],
+): string {
+	return ids
+		.map((id) => principalName(directory, id))
+		.join(t("team.list.separator"));
+}
+
+/** How many tints a person's avatar may wear: the source graph's lane hues,
+ * so no new palette is drawn for people. */
+const AVATAR_TINTS = 10;
+
+/** The tint a person keeps everywhere, from their id alone. */
+export function avatarTint(id: PrincipalId): number {
+	// FNV-1a, then mixed, so ids that differ in one character still spread.
+	let hash = 0x811c9dc5;
+	for (const char of id) {
+		hash ^= char.codePointAt(0) ?? 0;
+		hash = Math.imul(hash, 0x01000193);
+	}
+	hash ^= hash >>> 16;
+	hash = Math.imul(hash, 0x45d9f3b);
+	hash ^= hash >>> 16;
+	return (hash >>> 0) % AVATAR_TINTS;
+}

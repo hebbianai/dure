@@ -1,13 +1,17 @@
-//! Who a tracked message is sent for. The sending CLI names the Hmux Session
-//! it runs in, the sender's own `--from` label and its `--replaces` key; the
-//! backend resolves that Session to its one bound Agent and records the Agent
-//! on the Message. Only an Agent resolved this way lets a later exact repeat,
-//! or the next Message of the same replace key, take over the Message's wake
-//! (`InteractionRecord::supersedes`). Neither is an authenticated identity:
-//! the Session is whatever the CLI's environment names, as for the
-//! `dure send` header, so the sender grants no authority.
+//! Who a tracked message, or an answer to a Decision, is sent for. The
+//! sending CLI names the Hmux Session it runs in, the sender's own `--from`
+//! label and its `--replaces` key; the backend resolves that Session to its
+//! one bound Agent and records the Agent on the Message or answer. Only an
+//! Agent resolved this way lets a later exact repeat, or the next Message of
+//! the same replace key, take over the Message's wake
+//! (`InteractionRecord::supersedes`). An answer replaces nothing, so its
+//! sender takes no key. Neither is an authenticated identity: the Session is
+//! whatever the CLI's environment names, as for the `dure send` header, so
+//! the sender grants no authority.
+use agent_orchestration::contract::AnswerDecisionRequest;
 use agent_orchestration::domain::{InteractionSender, SenderAgentRef};
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::agent_runtime_session_lookup::session_agent;
 use crate::{BackendDispatchError, ServiceState, valid_token};
@@ -61,6 +65,28 @@ pub(crate) async fn resolve(
     };
     sender.validate().map_err(|_| invalid())?;
     Ok(Some(sender))
+}
+
+/// `interaction.answer`'s request with its sender resolved. The body is the
+/// domain request, whose own fields are closed, and beside them the claim of
+/// the answering process, if it sent one.
+pub(crate) async fn answer_request(
+    state: &ServiceState,
+    body: Value,
+) -> Result<AnswerDecisionRequest, BackendDispatchError> {
+    let invalid = || BackendDispatchError::terminal("orchestration_request_invalid");
+    let Value::Object(mut fields) = body else {
+        return Err(invalid());
+    };
+    let claim = fields
+        .remove("sender")
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| invalid())?;
+    let mut request: AnswerDecisionRequest =
+        serde_json::from_value(Value::Object(fields)).map_err(|_| invalid())?;
+    request.sender = resolve(state, claim).await?;
+    Ok(request)
 }
 
 async fn sender_agent(state: &ServiceState, session: &SenderSessionV1) -> Option<SenderAgentRef> {

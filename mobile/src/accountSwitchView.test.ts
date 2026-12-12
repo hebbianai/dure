@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type AccountSheetActions, renderAccountSheet } from "./accountSwitchView";
 import { t } from "./i18n";
-import type { SessionAccountChoice } from "./ipc";
+import type { SessionAccountChoice } from "./sessionAccountWire";
 
 const ACCOUNTS: SessionAccountChoice[] = [
   { current: false, pending: false },
@@ -11,6 +11,7 @@ const ACCOUNTS: SessionAccountChoice[] = [
     current: true,
     pending: false,
     usage: { used_percent: 100, window: "five_hour", resets_in: "1h 20m" },
+    agent_ran: true,
   },
   {
     account_id: "acct-spare",
@@ -83,6 +84,34 @@ describe("renderAccountSheet", () => {
       true,
       false,
     ]);
+  });
+
+  /** A new session on an account no agent has run on may open on the
+   * provider's one-time notice, which waits for a person. Only the
+   * computer's "no" draws the line: an answer that does not say (an older
+   * computer, the default account) is not one. */
+  it("says which account no agent has run on, only when the computer says so", () => {
+    const fresh: SessionAccountChoice = {
+      account_id: "acct-new",
+      label: "New",
+      current: false,
+      pending: false,
+      agent_ran: false,
+    };
+    const host = renderAccountSheet(
+      { session: "claude-2", computer: "Laptop", stage: { kind: "ready", accounts: [...ACCOUNTS, fresh] } },
+      actions(),
+    );
+    document.body.append(host);
+
+    const lines = (account: string) =>
+      [...host.querySelectorAll(`[data-account="${account}"] .account-sheet__detail`)].map(
+        (line) => line.textContent,
+      );
+    expect(lines("acct-new")).toEqual([t("account.usage.unknown"), t("account.noAgentRanYet")]);
+    for (const account of ["default", "acct-work", "acct-spare"]) {
+      expect(lines(account)).not.toContain(t("account.noAgentRanYet"));
+    }
   });
 
   it("chooses another account, never the current one", () => {

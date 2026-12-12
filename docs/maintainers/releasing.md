@@ -137,8 +137,12 @@ git commit -am "chore(release): reconcile versions through v0.2.53"
 The command reads the tag's commit from `hebbianai/dure` and fetches the tag by
 exact name when it is missing locally; a local tag that differs is refused. The
 tag must be a single-parent commit that changes only the nine files' version
-fields. Only those fields are projected onto current `main`; the tag's file
-snapshot is never copied, so newer product changes in the same files survive.
+fields. Its lockfiles are checked against the Cargo crate inventory that the
+tag's own source declares in `scripts/lib/release-cargo-workspaces.json`, so a
+crate renamed on `main` after the release does not invalidate the tag. Only
+those fields are projected onto current `main`, with `main`'s inventory; the
+tag's file snapshot is never copied, so newer product changes in the same files
+survive.
 A downgrade, a dirty checkout or one that changed after planning is refused.
 With `--apply`, Cargo then regenerates each lockfile with
 `cargo metadata --offline` and accepts it with `--locked`; the command stops if
@@ -364,7 +368,7 @@ jobs never depend on the Linux jobs either way.
 
 How the packages are made:
 
-1. `linux-packages` calls [linux-desktop.yml](../../.github/workflows/linux-desktop.yml)
+1. `linux-packages` calls [linux-desktop-build.yml](../../.github/workflows/linux-desktop-build.yml)
    with the version-only tag commit. On a GitHub-hosted `macos-15` runner,
    `scripts/linux-desktop-supply.mjs supply` cross-builds the Hmux sidecars,
    the Linux SSH host runtimes and the remote checkout helper for both

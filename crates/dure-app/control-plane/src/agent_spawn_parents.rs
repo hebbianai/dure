@@ -19,7 +19,7 @@ use crate::agent_spawn_support::store_error;
 /// identity advertises.
 pub(crate) const OPERATION: &str = "agent_spawn.parents";
 /// The most Agents one read asks about.
-const MAX_AGENTS: usize = 128;
+pub(crate) const MAX_AGENTS: usize = 128;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -28,27 +28,58 @@ pub(crate) struct AgentSpawnParentsBodyV1 {
     agent_ids: Vec<AgentIdV1>,
 }
 
-/// A Run's parent as its request recorded it.
-enum RecordedParent {
+/// A Run's parent as its request recorded it, with the lead Agent its
+/// backend records on a parent Session.
+pub(crate) enum RunParent {
+    /// The Run's direct parent Agent.
     Agent(AgentIdV1),
-    Session(AgentSpawnParentV1),
+    /// The Session it was started from, and the one other Agent recorded on
+    /// that Session, if there is exactly one.
+    Session {
+        session: AgentSpawnParentV1,
+        lead: Option<AgentIdV1>,
+    },
+}
+
+impl RunParent {
+    /// The shape a client records as `runParent`.
+    pub(crate) fn to_json(&self) -> Value {
+        match self {
+            Self::Agent(lead) => json!({ "agentId": lead }),
+            Self::Session { session, lead } => {
+                let mut run_parent = json!({
+                    "sessionId": session.session_id,
+                    "workspaceId": session.workspace_id,
+                });
+                if let Some(lead) = lead {
+                    run_parent["leadAgentId"] = json!(lead);
+                }
+                run_parent
+            }
+        }
+    }
+}
+
+/// What the Run registry records of some Agents' parents.
+pub(crate) struct RunParents {
+    /// Each Agent whose Run recorded a parent, once, in the order asked.
+    pub(crate) parents: Vec<(AgentIdV1, RunParent)>,
+    /// The Agents whose Run record can't be read now.
+    pub(crate) unread: Vec<AgentIdV1>,
 }
 
 /// The parent of each requested Agent that has a Run record with one, once
 /// per Agent. An Agent without a Run, or a Run started with no parent, is
 /// left out. An Agent whose Run record can't be read now is listed in
 /// `unread`, so one bad record never hides the others' answers.
-pub(crate) async fn read(
+pub(crate) async fn run_parents(
     store: &SqliteDomainStore,
-    body: AgentSpawnParentsBodyV1,
-) -> Result<Value, String> {
-    if body.schema_version != 1 || body.agent_ids.is_empty() || body.agent_ids.len() > MAX_AGENTS {
-        return Err("agent_spawn_parents_request_invalid".into());
-    }
+    agent_ids: impl IntoIterator<Item = AgentIdV1>,
+) -> Result<RunParents, String> {
     let mut recorded = Vec::new();
     let mut unread = Vec::new();
     let mut asked = BTreeSet::new();
-    for agent_id in body.agent_ids {
+    for agent_id in agent_ids {
         if !asked.insert(agent_id.as_str().to_owned()) {
             continue;
         }
@@ -65,8 +96,11 @@ pub(crate) async fn read(
         // that Agent ran when the Run started.
         let request = receipt.plan.request;
         let parent = match (request.parent_agent, request.parent) {
-            (Some(parent), _) => RecordedParent::Agent(parent.agent_id),
-            (None, Some(session)) => RecordedParent::Session(session),
+            (Some(parent), _) => RunParent::Agent(parent.agent_id),
+            (None, Some(session)) => RunParent::Session {
+                session,
+                lead: None,
+            },
             (None, None) => continue,
         };
         recorded.push((agent_id, parent));
@@ -74,8 +108,8 @@ pub(crate) async fn read(
     let mut sessions: Vec<AgentSpawnParentV1> = recorded
         .iter()
         .filter_map(|(_, parent)| match parent {
-            RecordedParent::Session(session) => Some(session.clone()),
-            RecordedParent::Agent(_) => None,
+            RunParent::Session { session, .. } => Some(session.clone()),
+            RunParent::Agent(_) => None,
         })
         .collect();
     sessions.sort_by_key(session_key);
@@ -91,27 +125,31 @@ pub(crate) async fn read(
             .or_default()
             .push(agent_id);
     }
-    let run_parents: Vec<Value> = recorded
-        .into_iter()
-        .map(|(agent_id, parent)| {
-            let run_parent = match parent {
-                RecordedParent::Agent(lead) => json!({ "agentId": lead }),
-                RecordedParent::Session(session) => {
-                    let lead = owners
-                        .get(&session_key(&session))
-                        .and_then(|owners| sole_lead(owners, &agent_id));
-                    let mut run_parent = json!({
-                        "sessionId": session.session_id,
-                        "workspaceId": session.workspace_id,
-                    });
-                    if let Some(lead) = lead {
-                        run_parent["leadAgentId"] = json!(lead);
-                    }
-                    run_parent
-                }
-            };
-            json!({ "agentId": agent_id, "runParent": run_parent })
-        })
+    for (agent_id, parent) in &mut recorded {
+        if let RunParent::Session { session, lead } = parent {
+            *lead = owners
+                .get(&session_key(session))
+                .and_then(|owners| sole_lead(owners, agent_id))
+                .cloned();
+        }
+    }
+    Ok(RunParents {
+        parents: recorded,
+        unread,
+    })
+}
+
+pub(crate) async fn read(
+    store: &SqliteDomainStore,
+    body: AgentSpawnParentsBodyV1,
+) -> Result<Value, String> {
+    if body.schema_version != 1 || body.agent_ids.is_empty() || body.agent_ids.len() > MAX_AGENTS {
+        return Err("agent_spawn_parents_request_invalid".into());
+    }
+    let RunParents { parents, unread } = run_parents(store, body.agent_ids).await?;
+    let run_parents: Vec<Value> = parents
+        .iter()
+        .map(|(agent_id, parent)| json!({ "agentId": agent_id, "runParent": parent.to_json() }))
         .collect();
     Ok(json!({ "schemaVersion": 1, "runParents": run_parents, "unread": unread }))
 }

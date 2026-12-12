@@ -609,6 +609,30 @@ fn ssh_pairings_of_device(listing: &str, device_id: &str) -> Result<Vec<String>,
 mod tests {
     use super::*;
 
+    /// The hub's pairing offer must stay small enough to scan comfortably as
+    /// one QR code. Measured with this encoder's real module width, not the
+    /// string's length: the same length is denser or sparser by error
+    /// correction level and encoding.
+    #[test]
+    fn the_hub_pairing_offer_stays_small_enough_to_scan_comfortably() {
+        use dure_phone_hub::pairing::{encode, HubOffer, OfferGrant};
+        let offer = HubOffer {
+            endpoint: "192.168.0.7:47823".into(),
+            fingerprint: format!("SHA256:{}", "A".repeat(43)),
+            grant: OfferGrant::Token("B".repeat(43)),
+            box_label: "내 노트북".into(),
+            relay_endpoint: Some("relay.example:8787".into()),
+            server_id: Some("server-1".into()),
+            direct_pairing_payload: Some(
+                "hmux-pair:1?a=192.168.0.7&p=47821&t=dGVzdC10b2tlbi12YWx1ZS1oZXJlLTMyLWJ5dGVz&k=ssh-ed25519&f=abcdEFGH-_1234abcdEFGH-_1234abcdEFGH-_123&e=1800000000000"
+                    .into(),
+            ),
+        };
+        let matrix = mobile_pairing_qr(encode(&offer)).expect("a QR code");
+
+        assert!(matrix.size <= 89, "{} modules", matrix.size);
+    }
+
     /// 이 플래그가 빠지면 그 폰은 그 상자의 모든 세션에서 영구히 관찰자가 되고,
     /// 화면의 "입력 켜기" 버튼은 눌러도 아무 일이 없다 — 다시 짝짓기 전까지.
     /// 조용히 사라지는 종류의 값이라, 사라졌다는 것을 여기서만 알 수 있다.

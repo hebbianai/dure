@@ -3,23 +3,24 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	copyClaudeSession: vi.fn(),
 	copyClaudeSessionCommand: vi.fn(),
-	createWorktree: vi.fn(),
 	listConversations: vi.fn(),
+	provisionAgentWorktree: vi.fn(),
 	requireProjectProvider: vi.fn(),
 	preflightRemoteAccountLaunch: vi.fn(),
 	sshExecOnce: vi.fn(),
-	worktreeCommand: vi.fn(),
 }));
 
 vi.mock("@/lib/ipc", () => ({
 	copyClaudeSession: mocks.copyClaudeSession,
 	copyClaudeSessionCommand: mocks.copyClaudeSessionCommand,
-	createWorktree: mocks.createWorktree,
 	hostToOpts: vi.fn(),
 	listConversations: mocks.listConversations,
 	sshExecOnce: mocks.sshExecOnce,
 	sshListConversations: vi.fn(),
-	worktreeCommand: mocks.worktreeCommand,
+}));
+
+vi.mock("@/lib/agents/agentWorktreeProvision", () => ({
+	provisionAgentWorktree: mocks.provisionAgentWorktree,
 }));
 
 vi.mock("@/lib/agents/providerPreflight", () => ({
@@ -64,10 +65,12 @@ beforeEach(() => {
 	mocks.copyClaudeSessionCommand
 		.mockReset()
 		.mockResolvedValue("copy claude session");
-	mocks.createWorktree.mockReset().mockResolvedValue({
-		path: "/repo/.worktrees/codex-source-fork",
-		branch: "agent/codex-source-fork",
-	});
+	mocks.provisionAgentWorktree
+		.mockReset()
+		.mockImplementation(async ({ project, name }) => ({
+			path: `${project.path}/.worktrees/${name}`,
+			branch: `agent/${name}`,
+		}));
 	mocks.listConversations.mockReset().mockResolvedValue([
 		{
 			id: "conversation-exact",
@@ -89,13 +92,6 @@ beforeEach(() => {
 		stdout: "",
 		stderr: "",
 	});
-	mocks.worktreeCommand
-		.mockReset()
-		.mockResolvedValue([
-			"git worktree add ...",
-			"/srv/repo/.worktrees/codex-source-fork",
-			"agent/codex-source-fork",
-		]);
 	useStore.setState({
 		projects: [
 			{
@@ -156,6 +152,27 @@ describe("managed agent fork", () => {
 				current?.state.agents.map((agent) => agent.id),
 			),
 		).toEqual([source.id, fork.id]);
+	});
+
+	it.each([
+		{ label: "its branch", branch: "agent/source", baseRef: "agent/source" },
+		{ label: "HEAD when detached", branch: "(detached)", baseRef: undefined },
+	])("starts the fork's agent/<name> worktree from $label", async ({ branch, baseRef }) => {
+		useStore.setState({ agents: [{ ...source, branch }] });
+
+		const fork = await forkAgent(source.id, "codex");
+
+		expect(mocks.provisionAgentWorktree).toHaveBeenCalledWith({
+			project: expect.objectContaining({ id: "project-1", path: "/repo" }),
+			name: "codex-source-fork",
+			useWorktree: true,
+			baseRef,
+			sshHosts: useStore.getState().sshHosts,
+		});
+		expect(fork).toMatchObject({
+			worktreePath: "/repo/.worktrees/codex-source-fork",
+			branch: "agent/codex-source-fork",
+		});
 	});
 
 	it("forks Codex history while leaving the generated child identity unseeded", async () => {
@@ -338,7 +355,7 @@ describe("managed agent fork", () => {
 		await expect(forkAgent(source.id, "codex")).rejects.toThrow(
 			"fork_source_conversation_identity_required",
 		);
-		expect(mocks.createWorktree).not.toHaveBeenCalled();
+		expect(mocks.provisionAgentWorktree).not.toHaveBeenCalled();
 		expect(mocks.listConversations).not.toHaveBeenCalled();
 	});
 
@@ -459,7 +476,7 @@ describe("managed agent fork", () => {
 		await expect(forkAgent(source.id, "codex")).rejects.toThrow(
 			"remote credential unavailable",
 		);
-		expect(mocks.worktreeCommand).not.toHaveBeenCalled();
+		expect(mocks.provisionAgentWorktree).not.toHaveBeenCalled();
 	});
 
 	it("forks an SSH-project agent onto the remote managed runtime", async () => {
@@ -505,6 +522,13 @@ describe("managed agent fork", () => {
 
 		const fork = await forkAgent(source.id, "codex");
 
+		expect(mocks.provisionAgentWorktree).toHaveBeenCalledWith(
+			expect.objectContaining({
+				project: expect.objectContaining({ kind: "ssh", path: "/srv/repo" }),
+				sshHosts: [expect.objectContaining({ id: "host-1" })],
+			}),
+		);
+		expect(fork.worktreePath).toBe("/srv/repo/.worktrees/codex-source-fork");
 		expect(fork.runtimeBinding).toMatchObject({
 			runtime: "hmux_managed_v1",
 			source: "ssh",

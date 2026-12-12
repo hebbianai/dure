@@ -1,0 +1,709 @@
+//! The pass over a real store and a scripted `hmux`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+
+use dure_app::{
+    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentInteractionProfileV1,
+    AgentRecordV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionStore, ProviderIdV1,
+    ProviderPermissionModeV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,
+    ProviderRecoveryStore, RuntimeKindIdV1, SessionBindingRecordV1, WorkspaceIdV1,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::*;
+use crate::fixture_executable::write_fixture_executable;
+
+/// A provider whose policy switches accounts.
+pub(crate) const RECOVERING: &str = "codex";
+/// A provider without a recovery policy.
+pub(crate) const OTHER: &str = "claude";
+
+/// A backend whose `hmux` answers each probe batch with what the test's
+/// Hosts show and records the sessions each batch asked for. The Agent
+/// named `a` runs in session `a-session`, at terminal epoch `a-terminal`.
+pub(crate) struct FakeHosts {
+    _root: TempDir,
+    pub(crate) state: ServiceState,
+    receipt: PathBuf,
+    calls: PathBuf,
+    shown: BTreeMap<String, Value>,
+}
+
+impl FakeHosts {
+    pub(crate) async fn new() -> Self {
+        let (root, mut state) = crate::workflow_tests::goal_runtime_fixture().await;
+        let receipt = root.path().join("probe-receipt.json");
+        let calls = root.path().join("probe-calls");
+        let hmux = root.path().join("hosts-hmux");
+        write_fixture_executable(
+            &hmux,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$7\" >> '{}'\ncat '{}'\n",
+                calls.display(),
+                receipt.display()
+            ),
+        );
+        state.hmux_identity = crate::resolve_hmux_toolchain_identity(
+            &hmux,
+            &state.hmux_identity.runtime_executable_path,
+            &state.hmux_identity.discovery_root,
+        )
+        .unwrap();
+        state
+            .store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id: ProviderIdV1::new(RECOVERING).unwrap(),
+                    expected_revision: 0,
+                    idempotency_key: "host-pass-policy".into(),
+                    enabled: true,
+                    accounts: ["account-a", "account-b"]
+                        .into_iter()
+                        .map(|reference| ProviderRecoveryAccountV1 {
+                            profile: dure_app::ProviderCredentialProfileV1 {
+                                schema_version: 1,
+                                provider_id: ProviderIdV1::new(RECOVERING).unwrap(),
+                                reference_id: reference.into(),
+                                credential_generation: format!("{reference}-generation"),
+                            },
+                            name: reference.into(),
+                        })
+                        .collect(),
+                    continue_after_reset: false,
+                    groups: Vec::new(),
+                },
+                100,
+            )
+            .await
+            .unwrap();
+        let hosts = Self {
+            _root: root,
+            state,
+            receipt,
+            calls,
+            shown: BTreeMap::new(),
+        };
+        hosts.write();
+        hosts
+    }
+
+    /// An open native terminal Agent of `provider` on account A, whose Host
+    /// shows nothing yet.
+    pub(crate) async fn add(&self, name: &str, provider: &str) -> AgentIdV1 {
+        let agent_id = AgentIdV1::new(name).unwrap();
+        let provider_id = ProviderIdV1::new(provider).unwrap();
+        let store = &self.state.store;
+        store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: agent_id.clone(),
+                workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                provider_id: provider_id.clone(),
+                display_name: name.into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        store
+            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                schema_version: 1,
+                agent_id: agent_id.clone(),
+                provider_id,
+                interaction_profile: AgentInteractionProfileV1::NativeCli,
+                execution_profile: AgentExecutionProfileV1::CredentialReference {
+                    reference_id: "account-a".into(),
+                    credential_generation: Some("account-a-generation".into()),
+                },
+                permission_mode: ProviderPermissionModeV1::Default,
+                model: None,
+                effort: None,
+                revision: 1,
+                selected_by_operation_id: None,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
+                schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+                binding: SessionBindingRecordV1 {
+                    agent_id: agent_id.clone(),
+                    runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                    session_id: format!("{name}-session"),
+                    provider_conversation_id: None,
+                    credential_reference_id: Some("account-a".into()),
+                    binding_generation: 1,
+                    bound_at_ms: 1,
+                },
+                runtime_workspace_id: format!("{name}-workspace"),
+                runner_principal: format!("{name}-runner"),
+                runner_instance: format!("{name}-instance"),
+                channel_epoch: "1".into(),
+                host_instance_id: format!("{name}-host"),
+                terminal_epoch: format!("{name}-terminal"),
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        agent_id
+    }
+
+    /// The Host of `name` answers healthy with `runtime` as its agent's state.
+    pub(crate) fn show(&mut self, name: &str, runtime: Value) {
+        let mut result = json!({
+            "sessionId": format!("{name}-session"),
+            "workspaceId": format!("{name}-workspace"),
+            "liveness": "alive",
+            "status": "healthy",
+            "runnerPrincipal": format!("{name}-runner"),
+            "runnerInstance": format!("{name}-instance"),
+            "channelEpoch": "1",
+            "hostInstanceId": format!("{name}-host"),
+            "terminalEpoch": format!("{name}-terminal"),
+            "outputSequence": "9",
+        });
+        result["agentRuntimeState"] = runtime;
+        self.answer(name, result);
+    }
+
+    /// The Host of `name` answers with `result` as its probe result.
+    pub(crate) fn answer(&mut self, name: &str, result: Value) {
+        self.shown.insert(name.into(), result);
+        self.write();
+    }
+
+    /// The Host of `name` no longer answers.
+    pub(crate) fn silence(&mut self, name: &str) {
+        self.shown.remove(name);
+        self.write();
+    }
+
+    /// The checkpoint authority of `name` can no longer be read: its runner
+    /// principal is no identifier.
+    pub(crate) async fn corrupt_authority(&self, name: &str) {
+        self.set_runner_principal(name, "").await;
+        let agent_id = AgentIdV1::new(name).unwrap();
+        assert!(
+            self.state
+                .store
+                .agent_checkpoint_binding_authority(&agent_id)
+                .await
+                .is_err()
+        );
+    }
+
+    /// The checkpoint authority of `name` can be read again.
+    pub(crate) async fn mend_authority(&self, name: &str) {
+        self.set_runner_principal(name, &format!("{name}-runner"))
+            .await;
+        let agent_id = AgentIdV1::new(name).unwrap();
+        assert!(
+            self.state
+                .store
+                .agent_checkpoint_binding_authority(&agent_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    async fn set_runner_principal(&self, name: &str, principal: &str) {
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(self.state.store.database_path()),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE agent_checkpoint_binding_authorities SET runner_principal = ?2 \
+             WHERE agent_id = ?1",
+        )
+        .bind(name)
+        .bind(principal)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    }
+
+    /// `hmux` prints `payload` in place of a receipt, or fails when `None`.
+    pub(crate) fn print(&self, payload: Option<&str>) {
+        match payload {
+            Some(payload) => fs::write(&self.receipt, payload).unwrap(),
+            None => fs::remove_file(&self.receipt).unwrap(),
+        }
+    }
+
+    fn write(&self) {
+        let receipt = json!({ "results": self.shown.values().collect::<Vec<_>>() });
+        fs::write(&self.receipt, receipt.to_string()).unwrap();
+    }
+
+    /// The Agents each probe batch since the last call asked for, in order.
+    /// Only while no read runs: a batch that starts between the read and the
+    /// removal of its file is lost.
+    pub(crate) fn probes(&self) -> Vec<Vec<String>> {
+        let calls = fs::read_to_string(&self.calls).unwrap_or_default();
+        let _ = fs::remove_file(&self.calls);
+        calls
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<Vec<Value>>(line)
+                    .unwrap()
+                    .iter()
+                    .map(|target| {
+                        let session = target["sessionId"].as_str().unwrap();
+                        session.strip_suffix("-session").unwrap().to_owned()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+/// An agent state at rest, at revision `revision`.
+pub(crate) fn resting(revision: u32) -> Value {
+    json!({
+        "terminal_epoch": "terminal",
+        "revision": revision.to_string(),
+        "observed_through_output_seq": "9",
+        "lifecycle": "running",
+        "activity": "waiting",
+        "attention": "none",
+        "attention_id": null,
+        "source": "provider_event",
+        "turn_completed_count": "1",
+    })
+}
+
+/// An agent state at work.
+fn working() -> Value {
+    let mut state = resting(2);
+    state["activity"] = "working".into();
+    state
+}
+
+/// A turn that settled on a usage limit, as episode `attention`.
+pub(crate) fn usage_limit(attention: &str) -> Value {
+    json!({
+        "terminal_epoch": "terminal",
+        "revision": "3",
+        "observed_through_output_seq": "9",
+        "lifecycle": "running",
+        "activity": "waiting",
+        "attention": "error",
+        "attention_id": attention,
+        "source": "provider_event",
+        "turn_completed_count": "1",
+        "turn_failure": "usage_limit",
+    })
+}
+
+/// Reads every Agent it is offered and keeps what each pass read.
+#[derive(Default)]
+struct Recorder {
+    widens: bool,
+    /// It reads between two passes.
+    between: bool,
+    reading: Vec<String>,
+    /// Each ended pass: whether it was complete, and the Agents it read.
+    passes: Vec<(bool, Vec<String>)>,
+    /// Told each ended pass too.
+    ended: Option<tokio::sync::mpsc::UnboundedSender<(bool, Vec<String>)>>,
+    /// The Agents the pass skipped for an unreadable authority.
+    unread: Vec<String>,
+}
+
+impl Recorder {
+    fn widening() -> Self {
+        Self {
+            widens: true,
+            ..Self::default()
+        }
+    }
+
+    fn last(&self) -> (bool, Vec<String>) {
+        self.passes.last().cloned().unwrap()
+    }
+}
+
+impl HostReader for Recorder {
+    fn widens(&mut self, _: &ServiceState) -> bool {
+        self.widens
+    }
+
+    fn wants(
+        &mut self,
+        _: &ServiceState,
+        _: &NativeTerminalAgentV1,
+        _: Option<&AgentCheckpointBindingAuthorityV1>,
+    ) -> bool {
+        true
+    }
+
+    fn unread(&mut self, _: &ServiceState, agent: &NativeTerminalAgentV1) {
+        self.unread.push(agent.agent_id.as_str().into());
+    }
+
+    fn read(&mut self, _: &ServiceState, reading: &HostReading) {
+        assert_eq!(
+            reading.terminal_epoch(),
+            format!("{}-terminal", reading.agent_id.as_str())
+        );
+        self.reading.push(reading.agent_id.as_str().into());
+    }
+
+    fn finish(&mut self, complete: bool) {
+        let read = std::mem::take(&mut self.reading);
+        if let Some(ended) = &self.ended {
+            let _ = ended.send((complete, read.clone()));
+        }
+        self.passes.push((complete, read));
+    }
+
+    fn reads_between(&mut self, _: &ServiceState, _: Between) -> bool {
+        self.between
+    }
+
+    fn reads_working(&self) -> bool {
+        self.between
+    }
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+/// The Agents recovery woke the owner for since the last call.
+fn woken(wakes: &mut tokio::sync::mpsc::UnboundedReceiver<AgentIdV1>) -> Vec<String> {
+    std::iter::from_fn(|| wakes.try_recv().ok())
+        .map(|agent_id| agent_id.as_str().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn without_a_widening_reader_the_pass_reads_only_recovery_candidates() {
+    let mut hosts = FakeHosts::new().await;
+    for (name, provider) in [("a", RECOVERING), ("b", OTHER), ("c", RECOVERING)] {
+        hosts.add(name, provider).await;
+        hosts.show(name, resting(1));
+    }
+    let mut recorder = Recorder::default();
+    let mut pass = HostPass::default();
+    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a", "c"])]);
+    assert_eq!(recorder.last(), (true, names(&["a", "c"])));
+}
+
+#[tokio::test]
+async fn a_widening_reader_reads_every_open_native_agent_and_recovery_still_reads_its_own() {
+    let mut hosts = FakeHosts::new().await;
+    for (name, provider) in [("a", RECOVERING), ("b", OTHER)] {
+        hosts.add(name, provider).await;
+        hosts.show(name, usage_limit("attention-3"));
+    }
+    let (wake, mut wakes) = tokio::sync::mpsc::unbounded_channel();
+    let mut recovery = crate::agent_recovery::NativeFailures::new(wake);
+    let mut recorder = Recorder::widening();
+    let mut pass = HostPass::default();
+    pass.read(
+        &hosts.state,
+        &mut [
+            &mut recovery as &mut dyn HostReader,
+            &mut recorder as &mut dyn HostReader,
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a", "b"])]);
+    assert_eq!(recorder.last(), (true, names(&["a", "b"])));
+    // Agent b fails the same way, but recovery does not cover its provider.
+    assert_eq!(woken(&mut wakes), names(&["a"]));
+}
+
+#[tokio::test]
+async fn an_unreadable_authority_of_an_agent_only_the_widening_lists_skips_only_that_agent() {
+    let mut hosts = FakeHosts::new().await;
+    for (name, provider) in [("a", RECOVERING), ("b", OTHER)] {
+        hosts.add(name, provider).await;
+        hosts.show(name, usage_limit("attention-3"));
+    }
+    hosts.corrupt_authority("b").await;
+    let (wake, mut wakes) = tokio::sync::mpsc::unbounded_channel();
+    let mut recovery = crate::agent_recovery::NativeFailures::new(wake);
+    let mut recorder = Recorder::widening();
+    let mut pass = HostPass::default();
+    pass.read(
+        &hosts.state,
+        &mut [
+            &mut recovery as &mut dyn HostReader,
+            &mut recorder as &mut dyn HostReader,
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    assert_eq!(recorder.last(), (true, names(&["a"])));
+    assert_eq!(recorder.unread, names(&["b"]));
+    assert_eq!(woken(&mut wakes), names(&["a"]));
+
+    // A candidate's unreadable authority still ends the pass, as it does
+    // without the widening.
+    hosts.corrupt_authority("a").await;
+    assert_eq!(
+        pass.read(
+            &hosts.state,
+            &mut [
+                &mut recovery as &mut dyn HostReader,
+                &mut recorder as &mut dyn HostReader,
+            ],
+        )
+        .await,
+        Err("host_pass_store_failed")
+    );
+    assert_eq!(recorder.last(), (false, Vec::new()));
+    assert_eq!(hosts.probes(), Vec::<Vec<String>>::new());
+}
+
+/// More Agents than one batch takes: the store lists them in pages, and the
+/// pass probes each once, in two batches.
+#[tokio::test]
+async fn more_agents_than_a_batch_are_listed_in_pages_and_probed_in_two_batches() {
+    let mut hosts = FakeHosts::new().await;
+    let every = (0..BATCH + 2)
+        .map(|index| format!("agent-{index:03}"))
+        .collect::<Vec<_>>();
+    for name in &every {
+        hosts.add(name, RECOVERING).await;
+        hosts.show(name, resting(1));
+    }
+    let (first, second) = every.split_at(BATCH as usize);
+    // Recovery's candidates, then every open native terminal Agent: here
+    // the same Agents, through both lists.
+    for mut recorder in [Recorder::default(), Recorder::widening()] {
+        HostPass::default()
+            .read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+            .await
+            .unwrap();
+        assert_eq!(hosts.probes(), [first.to_vec(), second.to_vec()]);
+        assert_eq!(recorder.last(), (true, every.clone()));
+    }
+}
+
+#[tokio::test]
+async fn each_pass_begins_one_agent_further_and_reads_every_agent_once() {
+    let mut hosts = FakeHosts::new().await;
+    for name in ["a", "b", "c"] {
+        hosts.add(name, OTHER).await;
+        hosts.show(name, resting(1));
+    }
+    let mut recorder = Recorder::widening();
+    let mut pass = HostPass::default();
+    for order in [["a", "b", "c"], ["b", "c", "a"]] {
+        read_in(&mut pass, &mut recorder, &hosts, &order).await;
+    }
+    // The turn follows Agents, not places: an Agent listed before the next
+    // start does not move it.
+    hosts.add("aa", OTHER).await;
+    hosts.show("aa", resting(1));
+    for order in [
+        ["c", "a", "aa", "b"],
+        ["a", "aa", "b", "c"],
+        ["aa", "b", "c", "a"],
+    ] {
+        read_in(&mut pass, &mut recorder, &hosts, &order).await;
+    }
+}
+
+/// One pass that probes the Agents in `order` in one batch and reads each.
+async fn read_in(pass: &mut HostPass, recorder: &mut Recorder, hosts: &FakeHosts, order: &[&str]) {
+    pass.read(&hosts.state, &mut [&mut *recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), vec![names(order)]);
+    assert_eq!(recorder.last(), (true, names(order)));
+}
+
+#[tokio::test]
+async fn a_host_that_does_not_answer_gives_no_reading() {
+    let mut hosts = FakeHosts::new().await;
+    for name in ["a", "b", "c", "d", "e"] {
+        hosts.add(name, OTHER).await;
+        hosts.show(name, resting(1));
+    }
+    // b's Host is not reached, c's state is unreadable, d answers for
+    // another Host generation and e's Host is not healthy.
+    hosts.silence("b");
+    hosts.show("c", json!({ "lifecycle": "sleeping" }));
+    let mut other_generation = hosts.shown["d"].clone();
+    other_generation["terminalEpoch"] = "d-terminal-2".into();
+    hosts.answer("d", other_generation);
+    let mut unhealthy = hosts.shown["e"].clone();
+    unhealthy["status"] = "unknown".into();
+    hosts.answer("e", unhealthy);
+    let mut recorder = Recorder::widening();
+    let mut pass = HostPass::default();
+    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(recorder.last(), (true, names(&["a"])));
+
+    // A batch `hmux` could not run reads nothing, and the pass goes on.
+    hosts.print(None);
+    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(recorder.last(), (true, Vec::new()));
+    // A receipt the pass cannot read ends it short.
+    hosts.print(Some("{}"));
+    assert_eq!(
+        pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+            .await,
+        Err("hmux_session_payload_invalid")
+    );
+    assert_eq!(recorder.last(), (false, Vec::new()));
+}
+
+/// Between two passes, the quick pace reads again only the Agents whose last
+/// reading showed them working, for the readers that read between: a reader
+/// that does not, as recovery, sees nothing of it. A wait is not work. It
+/// moves no rotation, and with nobody working it asks nobody and probes
+/// nothing.
+#[tokio::test]
+async fn the_quick_pace_reads_only_the_working_agents_for_the_readers_that_read_between() {
+    let mut hosts = FakeHosts::new().await;
+    for name in ["a", "b", "c"] {
+        hosts.add(name, OTHER).await;
+    }
+    hosts.show("a", resting(1));
+    hosts.show("b", working());
+    let mut waiting = working();
+    waiting["attention"] = "approval_required".into();
+    waiting["attention_id"] = "attention-1".into();
+    hosts.show("c", waiting);
+    let mut quick = Recorder {
+        between: true,
+        ..Recorder::widening()
+    };
+    let mut recovery = Recorder::default();
+    let mut pass = HostPass::default();
+    pass.read(
+        &hosts.state,
+        &mut [
+            &mut quick as &mut dyn HostReader,
+            &mut recovery as &mut dyn HostReader,
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a", "b", "c"])]);
+
+    let mut quick_read =
+        async |hosts: &FakeHosts, quick: &mut Recorder, recovery: &mut Recorder| {
+            pass.read_working(
+                &hosts.state,
+                &mut [
+                    quick as &mut dyn HostReader,
+                    recovery as &mut dyn HostReader,
+                ],
+            )
+            .await
+            .unwrap();
+            hosts.probes()
+        };
+    assert_eq!(
+        quick_read(&hosts, &mut quick, &mut recovery).await,
+        vec![names(&["b"])]
+    );
+    assert_eq!(quick.last(), (false, names(&["b"])));
+    // b rests: its last reading showed it working, so it is read once more.
+    hosts.show("b", resting(3));
+    assert_eq!(
+        quick_read(&hosts, &mut quick, &mut recovery).await,
+        vec![names(&["b"])]
+    );
+    assert_eq!(
+        quick_read(&hosts, &mut quick, &mut recovery).await,
+        Vec::<Vec<String>>::new()
+    );
+    assert_eq!(quick.passes.len(), 3, "nobody works: nobody is asked");
+    assert_eq!(recovery.passes.len(), 1);
+
+    // The next pass begins one Agent further, as without the quick reads.
+    pass.read(
+        &hosts.state,
+        &mut [
+            &mut quick as &mut dyn HostReader,
+            &mut recovery as &mut dyn HostReader,
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["b", "c", "a"])]);
+}
+
+/// The loop, as the backend runs it: a pass at once, the Agent it is nudged
+/// to read at once, and the Agents the pass read working at the quick pace,
+/// all before the next pass. Nudges for one session that come before the
+/// loop takes them are one read.
+#[tokio::test]
+async fn the_loop_reads_a_nudged_agent_at_once_and_the_working_ones_at_the_quick_pace() {
+    let mut hosts = FakeHosts::new().await;
+    for name in ["a", "b"] {
+        hosts.add(name, OTHER).await;
+    }
+    hosts.show("a", working());
+    hosts.show("b", resting(1));
+    let (ended, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    let mut reader = Recorder {
+        between: true,
+        ended: Some(ended),
+        ..Recorder::widening()
+    };
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    let mut readers = [&mut reader as &mut dyn HostReader];
+    let reading = pass.keep_reading(&hosts.state, &mut readers, &nudges);
+    let checks = async {
+        assert_eq!(reads.recv().await.unwrap(), (true, names(&["a", "b"])));
+        let passed = Instant::now();
+        for _ in 0..3 {
+            nudges.nudge("b-session");
+        }
+        assert_eq!(reads.recv().await.unwrap(), (false, names(&["b"])));
+        assert!(passed.elapsed() < QUICK_INTERVAL);
+        assert_eq!(reads.recv().await.unwrap(), (false, names(&["a"])));
+        assert!(passed.elapsed() >= QUICK_INTERVAL - Duration::from_secs(1));
+    };
+    tokio::select! {
+        () = reading => unreachable!("the loop reads until it is dropped"),
+        () = checks => {}
+    }
+    assert_eq!(
+        hosts.probes(),
+        vec![names(&["a", "b"]), names(&["b"]), names(&["a"])]
+    );
+}
+
+/// A working Agent is kept for the quick pace only for a reader that reads
+/// between passes: with none, as while the watch does not run, the loop
+/// never wakes for it.
+#[tokio::test]
+async fn no_working_agent_is_kept_without_a_reader_that_reads_it_between() {
+    let mut hosts = FakeHosts::new().await;
+    hosts.add("a", OTHER).await;
+    hosts.show("a", working());
+    let mut recovery = Recorder::widening();
+    let mut pass = HostPass::default();
+    pass.read(&hosts.state, &mut [&mut recovery as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    assert_eq!(recovery.last(), (true, names(&["a"])));
+    assert!(pass.working.is_empty());
+}

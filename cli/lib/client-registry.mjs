@@ -1,6 +1,7 @@
 import { closeSync, fstatSync, openSync } from "node:fs";
 import { readVerifiedDescriptorText } from "./fd-verified-read.mjs";
 import { record } from "./contracts/wire-validation.mjs";
+import { paneAgentIds, parseClientPresentation } from "./client-presentation-state.mjs";
 
 const MAX_CLIENT_REGISTRY_BYTES = 512 * 1024;
 const MAX_CLIENT_AGENTS = 512;
@@ -33,21 +34,18 @@ export function ambiguousAgentsMessage(query, matches) {
   ].join("\n");
 }
 
-/** The Agents a selector names. An exact Agent ID wins over names and
- * Session IDs; `scope` narrows a shared name as matchingAgents does. */
-export function selectAgents(registry, selector, scope) {
-  if (!Array.isArray(registry?.agents)) return [];
-  const byId = registry.agents.filter((agent) => agent.id === selector);
-  return byId.length ? byId : matchingAgents(registry, selector, scope);
-}
-
-/** Names select a presentation record, not runtime identity or liveness.
+/** The registered Agents a query selects: an exact Agent ID, such as the
+ * sender an inbox message names, before a name, project/name, Session ID and
+ * then the ID of a saved pane that shows the Agent, mounted in a window or not.
+ * Names select a presentation record, not runtime identity or liveness.
  * With `callerSessionId`, a name that several Agents share selects the one
  * in the caller's own project when exactly one there has it, as if the
  * caller had written project/name. The caller is the one registered Agent
  * whose Session that is; otherwise every match stays. */
 export function matchingAgents(registry, query, { callerSessionId } = {}) {
   if (!query || !Array.isArray(registry?.agents)) return [];
+  const byId = registry.agents.filter((agent) => agent.id === query);
+  if (byId.length) return byId;
   // A display name can contain a slash; exact full-name matches come first.
   let matches = registry.agents.filter(
     (agent) => agent.name === query || agentDisplayName(agent) === query,
@@ -64,7 +62,34 @@ export function matchingAgents(registry, query, { callerSessionId } = {}) {
   if (matches.length === 0) {
     matches = registry.agents.filter((agent) => agent.sessionId === query);
   }
+  if (matches.length === 0) {
+    const shown = paneAgentIds(parseClientPresentation(registry.clientPresentation), query);
+    matches = registry.agents.filter((agent) => shown.has(agent.id));
+  }
   return inCallerProject(registry, matches, callerSessionId);
+}
+
+/** The shortest name that selects exactly this registered Agent: its own, or
+ * project/name when another Agent shares it. Undefined when neither does, so
+ * the caller keeps a selector that works. */
+export function agentSelector(registry, agent) {
+  return [agentDisplayName(agent), qualifiedAgentName(agent)].find((name) => {
+    const matches = matchingAgents(registry, name);
+    return matches.length === 1 && matches[0] === agent;
+  });
+}
+
+/** The ID the app's Agent list names a backend by. */
+export function backendProfileId(backend) {
+  return backend?.profile?.transport?.kind === "ssh" ? backend.profile.id : "local";
+}
+
+/** Whether the app's Agent list can mean an Agent on this backend. An Agent
+ * it places on none stays possible, since the backend confirms it. */
+export function agentMayRunOn(agent, backend) {
+  const placed = agent.interactionProfile?.kind === "structured_protocol"
+    ? agent.interactionProfile.backendProfileId : agent.runtimeBinding?.hostId;
+  return placed === undefined || placed === null || placed === backendProfileId(backend);
 }
 
 function inCallerProject(registry, matches, callerSessionId) {

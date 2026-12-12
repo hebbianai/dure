@@ -88,6 +88,9 @@ export type AgentTranscriptEntryV1 =
       text: string;
       /** A provider transcript's references to what the person attached. */
       attachments?: ProviderTranscriptAttachmentV1[];
+      /** A person's message its agent received but has not taken up yet
+       * (`waitingPrompts`); absent otherwise. */
+      held?: true;
     }
   | {
       id: string;

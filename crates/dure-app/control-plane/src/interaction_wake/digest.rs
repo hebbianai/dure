@@ -144,6 +144,8 @@ mod tests {
                 .map(|(sender, messages)| SenderBacklog { sender, messages })
                 .collect(),
             named: DeliveryReceiptId::new("delivery-0123456789abcdef").unwrap(),
+            held: Vec::new(),
+            held_answers: 0,
         }
     }
 

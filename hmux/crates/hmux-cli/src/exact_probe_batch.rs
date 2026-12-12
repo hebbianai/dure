@@ -3,12 +3,14 @@
 //! Parsing and receipt projection live outside the CLI dispatcher so the
 //! provider-neutral batching contract stays reviewable as one small surface.
 
-use crate::CliError;
+use crate::{CliError, SESSION_INSPECTION_WORKERS};
 use clap::Args;
 use hmux_client::{
-    AgentRuntimeStateDescriptor, ExactSessionProbeResult, MAX_EXACT_SESSION_PROBE_TARGETS,
-    ProcessLoadDescriptor, SessionHealth, SessionSelector, WorkingDirectoryDescriptor,
+    AgentRuntimeStateDescriptor, ExactDiscoveryWorker, ExactSessionProbeResult,
+    LocalSessionCatalog, MAX_EXACT_SESSION_PROBE_TARGETS, ProcessLoadDescriptor, SessionHealth,
+    SessionSelector, WorkingDirectoryDescriptor, inspect_local_sessions_exact_isolated,
 };
+use std::time::Duration;
 
 pub(crate) const RUNTIME_STATE_CAPABILITY: &str = "exact_session_probe_runtime_state_v1";
 pub(crate) const WORKING_DIRECTORY_CAPABILITY: &str = "exact_session_probe_working_directory_v1";
@@ -81,6 +83,24 @@ impl From<&SessionProbeBatchArgs> for ReceiptProjections {
 struct SessionProbeBatchTarget {
     session_id: String,
     workspace_id: String,
+}
+
+pub(crate) fn execute(
+    args: SessionProbeBatchArgs,
+    catalog: &LocalSessionCatalog,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let selectors = parse_selectors(&args)?;
+    let worker = ExactDiscoveryWorker::new(std::env::current_exe()?);
+    let results = inspect_local_sessions_exact_isolated(
+        catalog,
+        &worker,
+        selectors,
+        SESSION_INSPECTION_WORKERS,
+        Duration::from_millis(args.probe_budget_ms),
+    )?;
+    cli_print!("{}", render(results, json, (&args).into())?)?;
+    Ok(())
 }
 
 pub(crate) fn parse_selectors(
@@ -284,5 +304,145 @@ fn probe_health(health: SessionHealth) -> (&'static str, &'static str) {
         // health, so adapters must not convert the race into a dead verdict.
         SessionHealth::GenerationChanged => ("unknown", "generation_changed"),
         SessionHealth::Unprobed => ("unknown", "unprobed"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::descriptor;
+    use hmux_client::SessionInspection;
+
+    #[test]
+    fn exact_probe_projections_are_opt_in_and_fenced_by_health() {
+        let mut inspection = SessionInspection::unprobed(descriptor());
+        inspection.health = SessionHealth::Healthy;
+        inspection.agent_runtime_state = Some(
+            serde_json::from_value(serde_json::json!({
+                "terminal_epoch": "terminal-1", "revision": "3",
+                "observed_through_output_seq": "8", "lifecycle": "running",
+                "activity": "working", "attention": "none", "attention_id": null,
+                "source": "provider_event", "turn_completed_count": "0",
+                "progress": {
+                    "report": { "source_id": "native", "sequence": "1", "phase": "thinking",
+                        "turn_id": "turn-1", "message_turns": [] },
+                    "last_activity_unix_ms": "1000", "quiet_threshold_ms": "300000",
+                    "progress_unconfirmed": false,
+                },
+            }))
+            .unwrap(),
+        );
+        inspection.working_directory = Some(hmux_client::WorkingDirectoryDescriptor {
+            terminal_epoch: "terminal-1".into(),
+            observed_through_output_seq: "8".into(),
+            path: "/repo/worktree".into(),
+            source: hmux_client::WorkingDirectorySource::ProcessInspection,
+        });
+        inspection.semantic_idle_ms = Some("125000".into());
+        inspection.process_load = Some(hmux_client::ProcessLoadDescriptor {
+            cpu_percent: 230,
+            process_count: 12,
+            window_ms: 3_250,
+        });
+        let projections = |runtime_state, working_directory| ReceiptProjections {
+            runtime_state,
+            working_directory,
+            semantic_idle: false,
+            process_load: false,
+        };
+        let render = |inspection: SessionInspection, include| {
+            serde_json::from_str::<serde_json::Value>(
+                &render(
+                    vec![hmux_client::ExactSessionProbeResult::Inspection(Box::new(
+                        inspection,
+                    ))],
+                    true,
+                    include,
+                )
+                .unwrap(),
+            )
+            .unwrap()["results"][0]
+                .clone()
+        };
+        let current = render(inspection.clone(), projections(true, false));
+        assert_eq!(current["outputSequence"], "8");
+        assert_eq!(
+            current["agentRuntimeState"]["progress"]["report"]["phase"],
+            "thinking"
+        );
+        // Readers through 0.2.52 refuse unrequested keys, so the runtime
+        // state flag alone never adds the working directory.
+        assert!(current.get("workingDirectory").is_none());
+        let directory = render(inspection.clone(), projections(false, true));
+        assert_eq!(directory["outputSequence"], "8");
+        assert_eq!(
+            directory["workingDirectory"],
+            serde_json::json!({
+                "terminal_epoch": "terminal-1", "observed_through_output_seq": "8",
+                "path": "/repo/worktree", "source": "process_inspection",
+            })
+        );
+        assert!(directory.get("agentRuntimeState").is_none());
+        let both = render(inspection.clone(), projections(true, true));
+        assert_eq!(both["workingDirectory"]["path"], "/repo/worktree");
+        assert_eq!(both["agentRuntimeState"]["activity"], "working");
+        // Readers through 0.2.62 refuse unrequested keys, so neither earlier
+        // flag adds the idle age.
+        assert!(both.get("semanticIdleMs").is_none());
+        let idle = render(
+            inspection.clone(),
+            ReceiptProjections {
+                semantic_idle: true,
+                ..projections(true, false)
+            },
+        );
+        assert_eq!(idle["semanticIdleMs"], "125000");
+        assert_eq!(idle["agentRuntimeState"]["revision"], "3");
+        // Readers through 0.2.77 refuse unrequested keys, so no earlier flag
+        // adds the process load either.
+        assert!(idle.get("processLoad").is_none());
+        let load = render(
+            inspection.clone(),
+            ReceiptProjections {
+                process_load: true,
+                ..projections(false, false)
+            },
+        );
+        assert_eq!(
+            load["processLoad"],
+            serde_json::json!({ "cpu_percent": 230, "process_count": 12, "window_ms": 3250 })
+        );
+        assert!(load.get("outputSequence").is_none());
+        let legacy = render(inspection.clone(), projections(false, false));
+        assert!(legacy.get("agentRuntimeState").is_none());
+        assert!(legacy.get("outputSequence").is_none());
+        assert!(legacy.get("workingDirectory").is_none());
+        assert_eq!(legacy["liveness"], "alive");
+        for health in [
+            SessionHealth::GenerationChanged,
+            SessionHealth::Unprobed,
+            SessionHealth::StaleTransport,
+            SessionHealth::IncompatibleProtocol,
+            SessionHealth::Exited,
+        ] {
+            inspection.health = health;
+            let unavailable = render(
+                inspection.clone(),
+                ReceiptProjections {
+                    semantic_idle: true,
+                    process_load: true,
+                    ..projections(true, true)
+                },
+            );
+            assert!(unavailable.get("agentRuntimeState").is_none());
+            assert!(unavailable.get("semanticIdleMs").is_none());
+            assert!(unavailable.get("processLoad").is_none());
+            assert!(unavailable.get("workingDirectory").is_none());
+            assert!(unavailable.get("outputSequence").is_none());
+            if health == SessionHealth::Unprobed {
+                assert!(unavailable.get("terminalEpoch").is_none());
+                assert_eq!(unavailable["status"], "unprobed");
+            }
+        }
     }
 }

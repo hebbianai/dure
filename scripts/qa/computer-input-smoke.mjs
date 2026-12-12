@@ -63,6 +63,15 @@ function cli(args, path = resolve("cli/dure.mjs")) {
   evidence.push({ args, baseline: path !== resolve("cli/dure.mjs"), status: result.status, stdout: result.stdout, stderr: result.stderr });
   return result;
 }
+const MODIFIER_KEYS = new Map([[55, ["command", 1048576]], [56, ["shift", 131072]], [58, ["option", 524288]], [59, ["control", 262144]]]);
+function describeKey({ type, keyCode, characters, flags }) {
+  if (type === "flagsChanged") {
+    const [name, flag] = MODIFIER_KEYS.get(keyCode) ?? [`key ${keyCode}`, 0];
+    return `${name} ${flags & flag ? "down" : "up"}`;
+  }
+  const held = [...MODIFIER_KEYS.values()].filter(([, flag]) => flags & flag).map(([name]) => name);
+  return [type, characters, ...held].join(" ");
+}
 let sequence = 0;
 async function configure(slot, options = {}) {
   writeFileSync(join(root, `control-${slot}.json`), JSON.stringify({ reset: ++sequence, ...options }));
@@ -116,6 +125,25 @@ async function testBackground(a, b) {
   // proves that a shortcut ran or activating the app to make it pass.
   evidence.push({ scenario: "background-command-shortcut", delivered: true,
     selectedAll: state("A").selectionLength === text.length, activations: state("A").activations });
+  // Apps that read physical keys (web VNC canvases) need each character on its
+  // own layout key, Shift and Control pressed as keys, and every event of
+  // back-to-back calls delivered (#1186).
+  await configure("A");
+  assert.equal(cli(["type", "--pid", String(a.pid), "--text", "Hi"]).status, 0);
+  assert.equal(cli(["key", "--pid", String(a.pid), "ctrl+e"]).status, 0);
+  const expected = ["shift down", "keyDown H shift", "keyUp H shift", "shift up", "keyDown i", "keyUp i",
+    "control down", "keyDown \u0005 control", "keyUp \u0005 control", "control up"];
+  await waitFor(() => state("A")?.receivedKeys.length >= expected.length, "physical key events");
+  const physical = state("A").receivedKeys;
+  assert.deepEqual(physical.map(describeKey), expected);
+  // Letters arrive on their layout keys, not the fixed key code 0 used for text.
+  assert(physical[1].keyCode !== 0 && physical[4].keyCode !== 0 && physical[1].keyCode !== physical[4].keyCode);
+  await configure("A");
+  for (let call = 0; call < 20; call++) assert.equal(cli(["key", "--pid", String(a.pid), "shift+left"]).status, 0);
+  await waitFor(() => state("A")?.receivedKeys.length >= 80, "back-to-back key events");
+  await sleep(250);
+  assert.equal(state("A").receivedKeys.length, 80, "Every event of back-to-back calls arrives");
+  evidence.push({ scenario: "background-physical-keys", state: "passed", events: physical });
   await configure("A");
   assert.equal(cli(["type", "--pid", String(a.pid), "replaceX"]).status, 0);
   await waitFor(() => state("A")?.text === "replaceX", "background replacement fixture");

@@ -10,7 +10,8 @@ impl WorkflowInteractionStore {
         let mut connection = self.begin_write().await?;
         let outcome = async {
             let binding = exact_local_binding(&mut connection, &request).await?;
-            let mut snapshot = load_state(&mut connection, &request.authority).await?;
+            let mut snapshot =
+                load_state(&mut connection, &request.authority, Scope::Authority).await?;
             let receipt =
                 snapshot
                     .state

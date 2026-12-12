@@ -4,6 +4,7 @@ import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 
 const NATIVE_QUERY_TIMEOUT_MS = 5_000;
 const HOST_ABSENT_CAPABILITY = "managed_rehost_host_absent_start_v1";
+const REPLACEMENT_START_CAPABILITY = "managed_rehost_replacement_start_v1";
 
 /** A successful native query's JSON object; undefined for any other answer. */
 function parsedObject(response) {
@@ -16,11 +17,16 @@ function parsedObject(response) {
   }
 }
 
-/** Whether the local runtime can prove a Host is gone before it replaces the source. */
-export async function supportsHostAbsentStart({ command, run = runBoundedCommand }) {
+async function supportsRehostCapability(capability, { command, run = runBoundedCommand }) {
   const response = await run([command, "capabilities", "--json"], { timeoutMs: NATIVE_QUERY_TIMEOUT_MS });
-  return supportsHmuxCapability(parsedObject(response), HOST_ABSENT_CAPABILITY);
+  return supportsHmuxCapability(parsedObject(response), capability);
 }
+
+/** Whether the local runtime can prove a Host is gone before it replaces the source. */
+export const supportsHostAbsentStart = (options) => supportsRehostCapability(HOST_ABSENT_CAPABILITY, options);
+
+/** Whether a rehost start can carry an explicit replacement launch for the same conversation. */
+export const supportsReplacementStart = (options) => supportsRehostCapability(REPLACEMENT_START_CAPABILITY, options);
 
 /**
  * Hmux's current observation of one exact session: null when Hmux reports it

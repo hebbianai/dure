@@ -11,7 +11,10 @@ import {
   planBetaMetadataUpdate,
 } from "./lib/beta-release-metadata.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
-import { RELEASE_CANDIDATE_FILES } from "./lib/release-candidate.mjs";
+import {
+  RELEASE_CANDIDATE_FILES,
+  releaseCargoWorkspacesAt,
+} from "./lib/release-candidate.mjs";
 import {
   ciEvidenceGaps,
   exactSuccessfulCiRuns,
@@ -257,20 +260,15 @@ function checkVersionCommit(tagSha, sourceSha, tag) {
     sourceSha,
     "release_single_parent_required",
   );
-  const current = JSON.parse(
-    run("git", ["show", `${sourceSha}:package.json`]),
-  ).version;
+  const show = (file) => run("git", ["show", `${sourceSha}:${file}`]);
+  const current = JSON.parse(show("package.json")).version;
   const expected = expectedVersionFiles(
-    (file) => run("git", ["show", `${sourceSha}:${file}`]),
-    current,
-    version,
+    show, current, version, releaseCargoWorkspacesAt(process.cwd(), sourceSha),
   );
-  const changed = git("diff", "--name-only", sourceSha, tagSha)
-    .split("\n")
-    .sort();
+  const changed = git("diff", "--name-only", sourceSha, tagSha).split("\n");
   assert.deepEqual(
-    changed,
-    [...RELEASE_CANDIDATE_FILES].sort(),
+    changed.sort(),
+    [...expected.keys()].sort(),
     "release_version_only_required",
   );
   for (const [file, bytes] of expected) {

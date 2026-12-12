@@ -2,6 +2,7 @@ use std::time::Duration;
 
 mod busy_writes;
 mod deadlines;
+mod history_scope;
 mod history_writes;
 mod launch_tests;
 
@@ -1145,6 +1146,43 @@ async fn create_is_atomic_idempotent_and_survives_reopen() {
         reopened.create_delegate_once(&conflict).await,
         Err(DomainStoreErrorV1::IdempotencyConflict { .. })
     ));
+}
+
+/// A delegate-once worker is known by the Session its launch bound, whatever
+/// became of the Dispatch since.
+#[tokio::test]
+async fn a_delegate_once_worker_is_found_by_its_session() {
+    let root = tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("domain.sqlite"))
+        .await
+        .unwrap();
+    let created = store.create_delegate_once(&request()).await.unwrap();
+    let launched = [
+        ("workflow-session-1", "workspace-1"),
+        ("workflow-session-1", "workspace-2"),
+        ("workflow-session-2", "workspace-1"),
+        // The coordinator's own Session.
+        ("session-1", "workspace-1"),
+    ];
+    for (session, workspace) in launched {
+        let worker = store.delegate_once_worker_session(session, workspace);
+        assert!(
+            !worker.await.unwrap(),
+            "{session} before the launch bound it"
+        );
+    }
+    store
+        .bind_delegate_once_session(&binding(&created))
+        .await
+        .unwrap();
+    for (number, (session, workspace)) in launched.into_iter().enumerate() {
+        let worker = store.delegate_once_worker_session(session, workspace);
+        assert_eq!(
+            worker.await.unwrap(),
+            number == 0,
+            "{session} in {workspace}"
+        );
+    }
 }
 
 #[tokio::test]

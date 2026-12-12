@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.2.87"
+version = "0.2.113"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -32,7 +32,8 @@ tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
+# `raw_value`: a team record's seal covers its bytes as stored (`src/team/record.rs`).
+serde_json = { version = "1", features = ["raw_value"] }
 # codex 오버레이 config.toml의 notify 합성 — 문자열 수술 대신 파싱해 사용자
 # 설정을 비파괴로 보존한다(오버레이 사본은 앱 소유라 재직렬화가 무해하다).
 toml = "1.1"
@@ -54,10 +55,6 @@ sysinfo = { version = "0.40", default-features = false, features = ["system", "d
 # 전이 의존성이 없고, 그리는 것은 웹뷰가 한다 — hmux-cli가 터미널에 반각
 # 블록으로 그리는 것과 같은 인코더를 쓰되 출력만 다르다.
 qrcode = { version = "0.15", default-features = false }
-# 허브 리스너의 신원. `ring` 백엔드는 이미 트리에 있다(russh 경유)라 새로 들어오는
-# 것은 인증서를 만드는 코드뿐이다. `aws-lc-rs` 는 cmake+bindgen 을 요구해서 고르지
-# 않는다 — hmux 워크스페이스가 russh 에서 같은 이유로 ring 을 고른다.
-rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 subtle = "2"
 hebbian-bounded-process = { path = "../crates/hebbian-bounded-process" }
@@ -65,23 +62,36 @@ dure-app = { path = "../crates/dure-app" }
 dure-app-sqlite = { path = "../crates/dure-app/sqlite" }
 dure-git-checkout = { path = "../crates/dure-app/git-checkout" }
 dure-provider-adapter = { path = "../crates/dure-app/provider-adapter" }
-dure-provider-profile = { path = "../crates/dure-app/provider-profile", features = ["hub"] }
+dure-provider-profile = { path = "../crates/dure-app/provider-profile" }
 dure-session-runtime = { path = "../crates/dure-app/session-runtime" }
 dure-source-control = { path = "../crates/dure-app/source-control" }
+# A member device reaches its organizations' host as the phone reaches its hub.
+dure-hub-client = { path = "../crates/dure-hub-client" }
 # 폰과 이 앱이 주고받는 문서의 모양. 폰 쪽(`mobile/src-tauri`)도 같은 크레이트를
 # 링크한다 — 두 벌로 두면 필드 순서 하나가 갈려도 책상에서 폰을 들고서야 드러난다.
 dure-hub-protocol = { path = "../crates/dure-hub-protocol" }
 hmux-session-protocol = { path = "../hmux/crates/hmux-session-protocol" }
 hmux-runtime-contract = { path = "../hmux/crates/hmux-runtime-contract" }
 terminal-state-protocol = { path = "../hmux/crates/terminal-state-protocol" }
-# 릴레이 등록 증명의 서명. 이미 트리에 있는 백엔드(rustls/rcgen 이 쓰는 것과
-# 같은 `ring`)이므로 새 암호 구현이 들어오지 않는다.
-ring = "0.17"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
 dirs = "7"
 # The account usage response's reset times are RFC 3339.
 chrono = { version = "0.4.42", default-features = false, features = ["std"] }
 keyring = "4.1.5"
+# A team member device (`src/team`): the team space's signed bytes, pure so
+# the Windows module set compiles them too, and Ed25519 for its keys.
+dure-team = { path = "../crates/dure-app/team" }
+ring = "0.17"
+# Whether a root is the person's own is asked of the directories, not their
+# paths, which links and macOS firmlinks spell differently.
+same-file = "1"
+zeroize = "1"
+# Unicode's categories, for names at the presence prompt (`src/team/presence.rs`).
+regex = { version = "1", default-features = false, features = ["std", "unicode-gencat"] }
+# What a character looks like, by Unicode's own table (UTS 39): a letter drawn
+# like a digit counts as one beside the code at the presence prompt.
+unicode-security = { version = "0.1.3", default-features = false }
+unicode-normalization = { version = "0.1.26", default-features = false }
 libc = "0.2"
 tokio = { version = "1", features = ["io-util", "net", "process", "sync", "time"] }
 tempfile = "3"
@@ -93,17 +103,28 @@ sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-toki
 tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls", "zip"] }
 tauri-plugin-process = "2.3.1"
 memchr = "2.8.2"
-# A conversation view follows the provider transcript it shows while the agent
-# writes it: the OS reports each write to the file (kqueue, inotify,
-# ReadDirectoryChangesW). kqueue rather than FSEvents on macOS: FSEvents reports
-# a write only once the writer closes the file, and Codex appends to a rollout
-# it keeps open. Only the native backends; no polling fallback.
-notify = { version = "8.2", default-features = false, features = ["macos_kqueue"] }
 
 [target.'cfg(unix)'.dependencies]
+# The phone hub this app hosts (`src/hub`), and the transcript reads and
+# follows its conversation views and the hub share (`src/conv`). The app
+# library is Unix-only, so Windows does not compile them.
+dure-agent-transcripts = { path = "../crates/dure-app/agent-transcripts" }
+dure-phone-hub = { path = "../crates/dure-app/phone-hub" }
 hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 hmux-ssh-transport = { path = "../hmux/crates/hmux-ssh-transport" }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+# The native confirm of a change the person can't undo (`src/team/commands.rs`
+# `native_answer`), asked of the dialog library tauri-plugin-dialog wraps:
+# its answers name the button pressed, where the plugin's turn closing into
+# the second button.
+rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The native confirm on Linux: a GTK dialog on the app's own main loop,
+# with Cancel its default response (`src/team/commands.rs` `native_answer`).
+gtk = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
@@ -111,6 +132,9 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
+# A team key is added to the keychain and never updated, and the build's own
+# signature decides its keystore class (`src/team/keystore.rs`).
+security-framework = "3"
 mac-notification-sys = "0.6.15"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
@@ -137,18 +161,20 @@ objc2-foundation = { version = "0.3", features = [
   "NSGeometry",
   "NSData",
   "NSDictionary",
+  "NSUserDefaults",
 ] }
+# The presence prompt before a management command is signed
+# (`src/team/presence_macos.rs`).
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 objc2-user-notifications = "0.3.2"
 
 [dev-dependencies]
+# The team space's end-to-end test runs a relay of its own (team/e2e_tests.rs).
+dure-relay = { path = "../crates/dure-relay" }
 tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 hmux-host = { path = "../hmux/crates/hmux-host", default-features = false }
-# 릴레이 다이얼러의 관통 시험이 **진짜 릴레이**를 띄운다. 흉내낸 릴레이로
-# 시험하면 우리가 우리 가정을 통과시키는 것뿐이고, 등록 증명이나 페어링 순서가
-# 어긋나도 드러나지 않는다. dev-dependency 라 앱에는 실리지 않는다.
-dure-relay = { path = "../crates/dure-relay" }
 
 [target.'cfg(windows)'.dev-dependencies]
 terminal-state-protocol = { path = "../hmux/crates/terminal-state-protocol" }

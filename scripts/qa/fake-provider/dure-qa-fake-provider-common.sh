@@ -93,3 +93,24 @@ dure_qa_read_tui_line() {
   [ -n "$DURE_QA_TUI_LINE" ] || return 1
   dure_qa_capture_tui_line
 }
+
+# A provider at work redraws its status line several times a second (spinner
+# glyph, elapsed time). DURE_QA_PROVIDER_ACTIVITY=spin keeps a fake TUI in
+# that state so observer and pane costs are measured while the screen
+# changes. DURE_QA_SPIN_TICKS bounds it for tests; unset, it spins until the
+# session ends. One process draws every tick: a sleep per tick would start
+# eight processes a second per agent and recycle process ids under the QA
+# runner's ownership ledger.
+dure_qa_provider_activity() {
+  [ "${DURE_QA_PROVIDER_ACTIVITY:-}" = spin ] || return 0
+  perl -CO -MTime::HiRes=sleep -e '
+    $| = 1;
+    my @glyphs = ("\x{b7}", "\x{2722}", "\x{2733}", "\x{2736}", "\x{273b}", "\x{273d}");
+    my $ticks = shift;
+    for (my $tick = 0; !$ticks || $tick < $ticks; $tick++) {
+      printf "\r\e[2K%s Working\x{2026} (%ds \x{b7} esc to interrupt)", $glyphs[$tick % 6], int($tick / 8);
+      sleep 0.125;
+    }
+    print "\n";
+  ' "${DURE_QA_SPIN_TICKS:-0}"
+}

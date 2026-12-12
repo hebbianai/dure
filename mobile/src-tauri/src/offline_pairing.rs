@@ -147,6 +147,8 @@ fn to_entry(host: &OfflineHost) -> ServerEntry {
         // 첫 목록 조회가 관측해 알려주고, 화면은 관측을 우선한다 — Tailscale
         // SSH 호스트에서는 이 의도가 사실이 아니다.
         attach_key_confinement: KeyConfinement(CONFINEMENT_FORCED_COMMAND.to_string()),
+        // The sealed QR names its servers and not the computer that made it.
+        granted_by: Vec::new(),
     }
 }
 

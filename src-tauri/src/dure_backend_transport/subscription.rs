@@ -55,7 +55,17 @@ const RUNTIME_CHANGES_FEED: BackendFeed = BackendFeed {
     reconnect: FeedReconnect::Resync,
 };
 
-const BACKEND_FEEDS: [BackendFeed; 2] = [ACTIVITY_FEED, RUNTIME_CHANGES_FEED];
+/// Which Agents' manager choice another client changed, such as
+/// `dure runs parent`.
+const MANAGER_CHANGES_FEED: BackendFeed = BackendFeed {
+    operation: "agent_manager.changes.subscribe",
+    capability: "agent_manager.v1",
+    topic: "agent_manager.changes",
+    reconnect: FeedReconnect::Resync,
+};
+
+const BACKEND_FEEDS: [BackendFeed; 3] =
+    [ACTIVITY_FEED, RUNTIME_CHANGES_FEED, MANAGER_CHANGES_FEED];
 
 /// What a subscription watches: one conversation's changes, or a feed about
 /// every Agent on the backend. All share admission, capacity, fences and
@@ -1129,6 +1139,18 @@ mod tests {
         assert!(runtime_changes.accepts(Some("agent_runtime.changes")));
         assert!(!runtime_changes.accepts(Some("agent_conversation.activity")));
         assert!(!activity.accepts(Some("agent_runtime.changes")));
+        let manager_changes = SubscriptionKind::of(
+            "agent_manager.changes.subscribe",
+            &json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        assert_eq!(
+            manager_changes,
+            SubscriptionKind::Feed(MANAGER_CHANGES_FEED)
+        );
+        assert_eq!(manager_changes.capability(), "agent_manager.v1");
+        assert!(manager_changes.accepts(Some("agent_manager.changes")));
+        assert!(!manager_changes.accepts(Some("agent_runtime.changes")));
         assert!(SubscriptionKind::of(SUBSCRIBE_OPERATION, &json!({ "schemaVersion": 1 })).is_err());
         assert!(SubscriptionKind::of("agent_conversation.read", &json!({})).is_err());
 

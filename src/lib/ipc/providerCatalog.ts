@@ -1,5 +1,7 @@
-import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
-import { parseProviderModels } from "@/lib/agents/providerModels";
+import {
+	type ObservedProviderCatalogV1,
+	parseProviderCatalog,
+} from "@/lib/agents/providerModels";
 import { createDureBackendRequester } from "@/lib/ipc/dureBackend";
 
 export interface ProviderCatalogRequest {
@@ -10,7 +12,7 @@ export interface ProviderCatalogRequest {
 
 export async function readProviderCatalog(
 	request: ProviderCatalogRequest,
-): Promise<readonly ObservedProviderModelV1[]> {
+): Promise<ObservedProviderCatalogV1> {
 	const backend = createDureBackendRequester({
 		profileId: request.profileId,
 		invalidResponseCode: "provider_catalog_response_invalid",
@@ -29,7 +31,7 @@ export async function readProviderCatalog(
 		},
 		{ kind: "complete_selected_snapshot" },
 	);
-	const models = parseProviderModels(response.result.models);
-	if (!models) throw new Error("provider_catalog_response_invalid");
-	return models;
+	const catalog = parseProviderCatalog(response.result);
+	if (!catalog) throw new Error("provider_catalog_response_invalid");
+	return catalog;
 }

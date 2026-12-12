@@ -6,6 +6,25 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 
+export const TRANSCRIPT_HELP = `dure transcript — copy-ready canonical conversation transcript
+
+Usage:
+  dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--json]
+
+Options:
+  -n N              Show the last N messages (default 20)
+  --all             Show the complete conversation history
+  --workspace ID    Select an agent by workspace ID when multiple agents share the same name
+  --backend ID      Use a specific backend profile
+  --json            Output structured JSON instead of formatted text
+
+The transcript includes conversation turns, agent responses, and tool calls. A chat
+session that did not end cleanly shows as "Session ended" with its exit status or the
+reason Dure ended it. A message the agent has received but not taken up yet, because
+it is still busy with work of its own, shows as queued ("held": true with --json).
+--workspace helps disambiguate when multiple alive sessions use the same agent name.
+Backend transcripts use the agent's backend profile unless --backend is specified.`;
+
 const AGENT_CONVERSATION_INSPECT = "agent_conversation.inspect";
 const AGENT_CONVERSATION_READ = "agent_conversation.read";
 const AGENT_CONVERSATION_READ_CAPABILITY = "agent_conversation.read.v7";

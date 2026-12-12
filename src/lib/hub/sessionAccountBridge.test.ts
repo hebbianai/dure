@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
-import type { AccountProfile, Agent } from "@/types";
+import type { AccountProfile, Agent, Project } from "@/types";
 import {
 	createHubSessionAccountAnswerer,
 	type SessionAccountPorts,
@@ -22,10 +22,16 @@ const accounts: AccountProfile[] = [
 	},
 ];
 
+const projects = [
+	{ id: "project-1", path: "/work/app", kind: "local" },
+	{ id: "project-remote", path: "/srv/app", kind: "ssh", sshHostId: "host-1" },
+] as Project[];
+
 function agent(credentialId = "acct-work"): Agent {
 	return {
 		id: "agent-1",
 		provider: "claude",
+		projectId: "project-1",
 		runtimeBinding: {
 			schemaVersion: 1,
 			runtime: "hmux_managed_v1",
@@ -38,6 +44,34 @@ function agent(credentialId = "acct-work"): Agent {
 	} as Agent;
 }
 
+/** A session on another computer: through its Dure backend, or straight
+ * over SSH when `backendProfileId` is undefined. */
+function remoteAgent(backendProfileId: string | undefined): Agent {
+	return {
+		id: "agent-remote",
+		provider: "claude",
+		projectId: "project-remote",
+		runtimeBinding: {
+			schemaVersion: 1,
+			runtime: "hmux_managed_v1",
+			source: "ssh",
+			hostId: "host-1",
+			sessionId: "hmux-1",
+			workspaceId: "ws-1",
+			createIdempotencyKey: "create-1",
+			credentialId: "acct-work",
+			...(backendProfileId ? { backendProfileId } : {}),
+		},
+	} as Agent;
+}
+
+const ranOn = (referenceId: string) => ({
+	schemaVersion: 1 as const,
+	providerId: "claude",
+	referenceId,
+	credentialGeneration: `generation-${referenceId}`,
+});
+
 function harness(overrides: Partial<SessionAccountPorts> = {}) {
 	const replies: HubSessionAccountReply[] = [];
 	let current = agent();
@@ -46,8 +80,12 @@ function harness(overrides: Partial<SessionAccountPorts> = {}) {
 			sessionId === "hmux-1" ? current : undefined,
 		agentById: (agentId) => (agentId === current.id ? current : undefined),
 		accounts: () => accounts,
+		projects: () => projects,
 		usage: async () => {
 			throw new Error("usage is advisory");
+		},
+		agentRan: async () => {
+			throw new Error("whether an Agent ran is advisory");
 		},
 		switchAccount: async (_agentId, target) => {
 			current = agent(target ?? undefined);
@@ -109,6 +147,63 @@ describe("createHubSessionAccountAnswerer", () => {
 				],
 			},
 		]);
+	});
+
+	it("marks the accounts the session's backend ran an Agent on, never the default", async () => {
+		const agentRan = vi.fn(async () => [ranOn("acct-work")]);
+		const { answer, replies } = harness({ agentRan });
+		await answer(read);
+		expect(agentRan).toHaveBeenCalledWith("local", "claude");
+		const [fallback, work, spare] = replies[0].accounts;
+		expect(fallback).not.toHaveProperty("agentRan");
+		expect(work).toMatchObject({ accountId: "acct-work", agentRan: true });
+		expect(spare).toMatchObject({ accountId: "acct-spare", agentRan: false });
+	});
+
+	/** A switch registers the account on the backend that hosts the session,
+	 * so that backend, not this computer's, knows whether an Agent ran there. */
+	it("asks the backend that hosts a session on another computer", async () => {
+		const agentRan = vi.fn(async () => []);
+		const remote = remoteAgent("remote-box");
+		const { answer, replies } = harness({
+			agentRan,
+			agentForSession: () => remote,
+		});
+		await answer(read);
+		expect(agentRan).toHaveBeenCalledWith("remote-box", "claude");
+		expect(replies[0].accounts[2]).toMatchObject({ agentRan: false });
+	});
+
+	it("marks none when no backend hosts the session or it does not say", async () => {
+		const agentRan = vi.fn(async () => null);
+		const direct = harness({
+			agentRan,
+			agentForSession: () => remoteAgent(undefined),
+		});
+		await direct.answer(read);
+		expect(agentRan).not.toHaveBeenCalled();
+		const older = harness({ agentRan });
+		await older.answer(read);
+		expect(agentRan).toHaveBeenCalledTimes(1);
+		for (const reply of [...direct.replies, ...older.replies]) {
+			expect(reply.outcome).toBe("listed");
+			for (const choice of reply.accounts) {
+				expect(choice).not.toHaveProperty("agentRan");
+			}
+		}
+	});
+
+	/** A backend still starting or recovering can take longer than the hub
+	 * listens; the phone then gets the accounts without the marks rather
+	 * than no answer. */
+	it("answers inside the hub's deadline when the backend is slow to say", async () => {
+		const { answer, replies } = harness({
+			agentRan: () => new Promise(() => {}),
+		});
+		await answer({ ...read, answer_within_ms: 0 });
+		expect(replies[0].outcome).toBe("listed");
+		expect(replies[0].accounts).toHaveLength(3);
+		expect(replies[0].accounts[1]).not.toHaveProperty("agentRan");
 	});
 
 	it("switches through the selector's transition and answers with the new state", async () => {

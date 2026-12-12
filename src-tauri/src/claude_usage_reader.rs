@@ -16,8 +16,12 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use dure_provider_profile::claude_login::CLAUDE_CREDENTIAL_FILE;
+
 use crate::account_usage_collector::{AccountUsageReader, UsageAccount};
-use crate::login_identity::{credential_file_stamp, StoredLoginStamp};
+use crate::login_identity::{
+    claude_oauth_login, credential_file_stamp, read_claude_stored_login, StoredLoginStamp,
+};
 use crate::usage::{
     ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
 };
@@ -27,8 +31,6 @@ const USAGE_ENDPOINT: &str = "https://api.anthropic.com/api/oauth/usage";
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-const MAX_CREDENTIAL_BYTES: u64 = 4 * 1024 * 1024;
-const CREDENTIAL_FILE: &str = ".credentials.json";
 
 pub(crate) struct ClaudeUsage;
 
@@ -87,27 +89,25 @@ impl AccountUsageReader for ClaudeUsage {
     }
 }
 
-/// The login Claude Code stored for this config directory: on macOS its
-/// Keychain item (scoped by the directory for an account profile), else the
-/// directory's credential file, which Claude Code also falls back to.
+/// The login Claude Code stored for this config directory (see
+/// `read_claude_stored_login`), the Keychain item scoped by the directory for
+/// an account profile.
 fn stored_login(directory: &Path, scoped: bool) -> Result<Vec<u8>, &'static str> {
     #[cfg(target_os = "macos")]
-    {
-        let root = keychain_root(directory, scoped)?;
-        if let Some(item) = crate::login_identity::read_claude_keychain_login(root, None)
-            .map_err(|_| "claude_usage_credential_unreadable")?
-        {
-            return Ok(item);
-        }
-    }
+    let root = keychain_root(directory, scoped)?;
     #[cfg(not(target_os = "macos"))]
-    let _ = scoped;
-    read_credential_file(&directory.join(CREDENTIAL_FILE))
+    let root = {
+        let _ = scoped;
+        None
+    };
+    read_claude_stored_login(directory, root, None)
+        .map_err(|_| "claude_usage_credential_unreadable")?
+        .ok_or("claude_usage_not_signed_in")
 }
 
 /// The stamp of every store `stored_login` reads, without the secret.
 fn stored_login_stamp(directory: &Path, scoped: bool) -> Vec<StoredLoginStamp> {
-    let file = credential_file_stamp(&directory.join(CREDENTIAL_FILE));
+    let file = credential_file_stamp(&directory.join(CLAUDE_CREDENTIAL_FILE));
     #[cfg(target_os = "macos")]
     {
         let item = match keychain_root(directory, scoped) {
@@ -136,46 +136,18 @@ fn keychain_root(directory: &Path, scoped: bool) -> Result<Option<&str>, &'stati
         .ok_or("claude_usage_credential_unavailable")
 }
 
-fn read_credential_file(path: &Path) -> Result<Vec<u8>, &'static str> {
-    use std::io::Read as _;
-    let metadata = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err("claude_usage_not_signed_in");
-        }
-        Err(_) => return Err("claude_usage_credential_unreadable"),
-    };
-    if !metadata.is_file() || metadata.len() > MAX_CREDENTIAL_BYTES {
-        return Err("claude_usage_credential_unreadable");
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_CREDENTIAL_BYTES).read_to_end(&mut bytes))
-        .map_err(|_| "claude_usage_credential_unreadable")?;
-    Ok(bytes)
-}
-
 /// The stored login's OAuth access token while it is still valid.
 fn access_token(credential: &[u8], now_ms: u64) -> Result<String, &'static str> {
-    let stored: Value =
-        serde_json::from_slice(credential).map_err(|_| "claude_usage_credential_unreadable")?;
-    let oauth = stored
-        .get("claudeAiOauth")
-        .filter(|oauth| oauth.is_object())
+    let login = claude_oauth_login(credential)
+        .map_err(|_| "claude_usage_credential_unreadable")?
         .ok_or("claude_usage_not_signed_in")?;
-    let token = oauth
-        .get("accessToken")
-        .and_then(Value::as_str)
-        .filter(|token| !token.is_empty())
-        .ok_or("claude_usage_not_signed_in")?;
-    if oauth
-        .get("expiresAt")
-        .and_then(Value::as_u64)
+    if login
+        .expires_at_ms
         .is_some_and(|expires_at| expires_at <= now_ms)
     {
         return Err("claude_usage_login_expired");
     }
-    Ok(token.to_owned())
+    Ok(login.access_token)
 }
 
 async fn request_usage(
@@ -570,20 +542,6 @@ mod tests {
         assert_eq!(
             access_token(b"not json", 1_000),
             Err("claude_usage_credential_unreadable")
-        );
-    }
-
-    #[test]
-    fn reads_the_profile_credential_file_and_reports_a_missing_one_as_signed_out() {
-        let root = tempfile::tempdir().unwrap();
-        assert_eq!(
-            read_credential_file(&root.path().join(CREDENTIAL_FILE)),
-            Err("claude_usage_not_signed_in")
-        );
-        std::fs::write(root.path().join(CREDENTIAL_FILE), b"{}").unwrap();
-        assert_eq!(
-            read_credential_file(&root.path().join(CREDENTIAL_FILE)),
-            Ok(b"{}".to_vec())
         );
     }
 

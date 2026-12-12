@@ -2,12 +2,17 @@
 //! recipe. Hmux replays the recipe verbatim and cannot tell which argument is
 //! the provider behind Dure's launch wrapper, so a recipe whose provider was
 //! removed (for example a versioned install directory deleted by an upgrade)
-//! would retire a live source for a successor that cannot start.
+//! would retire a live source for a successor that cannot start. Nor can it
+//! tell which argument puts `dure` on the provider's PATH, so a recipe recorded
+//! under an older launch rule is refreshed here and handed to Hmux as the
+//! operation's explicit replacement.
 
 use std::path::Path;
 
+use dure_provider_adapter::cli_channel::current_managed_launch;
 use dure_provider_adapter::managed_environment::unix_managed_launch_program;
 use hmux_client::recovery_journal::managed_create_ledger::managed_rehost_recipe;
+use hmux_runtime_contract::ManagedRehostSourceRecipe;
 use serde_json::{Value, json};
 
 use crate::provider_executable::recorded_program_unavailable;
@@ -16,71 +21,136 @@ pub const MANAGED_REHOST_PROVIDER_UNAVAILABLE: &str = "managed_rehost_provider_u
 
 /// `ready` when the recorded provider program can still run, `refused` when it
 /// is proven gone, and `unknown` when no recipe could be read; only `refused`
-/// should stop a caller before it asks Hmux to rehost.
+/// should stop a caller before it asks Hmux to rehost. A `ready` report carries
+/// a `replacement` when the recorded launch is outdated: the caller starts the
+/// rehost with it instead of the recorded one.
 pub fn managed_rehost_preflight(
     discovery_root: &Path,
     workspace_id: &str,
     session_id: &str,
 ) -> Value {
-    let recipe = match managed_rehost_recipe(discovery_root, workspace_id, session_id) {
-        Ok(Some(recipe)) => recipe,
-        Ok(None) | Err(_) => return json!({ "schemaVersion": 1, "state": "unknown" }),
-    };
-    command_preflight(recipe.rehost().command_template())
+    match managed_rehost_recipe(discovery_root, workspace_id, session_id) {
+        Ok(Some(source)) => source_preflight(&source),
+        Ok(None) | Err(_) => json!({ "schemaVersion": 1, "state": "unknown" }),
+    }
 }
 
-fn command_preflight(command: &[String]) -> Value {
-    let program = unix_managed_launch_program(command).map(Path::new);
-    match program {
-        // A bare name is resolved through PATH by the launch itself.
-        Some(program) if program.is_absolute() && recorded_program_unavailable(program) => json!({
-            "schemaVersion": 1,
-            "state": "refused",
-            "error": {
-                "code": MANAGED_REHOST_PROVIDER_UNAVAILABLE,
-                "message": format!(
-                    "The provider program this session was started with, {}, no longer exists or cannot run (often after a provider upgrade). The session was left running; start it with a fresh launch instead, such as Refresh in its pane.",
-                    program.display()
-                ),
-            },
-        }),
-        _ => json!({ "schemaVersion": 1, "state": "ready" }),
+fn source_preflight(source: &ManagedRehostSourceRecipe) -> Value {
+    let command = source.rehost().command_template();
+    if let Some(error) = provider_unavailable(command) {
+        return json!({ "schemaVersion": 1, "state": "refused", "error": error });
     }
+    // A launch recorded before the channel command rule keeps its version's
+    // `dure`; its successor resumes the same conversation with the channel's.
+    let replacement = current_managed_launch(command)
+        .and_then(|template| source.exact_resume_replacement(template).ok())
+        .and_then(|replacement| serde_json::to_value(replacement).ok());
+    match replacement {
+        Some(replacement) => {
+            json!({ "schemaVersion": 1, "state": "ready", "replacement": replacement })
+        }
+        None => json!({ "schemaVersion": 1, "state": "ready" }),
+    }
+}
+
+fn provider_unavailable(command: &[String]) -> Option<Value> {
+    // A bare name is resolved through PATH by the launch itself.
+    let program = unix_managed_launch_program(command)
+        .map(Path::new)
+        .filter(|program| program.is_absolute() && recorded_program_unavailable(program))?;
+    Some(json!({
+        "code": MANAGED_REHOST_PROVIDER_UNAVAILABLE,
+        "message": format!(
+            "The provider program this session was started with, {}, no longer exists or cannot run (often after a provider upgrade). The session was left running; start it with a fresh launch instead, such as Refresh in its pane.",
+            program.display()
+        ),
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use dure_provider_adapter::managed_environment::unix_managed_launch_prefix;
-    use std::os::unix::fs::PermissionsExt;
+    use hmux_runtime_contract::{
+        MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
+        ManagedCreateRequest, ManagedRehostRecipe, ManagedRehostReplacement, PermissionMode,
+    };
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::PathBuf;
 
-    /// The recipe shape a control-plane launch records: Dure's launch wrapper,
-    /// then the provider program and its resume arguments.
-    fn wrapped_resume(program: &Path) -> Vec<String> {
-        let mut command =
-            unix_managed_launch_prefix("stable", Some(Path::new("/cli/versions/0.2.70/commands")));
+    /// The source recipe a control-plane launch records: Dure's launch
+    /// wrapper with `command_directory` on PATH, then the provider program
+    /// and its resume arguments.
+    fn recorded_source(program: &Path, command_directory: &Path) -> ManagedRehostSourceRecipe {
+        let mut command = unix_managed_launch_prefix("stable", Some(command_directory));
         command.extend([
             program.to_str().unwrap().to_string(),
             "--resume".into(),
-            hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
+            MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
         ]);
-        command
+        let create = ManagedCreateRequest::new(
+            "create-1",
+            "session-1",
+            "workspace-1",
+            "claude",
+            PermissionMode::BypassApprovals,
+            "/tmp",
+            vec![program.to_str().unwrap().to_string()],
+            30,
+            120,
+        )
+        .and_then(|request| {
+            request.with_required_managed_stop_request_version(
+                MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
+            )
+        })
+        .and_then(|request| {
+            request.with_managed_rehost_recipe(
+                ManagedRehostRecipe::new(command, Some("credential-1".into())).unwrap(),
+            )
+        })
+        .unwrap();
+        ManagedRehostSourceRecipe::from_create_request(&create)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn executable(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    /// A channel install as `dure install` lays it out, with the version a
+    /// session was launched from before the channel command rule.
+    fn channel_install(root: &Path) -> PathBuf {
+        let version = root.join("versions/0.2.81");
+        executable(&version.join("bin/dure"));
+        std::fs::create_dir(version.join("commands")).unwrap();
+        symlink("../bin/dure", version.join("commands/dure")).unwrap();
+        symlink("versions/0.2.81", root.join("current")).unwrap();
+        executable(&root.join("launcher/dure.mjs"));
+        std::fs::create_dir(root.join("bin")).unwrap();
+        symlink("../launcher/dure.mjs", root.join("bin/dure")).unwrap();
+        version.join("commands")
     }
 
     #[test]
     fn a_wrapped_recipe_is_refused_once_its_provider_program_is_removed() {
         let root = tempfile::tempdir().unwrap();
         let install = root.path().join("Caskroom/provider/1.0.0");
-        std::fs::create_dir_all(&install).unwrap();
         let program = install.join("provider");
-        std::fs::write(&program, "not executed").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let recipe = wrapped_resume(&program);
-        assert_eq!(recipe[0], "/bin/sh", "the recipe starts with the wrapper");
-        assert_eq!(command_preflight(&recipe)["state"], "ready");
+        executable(&program);
+        let source = recorded_source(&program, Path::new("/cli/versions/0.2.70/commands"));
+        assert_eq!(
+            source.rehost().command_template()[0],
+            "/bin/sh",
+            "the recipe starts with the wrapper"
+        );
+        assert_eq!(source_preflight(&source)["state"], "ready");
 
         std::fs::remove_dir_all(&install).unwrap();
-        let refused = command_preflight(&recipe);
+        let refused = source_preflight(&source);
         assert_eq!(refused["state"], "refused");
         assert_eq!(
             refused["error"]["code"],
@@ -97,9 +167,49 @@ mod tests {
     #[test]
     fn bare_and_unwrapped_programs_follow_their_own_resolution() {
         let bare = vec!["provider".to_string(), "--resume".into()];
-        assert_eq!(command_preflight(&bare)["state"], "ready");
+        assert_eq!(provider_unavailable(&bare), None);
         let missing = vec!["/nonexistent/provider".to_string(), "--resume".into()];
-        assert_eq!(command_preflight(&missing)["state"], "refused");
+        assert_eq!(
+            provider_unavailable(&missing).unwrap()["code"],
+            MANAGED_REHOST_PROVIDER_UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn a_recipe_recorded_with_a_version_command_directory_resumes_with_the_channel_command() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap().join("cli");
+        let commands = channel_install(&root);
+        let program = temporary.path().join("provider");
+        executable(&program);
+        let source = recorded_source(&program, &commands);
+
+        let report = source_preflight(&source);
+        assert_eq!(report["state"], "ready");
+        let replacement: ManagedRehostReplacement =
+            serde_json::from_value(report["replacement"].clone()).unwrap();
+        replacement.validate().unwrap();
+        assert!(replacement.launch().is_exact_resume());
+        assert_eq!(replacement.provider_id(), "claude");
+        assert_eq!(
+            replacement.permission_mode(),
+            PermissionMode::BypassApprovals
+        );
+        assert_eq!(replacement.launch_reference(), Some("credential-1"));
+        let refreshed = recorded_source(&program, &root.join("bin"));
+        assert_eq!(replacement.rehost(), refreshed.rehost());
+
+        // A recipe already on the channel command is replayed as recorded.
+        assert_eq!(
+            source_preflight(&refreshed),
+            json!({ "schemaVersion": 1, "state": "ready" })
+        );
+        // So is one whose install has no launcher-served command.
+        std::fs::remove_file(root.join("bin/dure")).unwrap();
+        assert_eq!(
+            source_preflight(&source),
+            json!({ "schemaVersion": 1, "state": "ready" })
+        );
     }
 
     #[test]

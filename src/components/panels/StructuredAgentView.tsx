@@ -6,7 +6,7 @@ import { AgentConversationHistoryControl } from "@/components/agents/AgentConver
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { AgentRuntimeProfileSwitch } from "@/components/agents/AgentRuntimeProfileSwitch";
-import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatComposer";
+import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import { StructuredAgentChatSurface } from "@/components/agents/chat/StructuredAgentChatSurface";
 import {
 	AgentToolbarSurfaceProvider,
@@ -197,6 +197,19 @@ function StructuredAgentViewContent({
 					: {}),
 				...(presentation.recovery.continuesAtMs !== null
 					? { continuesAtMs: presentation.recovery.continuesAtMs }
+					: {}),
+				...(presentation.recovery.held
+					? { held: presentation.recovery.held }
+					: {}),
+				...(presentation.recovery.moves.length
+					? {
+							moves: new Map(
+								presentation.recovery.moves.map((move) => [
+									move.failureItemId,
+									move,
+								]),
+							),
+						}
 					: {}),
 				// Remote panes sign in on the host through the account switcher
 				// instead of a local terminal.

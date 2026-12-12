@@ -27,6 +27,7 @@ show_waiting() {
   printf '> '
 }
 
+dure_qa_provider_activity
 dure_qa_tui_input_begin
 show_waiting
 while dure_qa_read_tui_line; do

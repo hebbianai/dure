@@ -1,7 +1,7 @@
 //! Dure-owned process routing, independent of the Hmux broker's environment.
 //! Provider authentication, user tool configuration and isolation roots survive.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Ambient launcher/build state must not select a different app or runtime in
 /// the provider's descendants. The caller binds DURE_APP_CHANNEL explicitly.
@@ -43,8 +43,8 @@ pub const INHERITED_LAUNCH_KEYS: &[&str] = &[
 
 /// `$0` of every Dure launch wrapper layer, which also names it in process lists.
 const WRAPPER_NAME: &str = "dure-managed-environment";
-/// Prepends the installed CLI version's agent command directory, when one is
-/// given, to PATH.
+/// Prepends the agent command directory that serves `dure`, when one is given,
+/// to PATH.
 const COMMAND_PATH_SCRIPT: &str =
     "if [ -n \"$1\" ]; then PATH=\"$1:${PATH:-}\"; export PATH; fi; shift; exec \"$@\"";
 /// The fixed end of the environment layer. Its `unset` list grows between
@@ -79,15 +79,37 @@ pub fn unix_managed_launch_prefix(channel: &str, command_directory: Option<&Path
 /// executes its own argv[0].
 pub fn unix_managed_launch_program(command: &[String]) -> Option<&str> {
     let mut command = command;
-    if let Some(rest) = strip_wrapper_layer(command, |script| script == COMMAND_PATH_SCRIPT) {
+    if let Some((_, rest)) = strip_wrapper_layer(command, |script| script == COMMAND_PATH_SCRIPT) {
         command = rest;
     }
-    if let Some(rest) = strip_wrapper_layer(command, |script| {
+    if let Some((_, rest)) = strip_wrapper_layer(command, |script| {
         script.starts_with("unset ") && script.ends_with(ENVIRONMENT_SCRIPT_TAIL)
     }) {
         command = rest;
     }
     command.first().map(String::as_str)
+}
+
+/// A recorded launch whose agent command PATH layer names a directory that
+/// `current` maps to another one, rebuilt with that directory and otherwise
+/// unchanged. `None` when the launch has no directory in that layer, or
+/// `current` keeps it.
+pub fn unix_managed_launch_with_command_directory(
+    command: &[String],
+    current: impl FnOnce(&Path) -> Option<PathBuf>,
+) -> Option<Vec<String>> {
+    let (recorded, rest) = strip_wrapper_layer(command, |script| script == COMMAND_PATH_SCRIPT)
+        .filter(|(directory, _)| !directory.is_empty())?;
+    let directory = current(Path::new(recorded))?
+        .into_os_string()
+        .into_string()
+        .ok()?;
+    if directory == recorded {
+        return None;
+    }
+    let mut refreshed = wrapper_layer(COMMAND_PATH_SCRIPT.into(), &directory);
+    refreshed.extend_from_slice(rest);
+    Some(refreshed)
 }
 
 fn wrapper_layer(script: String, argument: &str) -> Vec<String> {
@@ -100,12 +122,16 @@ fn wrapper_layer(script: String, argument: &str) -> Vec<String> {
     ]
 }
 
-fn strip_wrapper_layer(command: &[String], script: impl Fn(&str) -> bool) -> Option<&[String]> {
+/// A leading wrapper layer's own argument and the argv it executes.
+fn strip_wrapper_layer(
+    command: &[String],
+    script: impl Fn(&str) -> bool,
+) -> Option<(&str, &[String])> {
     match command {
-        [shell, flag, body, name, _argument, rest @ ..]
+        [shell, flag, body, name, argument, rest @ ..]
             if shell == "/bin/sh" && flag == "-c" && name == WRAPPER_NAME && script(body) =>
         {
-            Some(rest)
+            Some((argument, rest))
         }
         _ => None,
     }
@@ -161,6 +187,54 @@ mod tests {
             unix_managed_launch_program(&recorded),
             Some("/opt/homebrew/Caskroom/claude-code@latest/2.1.325/claude")
         );
+    }
+
+    #[test]
+    fn a_recorded_launch_is_rebuilt_with_the_directory_its_path_layer_maps_to() {
+        let mut recorded =
+            unix_managed_launch_prefix("stable", Some(Path::new("/cli/versions/0.2.70/commands")));
+        recorded.extend(strings(&["/opt/provider", "--resume", "id"]));
+        let refreshed = unix_managed_launch_with_command_directory(&recorded, |directory| {
+            assert_eq!(directory, Path::new("/cli/versions/0.2.70/commands"));
+            Some(PathBuf::from("/cli/bin"))
+        })
+        .unwrap();
+        let mut expected = unix_managed_launch_prefix("stable", Some(Path::new("/cli/bin")));
+        expected.extend(strings(&["/opt/provider", "--resume", "id"]));
+        assert_eq!(refreshed, expected);
+        assert_eq!(
+            unix_managed_launch_program(&refreshed),
+            Some("/opt/provider")
+        );
+    }
+
+    #[test]
+    fn a_launch_keeps_its_command_when_no_directory_changes() {
+        let mut recorded =
+            unix_managed_launch_prefix("stable", Some(Path::new("/cli/versions/0.2.70/commands")));
+        recorded.push("/opt/provider".into());
+        let unchanged = |directory: &Path| Some(directory.to_path_buf());
+        assert_eq!(
+            unix_managed_launch_with_command_directory(&recorded, unchanged),
+            None
+        );
+        assert_eq!(
+            unix_managed_launch_with_command_directory(&recorded, |_| None),
+            None
+        );
+        // No directory recorded, or no PATH layer at all: nothing to map.
+        let mut without_directory = unix_managed_launch_prefix("stable", None);
+        without_directory.push("/opt/provider".into());
+        let mut environment_only = unix_managed_environment_prefix("stable");
+        environment_only.push("/opt/provider".into());
+        for command in [without_directory, environment_only] {
+            assert_eq!(
+                unix_managed_launch_with_command_directory(&command, |_| {
+                    panic!("a launch without a recorded directory has nothing to map")
+                }),
+                None
+            );
+        }
     }
 
     #[test]

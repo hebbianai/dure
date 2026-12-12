@@ -6,6 +6,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { pathBasename } from "@/lib/files/paths";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
+import { runningProvider } from "@/lib/sessions/runtime/runningProvider";
 import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntimeDisplayState";
 import type { SpacePane } from "@/lib/spaces/spacesPaneProjection";
 import type { AppState } from "@/store";
@@ -15,7 +16,7 @@ import { PROVIDERS, type Provider } from "@/types";
 export interface ShellPaneSession {
 	/** Its folder, the live one before the pane's saved one. */
 	readonly cwd: string;
-	/** The provider found running in it, a pinned one first. */
+	/** The provider running in it. */
 	readonly provider: Provider | null;
 }
 
@@ -23,22 +24,13 @@ export interface ShellPaneSession {
  * surface that names it. */
 export function shellPaneSession(
 	pane: Pick<SpacePane, "sessionId" | "cwd">,
-	state: Pick<AppState, "sessionCwd" | "sessionAgentPin" | "sessionAgent">,
+	state: Pick<AppState, "sessionCwd" | "sessionAgent">,
 ): ShellPaneSession {
 	const id = pane.sessionId;
 	return {
 		cwd: state.sessionCwd[id] || pane.cwd || "",
-		provider: shellPaneProvider(id, state),
+		provider: runningProvider(id, state),
 	};
-}
-
-/** The provider found running in a plain shell pane's session, a pinned
- * one first. */
-export function shellPaneProvider(
-	sessionId: string,
-	state: Pick<AppState, "sessionAgentPin" | "sessionAgent">,
-): Provider | null {
-	return state.sessionAgentPin[sessionId] ?? state.sessionAgent[sessionId] ?? null;
 }
 
 /** A plain shell pane's title, from its session facts: the provider found
@@ -56,7 +48,7 @@ export function shellPaneTitle({ provider, cwd }: ShellPaneSession): string {
  * ended, by metadata key (createSpacesSessionMetadataSelector). */
 export type ShellMarkFacts = Pick<
 	AppState,
-	"sessionAgentPin" | "sessionAgent" | "sessionAgentRuntimeState"
+	"sessionAgent" | "sessionAgentRuntimeState"
 > & {
 	readonly endedSessions: Readonly<Record<string, true>>;
 };
@@ -80,7 +72,7 @@ export function shellPaneState(
 	) {
 		return "exited";
 	}
-	const reported = shellPaneProvider(pane.sessionId, facts)
+	const reported = runningProvider(pane.sessionId, facts)
 		? sessionRuntimeDisplayState(facts.sessionAgentRuntimeState[pane.sessionId])
 		: undefined;
 	return reported ?? "waiting";

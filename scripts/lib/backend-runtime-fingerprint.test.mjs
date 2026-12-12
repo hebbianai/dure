@@ -131,6 +131,8 @@ describe("backend runtime fingerprint", () => {
         "crates/dure-app/provider-profile/src",
         "crates/dure-app/provider-adapter/Cargo.toml",
         "crates/dure-app/provider-adapter/src",
+        "crates/dure-app/provider-hooks/Cargo.toml",
+        "crates/dure-app/provider-hooks/src",
         "crates/dure-app/control-plane/Cargo.toml",
         "crates/dure-app/control-plane/src",
       ]),

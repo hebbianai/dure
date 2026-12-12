@@ -18,6 +18,10 @@ chacha20poly1305.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 dirs.workspace = true
+# The rules the desktop hub answers a phone's Chat by (which sessions serve
+# one, what a Host inspection proves, the transcript answer), so a server
+# answers the same questions the same way.
+dure-hub-conversation = { path = "../../../crates/dure-app/hub-conversation" }
 # The phone's conversation document, answered over SSH by `mobile-gateway`.
 # Without `tls`: the gateway speaks it over the SSH channel and links no TLS
 # stack.
@@ -26,14 +30,11 @@ dure-hub-protocol = { path = "../../../crates/dure-hub-protocol", default-featur
 # conversation exactly as the desktop does, and answers in the phone's shape
 # with the same rules (`hub`).
 dure-provider-transcript = { path = "../../../crates/dure-app/provider-transcript", features = ["hub"] }
-# The git read shapes the desktop shares (numstat, commit log, the revision
-# guard), so one screen reads the same whichever side answered.
+# The git and `gh` read shapes the desktop shares (numstat, commit log, the
+# revision and branch guards, the review read), so one screen reads the same
+# whichever side answered.
 dure-source-control = { path = "../../../crates/dure-app/source-control" }
 ed25519-dalek.workspace = true
-# Runs `gh` for the phone's review tab under one deadline and output ceiling,
-# owning its process tree; git reads get the same runner through
-# `dure-source-control`.
-hebbian-bounded-process = { path = "../../../crates/hebbian-bounded-process" }
 fs2.workspace = true
 getrandom.workspace = true
 hmux-client = { path = "../hmux-client", features = ["offline-pairing", "terminal-state-stream"] }

@@ -21,6 +21,12 @@
 #   DURE_LINUX_SMOKE_AGENT      1 to also start a managed agent from that
 #                               terminal; `claude` on PATH must be the QA fake
 #                               provider (scripts/qa/fake-provider/claude)
+#   DURE_QA_CLIENT              optional Node client to run against the open app
+#                               in this run's roots, with the names
+#                               lib/tauri-app-runner.sh gives its clients.
+#                               DURE_QA_HOME_SETUP writes the home for it first.
+#                               It needs an installed executable with the Hmux
+#                               sidecars beside it, not an AppImage.
 set -eu
 
 app=${1:-}
@@ -233,6 +239,22 @@ type_in_terminal() {
     [ "$outcome" = applied ]
 }
 
+client_result=skipped
+if [ -n "${DURE_QA_CLIENT:-}" ]; then
+  # The client may quit the app; nothing below then finds it running.
+  (
+    use_smoke_home
+    binaries=$(CDPATH= cd -- "$(dirname "$app")" && pwd -P)
+    export DURE_QA_STATE_ROOT="$root" DURE_QA_APP_PID="$app_pid" \
+      DURE_QA_SERVER_DESCRIPTOR="$root/dure/server.json" \
+      DURE_QA_HMUX_CLI="$binaries/hmux" DURE_HMUX_RUNTIME_BIN="$binaries/hmux-runtime" \
+      DURE_QA_EVIDENCE_DIR="$evidence"
+    [ -z "${DURE_QA_HOME_SETUP:-}" ] || node "$DURE_QA_HOME_SETUP"
+    exec node "$DURE_QA_CLIENT"
+  ) || fail "the QA client failed"
+  client_result="$(basename "$DURE_QA_CLIENT") passed"
+fi
+
 terminal_result=skipped
 if [ "$terminal" = 1 ]; then
   # A new selected Space brings the Spaces view forward from whatever the
@@ -323,7 +345,7 @@ if [ "$agent" = 1 ]; then
 fi
 
 hmux=$(owned_hmux_processes | wc -l | tr -d ' ')
-summary="window $window ($geometry); Dure CLI $cli_build installed, backend running; owned Hmux processes: $hmux; terminal: $terminal_result; agent: $agent_result"
+summary="window $window ($geometry); Dure CLI $cli_build installed, backend running; owned Hmux processes: $hmux; terminal: $terminal_result; agent: $agent_result; client: $client_result"
 if [ -n "$evidence" ]; then
   {
     echo "app=$(basename "$app")"

@@ -189,6 +189,16 @@ pub enum AgentStateReportOutcome {
     NoOp,
 }
 
+impl From<HostAgentStateReportOutcome> for AgentStateReportOutcome {
+    fn from(outcome: HostAgentStateReportOutcome) -> Self {
+        match outcome {
+            HostAgentStateReportOutcome::Applied => Self::Applied,
+            HostAgentStateReportOutcome::DroppedExited => Self::DroppedExited,
+            HostAgentStateReportOutcome::NoOp => Self::NoOp,
+        }
+    }
+}
+
 /// Product-facing reporter for managed sessions. Managed Hosts require the
 /// adapter-minted authorization proof, and only the private managed broker is
 /// allowed to mint it, so this wrapper runs the broker per report and keeps
@@ -689,13 +699,7 @@ impl LocalSession {
                             reason: "agent state report receipt does not match fenced conversation identity",
                         });
                     }
-                    break match receipt.outcome {
-                        HostAgentStateReportOutcome::Applied => AgentStateReportOutcome::Applied,
-                        HostAgentStateReportOutcome::DroppedExited => {
-                            AgentStateReportOutcome::DroppedExited
-                        }
-                        HostAgentStateReportOutcome::NoOp => AgentStateReportOutcome::NoOp,
-                    };
+                    break receipt.outcome.into();
                 }
                 FrameBody::AgentStateReportReceipt(_) => {
                     return Err(ClientError::transport(

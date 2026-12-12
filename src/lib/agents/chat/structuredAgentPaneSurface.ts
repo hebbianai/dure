@@ -4,6 +4,7 @@
  * conversation and failures. The presentation is plain JSON so a large window
  * can mirror it, and every command runs on the pane's own handlers. */
 
+import type { RecoveryMove } from "@/lib/agents/accountRecoveryContract";
 import {
 	type DureAgentRuntimeSourceStopPolicyV1,
 	type DureAgentRuntimeTransitionRefusalV1,
@@ -36,7 +37,73 @@ interface StructuredAgentPaneRecoveryV1 {
 	/** The backend continues the failed turn at this Unix millisecond, once
 	 * the provider's limit has reset. */
 	readonly continuesAtMs: number | null;
+	/** Why recovery keeps the conversation on its own account instead of
+	 * moving it, and that account's name. */
+	readonly held: StructuredAgentPaneRecoveryHeld | null;
+	/** Every account move recovery made for the conversation, on the failed
+	 * item it answered, oldest first. */
+	readonly moves: readonly StructuredAgentPaneMoveV1[];
 }
+
+/** Why recovery keeps a conversation on its own account, and that
+ * account's name. */
+export interface StructuredAgentPaneRecoveryHeld {
+	readonly reason: "pinned" | "other_organization";
+	readonly account: string;
+}
+
+/** One side of a move: the account's name and its organization's, null
+ * when the provider does not report one. */
+export interface StructuredAgentPaneMoveSideV1 {
+	readonly account: string;
+	readonly organization: string | null;
+}
+
+export interface StructuredAgentPaneMoveV1 {
+	readonly failureItemId: string;
+	readonly from: StructuredAgentPaneMoveSideV1;
+	readonly to: StructuredAgentPaneMoveSideV1;
+	/** The organization both accounts belong to, by its provider's id, so the
+	 * move names it once; null when they differ or one is not known. */
+	readonly sharedOrganization: string | null;
+}
+
+/** A Chat's moves for its presentation: each on the failed item it
+ * answered, each side named by its account and organization, and the
+ * organization both share named once. */
+export function structuredAgentPaneMoves(
+	moves: readonly RecoveryMove[] | undefined,
+): StructuredAgentPaneMoveV1[] {
+	const shown = (organization: RecoveryMove["from"]["organization"]) =>
+		organization ? (organization.name ?? organization.id) : null;
+	return (moves ?? []).flatMap((move) => {
+		if (!move.failureItemId) return [];
+		// Shared by id, not by name: two organizations may share a name, and a
+		// move between them is the one the line must show.
+		const shared =
+			move.from.organization &&
+			move.from.organization.id === move.to.organization?.id
+				? shown(move.from.organization)
+				: null;
+		return [
+			{
+				failureItemId: move.failureItemId,
+				from: {
+					account: move.from.name,
+					organization: shown(move.from.organization),
+				},
+				to: {
+					account: move.to.name,
+					organization: shown(move.to.organization),
+				},
+				sharedOrganization: shared,
+			},
+		];
+	});
+}
+
+/** The most moves a presentation carries, as the backend lists them. */
+const MOVES_LIMIT = 20;
 
 export interface StructuredAgentPanePresentationV1 {
 	readonly schemaVersion: 1;
@@ -140,6 +207,8 @@ function parseRecovery(
 			"signIn",
 			"handedOff",
 			"continuesAtMs",
+			"held",
+			"moves",
 		]) ||
 		!nullableText(candidate.switchAccountTarget, ID_LIMIT) ||
 		typeof candidate.signIn !== "boolean" ||
@@ -149,6 +218,9 @@ function parseRecovery(
 		)
 	)
 		return undefined;
+	const held = parseHeld(candidate.held);
+	const moves = parseMoves(candidate.moves);
+	if (held === undefined || !moves) return undefined;
 	let handedOff: StructuredAgentPaneRecoveryV1["handedOff"] = null;
 	if (candidate.handedOff !== null) {
 		const handoff = record(candidate.handedOff);
@@ -174,7 +246,68 @@ function parseRecovery(
 		signIn: candidate.signIn,
 		handedOff,
 		continuesAtMs: candidate.continuesAtMs as number | null,
+		held,
+		moves,
 	};
+}
+
+function parseMoveSide(
+	value: unknown,
+): StructuredAgentPaneMoveSideV1 | undefined {
+	const side = record(value);
+	return side &&
+		hasOnlyKeys(side, ["account", "organization"]) &&
+		identifier(side.account) &&
+		(side.organization === null || identifier(side.organization))
+		? {
+				account: side.account,
+				organization: side.organization as string | null,
+			}
+		: undefined;
+}
+
+function parseMoves(value: unknown): StructuredAgentPaneMoveV1[] | undefined {
+	if (!Array.isArray(value) || value.length > MOVES_LIMIT) return;
+	const moves: StructuredAgentPaneMoveV1[] = [];
+	for (const entry of value) {
+		const move = record(entry);
+		const from = parseMoveSide(move?.from);
+		const to = parseMoveSide(move?.to);
+		if (
+			!move ||
+			!hasOnlyKeys(move, [
+				"failureItemId",
+				"from",
+				"to",
+				"sharedOrganization",
+			]) ||
+			!identifier(move.failureItemId) ||
+			!from ||
+			!to ||
+			!(move.sharedOrganization === null || identifier(move.sharedOrganization))
+		)
+			return;
+		moves.push({
+			failureItemId: move.failureItemId,
+			from,
+			to,
+			sharedOrganization: move.sharedOrganization as string | null,
+		});
+	}
+	return moves;
+}
+
+function parseHeld(
+	value: unknown,
+): StructuredAgentPaneRecoveryV1["held"] | undefined {
+	if (value === null) return null;
+	const held = record(value);
+	return held &&
+		hasOnlyKeys(held, ["reason", "account"]) &&
+		(held.reason === "pinned" || held.reason === "other_organization") &&
+		identifier(held.account)
+		? { reason: held.reason, account: held.account }
+		: undefined;
 }
 
 const PRESENTATION_FLAGS = [
