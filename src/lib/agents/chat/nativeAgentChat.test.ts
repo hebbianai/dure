@@ -3,17 +3,21 @@ import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePrese
 import {
 	projectAgentChatTranscript,
 	segmentAgentChatRows,
+	splitWaitingInputs,
 } from "@/lib/agents/chat/agentChatProjection";
 import {
 	NATIVE_AGENT_PENDING_IDLE_GRACE_MS,
 	type NativeAgentChatPendingPrompt,
+	type NativeAgentChatSnapshot,
 	nativeAgentChatDraftIdentity,
 	nativeAgentChatLivePending,
 	nativeAgentChatOwnerKey,
 	nativeAgentChatPage,
+	nativeAgentChatPendingAfterRead,
+	nativeAgentChatPendingAfterSend,
 	nativeAgentChatPendingEchoed,
 	nativeAgentChatPendingIdleDeadline,
-	nativeAgentChatPendingSettled,
+	nativeAgentChatPendingReleased,
 	nativeAgentChatRefreshCursor,
 	nativeAgentChatSeenUnconfirmed,
 	nativeAgentInputFailure,
@@ -21,7 +25,6 @@ import {
 	nativeAgentPromptBackendProfileId,
 	nativeTranscriptReadFailure,
 	nativeTranscriptToolCalls,
-	nativeTranscriptUserEntries,
 	presentNativeAgentInputError,
 } from "@/lib/agents/chat/nativeAgentChat";
 import { t } from "@/lib/i18n";
@@ -94,8 +97,8 @@ const pending = (
 	text: "Third question",
 	draft: { text: "Third question", attachments: [] },
 	sentAtMs: 1_000,
-	userEntriesAtSend: 2,
-	turnCompletedCountAtSend: "2",
+	saidBefore: ["First question", "Second question"],
+	turnCompletedCountBefore: "2",
 	...overrides,
 });
 
@@ -153,7 +156,7 @@ describe("native conversation timeline", () => {
 			transcript: conversation,
 			terminalEpoch: "epoch-one",
 			working: false,
-			pending: pending(),
+			pending: [pending()],
 		});
 		const projected = blocks(page);
 		expect(projected[projected.length - 1]).toEqual({
@@ -176,7 +179,7 @@ describe("native conversation timeline", () => {
 				transcript: conversation,
 				terminalEpoch: "epoch-one",
 				working: false,
-				pending: released,
+				pending: [released],
 			}),
 		);
 		expect(idle[idle.length - 1]).toMatchObject({
@@ -189,7 +192,7 @@ describe("native conversation timeline", () => {
 				transcript: conversation,
 				terminalEpoch: "epoch-one",
 				working: true,
-				pending: released,
+				pending: [released],
 			}),
 		);
 		expect(working[working.length - 1]).toMatchObject({
@@ -207,7 +210,7 @@ describe("native conversation timeline", () => {
 			transcript: conversation,
 			terminalEpoch: "epoch-one",
 			working: true,
-			pending: queued,
+			pending: [queued],
 		});
 		// The agent's own turn stays open, and the queued text ends it.
 		expect(blocks(working).map((block) => "state" in block && block.state)).toEqual(
@@ -227,7 +230,7 @@ describe("native conversation timeline", () => {
 			transcript: conversation,
 			terminalEpoch: "epoch-one",
 			working: false,
-			pending: { ...queued, released: true },
+			pending: [{ ...queued, released: true }],
 		});
 		expect(queuedRow(released)).toEqual([]);
 		const idle = blocks(released);
@@ -237,27 +240,60 @@ describe("native conversation timeline", () => {
 		});
 	});
 
+	it("shows each prompt queued during one turn as its own row, in the order sent", () => {
+		const page = nativeAgentChatPage({
+			source,
+			transcript: conversation,
+			terminalEpoch: "epoch-one",
+			working: true,
+			pending: [
+				// Sent at the idle prompt, it started the turn the others join.
+				pending({ text: "first", sentAtMs: 1 }),
+				pending({ text: "second", sentAtMs: 2, whileWorking: true }),
+				pending({ text: "third", sentAtMs: 3, whileWorking: true }),
+			],
+		});
+		const { rows, waiting } = splitWaitingInputs(page.rows);
+		expect(waiting.map(({ markdown }) => markdown)).toEqual(["second", "third"]);
+		expect(new Set(waiting.map(({ key }) => key)).size).toBe(2);
+		const projected = blocks({ ...page, rows: [...rows] });
+		expect(projected[projected.length - 1]).toMatchObject({
+			state: "active",
+			messages: ["user:first"],
+		});
+	});
+
 	it("shows a prompt sent before any transcript loaded once when the transcript ends with it", () => {
 		const repeated = transcript([
 			{ role: "user", text: "continue" },
 			{ role: "agent", text: "Done." },
 		]);
-		const unread = pending({ text: "continue\n", userEntriesAtSend: null });
-		expect(nativeAgentChatPendingEchoed(unread, repeated)).toBe(true);
-		expect(nativeAgentChatPendingEchoed(unread, conversation)).toBe(false);
+		const unread = pending({ text: "continue\n", saidBefore: null });
+		const echoed = (
+			prompts: readonly NativeAgentChatPendingPrompt[],
+			held: ProviderConversationTranscriptV1,
+		) => [...nativeAgentChatPendingEchoed(prompts, held)];
+		expect(echoed([unread], repeated)).toEqual([unread]);
+		expect(echoed([unread], conversation)).toEqual([]);
+		// Two sent before the first read: the one it holds, or both.
+		const next = pending({ text: "next", saidBefore: null });
+		expect(echoed([unread, next], repeated)).toEqual([unread]);
+		expect(
+			echoed(
+				[unread, next],
+				transcript([...repeated.entries, { role: "user", text: "next" }]),
+			),
+		).toEqual([unread, next]);
 		// A known send-time count never hides the row: the count settles it.
 		expect(
-			nativeAgentChatPendingEchoed(
-				pending({ text: "continue", userEntriesAtSend: 1 }),
-				repeated,
-			),
-		).toBe(false);
+			echoed([pending({ text: "continue", saidBefore: ["continue"] })], repeated),
+		).toEqual([]);
 		const page = nativeAgentChatPage({
 			source,
 			transcript: repeated,
 			terminalEpoch: "epoch-one",
 			working: false,
-			pending: unread,
+			pending: [unread],
 		});
 		expect(
 			page.rows.filter(
@@ -708,81 +744,350 @@ describe("native conversation refresh and pending prompt", () => {
 		}
 	});
 
-	it("stays pending until the transcript holds the prompt or a later turn completed", () => {
-		expect(nativeTranscriptUserEntries(conversation)).toBe(2);
-		expect(nativeAgentChatPendingSettled(pending(), undefined)).toBe(false);
-		expect(
-			nativeAgentChatPendingSettled(pending(), {
-				transcript: conversation,
-				turnCompletedCount: "2",
-			}),
-		).toBe(false);
-		expect(
-			nativeAgentChatPendingSettled(pending(), {
-				transcript: transcript([
-					...conversation.entries,
-					{ role: "user", text: "Third question" },
-				]),
-				turnCompletedCount: "2",
-			}),
-		).toBe(true);
-		expect(
-			nativeAgentChatPendingSettled(pending(), {
-				transcript: conversation,
-				turnCompletedCount: "10",
-			}),
-		).toBe(true);
-		expect(
-			nativeAgentChatPendingSettled(
-				pending({
-					userEntriesAtSend: null,
-					turnCompletedCountAtSend: undefined,
-				}),
-				{ transcript: conversation, turnCompletedCount: "0" },
+	const read = (
+		taken: readonly (
+			| string
+			| ProviderConversationTranscriptV1["entries"][number]
+		)[] = [],
+		turnCompletedCount = "2",
+	): NativeAgentChatSnapshot => ({
+		transcript: transcript([
+			...conversation.entries,
+			...taken.map((entry) =>
+				typeof entry === "string"
+					? { role: "user" as const, text: entry }
+					: entry,
 			),
-		).toBe(false);
+		]),
+		turnCompletedCount,
 	});
-
-	it("stays pending when an inbox wake lands before the prompt", () => {
-		const pending: NativeAgentChatPendingPrompt = {
-			text: "Second question",
-			draft: { text: "Second question", attachments: [] },
-			sentAtMs: 1,
-			userEntriesAtSend: 1,
-			turnCompletedCountAtSend: "1",
+	/** A surface's sent prompts as its reads and sends follow each other. */
+	const surface = () => {
+		let snapshot: NativeAgentChatSnapshot | undefined;
+		let waiting: readonly NativeAgentChatPendingPrompt[] = [];
+		const live = () => nativeAgentChatLivePending(waiting, snapshot);
+		return {
+			reads(next: NativeAgentChatSnapshot) {
+				snapshot = next;
+				waiting = nativeAgentChatPendingAfterRead(waiting, next);
+				return this;
+			},
+			sends(
+				text: string,
+				overrides: Partial<NativeAgentChatPendingPrompt> = {
+					whileWorking: true,
+				},
+			) {
+				waiting = nativeAgentChatPendingAfterSend(
+					live(),
+					snapshot,
+					pending({ text, ...overrides }),
+				);
+				return this;
+			},
+			/** The program says nothing is queued any more. */
+			rests() {
+				waiting = nativeAgentChatPendingReleased(waiting, snapshot, {
+					queueEmptySinceMs: 2_000,
+				});
+				return this;
+			},
+			live: () => live().map(({ text }) => text),
 		};
-		const read = (...entries: ProviderConversationTranscriptV1["entries"]) => ({
-			transcript: transcript([
-				{ role: "user", text: "First question" },
-				...entries,
-			]),
-			turnCompletedCount: "1",
-		});
-		expect(nativeAgentChatPendingSettled(pending, read(inboxWake))).toBe(false);
+	};
+
+	it("waits for a sent prompt until the transcript holds it or a later turn completed", () => {
+		const sent = () => surface().reads(read()).sends("Third question", {});
+		expect(nativeAgentChatLivePending([], undefined)).toEqual([]);
+		expect(surface().sends("Third question", {}).live()).toEqual([
+			"Third question",
+		]);
+		expect(sent().reads(read()).live()).toEqual(["Third question"]);
+		expect(sent().reads(read(["Third  question\n"])).live()).toEqual([]);
+		// The reader writes a shell command with a space after its mark.
 		expect(
-			nativeAgentChatPendingSettled(
-				pending,
-				read(inboxWake, { role: "user", text: "Second question" }),
-			),
-		).toBe(true);
+			surface()
+				.reads(read())
+				.sends("!git status")
+				.reads(read(["! git status"]))
+				.live(),
+		).toEqual([]);
+		expect(sent().reads(read([], "10")).live()).toEqual([]);
+		// A provider that expands a command records what it stands for. The
+		// turn this one started holds it all the same.
+		expect(sent().reads(read(["What the skill says"])).live()).toEqual([]);
+		// Not when the entry is a command someone ran in the terminal before,
+		// which started no turn, or the one queued behind it, or when the send
+		// may never have arrived: its kept draft would go with it.
+		for (const command of ["/model", "! git status"]) {
+			expect(sent().reads(read([command])).live()).toEqual(["Third question"]);
+		}
+		expect(
+			sent().sends("second").reads(read(["second"])).live(),
+		).toEqual(["Third question"]);
+		expect(
+			sent().sends("second").reads(read(["The skill", "second"])).live(),
+		).toEqual([]);
+		expect(
+			surface()
+				.reads(read())
+				.sends("Third question", { unconfirmed: true })
+				.reads(read(["typed in the terminal"]))
+				.live(),
+		).toEqual(["Third question"]);
 	});
 
-	it("holds a sent prompt live only until the newest read settles it", () => {
-		const sent = pending();
-		expect(nativeAgentChatLivePending(undefined, undefined)).toBeUndefined();
-		expect(nativeAgentChatLivePending(sent, undefined)).toBe(sent);
+	it("finds a name pasted from the file system in its composed form", () => {
+		const name = "\u1109\u1173\u110f\u1173\u1105\u1175\u11ab.png";
+		expect(name.normalize("NFC")).not.toBe(name);
 		expect(
-			nativeAgentChatLivePending(sent, {
-				transcript: conversation,
-				turnCompletedCount: "2",
-			}),
-		).toBe(sent);
+			surface()
+				.reads(read())
+				.sends(name)
+				.reads(read([name.normalize("NFC")]))
+				.live(),
+		).toEqual([]);
+	});
+
+	it("never takes what someone else said for a queued message", () => {
 		expect(
-			nativeAgentChatLivePending(sent, {
-				transcript: conversation,
-				turnCompletedCount: "3",
+			surface()
+				.reads(read())
+				.sends("second")
+				.reads(read(["typed in the terminal"]))
+				.live(),
+		).toEqual(["second"]);
+	});
+
+	it("takes prompts queued during one turn off in the order they are taken up", () => {
+		const queued = surface()
+			.reads(read())
+			.sends("second")
+			.sends("third")
+			.sends("fourth");
+		expect(queued.live()).toEqual(["second", "third", "fourth"]);
+		// Claude Code takes up what stands queued at one step together; a
+		// message that arrives after it waits for the next.
+		expect(queued.reads(read(["second", "third"])).live()).toEqual(["fourth"]);
+		expect(queued.reads(read(["second", "third", "fourth"])).live()).toEqual(
+			[],
+		);
+	});
+
+	it("takes no inbox wake for a queued message, wherever it lands", () => {
+		const queued = () =>
+			surface().reads(read()).sends("second").sends("third");
+		expect(queued().reads(read([inboxWake])).live()).toEqual([
+			"second",
+			"third",
+		]);
+		expect(queued().reads(read([inboxWake, "second"])).live()).toEqual([
+			"third",
+		]);
+		expect(
+			queued()
+				.reads(read(["second", inboxWake]))
+				.sends("fourth")
+				.reads(read(["second", inboxWake, "third"]))
+				.live(),
+		).toEqual(["fourth"]);
+		// One sent before any read is found in front of a wake too.
+		expect(
+			nativeAgentChatPendingEchoed(
+				[pending({ text: "second", saidBefore: null })],
+				read(["second", inboxWake]).transcript,
+			).size,
+		).toBe(1);
+	});
+
+	it("shows a wake where it landed and the queued messages after it", () => {
+		const page = nativeAgentChatPage({
+			source,
+			transcript: read(["second", inboxWake]).transcript,
+			terminalEpoch: "epoch-1",
+			working: true,
+			pending: [
+				pending({ text: "third", whileWorking: true, sentAtMs: 1 }),
+				pending({ text: "fourth", whileWorking: true, sentAtMs: 2 }),
+			],
+		});
+		expect(
+			page.rows
+				.flatMap(({ item: { body } }) =>
+					body.type === "message" || body.type === "queued_input"
+						? [body.markdown]
+						: body.type === "inbox_wake"
+							? [body.reference]
+							: [],
+				)
+				.slice(-4),
+		).toEqual(["second", "02cd4ff143f1", "third", "fourth"]);
+	});
+
+	it("takes one entry for one prompt when the same text is sent again", () => {
+		const twice = surface()
+			.reads(read())
+			.sends("continue")
+			.sends("continue")
+			.reads(read(["continue"]));
+		expect(twice.live()).toEqual(["continue"]);
+		// Nor is the entry that showed the first one a later send's.
+		expect(twice.sends("continue").live()).toEqual(["continue", "continue"]);
+		expect(twice.reads(read(["continue", "continue"])).live()).toEqual([
+			"continue",
+		]);
+	});
+
+	it("keeps a shown prompt shown when a later read starts further on", () => {
+		const taken = surface()
+			.reads(read())
+			.sends("second")
+			.reads(read(["second"]));
+		expect(taken.live()).toEqual([]);
+		// The reader bounds a long conversation and drops its oldest entries.
+		const bounded = {
+			...read(["second"]),
+			transcript: transcript([{ role: "user", text: "second" }]),
+		};
+		expect(taken.reads(bounded).live()).toEqual([]);
+	});
+
+	it("keeps a command queued while plain messages sent after it are taken up", () => {
+		// Claude Code steers the plain ones into the turn and runs the command
+		// after it.
+		const queued = surface()
+			.reads(read())
+			.sends("/review the build")
+			.sends("Also check the logs");
+		expect(queued.reads(read(["Also check the logs"])).live()).toEqual([
+			"/review the build",
+		]);
+		// Nor does the turn's end, while its Stop hooks run before the command.
+		expect(
+			queued.reads(read(["Also check the logs"], "3")).live(),
+		).toEqual(["/review the build"]);
+		expect(
+			queued
+				.reads(read(["Also check the logs", "/review the build"], "3"))
+				.live(),
+		).toEqual([]);
+	});
+
+	it("waits for a queued message through any number of turns, until the program rests", () => {
+		const queued = () => surface().reads(read()).sends("Then the metrics");
+		// The Host counts the end of its turn while the Stop hooks run. Then a
+		// command runs first, from this view or the terminal, as a turn of its
+		// own with Stop hooks of its own.
+		const held = queued()
+			.reads(read([], "3"))
+			.reads(read(["/explain the build"], "3"))
+			.reads(read(["/explain the build"], "4"))
+			.reads(read(["/explain the build"], "5"));
+		expect(held.live()).toEqual(["Then the metrics"]);
+		expect(
+			held.reads(read(["/explain the build", "Then the metrics"], "5")).live(),
+		).toEqual([]);
+
+		// At rest nothing is queued. What left no entry reads as sent, until a
+		// read shows it after all, the next turn is over or the next is sent.
+		const rested = () => queued().reads(read([], "3")).rests();
+		expect(rested().live()).toEqual(["Then the metrics"]);
+		expect(
+			rested().reads(read(["Then the metrics"], "4")).live(),
+		).toEqual([]);
+		expect(rested().reads(read([], "4")).live()).toEqual([]);
+		expect(rested().sends("next").live()).toEqual(["next"]);
+	});
+
+	it("releases at the program's rest only what stands in its queue", () => {
+		const queued = pending({ whileWorking: true });
+		const unconfirmed = pending({ whileWorking: true, unconfirmed: true });
+		const started = pending();
+		const released = (
+			by: Parameters<typeof nativeAgentChatPendingReleased>[2],
+		) =>
+			nativeAgentChatPendingReleased(
+				[queued, unconfirmed, started],
+				read([], "7"),
+				by,
+			).map((prompt) => [
+				prompt.released === true,
+				prompt.turnCompletedCountBefore,
+			]);
+		// The turn it was queued into may not have reached this view yet.
+		expect(released({ queueEmptySinceMs: 999 })).toEqual([
+			[false, "2"],
+			[false, "2"],
+			[false, "2"],
+		]);
+		expect(released({ queueEmptySinceMs: 1_000 })).toEqual([
+			[true, "7"],
+			[false, "2"],
+			[false, "2"],
+		]);
+		expect(released("grace")).toEqual([
+			[false, "2"],
+			[true, "7"],
+			[true, "7"],
+		]);
+		// The grace is counted for those alone.
+		expect(nativeAgentChatPendingIdleDeadline([queued], 4_000)).toBeUndefined();
+		const unchanged = [{ ...queued, released: true }];
+		expect(
+			nativeAgentChatPendingReleased(unchanged, undefined, {
+				queueEmptySinceMs: 2_000,
 			}),
-		).toBeUndefined();
+		).toBe(unchanged);
+	});
+
+	it("finds a message in a later read of a long conversation that starts further on", () => {
+		const says = (...texts: readonly string[]) => ({
+			transcript: transcript(
+				texts.map((text) => ({ role: "user" as const, text })),
+			),
+			turnCompletedCount: "2",
+		});
+		const sent = () => surface().reads(says("1", "2", "3")).sends("second");
+		expect(sent().reads(says("2", "3", "second")).live()).toEqual([]);
+		expect(sent().reads(says("3", "second")).live()).toEqual([]);
+		expect(
+			sent().reads(says("2", "3")).reads(says("3", "second")).live(),
+		).toEqual([]);
+		// An earlier message with the same text is not this one.
+		expect(
+			surface()
+				.reads(says("1", "second", "3"))
+				.sends("second")
+				.reads(says("second", "3"))
+				.live(),
+		).toEqual(["second"]);
+		// Nor is any, in a read that holds nothing of the one before; the next
+		// read is lined up with that one.
+		const apart = sent().reads(says("x", "second", "y"));
+		expect(apart.live()).toEqual(["second"]);
+		expect(apart.reads(says("x", "second", "y", "second")).live()).toEqual([]);
+	});
+
+	it("looks for a prompt sent before any transcript loaded once one has", () => {
+		const early = () => surface().sends("first", {});
+		// The read holds it already, or it does not yet.
+		expect(early().reads(read(["first"])).sends("second").live()).toEqual([
+			"second",
+		]);
+		const unread = early().reads(read()).sends("second");
+		expect(unread.live()).toEqual(["first", "second"]);
+		expect(unread.reads(read(["first"])).live()).toEqual(["second"]);
+	});
+
+	it("drops what the grace period released when the next prompt is sent", () => {
+		const next = pending({ text: "next" });
+		expect(
+			nativeAgentChatPendingAfterSend(
+				[pending({ text: "/status", released: true })],
+				read(),
+				next,
+			),
+		).toEqual([next]);
 	});
 
 	it("never settles a prompt sent before any transcript loaded on matching text alone", () => {
@@ -790,8 +1095,8 @@ describe("native conversation refresh and pending prompt", () => {
 		// settle the new prompt while the Host is still taking it up.
 		const unread = pending({
 			text: "continue",
-			userEntriesAtSend: null,
-			turnCompletedCountAtSend: "2",
+			saidBefore: null,
+			turnCompletedCountBefore: "2",
 		});
 		const repeated = transcript([
 			...conversation.entries,
@@ -799,36 +1104,45 @@ describe("native conversation refresh and pending prompt", () => {
 			{ role: "agent", text: "Done." },
 		]);
 		expect(
-			nativeAgentChatPendingSettled(unread, {
+			nativeAgentChatLivePending([unread], {
 				transcript: repeated,
 				turnCompletedCount: "2",
 			}),
-		).toBe(false);
+		).toEqual([unread]);
 		expect(
-			nativeAgentChatPendingSettled(unread, {
+			nativeAgentChatLivePending([unread], {
 				transcript: repeated,
 				turnCompletedCount: "3",
 			}),
-		).toBe(true);
+		).toEqual([]);
 	});
 
 	it("releases a prompt nothing records once the runtime stayed idle through the grace period", () => {
 		expect(NATIVE_AGENT_PENDING_IDLE_GRACE_MS).toBeGreaterThanOrEqual(10_000);
 		const sent = pending({ sentAtMs: 10_000 });
 		// Not idle: no deadline, the prompt stays pending.
-		expect(nativeAgentChatPendingIdleDeadline(sent, undefined)).toBeUndefined();
+		expect(
+			nativeAgentChatPendingIdleDeadline([sent], undefined),
+		).toBeUndefined();
 		// Idle since before the send (a TUI-only input never starts work).
-		expect(nativeAgentChatPendingIdleDeadline(sent, 4_000)).toBe(
+		expect(nativeAgentChatPendingIdleDeadline([sent], 4_000)).toBe(
 			10_000 + NATIVE_AGENT_PENDING_IDLE_GRACE_MS,
 		);
 		// Idle again after the work the prompt started.
-		expect(nativeAgentChatPendingIdleDeadline(sent, 25_000)).toBe(
+		expect(nativeAgentChatPendingIdleDeadline([sent], 25_000)).toBe(
 			25_000 + NATIVE_AGENT_PENDING_IDLE_GRACE_MS,
 		);
 		// Released once; no second deadline.
 		expect(
-			nativeAgentChatPendingIdleDeadline({ ...sent, released: true }, 4_000),
+			nativeAgentChatPendingIdleDeadline([{ ...sent, released: true }], 4_000),
 		).toBeUndefined();
+		// Several wait as one: the last sent has its whole grace period.
+		expect(
+			nativeAgentChatPendingIdleDeadline(
+				[sent, pending({ sentAtMs: 12_000 })],
+				4_000,
+			),
+		).toBe(12_000 + NATIVE_AGENT_PENDING_IDLE_GRACE_MS);
 	});
 });
 
@@ -843,21 +1157,30 @@ describe("an unconfirmed send", () => {
 		turnCompletedCount,
 	});
 
-	it("clears its kept draft once seen, and only then", () => {
-		const held = pending({ unconfirmed: true });
-		expect(nativeAgentChatSeenUnconfirmed(held, snapshot(2))).toBeUndefined();
-		// What the send took from the draft, files too.
-		expect(nativeAgentChatSeenUnconfirmed(held, snapshot(3))).toBe(held.draft);
-		expect(nativeAgentChatSeenUnconfirmed(held, snapshot(2, "3"))).toBe(
-			held.draft,
-		);
-		// Released unseen, or confirmed all along: the draft is not touched.
+	it("clears its kept draft once the transcript shows its text, and only then", () => {
+		const seen = (
+			prompt: NativeAgentChatPendingPrompt,
+			at: NativeAgentChatSnapshot,
+		) =>
+			nativeAgentChatSeenUnconfirmed(
+				nativeAgentChatPendingAfterRead([prompt], at),
+			)?.text;
+		const held = pending({
+			text: "entry 2",
+			saidBefore: ["entry 0", "entry 1"],
+			unconfirmed: true,
+		});
+		expect(seen(held, snapshot(2))).toBeUndefined();
+		expect(seen(held, snapshot(3))).toBe("entry 2");
+		// Another entry or the end of a turn is not this one being seen: what
+		// never reached the terminal keeps its draft.
 		expect(
-			nativeAgentChatSeenUnconfirmed({ ...held, released: true }, snapshot(3)),
+			seen({ ...held, text: "never arrived" }, snapshot(3, "9")),
 		).toBeUndefined();
-		expect(
-			nativeAgentChatSeenUnconfirmed(pending(), snapshot(3)),
-		).toBeUndefined();
+		// The grace period only reopens the composer.
+		expect(seen({ ...held, released: true }, snapshot(3))).toBe("entry 2");
+		// Confirmed all along: the draft is not touched.
+		expect(seen({ ...held, unconfirmed: false }, snapshot(3))).toBeUndefined();
 	});
 
 	it.each([

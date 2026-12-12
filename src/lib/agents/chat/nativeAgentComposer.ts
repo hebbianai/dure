@@ -1,8 +1,5 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import {
-	type NativeAgentChatPendingPrompt,
-	nativeAgentChatPendingQueued,
-} from "@/lib/agents/chat/nativeAgentChat";
+import type { NativeAgentChatPendingPrompt } from "@/lib/agents/chat/nativeAgentChat";
 import {
 	hostPromptTakesMessage,
 	hostTurnRuns,
@@ -23,7 +20,7 @@ type ComposerRuntime = Pick<
 type NativeAgentChatComposerReason =
 	| "sending"
 	| "pending"
-	| "queued"
+	| "unconfirmed"
 	| "working"
 	| "hostOutdated"
 	| "unreported"
@@ -82,7 +79,10 @@ const COMPOSER_BY_DISPLAY_STATE: Readonly<
  * chat shows is answered there and any other wait for the person in the
  * terminal; during a turn it names what keeps the message out (the
  * provider, a Host older than the capability, or the program not saying it
- * works); and one sent prompt waits to be seen before the next. */
+ * works). A prompt that starts a turn waits to be seen before the next. The
+ * provider queues each message sent during a turn after the ones before it,
+ * so those hold nothing, also once the turn is over, and the next goes in
+ * behind them; only one that came back unconfirmed holds it. */
 export function nativeAgentChatComposerState({
 	runtime,
 	state,
@@ -94,10 +94,11 @@ export function nativeAgentChatComposerState({
 	runtime: ComposerRuntime | undefined;
 	state: AgentDisplayState;
 	sending: boolean;
-	/** The sent prompt the newest read has not shown yet. */
-	pending:
-		| Pick<NativeAgentChatPendingPrompt, "released" | "whileWorking">
-		| undefined;
+	/** The sent prompts the newest read has not shown yet. */
+	pending: readonly Pick<
+		NativeAgentChatPendingPrompt,
+		"released" | "whileWorking" | "unconfirmed"
+	>[];
 	inputWhileWorking?: AgentInputWhileWorking;
 	approvalShown?: boolean;
 }): NativeAgentChatComposerState {
@@ -124,40 +125,72 @@ export function nativeAgentChatComposerState({
 			(runtime.programStatus?.state === "working" ? null : "unreported");
 		if (reason) return { kind: "disabled", reason };
 	}
-	if (pending && !pending.released) {
-		return {
-			kind: "disabled",
-			reason: nativeAgentChatPendingQueued(pending) ? "queued" : "pending",
-		};
+	const waiting = pending.filter(({ released }) => !released);
+	// A program that works with only background work left takes a message at
+	// once, unless it still holds those queued before it.
+	const whileWorking =
+		inputWhileWorking === "accepted" &&
+		(programWorksTurn(runtime) ||
+			(runtime.programStatus?.state === "working" &&
+				waiting.some((prompt) => prompt.whileWorking)));
+	if (waiting.some(({ unconfirmed }) => unconfirmed)) {
+		return { kind: "disabled", reason: "unconfirmed" };
+	}
+	if (!whileWorking && waiting.some((prompt) => !prompt.whileWorking)) {
+		return { kind: "disabled", reason: "pending" };
 	}
 	if (shown !== "prompt") return { kind: "disabled", reason: "unavailable" };
-	return duringTurn ? { kind: "ready", whileWorking: true } : { kind: "ready" };
+	return whileWorking
+		? { kind: "ready", whileWorking: true }
+		: { kind: "ready" };
 }
 
-/** The Host reports the provider's turn over at a prompt that takes a
- * message, idle or with only background work left running: the composer
- * would be ready with nothing sent or in flight, whatever the provider does
- * with input during a turn. */
-export function nativeAgentChatIdle({
+/** Whether the program itself says its turn runs. That counts past a turn the
+ * Host reports over: the turn's Stop hooks run on, and the messages queued
+ * into it then run as a turn of their own, which nothing announces. Only
+ * background work left running says it too, for as long as it runs. */
+function programWorksTurn(runtime: ComposerRuntime): boolean {
+	return runtime.programStatus?.state === "working" && !runtime.backgroundWork;
+}
+
+/** How far the provider is done with what was sent to it. */
+export interface NativeAgentChatRest {
+	/** Its turn is over at a prompt that takes a message, idle or with only
+	 * background work left running: the composer would be ready with nothing
+	 * sent or in flight, whatever the provider does with input during a
+	 * turn. */
+	readonly idle: boolean;
+	/** Nothing is queued any more either: the program says it is at rest,
+	 * which it does only once its Stop hooks and every queued message have
+	 * run. */
+	readonly queueEmpty: boolean;
+}
+
+export function nativeAgentChatRest({
 	runtime,
 	state,
 }: {
 	runtime: ComposerRuntime | undefined;
 	state: AgentDisplayState;
-}): boolean {
-	return (
+}): NativeAgentChatRest {
+	const idle =
+		runtime !== undefined &&
+		!programWorksTurn(runtime) &&
 		nativeAgentChatComposerState({
 			runtime,
 			state,
 			sending: false,
-			pending: undefined,
-		}).kind === "ready"
-	);
+			pending: [],
+		}).kind === "ready";
+	return {
+		idle,
+		queueEmpty: idle && runtime?.programStatus?.state !== "working",
+	};
 }
 
 /** What a closed composer says, and what it offers when one action opens
  * it: a Host older than the capability is rehosted on the current build.
- * A queued message says so itself, in the conversation. */
+ * An unconfirmed send says so itself, in its alert. */
 interface ComposerReasonPresentation {
 	readonly remedy?: "rehost";
 }
@@ -168,7 +201,7 @@ const COMPOSER_REASON: Record<
 > = {
 	sending: { copy: "agents.nativeChat.reason.sending" },
 	pending: { copy: "agents.nativeChat.reason.pending" },
-	queued: null,
+	unconfirmed: null,
 	working: { copy: "agents.nativeChat.reason.working" },
 	hostOutdated: {
 		copy: "agents.nativeChat.reason.hostOutdated",

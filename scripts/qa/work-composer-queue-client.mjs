@@ -32,7 +32,7 @@ function userTexts(message) {
 }
 
 /** Which of the fixture's prompts a main request continues, the tool results
- * after it, and whether it carries the queued message. */
+ * after it, and the queued messages it carries, in its order. */
 function position(messages) {
   const prompts = [fixture.working.prompt, fixture.approval.prompt];
   let turn = -1;
@@ -44,10 +44,12 @@ function position(messages) {
   const after = messages.slice(start + 1).filter((message) => message.role === "user");
   const results = after.flatMap((message) => Array.isArray(message.content) ? message.content : [])
     .filter((block) => block.type === "tool_result");
+  const said = after.flatMap(userTexts).join("\n");
   return {
     turn,
     step: results.length,
-    queued: turn === 0 && after.some((message) => userTexts(message).some((text) => text.includes(fixture.working.queued))),
+    queued: turn !== 0 ? [] : fixture.working.queued.filter((text) => said.includes(text))
+      .sort((left, right) => said.indexOf(left) - said.indexOf(right)),
   };
 }
 
@@ -61,21 +63,21 @@ function answer(response, body, content, stopReason) {
   }));
 }
 
-/** The first turn's second step waits until the probe has queued its message
- * and both captures of that state are taken, so the message is typed while
- * the turn still has steps to run. */
+/** The first turn's second step waits until the probe has queued its messages
+ * and both captures of that state are taken, so they are typed while the turn
+ * still has steps to run. */
 let releaseWorkingTurn;
 const workingTurnReleased = new Promise((resolve) => { releaseWorkingTurn = resolve; });
 
-/** The first turn runs its steps until the queued message arrives and then
- * answers it; the second asks to run a command. */
+/** The first turn runs its steps until the queued messages arrive and then
+ * answers them; the second asks to run a command. */
 function reply({ turn, step, queued }) {
   if (turn === 1 && step > 0) return { content: [{ type: "text", text: fixture.approval.done }], stop: "end_turn" };
   if (turn === 1) {
     const { text, tool } = fixture.approval;
     return { content: [{ type: "text", text }, { type: "tool_use", id: "toolu_approval", ...tool }], stop: "tool_use" };
   }
-  if (queued) return { content: [{ type: "text", text: fixture.working.answer }], stop: "end_turn", tookQueued: true };
+  if (queued.length > 0) return { content: [{ type: "text", text: fixture.working.answer }], stop: "end_turn", tookQueued: true };
   const { steps } = fixture.working;
   const next = steps[Math.min(step, steps.length - 1)];
   const content = [{ type: "text", text: next.text }];
@@ -233,8 +235,9 @@ function answerInTerminal({ sessionId, workspaceId, generation }, keys) {
   ], { encoding: "utf8", timeout: 30_000 });
 }
 
-/** The queued message reached the agent at a later step, every phase was
- * captured in both themes at one terminal size, and text typed during the
+/** The queued messages reached the agent together at a later step, in the
+ * order they were sent, every phase was captured in both themes at one
+ * terminal size, and text typed during the
  * approval never reached the provider's dialog. */
 function queueFailures(captures, rehost) {
   const failures = [];
@@ -242,8 +245,10 @@ function queueFailures(captures, rehost) {
   const sizes = new Set(Object.values(captures).map(({ terminal: { rows, columns } }) => `${columns}x${rows}`));
   if (sizes.size !== 1) failures.push(`the terminal size changed: ${[...sizes].join(", ")}`);
   const took = requests.find((entry) => entry.tookQueued);
-  if (!took) failures.push("Claude Code never passed the queued message to its next step");
-  else if (took.step < 2) failures.push(`the queued message reached the API at ${JSON.stringify(took)}`);
+  if (!took) failures.push("Claude Code never passed the queued messages to its next step");
+  else if (took.step < 2 || JSON.stringify(took.queued) !== JSON.stringify(fixture.working.queued)) {
+    failures.push(`the queued messages reached the API at ${JSON.stringify(took)}`);
+  }
   for (const phase of ["host-outdated", "host-outdated-pane", "working", "queued", "taken-up", "approval"]) {
     for (const theme of ["light", "dark"]) {
       if (!captures[`${phase}-${theme}`]) failures.push(`no ${phase} capture in ${theme}`);
@@ -414,7 +419,7 @@ try {
   assert.deepEqual(failures, [], JSON.stringify(failures));
   console.log(scenario
     ? scenario.passed
-    : "PASS: the Work detail names a Host from before the update and offers its rehost, queues a message for a working Claude Code agent as typed input, shows where it was taken up, and offers its approval on the card without typing into it", { imageDir });
+    : "PASS: the Work detail names a Host from before the update and offers its rehost, queues three messages for a working Claude Code agent as typed input, shows where they were taken up, and offers its approval on the card without typing into it", { imageDir });
 } catch (error) {
   // What the agent's terminal showed when the probe stopped.
   if (started) {

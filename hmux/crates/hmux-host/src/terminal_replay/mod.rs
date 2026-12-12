@@ -340,7 +340,6 @@ use delta_retention::DeltaRetention;
 #[cfg(feature = "ghostty-core")]
 use ghostty_core::GhosttyCoreAdapter;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::ops::Deref;
 #[cfg(feature = "ghostty-core")]
@@ -370,7 +369,6 @@ use working_directory::valid_path;
 
 const DEFAULT_SCROLLBACK_ROWS: usize = 4_096;
 const DEFAULT_HISTORY_LOGICAL_LINES: usize = 20_000;
-const ACCEPTED_TURN_COMPLETION_IDS_CAPACITY: usize = 512;
 #[cfg(feature = "ghostty-core")]
 static NEXT_VIEWPORT_SOURCE_OWNER: AtomicU64 = AtomicU64::new(1);
 
@@ -591,11 +589,12 @@ pub struct TerminalReplay {
     program_status: program_status::ProgramStatus,
     working_deadline: Option<WorkingDeadline>,
     pending_turn_completion: Option<PendingTurnCompletion>,
-    accepted_turn_completion_id_order: VecDeque<String>,
-    accepted_turn_completion_ids: HashSet<String>,
+    accepted_turn_completions: causal_reports::RecentTurns,
     report_causality: Option<crate::local_protocol::AgentStateReportCausality>,
     /// See `submitted_over_completed_turn`.
     submitted_over_turn: Option<causal_reports::SubmittedOverTurn>,
+    /// The turns a report began; see `completes_unannounced_turn`.
+    begun_turns: causal_reports::RecentTurns,
     provider_conversation_identity: Option<ProviderConversationIdentityProjection>,
     process_load: Option<ProcessLoadObservation>,
     recovered_presentation: Option<RecoveredPresentation>,
@@ -968,10 +967,10 @@ impl TerminalReplay {
             program_status: Default::default(),
             working_deadline: None,
             pending_turn_completion: None,
-            accepted_turn_completion_id_order: VecDeque::new(),
-            accepted_turn_completion_ids: HashSet::new(),
+            accepted_turn_completions: Default::default(),
             report_causality: None,
             submitted_over_turn: None,
+            begun_turns: Default::default(),
             provider_conversation_identity: None,
             process_load: None,
             recovered_presentation: None,
@@ -1025,10 +1024,10 @@ impl TerminalReplay {
             program_status: Default::default(),
             working_deadline: None,
             pending_turn_completion: None,
-            accepted_turn_completion_id_order: VecDeque::new(),
-            accepted_turn_completion_ids: HashSet::new(),
+            accepted_turn_completions: Default::default(),
             report_causality: None,
             submitted_over_turn: None,
+            begun_turns: Default::default(),
             provider_conversation_identity: None,
             process_load: None,
             recovered_presentation: None,
@@ -1660,7 +1659,7 @@ impl TerminalReplay {
         if report
             .turn_completion_id
             .as_ref()
-            .is_some_and(|completion_id| self.accepted_turn_completion_ids.contains(completion_id))
+            .is_some_and(|completion_id| self.accepted_turn_completions.contains(completion_id))
         {
             return Ok(AgentStateReportFold::NoOp);
         }
@@ -1680,8 +1679,7 @@ impl TerminalReplay {
                     return Ok(AgentStateReportFold::NoOp);
                 }
                 let submitted_over = self.submitted_over_completed_turn(&report);
-                let acknowledges_input =
-                    submitted_over.is_none() && report.expected_observation.is_none();
+                let acknowledges_input = self.completion_acknowledges_input(&report);
                 let input_projection =
                     if acknowledges_input && self.pending_controller_input.is_submitted() {
                         self.agent_runtime_state
@@ -1862,6 +1860,10 @@ impl TerminalReplay {
                 self.agent_progress = previous_progress;
                 self.sign_in_confirmation = previous_sign_in_confirmation;
             })?;
+        // Every later report supersedes a pending candidate, even when its
+        // activity is unchanged. Retire only after the fallible fold succeeds,
+        // and before the report can say that the candidate's turn goes on.
+        self.retire_pending_turn_completion();
         if delivered {
             self.remember_report_causality(&report);
         }
@@ -1871,9 +1873,6 @@ impl TerminalReplay {
         self.provider_prompt = self
             .provider_prompt
             .after_report(report.attention, keeps_attention_episode);
-        // Every later report supersedes a pending candidate, even when its
-        // activity is unchanged. Retire only after the fallible fold succeeds.
-        self.retire_pending_turn_completion();
         // The report says what the turn did after an Escape the Host saw,
         // even when it leaves the projection unchanged (a later tool call).
         self.interrupt_requested = false;
@@ -1884,7 +1883,7 @@ impl TerminalReplay {
         }
         if projection.is_some() {
             if let Some(completion_id) = completion_id {
-                self.remember_turn_completion_id(completion_id);
+                self.accepted_turn_completions.remember(&completion_id);
             }
         }
         self.working_deadline = if activity == AgentRuntimeActivity::Working {
@@ -1938,7 +1937,7 @@ impl TerminalReplay {
                 != pending.state_revision
             {
                 if let Some(completion_id) = pending.report.turn_completion_id {
-                    self.remember_turn_completion_id(completion_id);
+                    self.accepted_turn_completions.remember(&completion_id);
                 }
                 return Ok(None);
             }
@@ -2058,7 +2057,7 @@ impl TerminalReplay {
         if report
             .turn_completion_id
             .as_ref()
-            .is_some_and(|completion_id| self.accepted_turn_completion_ids.contains(completion_id))
+            .is_some_and(|completion_id| self.accepted_turn_completions.contains(completion_id))
         {
             return Ok((
                 AgentStateReportFold::NoOp,
@@ -2078,10 +2077,10 @@ impl TerminalReplay {
         let previous_interrupt_requested = self.interrupt_requested;
         let previous_working_deadline = self.working_deadline;
         let previous_pending_turn_completion = self.pending_turn_completion.clone();
-        let previous_completion_id_order = self.accepted_turn_completion_id_order.clone();
-        let previous_completion_ids = self.accepted_turn_completion_ids.clone();
+        let previous_accepted_turn_completions = self.accepted_turn_completions.clone();
         let previous_report_causality = self.report_causality.clone();
         let previous_submitted_over_turn = self.submitted_over_turn.clone();
+        let previous_begun_turns = self.begun_turns.clone();
         let previous_sign_in_confirmation = self.sign_in_confirmation;
         // A newer report may retire a pending completion before its fallible
         // state fold. Snapshot the bounded identity index with the projections
@@ -2113,30 +2112,14 @@ impl TerminalReplay {
             self.interrupt_requested = previous_interrupt_requested;
             self.working_deadline = previous_working_deadline;
             self.pending_turn_completion = previous_pending_turn_completion;
-            self.accepted_turn_completion_id_order = previous_completion_id_order;
-            self.accepted_turn_completion_ids = previous_completion_ids;
+            self.accepted_turn_completions = previous_accepted_turn_completions;
             self.report_causality = previous_report_causality;
             self.submitted_over_turn = previous_submitted_over_turn;
+            self.begun_turns = previous_begun_turns;
             self.sign_in_confirmation = previous_sign_in_confirmation;
             self.provider_conversation_identity = previous_conversation_identity;
         }
         result
-    }
-
-    fn remember_turn_completion_id(&mut self, completion_id: String) {
-        if !self
-            .accepted_turn_completion_ids
-            .insert(completion_id.clone())
-        {
-            return;
-        }
-        if self.accepted_turn_completion_id_order.len() >= ACCEPTED_TURN_COMPLETION_IDS_CAPACITY {
-            if let Some(evicted) = self.accepted_turn_completion_id_order.pop_front() {
-                self.accepted_turn_completion_ids.remove(&evicted);
-            }
-        }
-        self.accepted_turn_completion_id_order
-            .push_back(completion_id);
     }
 
     fn retire_pending_turn_completion(&mut self) {
@@ -2144,7 +2127,7 @@ impl TerminalReplay {
             return;
         };
         if let Some(completion_id) = pending.report.turn_completion_id {
-            self.remember_turn_completion_id(completion_id);
+            self.accepted_turn_completions.remember(&completion_id);
         }
     }
 

@@ -271,7 +271,7 @@ fn exhausted_input_acknowledgement_preserves_pending_input_and_completion_state(
             AgentStateReportFold::NoOp
         );
         let before_completion = replay.pending_turn_completion.clone();
-        let before_ids = replay.accepted_turn_completion_ids.clone();
+        let before_ids = replay.accepted_turn_completions.clone();
         replay.record_controller_input();
         replay
             .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
@@ -292,7 +292,7 @@ fn exhausted_input_acknowledgement_preserves_pending_input_and_completion_state(
         assert_eq!(replay.agent_runtime_state(), before.as_ref());
         assert!(replay.has_pending_controller_input());
         assert_eq!(replay.pending_turn_completion, before_completion);
-        assert_eq!(replay.accepted_turn_completion_ids, before_ids);
+        assert_eq!(replay.accepted_turn_completions, before_ids);
         assert_eq!(
             replay.agent_prompt_admission(&existing_conversation_prompt_target()),
             AgentPromptAdmission::Refused

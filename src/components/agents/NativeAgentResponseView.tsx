@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
-import { nativeAgentChatIdle } from "@/lib/agents/chat/nativeAgentComposer";
+import { nativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
 import type { NativeAgentViewPort } from "@/lib/agents/chatHandover";
 import { nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import { nativeFinalResponse } from "@/lib/agents/nativeFinalResponse";
@@ -61,7 +61,7 @@ export function NativeAgentResponseView({
 	// momentary drop of the projection does not forget a sent prompt.
 	const chat = useNativeAgentChatState(
 		nativeAgentChatOwnerKey(agent),
-		nativeAgentChatIdle({ runtime, state }),
+		nativeAgentChatRest({ runtime, state }),
 	);
 	const conversation = view === "conversation" ? live : undefined;
 	// The final-response presentation stays a Pro setting; the Conversation
