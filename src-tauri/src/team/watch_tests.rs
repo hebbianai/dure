@@ -81,6 +81,8 @@ struct Watched {
     end: WatchEnd,
     news: Vec<WatchNews>,
     waits: Vec<Duration>,
+    /// Whether each wait was the watch's own, or one the host asked for.
+    own: Vec<bool>,
 }
 
 /// Watches with waits that take no time; `go_on` says whether to go on
@@ -91,18 +93,36 @@ fn watch(
     stop: &WatchStop,
     mut go_on: impl FnMut(usize) -> bool,
 ) -> Watched {
-    let mut news = Vec::new();
-    let mut waits = Vec::new();
+    watch_until(member, host, stop, |waits| match go_on(waits) {
+        true => Waited::Over,
+        false => Waited::Stopped,
+    })
+}
+
+/// As [`watch`], with `waited` to say how each wait ended.
+fn watch_until(
+    member: &Member,
+    host: &TestHost,
+    stop: &WatchStop,
+    mut waited: impl FnMut(usize) -> Waited,
+) -> Watched {
+    let (mut news, mut waits, mut owns) = (Vec::new(), Vec::new(), Vec::new());
     let end = client(member, host).watch_waiting(
         &member.kept,
         stop,
         &mut |told| news.push(told),
-        &mut |wait| {
+        &mut |wait, own| {
             waits.push(wait);
-            go_on(waits.len())
+            owns.push(own);
+            waited(waits.len())
         },
     );
-    Watched { end, news, waits }
+    Watched {
+        end,
+        news,
+        waits,
+        own: owns,
+    }
 }
 
 /// The cursor each watch went on from.
@@ -222,7 +242,7 @@ fn a_stop_ends_a_stream_that_cannot_be_closed_at_its_next_frame() {
             }
             news.push(told);
         },
-        &mut |_| panic!("no wait after a stop"),
+        &mut |_, _| panic!("no wait after a stop"),
     );
     assert_eq!(end, WatchEnd::Stopped);
     assert_eq!(news.len(), 2, "{news:?}");
@@ -247,10 +267,10 @@ fn a_save_that_fails_is_tried_again() {
         &member.kept,
         &WatchStop::default(),
         &mut |_| {},
-        &mut |_| {
+        &mut |_, _| {
             waits += 1;
             failing = None;
-            true
+            Waited::Over
         },
     );
     assert_eq!(end, WatchEnd::Refused(revoked()));
@@ -302,7 +322,7 @@ fn a_stop_ends_an_open_stream_without_a_wait() {
             }
             news.push(told);
         },
-        &mut |_| panic!("no wait after a stop"),
+        &mut |_, _| panic!("no wait after a stop"),
     );
     assert_eq!(end, WatchEnd::Stopped);
     assert_eq!(news, [WatchNews::KeyUse(Use::Own), told(1, true)]);
@@ -317,9 +337,135 @@ fn a_stop_from_another_thread_ends_the_wait() {
         stopping.stop();
     });
     let started = std::time::Instant::now();
-    assert!(!stop.wait(Duration::from_secs(60)));
+    assert_eq!(stop.wait(Duration::from_secs(60), false), Waited::Stopped);
     assert!(started.elapsed() < Duration::from_secs(30));
     stopper.join().unwrap();
+}
+
+/// A nudge, as this computer's hub gives when it hosts again, ends a wait
+/// that is the watch's own: the host is tried at once, and the waits start
+/// over.
+#[test]
+fn a_nudge_tries_a_lost_host_at_once_and_starts_the_waits_over() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    for _ in 0..5 {
+        host.then_watch(not_reached());
+    }
+    let watched = watch_until(&member, &host, &WatchStop::default(), |waits| match waits {
+        4 => Waited::Nudged,
+        5 => Waited::Stopped,
+        _ => Waited::Over,
+    });
+    assert_eq!(watched.end, WatchEnd::Stopped);
+    assert_eq!(watched.own, [true; 5]);
+    let (fourth, after) = (watched.waits[3], watched.waits[4]);
+    assert!(fourth >= Duration::from_secs(4), "{fourth:?}");
+    assert!(after <= Duration::from_millis(1500), "{after:?}");
+}
+
+/// What a host asked for is kept to: a busy one's wait (9.6) and the one
+/// after its silence (3.4) are not the watch's own, and no nudge ends them.
+#[test]
+fn a_wait_the_host_asked_for_is_not_the_watch_s_own() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    let busy = json!({ "refused": "busy", "why": { "retryAfterMs": 5000 } });
+    host.then_watch(streams(1, vec![Err(refusal(busy))]));
+    host.then_watch(Step {
+        signs: true,
+        opened: None,
+        ended: Err(HubClientError::Silent),
+    });
+    host.then_watch(not_reached());
+    let watched = watch(&member, &host, &WatchStop::default(), |waits| waits < 3);
+    assert_eq!(watched.own, [false, false, true]);
+
+    let stop = WatchStop::default();
+    stop.nudge();
+    let (started, wait) = (std::time::Instant::now(), Duration::from_millis(200));
+    assert_eq!(stop.wait(wait, false), Waited::Over);
+    assert!(started.elapsed() >= wait);
+}
+
+#[test]
+fn a_nudge_from_another_thread_ends_the_wait_once() {
+    let stop = WatchStop::default();
+    let nudging = stop.clone();
+    let nudger = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        nudging.nudge();
+    });
+    let started = std::time::Instant::now();
+    assert_eq!(stop.wait(Duration::from_secs(60), true), Waited::Nudged);
+    assert!(started.elapsed() < Duration::from_secs(30));
+    nudger.join().unwrap();
+    // It was for that wait.
+    assert_eq!(stop.wait(Duration::from_millis(1), true), Waited::Over);
+}
+
+/// How the first wait after a lost stream of `frames` ended, with a nudge
+/// that came at the news `at` picks.
+fn nudged_at(at: fn(&WatchNews) -> bool, frames: Stream) -> Waited {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    host.then_watch(streams(1, frames));
+    let stop = WatchStop::default();
+    let mut first = None;
+    let end = client(&member, &host).watch_waiting(
+        &member.kept,
+        &stop,
+        &mut |news| {
+            if at(&news) {
+                stop.nudge();
+            }
+        },
+        &mut |_, own| {
+            first = Some(stop.wait(Duration::from_millis(1), own));
+            Waited::Stopped
+        },
+    );
+    assert_eq!(end, WatchEnd::Stopped);
+    first.expect("the stream was lost")
+}
+
+fn a_page(news: &WatchNews) -> bool {
+    matches!(news, WatchNews::Watched(_))
+}
+
+/// A nudge while the host answers is answered by its next frame. The stream's
+/// end, maybe hours later, is a loss like any other.
+#[test]
+fn a_nudge_on_a_stream_that_works_is_not_kept_for_a_later_loss() {
+    let first = nudged_at(a_page, vec![watched("c-1"), quiet("c-2")]);
+    assert_eq!(first, Waited::Over);
+}
+
+/// A stream whose host is gone gives no more frames, also before this app
+/// learns that it ended: the nudge is for it.
+#[test]
+fn a_nudge_on_a_dead_stream_tries_again_at_once_when_it_ends() {
+    let first = nudged_at(a_page, vec![watched("c-1")]);
+    assert_eq!(first, Waited::Nudged);
+}
+
+/// Nor does a stream that opens and dies before its first frame answer it.
+#[test]
+fn a_stream_that_opens_and_gives_nothing_does_not_answer_a_nudge() {
+    let opened: fn(&WatchNews) -> bool = |news| matches!(news, WatchNews::KeyUse(_));
+    assert_eq!(nudged_at(opened, Vec::new()), Waited::Nudged);
+}
+
+/// A nudge that comes while a try is under way is kept when that fails. A
+/// stop is never taken for one.
+#[test]
+fn a_nudge_during_a_try_is_kept_and_a_stop_wins_over_it() {
+    let stop = WatchStop::default();
+    stop.nudge();
+    assert_eq!(stop.wait(Duration::from_secs(60), true), Waited::Nudged);
+    stop.nudge();
+    stop.stop();
+    assert_eq!(stop.wait(Duration::from_secs(60), true), Waited::Stopped);
 }
 
 #[test]
