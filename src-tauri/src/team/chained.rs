@@ -2,11 +2,14 @@
 //! read on first use, and again whenever its files changed since this
 //! process read or wrote them (another program saved); saved a lesson at a
 //! time. The memory (`held.rs`) and the changes not yet answered
-//! (`pending.rs`) are each one.
+//! (`pending.rs`) are each one, and so is the membership log the app
+//! verified (`kept_log.rs`).
 
 use serde::Serialize;
 
-use super::record::{Chain, HeldAt, HeldKey, HeldRead, Kept, Organizations, RecordError};
+use super::record::{
+    Chain, HeldAt, HeldKey, HeldRead, Kept, Organizations, Progress, RecordError, Saving,
+};
 
 /// What a chain holds.
 pub(super) trait Body: Default + Serialize {
@@ -40,14 +43,15 @@ pub(super) struct Chained<T> {
 
 impl<T: Body> Chained<T> {
     /// Reads the chain, when this process has not, or its files changed.
-    /// An error reading it is read again at the next call.
+    /// An error reading it is read again at the next call. Whether it was
+    /// read now.
     pub(super) fn load(
         &mut self,
         organizations: &Organizations,
         kept: &Kept,
-    ) -> Result<(), RecordError> {
+    ) -> Result<bool, RecordError> {
         if self.loaded && !organizations.chain_changed(kept, T::CHAIN, &self.at)? {
-            return Ok(());
+            return Ok(false);
         }
         *self = Self::default();
         match organizations.read_chain(kept, T::CHAIN)? {
@@ -70,7 +74,7 @@ impl<T: Body> Chained<T> {
             }
         }
         self.loaded = true;
-        Ok(())
+        Ok(true)
     }
 
     /// Saves what changed as the next link. When another program saved
@@ -82,7 +86,19 @@ impl<T: Body> Chained<T> {
         organizations: &Organizations,
         kept: &Kept,
     ) -> Result<(), RecordError> {
-        let saved = self.save_changes(organizations, kept);
+        self.save_with(organizations, kept, |_| ()).map(|_| ())
+    }
+
+    /// As [`Self::save`], and `also` changes the record's progress in the
+    /// same write as the link. Whether anything was written: when nothing
+    /// changed, nothing is, `also` included.
+    pub(super) fn save_with(
+        &mut self,
+        organizations: &Organizations,
+        kept: &Kept,
+        also: impl FnOnce(&mut Progress),
+    ) -> Result<bool, RecordError> {
+        let saved = self.save_changes(organizations, kept, also);
         if saved.is_err() {
             self.loaded = false;
         }
@@ -93,21 +109,25 @@ impl<T: Body> Chained<T> {
         &mut self,
         organizations: &Organizations,
         kept: &Kept,
-    ) -> Result<(), RecordError> {
+        also: impl FnOnce(&mut Progress),
+    ) -> Result<bool, RecordError> {
         let invalid = |_| RecordError::Invalid("chain");
         let Some(lesson) = self.body.changes() else {
-            return Ok(());
+            return Ok(false);
         };
         let lesson = lesson.map_err(invalid)?;
         let Some(key) = &self.key else {
             return Err(RecordError::Invalid("chain"));
         };
         let body = &self.body;
-        self.at = organizations.save_chain(kept, T::CHAIN, key, &self.at, &lesson, || {
-            serde_json::to_string(body).map_err(invalid)
-        })?;
+        let saving = Saving {
+            lesson: &lesson,
+            base: || serde_json::to_string(body).map_err(invalid),
+            also,
+        };
+        self.at = organizations.save_chain_with(kept, T::CHAIN, key, &self.at, saving)?;
         self.body.saved();
-        Ok(())
+        Ok(true)
     }
 
     /// The body and key, when the chain holds.

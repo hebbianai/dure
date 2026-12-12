@@ -323,7 +323,7 @@ impl DeviceClient {
                     message
                         .written(&name, place, root.as_ref())
                         .and_then(|(written, signature)| {
-                            trust.message(&followed.devices, &written, signature).ok()
+                            trust.message(followed.devices(), &written, signature).ok()
                         })
                 });
             verdicts.push(match signed_by {

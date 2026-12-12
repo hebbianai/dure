@@ -314,22 +314,26 @@ fn an_owner_the_app_saw_go_removes_nobody_after_a_host_went_back() {
     // The app starts again; the host went back, and sends Bob's removal.
     quit(&organization.member.organizations);
     host.then(opens(2, page(&before_his_removal)));
-    host.then(refused(3, revoked(by_bob, Vec::new())));
+    host.then(refused(3, revoked(by_bob.clone(), Vec::new())));
+    // Its proof follows no entry of the app's log, which holds Bob's
+    // removal: the host's log, read from its first entry, decides.
+    let mut went_back = before_his_removal.clone();
+    went_back.push(by_bob);
+    host.then(opens(4, page(&went_back)));
     let again = client(&organization.member, &host);
     // Not the log's end: the app followed more than the host now serves.
     assert_eq!(
         again.follow(&organization.member.kept),
         Ok(Reading::Broken {
-            head: 3,
+            head: 4,
             why: Why::Behind
         })
     );
+    // There Bob, whom the app saw go, removes nobody: the host shows
+    // another membership.
     assert_eq!(
         again.follow(&organization.member.kept),
-        Ok(Reading::Broken {
-            head: 3,
-            why: Why::Behind
-        })
+        Ok(Reading::Conflict { head: 4 })
     );
     assert!(kept(&organization).is_some());
 }
@@ -535,7 +539,7 @@ fn someone_seen_gone_stays_gone_after_a_host_goes_back() {
     assert_eq!(
         again.follow(&organization.member.kept),
         Ok(Reading::Broken {
-            head: 3,
+            head: 4,
             why: Why::Behind
         })
     );
@@ -792,7 +796,7 @@ fn entries_that_change_nothing_never_grow_what_was_seen_past_its_budget() {
 }
 
 #[test]
-fn a_removal_the_log_shows_with_what_another_program_saw_drops_the_keys() {
+fn a_removal_the_kept_log_shows_stays_seen_whatever_another_program_saved() {
     let mut organization = Organization::new();
     let kept_now = organization.member.kept.clone();
     let (_bob_home, bob_store) = test_file_store();
@@ -833,9 +837,10 @@ fn a_removal_the_log_shows_with_what_another_program_saw_drops_the_keys() {
         })
         .unwrap();
 
-    // The host went back, and Bob removed Theo there. Read with what this
-    // program saw, Bob is gone and that changes nothing; read with what the
-    // other saved, Theo is removed.
+    // The host went back, and Bob removed Theo there. The other program's
+    // record never saw Bob go, but this app's kept log has his removal, and
+    // the reading starts from it: Bob is gone, and his removal of Theo
+    // removes nobody. A stop between two files never forgets a removal.
     let by_bob = organization.signed_by(
         &bob,
         *bob.person(),
@@ -855,9 +860,11 @@ fn a_removal_the_log_shows_with_what_another_program_saw_drops_the_keys() {
     let mut went_back = before_his_removal.clone();
     went_back.push(by_bob);
     host.then(opens(2, page(&went_back)));
-    assert_eq!(again.follow(&kept_now), Ok(Reading::Removed));
-    assert_eq!(kept(&organization), None);
-    assert_keys_dropped(&organization);
+    assert!(matches!(
+        again.follow(&kept_now),
+        Ok(Reading::Broken { head: 4, .. })
+    ));
+    assert!(kept(&organization).is_some());
 }
 
 #[test]
@@ -913,7 +920,7 @@ fn a_log_that_does_not_reach_what_the_app_followed_is_not_its_end() {
     assert_eq!(
         again.follow(&kept_now),
         Ok(Reading::Broken {
-            head: 2,
+            head: 3,
             why: Why::Behind
         })
     );
@@ -933,12 +940,11 @@ fn a_log_that_does_not_reach_what_the_app_followed_is_not_its_end() {
     ));
     host.then(opens(3, page(&other)));
     let again = client(&organization.member, &host);
+    // The app keeps its own log, and the reading begins with its newest
+    // entry: another one there is not the log's end either.
     assert!(matches!(
         again.follow(&kept_now),
-        Ok(Reading::Broken {
-            why: Why::Behind,
-            ..
-        })
+        Ok(Reading::Broken { head: 3, .. })
     ));
     assert_eq!(kept(&organization).unwrap().joined().progress.head, newest);
 }
@@ -986,7 +992,7 @@ fn only_the_entries_a_reading_took_are_kept_once_with_their_certificates() {
     }
     assert_eq!(client.devices(&organization.member.kept).unwrap(), []);
     let followed = client.followed(&organization.member.kept).unwrap();
-    assert_eq!(lock(&followed).entries, organization.log);
+    assert_eq!(lock(&followed).kept.body.entries, organization.log);
 }
 
 #[test]

@@ -1,0 +1,104 @@
+//! The membership log this app verified, kept beside its record (contract
+//! D0 4.1 rule 1), with the certificates of members' devices that came with
+//! it. A reading starts from it and adds what the host served after it, so
+//! after a restart the app still knows what a host that went back lost.
+//!
+//! What it keeps is where a reading starts, not proof of who is in now. The
+//! app reads it again with the core's rules, from the root key and with what
+//! it has seen, and goes by a reading in this process that reached the host's
+//! end (`membership.rs`).
+
+use dure_team::identity::{DeviceCertificate, LogEntry};
+use serde::de::Error as _;
+use serde::{Deserialize, Serialize};
+
+use super::chained::Body;
+use super::record::Chain;
+
+/// The log as its chain keeps it.
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub(super) struct KeptLog {
+    /// Its entries, in order from entry 1.
+    pub(super) entries: Vec<LogEntry>,
+    /// The certificates of members' devices that came with them.
+    pub(super) devices: Vec<DeviceCertificate>,
+    /// How many entries and certificates the chain holds: what follows is
+    /// saved next.
+    #[serde(skip)]
+    saved: (usize, usize),
+    /// From this entry on, what the chain holds is no longer the log: it was
+    /// read again and ended sooner.
+    #[serde(skip)]
+    cut: Option<usize>,
+}
+
+/// What one save adds: the entries after the first `after`, which take the
+/// place of any the chain held from there, and more certificates.
+#[derive(Deserialize, Serialize)]
+struct Lesson {
+    after: usize,
+    entries: Vec<LogEntry>,
+    devices: Vec<DeviceCertificate>,
+}
+
+impl Body for KeptLog {
+    const CHAIN: Chain = Chain::Log;
+
+    fn read(base: Option<&str>, lessons: &[String]) -> Result<Self, serde_json::Error> {
+        let mut log = match base {
+            Some(base) => serde_json::from_str(base)?,
+            None => Self::default(),
+        };
+        for lesson in lessons {
+            let lesson: Lesson = serde_json::from_str(lesson)?;
+            if lesson.after > log.entries.len() {
+                return Err(serde_json::Error::custom("a lesson past the log"));
+            }
+            log.entries.truncate(lesson.after);
+            log.entries.extend(lesson.entries);
+            log.devices.extend(lesson.devices);
+        }
+        log.saved = (log.entries.len(), log.devices.len());
+        Ok(log)
+    }
+
+    fn changes(&self) -> Option<Result<String, serde_json::Error>> {
+        let (entries, devices) = self.saved;
+        let after = self.cut.map_or(entries, |cut| cut.min(entries));
+        if self.cut.is_none() && self.entries.len() == entries && self.devices.len() == devices {
+            return None;
+        }
+        Some(serde_json::to_string(&Lesson {
+            after,
+            entries: self.entries.get(after..).unwrap_or_default().to_vec(),
+            devices: self.devices.get(devices..).unwrap_or_default().to_vec(),
+        }))
+    }
+
+    fn saved(&mut self) {
+        self.saved = (self.entries.len(), self.devices.len());
+        self.cut = None;
+    }
+}
+
+impl KeptLog {
+    /// Whether anything is to be saved, without writing it out.
+    pub(super) fn has_changes(&self) -> bool {
+        let (entries, devices) = self.saved;
+        self.cut.is_some() || self.entries.len() != entries || self.devices.len() != devices
+    }
+
+    /// Keeps the entries up to entry `seq`: the log was read again and ended
+    /// there.
+    pub(super) fn keep_through(&mut self, seq: u64) {
+        let keep = usize::try_from(seq).unwrap_or(usize::MAX);
+        if keep < self.entries.len() {
+            self.entries.truncate(keep);
+            self.cut = Some(self.cut.map_or(keep, |cut| cut.min(keep)));
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "kept_log_tests.rs"]
+mod tests;
