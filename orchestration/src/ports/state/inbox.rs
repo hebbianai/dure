@@ -171,14 +171,10 @@ impl StoreState {
     }
 
     /// The delivery a written digest wake named for `entry`, when that is
-    /// another one. The digest and the held wakes it covered share its
-    /// effect, and it named the oldest of them.
+    /// another one: the oldest the digest was written with
+    /// (`DeliveryWakeReceipt::written_with`).
     pub(super) fn wake_named(&self, entry: &DeliveryEntry) -> Option<DeliveryReceiptId> {
         let wake = entry.receipt.wake.as_ref()?;
-        let effect = wake.effect_ref.as_ref()?;
-        if wake.state != DeliveryWakeState::Triggered {
-            return None;
-        }
         let named = self
             .deliveries
             .iter()
@@ -186,10 +182,11 @@ impl StoreState {
                 other.receipt.participant == entry.receipt.participant
                     && other.delivery_capability == entry.delivery_capability
                     && other.receipt.endpoint == entry.receipt.endpoint
-                    && other.receipt.wake.as_ref().is_some_and(|other| {
-                        other.state == DeliveryWakeState::Triggered
-                            && other.effect_ref.as_ref() == Some(effect)
-                    })
+                    && other
+                        .receipt
+                        .wake
+                        .as_ref()
+                        .is_some_and(|other| other.written_with(wake))
             })
             .min_by_key(|other| other.receipt.event_cursor)?;
         (named.receipt.receipt_id != entry.receipt.receipt_id)

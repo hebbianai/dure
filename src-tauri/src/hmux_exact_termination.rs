@@ -8,6 +8,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
+use crate::hmux::wire::validate_identifier;
+
 #[tauri::command]
 pub(crate) async fn hmux_managed_session_retirement(
     session_id: String,
@@ -220,13 +222,6 @@ fn exact_stop_id(workspace_id: &str, session_id: &str, terminal_epoch: &str) -> 
     }
     let digest = hash.finalize();
     format!("exact-stop-{digest:x}")
-}
-
-fn validate_identifier(name: &str, value: &str) -> Result<(), String> {
-    if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
-        return Err(format!("{name} must be a bounded non-control string"));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

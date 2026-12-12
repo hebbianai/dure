@@ -385,14 +385,14 @@ fn message_records(
         .filter_map(|item| match item.body {
             AgentTimelineItemBodyV1::Message { role, markdown } if !markdown.trim().is_empty() => {
                 Some(ConversationRecord {
-                    entry: Some(ProviderTranscriptEntry {
-                        role: match role {
+                    entry: Some(ProviderTranscriptEntry::new(
+                        match role {
                             AgentTimelineMessageRoleV1::User => ConversationTurnRole::User,
                             AgentTimelineMessageRoleV1::Assistant => ConversationTurnRole::Agent,
                         },
-                        text: markdown,
-                        attachments: Vec::new(),
-                    }),
+                        markdown,
+                        Vec::new(),
+                    )),
                     tool_events: Vec::new(),
                 })
             }

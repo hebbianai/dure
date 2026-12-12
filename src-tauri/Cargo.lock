@@ -698,9 +698,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.11.2"
+version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33ef9e3e8154a45c7a95cff4c1299702106ad94062d7bb85fdc5d3a5afd91d45"
+checksum = "95e45cf2980b2d467be49a9ed942c9179b701063a7ca3d037de7ee9bd67f8d66"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -1411,7 +1411,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dure"
-version = "0.2.113"
+version = "0.2.114"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -1954,9 +1954,9 @@ dependencies = [
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.15"
+version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "fixedbitset"
@@ -2632,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-client"
-version = "0.2.113"
+version = "0.2.114"
 dependencies = [
  "dirs",
  "fs2",
@@ -2653,7 +2653,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-host"
-version = "0.2.113"
+version = "0.2.114"
 dependencies = [
  "fs2",
  "hmux-local-platform",
@@ -2666,7 +2666,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-local-platform"
-version = "0.2.113"
+version = "0.2.114"
 dependencies = [
  "hmux-session-protocol",
  "libc",
@@ -2675,7 +2675,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime-contract"
-version = "0.2.113"
+version = "0.2.114"
 dependencies = [
  "hmux-session-protocol",
  "serde",
@@ -2684,7 +2684,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-session-protocol"
-version = "0.2.113"
+version = "0.2.114"
 dependencies = [
  "base64 0.23.1",
  "hebbian-agent-provider",
@@ -2694,7 +2694,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-ssh-transport"
-version = "0.2.113"
+version = "0.2.114"
 dependencies = [
  "hmux-client",
  "hmux-runtime-contract",
@@ -6665,7 +6665,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-state-protocol"
-version = "0.2.113"
+version = "0.2.114"
 dependencies = [
  "prost",
 ]

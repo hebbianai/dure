@@ -276,6 +276,35 @@ async fn a_written_digest_is_idempotent_and_a_covered_wake_has_nothing_to_claim(
     );
 }
 
+/// Prompts written to one terminal, each from its own connection, can record
+/// the same effect. Each wake still names its own delivery.
+#[tokio::test]
+async fn later_wakes_with_the_same_effect_are_not_one_digest() {
+    let inbox = Inbox::new();
+    for (id, at) in [("first", 1_000), ("second", 2_000)] {
+        let delivery = inbox.send(id, lead(), &format!("Note {id}."), at).await;
+        for (step, at) in [
+            (DeliveryWakeTransition::Request, at + 10),
+            (DeliveryWakeTransition::Claim, at + 20),
+            (
+                DeliveryWakeTransition::Triggered {
+                    effect_ref: reference("wake-effect-terminal", WakeEffectRef::new),
+                },
+                at + 30,
+            ),
+        ] {
+            assert!(inbox.wake(&delivery, step, at).await.applied);
+        }
+    }
+    for id in ["first", "second"] {
+        assert_eq!(
+            inbox.progress(id).await.deliveries[0].wake_named_receipt_id,
+            None,
+            "{id}"
+        );
+    }
+}
+
 /// What a worker's held prompt holds back once its Decision is answered:
 /// the backlog of the answer's claimed wake, the backlog of the next note's
 /// claim with the answer held too, and the answered Decision as recorded.
