@@ -1,8 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import {
-	startAlertingWindowServices,
-	startMainStandInServices,
-} from "@/lib/workspace/alertingWindowServices";
+import { describe, expect, it } from "vitest";
+import { startAlertingWindowServices } from "@/lib/workspace/alertingWindowServices";
 
 function recorder() {
 	const calls: string[] = [];
@@ -10,38 +7,46 @@ function recorder() {
 		calls.push(`start:${name}`);
 		return () => calls.push(`stop:${name}`);
 	};
-	return { calls, service };
+	const services = {
+		installAttentionNotifier: service("attention"),
+		installAppIconBadge: service("app-icon-badge"),
+		installHostObservation: service("host-observation"),
+	};
+	return { calls, service, services };
 }
 
 describe("startAlertingWindowServices", () => {
-	it("starts the app's alerts together and stops them newest first", () => {
-		const { calls, service } = recorder();
-		const stop = startAlertingWindowServices({
-			installAttentionNotifier: service("attention"),
-			installAppIconBadge: service("app-icon-badge"),
-			installNotificationActivation: service("notification-activation"),
-		});
+	it("starts the app's alerts in main, which observes the Hosts itself", () => {
+		const { calls, services } = recorder();
+		const stop = startAlertingWindowServices("main", services);
+		expect(calls).toEqual(["start:attention", "start:app-icon-badge"]);
+		stop();
+		expect(calls.slice(2)).toEqual(["stop:app-icon-badge", "stop:attention"]);
+	});
+
+	it("observes the Hosts in main's place once the alerts listen", () => {
+		const { calls, services } = recorder();
+		const stop = startAlertingWindowServices("stand-in", services);
 		expect(calls).toEqual([
 			"start:attention",
 			"start:app-icon-badge",
-			"start:notification-activation",
+			"start:host-observation",
 		]);
 		stop();
 		expect(calls.slice(3)).toEqual([
-			"stop:notification-activation",
+			"stop:host-observation",
 			"stop:app-icon-badge",
 			"stop:attention",
 		]);
 	});
 
 	it("stops what started when a later one fails to start", () => {
-		const { calls, service } = recorder();
-		const failure = new Error("activation unavailable");
+		const { calls, services } = recorder();
+		const failure = new Error("Hosts unavailable");
 		expect(() =>
-			startAlertingWindowServices({
-				installAttentionNotifier: service("attention"),
-				installAppIconBadge: service("app-icon-badge"),
-				installNotificationActivation: () => {
+			startAlertingWindowServices("stand-in", {
+				...services,
+				installHostObservation: () => {
 					throw failure;
 				},
 			}),
@@ -52,16 +57,5 @@ describe("startAlertingWindowServices", () => {
 			"stop:app-icon-badge",
 			"stop:attention",
 		]);
-	});
-});
-
-describe("startMainStandInServices", () => {
-	it("observes the agents' Hosts until stopped", () => {
-		const { calls, service } = recorder();
-		const installHostObservation = vi.fn(service("host-observation"));
-		const stop = startMainStandInServices({ installHostObservation });
-		expect(calls).toEqual(["start:host-observation"]);
-		stop();
-		expect(calls).toEqual(["start:host-observation", "stop:host-observation"]);
 	});
 });

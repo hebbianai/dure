@@ -83,6 +83,10 @@ export async function isAlertingWindow(
 	return alertingWindowLabel(await windows.labels()) === windows.own;
 }
 
+/** Why this window shows the app's alerts: it is main, or it stands in for
+ * main while main is closed. */
+export type AlertingWindowRole = "main" | "stand-in";
+
 /**
  * Runs `start` while this window shows app-wide alerts, and the cleanup it
  * returns once another window takes that over, or as this stops. Main runs it
@@ -90,10 +94,10 @@ export async function isAlertingWindow(
  * or closes, so it starts when main closes and stops when main is back.
  */
 export function whileAlertingWindow(
-	start: () => () => void,
+	start: (role: AlertingWindowRole) => () => void,
 	windows: OpenWindows = tauriOpenWindows(),
 ): () => void {
-	if (windows.own === MAIN_WINDOW_LABEL) return start();
+	if (windows.own === MAIN_WINDOW_LABEL) return start("main");
 	let running: (() => void) | undefined;
 	let stopped = false;
 	let asked = 0;
@@ -114,7 +118,7 @@ export function whileAlertingWindow(
 		const alerting = alertingWindowLabel(labels) === windows.own;
 		if (alerting && !running) {
 			try {
-				running = start();
+				running = start("stand-in");
 			} catch (error) {
 				console.error("[alerting window] could not start", error);
 			}

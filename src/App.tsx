@@ -59,10 +59,8 @@ import { cn } from "@/lib/utils";
 import { useDurableWindowClose } from "@/lib/workspace/window/useDurableWindowClose";
 import { installDureClientViewWorkspaceSync } from "@/lib/workspace/clientViewWorkspaceSync";
 import { startMainWindowGlobalServices } from "@/lib/workspace/mainWindowGlobalServices";
-import {
-  startAlertingWindowServices,
-  startMainStandInServices,
-} from "@/lib/workspace/alertingWindowServices";
+import { startAlertingWindowServices } from "@/lib/workspace/alertingWindowServices";
+import { installNotificationActivationHandler } from "@/lib/settings/notificationActivation";
 import { whileAlertingWindow } from "@/lib/workspace/window/alertingWindow";
 import { useNativeWindowTheme } from "@/lib/platform/windowAppearance";
 import { useResolvedDark } from "@/lib/theme/themePreference";
@@ -375,10 +373,9 @@ export default function App() {
   // the full window torn out first, which also observes what they read in
   // main's place.
   useEffect(() => whileAlertingWindow(startAlertingWindowServices), []);
-  useEffect(() => {
-    if (isMainWindow()) return;
-    return whileAlertingWindow(startMainStandInServices);
-  }, []);
+  // A click on an alert reaches the window that sent it: the native side
+  // queues it for that window alone, so each window takes its own.
+  useEffect(() => installNotificationActivationHandler(), []);
   // 각 창은 독립된 bounded warm set을 유지한다. 최근 Dockview와 터미널 연결을
   // 살려 재전환을 즉시 처리하고, 아직 방문하지 않은 인접 화면만 idle에 준비한다.
   // 창 최상단 한 줄이 chrome 전용이다 — 워드마크·사이드바 토글에 이어 데스크탑

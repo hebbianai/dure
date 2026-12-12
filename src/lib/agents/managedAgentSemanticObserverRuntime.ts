@@ -320,7 +320,9 @@ function startSemanticObservation(
 
 /**
  * Keeps one presentation-free semantic subscription per managed Agent. This
- * lifetime is owned by the main window, not by DockView or a terminal renderer.
+ * lifetime is owned by the main window, not by DockView or a terminal
+ * renderer; while main is closed, the window that shows the app's alerts runs
+ * one in its place (alertingWindowServices.ts).
  */
 export function installManagedAgentSemanticObserverRuntime(
 	client: ManagedAgentSemanticObserverClient = hmuxManagedAgentSemanticObserverClient,

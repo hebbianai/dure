@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+	type AlertingWindowRole,
 	alertingWindowLabel,
 	isAlertingWindow,
 	type OpenWindows,
@@ -61,14 +62,16 @@ function appWindows(own: string, open: string[]) {
 	};
 }
 
-/** A service that records when it runs. */
+/** A service that records when it runs, and as what. */
 function service() {
 	const runs: string[] = [];
-	const start = vi.fn(() => {
+	const start = vi.fn((role: AlertingWindowRole) => {
 		runs.push("start");
+		roles.push(role);
 		return () => runs.push("stop");
 	});
-	return { runs, start };
+	const roles: AlertingWindowRole[] = [];
+	return { runs, roles, start };
 }
 
 describe("isAlertingWindow", () => {
@@ -89,9 +92,10 @@ describe("isAlertingWindow", () => {
 describe("whileAlertingWindow", () => {
 	it("runs in main for its whole life, without following windows", () => {
 		const { windows } = appWindows("main", ["main"]);
-		const { runs, start } = service();
+		const { runs, roles, start } = service();
 		const stop = whileAlertingWindow(start, windows);
 		expect(runs).toEqual(["start"]);
+		expect(roles).toEqual(["main"]);
 		stop();
 		expect(runs).toEqual(["start", "stop"]);
 		expect(windows.labels).not.toHaveBeenCalled();
@@ -100,13 +104,14 @@ describe("whileAlertingWindow", () => {
 
 	it("takes over in a torn-out window while main is closed and hands back when it returns", async () => {
 		const app = appWindows("win-100-0", ["main", "win-100-0"]);
-		const { runs, start } = service();
+		const { runs, roles, start } = service();
 		const stop = whileAlertingWindow(start, app.windows);
 		await flush();
 		expect(runs).toEqual([]);
 
 		await app.change(["win-100-0"]);
 		expect(runs).toEqual(["start"]);
+		expect(roles).toEqual(["stand-in"]);
 		// A window that opens or closes without changing who alerts changes nothing.
 		await app.change(["win-100-0", "diff-1"]);
 		expect(runs).toEqual(["start"]);
