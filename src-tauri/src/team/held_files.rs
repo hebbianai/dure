@@ -790,12 +790,26 @@ impl Organizations {
     }
 }
 
-/// Deletes a forgotten record's chains: their files, then their keys.
-pub(super) fn drop_chains(keystore: &Keystore, files: &Files, id: &str) -> Result<(), RecordError> {
+/// Deletes a forgotten record's chains: their files, a base a stop left half
+/// written, then their keys.
+pub(super) fn drop_chains(
+    keystore: &Keystore,
+    directory: &Path,
+    files: &Files,
+    id: &str,
+) -> Result<(), RecordError> {
     for chain in Chain::ALL {
         let (base, journal) = chain.paths(files);
         remove(base)?;
         remove(journal)?;
+        // Under the write lock, no other program is writing one.
+        for entry in std::fs::read_dir(directory).map_err(io)? {
+            let name = entry.map_err(io)?.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(chain.half_written()) && name.ends_with(".tmp") {
+                remove(&directory.join(&*name))?;
+            }
+        }
         Seal::remove(keystore, id, chain.seal()).map_err(RecordError::Keystore)?;
     }
     Ok(())

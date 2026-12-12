@@ -1,16 +1,100 @@
 //! The membership log kept beside the record (`kept_log.rs`): what a save
 //! writes, where a reading starts after a restart, and a host that went back.
 
-use dure_team::identity::{Change, LogHead};
+use dure_team::conversation::ConversationKind;
+use dure_team::id::{DeviceId, DeviceKind, PrincipalId};
+use dure_team::identity::{
+    Change, DeviceCertificate, LogEntry, LogHead, MemberDevice, MembershipLog, PublicKey, Seen,
+    Signed,
+};
 
 use super::super::chained::Body;
 use super::super::client::quit;
+use super::super::keys::OrganizationKeys;
 use super::super::membership::{Reading, Why};
 use super::super::record::tests::stopping_at;
 use super::super::test_host::{
-    client, opens, page, page_of, principal, Organization, TestHost, OWNER,
+    client, conversation, lost, opens, page, page_of, principal, signed, Organization, TestHost,
+    OWNER,
 };
 use super::KeptLog;
+
+/// The certificate of a device of `principal`'s, signed with `keys`.
+fn certificate(
+    organization: &Organization,
+    keys: &OrganizationKeys,
+    principal: PrincipalId,
+    device: &str,
+) -> DeviceCertificate {
+    Signed::sign(
+        MemberDevice {
+            principal,
+            device: DeviceId::new(device).unwrap(),
+            device_key: *keys.device(),
+            device_kind: DeviceKind::new(DeviceKind::DESKTOP).unwrap(),
+            keystore_class: organization.member.kept.joined().keystore_class.clone(),
+        },
+        organization.id(),
+        keys,
+        keys.person(),
+    )
+    .unwrap()
+}
+
+/// The log as a host serves it, with the certificates of Ada's and Theo's
+/// devices beside the entries that let them in: an app that has them asks
+/// for none again.
+fn certified(organization: &Organization, entries: &[LogEntry]) -> serde_json::Value {
+    let ada = certificate(
+        organization,
+        &organization.owner.1,
+        principal(OWNER),
+        "mdev-ada1",
+    );
+    let joined = organization.member.kept.joined();
+    let theo = certificate(
+        organization,
+        &organization.member.keys,
+        joined.principal.clone(),
+        joined.device.as_str(),
+    );
+    let mut served = page(entries);
+    for (index, entry) in entries.iter().enumerate() {
+        let device = match entry.statement.seq {
+            1 => &ada,
+            2 => &theo,
+            _ => continue,
+        };
+        served["document"]["with"]["entries"][index]["device"] =
+            serde_json::to_value(device).unwrap();
+    }
+    served
+}
+
+/// What Theo has seen, reading `entries` from the first.
+fn seen_through(organization: &Organization, entries: &[LogEntry]) -> Seen {
+    let root = organization.member.kept.joined().root_key;
+    let mut log = MembershipLog::read_by(organization.theo(), Seen::default());
+    log.extend(organization.id(), &root, &organization.member.keys, entries)
+        .unwrap();
+    log.seen().clone()
+}
+
+/// People with keys no device holds, certified after the log's entries.
+fn certify_people(organization: &mut Organization, count: usize, first: u8) {
+    let mut certified = 0;
+    for nth in first..=u8::MAX {
+        if certified == count {
+            break;
+        }
+        let Ok(person) = PublicKey::from_bytes([nth; 32]) else {
+            continue;
+        };
+        let (id, handle) = (format!("prn-p{nth}"), format!("p{nth}"));
+        organization.certify(&id, person, "organization.member", &handle);
+        certified += 1;
+    }
+}
 
 fn log_files(organization: &Organization) -> [std::path::PathBuf; 2] {
     let directory = organization.member.organizations.directory();
@@ -108,7 +192,7 @@ fn after_a_restart_the_reading_starts_from_the_kept_log() {
     let organization = Organization::new();
     let host = TestHost::new(
         &organization.member.organizations,
-        [opens(1, page(&organization.log))],
+        [opens(1, certified(&organization, &organization.log))],
     );
     assert_eq!(
         client(&organization.member, &host).follow(&organization.member.kept),
@@ -141,16 +225,20 @@ fn a_host_that_lost_the_newest_entry_is_found_after_a_restart() {
         .follow(&organization.member.kept)
         .unwrap();
     quit(&organization.member.organizations);
-    // The host went back to before entry 2: its page past 1 is empty.
-    host.then(opens(2, page(&[])));
+    // The host went back to before entry 2. While it is behind, the app goes
+    // by its log, read from its first entry, as before the log was kept;
+    // the kept log and the newest entry the record followed stay.
+    host.then(opens(2, page(&organization.log[..1])));
     let again = client(&organization.member, &host);
     assert_eq!(
         again.follow(&organization.member.kept),
         Ok(Reading::Broken {
-            head: 2,
+            head: 1,
             why: Why::Behind
         })
     );
+    let [base, journal] = log_files(&organization);
+    assert!(base.exists() || journal.exists());
     // Nothing the app saw or followed went back with it.
     assert_eq!(progress(&organization).head, organization.head());
 }
@@ -166,12 +254,16 @@ fn a_host_with_another_entry_at_the_newest_number_is_found_after_a_restart() {
         .follow(&organization.member.kept)
         .unwrap();
     quit(&organization.member.organizations);
-    host.then(opens(2, page(&[another_second(&organization)])));
+    let other = [organization.log[0].clone(), another_second(&organization)];
+    host.then(opens(2, page(&other)));
     let again = client(&organization.member, &host);
-    assert!(matches!(
+    assert_eq!(
         again.follow(&organization.member.kept),
-        Ok(Reading::Broken { head: 2, .. })
-    ));
+        Ok(Reading::Broken {
+            head: 2,
+            why: Why::Behind
+        })
+    );
     assert_eq!(progress(&organization).head, organization.head());
 }
 
@@ -306,8 +398,15 @@ fn forgetting_drops_the_kept_log_with_the_record() {
     );
     let client = client(&organization.member, &host);
     client.follow(&organization.member.kept).unwrap();
+    // A base a stop left half written goes too.
+    let half = organization
+        .member
+        .organizations
+        .directory()
+        .join(".log.stopped.tmp");
+    std::fs::write(&half, b"half").unwrap();
     client.forget(&organization.member.kept).unwrap();
-    for file in log_files(&organization) {
+    for file in log_files(&organization).iter().chain([&half]) {
         assert!(!file.exists(), "{}", file.display());
     }
 }
@@ -339,10 +438,11 @@ fn a_stop_between_the_log_and_the_record_loses_nothing() {
 }
 
 /// What reading the kept log again by the core's rules costs at a start: at
-/// 1,000 people, at the 7,000 or so that what an app has seen holds
-/// (`membership.rs`, `SEEN_BUDGET`), and near the log's own bound. Run by
-/// hand: `cargo test -p dure --lib team::kept_log::tests::start_up_cost --
-/// --ignored --nocapture`, with `--release` for what a release build costs.
+/// 1,000 and 7,000 people, at the 12,000 or so where what an app has seen
+/// reaches its budget (`membership.rs`, `SEEN_BUDGET`), and at 33,000, past
+/// it. Run by hand: `cargo test -p dure --lib
+/// team::kept_log::tests::start_up_cost -- --ignored --nocapture`; a release
+/// build costs less.
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn start_up_cost() {
@@ -350,7 +450,7 @@ fn start_up_cost() {
     use ring::signature::KeyPair as _;
     use std::time::Instant;
 
-    for people in [1_000_u64, 7_000, 33_000] {
+    for people in [1_000_u64, 7_000, 12_000, 33_000] {
         let mut organization = Organization::new();
         for nth in 0..people {
             let mut seed = [1_u8; 32];
@@ -428,4 +528,463 @@ fn a_log_that_grows_past_its_bound_keeps_what_was_read_in_memory() {
         Ok(Reading::Read { head })
     );
     assert_eq!(asked_after(&host), [0, 2, head]);
+}
+
+/// A certificate of a member's device that a page lacked is asked for again
+/// at the next start, from the entry that let the member in; once held, it
+/// is not asked for again.
+#[test]
+fn a_certificate_a_page_lacked_is_asked_for_again_after_a_restart() {
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    let first = client(&organization.member, &host);
+    first.follow(&organization.member.kept).unwrap();
+    assert_eq!(first.devices(&organization.member.kept).unwrap(), []);
+
+    quit(&organization.member.organizations);
+    host.then(opens(2, certified(&organization, &organization.log)));
+    let again = client(&organization.member, &host);
+    assert_eq!(
+        again.follow(&organization.member.kept),
+        Ok(Reading::Read { head: 2 })
+    );
+    let devices = again.devices(&organization.member.kept).unwrap();
+    let whose: Vec<_> = devices
+        .iter()
+        .map(|d| d.statement.principal.as_str())
+        .collect();
+    assert_eq!(whose, [OWNER, "prn-theo"]);
+
+    quit(&organization.member.organizations);
+    host.then(opens(3, page(&organization.log[1..])));
+    let third = client(&organization.member, &host);
+    assert_eq!(
+        third.follow(&organization.member.kept),
+        Ok(Reading::Read { head: 2 })
+    );
+    assert_eq!(third.devices(&organization.member.kept).unwrap().len(), 2);
+    assert_eq!(asked_after(&host), [0, 0, 1]);
+}
+
+/// What the app has seen may be past the budget a reading lets it grow to:
+/// the kept log is read again whole all the same, by the core's rules alone,
+/// and nothing is cut or written for it (its effect is in the record
+/// already). Entries the log holds add nothing to what a reading counts.
+#[test]
+fn a_kept_log_is_read_again_whole_when_what_was_seen_is_past_its_budget() {
+    let mut organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+    let kept_log = organization.log.clone();
+
+    // Elsewhere many more were let in, and this app saw them in a log a host
+    // no longer serves: what it saw is past the budget.
+    certify_people(&mut organization, 60, 20);
+    let saw = seen_through(&organization, &organization.log);
+    assert!(serde_json::to_vec(&saw).unwrap().len() > 8 * 1024);
+    organization
+        .member
+        .organizations
+        .update_progress(&organization.member.kept, |progress| progress.seen = saw)
+        .unwrap();
+    let mark = progress(&organization).log;
+
+    for step in 2..4 {
+        quit(&organization.member.organizations);
+        host.then(opens(step, certified(&organization, &kept_log[1..])));
+        let again = client(&organization.member, &host);
+        assert_eq!(
+            again.follow(&organization.member.kept),
+            Ok(Reading::Read { head: 2 })
+        );
+        assert_eq!(progress(&organization).log, mark);
+    }
+    assert_eq!(asked_after(&host), [0, 1, 1]);
+}
+
+/// The newest entry the record followed is past the kept log, as when
+/// another program followed further without keeping it. The kept log does
+/// not reach it: the reading starts from the host's first entry, and nothing
+/// is saved over the kept files until a log reaches it.
+#[test]
+fn a_kept_log_short_of_the_record_s_newest_entry_is_not_saved_over_until_one_reaches_it() {
+    let mut organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+    let mark = progress(&organization).log;
+    let two = organization.log.clone();
+    certify_people(&mut organization, 1, 9);
+    let three = organization.head();
+    let saw = seen_through(&organization, &organization.log);
+    organization
+        .member
+        .organizations
+        .update_progress(&organization.member.kept, |progress| {
+            progress.seen = saw;
+            progress.head = three;
+        })
+        .unwrap();
+
+    // The host went back to entry 2: behind, and the kept files stay.
+    quit(&organization.member.organizations);
+    host.then(opens(2, certified(&organization, &two)));
+    let again = client(&organization.member, &host);
+    assert_eq!(
+        again.follow(&organization.member.kept),
+        Ok(Reading::Broken {
+            head: 2,
+            why: Why::Behind
+        })
+    );
+    assert_eq!(progress(&organization).log, mark);
+    assert_eq!(progress(&organization).head, three);
+
+    // It has entry 3 again: the log reaches it, and is kept.
+    host.then(opens(3, certified(&organization, &organization.log[1..])));
+    assert_eq!(
+        again.follow(&organization.member.kept),
+        Ok(Reading::Read { head: 3 })
+    );
+    assert_ne!(progress(&organization).log, mark);
+
+    // The next start reads from the kept log: from the entry of the person
+    // whose certificate it lacks, the newest.
+    quit(&organization.member.organizations);
+    host.then(opens(4, page(&organization.log[2..])));
+    assert_eq!(
+        client(&organization.member, &host).follow(&organization.member.kept),
+        Ok(Reading::Read { head: 3 })
+    );
+    assert_eq!(asked_after(&host), [0, 0, 1, 2]);
+}
+
+/// After a restart, a host put back from an older copy (it lost entry 4)
+/// on which the owner removed Mina, as its own entry 4. The app reads that
+/// log from its first entry with what it has seen: Mina is gone from then
+/// on, as before the log was kept. It signs on the host's log, so a post is
+/// taken there; the kept files and the newest entry the record followed
+/// stay as they were.
+#[test]
+fn after_a_restart_a_host_that_went_back_is_read_from_its_first_entry_and_signed_on() {
+    use dure_team::host::Command;
+    let mut organization = Organization::new();
+    let mina = PublicKey::from_bytes([7; 32]).unwrap();
+    organization.certify("prn-mina", mina, "organization.member", "mina");
+    let at_3 = organization.head();
+    let before = organization.log.clone();
+    let xena = PublicKey::from_bytes([9; 32]).unwrap();
+    organization.certify("prn-xena", xena, "organization.member", "xena");
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+    let mark = progress(&organization).log;
+    let followed_to = progress(&organization).head;
+
+    let mut theirs = before;
+    theirs.push(organization.signed_by(
+        &organization.owner.1,
+        *organization.owner.1.person(),
+        at_3,
+        organization.removal_of("prn-mina", mina),
+    ));
+    quit(&organization.member.organizations);
+    // Asked from Mina's entry, whose certificate the app lacks; the host has
+    // another entry 4. Then its log from the first entry.
+    host.then(opens(2, certified(&organization, &theirs[2..])));
+    host.then(opens(3, certified(&organization, &theirs)));
+    let again = client(&organization.member, &host);
+    assert_eq!(
+        again.follow(&organization.member.kept),
+        Ok(Reading::Broken {
+            head: 4,
+            why: Why::Behind
+        })
+    );
+    let after = progress(&organization);
+    assert!(after.seen.gone().any(|key| key == &mina));
+    assert_eq!(after.log, mark);
+    assert_eq!(after.head, followed_to);
+
+    // A post names the host's own newest entry.
+    host.then(opens(4, certified(&organization, &theirs[3..])));
+    let post = Command::Post {
+        conversation: dure_team::id::ResourceId::new("general").unwrap(),
+        thread: None,
+        body: "hello".into(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: dure_team::id::ClientId::new("c-1").unwrap(),
+        signed: None,
+    };
+    let signed = again.sign(
+        &organization.member.kept,
+        &conversation(ConversationKind::Channel),
+        None,
+        None,
+        post,
+        5_000,
+    );
+    let Ok(Command::Post {
+        signed: Some(signed),
+        ..
+    }) = signed
+    else {
+        panic!("{signed:?}");
+    };
+    let hash = theirs[3].hash(organization.id()).unwrap();
+    assert_eq!(signed.log, LogHead { seq: 4, hash });
+    assert_eq!(asked_after(&host), [0, 2, 0, 3]);
+}
+
+/// After a restart, the kept log alone verifies no message: the log is read
+/// first, also for one signed at an entry the kept log holds. Here the host
+/// went back to before Theo's entry, and his message is not shown.
+#[test]
+fn after_a_restart_the_kept_log_alone_verifies_no_message() {
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+    quit(&organization.member.organizations);
+    let channel = conversation(ConversationKind::Channel);
+    let message = signed(&organization, &channel, organization.head(), 1, "hi", None);
+    host.then(opens(2, page(&[])));
+    host.then(opens(3, certified(&organization, &organization.log[..1])));
+    let again = client(&organization.member, &host);
+    let checked = again
+        .check_messages(&organization.member.kept, &channel, vec![message], None)
+        .unwrap();
+    assert_eq!(asked_after(&host), [0, 1, 0]);
+    assert_eq!(checked.shown, []);
+    assert!(checked.conflict);
+}
+
+#[test]
+fn what_this_process_held_past_the_chain_is_taken_on() {
+    let organization = Organization::new();
+    let joined = organization.member.kept.joined();
+    let theo = certificate(
+        &organization,
+        &organization.member.keys,
+        joined.principal.clone(),
+        joined.device.as_str(),
+    );
+    let disk = |count: usize| KeptLog {
+        entries: organization.log[..count].to_vec(),
+        ..KeptLog::default()
+    };
+    let held = |entries: Vec<LogEntry>| KeptLog {
+        entries,
+        devices: vec![theo.clone()],
+        ..KeptLog::default()
+    };
+
+    // More than the chain holds, going on from it: taken on.
+    let mut chain = disk(1);
+    assert!(chain.take_on(held(organization.log.clone())));
+    assert_eq!(chain.entries, organization.log);
+    assert_eq!(chain.devices, std::slice::from_ref(&theo));
+    // The same: nothing to take but what it lacks.
+    let mut chain = disk(2);
+    assert!(chain.take_on(held(organization.log.clone())));
+    assert_eq!(chain.entries, organization.log);
+    // Less than the chain holds, or nothing: the chain's own.
+    let mut chain = disk(2);
+    assert!(!chain.take_on(held(organization.log[..1].to_vec())));
+    assert_eq!(chain.entries, organization.log);
+    let mut chain = disk(2);
+    assert!(!chain.take_on(KeptLog::default()));
+    // Another history: not taken.
+    let mut chain = disk(2);
+    let other = vec![organization.log[0].clone(), another_second(&organization)];
+    assert!(!chain.take_on(held(other)));
+    assert_eq!(chain.entries, organization.log);
+}
+
+/// A reading that failed after the kept log was loaded leaves that log in
+/// hand, unread against the host: a message signed at an entry it holds is
+/// still judged only after a reading.
+#[test]
+fn a_message_is_judged_after_a_reading_also_when_the_first_one_failed() {
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+    quit(&organization.member.organizations);
+    host.then(lost());
+    let again = client(&organization.member, &host);
+    assert!(again.follow(&organization.member.kept).is_err());
+
+    // The host went back to before Theo's entry.
+    let channel = conversation(ConversationKind::Channel);
+    let message = signed(&organization, &channel, organization.head(), 1, "hi", None);
+    host.then(opens(2, page(&[])));
+    host.then(opens(3, certified(&organization, &organization.log[..1])));
+    let checked = again
+        .check_messages(&organization.member.kept, &channel, vec![message], None)
+        .unwrap();
+    assert_eq!(checked.shown, []);
+    assert!(checked.conflict);
+}
+
+/// A stop after the kept log's link and before the record: at the next
+/// start, what the log shows and its newest entry are written at once,
+/// before any reading of the host, which may fail.
+#[test]
+fn after_a_stop_between_the_log_and_the_record_the_start_saves_what_was_seen() {
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    assert!(stopping_at("held saved", || {
+        let _ = client(&organization.member, &host).follow(&organization.member.kept);
+    }));
+    assert_eq!(progress(&organization).head, LogHead::START);
+    quit(&organization.member.organizations);
+    host.then(lost());
+    let again = client(&organization.member, &host);
+    assert!(again.follow(&organization.member.kept).is_err());
+    let after = progress(&organization);
+    assert_eq!(after.head, organization.head());
+    assert_eq!(after.seen, seen_through(&organization, &organization.log));
+}
+
+/// Another program saved a longer log since this process read through: it
+/// is a kept log to this process, not a reading of its own, and the next
+/// reading checks it against the host again.
+#[test]
+fn a_log_another_program_saved_is_checked_again_against_the_host() {
+    let mut organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    let this = client(&organization.member, &host);
+    this.follow(&organization.member.kept).unwrap();
+    let two = organization.log.clone();
+    certify_people(&mut organization, 1, 9);
+
+    // The other program, with its own process state.
+    quit(&organization.member.organizations);
+    host.then(opens(2, certified(&organization, &organization.log[1..])));
+    let other = client(&organization.member, &host);
+    assert_eq!(
+        other.follow(&organization.member.kept),
+        Ok(Reading::Read { head: 3 })
+    );
+
+    // The host then went back to entry 2: this process finds it.
+    host.then(opens(3, page(&[])));
+    host.then(opens(4, certified(&organization, &two)));
+    assert_eq!(
+        this.follow(&organization.member.kept),
+        Ok(Reading::Broken {
+            head: 2,
+            why: Why::Behind
+        })
+    );
+    assert_eq!(asked_after(&host), [0, 1, 2, 0]);
+}
+
+/// A host that serves the entries the app holds one to a page runs the
+/// check out of pages before it shows the app's newest entry: behind, and
+/// never a reading that reached the host's end.
+#[test]
+fn a_check_the_pages_run_out_before_is_behind() {
+    let mut organization = Organization::new();
+    certify_people(&mut organization, 12, 30);
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+    let head = organization.head().seq;
+
+    quit(&organization.member.organizations);
+    // Asked from after Theo's entry, as the next person's certificate is the
+    // first the app lacks: one entry to a page, always with more. The check
+    // runs out of pages at entry 10; the host's log from its first entry
+    // then ends at entry 8.
+    let one = |step: u64, entry: &LogEntry| opens(step, page_of(std::slice::from_ref(entry), true));
+    let served = organization.log[2..10].iter().chain(&organization.log[..8]);
+    for (step, entry) in (2..).zip(served) {
+        host.then(one(step, entry));
+    }
+    let again = client(&organization.member, &host);
+    let reading = again.follow(&organization.member.kept);
+    assert!(
+        matches!(
+            reading,
+            Ok(Reading::Broken {
+                why: Why::Behind,
+                ..
+            })
+        ),
+        "{reading:?}"
+    );
+    assert_eq!(progress(&organization).head.seq, head);
+}
+
+/// A certificate served with an entry that let in someone else is not taken,
+/// and the person that entry let in still lacks one: it is asked for again.
+#[test]
+fn a_certificate_beside_someone_else_s_entry_is_not_taken() {
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+
+    // Theo's certificate beside Ada's entry, and none beside his own.
+    let joined = organization.member.kept.joined();
+    let theo = certificate(
+        &organization,
+        &organization.member.keys,
+        joined.principal.clone(),
+        joined.device.as_str(),
+    );
+    let mut misplaced = page(&organization.log);
+    misplaced["document"]["with"]["entries"][0]["device"] = serde_json::to_value(&theo).unwrap();
+    for step in 2..4 {
+        quit(&organization.member.organizations);
+        host.then(opens(step, misplaced.clone()));
+        let again = client(&organization.member, &host);
+        assert_eq!(
+            again.follow(&organization.member.kept),
+            Ok(Reading::Read { head: 2 })
+        );
+        assert_eq!(again.devices(&organization.member.kept).unwrap(), []);
+    }
+    assert_eq!(asked_after(&host), [0, 0, 0]);
 }

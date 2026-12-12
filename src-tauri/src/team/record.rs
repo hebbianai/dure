@@ -1200,7 +1200,7 @@ impl Organizations {
         }
         crash_point("keys dropped");
         self.mark(&files, forgotten.generation)?;
-        held_files::drop_chains(&self.keystore, &files, &forgotten.id)?;
+        held_files::drop_chains(&self.keystore, &self.directory, &files, &forgotten.id)?;
         remove(&files.next)?;
         remove(&files.current)?;
         let _ = sync_directory(&self.directory);

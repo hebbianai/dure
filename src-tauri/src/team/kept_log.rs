@@ -88,6 +88,25 @@ impl KeptLog {
         self.cut.is_some() || self.entries.len() != entries || self.devices.len() != devices
     }
 
+    /// Takes on what this process held past what the chain holds: entries
+    /// that go on from its own, and certificates it lacks. They are saved
+    /// next. Says whether the entries are then the very ones this process
+    /// held.
+    pub(super) fn take_on(&mut self, held: KeptLog) -> bool {
+        let ours = self.entries.len();
+        let goes_on = held.entries.len() >= ours && held.entries[..ours] == self.entries[..];
+        let as_held = goes_on && !held.entries.is_empty();
+        if goes_on {
+            self.entries.extend(held.entries.into_iter().skip(ours));
+        }
+        for device in held.devices {
+            if !self.devices.contains(&device) {
+                self.devices.push(device);
+            }
+        }
+        as_held
+    }
+
     /// Keeps the entries up to entry `seq`: the log was read again and ended
     /// there.
     pub(super) fn keep_through(&mut self, seq: u64) {

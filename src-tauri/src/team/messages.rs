@@ -255,11 +255,16 @@ impl DeviceClient {
     ) -> Result<(bool, Option<Use>), Failed> {
         let followed = self.followed(kept)?;
         let read_on = {
-            let head = lock(&followed).log_head();
-            messages.iter().any(|message| match &message.signed {
-                Some(signed) => signed.log.seq > head,
-                None => true,
-            })
+            let followed = lock(&followed);
+            let head = followed.log_head();
+            // Until a reading in this process reached the host's end, the log
+            // may be the one kept beside the record, which verifies nothing
+            // by itself.
+            !followed.read_through()
+                || messages.iter().any(|message| match &message.signed {
+                    Some(signed) => signed.log.seq > head,
+                    None => true,
+                })
         };
         if !read_on {
             return Ok((false, None));

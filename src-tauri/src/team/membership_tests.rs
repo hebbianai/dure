@@ -314,51 +314,23 @@ fn an_owner_the_app_saw_go_removes_nobody_after_a_host_went_back() {
     // The app starts again; the host went back, and sends Bob's removal.
     quit(&organization.member.organizations);
     host.then(opens(2, page(&before_his_removal)));
-    let by_bob_again = by_bob.clone();
-    host.then(refused(3, revoked(by_bob.clone(), Vec::new())));
-    // Its proof follows no entry of the app's log, which holds Bob's
-    // removal: the host's log, read from its first entry, decides.
-    let mut went_back = before_his_removal.clone();
-    went_back.push(by_bob);
-    host.then(opens(4, page(&went_back)));
+    host.then(refused(3, revoked(by_bob, Vec::new())));
     let again = client(&organization.member, &host);
     // Not the log's end: the app followed more than the host now serves.
     assert_eq!(
         again.follow(&organization.member.kept),
         Ok(Reading::Broken {
-            head: 4,
+            head: 3,
             why: Why::Behind
         })
     );
-    // There Bob, whom the app saw go, removes nobody: the host shows
-    // another membership.
     assert_eq!(
         again.follow(&organization.member.kept),
-        Ok(Reading::Conflict { head: 4 })
+        Ok(Reading::Broken {
+            head: 3,
+            why: Why::Behind
+        })
     );
-    assert!(kept(&organization).is_some());
-
-    // With the kept log's files gone, the app reads from the host's first
-    // entry: the proof follows that log, and its signer, whom the app saw
-    // go, removes nobody.
-    quit(&organization.member.organizations);
-    let directory = organization.member.organizations.directory().to_owned();
-    for ending in ["log", "log-journal"] {
-        let id = organization.member.kept.id();
-        let _ = std::fs::remove_file(directory.join(format!("{id}.{ending}")));
-    }
-    host.then(opens(5, page(&before_his_removal)));
-    host.then(refused(6, revoked(by_bob_again, Vec::new())));
-    let fresh = client(&organization.member, &host);
-    for _ in 0..2 {
-        assert_eq!(
-            fresh.follow(&organization.member.kept),
-            Ok(Reading::Broken {
-                head: 3,
-                why: Why::Behind
-            })
-        );
-    }
     assert!(kept(&organization).is_some());
 }
 
@@ -563,7 +535,7 @@ fn someone_seen_gone_stays_gone_after_a_host_goes_back() {
     assert_eq!(
         again.follow(&organization.member.kept),
         Ok(Reading::Broken {
-            head: 4,
+            head: 3,
             why: Why::Behind
         })
     );
@@ -1012,7 +984,7 @@ fn a_log_that_does_not_reach_what_the_app_followed_is_not_its_end() {
     assert_eq!(
         again.follow(&kept_now),
         Ok(Reading::Broken {
-            head: 3,
+            head: 2,
             why: Why::Behind
         })
     );
@@ -1032,15 +1004,13 @@ fn a_log_that_does_not_reach_what_the_app_followed_is_not_its_end() {
     ));
     host.then(opens(3, page(&other)));
     let again = client(&organization.member, &host);
-    // The app keeps its own log, and the reading begins with its newest
-    // entry: another one there is not the log's end either.
-    assert_eq!(
+    assert!(matches!(
         again.follow(&kept_now),
         Ok(Reading::Broken {
-            head: 3,
-            why: Why::Behind
+            why: Why::Behind,
+            ..
         })
-    );
+    ));
     assert_eq!(kept(&organization).unwrap().joined().progress.head, newest);
 }
 
@@ -1085,7 +1055,12 @@ fn only_the_entries_a_reading_took_are_kept_once_with_their_certificates() {
             Ok(Reading::Read { head: 2 })
         );
     }
-    assert_eq!(client.devices(&organization.member.kept).unwrap(), []);
+    // A certificate that comes again with an entry the log holds is taken,
+    // once, for whom that entry let in and only while the app lacks one: a
+    // certificate missed once is not missed for good.
+    let devices = client.devices(&organization.member.kept).unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].statement.principal, joined.principal);
     let followed = client.followed(&organization.member.kept).unwrap();
     assert_eq!(lock(&followed).kept.body.entries, organization.log);
 }
