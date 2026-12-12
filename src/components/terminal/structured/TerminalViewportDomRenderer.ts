@@ -15,6 +15,7 @@ import {
 	restoreTerminalViewportSelection,
 } from "@/lib/terminal/presentation/terminalViewportSelection";
 import type { InstalledTerminalViewportFrame } from "@/lib/terminal/state/structuredTerminalViewport";
+import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 export { terminalViewportSelectionText } from "@/lib/terminal/presentation/terminalViewportSelection";
 
@@ -31,6 +32,12 @@ import {
 	applyTerminalViewportCellStyle,
 	terminalViewportCssHex as cssHex,
 } from "./TerminalViewportDomStyle";
+
+/** The host clips the screen, so rows need not. WebKit keeps a layer for every
+ * box that clips, hundreds across a window of panes. On macOS it goes over all
+ * of them each time one pane paints, about a quarter of the work (#1599).
+ * WebKitGTK instead draws more of the screen again without them. */
+const ROW_OVERFLOW = isMacPlatform() ? "" : "hidden";
 
 export interface TerminalViewportDomPaintResult {
 	readonly metrics: TerminalCanvasMetrics;
@@ -432,9 +439,7 @@ function updateRowPresentation(
 	element.style.width = `${geometry.columns * geometry.cellWidth}px`;
 	element.style.height = `${geometry.rowHeight}px`;
 	element.style.lineHeight = `${geometry.rowHeight}px`;
-	// The host clips the screen. A row must not clip itself: WebKit keeps a
-	// layer for every box that does, hundreds across a window of panes, and
-	// goes over all of them each time one pane paints.
+	element.style.overflow = ROW_OVERFLOW;
 	element.style.whiteSpace = "pre";
 	setDatasetValue(element, "logicalLineId", String(row.source.logicalLineId));
 	setDatasetValue(
