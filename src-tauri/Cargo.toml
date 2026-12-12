@@ -169,6 +169,8 @@ objc2-local-authentication = { version = "0.3.2", default-features = false, feat
 objc2-user-notifications = "0.3.2"
 
 [dev-dependencies]
+# The team space's end-to-end test runs a relay of its own (team/e2e_tests.rs).
+dure-relay = { path = "../crates/dure-relay" }
 tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(unix)'.dev-dependencies]

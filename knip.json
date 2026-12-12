@@ -48,7 +48,8 @@
 				"readelf",
 				"wmctrl",
 				"xdotool",
-				"import"
+				"import",
+				"dbus-run-session"
 			]
 		},
 		"cli": {

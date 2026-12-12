@@ -20,9 +20,9 @@ export interface JoinedWorkspace {
 	id: OrganizationId;
 	/** Who this app is there. */
 	principal: PrincipalId;
-	/** Its name and whether it is the person's own come from the host's
-	 * hello (lane C1), not from the device's sealed record: unknown until
-	 * then. */
+	/** Its name: the one the person saw when they created or joined it, as
+	 * the device's record keeps it; for a record kept before names were, the
+	 * host's hello's. Whether it is the person's own comes from the hello. */
 	name?: string;
 	personal?: boolean;
 	/** Whether the system asks the person to confirm it's them before what

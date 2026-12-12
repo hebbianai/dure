@@ -1169,7 +1169,7 @@ impl TerminalReplay {
         }
         let line_changed = self.read_person_line(received_at);
         let agent_runtime_state = if program_status.records_changed {
-            self.program_status_changed(received_at)?
+            self.program_status_changed(program_status.dialog_closed_at_rest, received_at)?
         } else if line_changed {
             self.republish_presentation(received_at)?
         } else {

@@ -12,6 +12,8 @@ mod client;
 mod command;
 pub(crate) mod commands;
 mod held;
+#[cfg(all(test, unix))]
+mod e2e_tests;
 pub(crate) mod hosting;
 mod join;
 mod join_record;
@@ -43,6 +45,15 @@ pub use presence::PresenceError;
 pub use reading::{Change, ConversationsRead, EventsShown, MessagesRead, ShownEvent};
 pub use record::{Host, Joined, Kept, Organizations, Progress, RecordError};
 pub use watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
+
+/// The time now, as the person's clock says it.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
 
 /// A lock, also after a thread that held it panicked: what it guards is
 /// kept whole by each writer.
