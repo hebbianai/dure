@@ -2,6 +2,7 @@ import fs from "node:fs";
 import nodePath from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { moduleImportClosure } from "./lib/module-import-closure.mjs";
 import {
   PUSH_GATE_SCOPES,
   classifyChangedPaths,
@@ -213,7 +214,6 @@ describe("push-gate-scope", () => {
   });
 
   it("gates files that a Rust job's tests read from another folder", () => {
-    expect(classifyChangedPaths(["cli/lib/control-plane-contract.mjs"])).toEqual(["app-core", "script-tests"]);
     expect(classifyChangedPaths(["src-tauri/resources/managed-claude-hook.py"])).toEqual(["desktop", "hmux-core"]);
     expect(classifyChangedPaths(["scripts/qa/fixtures/claude-background-work.json"])).toEqual([
       "app-core",
@@ -593,13 +593,13 @@ describe("push-gate-scope", () => {
     }
   });
 
-  it("runs known Dure CLI modules through runtime-free script contracts", () => {
+  it("runs known Dure CLI modules through script contracts and the app core tests that run the CLI", () => {
+    for (const path of ["cli/dure.mjs", "cli/lib/orchestration-command.mjs", "cli/lib/control-plane-contract.mjs"]) {
+      expect(classifyChangedPaths([path]), path).toEqual(["app-core", "script-tests"]);
+    }
+    // No Rust test runs the CLI's own tests.
     expect(
-      classifyChangedPaths([
-        "cli/dure.mjs",
-        "cli/lib/orchestration-command.mjs",
-        "scripts/dure-cli-orchestration.test.mjs",
-      ]),
+      classifyChangedPaths(["cli/lib/provider-launch-selection.test.mjs", "scripts/dure-cli-orchestration.test.mjs"]),
     ).toEqual(["script-tests"]);
     expect(classifyChangedPaths(["cli/install.sh"])).toEqual(
       PUSH_GATE_SCOPES,
@@ -609,6 +609,74 @@ describe("push-gate-scope", () => {
     );
     expect(classifyChangedPaths(["cli/lib/generated-contract.json"])).toEqual(
       PUSH_GATE_SCOPES,
+    );
+  });
+
+  // Hmux's tests run one CLI command against the real `hmux` and compare the two
+  // answers. Selecting the 25-minute macOS job for everything the CLI loads would
+  // run it for most CLI changes, so only the command's module and its imports do.
+  // How cli/dure.mjs reads the options and starts `hmux` is checked on Linux
+  // (dure-cli-hmux-rehost-status.test.mjs).
+  const REHOST_STATUS = "cli/lib/managed-rehost-status.mjs";
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const filesUnder = (folder) =>
+    fs
+      .readdirSync(nodePath.join(root, folder), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => nodePath.relative(root, nodePath.join(entry.parentPath, entry.name)).split(nodePath.sep).join("/"));
+
+  it("gates the CLI command Hmux's tests run, with everything its module imports", () => {
+    const { importers, missing } = moduleImportClosure(root, [REHOST_STATUS]);
+    expect(missing).toEqual([]);
+    expect(importers.size).toBeGreaterThan(1);
+    for (const path of importers.keys()) {
+      expect(classifyChangedPaths([path]), path).toEqual(expect.arrayContaining(["app-core", "hmux-core", "script-tests"]));
+    }
+    // And no other CLI module.
+    const selecting = filesUnder("cli").filter(
+      (path) => path.endsWith(".mjs") && classifyChangedPaths([path]).includes("hmux-core"),
+    );
+    expect(selecting.filter((path) => !importers.has(path))).toEqual([]);
+  });
+
+  it("knows every Hmux source that starts the CLI, and that only one does in CI", () => {
+    const OBSERVATION = "hmux/crates/hmux-cli/tests/managed_rehost_observation.rs";
+    const SMOKE = "hmux/crates/hmux-runtime/tests/managed_smoke.rs";
+    const IGNORED = [
+      "hmux/crates/hmux-runtime/tests/managed_smoke/progress_cli.rs",
+      "hmux/crates/hmux-runtime/tests/managed_smoke/rehost_cli.rs",
+      "hmux/crates/hmux-runtime/tests/managed_smoke/rehost_cli/named.rs",
+    ];
+    const code = (path) => fs.readFileSync(nodePath.join(root, path), "utf8").replace(/^\s*\/\/.*$/gm, "");
+    const count = (path, pattern) => [...code(path).matchAll(pattern)].length;
+    const CLI_PATH = /\/cli["/]|"cli\/|join\("cli"\)/g;
+    // A file that names cli/dure.mjs, a CLI module or the cli folder. A new one
+    // here starts the CLI in the Hmux job unless its tests are ignored. If they
+    // are not, select Hmux for the module behind the command, as above.
+    const users = filesUnder("hmux/crates").filter(
+      (path) => path.endsWith(".rs") && count(path, /dure\.mjs/g) + count(path, CLI_PATH) > 0,
+    );
+    expect(users.sort()).toEqual([OBSERVATION, SMOKE, ...IGNORED].sort());
+
+    for (const path of IGNORED) {
+      expect(count(path, /#\[test\]/g), path).toBeGreaterThan(0);
+      expect(count(path, /#\[ignore\b/g), path).toBe(count(path, /#\[test\]/g));
+    }
+    for (const path of [SMOKE, OBSERVATION]) {
+      expect(count(path, /dure\.mjs/g), path).toBe(1);
+      expect(count(path, CLI_PATH), path).toBe(1);
+    }
+    // The smoke's fixture starts the CLI only when it is asked to, by one ignored test.
+    expect(code(SMOKE)).toMatch(
+      /#\[ignore\b[^\]]*\]\s*fn dure_wait_observes_host_completion_without_an_app_server\(\) \{\s*codex_completion_fixture\(true\);\s*\}/,
+    );
+    expect(count(SMOKE, /codex_completion_fixture\(/g)).toBe(3);
+    expect(count(SMOKE, /codex_completion_fixture\(false\)/g)).toBe(1);
+    // These run in CI, and run the one command above.
+    expect(count(OBSERVATION, /Command::new\("node"\)/g)).toBe(1);
+    expect(code(OBSERVATION)).toMatch(/\.args\(\[\s*"hmux",\s*"rehost",\s*"status",?\s*\]\)/);
+    expect(code("cli/dure.mjs")).toContain(
+      `const { runManagedRehostStatus } = await import("./lib/${nodePath.basename(REHOST_STATUS)}");`,
     );
   });
 

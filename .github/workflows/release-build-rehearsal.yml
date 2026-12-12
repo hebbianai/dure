@@ -37,6 +37,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/release-build-rehearsal-build.yml
     with:
       label: baseline
@@ -49,6 +50,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/release-build-rehearsal-build.yml
     with:
       label: fill
@@ -62,6 +64,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/release-build-rehearsal-build.yml
     with:
       label: warm
