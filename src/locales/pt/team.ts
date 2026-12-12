@@ -98,6 +98,7 @@ export const team: Record<string, string> = {
 	"team.notice.unknownMessage": "Esta mensagem não existe mais.",
 	"team.notice.tooManyReactions": "Esta mensagem já tem todas as reações que pode ter.",
 	"team.notice.nameTaken": "Já existe um canal com este nome.",
+	"team.notice.nameInvisible": "Este nome tem caracteres que não aparecem. Use letras, números ou emojis.",
 	"team.notice.unavailable": "Não foi possível alcançar o host desta organização. Tente de novo.",
 	"team.notice.notDone": "Não foi concluído.",
 	"team.memory.notice": "O registro do que o Dure verificou aqui foi alterado fora do app, então nenhuma mensagem aparece como assinada.",

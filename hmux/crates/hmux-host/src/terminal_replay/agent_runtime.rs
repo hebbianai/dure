@@ -652,62 +652,10 @@ impl TerminalReplay {
         Ok(self.publish_agent_runtime_state(now))
     }
 
-    /// Whether the running provider reports a question or approval prompt it
-    /// has not moved past. Text and Enter written now would answer that
-    /// prompt for the person, however the provider draws it.
-    #[must_use]
-    pub fn has_open_provider_prompt(&self) -> bool {
-        self.provider_prompt_open
-            && self.agent_runtime_state.as_ref().is_some_and(|state| {
-                state.lifecycle == AgentRuntimeLifecycle::Running
-                    && matches!(
-                        state.attention,
-                        AgentRuntimeAttention::InputRequired
-                            | AgentRuntimeAttention::ApprovalRequired
-                    )
-            })
-    }
-
-    /// The program closed the dialog it reported open and went straight
-    /// back to rest (`ProgramStatusIngest::dialog_closed_at_rest`). While a
-    /// question or approval the provider reported is open and key input
-    /// reached the terminal since it was raised, that dialog was the
-    /// provider's prompt and the input dismissed it: the Host's own deny
-    /// answer, or the person's Escape. Claude Code then waits at its prompt
-    /// and runs no hook, so no report would end the episode before the
-    /// person's next prompt (#1582). It ends here: the attention clears, no
-    /// turn counts, and the prompt takes input again. Returns the projection
-    /// to publish then.
-    ///
-    /// Keys that answered instead let the program work, so its rest closes
-    /// no dialog and the provider's reports settle that turn. A gate such as
-    /// the sign-in ends only on the provider's report that it moved past it.
-    pub(super) fn end_dismissed_provider_prompt(
-        &mut self,
-        now: Instant,
-    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        if !self.attention_input_since_raised || !self.has_open_provider_prompt() {
-            return Ok(None);
-        }
-        let Some(current) = self
-            .agent_runtime_state
-            .as_ref()
-            .filter(|state| state.startup_gate.is_none())
-        else {
-            return Ok(None);
-        };
-        let dismissed = AgentRuntimeObservation {
-            attention: AgentRuntimeAttention::None,
-            ..AgentRuntimeObservation::of(current)
-        };
-        let projection = self.fold_agent_runtime_observation(dismissed, false, false, now)?;
-        self.provider_prompt_open = false;
-        Ok(projection)
-    }
-
     /// Whether the terminal's input is its person's right now: they typed
     /// text they have not submitted, the provider reports a question or
-    /// approval prompt it has not moved past, or a dialog holds the keys
+    /// approval prompt it has not moved past and the keys still go to it
+    /// (`has_open_provider_prompt`), or a dialog holds the keys
     /// (`terminal_dialog_open`). Text and Enter written now would merge into
     /// their draft or answer for them, so draft-guarded input waits for this.
     #[must_use]

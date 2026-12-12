@@ -103,6 +103,43 @@ const MAX_BODY_BYTES = 16 * 1024;
 const TAKEN = { taken: true } as const;
 const tooLong = (body: string) => new TextEncoder().encode(body).length > MAX_BODY_BYTES;
 const refused = (reason: string) => ({ taken: false, notice: { reason } }) as const;
+/** What the core's `is_unseen` keeps out of every name: characters that are
+ * never drawn, that turn the reading direction, or that draw a blank. */
+const UNSEEN: readonly (readonly [number, number])[] = [
+	[0xad, 0xad],
+	[0x34f, 0x34f],
+	[0x61c, 0x61c],
+	[0x115f, 0x1160],
+	[0x17b4, 0x17b5],
+	[0x180b, 0x180f],
+	[0x200b, 0x200b],
+	[0x200e, 0x200f],
+	[0x2028, 0x202e],
+	[0x2060, 0x206f],
+	[0x2800, 0x2800],
+	[0x3164, 0x3164],
+	[0xfeff, 0xfeff],
+	[0xffa0, 0xffa0],
+	[0xfff0, 0xfffc],
+	[0x1bca0, 0x1bca3],
+	[0x1d173, 0x1d17a],
+	[0xe0000, 0xe0fff],
+];
+/** What joins letters, as some scripts and emoji are written: undrawn too,
+ * so a name of nothing else is blank (the core's `joins_letters`). */
+const JOINS: readonly (readonly [number, number])[] = [
+	[0x200c, 0x200d],
+	[0xfe00, 0xfe0f],
+];
+const within = (ranges: typeof UNSEEN, character: string) => {
+	const point = character.codePointAt(0) ?? 0;
+	return ranges.some(([low, high]) => point >= low && point <= high);
+};
+const unseen = (name: string) =>
+	[...name].some((character) => within(UNSEEN, character)) ||
+	name
+		.split(/\s+/)
+		.every((word) => [...word].every((character) => within(JOINS, character)));
 
 /** The fixture as the host would answer: it takes what the core would take,
  * and refuses with the core's reasons what it would refuse (a body over
@@ -238,6 +275,10 @@ export function fixtureActions(
 			// channel, not a second one.
 			const id = `c-${channel.clientId}`;
 			if (list.some((each) => each.conversation.id === id)) return { taken: true, conversation: id };
+			// As the host refuses a name with what is never drawn, turns the
+			// reading direction or draws a blank (the core's check_called),
+			// before it looks for one taken.
+			if (unseen(channel.name)) return refused("invalid_name.invisible_character");
 			if (list.some((each) => each.conversation.name === channel.name)) return refused("name_taken");
 			update((snapshot) => ({
 				...snapshot,
