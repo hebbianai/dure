@@ -37,14 +37,15 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("the TeamClient over the device client", () => {
-	it("lists the workspaces the device keeps, with whether the system prompts and it manages", async () => {
+	it("lists the workspaces the device keeps, by the name its record keeps, with whether the system prompts and it manages", async () => {
 		mocks.invoke.mockResolvedValueOnce([
-			{ id: "org-1", principal: "prn-mina", noticed: 0, untoldUses: 0, prompts: true, manages: true },
-			{ id: "org-2", principal: "prn-mina", noticed: 0, untoldUses: 0, prompts: false, manages: false },
+			{ id: "org-1", name: "Harbor", principal: "prn-mina", noticed: 0, untoldUses: 0, prompts: true, manages: true },
+			{ id: "org-2", name: "", principal: "prn-mina", noticed: 0, untoldUses: 0, prompts: false, manages: false },
 			{ principal: "no id" },
 		]);
 		expect(await createTauriTeamClient().workspaces()).toEqual([
-			{ id: "org-1", principal: "prn-mina", prompts: true, manages: true },
+			{ id: "org-1", name: "Harbor", principal: "prn-mina", prompts: true, manages: true },
+			// No name to show: the host's hello names it.
 			{ id: "org-2", principal: "prn-mina", prompts: false, manages: false },
 		]);
 		expect(mocks.invoke).toHaveBeenCalledWith("plugin:team|workspaces", undefined);

@@ -4,11 +4,13 @@
 //! the backend's runtime root, beside the control-plane socket of the same
 //! generation, and keeps what the screen publishes.
 
+use super::alerts::AlertOwner;
 use super::kept_layout::KeptLayout;
 use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::private_driver_socket::{bind_endpoint, cleanup_socket};
 use crate::{ControlPlaneError, peer_uid};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_phone_hub::alerts::AlertRules;
 use dure_phone_hub::layout::SidebarLayout;
 use dure_phone_hub::screen_link::hub::{HubLink, Published};
 use dure_phone_hub::start_agent::LaunchOfferState;
@@ -29,6 +31,8 @@ const ACCEPT_REST: Duration = Duration::from_millis(100);
 pub(super) struct FromScreen {
     kept: Arc<KeptLayout>,
     pub(super) launch: Arc<LaunchOfferState>,
+    /// The alert owner, whose record keeps the person's rules.
+    alerts: Arc<AlertOwner>,
 }
 
 impl Published for FromScreen {
@@ -38,6 +42,10 @@ impl Published for FromScreen {
 
     fn launch_offer(&self, offer: HubLaunchOffer) {
         self.launch.set(offer);
+    }
+
+    fn alert_rules(&self, rules: AlertRules) {
+        self.alerts.follow_rules(rules);
     }
 
     /// Only the screen can start an agent. Its layout still says where the
@@ -61,11 +69,13 @@ pub(super) struct ScreenHost {
 }
 
 impl ScreenHost {
-    /// The screen's layout goes to `kept`.
+    /// The screen's layout goes to `kept`, and the person's alert rules to
+    /// `alerts`.
     pub(super) fn new(
         runtime_root: BackendRuntimeRoot,
         generation: &str,
         kept: Arc<KeptLayout>,
+        alerts: Arc<AlertOwner>,
     ) -> Self {
         let digest = format!("{:x}", Sha256::digest(generation.as_bytes()));
         let path = runtime_root
@@ -74,6 +84,7 @@ impl ScreenHost {
         let published = Arc::new(FromScreen {
             kept,
             launch: Arc::default(),
+            alerts,
         });
         let widths = Arc::new(TerminalWidths::default());
         Self {

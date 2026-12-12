@@ -261,6 +261,19 @@ describe("Settings → Workspaces", () => {
 		});
 	});
 
+	it("offers to forget a workspace here only once this device can't manage it", () => {
+		const [managed] = workspaceSettingsRows([ws("a", "A", "member")], []);
+		expect(workspaceControls(managed).forget).toBe(false);
+		const [stranded] = workspaceSettingsRows(
+			[{ ...ws("a", "A", "member"), stranded: { because: "hosted_elsewhere" } }],
+			[],
+		);
+		expect(workspaceControls(stranded).forget).toBe(true);
+		// One this computer hosts and nothing here holds: deleted, not forgotten.
+		const [hostedOnly] = workspaceSettingsRows([], [hosted("z", "Z", "active")]);
+		expect(workspaceControls(hostedOnly).forget).toBe(false);
+	});
+
 	it("offers neither Leave nor the only-owner note before the workspace's people are read", () => {
 		const [unread] = workspaceSettingsRows(
 			[{ ...ws("a", "A", "member"), members: [] }],

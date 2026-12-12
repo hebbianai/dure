@@ -55,3 +55,4 @@ pub mod test_phone;
 #[cfg(test)]
 mod test_relay;
 pub mod watch;
+pub mod watched_approvals;

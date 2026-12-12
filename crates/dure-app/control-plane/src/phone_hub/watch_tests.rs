@@ -21,16 +21,23 @@ use dure_hub_protocol::conversation::{
     HubConversationTranscriptResult,
 };
 use dure_hub_protocol::push::{ApnsEnvironment, PushLanguage, PushPreference, PushSubscription};
-use dure_phone_hub::catalog::HubCatalogEntry;
+use dure_phone_hub::alerts::AlertRules;
+use dure_phone_hub::catalog::{HubCatalog, HubCatalogEntry};
 use dure_phone_hub::conversation::{
     ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
     TranscriptRequest,
 };
+use dure_phone_hub::host::{LocalBox, NoUnplacedAgents};
 use dure_phone_hub::layout::SessionPlacement;
 use dure_phone_hub::push::{Answer, PushHttp, PushService, SignedRequest, Unreachable};
 use dure_phone_hub::screen_link::screen::{Answers, Attachment};
+use dure_phone_hub::server::CatalogSource as _;
 use dure_phone_hub::terminal_width::Snapshot;
 use dure_phone_hub::watch::Changes;
+use hmux_client::{
+    ClientError, EndpointDescriptor, EndpointKind, LocalSessionCatalog, ProcessDescriptor,
+    ProtocolVersion, SessionClass, SessionDescriptor, SessionLifecycle, VersionRange,
+};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -224,6 +231,23 @@ impl Watched {
         self.home.path().join("phone-hub").join("alerts.json")
     }
 
+    /// Once the record says whether the person wants the finished turns of
+    /// managed agents.
+    async fn rule_recorded(&self, managed_agent_done: bool) {
+        for _ in 0..200 {
+            let record = std::fs::read(self.record())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            if record
+                .is_some_and(|record| record["rules"]["managed_agent_done"] == managed_agent_done)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the record never had the rule {managed_agent_done}");
+    }
+
     fn later(&self, by: Duration) {
         self.clock
             .fetch_add(u64::try_from(by.as_millis()).unwrap(), Ordering::SeqCst);
@@ -293,6 +317,97 @@ impl Watched {
             .await
             .expect("the owner's screen")
     }
+
+    /// This computer's catalog as a phone lists it, while its census lists
+    /// the Host sessions of the Agents `names` (`FakeHosts`): each row's
+    /// approval, by session, where it has one.
+    async fn approvals(&self, names: &[&str]) -> Vec<(String, Value)> {
+        let sessions = {
+            let hosting = self.hosts.state.phone_hub.hosting.lock().await;
+            let hosting = hosting.as_ref().expect("the hub hosts");
+            hosting.local_sessions(
+                Arc::new(Census(names.iter().map(|name| listed(name)).collect())),
+                hosting.kept.layout(),
+                Arc::new(NoUnplacedAgents),
+            )
+        };
+        let catalog: HubCatalog = tokio::task::spawn_blocking(move || sessions.catalog())
+            .await
+            .unwrap();
+        assert_eq!(catalog.sessions.len(), names.len(), "{catalog:?}");
+        catalog
+            .sessions
+            .into_iter()
+            .filter_map(|row| {
+                let approval = row.presentation?.approval?;
+                Some((row.session_id, serde_json::to_value(approval).unwrap()))
+            })
+            .collect()
+    }
+}
+
+/// This computer's Hmux sessions, as its census lists them.
+struct Census(Vec<SessionDescriptor>);
+
+impl LocalBox for Census {
+    fn catalog(&self) -> Result<LocalSessionCatalog, ClientError> {
+        unreachable!("the list opens no session")
+    }
+
+    fn census(&self, _: Duration) -> Result<Vec<SessionDescriptor>, String> {
+        Ok(self.0.clone())
+    }
+
+    fn process_started_unix_ms(&self, _: u32) -> Option<u64> {
+        None
+    }
+}
+
+/// The Host session of the Agent `name`, as the census lists it: the
+/// generation its probe answers for (`FakeHosts::show`).
+fn listed(name: &str) -> SessionDescriptor {
+    SessionDescriptor {
+        schema_version: 1,
+        session_id: format!("{name}-session"),
+        session_name: None,
+        workspace_id: format!("{name}-workspace"),
+        session_class: SessionClass::Managed,
+        lifecycle: SessionLifecycle::Ready,
+        provider_id: OTHER.into(),
+        runtime_host: None,
+        worktree_alias: None,
+        branch: None,
+        launch_program: None,
+        runner_principal: format!("{name}-runner"),
+        runner_instance: format!("{name}-instance"),
+        channel_epoch: "1".into(),
+        host_instance_id: format!("{name}-host"),
+        terminal_epoch: format!("{name}-terminal"),
+        output_seq: "9".into(),
+        host_build_version: "build-test".into(),
+        supported_protocol: VersionRange {
+            minimum: ProtocolVersion { major: 1, minor: 0 },
+            maximum: ProtocolVersion { major: 1, minor: 0 },
+        },
+        capabilities: Vec::new(),
+        retirement_policy: None,
+        host_process: ProcessDescriptor {
+            process_id: 1,
+            start_marker: "host-process-test".into(),
+        },
+        provider_process: ProcessDescriptor {
+            process_id: 2,
+            start_marker: "provider-process-test".into(),
+        },
+        endpoint: EndpointDescriptor {
+            kind: EndpointKind::UnixSocket,
+            address: "unused.sock".into(),
+        },
+        created_unix_ms: "1".into(),
+        lifecycle_changed_unix_ms: "1".into(),
+        exit: None,
+        failure: None,
+    }
 }
 
 /// A screen that answers nothing.
@@ -334,6 +449,26 @@ fn state(epoch: &str, turns: u64, wait: Option<(&str, &str)>) -> Value {
 
 fn approval(epoch: &str, turns: u64, id: &str) -> Value {
     state(epoch, turns, Some(("approval_required", id)))
+}
+
+/// Both answers of an approval, and the one a provider adds.
+const BOTH: [&str; 3] = ["approve", "approve_always", "deny"];
+
+/// Waiting in `epoch` on the approval `id` of a request to `tool` that
+/// offers `choices`.
+fn asking(epoch: &str, id: &str, tool: &str, choices: &[&str]) -> Value {
+    let mut state = approval(epoch, 0, id);
+    state["approval_request"] =
+        json!({ "tool_name": tool, "summary": format!("{tool} for {id}"), "choices": choices });
+    state
+}
+
+/// The approval a phone reads of that request.
+fn asks(id: &str, tool: &str, choices: &[&str]) -> Value {
+    json!({
+        "attentionId": id,
+        "request": { "toolName": tool, "summary": format!("{tool} for {id}"), "choices": choices },
+    })
 }
 
 /// At work in `epoch`, with `turns` finished.
@@ -949,6 +1084,93 @@ async fn what_the_rules_held_back_is_not_announced_after_a_crash() {
     );
 }
 
+/// The person's rule for the finished turns of managed agents is the
+/// screen's to tell (design 7.4). Until a screen does, it is off: a managed
+/// agent's finished turn is held and heard, not sent. Once the screen turns
+/// it on, the next one is sent, also after the screen left. A muted agent
+/// and a dispatched worker stay held either way.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screen_tells_the_hub_the_persons_rule_for_managed_agents() {
+    let mut watched = Watched::new().await;
+    for name in ["lead", "managed", "muted", "worker"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    let store = &watched.hosts.state.store;
+    store
+        .put_agent_manager_choices(&[AgentManagerChoiceRecordV1 {
+            schema_version: 1,
+            agent_id: AgentIdV1::new("managed").unwrap(),
+            manager_choice: AgentManagerChoiceV1::Agent(AgentIdV1::new("lead").unwrap()),
+            updated_at_ms: 4,
+        }])
+        .await
+        .unwrap();
+    launch_worker_in(store, "worker-session", "worker-workspace").await;
+    let kept = watched.hosts.state.phone_hub.kept_layout().await.unwrap();
+    kept.publish(SidebarLayout {
+        placements: [(
+            "muted-session".to_owned(),
+            SessionPlacement {
+                desktop: "Workspace".into(),
+                project: "dure".into(),
+                title: "Muted".into(),
+                order: 0,
+                branch: None,
+                presentation: Some(SessionPresentation {
+                    agent_id: Some("muted".into()),
+                    notifications_muted: Some(true),
+                    ..SessionPresentation::default()
+                }),
+            },
+        )]
+        .into(),
+        desktop_order: vec!["Workspace".into()],
+        ..SidebarLayout::default()
+    });
+    kept.screen_left();
+    let ruled = ["managed", "muted", "worker"];
+    let owner = watched.alerting().owner;
+
+    for name in ruled {
+        watched.hosts.show(name, state("e1", 1, None));
+    }
+    assert_eq!(watched.pass().await, []);
+    assert_eq!(
+        owner.heard("managed-session").map(|heard| heard.turns),
+        Some(1)
+    );
+    assert!(!owner.was_sent("hmux:managed-session:e1:turn:1"));
+
+    let screen = watched.attach_screen().await;
+    screen.publish_alert_rules(AlertRules {
+        managed_agent_done: true,
+    });
+    watched.rule_recorded(true).await;
+    for name in ruled {
+        watched.hosts.show(name, state("e1", 2, None));
+    }
+    assert_eq!(
+        watched.pass().await,
+        [alert("done", "managed", "e1:turn:2")]
+    );
+
+    drop(screen);
+    for _ in 0..200 {
+        if !watched.alerting().screen.attached() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!watched.alerting().screen.attached());
+    for name in ruled {
+        watched.hosts.show(name, state("e1", 3, None));
+    }
+    assert_eq!(
+        watched.pass().await,
+        [alert("done", "managed", "e1:turn:3")]
+    );
+}
+
 /// An approval's ids ride its alert only when the Host holds its request
 /// with both Allow once and Deny; a reply rides a finished turn only while
 /// the agent is idle with nothing raised.
@@ -1371,6 +1593,78 @@ async fn the_screens_sign_in_alert_goes_out_while_the_watch_still_waits() {
     assert_eq!(watched.pass().await, []);
 }
 
+/// What the loop did with the watch it reads for.
+#[derive(Debug, PartialEq)]
+enum Did {
+    /// It ended a pass, or a read between two passes the watch took.
+    Finished,
+    /// It offered the watch a read between two passes, and the watch sat it
+    /// out.
+    SatOut(Between),
+}
+
+/// The watch, telling a test what the loop does with it, so the test waits
+/// for that rather than for time.
+struct Observed<'a> {
+    watch: &'a mut AlertWatch,
+    did: tokio::sync::mpsc::UnboundedSender<Did>,
+}
+
+impl Observed<'_> {
+    /// What the loop does next. Long enough for any load: it only ends a
+    /// test that would otherwise hang.
+    async fn next(did: &mut tokio::sync::mpsc::UnboundedReceiver<Did>) -> Did {
+        tokio::time::timeout(Duration::from_secs(60), did.recv())
+            .await
+            .expect("the loop did nothing")
+            .unwrap()
+    }
+}
+
+impl HostReader for Observed<'_> {
+    fn widens(&mut self, state: &ServiceState) -> bool {
+        self.watch.widens(state)
+    }
+
+    fn wants(
+        &mut self,
+        state: &ServiceState,
+        agent: &NativeTerminalAgentV1,
+        authority: Option<&AgentCheckpointBindingAuthorityV1>,
+    ) -> bool {
+        self.watch.wants(state, agent, authority)
+    }
+
+    fn unread(&mut self, state: &ServiceState, agent: &NativeTerminalAgentV1) {
+        self.watch.unread(state, agent);
+    }
+
+    fn read(&mut self, state: &ServiceState, reading: &HostReading) {
+        self.watch.read(state, reading);
+    }
+
+    fn finish(&mut self, complete: bool) {
+        self.watch.finish(complete);
+        let _ = self.did.send(Did::Finished);
+    }
+
+    fn reads_between(&mut self, state: &ServiceState, between: Between) -> bool {
+        let reads = self.watch.reads_between(state, between);
+        if !reads {
+            let _ = self.did.send(Did::SatOut(between));
+        }
+        reads
+    }
+
+    fn acts_on(&self, reading: &HostReading) -> bool {
+        self.watch.acts_on(reading)
+    }
+
+    fn reads_working(&self) -> bool {
+        self.watch.reads_working()
+    }
+}
+
 /// A nudge that comes while the watch still raises what the loop's last pass
 /// read waits, and the loop reads it as soon as the watch caught up, not with
 /// the next pass.
@@ -1393,30 +1687,23 @@ async fn a_nudge_that_waited_for_the_watch_is_read_once_it_caught_up() {
         pass,
         ..
     } = &mut watched;
-    let mut readers = [watch as &mut dyn HostReader];
+    let (did, mut done) = tokio::sync::mpsc::unbounded_channel();
+    let mut observed = Observed { watch, did };
+    let mut readers = [&mut observed as &mut dyn HostReader];
     let reading = pass.keep_reading(&hosts.state, &mut readers, &nudges);
-    let probed = async || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        loop {
-            let probes = hosts.probes();
-            if !probes.is_empty() {
-                return probes;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "nothing was read in time"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    };
     let checks = async {
         // The loop's first pass reads both, and a's alert waits to be sent.
-        assert_eq!(probed().await, [["a", "b"]]);
+        assert_eq!(Observed::next(&mut done).await, Did::Finished);
+        assert_eq!(hosts.probes(), [["a", "b"]]);
         nudges.nudge("b-session");
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            Observed::next(&mut done).await,
+            Did::SatOut(Between::Nudged)
+        );
         assert_eq!(hosts.probes(), Vec::<Vec<String>>::new());
         open.send(()).unwrap();
-        assert_eq!(probed().await, [["b"]]);
+        assert_eq!(Observed::next(&mut done).await, Did::Finished);
+        assert_eq!(hosts.probes(), [["b"]]);
     };
     tokio::select! {
         () = reading => unreachable!("the loop reads until it is dropped"),
@@ -1591,4 +1878,227 @@ async fn the_watch_sits_out_quick_reads_and_nudges_while_it_still_raises() {
     );
     assert_eq!(watched.nudged().await, []);
     assert_eq!(watched.hosts.probes(), [["a"]]);
+}
+
+/// While no screen is attached, the hub's catalog shows the approval the
+/// watch last read of an agent on its row, and on no other: what the request
+/// Allow once and Deny on the alert answer asks (design 5.5). Another request
+/// replaces it. A reading that holds none, of an agent that exited, or in a
+/// state the watch cannot read, takes it away: only the attention id the
+/// reading holds is shown (question 3).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_catalog_shows_the_approval_the_watch_last_read() {
+    let mut watched = Watched::new().await;
+    for name in ["a", "b"] {
+        watched.hosts.add(name, OTHER).await;
+    }
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-1", "Bash", &BOTH));
+    watched.hosts.show("b", state("e1", 0, None));
+    assert_eq!(
+        watched.pass().await,
+        [alert("approval", "a", "e1:attention:attention-1")]
+    );
+    assert_eq!(
+        watched.approvals(&["a", "b"]).await,
+        [("a-session".to_owned(), asks("attention-1", "Bash", &BOTH))]
+    );
+
+    let answers = ["approve", "deny"];
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-2", "Read", &answers));
+    assert_eq!(watched.pass().await.len(), 1);
+    assert_eq!(
+        watched.approvals(&["a", "b"]).await,
+        [(
+            "a-session".to_owned(),
+            asks("attention-2", "Read", &answers)
+        )]
+    );
+
+    let mut exited = asking("e1", "attention-3", "Bash", &BOTH);
+    exited["lifecycle"] = "exited".into();
+    let mut unreadable = asking("e1", "attention-3", "Bash", &BOTH);
+    unreadable["startup_gate"] = "a_gate_of_a_later_build".into();
+    for gone in [state("e1", 0, None), exited, unreadable] {
+        watched
+            .hosts
+            .show("a", asking("e1", "attention-2", "Read", &answers));
+        watched.read().await;
+        assert_eq!(watched.approvals(&["a"]).await.len(), 1);
+        watched.hosts.show("a", gone.clone());
+        watched.read().await;
+        assert_eq!(watched.approvals(&["a"]).await, [], "{gone}");
+    }
+}
+
+/// A request without both Allow once and Deny is never shown, as its alert
+/// carries no answer: one without Deny, one with a choice this build does
+/// not know, a failed turn, and a wait whose Host carries no request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_without_both_answers_is_never_shown() {
+    let mut watched = Watched::new().await;
+    let mut failed = asking("e1", "attention-1", "Bash", &BOTH);
+    failed["attention"] = "error".into();
+    let shows = [
+        (
+            "without-deny",
+            asking("e1", "attention-1", "Bash", &["approve", "approve_always"]),
+        ),
+        (
+            "unknown-choice",
+            asking("e1", "attention-1", "Bash", &["approve", "deny", "later"]),
+        ),
+        ("failed", failed),
+        ("bare", approval("e1", 0, "attention-1")),
+    ];
+    for (name, shown) in shows {
+        watched.hosts.add(name, OTHER).await;
+        watched.hosts.show(name, shown);
+    }
+    assert_eq!(watched.pass().await.len(), 4);
+    let names = ["without-deny", "unknown-choice", "failed", "bare"];
+    assert_eq!(watched.approvals(&names).await, []);
+}
+
+/// What the watch read stands while the agent's Host does not answer, as
+/// what it heard does. Once a complete pass lists no agent bound to that
+/// session, it is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_no_pass_lists_any_more_shows_no_approval() {
+    let mut watched = Watched::new().await;
+    let agent_id = watched.hosts.add("a", OTHER).await;
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-1", "Bash", &BOTH));
+    assert_eq!(watched.pass().await.len(), 1);
+    watched.hosts.silence("a");
+    assert_eq!(watched.pass().await, []);
+    assert_eq!(watched.approvals(&["a"]).await.len(), 1);
+
+    let store = &watched.hosts.state.store;
+    let mut moved = store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    moved.binding.session_id = "a-moved-session".into();
+    moved.binding.binding_generation += 1;
+    moved.updated_at_ms += 1;
+    store
+        .upsert_agent_checkpoint_binding_authority(&moved)
+        .await
+        .unwrap();
+    assert_eq!(watched.pass().await, []);
+    assert_eq!(watched.approvals(&["a"]).await, []);
+}
+
+/// While a screen is attached its own presentation stands, and the watch's
+/// reading is not shown. The watch still reads: once the screen left, its
+/// latest reading is shown (design 5.5).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_approval_the_watch_read_is_shown_only_while_no_screen_is_attached() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("a", OTHER).await;
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-1", "Bash", &BOTH));
+    assert_eq!(watched.pass().await.len(), 1);
+    assert_eq!(watched.approvals(&["a"]).await.len(), 1);
+
+    let screen = watched.attach_screen().await;
+    assert_eq!(watched.approvals(&["a"]).await, []);
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-2", "Bash", &BOTH));
+    watched.read().await;
+    assert_eq!(watched.approvals(&["a"]).await, []);
+
+    drop(screen);
+    let link = watched.alerting().screen;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while link.attached() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the screen never left"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        watched.approvals(&["a"]).await,
+        [("a-session".to_owned(), asks("attention-2", "Bash", &BOTH))]
+    );
+}
+
+/// With the watch off nothing is shown: what it read before goes with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_the_watch_off_no_approval_is_shown() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("a", OTHER).await;
+    watched
+        .hosts
+        .show("a", asking("e1", "attention-1", "Bash", &BOTH));
+    assert_eq!(watched.pass().await.len(), 1);
+    assert_eq!(watched.approvals(&["a"]).await.len(), 1);
+
+    watched.watch.opted_in = false;
+    assert_eq!(watched.pass().await, []);
+    assert_eq!(watched.approvals(&["a"]).await, []);
+
+    watched.watch.opted_in = true;
+    assert_eq!(watched.pass().await, []);
+    assert_eq!(watched.approvals(&["a"]).await.len(), 1);
+}
+
+/// What the watch read of an approval is never kept: not in the sidebar
+/// layout the hub keeps, nor in `screen-layout.json` or the alert record.
+/// After a restart nothing is shown until the watch reads again (question 3).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_approval_the_watch_read_is_never_kept() {
+    let mut watched = Watched::new().await;
+    let kept = watched.hosts.state.phone_hub.kept_layout().await.unwrap();
+    let seat = json!({
+        "desktop": "Workspace", "project": "dure", "title": "Agent a", "order": 0,
+        "presentation": { "projectName": "dure" },
+    });
+    kept.publish(SidebarLayout {
+        placements: [(
+            "a-session".to_owned(),
+            serde_json::from_value(seat).unwrap(),
+        )]
+        .into(),
+        desktop_order: vec!["Workspace".into()],
+        ..SidebarLayout::default()
+    });
+    kept.screen_left();
+    watched.hosts.add("a", OTHER).await;
+    let mut shown = asking("e1", "attention-1", "Bash", &BOTH);
+    shown["approval_request"]["summary"] = "never kept".into();
+    watched.hosts.show("a", shown);
+    assert_eq!(watched.pass().await.len(), 1);
+    let shown = watched.approvals(&["a"]).await;
+    assert_eq!(shown[0].1["request"]["summary"], "never kept");
+    let seat = kept.layout().get().placements["a-session"].clone();
+    assert_eq!(seat.presentation.unwrap().approval, None);
+
+    watched.restart().await;
+    let layout_file = watched
+        .home
+        .path()
+        .join("phone-hub")
+        .join(super::super::kept_layout::FILE);
+    for file in [layout_file, watched.record()] {
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("a-session"), "{}: {text}", file.display());
+        assert!(
+            !text.contains("never kept") && !text.contains("approval"),
+            "{}: {text}",
+            file.display()
+        );
+    }
+    assert_eq!(watched.approvals(&["a"]).await, []);
+    assert_eq!(watched.pass().await, []);
+    assert_eq!(watched.approvals(&["a"]).await, shown);
 }

@@ -1046,6 +1046,16 @@ pub fn hub_publish_launch_offer(
     );
 }
 
+/// The person's alert rules, from the notification settings: at start-up and
+/// on each change. They reach the backend's hub only when it takes them
+/// (`host.rs`); its own alerts follow them while the app is closed.
+#[tauri::command]
+pub fn hub_publish_alert_rules(state: tauri::State<'_, HubState>, managed_agent_done: bool) {
+    state
+        .screen
+        .publish_alert_rules(dure_phone_hub::alerts::AlertRules { managed_agent_done });
+}
+
 /// 화면이 띄운 결과를 기다리는 왕복에 돌려준다.
 ///
 /// 모르는 `request_id` 는 거짓을 돌려준다. 마감을 넘긴 왕복이 정상적으로 그렇게

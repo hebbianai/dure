@@ -5,6 +5,7 @@ use super::hub::{HubLink, Published, ScreenSink};
 use super::screen::{self, Answers, AttachError, Attachment, Dial, Ended};
 use super::wire::{self, Detached, Greeting, Refusal, Stream};
 use super::*;
+use crate::alerts::AlertRules;
 use crate::layout::{LayoutState, SidebarLayout};
 use crate::roundtrip::Deliver;
 use crate::start_agent::LaunchOfferState;
@@ -78,6 +79,10 @@ impl Published for Recorded {
 
     fn launch_offer(&self, offer: HubLaunchOffer) {
         self.add(format!("offer {}", offer.published));
+    }
+
+    fn alert_rules(&self, rules: AlertRules) {
+        self.add(format!("rules {}", rules.managed_agent_done));
     }
 
     fn screen_left(&self) {
@@ -360,7 +365,7 @@ fn each_attachment_is_told_what_the_main_window_published_so_far() {
         let (attachment, _) = hub.attach(echoing());
         let attachment = Arc::new(attachment);
         desktop.attaching();
-        desktop.attached(&attachment, &sidebar, &offer);
+        desktop.attached(&attachment, &sidebar, &offer, false);
         attachment
     };
     let told = |what: &[&str]| {
@@ -386,6 +391,53 @@ fn each_attachment_is_told_what_the_main_window_published_so_far() {
     told(&["layout Later", "offer true"]);
 }
 
+/// The person's alert rules go to a hub that takes them, on each change and
+/// again on each attachment, and never to a hub that does not.
+#[test]
+fn each_attachment_that_takes_the_alert_rules_is_told_them() {
+    let hub = Hub::hosting();
+    let desktop = DesktopScreen::default();
+    let (sidebar, offer) = (LayoutState::default(), LaunchOfferState::default());
+    let attach = |takes: bool| {
+        let (attachment, _) = hub.attach(echoing());
+        let attachment = Arc::new(attachment);
+        desktop.attaching();
+        desktop.attached(&attachment, &sidebar, &offer, takes);
+        attachment
+    };
+    let told = |what: &[&str]| {
+        until(&format!("{what:?}"), || {
+            *hub.recorded.0.lock().unwrap() == what
+        });
+        hub.recorded.take();
+    };
+    let on = AlertRules {
+        managed_agent_done: true,
+    };
+
+    let first = attach(true);
+    desktop.publish_alert_rules(on);
+    told(&["rules true"]);
+    drop(first);
+    told(&["left"]);
+
+    let second = attach(true);
+    told(&["rules true"]);
+    drop(second);
+    told(&["left"]);
+
+    let _third = attach(false);
+    desktop.publish_alert_rules(AlertRules::default());
+    desktop.publish_layout(&sidebar, layout("Work"));
+    told(&["layout Work"]);
+    // Time for the hub to hear of rules it was never sent.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        hub.recorded.take().is_empty(),
+        "a hub that does not take them"
+    );
+}
+
 /// The hub names a remote box by its id and asks the screen to reach it, so
 /// how to reach the box stays in the app. Whether the screen publishes while
 /// attached or tells a new attachment what it published before, the hub hears
@@ -399,7 +451,7 @@ fn a_hub_is_told_a_remote_box_by_its_id_and_name_only() {
         let (attachment, _) = hub.attach(echoing());
         let attachment = Arc::new(attachment);
         desktop.attaching();
-        desktop.attached(&attachment, &sidebar, &offer);
+        desktop.attached(&attachment, &sidebar, &offer, false);
         attachment
     };
     let told = |what: &str| {
@@ -787,4 +839,54 @@ fn a_connection_that_says_nothing_is_closed() {
     let connected = Instant::now();
     assert_eq!(mute.read(&mut [0]).unwrap(), 0);
     assert!(connected.elapsed() >= Duration::from_millis(1_900));
+}
+
+/// What the hub's own watch read of an approval is served only while no
+/// screen is attached: an attached screen's own presentation stands (#1246
+/// S3 design 5.5).
+#[test]
+fn the_watchs_approvals_are_served_only_while_no_screen_is_attached() {
+    use crate::watched_approvals::{WatchedApproval, WatchedApprovals};
+    use dure_hub_protocol::catalog::{SessionApproval, SessionApprovalRequest};
+
+    let hub = Hub::hosting();
+    let watched = WatchedApprovals::new(Arc::clone(&hub.link));
+    let session = crate::test_hub::descriptor();
+    let request = SessionApprovalRequest {
+        tool_name: "Bash".into(),
+        summary: None,
+        choices: vec!["approve".into(), "deny".into()],
+    };
+    watched.read(
+        &session.session_id,
+        Some(WatchedApproval {
+            workspace_id: session.workspace_id.clone(),
+            terminal_epoch: session.terminal_epoch.clone(),
+            approval: SessionApproval {
+                attention_id: "attention-1".into(),
+                request,
+            },
+        }),
+    );
+    let served = || {
+        let mut rows = [crate::catalog::entry_from(
+            &session,
+            "this-laptop",
+            "Laptop",
+        )];
+        watched.serve(&mut rows);
+        let [row] = rows;
+        row.presentation
+            .and_then(|presentation| presentation.approval)
+            .map(|approval| approval.attention_id)
+    };
+    assert_eq!(served().as_deref(), Some("attention-1"));
+
+    let (screen, _) = hub.attach(echoing());
+    assert!(hub.link.attached());
+    assert_eq!(served(), None);
+
+    drop(screen);
+    until("the screen left", || !hub.link.attached());
+    assert_eq!(served().as_deref(), Some("attention-1"));
 }

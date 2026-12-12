@@ -131,6 +131,9 @@ pub(super) enum Action<'a> {
     Delete,
     /// A workspace its host froze, opened again for everyone in it.
     Unfreeze,
+    /// A workspace this device can't manage any more, forgotten here only:
+    /// it may still exist for the others in it.
+    Forget,
     /// The joiner's own confirmation (D0 5.4, 5.5): only if the inviter said
     /// that the number they heard was this one. The inviter is named as the
     /// owners' certificates name them, quoted, before the code, and brings no
@@ -227,6 +230,7 @@ fn confirm_natively_in(
         Action::Leave => "native_leave",
         Action::Delete => "native_delete",
         Action::ResetMemory => "native_reset",
+        Action::Forget => "native_forget",
         _ => return Err(PresenceError::Unnamed),
     };
     let workspace = shown(request.workspace, request.organization.as_str());
@@ -340,6 +344,7 @@ impl Request<'_> {
             Action::ResetMemory => "reset_memory",
             Action::Delete => "delete",
             Action::Unfreeze => "unfreeze",
+            Action::Forget => "forget",
             Action::TakeDown {
                 author,
                 channel,

@@ -254,6 +254,15 @@ pub(super) fn unreachable() -> Step {
     }
 }
 
+/// A call that went nowhere with `error`, no hello sent.
+pub(super) fn failing(error: HubClientError) -> Step {
+    Step {
+        signs: false,
+        opened: None,
+        ended: Err(error),
+    }
+}
+
 pub(super) fn out_of_place() -> HubClientError {
     HubClientError::Protocol("the host sent something else".into())
 }

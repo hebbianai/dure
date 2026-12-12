@@ -10,7 +10,8 @@
 //! while this backend holds the host lock, so a backend that starts again, or
 //! replaces this one, does not send it again. So is what the hub's own watch
 //! heard of each agent it reads (`watch.rs`): how the record was found decides
-//! how the watch first compares an agent ([`FirstLook`]).
+//! how the watch first compares an agent ([`FirstLook`]). So are the person's
+//! rules the screen last told, which hold while no screen is attached.
 
 use crate::private_record;
 use dure_app::AgentIdV1;
@@ -73,6 +74,10 @@ struct Record {
     /// What the watch heard of each agent it reads, by the agent's phone key.
     #[serde(default)]
     agents: BTreeMap<String, AgentHeard>,
+    /// The person's rules, as the screen last told them. Off until a screen
+    /// does.
+    #[serde(default)]
+    rules: AlertRules,
 }
 
 /// What the watch heard of one agent, in one epoch.
@@ -159,7 +164,6 @@ struct State {
     closed: bool,
     /// The episodes being sent now.
     in_flight: HashSet<String>,
-    rules: AlertRules,
     /// The record is on disk: it was read there, or written since.
     on_disk: bool,
     /// What the watch heard changed since the record was last written.
@@ -323,7 +327,6 @@ impl AlertOwner {
                 record,
                 closed: false,
                 in_flight: HashSet::new(),
-                rules: AlertRules::default(),
                 on_disk,
                 unwritten: false,
                 seed,
@@ -365,7 +368,7 @@ impl AlertOwner {
             return Raised::NotHosted;
         }
         if from == Producer::Watch {
-            let rules = self.state().rules;
+            let rules = self.state().record.rules;
             if let Some(held) = held_by_rules(&alert.occasion, facts, rules) {
                 return Raised::Held(held);
             }
@@ -497,16 +500,7 @@ impl AlertOwner {
         let written = tokio::task::spawn_blocking(move || {
             let mut state = owner.state();
             change(&mut state.record);
-            if state.closed {
-                return;
-            }
-            match private_record::write(&owner.path, &state.record) {
-                Ok(()) => {
-                    state.on_disk = true;
-                    state.unwritten = false;
-                }
-                Err(error) => eprintln!("[phone-hub] Could not record the phone alerts: {error}"),
-            }
+            owner.write(&mut state);
         })
         .await;
         if written.is_err() {
@@ -514,16 +508,54 @@ impl AlertOwner {
         }
     }
 
+    /// Write the record while this backend holds the lock.
+    fn write(&self, state: &mut State) {
+        if state.closed {
+            return;
+        }
+        match private_record::write(&self.path, &state.record) {
+            Ok(()) => {
+                state.on_disk = true;
+                state.unwritten = false;
+            }
+            Err(error) => eprintln!("[phone-hub] Could not record the phone alerts: {error}"),
+        }
+    }
+
+    /// The screen told the person's rules (`FromScreen::AlertRules`). They
+    /// hold from now on, also once the screen leaves, and are written at
+    /// once for the next host in this home. A write that fails is the
+    /// watch's to write again, as what it heard is. Called on the screen
+    /// link's reader, which may wait on the disk.
+    pub(crate) fn follow_rules(&self, rules: AlertRules) {
+        let mut state = self.state();
+        if state.record.rules == rules {
+            return;
+        }
+        state.record.rules = rules;
+        state.unwritten = true;
+        self.write(&mut state);
+    }
+
     /// The hub's home is a new one: nothing was sent from it, and the watch
-    /// seeds it.
+    /// seeds it. The person's rules stay, and a record holding them is
+    /// written at once: a screen that tells the same rules again writes
+    /// nothing.
     pub(crate) fn home_is_new(&self) {
         let mut state = self.state();
-        state.record = Record::empty();
+        state.record = Record {
+            rules: state.record.rules,
+            ..Record::empty()
+        };
         state.on_disk = false;
         state.seed = true;
         state.current_at_ms = None;
         state.look = Look::default();
         state.look.start(FirstLook::Seed);
+        if state.record.rules != AlertRules::default() {
+            state.unwritten = true;
+            self.write(&mut state);
+        }
     }
 
     /// The host lock goes: nothing more is written, whatever is still being
