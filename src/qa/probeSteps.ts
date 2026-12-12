@@ -1,3 +1,4 @@
+import { t } from "@/lib/i18n";
 import { readFile } from "@/lib/ipc/files";
 import { useStore } from "@/store";
 
@@ -17,6 +18,17 @@ export async function waitFor(
 	while (!ready()) {
 		check(performance.now() < deadline, message);
 		await new Promise((done) => setTimeout(done, 50));
+	}
+}
+
+/** A fresh home raises first-run notices over the window; close them the
+ * way a person would, leaving a dialog's own close button alone. */
+export function dismissNotices() {
+	const close = JSON.stringify(t("common.close"));
+	for (const button of document.querySelectorAll<HTMLButtonElement>(
+		`section > div > button[aria-label=${close}]`,
+	)) {
+		if (!button.closest('[role="dialog"]')) button.click();
 	}
 }
 
@@ -69,7 +81,7 @@ async function clientMarker(home: string, name: string) {
 /** One state of the probed surface: how to show it and what to measure. */
 interface ProbePhase {
 	readonly name: string;
-	readonly show: () => void;
+	readonly show: () => void | Promise<void>;
 	readonly facts: () => object;
 }
 
@@ -90,7 +102,7 @@ export async function capturePhases(
 	for (const theme of ["light", "dark"] as const) {
 		for (const phase of phases) {
 			const name = `${phase.name}-${theme}`;
-			phase.show();
+			await phase.show();
 			await holdTheme(theme);
 			await painted();
 			report(name, { run, ...phase.facts() });

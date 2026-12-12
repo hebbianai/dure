@@ -23,7 +23,6 @@ import {
 import { exposeBuildStorageReservation } from "../lib/build-storage-reservation.mjs";
 import { ensureHeadroom } from "../lib/build-storage-admission.mjs";
 import { appRootUnder } from "../lib/dure-home.mjs";
-import { buildStorageBudget } from "../lib/disk-space.mjs";
 
 export const QA_BUNDLE_IDENTIFIER = "dev.dureai.qa.notification-click";
 export const QA_PRODUCT_NAME = "Dure Notification Click QA";
@@ -363,7 +362,7 @@ function buildApp(identity, isolation) {
     cwd: repositoryRoot,
     label: "notification-click signed QA build",
     log: (message) => process.stderr.write(`${message}\n`),
-    requestedBytes: buildStorageBudget("qa"),
+    buildClass: "qa",
   });
   if (!headroom.ok) throw new Error(headroom.message);
   try {

@@ -6,6 +6,7 @@ import type {
 	AgentTimelineActiveTurnV1,
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import type { AgentTimelineFailureV1 } from "@/lib/agents/chat/turnFailureReason";
 
 /** Who a probe's fixture Chat session is. */
 interface QaChatIdentity {
@@ -17,18 +18,21 @@ interface QaChatIdentity {
 const noop = async () => {};
 
 /** A ready Claude Chat session showing `rows`, with `activeTurn` running
- * when given, for a probe that draws the real chat surface on the real tokens
- * in WKWebView. Nothing runs behind it: no backend, provider or submission. */
+ * or the store's `latestFailure` when given, for a probe that draws the real
+ * chat surface on the real tokens in WKWebView. Nothing runs behind it: no
+ * backend, provider or submission. */
 export function qaChatSessionView({
 	identity,
 	rows,
 	providerResume,
 	activeTurn,
+	latestFailure,
 }: {
 	identity: QaChatIdentity;
 	rows: AgentTimelineRowV1[];
 	providerResume?: AgentChatProviderResume;
 	activeTurn?: AgentTimelineActiveTurnV1;
+	latestFailure?: AgentTimelineFailureV1;
 }): AgentChatSessionView {
 	return {
 		draftIdentity: identity,
@@ -62,7 +66,7 @@ export function qaChatSessionView({
 			pendingRequests: [],
 			activeTurn: activeTurn ?? null,
 			recovery: null,
-			latestFailure: null,
+			latestFailure: latestFailure ?? null,
 			goal: null,
 			finalCursor: { epoch: "qa-timeline", sequence: rows.length },
 			hasMore: false,

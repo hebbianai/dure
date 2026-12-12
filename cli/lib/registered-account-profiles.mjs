@@ -1,9 +1,11 @@
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { agentRanLogins, onThisComputer, registeredAccountNames } from "./recovery-accounts.mjs";
 
 /** Credential profiles registered on one backend: the exact handles runtime
- * switches and Runs launch with. Names come from the recovery policy; an
- * account outside the policy has none. Returns null for an invalid response so
- * callers refuse instead of guessing a generation. */
+ * switches and Runs launch with, each with the names `dure accounts list`
+ * shows for it. `agentRan` says whether Dure ran an Agent on the profile's
+ * login, absent from a backend that does not say. Returns null for an invalid
+ * response so callers refuse instead of guessing a generation. */
 export async function readRegisteredAccountProfiles({ providerId, backend, requestBackend }) {
   const { result } = await requestBackend(backend.profile, {
     operation: "provider_recovery.get", requiredCapabilities: ["account_recovery.v1"],
@@ -15,16 +17,35 @@ export async function readRegisteredAccountProfiles({ providerId, backend, reque
     !isDureDomainIdV1(profile.referenceId) || !isDureDomainIdV1(profile.credentialGeneration))) {
     return null;
   }
-  const names = new Map((Array.isArray(result.policy?.accounts) ? result.policy.accounts : [])
-    .filter((entry) => typeof entry?.name === "string" && entry.name.trim())
-    .map((entry) => [entry.profile?.referenceId, entry.name.trim()]));
+  const namesOf = registeredAccountNames({ providerId, result, local: onThisComputer(backend.profile) });
+  const agentRan = agentRanLogins(result, providerId);
   return profiles.map(({ referenceId, credentialGeneration }) => ({ referenceId, credentialGeneration,
-    ...(names.has(referenceId) ? { name: names.get(referenceId) } : {}) }));
+    ...namesOf({ referenceId, credentialGeneration }),
+    ...(agentRan ? { agentRan: agentRan.has(credentialGeneration) } : {}) }));
+}
+
+/** The one login an account ID or name selects, as its profile. An exact ID
+ * comes first, and one the backend returned twice selects none. Several IDs
+ * can name one login; a name that several logins share selects none. */
+export function selectRegisteredAccount(profiles, account) {
+  const byId = profiles.filter((profile) => profile.referenceId === account);
+  if (byId.length) return byId.length === 1 ? byId[0] : undefined;
+  const named = profiles.filter(({ name, profileName }) => [name, profileName].includes(account));
+  return new Set(named.map((profile) => profile.credentialGeneration)).size === 1
+    ? named.find((profile) => profile.name) ?? named[0] : undefined;
+}
+
+/** The name that selects this login, or its account ID when no name does. */
+export function registeredAccountLabel(profiles, profile) {
+  return [profile.name, profile.profileName].find((name) => name &&
+    selectRegisteredAccount(profiles, name)?.credentialGeneration === profile.credentialGeneration) ?? profile.referenceId;
 }
 
 export function registeredAccountUnavailableMessage({ providerId, account, profiles, backendId }) {
-  const choices = profiles.map(({ referenceId, name }) => name ? `${referenceId} (${name})` : referenceId);
-  return `${providerId} account ${account} is not registered on backend ${backendId}. ` +
-    `Usable account IDs: ${choices.join(", ") || "none"}. Account IDs are not display names; ` +
+  const choices = new Set(profiles.map((profile) => registeredAccountLabel(profiles, profile)));
+  const shared = profiles.some(({ name, profileName }) => [name, profileName].includes(account));
+  return `${shared ? `Several ${providerId} accounts on backend ${backendId} are named ${account}.`
+    : `${providerId} account ${account} is not registered on backend ${backendId}.`} ` +
+    `Usable accounts: ${[...choices].join(", ") || "none"}. ` +
     `dure recovery get ${providerId} --backend ${backendId} lists them.`;
 }

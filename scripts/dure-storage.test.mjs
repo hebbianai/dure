@@ -1,0 +1,402 @@
+import { describe, expect, it, vi } from "vitest";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import {
+  formatBytes,
+  formatStorage,
+  parseStorageCommand,
+  runStorageCommand,
+} from "../cli/lib/storage-command.mjs";
+
+const GIB = 1024 ** 3;
+const volume = { id: "16777230", freeBytes: 40 * GIB, totalBytes: 400 * GIB };
+
+function instance(name) {
+  return {
+    schemaVersion: 1,
+    instanceToken: `dwt1_${name}`,
+    canonicalPath: `/work/app/.worktrees/${name}`,
+  };
+}
+
+/** A checkout as `storage.inspect` reports it (dure-git-checkout's wire shape). */
+function linked(name, buildOutputBytes, { hold = null, reason = null, sizeBytes = null, created = true } = {}) {
+  return {
+    path: `/work/app/.worktrees/${name}`,
+    branch: name,
+    main: false,
+    buildOutputBytes,
+    reclaim: created ? { instance: instance(name), branch: name, hold, sizeBytes } : null,
+    reclaimReason: reason,
+  };
+}
+
+const inspected = {
+  schemaVersion: 1,
+  repositories: [
+    {
+      projects: [
+        { id: "app", displayName: "App", rootId: "root_a", repositoryId: "repo_a" },
+        { id: "app-docs", displayName: "App docs", rootId: "root_b", repositoryId: "repo_b" },
+      ],
+      storage: {
+        repositoryPath: "/work/app",
+        volume,
+        checkouts: [
+          { path: "/work/app", branch: "main", main: true, buildOutputBytes: 8 * GIB, reclaim: null, reclaimReason: null },
+          linked("shipped", 30 * GIB, { reason: "merged", sizeBytes: 31 * GIB }),
+          linked("running", 12 * GIB, { hold: "in_use" }),
+          linked("idle", 0, { reason: "no_session", sizeBytes: 2 * GIB }),
+          linked("by-hand", 5 * GIB, { created: false }),
+        ],
+      },
+    },
+    {
+      projects: [{ id: "notes", displayName: "Notes", rootId: "root_c", repositoryId: "repo_c" }],
+      error: { code: "worktree_git_failed", message: "not a git repository" },
+    },
+  ],
+};
+
+function backend(result = inspected) {
+  const profile = { id: "local" };
+  const transportOptions = { resolveSshReferences: () => [] };
+  const requests = [];
+  const requestBackend = vi.fn(async (_profile, request) => {
+    requests.push(request);
+    if (request.operation === "storage.inspect") return { result };
+    return {
+      result: {
+        schemaVersion: 1,
+        outcomes: request.body.instances.map((candidate) =>
+          candidate.instanceToken === "dwt1_idle"
+            ? { outcome: "kept", hold: "in_use" }
+            : { outcome: "removed", freedBytes: 31 * GIB },
+        ),
+      },
+    };
+  });
+  return {
+    profile,
+    transportOptions,
+    requests,
+    requestBackend,
+    resolveBackend: vi.fn(async () => ({ profile, transportOptions })),
+  };
+}
+
+async function run(args, fake = backend()) {
+  const output = vi.fn();
+  const errorOutput = vi.fn();
+  const status = await runStorageCommand(args, { ...fake, output, errorOutput });
+  return {
+    status,
+    text: output.mock.calls.map(([line]) => line).join("\n"),
+    errors: errorOutput.mock.calls.map(([line]) => line).join("\n"),
+  };
+}
+
+describe("dure storage", () => {
+  it("parses inspection and reclaim options and refuses the other's flags", () => {
+    expect(parseStorageCommand([])).toEqual({ action: "inspect" });
+    expect(parseStorageCommand(["--project", "app", "--all", "--json"])).toEqual({
+      action: "inspect",
+      project: "app",
+      all: true,
+      json: true,
+    });
+    expect(parseStorageCommand(["reclaim", "--yes", "--backend", "team"])).toEqual({
+      action: "reclaim",
+      yes: true,
+      backend: "team",
+    });
+    expect(parseStorageCommand(["reclaim", "--help"])).toEqual({ action: "help" });
+    expect(() => parseStorageCommand(["--yes"])).toThrow(/Unknown option --yes for dure storage\./u);
+    expect(() => parseStorageCommand(["reclaim", "--all"])).toThrow(/dure storage reclaim/u);
+    expect(() => parseStorageCommand(["--project"])).toThrow(/--project needs a value/u);
+    expect(() => parseStorageCommand(["--project", "a", "--project", "b"])).toThrow(/twice/u);
+    expect(() => parseStorageCommand(["prune"])).toThrow(/Unknown argument prune/u);
+  });
+
+  it("asks the selected backend once with the long storage deadline", async () => {
+    const fake = backend();
+    const { status } = await run(["--project", "app", "--backend", "local"], fake);
+    expect(status).toBe(0);
+    expect(fake.resolveBackend).toHaveBeenCalledWith({ backend: "local", backendSpecified: true });
+    expect(fake.requestBackend).toHaveBeenCalledExactlyOnceWith(
+      fake.profile,
+      {
+        operation: "storage.inspect",
+        body: { schemaVersion: 1, projectId: "app" },
+        requiredCapabilities: ["storage.v1"],
+      },
+      { ...fake.transportOptions, deadlineMs: 180_000, maxResponseBytes: 2 * 1024 * 1024 },
+    );
+  });
+
+  it("shows free space and the largest build output first, with each worktree's state", async () => {
+    const { text } = await run([]);
+    expect(text).toBe(
+      [
+        "Free space   40.0 GiB free of 400.0 GiB (10%)",
+        "",
+        "App, App docs",
+        "  /work/app",
+        "  Build output 55.0 GiB in 4 of 5 checkouts",
+        "     30.0 GiB  .worktrees/shipped  reclaimable · merged",
+        "     12.0 GiB  .worktrees/running  in use",
+        "      8.0 GiB  (main checkout)",
+        "      5.0 GiB  .worktrees/by-hand  not created by Dure",
+        "  Reclaimable 2 worktrees, 33.0 GiB",
+        "",
+        "Notes",
+        "  Not measured: not a git repository (worktree_git_failed)",
+        "",
+        "Remove the reclaimable worktrees: dure storage reclaim --yes (branches are kept)",
+      ].join("\n"),
+    );
+  });
+
+  it("lists every worktree with --all and names each volume when there are several", () => {
+    const twoVolumes = structuredClone(inspected);
+    twoVolumes.repositories[1] = {
+      projects: [{ id: "tools", displayName: "Tools", rootId: "r", repositoryId: "q" }],
+      storage: {
+        repositoryPath: "/data/tools",
+        volume: { id: "2", freeBytes: 512 * 1024 ** 2, totalBytes: 2 * GIB },
+        checkouts: [{ path: "/data/tools", branch: null, main: true, buildOutputBytes: 0, reclaim: null, reclaimReason: null }],
+      },
+    };
+    const text = formatStorage(twoVolumes, { all: true });
+    expect(text).toContain("Free space\n  40.0 GiB free of 400.0 GiB (10%) · App, App docs\n  512 MiB free of 2.0 GiB (25%) · Tools");
+    expect(text).toContain("        0 KiB  .worktrees/idle     reclaimable · no session");
+    expect(text).toContain("Build output 0 KiB in 0 of 1 checkouts\n        0 KiB  (main checkout)");
+  });
+
+  it("says when nothing more fits and when no project is registered", () => {
+    const many = structuredClone(inspected);
+    many.repositories[0].storage.checkouts.push(
+      ...Array.from({ length: 12 }, (_, index) => linked(`extra-${index}`, GIB, { created: false })),
+    );
+    expect(formatStorage(many)).toContain("    … 6 more with build output (--all lists every worktree)");
+    expect(formatStorage({ schemaVersion: 1, repositories: [] })).toBe(
+      "No projects are registered on this backend.",
+    );
+  });
+
+  it("names a worktree kept because something lies inside it", () => {
+    const nested = structuredClone(inspected);
+    nested.repositories[0].storage.checkouts[2] = linked("running", 12 * GIB, { hold: "contains_checkout" });
+    expect(formatStorage(nested)).toContain("     12.0 GiB  .worktrees/running  holds another checkout");
+  });
+
+  it("prints the backend's answer unchanged with --json", async () => {
+    const { text } = await run(["--json"]);
+    expect(JSON.parse(text)).toEqual(inspected);
+  });
+
+  it("formats sizes in KiB, MiB and GiB", () => {
+    expect(formatBytes(0)).toBe("0 KiB");
+    expect(formatBytes(1536)).toBe("2 KiB");
+    expect(formatBytes(5 * 1024 ** 2)).toBe("5 MiB");
+    expect(formatBytes(1.25 * GIB)).toBe("1.3 GiB");
+  });
+});
+
+describe("dure storage reclaim", () => {
+  it("lists the reclaimable worktrees and removes nothing without --yes", async () => {
+    const fake = backend();
+    const { status, text } = await run(["reclaim"], fake);
+    expect(status).toBe(0);
+    expect(fake.requests.map((request) => request.operation)).toEqual(["storage.inspect"]);
+    expect(text).toBe(
+      [
+        "Reclaimable 2 worktrees, 33.0 GiB",
+        "   31.0 GiB  .worktrees/shipped  merged",
+        "    2.0 GiB  .worktrees/idle     no session",
+        "",
+        "Remove them with dure storage reclaim --yes. Branches and commits are kept.",
+      ].join("\n"),
+    );
+  });
+
+  it("removes them one request at a time and reports each as it returns", async () => {
+    const fake = backend();
+    const { status, text } = await run(["reclaim", "--yes"], fake);
+    expect(status).toBe(0);
+    expect(fake.requests.slice(1)).toEqual(
+      ["shipped", "idle"].map((name) => ({
+        operation: "storage.reclaim",
+        body: { schemaVersion: 1, projectId: "app", instances: [instance(name)] },
+        requiredCapabilities: ["storage.v1"],
+      })),
+    );
+    expect(text).toBe(
+      [
+        "Removing 2 worktrees, one at a time:",
+        "  removed .worktrees/shipped (31.0 GiB)",
+        "  kept .worktrees/idle: in use",
+        "Removed 1 worktree, freed 31.0 GiB",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps what returned and names the worktree in flight when a request is cut off", async () => {
+    const fake = backend();
+    const answer = fake.requestBackend.getMockImplementation();
+    fake.requestBackend.mockImplementation(async (profile, request, options) => {
+      if (request.body.instances?.[0].instanceToken === "dwt1_idle") {
+        throw new BackendTransportError("backend_transport_timeout");
+      }
+      return answer(profile, request, options);
+    });
+    const { status, text, errors } = await run(["reclaim", "--yes"], fake);
+    expect(status).toBe(1);
+    expect(text).toBe(
+      [
+        "Removing 2 worktrees, one at a time:",
+        "  removed .worktrees/shipped (31.0 GiB)",
+        "  unknown .worktrees/idle: it may have been removed; check with dure storage",
+        "Removed 1 worktree, freed 31.0 GiB",
+      ].join("\n"),
+    );
+    expect(errors).toMatch(/^Could not remove worktrees: /u);
+    const json = await run(["reclaim", "--yes", "--json"], fake);
+    expect(json.status).toBe(1);
+    expect(JSON.parse(json.text)).toMatchObject({
+      results: [{ path: "/work/app/.worktrees/shipped", outcome: "removed" }],
+      unknown: { projectId: "app", path: "/work/app/.worktrees/idle" },
+      error: { code: "backend_transport_timeout" },
+    });
+  });
+
+  it("treats the backend's own deadline and an unreadable answer as unknown, not refused", async () => {
+    for (const failure of [
+      () => {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "backend_request_deadline_exceeded", disposition: "retry_same" },
+        });
+      },
+      () => ({ result: { schemaVersion: 1, outcomes: [] } }),
+    ]) {
+      const fake = backend();
+      const answer = fake.requestBackend.getMockImplementation();
+      fake.requestBackend.mockImplementation(async (profile, request, options) =>
+        request.body.instances?.[0].instanceToken === "dwt1_idle"
+          ? failure()
+          : answer(profile, request, options),
+      );
+      const { status, text } = await run(["reclaim", "--yes"], fake);
+      expect(status).toBe(1);
+      expect(text).toContain("  unknown .worktrees/idle: it may have been removed; check with dure storage");
+      expect(text).toContain("Removed 1 worktree, freed 31.0 GiB");
+    }
+  });
+
+  it("exits 2 when the backend refuses before anything was removed", async () => {
+    const fake = backend();
+    const answer = fake.requestBackend.getMockImplementation();
+    fake.requestBackend.mockImplementation(async (profile, request, options) => {
+      if (request.operation === "storage.reclaim") {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "storage_request_invalid", disposition: "terminal" },
+        });
+      }
+      return answer(profile, request, options);
+    });
+    const { status, text } = await run(["reclaim", "--yes"], fake);
+    expect(status).toBe(2);
+    expect(text).toBe("Removing 2 worktrees, one at a time:\nRemoved 0 worktrees, freed 0 KiB");
+  });
+
+  it("exits 1 when a removal fails and reports it in JSON", async () => {
+    const fake = backend();
+    fake.requestBackend.mockImplementation(async (_profile, request) =>
+      request.operation === "storage.inspect"
+        ? { result: inspected }
+        : {
+            result: {
+              schemaVersion: 1,
+              outcomes: [
+                request.body.instances[0].instanceToken === "dwt1_shipped"
+                  ? { outcome: "removed", freedBytes: 31 * GIB }
+                  : { outcome: "failed", code: "worktree_git_failed", message: "git worktree remove failed" },
+              ],
+            },
+          },
+    );
+    const { status, text } = await run(["reclaim", "--yes", "--json"], fake);
+    expect(status).toBe(1);
+    expect(JSON.parse(text).results).toEqual([
+      { projectId: "app", path: "/work/app/.worktrees/shipped", outcome: "removed", freedBytes: 31 * GIB },
+      {
+        projectId: "app",
+        path: "/work/app/.worktrees/idle",
+        outcome: "failed",
+        code: "worktree_git_failed",
+        message: "git worktree remove failed",
+      },
+    ]);
+  });
+
+  it("says nothing is reclaimable without asking to remove", async () => {
+    const quiet = structuredClone(inspected);
+    quiet.repositories[0].storage.checkouts = quiet.repositories[0].storage.checkouts.filter(
+      (checkout) => !checkout.reclaim || checkout.reclaim.hold,
+    );
+    const fake = backend(quiet);
+    const { text } = await run(["reclaim", "--yes"], fake);
+    expect(text).toBe("Nothing to reclaim.");
+    expect(fake.requests).toHaveLength(1);
+  });
+});
+
+describe("dure storage refusals", () => {
+  it("says another scan is running when the backend is busy", async () => {
+    const fake = backend();
+    fake.requestBackend.mockRejectedValue(
+      new BackendTransportError("backend_transport_remote_error", {
+        details: { code: "storage_busy", disposition: "retry_same" },
+      }),
+    );
+    const { status, errors } = await run([], fake);
+    expect(status).toBe(2);
+    expect(errors).toBe("Another storage scan is running on this backend; try again shortly.");
+  });
+
+  it("suggests --project when the report is larger than the CLI reads", async () => {
+    const fake = backend();
+    fake.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_output_limit"));
+    const { status, errors } = await run([], fake);
+    expect(status).toBe(2);
+    expect(errors).toBe(
+      "The storage report is larger than the CLI reads at once (2 MiB). Narrow it with --project ID.",
+    );
+  });
+
+  it("tells an older backend to update and activate", async () => {
+    const fake = backend();
+    fake.requestBackend.mockRejectedValue(
+      new BackendTransportError("backend_transport_capability_missing", {
+        details: { capability: "storage.v1" },
+      }),
+    );
+    const { status, errors } = await run([], fake);
+    expect(status).toBe(2);
+    expect(errors).toBe(
+      "This backend cannot report storage (storage.v1). Update Dure on the backend host, then run dure backend activate there.",
+    );
+  });
+
+  it("names an unknown project and reports the transport error in JSON", async () => {
+    const fake = backend();
+    fake.requestBackend.mockRejectedValue(
+      new BackendTransportError("backend_transport_remote_error", {
+        details: { code: "backend_project_not_found", disposition: "terminal" },
+      }),
+    );
+    expect((await run(["--project", "gone"], fake)).errors).toMatch(/^No project with that ID/u);
+    const { status, text } = await run(["--project", "gone", "--json"], fake);
+    expect(status).toBe(2);
+    expect(JSON.parse(text).error.remoteCode).toBe("backend_project_not_found");
+  });
+});

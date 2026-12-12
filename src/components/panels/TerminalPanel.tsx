@@ -12,6 +12,7 @@ import {
 import { openSplitLauncherOn, paneSplitTargetForPanel } from "@/lib/workspace/pane/paneSplit";
 import type { RemoteHmuxManagedStartedMarkerV1 } from "@/lib/hmux/remote/remoteHmuxCommandBridge";
 import { resolveRemoteHmuxStandaloneController } from "@/lib/hmux/remote/remoteHmuxControllerResolution";
+import { restoreStandaloneShell } from "@/lib/hmux/standalone/standaloneShellRestore";
 import type { RemoteHmuxPaneTransitionV1 } from "@/lib/hmux/remote/remoteHmuxPaneTransition";
 import {
   planRemoteHmuxExitTransition,
@@ -21,19 +22,14 @@ import {
   sameRemoteHmuxBinding,
 } from "@/lib/hmux/remote/remoteHmuxRuntimeTransition";
 import { t } from "@/lib/i18n";
-import {
-  type HmuxProviderConversationIdentity,
-  type HmuxWorkingDirectory,
-  hmux,
-  homeDir,
+import type {
+  HmuxProviderConversationIdentity,
+  HmuxWorkingDirectory,
 } from "@/lib/ipc";
-import { projectAttachedStandaloneHmuxWorkingDirectory } from "@/lib/hmux/standalone/standaloneHmuxWorkingDirectory";
 import { projectManagedPaneConversationIdentity } from "@/lib/terminal/managedPaneConversationIdentity";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
-import { hmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
+import { projectShellPaneWorkingDirectory } from "@/lib/terminal/shellPaneWorkingDirectory";
 import { terminalRuntimePresentationOwnerKey } from "@/lib/terminal/terminalRuntimePresentationOwner";
-import { providerRunCmd, providerSupportsExplicitResume } from "@/lib/agents/providers";
-import { currentTerminalDefaultColors } from "@/lib/theme/themePreference";
 import {
   hmuxPaneConversationId,
   isHmuxPaneBinding,
@@ -56,7 +52,10 @@ import { useStore } from "@/store";
 
 export interface TerminalPanelParams {
   sessionId: string;
+  /** The folder the pane's shell is in (shellPaneWorkingDirectory.ts). */
   cwd?: string;
+  /** The folder the pane opened its shell in, once the shell has left it. */
+  launchCwd?: string;
   binding?: TerminalPaneBindingV1;
   remoteHmuxTransition?: RemoteHmuxPaneTransitionV1;
   remoteHmuxManagedReturn?: RemoteHmuxManagedReturnV1;
@@ -290,7 +289,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
       const currentPanel = props.containerApi.getPanel(props.api.id);
       if (!currentPanel || currentPanel.api !== props.api) return;
       if (
-        !projectAttachedStandaloneHmuxWorkingDirectory(
+        !projectShellPaneWorkingDirectory(
           dockPanelParameters(currentPanel),
           attachedBinding,
           workingDirectory.path,
@@ -310,7 +309,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
                 `terminal pane ${props.api.id} changed before cwd projection`,
               );
             }
-            const next = projectAttachedStandaloneHmuxWorkingDirectory(
+            const next = projectShellPaneWorkingDirectory(
               dockPanelParameters(livePanel),
               attachedBinding,
               workingDirectory.path,
@@ -354,43 +353,22 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
             ? {
                 ownerKey: JSON.stringify([terminalRuntimePresentationOwnerKey(binding), effectiveCwd]),
                 automatic: true,
-                intent: hmuxPaneConversationId(binding)
-                  ? "resume"
-                  : "start_fresh",
+                intent: "start_fresh",
                 context: `pane=${props.api.id} session=${sessionId} cwd=${effectiveCwd}`,
-                // A dead plain shell recovers as a fresh session in the same
-                // cwd. A terminal that was RUNNING a detected provider whose
-                // exact conversation identity was observed resumes that exact
-                // conversation through the reviewed adapter — never a
-                // continue-latest guess, never an invented flag.
+                // A dead shell comes back as a fresh shell in its folder.
                 resume: async () => {
-                  const provider =
-                    useStore.getState().sessionAgent[sessionId] ?? null;
-                  const conversationId =
-                    hmuxPaneConversationId(binding) ?? undefined;
-                  const commandLine =
-                    provider &&
-                    conversationId &&
-                    providerSupportsExplicitResume(provider)
-                      ? providerRunCmd(provider, { convId: conversationId })
-                      : undefined;
-                  const created = await hmux.createStandalone({
-                    operationId: `restore-${sessionId}`,
-                    cwd: effectiveCwd || (await homeDir()),
-                    columns: 120,
-                    rows: 30,
-                    ...(commandLine ? { commandLine } : {}),
-                    terminalDefaultColors: currentTerminalDefaultColors(),
-                  });
-                  useStore.getState().setHmuxSessionMetadata(created);
-                  // The recovered shell goes on with the dead one's pane.
-                  const next = replacePaneBinding(
-                    paramsRef.current,
-                    hmuxStandaloneBinding(created.sessionId, created.workspaceId),
+                  await restoreStandaloneShell(
+                    {
+                      readParameters: () =>
+                        paramsRef.current as unknown as Record<string, unknown>,
+                      persistParameters: (next) => {
+                        paramsRef.current = next as unknown as TerminalPanelParams;
+                        props.api.updateParameters(next);
+                        commitWorkspaceLayout?.();
+                      },
+                    },
+                    binding,
                   );
-                  paramsRef.current = next;
-                  props.api.updateParameters(next);
-                  commitWorkspaceLayout?.();
                 },
               }
             : undefined

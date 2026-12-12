@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  agentNamedWorktree,
   defaultBaseRef,
   defaultBranchName,
   planFromDialog,
+  planNamedAgentWorktree,
   planWorktree,
   resolveMode,
+  worktreePlanRefusal,
   type BranchInfo,
+  type NamedAgentWorktreeInput,
   type WorktreeDialogInput,
   type WorktreePlanInput,
   type WorktreeSummary,
@@ -204,6 +208,89 @@ describe("planWorktree — existing-branch", () => {
     expect(plan.action).not.toBe("adopt-worktree");
     expect(plan.adoptable).toBeUndefined();
     expect(plan.blocker).toEqual({ kind: "branch-in-main-worktree", branch: "main" });
+  });
+});
+
+function namedInput(over: Partial<NamedAgentWorktreeInput>): NamedAgentWorktreeInput {
+  return { repoPath: "/repo", agentName: "fix", branches: [], worktrees: [], ...over };
+}
+
+describe("planNamedAgentWorktree", () => {
+  it("names the branch and folder after the agent", () => {
+    expect(agentNamedWorktree("/r/", "Fix auth!")).toEqual({
+      branch: "agent/Fix-auth-",
+      worktreePath: "/r/.worktrees/Fix-auth-",
+    });
+    // An empty name must not point the agent at the worktree root itself.
+    expect(agentNamedWorktree("/r", "")).toEqual({
+      branch: "agent/",
+      worktreePath: "/r/.worktrees/agent",
+    });
+  });
+
+  it("creates agent/<name> from the base ref in the default root", () => {
+    const plan = planNamedAgentWorktree(namedInput({ baseRef: "feature/source" }));
+    expect(plan).toMatchObject({
+      branch: "agent/fix",
+      action: "create-new-branch",
+      worktreePath: "/repo/.worktrees/fix",
+      baseRef: "feature/source",
+    });
+    expect(plan.worktreeRoot).toBeUndefined();
+    expect(worktreePlanRefusal(plan)).toBeUndefined();
+  });
+
+  it("checks out an agent/<name> branch that already exists, ignoring the base", () => {
+    const plan = planNamedAgentWorktree(
+      namedInput({ baseRef: "main", branches: [{ name: "agent/fix" }] }),
+    );
+    expect(plan).toMatchObject({
+      branch: "agent/fix",
+      action: "checkout-existing-branch",
+      worktreePath: "/repo/.worktrees/fix",
+    });
+    expect(plan.baseRef).toBeUndefined();
+    expect(worktreePlanRefusal(plan)).toBeUndefined();
+  });
+
+  it("reuses the linked checkout registered at the agent's folder as it stands", () => {
+    const plan = planNamedAgentWorktree(
+      namedInput({
+        branches: [{ name: "other", checkedOutAt: "/repo/.worktrees/fix" }],
+        worktrees: [
+          { path: "/repo", branch: "main", isMain: true },
+          { path: "/repo/.worktrees/fix", branch: "other", isMain: false },
+        ],
+      }),
+    );
+    expect(plan).toMatchObject({
+      branch: "other",
+      action: "adopt-worktree",
+      worktreePath: "/repo/.worktrees/fix",
+    });
+    expect(worktreePlanRefusal(plan)).toBeUndefined();
+  });
+
+  it("refuses agent/<name> when a checkout elsewhere already holds it", () => {
+    const plan = planNamedAgentWorktree(
+      namedInput({
+        branches: [{ name: "agent/fix", checkedOutAt: "/elsewhere" }],
+        worktrees: [{ path: "/elsewhere", branch: "agent/fix", isMain: false }],
+      }),
+    );
+    expect(plan.action).not.toBe("adopt-worktree");
+    expect(worktreePlanRefusal(plan)).toEqual(expect.any(String));
+  });
+
+  it("refuses agent/<name> held by the primary checkout", () => {
+    const plan = planNamedAgentWorktree(
+      namedInput({
+        branches: [{ name: "agent/fix", checkedOutAt: "/repo" }],
+        worktrees: [{ path: "/repo", branch: "agent/fix", isMain: true }],
+      }),
+    );
+    expect(plan.blocker).toEqual({ kind: "branch-in-main-worktree", branch: "agent/fix" });
+    expect(worktreePlanRefusal(plan)).toEqual(expect.any(String));
   });
 });
 

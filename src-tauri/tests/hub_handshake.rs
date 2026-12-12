@@ -8,8 +8,8 @@
 //! 그래서 여기서는 실제로 소켓을 열고, 실제 TLS 핸드셰이크를 하고, 폰이 하는
 //! 것과 같은 고정 검사를 한 뒤 인증을 통과시킨다.
 
-use agent_ide_lib::hub::identity::{self, fingerprint_of_der, mint_token};
-use agent_ide_lib::hub::listener;
+use dure_phone_hub::identity::{self, fingerprint_of_der, mint_token};
+use dure_phone_hub::listener;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -115,7 +115,7 @@ fn start_hub(devices: Vec<identity::DeviceToken>) -> Hub {
     let handle = std::thread::spawn(move || {
         let (stream, _) = socket.accept().map_err(|error| error.to_string())?;
         let mut tls = listener::accept_tls(stream, config).map_err(|error| error.to_string())?;
-        match listener::read_hello(&mut tls, &devices) {
+        match listener::read_hello(&mut tls, &devices.into()) {
             Ok(hello) => {
                 let device = hello.device.clone();
                 listener::write_ack(&mut tls, &device).map_err(|error| error.to_string())?;
@@ -249,9 +249,9 @@ fn a_valid_fingerprint_with_a_wrong_token_still_gets_nothing() {
 // 를 켜고, 그것이 목록을 흘리는지와 취소가 재시작 없이 먹히는지를 본다.
 // ---------------------------------------------------------------------------
 
-use agent_ide_lib::hub::catalog::{HubCatalog, HubCatalogEntry, HUB_CATALOG_VERSION};
-use agent_ide_lib::hub::devices::DeviceRegistry;
-use agent_ide_lib::hub::server::{CatalogSource, HubServer};
+use dure_phone_hub::catalog::{HubCatalog, HubCatalogEntry, HUB_CATALOG_VERSION};
+use dure_phone_hub::devices::DeviceRegistry;
+use dure_phone_hub::server::{CatalogSource, HubServer};
 
 struct OneSession;
 
@@ -518,7 +518,7 @@ fn a_stopped_hub_refuses_the_connection_entirely() {
 #[test]
 #[ignore = "이 기계에 실제로 도는 세션에 달려 있다"]
 fn the_real_local_catalog_reaches_a_phone() {
-    use agent_ide_lib::hub::server::LocalSessions;
+    use agent_ide_lib::hub::desktop_host::local_sessions;
 
     let directory = tempfile::tempdir().expect("임시 디렉터리");
     let certificate =
@@ -532,13 +532,13 @@ fn the_real_local_catalog_reaches_a_phone() {
             0,
             &certificate,
             registry,
-            std::sync::Arc::new(LocalSessions {
+            std::sync::Arc::new(local_sessions(
                 // 이 시험은 배치를 보지 않는다. 화면이 아직 아무것도 내려보내지
                 // 않은 상태가 곧 기본값이고, 그때도 카탈로그는 나가야 한다.
-                layout: std::sync::Arc::new(agent_ide_lib::hub::layout::LayoutState::default()),
-                box_id: "this-laptop".into(),
-                box_label: "이 노트북".into(),
-            }),
+                std::sync::Arc::new(dure_phone_hub::layout::LayoutState::default()),
+                "this-laptop".into(),
+                "이 노트북".into(),
+            )),
         )
         .expect("허브가 선다");
 
@@ -569,6 +569,14 @@ fn the_real_local_catalog_reaches_a_phone() {
     server.stop();
 }
 
+/// The device token a code holds.
+fn token_in(offer: &dure_phone_hub::pairing::HubOffer) -> &str {
+    match &offer.grant {
+        dure_phone_hub::pairing::OfferGrant::Token(token) => token,
+        grant => panic!("the code holds no token: {grant:?}"),
+    }
+}
+
 /// 페이로드 하나만으로 붙는다.
 ///
 /// 위 시험들은 지문과 토큰을 이미 손에 들고 시작한다 — 그건 페어링이 아직
@@ -576,8 +584,8 @@ fn the_real_local_catalog_reaches_a_phone() {
 /// 넘겨받고, 폰이 아는 것은 그 문자열뿐이다. 실제 흐름과 같은 모양이다.
 #[test]
 fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
-    use agent_ide_lib::hub::pairing;
-    use agent_ide_lib::hub::server::LocalSessions;
+    use dure_phone_hub::pairing;
+    use agent_ide_lib::hub::desktop_host::local_sessions;
 
     // --- 노트북 쪽 ---
     let directory = tempfile::tempdir().expect("임시 디렉터리");
@@ -591,13 +599,13 @@ fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
             0,
             &certificate,
             registry.clone(),
-            std::sync::Arc::new(LocalSessions {
+            std::sync::Arc::new(local_sessions(
                 // 이 시험은 배치를 보지 않는다. 화면이 아직 아무것도 내려보내지
                 // 않은 상태가 곧 기본값이고, 그때도 카탈로그는 나가야 한다.
-                layout: std::sync::Arc::new(agent_ide_lib::hub::layout::LayoutState::default()),
-                box_id: "this-laptop".into(),
-                box_label: "내 노트북".into(),
-            }),
+                std::sync::Arc::new(dure_phone_hub::layout::LayoutState::default()),
+                "this-laptop".into(),
+                "내 노트북".into(),
+            )),
         )
         .expect("허브가 선다");
     let device = registry.register("내 폰".into()).expect("등록");
@@ -620,7 +628,7 @@ fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
     let mut tls = connect(
         port.parse().expect("포트"),
         &offer.fingerprint,
-        &offer.token,
+        token_in(&offer),
     )
     .expect("페이로드에 담긴 것만으로 붙는다");
     let ack: listener::HubHelloAck =
@@ -637,7 +645,7 @@ fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
 /// 이유가 이것이므로, 그것이 실제로 비교되는지 같은 경로에서 확인한다.
 #[test]
 fn a_payload_carrying_another_machines_fingerprint_does_not_connect() {
-    use agent_ide_lib::hub::pairing;
+    use dure_phone_hub::pairing;
 
     let hub = run_hub();
     let device = hub.registry.register("내 폰".into()).expect("등록");
@@ -657,7 +665,7 @@ fn a_payload_carrying_another_machines_fingerprint_does_not_connect() {
     ));
     let offer = pairing::decode(&payload).expect("형식은 맞다");
 
-    let result = connect(hub.port, &offer.fingerprint, &offer.token);
+    let result = connect(hub.port, &offer.fingerprint, token_in(&offer));
     assert!(result.is_err(), "고정이 막지 못했다");
     hub.server.stop();
 }

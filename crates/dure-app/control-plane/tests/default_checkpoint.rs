@@ -7,6 +7,8 @@ use recovery_output::{is_recovering_output, output_with_recovery};
 
 #[path = "default_checkpoint/build_upgrade.rs"]
 mod build_upgrade;
+#[path = "default_checkpoint/remounted_installation.rs"]
+mod remounted_installation;
 #[path = "default_checkpoint/replacement_failure.rs"]
 mod replacement_failure;
 #[path = "default_checkpoint/schedule_tests.rs"]
@@ -4651,4 +4653,83 @@ fn shutdown_boundary_rejects_legacy_and_downgrade_targets() {
     );
     assert_eq!(ping["result"]["status"], "ready");
     assert_eq!(exact["result"]["status"], "stopping");
+}
+
+#[test]
+fn dure_storage_reports_build_output_through_the_standalone_control_plane() {
+    let _fixture = process_fixture_lock();
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-storage-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = temporary.path();
+    write_provider_runtime_integration_fixture(root);
+    let hmux = write_session_query_fixture(root);
+    let project = project_catalog_fixture_repository(root);
+    fs::create_dir_all(project.join("target/debug")).unwrap();
+    fs::write(project.join("target/debug/artifact"), vec![1_u8; 64 * 1024]).unwrap();
+    let by_hand = root.join("by-hand");
+    run_fixture_git(
+        &project,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "by-hand",
+            by_hand.to_str().unwrap(),
+        ],
+    );
+    let bootstrap = output_with_recovery(&mut cli_command(
+        root,
+        &hmux,
+        &["profiles", "list", "--json"],
+    ));
+    assert!(bootstrap.status.success());
+    let register = register_project_cli(root, &hmux, "fixture", "Fixture", project.to_str());
+    assert!(
+        register.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&register.stdout),
+        String::from_utf8_lossy(&register.stderr)
+    );
+
+    let inspected = command(root, &hmux, &["storage", "--backend", "local", "--json"]);
+    assert!(
+        inspected.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&inspected.stdout),
+        String::from_utf8_lossy(&inspected.stderr)
+    );
+    let report: Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    let repository = &report["repositories"][0];
+    assert_eq!(repository["projects"][0]["id"], "fixture");
+    let checkouts = repository["storage"]["checkouts"].as_array().unwrap();
+    assert_eq!(checkouts.len(), 2, "{report}");
+    assert_eq!(checkouts[0]["main"], true);
+    assert!(checkouts[0]["buildOutputBytes"].as_u64().unwrap() >= 64 * 1024);
+    assert_eq!(checkouts[1]["branch"], "by-hand");
+    assert_eq!(checkouts[1]["reclaim"], Value::Null, "made outside Dure");
+
+    let shown = command(root, &hmux, &["storage", "--backend", "local"]);
+    let text = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        shown.status.success() && text.starts_with("Free space   "),
+        "{text}"
+    );
+    assert!(text.contains("(main checkout)"), "{text}");
+    let reclaim = command(
+        root,
+        &hmux,
+        &["storage", "reclaim", "--yes", "--backend", "local"],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&reclaim.stdout).trim(),
+        "Nothing to reclaim."
+    );
+    assert!(
+        by_hand.exists(),
+        "a worktree Dure did not create is never removed"
+    );
+    stop_owned_service(root, &read_descriptor(root));
 }

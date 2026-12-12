@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { IconButton } from "@/components/ui/icon-button";
+import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
 import { focusByKeyboard, pressKey, pressPointer } from "@/test/keyboardFocus";
@@ -21,6 +22,22 @@ function renderDialog(children?: React.ReactNode) {
 }
 
 describe("DialogContent", () => {
+	it("lets Escape in an in-place confirmation cancel that confirmation and keep the dialog", () => {
+		const onCancel = vi.fn();
+		const onOpenChange = vi.fn();
+		render(
+			<Dialog open onOpenChange={onOpenChange}>
+				<DialogContent aria-describedby={undefined}>
+					<DialogTitle>Workspaces</DialogTitle>
+					<InlineConfirmRow question="Leave?" confirmLabel="Leave" onConfirm={vi.fn()} onCancel={onCancel} />
+				</DialogContent>
+			</Dialog>,
+		);
+		fireEvent.keyDown(screen.getByRole("button", { name: "Leave" }), { key: "Escape" });
+		expect(onCancel).toHaveBeenCalledOnce();
+		expect(onOpenChange).not.toHaveBeenCalled();
+	});
+
 	afterEach(() => {
 		cleanup();
 		pressKey();

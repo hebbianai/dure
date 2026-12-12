@@ -111,6 +111,21 @@ pub struct ProviderConversationActivity {
     pub results: Vec<ProviderToolResult>,
 }
 
+/// A transcript read whole, by the text-only read: no calls, and no cursor to
+/// page or follow it from.
+impl From<ProviderConversationTranscript> for ProviderConversationActivity {
+    fn from(transcript: ProviderConversationTranscript) -> Self {
+        Self {
+            transcript,
+            tools: Vec::new(),
+            older_cursor: None,
+            newer_cursor: None,
+            size: None,
+            results: Vec::new(),
+        }
+    }
+}
+
 /// Where newer records begin in a transcript file (see
 /// [`ProviderConversationActivity::newer_cursor`]).
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]

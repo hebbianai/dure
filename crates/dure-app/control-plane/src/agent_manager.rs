@@ -1,0 +1,377 @@
+//! Each Agent's one manager link (#1288). The link is the person's choice
+//! when one was recorded (the Work view's Move under, `dure runs parent`),
+//! otherwise the parent the Agent's Run recorded ([`agent_spawn_parents`]).
+//! The backend owns both facts, so a choice holds while the app is closed
+//! and every client reads the same link.
+//!
+//! - `agent_manager.links` reads each Agent's facts: its recorded choice and
+//!   its Run parent. Clients build their view from them.
+//! - `agent_manager.choose` records a choice for several Agents at once:
+//!   under an Agent, at the top level, or back under the Run parent
+//!   (`{ "runParent": true }`). Like a Run parent, the manager is another
+//!   Agent of the same backend, never one of them or below one of them. Which agents a person is offered (the
+//!   Work view's same-project rule) is the client's choice: this backend's
+//!   projects for app-launched Agents follow their runtime workspaces, not
+//!   the app's projects.
+//! - `agent_manager.changes.subscribe` names the Agents whose choice
+//!   changed, so a client that did not make the change reads them again.
+//!
+//! A link carries no authority: who may act on an Agent still comes from
+//! ownership and grants, never from who manages it.
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::sync::Arc;
+
+use dure_app::{
+    AGENT_MANAGER_CHOICE_SCHEMA_VERSION_V1, AgentIdV1, AgentManagerChoiceRecordV1,
+    AgentManagerChoiceV1, DomainStore,
+};
+use dure_app_sqlite::SqliteDomainStore;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::BufReader;
+use tokio::net::UnixStream;
+
+use crate::agent_change_feed::{self, AgentChangeTopic};
+use crate::agent_spawn_parents::{self, RunParent, RunParents};
+use crate::{BackendDispatchError, BackendRequest, ServiceState, now_ms};
+
+// All three operations are gated by the one `agent_manager.v1` capability.
+pub(crate) const LINKS_OPERATION: &str = "agent_manager.links";
+pub(crate) const CHOOSE_OPERATION: &str = "agent_manager.choose";
+pub const SUBSCRIBE_OPERATION: &str = "agent_manager.changes.subscribe";
+/// How far a manager's own managers are followed when checking for a loop;
+/// a longer chain is refused rather than followed.
+const MAX_MANAGER_DEPTH: usize = 256;
+
+/// The backend's manager choice announcements.
+pub(crate) fn changes_topic() -> AgentChangeTopic {
+    AgentChangeTopic::new(
+        "agent_manager.changes",
+        "agent_manager_changes_request_invalid",
+        "agent_manager_changes_closed",
+    )
+}
+
+pub(super) async fn handle_subscription(
+    state: Arc<ServiceState>,
+    reader: BufReader<UnixStream>,
+    request: BackendRequest,
+) -> io::Result<()> {
+    agent_change_feed::handle_subscription(state, reader, request, |state| {
+        &state.agent_manager_changes
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LinksBodyV1 {
+    schema_version: u16,
+    agent_ids: Vec<AgentIdV1>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChooseBodyV1 {
+    schema_version: u16,
+    agent_ids: Vec<AgentIdV1>,
+    manager_choice: AgentManagerChoiceV1,
+}
+
+fn unavailable() -> BackendDispatchError {
+    BackendDispatchError::from("agent_manager_unavailable")
+}
+
+fn request_invalid() -> BackendDispatchError {
+    BackendDispatchError::terminal("agent_manager_request_invalid")
+}
+
+/// The Agents a request names, each once in the order named. Another
+/// schema, no Agent, or more than one read answers is not a request.
+fn requested(
+    schema_version: u16,
+    agent_ids: Vec<AgentIdV1>,
+) -> Result<Vec<AgentIdV1>, BackendDispatchError> {
+    let mut seen = BTreeSet::new();
+    let agent_ids: Vec<_> = agent_ids
+        .into_iter()
+        .filter(|agent_id| seen.insert(agent_id.clone()))
+        .collect();
+    if schema_version != AGENT_MANAGER_CHOICE_SCHEMA_VERSION_V1
+        || agent_ids.is_empty()
+        || agent_ids.len() > agent_spawn_parents::MAX_AGENTS
+    {
+        return Err(request_invalid());
+    }
+    Ok(agent_ids)
+}
+
+/// Each requested Agent's manager facts. An Agent with neither a choice nor
+/// a Run parent is left out; one whose Run record can't be read now is
+/// listed only in `unread`, so its facts are asked again whole.
+pub(crate) async fn links(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let body: LinksBodyV1 = serde_json::from_value(body.clone()).map_err(|_| request_invalid())?;
+    let agent_ids = requested(body.schema_version, body.agent_ids)?;
+    let choices = state
+        .store
+        .agent_manager_choices(&agent_ids)
+        .await
+        .map_err(|_| unavailable())?;
+    let RunParents { parents, unread } =
+        agent_spawn_parents::run_parents(&state.store, agent_ids.iter().cloned())
+            .await
+            .map_err(|_| unavailable())?;
+    let links: Vec<Value> = agent_ids
+        .iter()
+        .filter(|agent_id| !unread.contains(agent_id))
+        .filter_map(|agent_id| {
+            let mut link = json!({ "agentId": agent_id });
+            if let Some((_, parent)) = parents.iter().find(|(child, _)| child == agent_id) {
+                link["runParent"] = parent.to_json();
+            }
+            if let Some(choice) = choices.iter().find(|choice| choice.agent_id == *agent_id) {
+                link["managerChoice"] = json!(choice.manager_choice);
+            }
+            (link.as_object()?.len() > 1).then_some(link)
+        })
+        .collect();
+    Ok(json!({ "schemaVersion": 1, "links": links, "unread": unread }))
+}
+
+/// Who manages an Agent, as a list row names it: another Agent, or the
+/// plain shell Session its Run started from when no Agent was recorded on
+/// that Session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RowManager {
+    Agent(AgentIdV1),
+    Session(String),
+}
+
+impl RowManager {
+    fn agent(self) -> Option<AgentIdV1> {
+        match self {
+            Self::Agent(agent_id) => Some(agent_id),
+            Self::Session(_) => None,
+        }
+    }
+}
+
+impl From<RunParent> for RowManager {
+    fn from(parent: RunParent) -> Self {
+        match parent {
+            RunParent::Agent(agent_id)
+            | RunParent::Session {
+                lead: Some(agent_id),
+                ..
+            } => Self::Agent(agent_id),
+            RunParent::Session {
+                session,
+                lead: None,
+            } => Self::Session(session.session_id),
+        }
+    }
+}
+
+/// The parent an Agent's Run recorded, if any.
+async fn run_parent(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+) -> Result<Option<RunParent>, BackendDispatchError> {
+    let RunParents { parents, unread } =
+        agent_spawn_parents::run_parents(store, [agent_id.clone()])
+            .await
+            .map_err(|_| unavailable())?;
+    if !unread.is_empty() {
+        return Err(unavailable());
+    }
+    Ok(parents.into_iter().next().map(|(_, parent)| parent))
+}
+
+/// The manager `choice` gives `agent_id`, as its row names it.
+async fn chosen_row_manager(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+    choice: &AgentManagerChoiceV1,
+) -> Result<Option<RowManager>, BackendDispatchError> {
+    match choice {
+        AgentManagerChoiceV1::Agent(manager) => Ok(Some(RowManager::Agent(manager.clone()))),
+        AgentManagerChoiceV1::TopLevel => Ok(None),
+        AgentManagerChoiceV1::RunParent => {
+            Ok(run_parent(store, agent_id).await?.map(RowManager::from))
+        }
+    }
+}
+
+/// The manager `choice` gives `agent_id`.
+async fn chosen_manager(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+    choice: &AgentManagerChoiceV1,
+) -> Result<Option<AgentIdV1>, BackendDispatchError> {
+    Ok(chosen_row_manager(store, agent_id, choice)
+        .await?
+        .and_then(RowManager::agent))
+}
+
+/// Who manages `agent_id` now, as its row names it: [`manager_of`]'s Agent,
+/// or the plain shell its Run started from.
+pub(crate) async fn row_manager_of(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+) -> Result<Option<RowManager>, BackendDispatchError> {
+    let choice = store
+        .agent_manager_choices(std::slice::from_ref(agent_id))
+        .await
+        .map_err(|_| unavailable())?
+        .pop()
+        .map_or(AgentManagerChoiceV1::RunParent, |record| {
+            record.manager_choice
+        });
+    chosen_row_manager(store, agent_id, &choice).await
+}
+
+/// The Agent that manages `agent_id` now: its recorded choice, otherwise the
+/// Agent its Run parent names. The one rule every backend reader follows.
+pub(crate) async fn manager_of(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+) -> Result<Option<AgentIdV1>, BackendDispatchError> {
+    Ok(row_manager_of(store, agent_id)
+        .await?
+        .and_then(RowManager::agent))
+}
+
+/// Refuses with `missing` an Agent this backend has no record of.
+async fn known(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+    missing: &'static str,
+) -> Result<(), BackendDispatchError> {
+    store
+        .agent(agent_id)
+        .await
+        .map_err(|_| unavailable())?
+        .map(|_| ())
+        .ok_or_else(|| BackendDispatchError::terminal(missing))
+}
+
+/// Whether this choice can place these Agents, and why not when it can't:
+/// each Agent and a named manager must be this backend's, the manager is
+/// never one of them, and no Agent may end up below itself. Every Agent
+/// this backend knows can go to the top level. The caller holds the choice
+/// lock, so no other choice changes the links while they are followed.
+async fn check_choice(
+    store: &SqliteDomainStore,
+    agent_ids: &[AgentIdV1],
+    choice: &AgentManagerChoiceV1,
+) -> Result<(), BackendDispatchError> {
+    for agent_id in agent_ids {
+        known(store, agent_id, "agent_manager_agent_not_found").await?;
+    }
+    if let Some(manager) = choice.manager() {
+        if agent_ids.contains(manager) {
+            return Err(BackendDispatchError::terminal(
+                "agent_manager_manager_is_moving",
+            ));
+        }
+        known(store, manager, "agent_manager_manager_not_found").await?;
+    }
+    let mut moved = BTreeMap::new();
+    for agent_id in agent_ids {
+        moved.insert(
+            agent_id.clone(),
+            chosen_manager(store, agent_id, choice).await?,
+        );
+    }
+    // Each moved Agent's managers, followed up through what this choice
+    // gives them: coming back to the Agent would close a loop. A loop
+    // recorded before that doesn't pass the Agent ends the walk.
+    for start in agent_ids {
+        let mut seen = BTreeSet::from([start.clone()]);
+        let mut above = moved[start].clone();
+        while let Some(current) = above {
+            if current == *start {
+                return Err(BackendDispatchError::terminal(
+                    "agent_manager_manager_below",
+                ));
+            }
+            if !seen.insert(current.clone()) {
+                break;
+            }
+            if seen.len() > MAX_MANAGER_DEPTH {
+                return Err(BackendDispatchError::terminal(
+                    "agent_manager_chain_too_long",
+                ));
+            }
+            above = match moved.get(&current) {
+                Some(manager) => manager.clone(),
+                None => manager_of(store, &current).await?,
+            };
+        }
+    }
+    Ok(())
+}
+
+/// Records where a person put these Agents, all in one change, and names
+/// each Agent whose choice changed to the clients that show it.
+pub(crate) async fn choose(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let body: ChooseBodyV1 = serde_json::from_value(body.clone()).map_err(|_| request_invalid())?;
+    let agent_ids = requested(body.schema_version, body.agent_ids)?;
+    let choice = body.manager_choice;
+    // One choice at a time: two crossing moves checked side by side could
+    // each pass and together store a loop.
+    let _serial = state.agent_manager_lock.lock().await;
+    check_choice(&state.store, &agent_ids, &choice).await?;
+    let earlier = state
+        .store
+        .agent_manager_choices(&agent_ids)
+        .await
+        .map_err(|_| unavailable())?;
+    let changed: Vec<bool> = agent_ids
+        .iter()
+        .map(|agent_id| {
+            !earlier
+                .iter()
+                .any(|record| record.agent_id == *agent_id && record.manager_choice == choice)
+        })
+        .collect();
+    let updated_at_ms =
+        now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+    let records: Vec<AgentManagerChoiceRecordV1> = agent_ids
+        .iter()
+        .zip(&changed)
+        .filter(|(_, changed)| **changed)
+        .map(|(agent_id, _)| AgentManagerChoiceRecordV1 {
+            schema_version: AGENT_MANAGER_CHOICE_SCHEMA_VERSION_V1,
+            agent_id: agent_id.clone(),
+            manager_choice: choice.clone(),
+            updated_at_ms,
+        })
+        .collect();
+    if !records.is_empty() {
+        state
+            .store
+            .put_agent_manager_choices(&records)
+            .await
+            .map_err(|_| unavailable())?;
+    }
+    for record in &records {
+        state.agent_manager_changes.announce(&record.agent_id);
+    }
+    Ok(json!({
+        "schemaVersion": 1,
+        "managerChoice": choice,
+        "agents": agent_ids
+            .iter()
+            .zip(changed)
+            .map(|(agent_id, changed)| json!({ "agentId": agent_id, "changed": changed }))
+            .collect::<Vec<_>>(),
+    }))
+}

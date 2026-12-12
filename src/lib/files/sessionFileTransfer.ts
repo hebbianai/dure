@@ -4,9 +4,11 @@ import { t } from "@/lib/i18n";
 import {
 	prepareTrustedSshTarget,
 	routeSessionFiles,
+	saveChatAttachments,
 	saveTempFiles,
 	uploadSshFilesToTempDirectory,
 } from "@/lib/ipc";
+import type { HmuxPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
 
 async function routePreparedFiles(
@@ -76,4 +78,56 @@ export async function saveSessionFiles(
 	)
 		throw new Error("session_file_host_changed");
 	return routed;
+}
+
+/** Saves files where one terminal session's program reads them, the way a
+ * paste or drop into its terminal does: staged on the binding's Host, then
+ * routed to the session's process for this terminal generation. */
+export function saveTerminalSessionFiles(
+	binding: Pick<
+		HmuxPaneBindingV1,
+		"source" | "hostId" | "sessionId" | "workspaceId"
+	>,
+	terminalEpoch: string,
+	files: DroppedFilePayload[],
+): Promise<string[]> {
+	return saveSessionFiles(
+		binding.source === "local" ? undefined : binding.hostId,
+		files,
+		{
+			sessionId: binding.sessionId,
+			workspaceId: binding.workspaceId,
+			terminalEpoch,
+		},
+	);
+}
+
+/** Saves the files a person attached to a message for one terminal session
+ * where its program reads them and the app can show them again. A local
+ * session's are kept with the app's chat attachments (`<app_root>/
+ * chat-attachments/`, which the conversation reads its thumbnails from), in
+ * a directory of their own for this message, then routed to the session for
+ * its terminal generation as a paste into its terminal is. A remote one's
+ * are saved on its Host (`saveTerminalSessionFiles`), where the app cannot
+ * read them back. */
+export async function saveTerminalSessionAttachments(
+	binding: Pick<
+		HmuxPaneBindingV1,
+		"source" | "hostId" | "sessionId" | "workspaceId"
+	>,
+	terminalEpoch: string,
+	files: DroppedFilePayload[],
+): Promise<string[]> {
+	if (binding.source !== "local")
+		return saveTerminalSessionFiles(binding, terminalEpoch, files);
+	const paths = await saveChatAttachments(
+		`native-${crypto.randomUUID()}`,
+		files,
+	);
+	return routePreparedFiles({
+		sessionId: binding.sessionId,
+		workspaceId: binding.workspaceId,
+		terminalEpoch,
+		paths,
+	});
 }

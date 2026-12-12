@@ -9,7 +9,8 @@ import {
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage } from "./registered-account-profiles.mjs";
+import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, selectRegisteredAccount } from "./registered-account-profiles.mjs";
+import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
 import { appAdoptsBackgroundRuns } from "./run-presentation.mjs";
 
@@ -138,9 +139,10 @@ export async function resolveAgentRunAccount({ descriptor, providerId, backendPr
   }
   if (!profiles) throw new AppControlClientError("agent_launch_account_profiles_invalid",
     "The backend returned invalid credential profile handles.");
-  const matches = profiles.filter((profile) => profile.referenceId === account);
-  if (matches.length === 1) {
-    return { kind: "credential_reference", reference_id: account, credential_generation: matches[0].credentialGeneration };
+  const profile = selectRegisteredAccount(profiles, account);
+  if (profile) {
+    return { kind: "credential_reference", reference_id: profile.referenceId,
+      credential_generation: profile.credentialGeneration };
   }
   // The app may list an account the backend does not, so its outage stays the cause.
   if (isAppConnectionError(appError)) throw appError;
@@ -185,6 +187,7 @@ export async function collectAgentRun({
   parent,
   sendDelivery,
   notify,
+  noRecovery = false,
   verbose = false,
 } = {}) {
   const startedAt = Date.now();
@@ -196,10 +199,26 @@ export async function collectAgentRun({
       ...details,
     });
   };
-  // A policy the backend can't record is refused before anything is planned.
-  const policyRefused = notify === undefined ? null : childResultPolicyUnsupported(backend);
-  if (policyRefused) {
-    const { code, ...details } = policyRefused;
+  // What the planned Run records before its child can act: which outcomes
+  // reach its parent, and whether recovery may move it to another account.
+  const recordBeforeStart = [
+    notify !== undefined && {
+      what: "notify policy",
+      unsupported: childResultPolicyUnsupported,
+      record: (receipt) => requestChildResultPolicy({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
+        operationId: receipt.operationId, notify }),
+    },
+    noRecovery && {
+      what: "recovery pin",
+      unsupported: recoveryPinUnsupported,
+      record: (receipt) => requestRecoveryPin({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
+        agentId: receipt.plan.agentId, pinned: true }),
+    },
+  ].filter(Boolean);
+  // A fact the backend can't record is refused before anything is planned.
+  const refused = recordBeforeStart.map((fact) => fact.unsupported(backend)).find(Boolean);
+  if (refused) {
+    const { code, ...details } = refused;
     return { report: failed("preview", code, { disposition: "terminal", ...details }), presentationProject: null };
   }
   const preview = (selectedPreference) => collectAgentSpawnQuery({
@@ -250,13 +269,12 @@ export async function collectAgentRun({
       interactionFallback,
     };
   }
-  // The planned Run records its policy before its child can finish a turn;
-  // the same command retries a plan that stopped here.
-  if (notify !== undefined) {
+  // The planned Run records these before its child can act; the same
+  // command retries a plan that stopped here.
+  for (const fact of recordBeforeStart) {
     let recorded;
     try {
-      recorded = await requestChildResultPolicy({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
-        operationId: previewReport.receipt.operationId, notify });
+      recorded = await fact.record(previewReport.receipt);
     } catch (error) {
       recorded = { error: error?.code === "runs_response_invalid" ? { code: error.code, message: error.message }
         : backendRequestFailure(error, backend?.profile) };
@@ -265,7 +283,7 @@ export async function collectAgentRun({
       const { code, message, ...details } = recorded.error;
       return {
         report: failed("preview", code, { ...details,
-          message: "The Run was planned but not started: the backend did not record its notify policy " +
+          message: `The Run was planned but not started: the backend did not record its ${fact.what} ` +
             `(${details.remoteCode ?? message ?? code}). Retry the same command with the same --idempotency-key.` }),
         presentationProject: null,
         interactionFallback,

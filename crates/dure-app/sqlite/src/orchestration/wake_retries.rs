@@ -16,14 +16,15 @@ pub struct QueuedOrchestrationWakeV1 {
 }
 
 /// Rediscover queued wakes from SQLite on every call, including after a
-/// restart. A completed Dispatch still qualifies: its worker can receive
-/// updates. Only the listed refusal reasons qualify: they name a target that
-/// was not ready yet, not one that can never take a prompt. A delivery that
-/// was read but not acknowledged still qualifies, as it does for the wake
-/// claim: an acknowledgement also reads the Events after its cursor. Its
-/// retry window opens when the message opened, or again when the Host last
-/// held its wake at a provider limit (`record_held`), so time spent held
-/// does not count against it.
+/// restart. Only unacknowledged deliveries are read, through their index,
+/// each with the Session of its own Event's Dispatch. A completed Dispatch
+/// still qualifies: its worker can receive updates. Only the listed refusal
+/// reasons qualify: they name a target that was not ready yet, not one that
+/// can never take a prompt. A delivery that was read but not acknowledged
+/// still qualifies, as it does for the wake claim: an acknowledgement also
+/// reads the Events after its cursor. Its retry window opens when the
+/// message opened, or again when the Host last held its wake at a provider
+/// limit (`record_held`), so time spent held does not count against it.
 pub(crate) async fn queued(
     pool: &SqlitePool,
     reason_codes: &[&str],
@@ -40,11 +41,13 @@ pub(crate) async fn queued(
                 json_extract(delivery.delivery_json, '$.receipt') AS receipt_json,
                 json_extract(event.event_json, '$.recordedAtMs') AS opened_at_ms
          FROM workflow_interaction_deliveries AS delivery
-         JOIN workflow_interaction_authorities AS authority
-           ON authority.authority_key = delivery.authority_key
+             INDEXED BY workflow_interaction_deliveries_unacknowledged
          JOIN workflow_interaction_events AS event
            ON event.authority_key = delivery.authority_key AND event.cursor = delivery.event_cursor
-         WHERE json_extract(delivery.delivery_json, '$.receipt.state') <> 'acknowledged'
+         JOIN workflow_interaction_authorities AS authority
+           ON authority.authority_key = delivery.authority_key
+          AND authority.dispatch_id = json_extract(event.event_json, '$.target.dispatchId')
+         WHERE delivery.delivery_state <> 'acknowledged'
            AND json_extract(delivery.delivery_json, '$.receipt.wake.state') = 'queued_until_next_turn'
            AND json_extract(delivery.delivery_json, '$.receipt.wake.reasonCode') IN ({reasons})
            AND json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs') <= ?

@@ -34,8 +34,10 @@ use sqlx::SqlitePool;
 mod agent_bootstrap;
 mod agent_dispatch_stop;
 mod agent_goals;
+mod agent_manager_choices;
 mod agent_queue;
 mod agent_recovery;
+mod agent_recovery_pin;
 mod agent_runtime_checkout;
 mod agent_runtime_close;
 mod agent_runtime_dispatch;
@@ -49,6 +51,7 @@ mod checkpoint_bindings;
 mod checkpoints;
 mod child_result_policies;
 mod client_views;
+mod conversation_account;
 mod error;
 mod operations;
 mod orchestration;
@@ -58,6 +61,7 @@ mod provider_credential_profiles;
 mod provider_launch_defaults;
 mod provider_recovery;
 mod provider_recovery_usage;
+mod pull_request_events;
 mod records;
 mod schedule_occurrences;
 mod schedule_runs;
@@ -72,7 +76,7 @@ mod workflow_effect_bindings;
 mod workflow_graph;
 mod workspace_catalog;
 
-pub use agent_recovery::NativeRecoveryCandidateV1;
+pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
 pub use agent_spawn::AgentSpawnListing;
 pub use session_checkout::SessionCheckoutAdmission;
 
@@ -139,6 +143,17 @@ impl SqliteDomainStore {
         Ok(store)
     }
 
+    /// Whether a delegate-once Dispatch launched its worker in this runtime
+    /// Session: that worker's lead follows its turns and questions, so the
+    /// person is not alerted to them.
+    pub async fn delegate_once_worker_session(
+        &self,
+        session_id: &str,
+        workspace_id: &str,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        workflow::launched_worker_in(&self.pool, session_id, workspace_id).await
+    }
+
     /// Current native binding authorities that name one runtime Session,
     /// optionally narrowed to its runtime workspace, at most `limit` rows.
     pub async fn session_binding_authorities(
@@ -156,6 +171,15 @@ impl SqliteDomainStore {
             limit,
         )
         .await
+    }
+
+    /// Every Agent that may be on the chat runtime now, in Agent order. It
+    /// leaves out those it can rule out at once: Agents whose chat runtime was
+    /// stopped, and those that run in a terminal. So a list costs what is open,
+    /// not every conversation ever recorded. The runtime observation says
+    /// whether one really is on chat.
+    pub async fn possible_chat_agents(&self) -> Result<Vec<AgentRecordV1>, DomainStoreErrorV1> {
+        agent_timeline::possible_chat_agents(&self.pool).await
     }
 
     /// Every Agent this store recorded on one of these exact runtime

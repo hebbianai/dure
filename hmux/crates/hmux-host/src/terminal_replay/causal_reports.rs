@@ -1,7 +1,20 @@
+use super::agent_runtime::SubmittedInput;
 use super::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeStateSource,
     AgentStateReportObservation, TerminalReplay, TerminalReplayError,
 };
+
+/// A controller submit that landed in a provider-reported turn, kept until
+/// the turn's own end or newer work is reported.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct SubmittedOverTurn {
+    /// The turn's identity, which the submit took from the reported
+    /// causality.
+    work_id: String,
+    /// The most any submit over the turn may have been, in the order of
+    /// `SubmittedInput`.
+    input: SubmittedInput,
+}
 
 impl TerminalReplay {
     pub(super) fn causal_report_matches(
@@ -36,7 +49,7 @@ impl TerminalReplay {
             return Ok(false);
         }
         if report.turn_completed {
-            return Ok(self.completion_ends_submitted_over_turn(report)
+            return Ok(self.submitted_over_completed_turn(report).is_some()
                 || self.report_causality.as_ref().is_some_and(|current| {
                     current.work_id.is_some() && current.work_id == incoming.work_id
                 }));
@@ -64,28 +77,52 @@ impl TerminalReplay {
             }))
     }
 
-    /// Whether a completion ends the turn a controller submit landed in. The
-    /// submit took that turn's identity so its completion cannot answer the
-    /// submitted input. The provider has still said the turn is over, and a
-    /// submit that started no turn (Enter answered a dialog, or the line
-    /// editor kept the text) is followed by no report that could say so.
-    pub(super) fn completion_ends_submitted_over_turn(
+    /// A submit starts a new work boundary even if its provider begin report
+    /// is lost. It takes the reported turn's identity, so an older
+    /// completion cannot acknowledge it, while the turn's own end can still
+    /// say it stopped. A later submit over the same turn only raises what
+    /// was submitted over it.
+    pub(super) fn remember_submit_over_turn(&mut self, submitted: SubmittedInput) {
+        if let Some(work_id) = self
+            .report_causality
+            .as_mut()
+            .and_then(|causality| causality.work_id.take())
+        {
+            self.submitted_over_turn = Some(SubmittedOverTurn {
+                work_id,
+                input: submitted,
+            });
+        } else if let Some(over) = self.submitted_over_turn.as_mut() {
+            over.input = over.input.max(submitted);
+        }
+    }
+
+    /// What a controller submit put into the turn `report` completes, if
+    /// one landed in it. That completion cannot acknowledge the submit. The
+    /// provider has still said the turn is over, and a submit that started
+    /// no turn (Enter answered a dialog, or the line editor kept the text)
+    /// is followed by no report that could say so. A prompt waits for a
+    /// turn of its own, so the completion counts no turn a waiter could
+    /// mistake for that prompt's; an answer to a dialog, such as the
+    /// person's approval, belongs to the turn it answered, which counts.
+    pub(super) fn submitted_over_completed_turn(
         &self,
         report: &AgentStateReportObservation,
-    ) -> bool {
-        report.turn_completed
-            && self.submitted_over_work_id.is_some()
+    ) -> Option<SubmittedInput> {
+        let over = self.submitted_over_turn.as_ref()?;
+        (report.turn_completed
             && report
                 .causality
                 .as_ref()
-                .is_some_and(|incoming| incoming.work_id == self.submitted_over_work_id)
+                .is_some_and(|incoming| incoming.work_id.as_ref() == Some(&over.work_id)))
+        .then_some(over.input)
     }
 
     pub(super) fn remember_report_causality(&mut self, report: &AgentStateReportObservation) {
         match &report.causality {
             Some(incoming) => {
                 let work_id = if report.projected_activity() == AgentRuntimeActivity::Working {
-                    self.submitted_over_work_id = None;
+                    self.submitted_over_turn = None;
                     incoming.work_id.clone()
                 } else {
                     self.report_causality
@@ -100,7 +137,7 @@ impl TerminalReplay {
             None => {
                 // An unsequenced update may represent new work. Preserve the
                 // watermark, but require a new identified begin before idle.
-                self.submitted_over_work_id = None;
+                self.submitted_over_turn = None;
                 if let Some(current) = self.report_causality.as_mut() {
                     current.work_id = None;
                 }

@@ -33,8 +33,12 @@ import {
 	remoteHmuxManagedBinding,
 } from "@/lib/terminal/terminalBinding";
 import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
-import { openAgentPanel, resolvePaneById } from "@/lib/workspace/dock";
+import { openRunAgentPanel, resolvePaneById } from "@/lib/workspace/dock";
 import { waitForDesktopDockview } from "@/lib/workspace/dock/dockRegistry";
+import type {
+	WorkerColumnAdmission,
+	WorkerPaneUnplaced,
+} from "@/lib/workspace/dock/workerColumnPlacement";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 import { spaceWindowAccepts } from "@/lib/workspace/window/windowLabel";
 import { useStore } from "@/store";
@@ -55,6 +59,14 @@ export interface ManagedRunPaneCommit {
 	readonly workspaceId: string;
 	readonly runtime: "hmux_managed_v1";
 	readonly outcome: "created" | "reused";
+}
+
+/** A presented Run that got no pane: its Agent is in the store, and the Run
+ * continues without a pane (#1304). */
+interface ManagedRunUnplaced {
+	readonly unplaced: WorkerPaneUnplaced["unplaced"];
+	readonly agentId: string;
+	readonly sessionId: string;
 }
 
 /** The Dockview commit already happened; only the bounded attachment
@@ -99,7 +111,8 @@ export interface CliManagedRunPresentationDependencies {
 		agent: Agent,
 		position?: PanelPosition,
 		preferredPanelId?: string,
-	): string | false;
+		admission?: WorkerColumnAdmission,
+	): string | WorkerPaneUnplaced | false;
 	waitForAttachment(identity: {
 		desktopId: string;
 		panelId: string;
@@ -235,7 +248,7 @@ const defaultDependencies: CliManagedRunPresentationDependencies = {
 	resolveReference: resolvePaneById,
 	requestSpaceMount: requestDesktopPrewarm,
 	waitForSpace: waitForDesktopDockview,
-	openAgent: openAgentPanel,
+	openAgent: openRunAgentPanel,
 	waitForAttachment: (identity) =>
 		waitForExactHmuxPaneAttachment(
 			{
@@ -292,13 +305,14 @@ function requireTargetSpaceWindow(
 }
 
 /** Prepare the presentation, then project the Agent and commit its pane once
- * the Run's turn among its lead's workers comes. */
+ * the Run's turn among its lead's workers comes, unless the request asked for
+ * a readable worker cell and its lead's column has none left. */
 async function commitManagedRunPane(
 	request: ManagedRunPanePresentationRequest,
 	dependencies: CliManagedRunPresentationDependencies,
 	initial: CliManagedRunPresentationState,
 	turn: RunPresentationTurn,
-): Promise<ManagedRunPaneCommit> {
+): Promise<ManagedRunPaneCommit | ManagedRunUnplaced> {
 	await dependencies.refreshRuntime?.(request);
 	const binding = await dependencies.inspectBinding(
 		request,
@@ -353,22 +367,30 @@ async function commitManagedRunPane(
 		binding,
 	);
 	dependencies.setState(() => projected.patch);
-	const panelId = dependencies.openAgent(
+	const opened = dependencies.openAgent(
 		request.spaceId,
 		projected.agent,
 		position,
 		preferredPanelId,
+		request.workerColumnFloor ? "readable" : "always",
 	);
-	if (!panelId) {
+	if (!opened) {
 		failCliManagedRunPresentation(
 			"client_space_changed",
 			`Space ${request.spaceId} changed before pane commit`,
 		);
 	}
+	if (typeof opened !== "string") {
+		return {
+			unplaced: opened.unplaced,
+			agentId: projected.agent.id,
+			sessionId: request.sessionId,
+		};
+	}
 	return {
 		spaceId: request.spaceId,
 		desktopId: request.spaceId,
-		panelId,
+		panelId: opened,
 		agentId: projected.agent.id,
 		sessionId: request.sessionId,
 		workspaceId: request.workspaceId,
@@ -386,11 +408,19 @@ async function performManagedRunPresentation(
 	requireTargetSpaceWindow(request, initial, dependencies.windowLabel());
 	if (!(await authorize())) return null;
 	const turn = enterRunPresentationOrder(request);
-	let pane: ManagedRunPaneCommit;
+	let pane: ManagedRunPaneCommit | ManagedRunUnplaced;
 	try {
 		pane = await commitManagedRunPane(request, dependencies, initial, turn);
 	} finally {
 		turn.leave();
+	}
+	if ("unplaced" in pane) {
+		// The answer `agent.run-background` gives, with why there is no pane.
+		return {
+			ok: true,
+			reason: pane.unplaced,
+			agent: { agentId: pane.agentId, sessionId: pane.sessionId },
+		};
 	}
 	try {
 		await dependencies.waitForAttachment({

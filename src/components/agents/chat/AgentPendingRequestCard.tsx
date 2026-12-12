@@ -14,7 +14,7 @@ import {
 } from "@/lib/agents/chat/agentPendingPresentation";
 import { opaqueJsonText } from "@/lib/agents/chat/chatFormat";
 import { Disclosure } from "@/components/ui/disclosure";
-import { t } from "@/lib/i18n";
+import { messageLang, t } from "@/lib/i18n";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
 import { cn } from "@/lib/utils";
 
@@ -114,7 +114,9 @@ function PendingQuestionForm({
 									{question.header}
 								</span>
 							)}
-							<span className="block">{question.question}</span>
+							<span lang={messageLang(question.question)} className="block">
+								{question.question}
+							</span>
 						</legend>
 						{question.options.length > 0 && (
 							<div className="space-y-1.5">
@@ -154,6 +156,7 @@ function PendingQuestionForm({
 											<span className="min-w-0">
 												<span
 													id={labelId}
+													lang={messageLang(option.label)}
 													className="block text-xs font-medium text-foreground"
 												>
 													{option.label}
@@ -161,6 +164,7 @@ function PendingQuestionForm({
 												{option.description && (
 													<span
 														id={descriptionId}
+														lang={messageLang(option.description)}
 														className="mt-0.5 block text-[11px] leading-4 text-muted-foreground"
 													>
 														{option.description}
@@ -303,7 +307,10 @@ export function AgentPendingRequestCard({
 					{!planApproval &&
 						pending.request.kind === "permission" &&
 						permission.description && (
-							<p className="mt-1 leading-4 text-muted-foreground">
+							<p
+								lang={messageLang(permission.description)}
+								className="mt-1 leading-4 text-muted-foreground"
+							>
 								{permission.description}
 							</p>
 						)}

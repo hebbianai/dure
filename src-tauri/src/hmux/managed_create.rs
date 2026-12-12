@@ -18,6 +18,8 @@ pub(crate) struct ManagedCreateLaunch {
     pub(crate) workspace_id: String,
     pub(crate) provider_id: String,
     pub(crate) conversation_id: Option<String>,
+    /// Dure moved that conversation to another account.
+    pub(crate) account_moved: bool,
     pub(crate) permission_mode: PermissionMode,
     pub(crate) credential_id: Option<String>,
     pub(crate) credential_generation: Option<u64>,

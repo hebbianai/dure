@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   accountProviders,
   agentAccount,
-	loginCmd,
 	providerLoginCmd,
 	providerCredentialCapability,
 	providerFreshManagedCmd,
@@ -326,7 +325,7 @@ describe("로컬 명령과 원격 디렉터리", () => {
 	});
 
 	it("Codex 계정 로그인은 overlay dir를 CODEX_HOME으로 지정한다", () => {
-		expect(loginCmd(work)).toBe(
+		expect(providerLoginCmd("codex", work)).toBe(
 			`env CODEX_HOME='${work.dir}' CODEX_SQLITE_HOME="$HOME/.codex" codex login`,
 		);
 	});

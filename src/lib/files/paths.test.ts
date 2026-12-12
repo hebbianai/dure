@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	foldersAbove,
 	normalizeSlashPath,
 	pathBasename,
 	pathParentName,
@@ -34,6 +35,22 @@ describe("trimTrailingSlash", () => {
 		expect(trimTrailingSlash("  /a/b/ ")).toBe("/a/b");
 		expect(trimTrailingSlash("/")).toBe("/");
 		expect(trimTrailingSlash("/a")).toBe("/a");
+	});
+});
+
+describe("foldersAbove", () => {
+	it.each([
+		["/repo/a/b", ["/repo/a", "/repo"]],
+		["/repo", []],
+		["/", []],
+		["/repo/back\\slash/b", ["/repo/back\\slash", "/repo"]],
+		["C:\\repo\\a\\b", ["C:\\repo\\a", "C:\\repo"]],
+		["C:\\repo", []],
+		["\\\\server\\share\\a\\b", ["\\\\server\\share\\a"]],
+		["\\\\?\\C:\\repo\\a", ["\\\\?\\C:\\repo"]],
+		["relative/a", []],
+	])("lists the folders of %s nearest first, without the root", (path, above) => {
+		expect(foldersAbove(path)).toEqual(above);
 	});
 });
 

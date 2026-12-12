@@ -16,6 +16,7 @@ use super::observer::{
     ObserverProviderConversationIdentity, ObserverWorkingDirectory,
 };
 use super::session::SessionSummary;
+use crate::structured_terminal_access::StructuredTerminalDelivery;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -187,10 +188,11 @@ fn encode_json(record: &impl Serialize) -> Result<Vec<u8>, String> {
 
 /// The records a new attachment replays before its live stream: the Host's
 /// agent identity, runtime state, working directory and conversation
-/// identity, then the surface's initial terminal-state records. The caller
-/// observes the conversation identity before it is encoded.
+/// identity, then the initial terminal-state records this delivery forwards.
+/// The caller observes the conversation identity before it is encoded.
 pub(crate) fn encode_initial_records(
     surface: &TerminalSurfaceAttachment,
+    delivery: StructuredTerminalDelivery,
     observe_conversation_identity: impl FnOnce(&ProviderConversationIdentityDescriptor),
 ) -> Result<VecDeque<Vec<u8>>, String> {
     let mut records = VecDeque::new();
@@ -213,7 +215,7 @@ pub(crate) fn encode_initial_records(
             identity: project_provider_conversation_identity(identity),
         })?);
     }
-    records.extend(surface.initial_delivery_records().iter().cloned());
+    records.extend(delivery.initial_terminal_records(surface).iter().cloned());
     Ok(records)
 }
 

@@ -1,10 +1,11 @@
+mod backups;
 mod migration;
+pub(crate) use backups::is_recoverable_backup;
+use backups::{UpgradeBackup, backup_path_to_text, prune_backups};
 use migration::migrate_schema;
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use dure_app::{CURRENT_STORE_SCHEMA_VERSION, DomainStoreErrorV1, StoreSchemaInfoV1};
 use sqlx::sqlite::{
@@ -17,7 +18,6 @@ use crate::schedule_schema::*;
 
 const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const MAX_CONNECTIONS: u32 = 4;
-static BACKUP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) const CREATE_METADATA: &str = r#"
 CREATE TABLE IF NOT EXISTS store_metadata (
@@ -2169,6 +2169,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_WORKFLOW_INTERACTIONS,
     CREATE_WORKFLOW_INTERACTION_EVENTS,
     CREATE_WORKFLOW_INTERACTION_DELIVERIES,
+    crate::orchestration::scope::ADD_DELIVERY_PARTICIPANT,
+    crate::orchestration::scope::ADD_DELIVERY_STATE,
+    crate::orchestration::scope::CREATE_UNACKNOWLEDGED_DELIVERIES,
     CREATE_WORKFLOW_INTERACTION_IDEMPOTENCY,
     CREATE_WORKFLOW_INTERACTION_ACKNOWLEDGEMENTS,
     CREATE_WORKFLOW_INTERACTION_CURSORS,
@@ -2185,6 +2188,11 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::workflow_graph::execution_schema::ACTIVE_INDEX,
     crate::work_claims::CREATE_CLAIMS,
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
+    crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES,
+    crate::agent_recovery_pin::CREATE_PINS,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
+    crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2234,6 +2242,9 @@ pub(crate) async fn open_database(
         pool.close().await;
         return Err(interrupted_migration_error(&marker));
     }
+    // At the current schema with no upgrade in progress, earlier backups are
+    // no longer recovery points.
+    prune_backups(&path);
     Ok((pool, path, metadata.schema_info))
 }
 
@@ -2308,6 +2319,7 @@ async fn inspect_existing_database(path: &Path) -> Result<Option<Metadata>, Doma
 
 async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), DomainStoreErrorV1> {
     let mut metadata = initialize_if_empty(pool).await?;
+    let mut backup = UpgradeBackup::new(path);
     loop {
         metadata.schema_info.validate_for_current_host()?;
         match metadata.schema_info.schema_version {
@@ -2320,7 +2332,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             1 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     1,
                     2,
@@ -2332,7 +2344,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             2 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     2,
                     3,
@@ -2344,7 +2356,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             3 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     3,
                     4,
@@ -2356,7 +2368,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             4 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     4,
                     5,
@@ -2371,7 +2383,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             5 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     5,
                     6,
@@ -2386,7 +2398,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             6 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     6,
                     7,
@@ -2403,7 +2415,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             7 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     7,
                     8,
@@ -2415,7 +2427,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             8 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     8,
                     9,
@@ -2431,7 +2443,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             9 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     9,
                     10,
@@ -2443,7 +2455,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             10 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     10,
                     11,
@@ -2460,7 +2472,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             11 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     11,
                     12,
@@ -2475,7 +2487,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             12 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     12,
                     13,
@@ -2492,7 +2504,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             13 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     13,
                     14,
@@ -2507,7 +2519,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             14 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     14,
                     15,
@@ -2524,7 +2536,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             15 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     15,
                     16,
@@ -2536,7 +2548,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             16 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     16,
                     17,
@@ -2548,7 +2560,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             17 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     17,
                     18,
@@ -2560,7 +2572,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             18 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     18,
                     19,
@@ -2577,7 +2589,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             19 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     19,
                     20,
@@ -2602,7 +2614,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 ]);
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     20,
                     21,
@@ -2614,7 +2626,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             21 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     21,
                     22,
@@ -2629,7 +2641,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             22 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     22,
                     23,
@@ -2652,7 +2664,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             23 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     23,
                     24,
@@ -2664,7 +2676,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             24 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     24,
                     25,
@@ -2676,7 +2688,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             25 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     25,
                     26,
@@ -2692,7 +2704,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             26 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     26,
                     27,
@@ -2707,7 +2719,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             27 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     27,
                     28,
@@ -2724,7 +2736,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             28 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     28,
                     29,
@@ -2749,7 +2761,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             29 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     29,
                     30,
@@ -2768,7 +2780,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             30 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     30,
                     31,
@@ -2780,7 +2792,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             31 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     31,
                     32,
@@ -2814,7 +2826,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 statements.push(BACKFILL_WORKFLOW_EFFECTIVE_LAUNCH_IDEMPOTENCY_KEY);
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     32,
                     33,
@@ -2853,7 +2865,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 }
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     33,
                     34,
@@ -2865,7 +2877,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             34 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     34,
                     35,
@@ -2901,7 +2913,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 statements.push(BACKFILL_WORKFLOW_EFFECTIVE_LAUNCH_IDEMPOTENCY_KEY);
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     35,
                     36,
@@ -2913,7 +2925,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             36 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     36,
                     37,
@@ -2925,7 +2937,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             37 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     37,
                     38,
@@ -2940,7 +2952,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             38 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     38,
                     39,
@@ -2952,7 +2964,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             39 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     39,
                     40,
@@ -2962,13 +2974,15 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             40 => {
-                migration::migrate_graph_schema(pool, path, metadata.migration).await?;
+                migration::migrate_graph_schema(pool, &mut backup, metadata.migration).await?;
             }
             41 => {
-                migration::migrate_checkout_binding_schema(pool, path, metadata.migration).await?;
+                migration::migrate_checkout_binding_schema(pool, &mut backup, metadata.migration)
+                    .await?;
             }
             42 => {
-                migration::migrate_browser_profile_schema(pool, path, metadata.migration).await?;
+                migration::migrate_browser_profile_schema(pool, &mut backup, metadata.migration)
+                    .await?;
             }
             43 => {
                 let statements = if table_column_exists(
@@ -2984,7 +2998,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 };
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     43,
                     44,
@@ -3008,7 +3022,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 }
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     44,
                     45,
@@ -3018,12 +3032,13 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             45 => {
-                migration::migrate_agent_checkout_schema(pool, path, metadata.migration).await?;
+                migration::migrate_agent_checkout_schema(pool, &mut backup, metadata.migration)
+                    .await?;
             }
             46 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     46,
                     47,
@@ -3038,7 +3053,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             47 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     47,
                     48,
@@ -3054,7 +3069,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             48 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     48,
                     49,
@@ -3069,7 +3084,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             49 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     49,
                     50,
@@ -3087,7 +3102,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             50 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     50,
                     51,
@@ -3112,7 +3127,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 };
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     51,
                     52,
@@ -3126,7 +3141,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 // Older readers reject those fields and cannot safely repair it.
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     52,
                     53,
@@ -3138,7 +3153,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             53 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     53,
                     54,
@@ -3150,7 +3165,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             54 => {
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     54,
                     55,
@@ -3171,7 +3186,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     };
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     55,
                     56,
@@ -3197,7 +3212,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 };
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     56,
                     57,
@@ -3212,7 +3227,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 // cannot read such a record, to refuse this store instead.
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     57,
                     58,
@@ -3227,7 +3242,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 // The history starts with every Session the journals name.
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     58,
                     59,
@@ -3245,7 +3260,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 // read such a sender, to refuse this store instead.
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     59,
                     60,
@@ -3260,12 +3275,92 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 // read such an answer, to refuse this store instead.
                 migrate_schema(
                     pool,
-                    path,
+                    &mut backup,
                     metadata.migration,
                     60,
                     61,
                     &[],
                     "migrate_v60_to_v61",
+                )
+                .await?;
+            }
+            61 => {
+                // A wake restores only its delivery's inbox. Each delivery's
+                // recipient and state become columns read from its JSON, and
+                // an index holds each recipient's unacknowledged deliveries.
+                let mut statements = Vec::new();
+                for (column, statement) in [
+                    (
+                        "participant",
+                        crate::orchestration::scope::ADD_DELIVERY_PARTICIPANT,
+                    ),
+                    (
+                        "delivery_state",
+                        crate::orchestration::scope::ADD_DELIVERY_STATE,
+                    ),
+                ] {
+                    if !table_column_exists(pool, "workflow_interaction_deliveries", column).await?
+                    {
+                        statements.push(statement);
+                    }
+                }
+                statements.push(crate::orchestration::scope::CREATE_UNACKNOWLEDGED_DELIVERIES);
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    61,
+                    62,
+                    &statements,
+                    "migrate_v61_to_v62",
+                )
+                .await?;
+            }
+            62 => {
+                // A person's choice of an Agent's manager is a backend fact,
+                // so it holds while the app is closed.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    62,
+                    63,
+                    &[crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES],
+                    "migrate_v62_to_v63",
+                )
+                .await?;
+            }
+            63 => {
+                // A person can keep an Agent on its account, and a recovery
+                // attempt records the logins it refused for their
+                // organization, which an older host cannot read.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    63,
+                    64,
+                    &[crate::agent_recovery_pin::CREATE_PINS],
+                    "migrate_v63_to_v64",
+                )
+                .await?;
+            }
+            64 => {
+                // The backend records the pull requests it observes for its
+                // Runs, and reads the Runs that changed through an index on
+                // when their receipts changed.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    64,
+                    65,
+                    &[
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
+                        crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
+                    ],
+                    "migrate_v64_to_v65",
                 )
                 .await?;
             }
@@ -3395,34 +3490,6 @@ fn migration_step_is_already_complete(metadata: &Metadata, to_version: u32) -> b
             .is_none_or(|marker| marker.from_version >= to_version)
 }
 
-async fn create_migration_backup(
-    pool: &SqlitePool,
-    path: &Path,
-    from_version: u32,
-    to_version: u32,
-) -> Result<PathBuf, DomainStoreErrorV1> {
-    let backup_path = available_backup_path(path, from_version, to_version)?;
-    let backup_text = backup_path_to_text(&backup_path)?;
-    let mut connection = pool
-        .acquire()
-        .await
-        .map_err(|error| map_sqlx("migration_backup", error))?;
-
-    sqlx::query("VACUUM INTO ?1")
-        .bind(backup_text)
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| map_sqlx("migration_backup", error))?;
-
-    if !is_recoverable_backup(&backup_path) {
-        return Err(storage(
-            "migration_backup_invalid",
-            "SQLite did not produce a non-empty backup file",
-        ));
-    }
-    Ok(backup_path)
-}
-
 async fn read_pool_metadata(pool: &SqlitePool) -> Result<Metadata, DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()
@@ -3546,7 +3613,7 @@ async fn table_column_exists(
     column_name: &str,
 ) -> Result<bool, DomainStoreErrorV1> {
     let count =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pragma_table_xinfo(?1) WHERE name = ?2")
             .bind(table_name)
             .bind(column_name)
             .fetch_one(pool)
@@ -3710,56 +3777,6 @@ fn validate_database_path(path: &Path) -> Result<(), DomainStoreErrorV1> {
         ));
     }
     Ok(())
-}
-
-fn available_backup_path(
-    database_path: &Path,
-    from_version: u32,
-    to_version: u32,
-) -> Result<PathBuf, DomainStoreErrorV1> {
-    let parent = database_path.parent().ok_or_else(|| {
-        storage(
-            "invalid_database_path",
-            "database path must have a parent directory",
-        )
-    })?;
-    let file_name = database_path
-        .file_name()
-        .ok_or_else(|| storage("invalid_database_path", "database path must name a file"))?;
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| storage("clock_before_epoch", error.to_string()))?
-        .as_millis();
-    let sequence = BACKUP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-
-    for attempt in 0..100_u32 {
-        let mut candidate_name = OsString::from(file_name);
-        candidate_name.push(format!(
-            ".schema-{from_version}-to-{to_version}.{timestamp}.{}.{sequence}.{attempt}.bak",
-            std::process::id(),
-        ));
-        let candidate = parent.join(candidate_name);
-        if !candidate.exists() {
-            return Ok(candidate);
-        }
-    }
-    Err(storage(
-        "backup_name_exhausted",
-        "could not allocate a unique migration backup name",
-    ))
-}
-
-fn backup_path_to_text(path: &Path) -> Result<&str, DomainStoreErrorV1> {
-    path.to_str().ok_or_else(|| {
-        storage(
-            "non_utf8_backup_path",
-            "SQLite migration backup path must be valid UTF-8",
-        )
-    })
-}
-
-pub(crate) fn is_recoverable_backup(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
 }
 
 fn validate_migration_marker(

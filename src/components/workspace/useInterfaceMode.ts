@@ -1,4 +1,5 @@
 import { basicFoldedSettingsPages } from "@/components/settings/settingsNav";
+import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import {
 	type InterfaceMode,
@@ -34,7 +35,9 @@ export function useBasicFoldedRailTabs(): ReadonlySet<string> {
 export function useEffectiveSidebarTab(): string {
 	const folded = useBasicFoldedRailTabs();
 	const tab = useWindowSidebarStore((state) => state.tab);
-	return folded.has(tab) ? "spaces" : tab;
+	// Channels shows only while the team space does (TeamSpaceRoot).
+	const channels = useChannelsTabShown();
+	return folded.has(tab) || (tab === "channels" && !channels) ? "spaces" : tab;
 }
 
 const NO_FOLDED_PAGES: ReadonlySet<import("@/components/settings/settingsNav").PageId> =

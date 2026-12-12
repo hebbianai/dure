@@ -1,0 +1,151 @@
+//! What the hub reaches outside itself, supplied by the process that hosts it.
+//!
+//! The hub answers a phone from facts about the machine it runs on: this
+//! box's Hmux sessions, the provider transcripts its agents write, and the
+//! remote boxes it reaches over SSH. Where those facts live, and with which
+//! roots, binaries and credentials, is the host's to say: the desktop app
+//! answers from its own environment (`desktop_host.rs`), and a host that
+//! runs without the app answers from its own validated configuration. So the
+//! hub asks through these seams, and is given the transcripts' locations
+//! (`dure_agent_transcripts::TranscriptLocations`); it never looks anything
+//! up itself.
+
+use super::catalog::HubCatalogEntry;
+use super::layout::{ChatAgent, RemoteHost, SidebarLayout};
+use super::seats::{SessionKey, UnplacedAgent};
+use hmux_client::transport::{FrameWriter, TransportInterrupt};
+use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
+use std::io::Read;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// This box's stable id in a phone's lists, whichever process hosts the hub.
+///
+/// 호스트 이름이 아니다 — 사람은 컴퓨터 이름을 바꾸고, 그때마다 폰의 목록에서
+/// 세션이 통째로 다른 상자로 옮겨 간 것처럼 보이면 안 된다. 보여주는 이름만
+/// 호스트 이름을 따른다. A phone keeps its routes and its remembered layout under
+/// this id, so every host of one identity names its box the same.
+pub const THIS_BOX_ID: &str = "this-laptop";
+
+/// 폰의 목록에 이 컴퓨터가 어떤 이름으로 보일지.
+#[must_use]
+pub fn this_box_label() -> String {
+    #[cfg(unix)]
+    {
+        if let Ok(output) = std::process::Command::new("hostname").arg("-s").output() {
+            let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Ok(name) = std::env::var("COMPUTERNAME") {
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    "This computer".to_string()
+}
+
+/// The profile this computer's own backend is known by, to the app and the CLI.
+/// A chat agent on another is reached over SSH.
+pub const LOCAL_PROFILE: &str = "local";
+
+/// This box's Hmux sessions and processes.
+pub trait LocalBox: Send + Sync {
+    /// The catalog one of this box's sessions is looked up in.
+    fn catalog(&self) -> Result<LocalSessionCatalog, ClientError>;
+
+    /// Every session on this box with its live state, within `budget`.
+    fn census(&self, budget: Duration) -> Result<Vec<SessionDescriptor>, String>;
+
+    /// When process `process_id` started, on the wall clock provider records
+    /// use. Unknown when this box cannot tell.
+    fn process_started_unix_ms(&self, process_id: u32) -> Option<u64>;
+}
+
+/// The chat-owned agents this box lists (#562).
+///
+/// They are not Hmux sessions, so no census finds them: whoever keeps the
+/// agents names them. A phone reads and drives only an agent listed here.
+pub trait ChatAgents: Send + Sync {
+    /// Every chat-owned agent a phone may open, beside the sessions `layout`
+    /// places, within `within`.
+    fn list(&self, layout: &SidebarLayout, within: Duration) -> ListedChats;
+
+    /// The agent with this id, within `within`: a listed one, or one that is
+    /// listed only while this host reaches it. An error is an agent that could
+    /// not be read, never one that is not there.
+    fn find(&self, agent_id: &str, within: Duration) -> Result<Option<ChatAgent>, String>;
+}
+
+/// The chat-owned agents that could be read, and why some could not be.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListedChats {
+    pub agents: Vec<ChatAgent>,
+    pub unread: Option<String>,
+}
+
+/// This box's running agents that no screen placed (#1246).
+///
+/// The screen seats every agent it knows. A host that outlives the screen
+/// also knows agents the screen never saw, such as one started while the app
+/// was closed: it names them here, and the hub seats them (`seats.rs`).
+pub trait UnplacedAgents: Send + Sync {
+    /// The agents among `sessions`, this box's running sessions that no seat
+    /// names, and `chats`, the chat-owned agents no seat names, within
+    /// `within`. A session that is no agent's current one is left out.
+    fn find(
+        &self,
+        sessions: &[SessionKey],
+        chats: &[ChatAgent],
+        within: Duration,
+    ) -> Vec<UnplacedAgent>;
+}
+
+/// A host whose screen seats every agent it knows: the desktop app.
+pub struct NoUnplacedAgents;
+
+impl UnplacedAgents for NoUnplacedAgents {
+    fn find(&self, _: &[SessionKey], _: &[ChatAgent], _: Duration) -> Vec<UnplacedAgent> {
+        Vec::new()
+    }
+}
+
+/// The remote boxes this hub's host reaches, with the credentials they were
+/// added with. The hub never sees those: it is given rows and open streams.
+pub trait RemoteBoxes: Send + Sync {
+    /// One remote box's sessions within `within`, as the rows a phone reads.
+    /// The layout places them afterwards.
+    fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<Vec<HubCatalogEntry>, String>;
+
+    /// Open one remote box's `hmux mobile-gateway`.
+    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String>;
+}
+
+/// An open `hmux mobile-gateway` on a remote box, whatever carries it.
+pub struct RemoteGateway {
+    /// The gateway's frames, as the bytes it sent.
+    pub reader: Box<dyn Read + Send>,
+    /// Takes the phone's frames, each one whole.
+    pub writer: Box<dyn FrameWriter>,
+    /// Ends the stream, also for a reader that is waiting on it.
+    pub interrupt: Arc<dyn TransportInterrupt>,
+}
+
+#[cfg(test)]
+#[path = "remote_box_tests.rs"]
+pub(crate) mod remote_box_tests;
+
+#[cfg(test)]
+mod tests {
+    /// 호스트 이름을 읽지 못해도 이름이 비지 않아야 한다 — 폰의 목록에서 이름
+    /// 없는 상자는 세션이 어디 있는지 말해 주지 못한다.
+    #[test]
+    fn this_box_always_has_a_name() {
+        assert!(!super::this_box_label().is_empty());
+    }
+}

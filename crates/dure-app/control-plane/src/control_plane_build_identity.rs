@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
-use dure_app::MAX_BACKEND_CAPABILITIES_V1;
+use dure_app::MAX_ADVERTISED_BACKEND_CAPABILITIES_V1;
 use serde::Deserialize;
 
 const SOURCE: &str = include_str!("../../../../cli/lib/control-plane-build-identity.json");
@@ -96,7 +96,7 @@ fn parse(source: &str) -> Result<BuildIdentityManifest, String> {
         || !safe_token(&manifest.identity.api_version)
         || !safe_token(&manifest.identity.kind)
         || capabilities.is_empty()
-        || capabilities.len() > MAX_BACKEND_CAPABILITIES_V1
+        || capabilities.len() > MAX_ADVERTISED_BACKEND_CAPABILITIES_V1
         || capabilities
             .iter()
             .any(|capability| !safe_token(capability))
@@ -137,6 +137,22 @@ mod tests {
         assert_eq!(manifest.schema_version, 1);
         assert_ne!(manifest.current_build_id, manifest.previous_build_id);
         assert!(!manifest.identity.capabilities.is_empty());
+    }
+
+    #[test]
+    fn a_manifest_lists_no_more_than_the_advertised_limit() {
+        let mut manifest: serde_json::Value = serde_json::from_str(SOURCE).unwrap();
+        let listing = |count: usize| {
+            (0..count)
+                .map(|index| format!("capability.{index}"))
+                .collect::<Vec<_>>()
+        };
+        manifest["identity"]["capabilities"] =
+            serde_json::json!(listing(MAX_ADVERTISED_BACKEND_CAPABILITIES_V1));
+        assert!(parse(&manifest.to_string()).is_ok());
+        manifest["identity"]["capabilities"] =
+            serde_json::json!(listing(MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 + 1));
+        assert!(parse(&manifest.to_string()).is_err());
     }
 
     #[test]

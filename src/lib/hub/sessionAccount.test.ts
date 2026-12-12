@@ -6,6 +6,7 @@ import type {
 } from "@/lib/ipc";
 import type { AccountProfile, Agent } from "@/types";
 import {
+	type SessionAccountReadings,
 	sessionAccountChoices,
 	sessionAccountSummary,
 	sessionAccountSwitchable,
@@ -120,9 +121,28 @@ describe("sessionAccountSummary", () => {
 	});
 });
 
+const unread: SessionAccountReadings = {
+	usage: null,
+	nowSec: 0,
+	agentRan: null,
+};
+
+const ranOn = (referenceId: string) => ({
+	schemaVersion: 1 as const,
+	providerId: "claude",
+	referenceId,
+	credentialGeneration: `generation-${referenceId}`,
+});
+
 describe("sessionAccountChoices", () => {
 	it("lists the default and the provider's pool with the selector's usage", () => {
-		expect(sessionAccountChoices(agent(), accounts, report, nowSec)).toEqual([
+		expect(
+			sessionAccountChoices(agent(), accounts, {
+				...unread,
+				usage: report,
+				nowSec,
+			}),
+		).toEqual([
 			{ accountId: null, current: false, pending: false },
 			{
 				accountId: "acct-work",
@@ -173,12 +193,11 @@ describe("sessionAccountChoices", () => {
 				window("seven_day_lantern", "other", 7, null),
 			],
 		};
-		const spare = sessionAccountChoices(
-			agent(),
-			accounts,
-			{ ...report, claudeAccountSnapshots: [check] },
+		const spare = sessionAccountChoices(agent(), accounts, {
+			...unread,
+			usage: { ...report, claudeAccountSnapshots: [check] },
 			nowSec,
-		)[2];
+		})[2];
 		expect(spare).toEqual({
 			accountId: "acct-spare",
 			label: "Spare",
@@ -197,9 +216,38 @@ describe("sessionAccountChoices", () => {
 		});
 	});
 
+	/** Whether an Agent ran is the hosting backend's fact about a registered
+	 * account. The default account has no registered ID, so it is never
+	 * marked, and an account the backend never registered ran none there. */
+	it("marks each registered account with whether its backend ran an Agent on it", () => {
+		const choices = sessionAccountChoices(agent(), accounts, {
+			...unread,
+			agentRan: [ranOn("acct-work")],
+		});
+		expect(choices[0]).not.toHaveProperty("agentRan");
+		expect(choices[1]).toMatchObject({
+			accountId: "acct-work",
+			agentRan: true,
+		});
+		expect(choices[2]).toMatchObject({
+			accountId: "acct-spare",
+			agentRan: false,
+		});
+	});
+
+	it("marks no account when the backend does not say", () => {
+		for (const choice of sessionAccountChoices(agent(), accounts, unread)) {
+			expect(choice).not.toHaveProperty("agentRan");
+		}
+	});
+
 	it("never sends a profile directory", () => {
 		const wire = JSON.stringify(
-			sessionAccountChoices(agent(), accounts, report, nowSec),
+			sessionAccountChoices(agent(), accounts, {
+				...unread,
+				usage: report,
+				nowSec,
+			}),
 		);
 		expect(wire).not.toContain("/profiles/");
 	});

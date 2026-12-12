@@ -12,6 +12,7 @@ import {
 } from "@/components/scm/LowDiskSpaceNotice";
 import { useOnboardingPending } from "@/components/panels/useOnboardingPanelState";
 import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import {
   claimPaneToasts,
@@ -75,6 +76,21 @@ export function BriefToasts({
               failure
                 ? { label: t("common.close"), onClick: () => dismissToast(toast.id) }
                 : undefined
+            }
+            action={
+              toast.action && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  className="pointer-events-auto"
+                  onClick={() => {
+                    dismissToast(toast.id);
+                    toast.action?.run();
+                  }}
+                >
+                  {toast.action.label}
+                </Button>
+              )
             }
             className={cn(
               // 24rem, the update card's width: at 35rem a centred toast

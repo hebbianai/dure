@@ -1,6 +1,7 @@
 export const sessionsEnglishTranslations: Record<string, string> = {
 	"sessions.recent.empty": "No agent sessions yet",
-	"sessions.duplicates.notice": "This conversation ID is also saved for: {names}. Review the linked Agents before changing this pane.",
+	"sessions.duplicates.notice": "This conversation is also running in {names}.",
+	"sessions.duplicates.runningIn": "Also running in {names}",
 	"sessions.duplicates.review": "Review conversations",
 	"sessions.duplicates.repairEffect": "Choose an exact conversation, or start a new one in this pane. Either action replaces this pane’s current session; saved conversation history is kept.",
 	"sessions.actions.copyConversationId": "Copy conversation ID",

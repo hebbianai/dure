@@ -44,6 +44,14 @@ vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/agents/nextUpNavigation")>()),
 	revealAgent: navigation.revealAgent,
 }));
+// The backend that runs the agents confirms every move.
+const managerBackend = vi.hoisted(() => ({
+	choose: vi.fn(async () => undefined),
+}));
+vi.mock("@/lib/ipc/dureAgentManager", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureAgentManager")>()),
+	chooseAgentManager: managerBackend.choose,
+}));
 
 import { WorkMain } from "@/components/work/WorkMain";
 import { WorkPane } from "@/components/work/WorkPane";
@@ -135,6 +143,7 @@ beforeEach(() => {
 	useWorkViewStore.setState({ ...WORK_VIEW_DEFAULT, picks: NO_ROW_PICKS });
 	useWindowSidebarStore.getState().setTab("work");
 	navigation.revealAgent.mockReset();
+	managerBackend.choose.mockClear();
 	useAgentRests.setState(useAgentRests.getInitialState());
 	stopRestWatch = installAgentRestWatch();
 });
@@ -471,6 +480,11 @@ describe("picking agents to move together", () => {
 		unsubscribe();
 
 		expect(updates).toHaveBeenCalledTimes(1);
+		expect(managerBackend.choose).toHaveBeenCalledExactlyOnceWith(
+			"local",
+			["a1", "a3"],
+			{ agentId: "coordinator" },
+		);
 		expect(managerChoiceOf("a1")).toEqual({ agentId: "coordinator" });
 		expect(managerChoiceOf("a3")).toEqual({ agentId: "coordinator" });
 		expect(managerChoiceOf("a2")).toBeUndefined();

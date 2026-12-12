@@ -8,6 +8,7 @@ mod agent_bootstrap;
 mod agent_dispatch_stop;
 mod agent_goal;
 mod agent_integration;
+mod agent_manager_choice;
 mod agent_plugin_cli;
 mod agent_plugin_cli_invocation;
 mod agent_plugin_cli_plan;
@@ -52,6 +53,7 @@ mod provider_execution;
 mod provider_launch_defaults;
 mod provider_recovery;
 mod provider_runtime_integration;
+mod pull_request;
 mod registry;
 mod runtime_adapter_registry;
 mod schedule;
@@ -61,7 +63,7 @@ mod workflow;
 
 pub use agent_bootstrap::{
     AgentBootstrapV1, agent_bootstrap_project_id, agent_bootstrap_runtime_workspace,
-    agent_bootstrap_workspace_id,
+    agent_bootstrap_workspace_id, is_agent_bootstrap_project,
 };
 pub use agent_dispatch_stop::*;
 pub use agent_goal::*;
@@ -72,6 +74,7 @@ pub use agent_integration::{
     AgentIntegrationUninstallActionV2, AgentIntegrationUninstallPlanV2,
     plan_agent_integration_install, plan_agent_integration_uninstall,
 };
+pub use agent_manager_choice::*;
 pub use agent_plugin_cli::{
     AgentNativePluginCliCapabilityV2, AgentNativePluginCliCommandV2, AgentNativePluginCliOutputV2,
     AgentNativePluginCliPlanRequestV2, AgentNativePluginCliPlanV2, AgentNativePluginCliProbeV2,
@@ -112,8 +115,8 @@ pub use agent_spawn::{
     AgentSpawnStartupGateKindV1, AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1,
     AgentSpawnWorkspaceLeaseV1, AgentSpawnWorktreePolicyV1,
     create_agent_spawn_plan_from_defaults_v1, create_agent_spawn_plan_v1,
-    fold_agent_spawn_journal_v1, sanitize_worktree_segment, structured_prompt_identity,
-    validate_agent_spawn_plan_intent_v1, worktree_directory_name,
+    fold_agent_spawn_journal_v1, structured_prompt_identity, validate_agent_spawn_plan_intent_v1,
+    worktree_directory_name,
 };
 pub use agent_timeline::*;
 pub use backend_observation::is_durable_agent_observation;
@@ -166,7 +169,8 @@ pub use dure_app_protocol::{
     GitCheckoutRemovalReceiptV1, GitCheckoutRemovalRequestV1, GitCheckoutUseActionV1,
     GitCheckoutUseClaimV1, GitCheckoutUseOutcomeV1, GitCheckoutUsePhaseV1,
     GitCheckoutUsePhysicalRemovalRequestV1, GitCheckoutUseReceiptV1, GitCheckoutUseRequestV1,
-    GitCheckoutUseRevisionV1, MAX_BACKEND_CAPABILITIES_V1, MAX_GIT_CHECKOUT_USE_ACTIVE_CLAIMS_V1,
+    GitCheckoutUseRevisionV1, MAX_ACCEPTED_BACKEND_CAPABILITIES_V1,
+    MAX_ADVERTISED_BACKEND_CAPABILITIES_V1, MAX_GIT_CHECKOUT_USE_ACTIVE_CLAIMS_V1,
     MAX_GIT_CHECKOUT_USE_PATH_BYTES_V1, MAX_GIT_CHECKOUT_USE_REVISION_V1,
 };
 pub use issue_tracker::{
@@ -331,6 +335,7 @@ pub use provider_runtime_integration::{
     ProviderRuntimeIntegrationContractErrorV1, ProviderRuntimeIntegrationV1,
     ProviderRuntimeIntegrationsV1, codex_lifecycle_hook_arguments_v1,
 };
+pub use pull_request::*;
 pub use registry::{
     ExtensionImplementation, ExtensionProbeContextV1, ExtensionProbeOutcomeV1, ExtensionRegistry,
     RegistrationOutcomeV1,

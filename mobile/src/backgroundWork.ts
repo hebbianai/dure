@@ -1,9 +1,21 @@
+import {
+  type BackgroundWorkStatus,
+  type BackgroundWorkTimes,
+  backgroundWorkHiddenCount,
+  backgroundWorkShown,
+  backgroundWorkStanding,
+  backgroundWorkTally,
+  formatBackgroundWorkElapsed,
+} from "@/lib/agents/backgroundWorkRows";
 import { t } from "./i18n";
+import { relativeTime } from "./relativeTime";
 
 /**
- * The computer's answer to `AgentBackgroundWorkV1`: the agent's running
- * subagents, workflows, shells and monitors, decided on the computer from the
- * provider's records behind the Host's facts. The phone only renders it.
+ * The computer's answer to `AgentBackgroundWorkV1`: the agent's subagents,
+ * workflows, shells and monitors, decided on the computer from the
+ * provider's records behind the Host's facts. The phone only renders it,
+ * by the rule the desktop's Work detail shows it with
+ * (`@/lib/agents/backgroundWorkRows`).
  */
 export interface BackgroundWorkItem {
   id: string;
@@ -12,14 +24,19 @@ export interface BackgroundWorkItem {
   /** The model-written description; never a command. */
   label?: string;
   started_unix_ms: number;
-  steps?: { done: number; total: number };
-  tokens?: number;
+  /** When a running item last wrote to its own records. */
+  last_activity_unix_ms?: number;
+  /** How and when an ended item ended; `outcome` may be one a newer computer names. */
+  end?: { outcome: string; ended_unix_ms: number };
 }
 
 export interface BackgroundWorkAnswer {
   hub_conversation_version: number;
   outcome: "listed" | "refused";
+  /** What runs. */
   items?: BackgroundWorkItem[];
+  /** What ended since the earliest of it started; absent from an older computer. */
+  ended?: BackgroundWorkItem[];
   counts?: {
     subagents: number;
     workflows: number;
@@ -31,15 +48,21 @@ export interface BackgroundWorkAnswer {
   detail?: string;
 }
 
-export interface BackgroundWorkRow {
-  id: string;
-  kind: string;
+/** One piece of the work as a row says it. */
+interface BackgroundWorkRow {
+  key: string;
+  status: BackgroundWorkStatus;
   label: string;
-  /** 0..1 when the provider recorded steps; no bar otherwise. */
-  progress: number | null;
-  steps: string | null;
-  elapsed: string;
-  tokens: string | null;
+  kind: string;
+  /** Where it stands, with when it ended or last did something, or how long it has run. */
+  when: string;
+}
+
+/** The folded line, its rows, and how many running items the answer did not carry. */
+export interface BackgroundWorkView {
+  summary: string;
+  rows: BackgroundWorkRow[];
+  hidden: number;
 }
 
 const KIND_COPY: Record<string, string> = {
@@ -49,81 +72,78 @@ const KIND_COPY: Record<string, string> = {
   monitor: "chat.backgroundWork.kind.monitor",
 };
 
-function counts(answer: BackgroundWorkAnswer) {
-  const zero = { subagents: 0, workflows: 0, shells: 0, monitors: 0 };
-  return answer.outcome === "listed" ? { ...zero, ...answer.counts } : zero;
-}
+/** The words for a row's time, by where it stands. */
+const WHEN_COPY: Readonly<Record<BackgroundWorkStatus, string>> = {
+  running: "chat.backgroundWork.activeAgo",
+  completed: "chat.backgroundWork.doneAgo",
+  failed: "chat.backgroundWork.failedAgo",
+  stopped: "chat.backgroundWork.stoppedAgo",
+};
 
-/** The collapsed line, or null when nothing runs and the line is hidden. */
-export function backgroundWorkSummary(
-  answer: BackgroundWorkAnswer,
-): string | null {
-  const { subagents, workflows, shells, monitors } = counts(answer);
-  const parts: string[] = [];
-  if (subagents + workflows > 0) {
-    parts.push(t("chat.backgroundWork.running", { n: subagents + workflows }));
-  }
-  if (shells > 0) {
-    parts.push(
-      shells === 1
-        ? t("chat.backgroundWork.shells.one")
-        : t("chat.backgroundWork.shells.other", { n: shells }),
-    );
-  }
-  if (monitors > 0) {
-    parts.push(
-      monitors === 1
-        ? t("chat.backgroundWork.monitors.one")
-        : t("chat.backgroundWork.monitors.other", { n: monitors }),
-    );
-  }
-  return parts.length > 0 ? parts.join(" · ") : null;
-}
+/** The words the folded line counts each state with. */
+const SUMMARY_COPY: Readonly<Record<BackgroundWorkStatus, string>> = {
+  running: "chat.backgroundWork.running",
+  failed: "chat.backgroundWork.failed",
+  stopped: "chat.backgroundWork.stopped",
+  completed: "chat.backgroundWork.done",
+};
 
-export function backgroundWorkRows(
+type EndOutcome = NonNullable<BackgroundWorkTimes["end"]>["outcome"];
+const OUTCOMES: ReadonlySet<string> = new Set<EndOutcome>(["completed", "failed", "stopped"]);
+const isOutcome = (outcome: string): outcome is EndOutcome => OUTCOMES.has(outcome);
+
+/** The work as the chat shows it, or null when nothing runs, the computer
+ * refused, or it listed nothing. */
+export function backgroundWorkView(
   answer: BackgroundWorkAnswer,
   nowMs: number,
-): BackgroundWorkRow[] {
-  if (answer.outcome !== "listed") return [];
-  return (answer.items ?? []).map((item) => {
-    const steps = item.steps && item.steps.total > 0 ? item.steps : null;
-    return {
-      id: item.id,
-      kind: item.kind,
-      label:
-        item.label ||
-        t(KIND_COPY[item.kind] ?? "chat.backgroundWork.kind.other"),
-      progress: steps ? Math.min(1, steps.done / steps.total) : null,
-      steps: steps ? `${steps.done}/${steps.total}` : null,
-      elapsed: formatElapsed(nowMs - item.started_unix_ms),
-      tokens: item.tokens == null ? null : formatTokens(item.tokens),
-    };
+): BackgroundWorkView | null {
+  if (answer.outcome !== "listed") return null;
+  const items = answer.items ?? [];
+  const shown = backgroundWorkShown({ items, ended: answer.ended ?? [] });
+  const rows = shown.flatMap((item) => {
+    const times = itemTimes(item);
+    return times ? [row(item, times, nowMs)] : [];
   });
+  if (rows.length === 0) return null;
+  const counts = { subagents: 0, workflows: 0, shells: 0, monitors: 0, ...answer.counts };
+  return {
+    summary: backgroundWorkTally(
+      counts,
+      rows.map((each) => each.status),
+    )
+      .map(({ status, n }) => t(SUMMARY_COPY[status], { n }))
+      .join(" · "),
+    rows,
+    hidden: backgroundWorkHiddenCount(counts, items.length),
+  };
 }
 
-/** Items a truncated list counted but did not carry. */
-export function backgroundWorkHiddenCount(
-  answer: BackgroundWorkAnswer,
-): number {
-  const { subagents, workflows, shells, monitors } = counts(answer);
-  return Math.max(
-    0,
-    subagents + workflows + shells + monitors - (answer.items?.length ?? 0),
-  );
+/** The shared rule's view of one item, or null for an ended item whose
+ * outcome a newer computer named and this phone cannot. */
+function itemTimes(item: BackgroundWorkItem): BackgroundWorkTimes | null {
+  const times = {
+    startedUnixMs: item.started_unix_ms,
+    lastActivityUnixMs: item.last_activity_unix_ms,
+  };
+  if (!item.end) return times;
+  const { outcome, ended_unix_ms } = item.end;
+  return isOutcome(outcome) ? { ...times, end: { outcome, endedUnixMs: ended_unix_ms } } : null;
 }
 
-function formatElapsed(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours}h${String(minutes % 60).padStart(2, "0")}m`;
-}
-
-function formatTokens(tokens: number): string {
-  if (tokens >= 1_000_000)
-    return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
-  return String(tokens);
+function row(item: BackgroundWorkItem, times: BackgroundWorkTimes, nowMs: number): BackgroundWorkRow {
+  const kind = t(KIND_COPY[item.kind] ?? "chat.backgroundWork.kind.other");
+  const { status, atUnixMs } = backgroundWorkStanding(times);
+  return {
+    key: `${item.kind}:${item.id}`,
+    status,
+    label: item.label || kind,
+    kind,
+    when:
+      atUnixMs === undefined
+        ? t("chat.backgroundWork.runningFor", {
+            elapsed: formatBackgroundWorkElapsed(nowMs - item.started_unix_ms),
+          })
+        : t(WHEN_COPY[status], { age: relativeTime(atUnixMs, nowMs) }),
+  };
 }

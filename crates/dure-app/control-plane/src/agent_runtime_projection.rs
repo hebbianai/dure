@@ -4,6 +4,7 @@ use dure_app::{
     AgentRuntimeCloseStore, AgentRuntimeLaunchSelectionV1, AgentRuntimeSelectionV1,
     AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStore, AgentTimelineStore, DomainStore,
 };
+use dure_app_sqlite::SqliteDomainStore;
 use serde::Serialize;
 
 use crate::ServiceState;
@@ -123,20 +124,25 @@ pub(super) async fn read_locked(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<AgentRuntimeObservedV1, String> {
-    let close = state
-        .store
+    read_from(&state.store, agent_id).await
+}
+
+/// [`read_locked`], for a reader that holds the store alone.
+pub(super) async fn read_from(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+) -> Result<AgentRuntimeObservedV1, String> {
+    let close = store
         .effective_agent_runtime_close(agent_id)
         .await
         .map_err(|_| "agent_runtime_observation_store_failed".to_string())?;
-    let transition = state
-        .store
+    let transition = store
         .active_agent_runtime_transition(agent_id)
         .await
         .map_err(|_| "agent_runtime_observation_store_failed".to_string())?;
     match (close, transition) {
         (Some(close), Some(transition)) => {
-            if !state
-                .store
+            if !store
                 .agent_runtime_transition_follows_close(
                     &transition.intent.operation_id,
                     &close.intent.operation_id,
@@ -144,14 +150,14 @@ pub(super) async fn read_locked(
                 .await
                 .map_err(|_| "agent_runtime_observation_store_failed".to_string())?
             {
-                return closed(state, close).await;
+                return closed(store, close).await;
             }
             return Ok(AgentRuntimeObservedV1::Transitioning {
                 transition: Box::new(transition),
                 source_close: Some(Box::new(close)),
             });
         }
-        (Some(close), _) => return closed(state, close).await,
+        (Some(close), _) => return closed(store, close).await,
         (None, Some(transition)) => {
             return Ok(AgentRuntimeObservedV1::Transitioning {
                 transition: Box::new(transition),
@@ -160,8 +166,7 @@ pub(super) async fn read_locked(
         }
         (None, None) => {}
     }
-    let Some(selection) = state
-        .store
+    let Some(selection) = store
         .agent_runtime_selection(agent_id)
         .await
         .map_err(|_| "agent_runtime_observation_store_failed".to_string())?
@@ -170,8 +175,7 @@ pub(super) async fn read_locked(
     };
     let authority = match selection.interaction_profile {
         dure_app::AgentInteractionProfileV1::NativeCli => {
-            let authority = state
-                .store
+            let authority = store
                 .agent_checkpoint_binding_authority(agent_id)
                 .await
                 .map_err(|_| "agent_runtime_observation_store_failed".to_string())?
@@ -179,8 +183,7 @@ pub(super) async fn read_locked(
             AgentRuntimeBindingAuthorityV1::NativeCli { authority }
         }
         dure_app::AgentInteractionProfileV1::StructuredProtocol => {
-            let binding = state
-                .store
+            let binding = store
                 .agent_interaction_for_agent(agent_id)
                 .await
                 .map_err(|_| "agent_runtime_observation_store_failed".to_string())?
@@ -198,11 +201,10 @@ pub(super) async fn read_locked(
 }
 
 async fn closed(
-    state: &ServiceState,
+    store: &SqliteDomainStore,
     close: AgentRuntimeCloseRecordV1,
 ) -> Result<AgentRuntimeObservedV1, String> {
-    let owner = state
-        .store
+    let owner = store
         .agent_runtime_close_owner(&close.intent.operation_id)
         .await
         .map_err(|_| "agent_runtime_observation_store_failed".to_string())?;

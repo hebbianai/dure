@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
-import { beginManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
+import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
 import { useStore } from "@/store";
 import { managedRehostAgentFixture } from "@/test/managedRehostFixtures";
 
@@ -31,7 +31,7 @@ vi.mock("@/lib/sessions/managed/managedAgentFreshStart", () => ({
 	startFreshManagedAgentPane: mocks.fresh,
 }));
 
-import { ManagedAgentRecoveryBar } from "./ManagedAgentRecoveryBar";
+import { AgentExitedSessionSurface } from "@/components/agents/AgentExitedSessionSurface";
 
 const source = managedRehostAgentFixture(0);
 const peer = {
@@ -47,16 +47,15 @@ function Harness() {
 		state.agents.find((item) => item.id === source.id),
 	);
 	return (
-		<ManagedAgentRecoveryBar
+		<AgentExitedSessionSurface
 			agentId={source.id}
 			panelId={`agent:${source.id}`}
-			binding={
-				agent?.runtimeBinding?.runtime === "hmux_managed_v1" &&
-				agent.runtimeBinding.source === "local"
-					? agent.runtimeBinding
-					: undefined
-			}
-			onAvailabilityChange={availability}
+			binding={agent?.runtimeBinding}
+			activity="working"
+			authoritativeExit={false}
+			resuming={false}
+			structuredAttachRecoveryVisible={false}
+			onRecoveryAvailabilityChange={availability}
 		/>
 	);
 }
@@ -78,42 +77,67 @@ beforeEach(() => {
 afterEach(cleanup);
 
 function review() {
-	fireEvent.click(
-		screen.getByRole("button", { name: t("sessions.duplicates.review") }),
-	);
+	act(() => requestManagedRecovery(`agent:${source.id}`));
 }
 
+const notice = () =>
+	screen.queryByText(t("sessions.duplicates.notice", { names: peer.name }));
+
 describe("duplicate conversation registration review", () => {
-	it("does not offer alias repair during an already-owned credential transition", () => {
-		const finish = beginManagedCredentialSwitchTransition(source.id);
-		try {
-			render(<Harness />);
-			expect(
-				screen.queryByRole("button", { name: t("sessions.duplicates.review") }),
-			).toBeNull();
+	it.each(["waiting", "exited", undefined] as const)(
+		"never covers a live pane for an Agent that saved its conversation and is %s",
+		async (peerActivity) => {
+			useStore.setState({
+				agentActivity: {
+					[source.id]: "working",
+					...(peerActivity ? { [peer.id]: peerActivity } : {}),
+				},
+			});
+			const { container } = render(<Harness />);
+			await act(async () => {});
+			expect(container.textContent).toBe("");
+			expect(availability).toHaveBeenLastCalledWith(false, false);
 			expect(mocks.list).not.toHaveBeenCalled();
-		} finally {
-			act(finish);
-		}
+			expect(useStore.getState().agents).toEqual([source, peer]);
+		},
+	);
+
+	it("warns an exited pane about a running peer only", async () => {
+		useStore.setState({
+			agentActivity: { [source.id]: "exited", [peer.id]: "waiting" },
+		});
+		render(<Harness />);
+		expect(notice()).toBeTruthy();
+		const resumeExact = () =>
+			screen.getByRole("button", {
+				name: t("sessions.recovery.resumeExactConversation"),
+			});
+		// The saved conversation would be refused, so nothing is preselected.
+		await screen.findByRole("combobox");
+		expect(resumeExact().hasAttribute("disabled")).toBe(true);
+		await act(async () =>
+			useStore.setState({
+				agentActivity: { [source.id]: "exited", [peer.id]: "exited" },
+			}),
+		);
+		expect(notice()).toBeNull();
+		expect(resumeExact().hasAttribute("disabled")).toBe(false);
 	});
 
-	it("shows linked records on a working pane without scanning, mutation or dead-input state", async () => {
-		render(<Harness />);
-		expect(
-			screen.getByText(t("sessions.duplicates.notice", { names: peer.name })),
-		).toBeTruthy();
-		expect(
-			screen.getByRole("button", { name: t("sessions.duplicates.review") }),
-		).toBeTruthy();
+	it("gives the live pane back when a person cancels the review", async () => {
+		const { container } = render(<Harness />);
+		review();
+		expect(notice()).toBeTruthy();
+		expect(screen.getByText(t("sessions.duplicates.repairEffect"))).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
 		await act(async () => {});
-		expect(mocks.list).not.toHaveBeenCalled();
+		expect(container.textContent).toBe("");
+		expect(availability).toHaveBeenLastCalledWith(false, false);
 		expect(mocks.resume).not.toHaveBeenCalled();
 		expect(mocks.fresh).not.toHaveBeenCalled();
-		expect(availability).toHaveBeenLastCalledWith(true, false);
-		expect(useStore.getState().agents).toEqual([source, peer]);
 	});
 
-	it("requires review and an exact choice, then clears the notice after this registration changes", async () => {
+	it("resumes only the conversation a person chose, then leaves the pane", async () => {
 		render(<Harness />);
 		review();
 		const picker = await screen.findByRole("combobox");
@@ -134,17 +158,21 @@ describe("duplicate conversation registration review", () => {
 		);
 		await act(async () =>
 			useStore.setState({
-				agents: [{ ...source, conversationId: "child-conversation" }, peer],
+				agents: [
+					{
+						...managedRehostAgentFixture(2),
+						conversationId: "child-conversation",
+					},
+					peer,
+				],
 			}),
 		);
-		expect(
-			screen.queryByText(t("sessions.duplicates.notice", { names: peer.name })),
-		).toBeNull();
+		expect(notice()).toBeNull();
 		expect(availability).toHaveBeenLastCalledWith(false, false);
 		expect(useStore.getState().agents[1]).toBe(peer);
 	});
 
-	it("keeps a failed explicit fresh repair actionable without altering either registration", async () => {
+	it("keeps a failed fresh start actionable without altering either registration", async () => {
 		mocks.fresh.mockRejectedValue(new Error("exact source unavailable"));
 		render(<Harness />);
 		review();
@@ -171,7 +199,7 @@ describe("duplicate conversation registration review", () => {
 				finishHistory = resolve;
 			}),
 		);
-		render(<Harness />);
+		const { container } = render(<Harness />);
 		review();
 		await waitFor(() => expect(mocks.list).toHaveBeenCalledOnce());
 		await act(async () =>
@@ -188,39 +216,8 @@ describe("duplicate conversation registration review", () => {
 		await act(async () =>
 			finishHistory([{ id: "stale-choice", title: "Old history", mtime: 1 }]),
 		);
-		expect(screen.queryByRole("combobox")).toBeNull();
-		expect(screen.queryByText("Old history")).toBeNull();
-		expect(
-			screen.getByRole("button", { name: t("sessions.duplicates.review") }),
-		).toBeTruthy();
+		expect(container.textContent).toBe("");
 		expect(mocks.resume).not.toHaveBeenCalled();
 		expect(mocks.fresh).not.toHaveBeenCalled();
-	});
-
-	it("removes the notice when an explicit fresh replacement clears only this saved reference", async () => {
-		mocks.fresh.mockImplementation(async () => {
-			useStore.setState({
-				agents: [
-					{ ...managedRehostAgentFixture(2), conversationId: undefined },
-					peer,
-				],
-			});
-		});
-		render(<Harness />);
-		review();
-		await screen.findByRole("combobox");
-		fireEvent.click(
-			screen.getByRole("button", { name: t("common.newConversation") }),
-		);
-		await waitFor(() =>
-			expect(
-				screen.queryByText(
-					t("sessions.duplicates.notice", { names: peer.name }),
-				),
-			).toBeNull(),
-		);
-		expect(mocks.fresh).toHaveBeenCalledOnce();
-		expect(useStore.getState().agents[1]).toBe(peer);
-		expect(useStore.getState().agentActivity[source.id]).toBe("working");
 	});
 });

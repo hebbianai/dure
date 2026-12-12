@@ -181,15 +181,16 @@ fn target_edges() -> BTreeSet<LocalEdge> {
         // document, so the phone keeps one reader for it. The crate is taken
         // without its TLS feature.
         parent_edge("hmux-cli", "dure-hub-protocol"),
+        // The rules the desktop hub answers a phone's Chat by, over the Host's
+        // descriptors, so a server answers the same questions the same way.
+        parent_edge("hmux-cli", "dure-hub-conversation"),
         // The lean provider transcript reader (serde/std only), shared with
         // the desktop so a server reads conversations by the same rules.
         parent_edge("hmux-cli", "dure-provider-transcript"),
-        // The git read shapes (numstat, commit log, revision guard), serde/std
-        // only, shared with the desktop so a repository reads the same on both.
+        // The git and `gh` read shapes (numstat, commit log, revision and
+        // branch guards, the review read), serde/serde_json/std only, shared
+        // with the desktop so a repository reads the same on both.
         parent_edge("hmux-cli", "dure-source-control"),
-        // The gateway's `gh` read runs under the same leaf OS service that
-        // bounds its git reads. A platform dependency, not app direction.
-        parent_edge("hmux-cli", "hebbian-bounded-process"),
         edge("hmux-client", "hmux-session-protocol"),
         edge("hmux-client", "hmux-local-platform"),
         // Session-file routing reuses leaf OS services behind local-runtime.

@@ -8,9 +8,9 @@
 //! had failed.
 //!
 //! So this records the choice, not the state. It is written when somebody turns
-//! the hub on and erased when they turn it off — which is the whole reason it
-//! can be replayed without asking again: replaying it opens nothing the person
-//! did not already open.
+//! the hub on, by pairing a phone, which is the whole reason it can be replayed
+//! without asking again: replaying it opens nothing the person did not already
+//! open.
 //!
 //! The relay endpoint rides along for the same reason. A hub that comes back
 //! without its relay registration is reachable on the desk and nowhere else,
@@ -91,30 +91,6 @@ pub(crate) fn remember_relay(root: &Path, endpoint: &str) -> std::io::Result<()>
     )
 }
 
-/// The person turned the hub off. Forget all of it — the relay cannot outlive
-/// the hub it depends on.
-pub(crate) fn forget(root: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path(root)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-/// The person turned the relay off and left the hub on.
-pub(crate) fn forget_relay(root: &Path) -> std::io::Result<()> {
-    let Some(record) = load(root) else {
-        return Ok(());
-    };
-    write(
-        root,
-        &Autostart {
-            relay_endpoint: None,
-            ..record
-        },
-    )
-}
-
 fn write(root: &Path, record: &Autostart) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(record)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
@@ -165,44 +141,6 @@ mod tests {
                 relay_endpoint: None,
             })
         );
-    }
-
-    /// 켠 것을 기억하는 것이지 켜져 있던 것을 기억하는 게 아니다 — 사람이 끄면
-    /// 그 선택도 그대로 남아야 한다.
-    #[test]
-    fn turning_it_off_is_remembered_as_off() {
-        let root = tempfile::tempdir().unwrap();
-        remember_hub(root.path(), "100.64.0.1").unwrap();
-
-        forget(root.path()).unwrap();
-
-        assert_eq!(load(root.path()), None);
-    }
-
-    /// 릴레이는 허브 위에서만 산다. 허브를 끄면 릴레이 기억도 같이 없어져야
-    /// 하고, 그러지 않으면 다음 부팅이 "허브 없이 릴레이만" 을 시도한다.
-    #[test]
-    fn forgetting_the_hub_forgets_its_relay() {
-        let root = tempfile::tempdir().unwrap();
-        remember_hub(root.path(), "100.64.0.1").unwrap();
-        remember_relay(root.path(), "relay.example:8787").unwrap();
-
-        forget(root.path()).unwrap();
-
-        assert_eq!(load(root.path()), None);
-    }
-
-    #[test]
-    fn the_relay_can_be_turned_off_without_the_hub() {
-        let root = tempfile::tempdir().unwrap();
-        remember_hub(root.path(), "100.64.0.1").unwrap();
-        remember_relay(root.path(), "relay.example:8787").unwrap();
-
-        forget_relay(root.path()).unwrap();
-
-        let record = load(root.path()).expect("허브는 켜진 채로 남는다");
-        assert_eq!(record.address, "100.64.0.1");
-        assert_eq!(record.relay_endpoint, None);
     }
 
     /// 허브 없이 릴레이만 기억되는 상태는 만들 수 없다.

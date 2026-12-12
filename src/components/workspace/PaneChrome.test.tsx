@@ -339,7 +339,6 @@ beforeEach(() => {
     sessionTitle: {},
     sessionCwd: {},
     sessionAgent: {},
-    sessionAgentPin: {},
     sessionAgentRuntimeState: {},
     projects: [],
   });
@@ -1575,7 +1574,7 @@ describe("PaneChrome", () => {
     const sessionId = "standalone-codex";
     useStore.setState({
       projects: [localProject("project-1", "repo", "/repo")],
-      sessionAgentPin: { [sessionId]: "codex" },
+      sessionAgent: { [sessionId]: "codex" },
       sessionAgentRuntimeState: { [sessionId]: terminalRuntime("waiting") },
       sessionCwd: { [sessionId]: "/repo/.worktrees/agent-a" },
     });
@@ -1593,7 +1592,7 @@ describe("PaneChrome", () => {
     const sessionId = "managed-shell-codex";
     useStore.setState({
       projects: [localProject("project-1", "repo", "/repo")],
-      sessionAgentPin: { [sessionId]: "codex" },
+      sessionAgent: { [sessionId]: "codex" },
       sessionAgentRuntimeState: { [sessionId]: terminalRuntime("waiting") },
       sessionCwd: { [sessionId]: "/repo" },
     });
@@ -1613,7 +1612,7 @@ describe("PaneChrome", () => {
     const sessionId = "remote-codex";
     useStore.setState({
       projects: [localProject("project-1", "repo", "/repo")],
-      sessionAgentPin: { [sessionId]: "codex" },
+      sessionAgent: { [sessionId]: "codex" },
       sessionAgentRuntimeState: { [sessionId]: terminalRuntime("waiting") },
       sessionCwd: { [sessionId]: "/repo" },
     });
@@ -1631,7 +1630,7 @@ describe("PaneChrome", () => {
     const sessionId = "standalone-working";
     useStore.setState({
       projects: [localProject("project-1", "repo", "/repo")],
-      sessionAgentPin: { [sessionId]: "codex" },
+      sessionAgent: { [sessionId]: "codex" },
       sessionAgentRuntimeState: { [sessionId]: terminalRuntime("working") },
       sessionCwd: { [sessionId]: "/repo" },
     });

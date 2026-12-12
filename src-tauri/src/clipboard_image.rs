@@ -80,12 +80,54 @@ fn encode_png(data: &objc2_foundation::NSData) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use objc2::rc::Retained;
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG};
     use objc2_foundation::{NSData, NSString, NSURL};
 
+    /// An empty pasteboard that no other test can reach.
+    ///
+    /// `pasteboardWithUniqueName` names its pasteboard after the current Mach
+    /// tick, so tests that start together can be handed the same one and read
+    /// each other's writes. A name from the process id and a counter belongs to
+    /// one test of one running process; one left by an earlier process with the
+    /// same id is cleared on creation. Dropping it removes it from the
+    /// pasteboard server, also after a failed assertion.
+    struct TestPasteboard(Retained<NSPasteboard>);
+
+    impl TestPasteboard {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let name = format!(
+                "io.hebbian.ade.tests.clipboard-image.{}.{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            let pasteboard = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
+            pasteboard.clearContents();
+            Self(pasteboard)
+        }
+    }
+
+    impl std::ops::Deref for TestPasteboard {
+        type Target = NSPasteboard;
+
+        fn deref(&self) -> &NSPasteboard {
+            &self.0
+        }
+    }
+
+    impl Drop for TestPasteboard {
+        fn drop(&mut self) {
+            // SAFETY: `releaseGlobally` takes no arguments and returns nothing;
+            // the pasteboard is not used after it.
+            let () = unsafe { objc2::msg_send![&*self.0, releaseGlobally] };
+        }
+    }
+
     #[test]
     fn finder_file_pixels_win_over_the_file_icon() {
-        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        let pasteboard = TestPasteboard::new();
         let icon = NSData::with_bytes(include_bytes!("../icons/Square30x30Logo.png"));
         let directory = tempfile::tempdir().unwrap();
         let image_path = directory.path().join("image with spaces.png");
@@ -106,12 +148,11 @@ mod tests {
             actual == std::fs::read(image_path).unwrap(),
             "file pixels must win over its icon"
         );
-        pasteboard.clearContents();
     }
 
     #[test]
     fn ordinary_image_clipboard_keeps_original_png_bytes() {
-        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        let pasteboard = TestPasteboard::new();
         let image = include_bytes!("../icons/Square142x142Logo.png");
         assert!(
             pasteboard.setData_forType(Some(&NSData::with_bytes(image)), unsafe {
@@ -119,18 +160,16 @@ mod tests {
             })
         );
         assert_eq!(image_from_pasteboard(&pasteboard).unwrap(), image);
-        pasteboard.clearContents();
     }
 
     #[test]
     fn file_url_cannot_trigger_a_network_image_read() {
-        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        let pasteboard = TestPasteboard::new();
         assert!(pasteboard.setString_forType(
             &NSString::from_str("https://example.invalid/image.png"),
             unsafe { NSPasteboardTypeFileURL },
         ));
         assert!(image_from_pasteboard(&pasteboard).is_none());
-        pasteboard.clearContents();
     }
 
     #[test]
@@ -138,7 +177,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("text.txt");
         std::fs::write(&path, b"not an image").unwrap();
-        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        let pasteboard = TestPasteboard::new();
         let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str().unwrap()));
         assert!(
             pasteboard.setString_forType(&url.absoluteString().unwrap(), unsafe {
@@ -152,7 +191,6 @@ mod tests {
             unsafe { NSPasteboardTypePNG }
         ));
         assert!(image_from_pasteboard(&pasteboard).is_none());
-        pasteboard.clearContents();
     }
 
     #[test]
@@ -173,7 +211,7 @@ mod tests {
             )
         }
         .unwrap();
-        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        let pasteboard = TestPasteboard::new();
         assert!(pasteboard.setData_forType(Some(&tiff), unsafe { NSPasteboardTypeTIFF }));
         let clipboard_png = image_from_pasteboard(&pasteboard).unwrap();
         assert!(clipboard_png.starts_with(b"\x89PNG\r\n\x1a\n"));
@@ -200,7 +238,6 @@ mod tests {
             unsafe { NSPasteboardTypePNG }
         ));
         assert!(image_from_pasteboard(&pasteboard).unwrap() == clipboard_png);
-        pasteboard.clearContents();
     }
 
     #[test]
@@ -236,10 +273,9 @@ mod tests {
             .iter()
             .map(|item| ProtocolObject::from_ref(&**item))
             .collect();
-        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        let pasteboard = TestPasteboard::new();
         assert!(pasteboard.writeObjects(&NSArray::from_slice(&objects)));
         assert!(image_from_pasteboard(&pasteboard).as_deref() == Some(contents[1]));
-        pasteboard.clearContents();
     }
 
     #[test]
@@ -253,14 +289,13 @@ mod tests {
             "file://remote.invalid",
             1,
         );
-        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        let pasteboard = TestPasteboard::new();
         assert!(
             pasteboard.setString_forType(&NSString::from_str(&remote), unsafe {
                 NSPasteboardTypeFileURL
             })
         );
         assert!(image_from_pasteboard(&pasteboard).is_none());
-        pasteboard.clearContents();
     }
 
     #[test]
@@ -273,7 +308,7 @@ mod tests {
             .unwrap();
         file.set_len(crate::files::MAX_FILE_BYTES + 1).unwrap();
         let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str().unwrap()));
-        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        let pasteboard = TestPasteboard::new();
         assert!(
             pasteboard.setString_forType(&url.absoluteString().unwrap(), unsafe {
                 NSPasteboardTypeFileURL
@@ -288,6 +323,5 @@ mod tests {
             "file reader must reject oversized bytes"
         );
         assert!(image_from_pasteboard(&pasteboard).is_none());
-        pasteboard.clearContents();
     }
 }

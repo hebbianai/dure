@@ -4,7 +4,6 @@
 //! resulting argv. Keeping the reviewed provider spellings here prevents
 //! spawn, recovery, and rehost paths from silently drifting apart.
 
-pub mod claude_continuation;
 pub mod cli_channel;
 pub mod managed_environment;
 
@@ -827,13 +826,41 @@ pub fn native_provider_launch_settings(
         .collect()
 }
 
-/// Set a launch selection's settings over the settings document a host
-/// publishes for the launch. A selection's key replaces the same top-level key.
+/// The settings that let a provider continue a conversation Dure moved to
+/// another account. Claude Code records the account a conversation began on
+/// and, on every later launch under another login, first asks who continues
+/// it. Dure's move already answered that, and nobody may be there to answer
+/// again. Claude ignores this variable for a conversation of an organization
+/// that keeps history for a limited time, and refuses to open it.
+pub fn native_provider_moved_account_settings(
+    provider_id: &ProviderIdV1,
+) -> serde_json::Map<String, serde_json::Value> {
+    match provider_id.as_str() {
+        "claude" => serde_json::Map::from_iter([(
+            "env".to_string(),
+            serde_json::json!({ "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" }),
+        )]),
+        _ => serde_json::Map::new(),
+    }
+}
+
+/// Set a launch's settings over the settings document a host publishes for
+/// the launch. A key replaces the same top-level key, except that an object
+/// such as `env` keeps the document's other entries.
 pub fn merge_native_provider_launch_settings(
     document: &mut serde_json::Map<String, serde_json::Value>,
     settings: serde_json::Map<String, serde_json::Value>,
 ) {
-    document.extend(settings);
+    for (key, value) in settings {
+        match (document.get_mut(&key), value) {
+            (Some(serde_json::Value::Object(existing)), serde_json::Value::Object(added)) => {
+                existing.extend(added);
+            }
+            (_, value) => {
+                document.insert(key, value);
+            }
+        }
+    }
 }
 
 /// Render provider-native runtime integration arguments beside the native
@@ -1188,6 +1215,26 @@ mod tests {
             serde_json::Value::Object(document),
             serde_json::json!({"hooks": {"Stop": []}, "ultracode": true})
         );
+    }
+
+    #[test]
+    fn moved_account_settings_join_the_environment_the_document_already_sets() {
+        let mut document = serde_json::json!({"hooks": {}, "env": {"KEPT": "1"}})
+            .as_object()
+            .unwrap()
+            .clone();
+        merge_native_provider_launch_settings(
+            &mut document,
+            native_provider_moved_account_settings(&provider("claude")),
+        );
+        assert_eq!(
+            serde_json::Value::Object(document),
+            serde_json::json!({
+                "hooks": {},
+                "env": { "KEPT": "1", "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" },
+            })
+        );
+        assert!(native_provider_moved_account_settings(&provider("codex")).is_empty());
     }
 
     #[test]

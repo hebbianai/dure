@@ -1,10 +1,14 @@
 //! Concurrent successor readers share one admission-fenced journal snapshot.
 //! The snapshot is a read transaction: its shared file lock fences legacy and
 //! current writers until the last admitted reader exits. Between transactions
-//! the reader registry keeps only the records the last transaction decoded and
-//! the record files it decoded them from, never the lock. Every transaction
-//! still scans and validates the whole journal under its own lock; it reuses
-//! those records only when it finds exactly the same record files.
+//! the reader registry keeps only the records the last transaction decoded,
+//! the record files it decoded them from and the journal directory as it found
+//! it, never the lock. Under its own lock every transaction checks the
+//! directory first: when it is exactly as the last transaction found it, no
+//! entry was published, replaced or removed since, and the transaction reuses
+//! those records without scanning. Otherwise it scans and validates the whole
+//! journal, and reuses the records only when it finds exactly the same record
+//! files.
 
 use super::*;
 use std::collections::BTreeMap;
@@ -20,6 +24,17 @@ mod tests;
 /// hide a same-size rewrite inside one timestamp tick, so decoded records are
 /// never reused past this age.
 const DECODED_RECORDS_MAX_AGE: Duration = Duration::from_secs(30);
+
+/// An unchanged, settled journal directory proves no entry changed, so its
+/// records are reused for much longer. The bound still caps how long a
+/// filesystem or clock that breaks that proof (a clock stepped back, a remote
+/// filesystem whose clock lags) could hide a change.
+const STAMPED_RECORDS_MAX_AGE: Duration = Duration::from_secs(5 * 60);
+
+/// The coarsest modification-time step of a local filesystem (FAT keeps two
+/// seconds). A directory last modified at least this long before an
+/// observation began cannot change afterwards and keep that modification time.
+const DIRECTORY_TIMESTAMP_GRANULARITY: Duration = Duration::from_secs(2);
 
 /// Managed rehost records keyed by their exact source.
 type SourceRecords = BTreeMap<(String, String), Vec<RecoveryRecord>>;
@@ -50,20 +65,63 @@ fn record_files(entries: &[JournalEntry]) -> Vec<RecordFile> {
     files
 }
 
-/// Records one transaction decoded, and the record files it read them from.
+/// The journal directory as one transaction found it. Publishing, replacing or
+/// removing any journal entry changes the directory's modification time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DirectoryStamp {
+    identity: PrivateFileIdentity,
+    modified: SystemTime,
+}
+
+impl DirectoryStamp {
+    /// `None` while the directory changed too recently for a later change to
+    /// be sure to show a new modification time.
+    fn observe(directory: &Path) -> Result<Option<Self>, String> {
+        let began = SystemTime::now();
+        let observed =
+            private_storage::directory_metadata(directory).map_err(private_directory_error)?;
+        let modified = observed.metadata.modified().map_err(|_| {
+            "hmux_recovery_journal_invalid: directory timestamp is unreadable".to_string()
+        })?;
+        let settled = began
+            .duration_since(modified)
+            .is_ok_and(|age| age >= DIRECTORY_TIMESTAMP_GRANULARITY);
+        Ok(settled.then_some(Self {
+            identity: observed.identity,
+            modified,
+        }))
+    }
+}
+
+/// Records one transaction decoded, the record files it read them from, and
+/// the directory as the last transaction that confirmed them found it.
 struct DecodedRecords {
     files: Vec<RecordFile>,
     records: Arc<SourceRecords>,
     observed_at: Instant,
+    directory: Option<DirectoryStamp>,
 }
 
 impl DecodedRecords {
-    fn fresh(&self) -> bool {
-        self.observed_at.elapsed() < DECODED_RECORDS_MAX_AGE
+    fn younger_than(&self, age: Duration) -> bool {
+        self.observed_at.elapsed() < age
+    }
+
+    /// Whether a later transaction may still reuse these records at all.
+    fn reusable(&self) -> bool {
+        self.younger_than(if self.directory.is_some() {
+            STAMPED_RECORDS_MAX_AGE
+        } else {
+            DECODED_RECORDS_MAX_AGE
+        })
     }
 
     fn reusable_for(&self, files: &[RecordFile]) -> bool {
-        self.fresh() && self.files == files
+        self.younger_than(DECODED_RECORDS_MAX_AGE) && self.files == files
+    }
+
+    fn unchanged_directory(&self, directory: Option<DirectoryStamp>) -> bool {
+        self.directory.is_some() && self.directory == directory && self.reusable()
     }
 }
 
@@ -78,7 +136,10 @@ struct DirectoryReaders {
 impl DirectoryReaders {
     fn retained(&self) -> bool {
         self.flight.strong_count() > 0
-            || self.decoded.as_ref().is_some_and(|decoded| decoded.fresh())
+            || self
+                .decoded
+                .as_ref()
+                .is_some_and(|decoded| decoded.reusable())
     }
 }
 
@@ -128,32 +189,50 @@ impl Snapshot {
         FileExt::lock_shared(&file)
             .map_err(|_| "hmux_recovery_journal_failed: read admission lock failed".to_string())?;
         let admission = RecoveryLock { file };
-        let observed_at = Instant::now();
-        let entries = scan_journal(directory, false)?;
-        let files = record_files(&entries);
-        let previous = readers()?
-            .get(directory)
-            .and_then(|readers| readers.decoded.clone());
-        if let Some(previous) = previous.filter(|previous| previous.reusable_for(&files)) {
-            return Ok(Self {
-                records: Arc::clone(&previous.records),
-                _admission: admission,
-            });
-        }
-        let records = Arc::new(decode_source_records(&entries)?);
-        readers()?
-            .entry(directory.to_path_buf())
-            .or_default()
-            .decoded = Some(Arc::new(DecodedRecords {
-            files,
-            records: Arc::clone(&records),
-            observed_at,
-        }));
         Ok(Self {
-            records,
+            records: current_records(directory)?,
             _admission: admission,
         })
     }
+}
+
+/// The journal's managed rehost records, read under the caller's shared
+/// admission lock. The directory is stamped before the scan, so any change
+/// the scan might miss leaves a different stamp for the next transaction.
+fn current_records(directory: &Path) -> Result<Arc<SourceRecords>, String> {
+    let observed_at = Instant::now();
+    let stamp = DirectoryStamp::observe(directory)?;
+    let previous = readers()?
+        .get(directory)
+        .and_then(|readers| readers.decoded.clone());
+    if let Some(previous) = previous
+        .as_ref()
+        .filter(|previous| previous.unchanged_directory(stamp))
+    {
+        return Ok(Arc::clone(&previous.records));
+    }
+    let entries = scan_journal(directory, false)?;
+    let files = record_files(&entries);
+    let decoded = match previous.filter(|previous| previous.reusable_for(&files)) {
+        Some(previous) => DecodedRecords {
+            files,
+            records: Arc::clone(&previous.records),
+            observed_at: previous.observed_at,
+            directory: stamp,
+        },
+        None => DecodedRecords {
+            records: Arc::new(decode_source_records(&entries)?),
+            files,
+            observed_at,
+            directory: stamp,
+        },
+    };
+    let records = Arc::clone(&decoded.records);
+    readers()?
+        .entry(directory.to_path_buf())
+        .or_default()
+        .decoded = Some(Arc::new(decoded));
+    Ok(records)
 }
 
 struct ReadFlight {

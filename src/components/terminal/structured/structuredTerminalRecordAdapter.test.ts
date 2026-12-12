@@ -706,7 +706,12 @@ describe("structured terminal record carrier", () => {
 		]);
 	});
 
-	it("carries working directory projections in the ordered pull stream", async () => {
+	it.each([
+		["/Users/dev/project", "process_inspection", "/Users/dev/project"],
+		// Linux names a process's removed folder this way (proc_pid_cwd(5)).
+		["/home/dev/task (deleted)", "process_inspection", "/home/dev/task"],
+		["/home/dev/task (deleted)", "launch_fallback", "/home/dev/task (deleted)"],
+	])("carries the working directory %s (%s) in the ordered pull stream", async (reported, source, path) => {
 		mocks.attachLocal.mockImplementation(
 			(request: { onRecord(record: ArrayBuffer): void }) => {
 				const workingDirectory = new TextEncoder().encode(
@@ -715,8 +720,8 @@ describe("structured terminal record carrier", () => {
 						workingDirectory: {
 							terminalEpoch: "terminal-1",
 							observedThroughOutputSeq: "1",
-							path: "/Users/dev/project",
-							source: "process_inspection",
+							path: reported,
+							source,
 						},
 					}),
 				);
@@ -737,10 +742,7 @@ describe("structured terminal record carrier", () => {
 				kind: "adapter",
 				record: {
 					kind: "working_directory",
-					workingDirectory: {
-						path: "/Users/dev/project",
-						source: "process_inspection",
-					},
+					workingDirectory: { path, source },
 				},
 			},
 		]);

@@ -11,6 +11,7 @@ import {
 	type ChatTimelineContent,
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
+import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
 import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { ChatToolBurst } from "@/components/agents/chat/ChatToolBurst";
@@ -19,6 +20,11 @@ import { CodeBlock } from "@/components/common/CodeBlock";
 import { EmptyHint } from "@/components/common/StatusBlocks";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { Button } from "@/components/ui/button";
+import {
+	ChatTurnFailureActions,
+	recoveryMoveText,
+	useChatRecoveryMove,
+} from "@/components/agents/chat/ChatTurnFailureActions";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
@@ -51,16 +57,20 @@ import {
 	opaqueJsonText,
 } from "@/lib/agents/chat/chatFormat";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
-import { presentUserMessage } from "@/lib/agents/chat/messageImages";
+import { readMessageImage } from "@/lib/agents/chat/messageImageReads";
+import {
+	type PresentedMessageImage,
+	presentUserMessage,
+} from "@/lib/agents/chat/messageImages";
 import {
 	type PlanStepState,
 	presentPlan,
 } from "@/lib/agents/chat/planPresentation";
 import {
 	parseTurnFailureReason,
-	TURN_FAILURE_REASON_COPY,
+	presentTurnFailure,
 } from "@/lib/agents/chat/turnFailureReason";
-import { t } from "@/lib/i18n";
+import { messageLang, t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { waitingPrompts } from "../../../../cli/lib/contracts/agent-prompt-take-up.mjs";
 
@@ -90,6 +100,9 @@ function DureSendCaption({
 	);
 }
 
+const readAgentMessageImage = (image: PresentedMessageImage) =>
+	readMessageImage(image.source);
+
 /** How a person's message sits: in a filled bubble, an outlined one while it
  * is queued, or, when it is only pictures, bare at the bubble's edge: a fill
  * around a picture adds nothing. An earlier message is quieter until the
@@ -116,8 +129,8 @@ const QUIET_WORDS =
 
 /** A person's message. A queued one is the same shape, quieter, and says it
  * waits for the agent to take it up. The images it holds show as thumbnails
- * above its text (`presentUserMessage`); the typed text keeps its exact
- * whitespace. */
+ * above its text, and the other files it references as chips under them
+ * (`presentUserMessage`); the typed text keeps its exact whitespace. */
 function UserBubble({
 	markdown,
 	images,
@@ -138,7 +151,10 @@ function UserBubble({
 	}, [markdown, images]);
 	const frame = queued
 		? "queued"
-		: !sent && !message.text && message.images.length > 0
+		: !sent &&
+				!message.text &&
+				message.files.length === 0 &&
+				message.images.length > 0
 			? "pictures"
 			: "sent";
 	const { shape, fill, quietFill } = USER_BUBBLE_FRAME[frame];
@@ -156,16 +172,28 @@ function UserBubble({
 				</span>
 			)}
 			{sent && <DureSendCaption header={sent} className={words} />}
-			{message.images.length > 0 ? (
+			{message.images.length > 0 || message.files.length > 0 ? (
 				<span className="flex flex-col gap-1.5">
-					<ChatMessageImages
-						images={message.images}
-						align={frame === "pictures" ? "end" : "start"}
-					/>
-					{message.text && <span className={words}>{message.text}</span>}
+					{message.images.length > 0 && (
+						<ChatMessageImages
+							images={message.images}
+							read={readAgentMessageImage}
+							align={frame === "pictures" ? "end" : "start"}
+						/>
+					)}
+					{message.files.length > 0 && (
+						<ChatMessageFiles files={message.files} align="start" />
+					)}
+					{message.text && (
+						<span lang={messageLang(message.text)} className={words}>
+							{message.text}
+						</span>
+					)}
 				</span>
 			) : (
-				<span className={words}>{message.text}</span>
+				<span lang={messageLang(message.text)} className={words}>
+					{message.text}
+				</span>
 			)}
 		</article>
 	);
@@ -347,7 +375,11 @@ function TimelineRow({
 					<summary className="cursor-pointer select-none">
 						{t("agents.chat.goal.continuing")}
 					</summary>
-					<p data-selectable className="mt-1 whitespace-pre-wrap break-words">
+					<p
+						data-selectable
+						lang={messageLang(body.objective)}
+						className="mt-1 whitespace-pre-wrap break-words"
+					>
 						{body.objective}
 					</p>
 				</ChatDisclosure>
@@ -370,7 +402,10 @@ function TimelineRow({
 						)}
 					</p>
 					{answer.permission && (
-						<p data-selectable>
+						<p
+							data-selectable
+							lang={messageLang(answer.permission.description ?? "")}
+						>
 							{[
 								answer.permission.title,
 								answer.permission.description,
@@ -382,10 +417,21 @@ function TimelineRow({
 					)}
 					{answer.questions.map((question, index) => (
 						<dl key={`${index}:${question.question}`} className="mt-1">
-							<dt data-selectable className="text-muted-foreground">
+							<dt
+								data-selectable
+								lang={messageLang(question.question)}
+								className="text-muted-foreground"
+							>
 								{question.question}
 							</dt>
-							<dd data-selectable>
+							<dd
+								data-selectable
+								lang={
+									question.answer == null
+										? undefined
+										: messageLang(question.answer)
+								}
+							>
 								{question.answer ?? t("agents.chat.answer.sensitiveHidden")}
 							</dd>
 						</dl>
@@ -404,6 +450,7 @@ function TimelineRow({
 					</summary>
 					<p
 						data-selectable
+						lang={messageLang(body.text)}
 						className="mt-1 border-l border-glass-hairline pl-3 break-words whitespace-pre-wrap text-muted-foreground"
 					>
 						{body.text}
@@ -442,9 +489,7 @@ function TimelineRow({
 			return (
 				<CenteredNotice>
 					<span className={lifecycle.failed ? "text-destructive" : undefined}>
-						{reason
-							? t(TURN_FAILURE_REASON_COPY[reason])
-							: lifecycleLabel(body)}
+						{reason ? t(presentTurnFailure(reason).copy) : lifecycleLabel(body)}
 					</span>
 					{!reason && lifecycle.detail && (
 						<span data-selectable>{lifecycle.detail}</span>
@@ -466,12 +511,25 @@ const TRANSCRIPT_GAP = {
 
 // A completed turn is the norm and stays quiet: the footer shows a real
 // worked-for duration when the turn ran a minute or longer, and a failed or
-// canceled outcome; success is never announced. The copy action appears on
+// canceled outcome; success is never announced. A failure leads with Dure's
+// sentence and keeps the provider's own words muted on a line of their own
+// beneath it. The copy action appears on
 // hover or keyboard focus, after any words, so the words stay aligned with
 // the turn's text. With nothing else to show, the footer takes no row: it
 // overlays the turn separation below the turn's last row, so revealing the
 // action never moves the transcript.
-function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
+function TurnFooter({
+	turn,
+	actionable,
+}: {
+	turn: AgentChatTurnBlock;
+	/** Whether this turn's failure is the store's latest, which alone offers
+	 * what to do next. */
+	actionable: boolean;
+}) {
+	const move = useChatRecoveryMove(
+		turn.state === "failed" ? turn.failure?.itemId : undefined,
+	);
 	if (turn.state === "active") return null;
 	const exceptional = turn.state !== "completed";
 	const worked =
@@ -480,10 +538,11 @@ function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 			: null;
 	const facts = exceptional || worked !== null;
 	if (!facts && !turn.assistantMarkdown) return null;
+	const failure = turn.state === "failed" ? turn.failure : undefined;
 	return (
 		<div
 			data-agent-turn-footer
-			className={`flex items-center gap-1.5 text-[0.85em] text-muted-foreground ${
+			className={`flex flex-wrap items-center gap-x-1.5 text-[0.85em] text-muted-foreground ${
 				facts
 					? "not-first:mt-2 @2xl/chat:not-first:mt-2.5"
 					: "absolute bottom-0 left-0 h-chat-turn"
@@ -496,8 +555,8 @@ function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 				<span
 					className={turn.state === "failed" ? "text-destructive" : undefined}
 				>
-					{turn.failureReason
-						? t(TURN_FAILURE_REASON_COPY[turn.failureReason])
+					{failure
+						? t(failure.copy)
 						: t(`agents.chat.lifecycle.turn_${turn.state}`)}
 				</span>
 			)}
@@ -509,6 +568,22 @@ function TurnFooter({ turn }: { turn: AgentChatTurnBlock }) {
 				>
 					<Copy aria-hidden="true" />
 				</IconButton>
+			)}
+			{failure?.detail && (
+				<span
+					data-selectable
+					className="mt-0.5 basis-full break-words text-muted-foreground/80"
+				>
+					{failure.detail}
+				</span>
+			)}
+			{move && (
+				<span data-recovery-move className="mt-0.5 basis-full">
+					{recoveryMoveText(move)}
+				</span>
+			)}
+			{actionable && failure && (
+				<ChatTurnFailureActions failure={failure} moved={move !== undefined} />
 			)}
 		</div>
 	);
@@ -528,6 +603,7 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	lastUserKey,
 	shimmerTarget,
 	heldPrompts,
+	actionableFailureItemId,
 }: {
 	item: AgentChatTimelineItem;
 	lastUserKey: string | null;
@@ -535,6 +611,9 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	/** The running turn's prompts its agent has not taken up yet
 	 * (`waitingPrompts`). */
 	heldPrompts: ReadonlySet<string>;
+	/** The store's latest failure while no turn runs: the one failed turn
+	 * that offers what to do next. */
+	actionableFailureItemId: string | null;
 }) {
 	const { segment, turn, closesTurn, gap } = item;
 	return (
@@ -571,7 +650,15 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 					}
 				/>
 			)}
-			{closesTurn && turn && <TurnFooter turn={turn} />}
+			{closesTurn && turn && (
+				<TurnFooter
+					turn={turn}
+					actionable={
+						turn.failure !== undefined &&
+						turn.failure.itemId === actionableFailureItemId
+					}
+				/>
+			)}
 		</div>
 	);
 });
@@ -602,6 +689,9 @@ export const TranscriptContents = memo(function TranscriptContents({
 		() => waitingPrompts({ rows: page.rows, activeTurn: page.activeTurn }),
 		[page.rows, page.activeTurn],
 	);
+	const actionableFailureItemId = page.activeTurn
+		? null
+		: (page.latestFailure?.itemId ?? null);
 	const shimmerTurnId = shimmerTurn?.turnId;
 	const shimmerTurnClientMessageId = shimmerTurn?.clientMessageId;
 	const { lastUserKey, activeTurnRunningTool, lastUserAtMs } = useMemo(
@@ -628,10 +718,17 @@ export const TranscriptContents = memo(function TranscriptContents({
 						lastUserKey={lastUserKey}
 						shimmerTarget={activeTurnRunningTool}
 						heldPrompts={heldPrompts}
+						actionableFailureItemId={actionableFailureItemId}
 					/>
 				),
 			})),
-		[transcript, lastUserKey, activeTurnRunningTool, heldPrompts],
+		[
+			transcript,
+			lastUserKey,
+			activeTurnRunningTool,
+			heldPrompts,
+			actionableFailureItemId,
+		],
 	);
 	const items: ChatTimelineContent[] = [];
 	let header: ReactNode;
@@ -685,6 +782,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 					) : (
 						<span
 							data-selectable
+							lang={messageLang(head.text)}
 							className="break-words whitespace-pre-wrap text-muted-foreground"
 						>
 							{head.text}

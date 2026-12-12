@@ -125,6 +125,12 @@ async function visit(fixture: RetentionFixture, desktopId: string) {
 	await pause(500);
 }
 
+/** Visits every Space as a person would and returns to the fixture's own. */
+export async function tourSpaces(fixture: RetentionFixture) {
+	for (const space of fixture.spaces) await visit(fixture, space.id);
+	await visit(fixture, fixture.activeSpaceId);
+}
+
 async function contentHashes(fixture: RetentionFixture) {
 	const entries = await Promise.all(
 		fixture.panelIdsByDesktop[fixture.activeSpaceId].map(async (id) => {
@@ -169,13 +175,9 @@ export async function runWorkspaceRetention(fixture: RetentionFixture) {
 		samples: [],
 	};
 	status.retention = evidence;
-	const tour = async () => {
-		for (const space of fixture.spaces) await visit(fixture, space.id);
-		await visit(fixture, fixture.activeSpaceId);
-	};
 	status.phase = "retention_warmup";
-	await tour();
-	await tour();
+	await tourSpaces(fixture);
+	await tourSpaces(fixture);
 	let idleActivity: ReturnType<typeof installIdleActivityCounters> | undefined;
 	try {
 		for (let ordinal = 0; ordinal < evidence.expectedSamples; ordinal++) {
@@ -188,7 +190,7 @@ export async function runWorkspaceRetention(fixture: RetentionFixture) {
 			}
 			if (phase === "cycling" && ordinal > 0) {
 				status.phase = `retention_tour:${ordinal}`;
-				await tour();
+				await tourSpaces(fixture);
 			} else if (ordinal > profile.returnSamples) {
 				status.phase = "retention_idle_wait";
 				await pause(profile.idleIntervalMs - profile.sampleWindowMs);

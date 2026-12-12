@@ -225,7 +225,7 @@ async fn batch_keeps_position_duplicates_profile_isolation_and_unknown_targets()
     codex_fixture(&first, "first profile").await;
     codex_fixture(&second, "second profile").await;
     let claude = directory.path().join("claude");
-    let project = claude.join("projects").join(encode_cwd("/repo"));
+    let project = claude.join("projects").join(claude_project_key("/repo"));
     fs::create_dir_all(&project).unwrap();
     fs::write(
         project.join("thread.jsonl"),

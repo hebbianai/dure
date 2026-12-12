@@ -1,0 +1,432 @@
+use super::*;
+use dure_phone_hub::identity::TEAM_SERVER_ID_FILE;
+use std::os::unix::fs::PermissionsExt as _;
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// A desktop app's identity as it keeps it today: certificate, server ID, one
+/// paired phone, and the record of a hub with its relay on.
+fn app_identity(app_data: &Path) -> (HubCertificate, String, String) {
+    let certificate = identity::load_or_create_certificate(app_data).unwrap();
+    let server_id = identity::load_or_create_server_id(app_data).unwrap();
+    let token = DeviceRegistry::new(app_data)
+        .register("phone".into())
+        .unwrap()
+        .token;
+    fs::write(
+        app_data.join(RECORD),
+        r#"{"hub_autostart_version":1,"address":"192.168.0.7","relay_endpoint":"relay.example:8787"}"#,
+    )
+    .unwrap();
+    (certificate, server_id, token)
+}
+
+fn hosted(home: &HubHome, lock: &HostLock) -> HostedIdentity {
+    match home.state(lock) {
+        HomeState::Hosted(hosted) => *hosted,
+        HomeState::Absent => panic!("the home is absent"),
+        HomeState::Broken(detail) => panic!("the home is broken: {detail}"),
+    }
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn the_apps_identity_moves_whole_and_phones_keep_their_pin_and_token() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+    let (certificate, server_id, token) = app_identity(app_data.path());
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+
+    assert!(matches!(home.state(&lock), HomeState::Absent));
+    assert_eq!(
+        home.adopt(&lock, app_data.path(), "stable").unwrap(),
+        Adoption::Moved
+    );
+
+    let hosted = hosted(&home, &lock);
+    assert_eq!(hosted.certificate.fingerprint(), certificate.fingerprint());
+    assert_eq!(hosted.server_id, server_id);
+    let devices = hosted.registry.load().unwrap();
+    assert!(identity::authenticate(&token, &devices).is_some());
+    let record = hosted.record.clone().expect("the record moved");
+    assert_eq!(record.relay_endpoint.as_deref(), Some("relay.example:8787"));
+    assert_eq!(record.owner_channel, "stable");
+    assert!(!hosted.copied);
+
+    assert_eq!(mode(&home.directory()), 0o700);
+    for file in IDENTITY_FILES.iter().chain([&RECORD]) {
+        assert_eq!(mode(&home.directory().join(file)), 0o600, "{file}");
+        assert!(!app_data.path().join(file).exists(), "{file} stayed");
+        assert!(
+            app_data
+                .path()
+                .join(format!("{file}{MOVED_SUFFIX}"))
+                .exists(),
+            "{file} was not kept under a name no app loads"
+        );
+    }
+    assert!(!dure_home.path().join(STAGING_DIRECTORY).exists());
+}
+
+/// The app revokes a phone while the move starts. The move waits for what the
+/// revoke writes: a list from before it would bring the phone back.
+#[test]
+fn a_revoke_that_races_the_move_never_brings_the_phone_back() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+    let (_, _, token) = app_identity(app_data.path());
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+    let app = DeviceRegistry::new(app_data.path());
+    // The revoke has its lock, and has not written yet.
+    let revoking = app.writer().unwrap();
+
+    std::thread::scope(|scope| {
+        let moving = scope.spawn(|| home.adopt(&lock, app_data.path(), "stable").unwrap());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !moving.is_finished(),
+            "the move did not wait for the revoke"
+        );
+        fs::write(
+            app_data.path().join(DEVICES),
+            r#"{"hub_devices_version":1,"devices":[]}"#,
+        )
+        .unwrap();
+        drop(revoking);
+        assert_eq!(moving.join().unwrap(), Adoption::Moved);
+    });
+
+    let devices = hosted(&home, &lock).registry.load().unwrap();
+    assert!(identity::authenticate(&token, &devices).is_none());
+    assert!(app.load().unwrap().is_empty());
+}
+
+#[test]
+fn an_app_without_an_identity_moves_nothing() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+
+    assert_eq!(
+        home.adopt(&lock, app_data.path(), "stable").unwrap(),
+        Adoption::NothingToMove
+    );
+    assert!(matches!(home.state(&lock), HomeState::Absent));
+}
+
+/// A second move, or one finishing after a crash between the home's rename
+/// and the app copies' renames, only renames what is left.
+#[test]
+fn moving_the_same_identity_again_only_renames_the_apps_copies() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+    app_identity(app_data.path());
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+    home.adopt(&lock, app_data.path(), "stable").unwrap();
+    // As if the crash came before the app's copies were renamed.
+    for file in IDENTITY_FILES.iter().chain([&RECORD]) {
+        let moved = app_data.path().join(format!("{file}{MOVED_SUFFIX}"));
+        fs::rename(&moved, app_data.path().join(file)).unwrap();
+    }
+
+    assert_eq!(
+        home.adopt(&lock, app_data.path(), "stable").unwrap(),
+        Adoption::AlreadyHere
+    );
+    assert!(!app_data.path().join(CERTIFICATE_FILE).exists());
+    assert_eq!(
+        home.adopt(&lock, app_data.path(), "stable").unwrap(),
+        Adoption::AlreadyHere
+    );
+}
+
+#[test]
+fn a_home_holding_another_identity_is_never_overwritten() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let first_app = tempfile::tempdir().unwrap();
+    let second_app = tempfile::tempdir().unwrap();
+    let (first, _, _) = app_identity(first_app.path());
+    let (second, _, _) = app_identity(second_app.path());
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+    home.adopt(&lock, first_app.path(), "stable").unwrap();
+
+    assert_eq!(
+        home.adopt(&lock, second_app.path(), "stable").unwrap(),
+        Adoption::Conflict {
+            home_fingerprint: first.fingerprint(),
+            app_fingerprint: second.fingerprint(),
+        }
+    );
+    assert_eq!(
+        hosted(&home, &lock).certificate.fingerprint(),
+        first.fingerprint()
+    );
+    assert!(
+        second_app.path().join(CERTIFICATE_FILE).exists(),
+        "both are kept"
+    );
+}
+
+#[test]
+fn a_home_missing_a_file_is_reported_and_never_minted_again() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+    app_identity(app_data.path());
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+    home.adopt(&lock, app_data.path(), "stable").unwrap();
+    fs::remove_file(home.directory().join(KEY)).unwrap();
+
+    let HomeState::Broken(detail) = home.state(&lock) else {
+        panic!("a home without its key opened");
+    };
+    assert!(detail.contains(KEY), "{detail}");
+    assert!(!home.directory().join(KEY).exists(), "the key was minted");
+}
+
+/// A backup or a migrated copy of `DURE_HOME` opens, but restores nothing
+/// on its own: its record names the directory it was written in.
+#[test]
+fn a_copied_home_does_not_take_the_relay_route_on_its_own() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+    app_identity(app_data.path());
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+    home.adopt(&lock, app_data.path(), "stable").unwrap();
+
+    let copied_home = tempfile::tempdir().unwrap();
+    let copy = HubHome::in_dure_home(copied_home.path());
+    fs::create_dir(copy.directory()).unwrap();
+    fs::set_permissions(copy.directory(), fs::Permissions::from_mode(0o700)).unwrap();
+    for file in IDENTITY_FILES.iter().chain([&RECORD]) {
+        fs::copy(home.directory().join(file), copy.directory().join(file)).unwrap();
+    }
+    let copy_lock = copy.lock_host().unwrap();
+
+    let copied = hosted(&copy, &copy_lock);
+    assert!(copied.copied);
+    assert!(copied.record.is_none());
+}
+
+#[test]
+fn a_staging_directory_left_by_a_crash_does_not_stop_the_move() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+    app_identity(app_data.path());
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+    let staging = dure_home.path().join(STAGING_DIRECTORY);
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join(CERTIFICATE_FILE), b"half").unwrap();
+
+    assert_eq!(
+        home.adopt(&lock, app_data.path(), "stable").unwrap(),
+        Adoption::Moved
+    );
+    assert!(!staging.exists());
+}
+
+#[test]
+fn a_second_host_waits_until_the_first_lets_go() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(dure_home.path());
+    let first = home.lock_host().unwrap();
+
+    let (held, waited) = mpsc::channel();
+    let second = std::thread::spawn({
+        let home = home.clone();
+        move || {
+            let lock = home.lock_host().unwrap();
+            held.send(()).unwrap();
+            drop(lock);
+        }
+    });
+    assert!(
+        waited.recv_timeout(Duration::from_millis(200)).is_err(),
+        "two hosts held the identity at once"
+    );
+    drop(first);
+    waited.recv_timeout(Duration::from_secs(5)).unwrap();
+    second.join().unwrap();
+}
+
+#[test]
+fn a_first_identity_is_minted_only_where_none_is() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+
+    home.create(&lock, "stable").unwrap();
+    let minted = hosted(&home, &lock);
+    assert!(minted.registry.load().unwrap().is_empty());
+    assert_eq!(
+        minted
+            .record
+            .as_ref()
+            .map(|record| record.relay_endpoint.clone()),
+        Some(None)
+    );
+    assert!(!dure_home.path().join(MINTING_DIRECTORY).exists());
+
+    assert!(
+        home.create(&lock, "stable").is_err(),
+        "a second identity was minted"
+    );
+    assert_eq!(
+        hosted(&home, &lock).certificate.fingerprint(),
+        minted.certificate.fingerprint()
+    );
+}
+
+/// The team organizations' name at the relay belongs to the backend's home.
+/// An identity moved from the app brings none, even one the app's directory
+/// holds, and the home makes its own.
+#[test]
+fn an_identity_moved_from_the_app_brings_no_team_name() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+    app_identity(app_data.path());
+    let apps = identity::load_or_create_team_server_id(app_data.path()).unwrap();
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+
+    home.adopt(&lock, app_data.path(), "stable").unwrap();
+    assert!(!home.directory().join(TEAM_SERVER_ID_FILE).exists());
+    let own = identity::load_or_create_team_server_id(&hosted(&home, &lock).directory).unwrap();
+    assert_ne!(own, apps);
+    assert_eq!(
+        identity::load_team_server_id(app_data.path()).unwrap(),
+        apps,
+        "the app's directory was changed"
+    );
+}
+
+/// Starting over takes the team name away with the certificate: every
+/// member's pin breaks with it anyway, and a new identity is no continuation
+/// of the old one. The old name stays beside it, with the rest.
+#[test]
+fn starting_over_takes_the_team_name_away_with_the_certificate() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+    home.create(&lock, "stable").unwrap();
+    let team = identity::load_or_create_team_server_id(&home.directory()).unwrap();
+    fs::remove_file(home.directory().join(DEVICES)).unwrap();
+
+    home.start_over(&lock, "stable").unwrap();
+    assert!(matches!(
+        identity::load_team_server_id(&hosted(&home, &lock).directory),
+        Err(IdentityError::Missing(TEAM_SERVER_ID_FILE))
+    ));
+    let aside = dure_home.path().join(format!("{DIRECTORY}.broken-1"));
+    assert_eq!(identity::load_team_server_id(&aside).unwrap(), team);
+}
+
+/// Starting over remembers the identity it set aside, by its certificate
+/// alone, and nothing when that can't be read: only these prove that this
+/// home once hosted a team organization founded at them.
+#[test]
+fn starting_over_remembers_the_identity_it_set_aside() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+    home.create(&lock, "stable").unwrap();
+    assert!(home.retired(&lock).is_empty());
+    let first = identity::load_certificate(&home.directory())
+        .unwrap()
+        .fingerprint();
+    // Broken by its key: the certificate still says which it was.
+    fs::remove_file(home.directory().join(KEY)).unwrap();
+    home.start_over(&lock, "stable").unwrap();
+    let second = identity::load_certificate(&home.directory())
+        .unwrap()
+        .fingerprint();
+    assert_ne!(first, second);
+    assert_eq!(home.retired(&lock), [first.as_str()]);
+    // Broken by its certificate: nothing says which it was.
+    fs::remove_file(home.directory().join(CERTIFICATE_FILE)).unwrap();
+    home.start_over(&lock, "stable").unwrap();
+    assert_eq!(home.retired(&lock), [first.as_str()]);
+    // Owner-only, and kept beside the home, not in it.
+    let retired = dure_home.path().join(RETIRED);
+    let mode = fs::metadata(&retired).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    // One that can't be read proves nothing.
+    fs::write(&retired, b"{").unwrap();
+    assert!(home.retired(&lock).is_empty());
+}
+
+/// Starting over a home that is a link to another channel's home, or a copy
+/// of one, sets it aside and remembers nothing of its identity: this home
+/// never hosted it. The other home is left as it is.
+#[test]
+fn starting_over_remembers_nothing_of_a_home_it_did_not_install() {
+    let other = tempfile::tempdir().unwrap();
+    let theirs = HubHome::in_dure_home(other.path());
+    let their_lock = theirs.lock_host().unwrap();
+    theirs.create(&their_lock, "beta").unwrap();
+    let their_certificate = fs::read(theirs.directory().join(CERTIFICATE_FILE)).unwrap();
+
+    // A link to it: not a home of its own.
+    let linked = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(linked.path());
+    let lock = home.lock_host().unwrap();
+    std::os::unix::fs::symlink(theirs.directory(), home.directory()).unwrap();
+    assert!(matches!(home.state(&lock), HomeState::Broken(_)));
+    home.start_over(&lock, "stable").unwrap();
+    assert!(home.retired(&lock).is_empty());
+    assert!(matches!(home.state(&lock), HomeState::Hosted(_)));
+    assert_eq!(
+        fs::read(theirs.directory().join(CERTIFICATE_FILE)).unwrap(),
+        their_certificate
+    );
+    assert!(matches!(theirs.state(&their_lock), HomeState::Hosted(_)));
+
+    // A copy of it without its key: its record names the home it came from.
+    let copied = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(copied.path());
+    let lock = home.lock_host().unwrap();
+    fs::create_dir(home.directory()).unwrap();
+    fs::set_permissions(home.directory(), fs::Permissions::from_mode(0o700)).unwrap();
+    for file in [CERTIFICATE_FILE, SERVER_ID, DEVICES, RECORD] {
+        let to = home.directory().join(file);
+        fs::copy(theirs.directory().join(file), &to).unwrap();
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(matches!(home.state(&lock), HomeState::Broken(_)));
+    home.start_over(&lock, "stable").unwrap();
+    assert!(home.retired(&lock).is_empty());
+}
+
+/// A list of the identities set aside that can't be read is never written
+/// over, and Start over makes the new home all the same.
+#[test]
+fn starting_over_never_writes_over_a_list_it_cannot_read() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = HubHome::in_dure_home(dure_home.path());
+    let lock = home.lock_host().unwrap();
+    home.create(&lock, "stable").unwrap();
+    fs::remove_file(home.directory().join(KEY)).unwrap();
+    home.start_over(&lock, "stable").unwrap();
+    let first = home.retired(&lock);
+    assert_eq!(first.len(), 1);
+    let retired = dure_home.path().join(RETIRED);
+    let kept = fs::read(&retired).unwrap();
+    // Loosened by something else: unreadable as a private record.
+    fs::set_permissions(&retired, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::remove_file(home.directory().join(KEY)).unwrap();
+    home.start_over(&lock, "stable").unwrap();
+    assert!(matches!(home.state(&lock), HomeState::Hosted(_)));
+    assert_eq!(fs::read(&retired).unwrap(), kept);
+    fs::set_permissions(&retired, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(home.retired(&lock), first);
+}

@@ -43,7 +43,9 @@ use crate::hmux_input_contract::{
 use crate::managed_create_resolution::{
     project_checkout_advance, ManagedCreateAdvanceCommandResolution,
 };
-use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
+use crate::structured_terminal_access::{
+    RequestedTerminalSurfaceAccess, StructuredTerminalDelivery,
+};
 use crate::windows_managed_provider_launch::{
     apply_terminal_environment, prepare_windows_managed_provider_command,
     resolve_windows_command, windows_command_line,
@@ -266,6 +268,7 @@ struct WindowsSurface {
     webview_instance_id: String,
     surface_id: String,
     session: SessionDescriptor,
+    delivery: StructuredTerminalDelivery,
     pull: Mutex<SurfacePullState>,
     upstream: TerminalUpstreamHandles,
     departure: TerminalSurfaceDetachHandle,
@@ -315,7 +318,7 @@ impl WindowsSurface {
         let surface = pull.surface.as_mut().ok_or_else(|| {
             "hmux_structured_pull_retired: terminal surface is detached".to_string()
         })?;
-        match surface.read_delivery_record() {
+        match self.delivery.read(surface) {
             Ok(ConnectionRecord::TerminalState(record)) => Ok(record),
             Ok(ConnectionRecord::Control(body)) => {
                 let record = encode_control_pull_record(body.as_ref())?;
@@ -651,7 +654,7 @@ impl WindowsHmuxState {
         surface_id: String,
         session_id: String,
         workspace_id: Option<String>,
-        access: TerminalSurfaceAccess,
+        access: RequestedTerminalSurfaceAccess,
     ) -> Result<StructuredTerminalAttachReceipt, StructuredTerminalAttachFailure> {
         validate_identifier("observer id", &observer_id).map_err(|error| {
             StructuredTerminalAttachFailure::adapter("hmux_structured_attach_invalid", error)
@@ -730,7 +733,7 @@ impl WindowsHmuxState {
         let descriptor = session.descriptor().clone();
         let connection = session
             .connect_with_options(TerminalSurfaceAttachment::connection_options(
-                access,
+                access.surface_access(),
                 None,
             ))
             .map_err(StructuredTerminalAttachFailure::from)?;
@@ -738,9 +741,10 @@ impl WindowsHmuxState {
             .map_err(StructuredTerminalAttachFailure::from)?;
         let frame = surface.current_frame().clone();
         let selected_capabilities = surface.selected_capabilities().to_vec();
+        let delivery = access.delivery();
         // Windows binds no provider credentials to a conversation yet, so it
         // observes nothing before the identity record is encoded.
-        let initial_records = encode_initial_records(&surface, |_| {}).map_err(|error| {
+        let initial_records = encode_initial_records(&surface, delivery, |_| {}).map_err(|error| {
             StructuredTerminalAttachFailure::adapter(
                 "hmux_structured_record_encoding_failed",
                 error,
@@ -751,6 +755,7 @@ impl WindowsHmuxState {
             webview_instance_id,
             surface_id,
             session: descriptor.clone(),
+            delivery,
             upstream: surface.upstream_handles(),
             departure: surface.detach_handle(),
             interrupt: surface
@@ -1529,7 +1534,7 @@ pub(crate) async fn hmux_structured_terminal_attach(
             surface_id,
             session_id,
             workspace_id,
-            access.into(),
+            access,
         )
     })
     .await
@@ -1899,7 +1904,7 @@ mod tests {
                 "windows-adapter-pane".to_string(),
                 session_id.clone(),
                 Some(workspace_id.clone()),
-                TerminalSurfaceAccess::Writer,
+                RequestedTerminalSurfaceAccess::Writer,
             )
             .expect("native Windows adapter must attach its structured terminal surface");
         assert!(attached
@@ -2010,7 +2015,7 @@ mod tests {
                 "windows-adapter-pane".to_string(),
                 session_id.clone(),
                 Some(workspace_id.clone()),
-                TerminalSurfaceAccess::Writer,
+                RequestedTerminalSurfaceAccess::Writer,
             )
             .expect("native Windows adapter must reattach the same Host generation");
         assert_eq!(reattached.terminal_epoch, attached.terminal_epoch);
