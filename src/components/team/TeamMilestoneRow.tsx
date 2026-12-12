@@ -55,7 +55,7 @@ export function TeamMilestoneRow({ milestone }: { milestone: TeamMilestone }) {
 			<Glyph aria-hidden="true" className={cn("size-3.5 justify-self-center", TONES[shown.tone])} />
 			<span className="flex min-w-0 items-center gap-1.5">
 				{/* Room for the time stays, whatever the words. */}
-				<span className="max-w-[calc(100%-4.5rem)] shrink-0">
+				<span className="max-w-[calc(100%-4.5rem)] shrink-0 wrap-anywhere">
 					<span className="font-medium text-foreground/80">
 						{principalName(snapshot.directory, milestone.agent)}
 					</span>{" "}
