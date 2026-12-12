@@ -378,12 +378,8 @@ pub(crate) async fn observations(
     rows.into_iter().map(observation_from_row).collect()
 }
 
-/// Builds the authority SELECT from compile-time SQL only: the suffix is a
-/// `'static` fragment, never a caller value, so the result is audited SQL.
-fn authority_select(suffix: &'static str) -> String {
-    format!(
-        r#"
-        SELECT
+/// What `authority_from_row` reads, of the binding `sb` and its `authority`.
+pub(crate) const AUTHORITY_COLUMNS: &str = r#"
             sb.agent_id AS binding_agent_id,
             sb.runtime_kind_id,
             sb.session_id AS binding_session_id,
@@ -400,18 +396,28 @@ fn authority_select(suffix: &'static str) -> String {
             authority.host_instance_id,
             authority.terminal_epoch,
             authority.binding_generation AS authority_binding_generation,
-            authority.updated_at_ms AS authority_updated_at_ms,
+            authority.updated_at_ms AS authority_updated_at_ms"#;
+
+/// The binding `sb` joined with the authority of its exact generation.
+pub(crate) const AUTHORITY_TABLES: &str = r#"session_bindings AS sb
+        JOIN agent_checkpoint_binding_authorities AS authority
+          ON authority.agent_id = sb.agent_id
+         AND authority.session_id = sb.session_id
+         AND authority.binding_generation = sb.binding_generation"#;
+
+/// Builds the authority SELECT from compile-time SQL only: the suffix is a
+/// `'static` fragment, never a caller value, so the result is audited SQL.
+fn authority_select(suffix: &'static str) -> String {
+    format!(
+        r#"
+        SELECT {AUTHORITY_COLUMNS},
             checkpoint.schema_version AS checkpoint_schema_version,
             checkpoint.checkpoint_text,
             checkpoint.revision,
             checkpoint.updated_by_session_id,
             checkpoint.updated_by_binding_generation,
             checkpoint.updated_at_ms AS checkpoint_updated_at_ms
-        FROM session_bindings AS sb
-        JOIN agent_checkpoint_binding_authorities AS authority
-          ON authority.agent_id = sb.agent_id
-         AND authority.session_id = sb.session_id
-         AND authority.binding_generation = sb.binding_generation
+        FROM {AUTHORITY_TABLES}
         -- Observation is a durable-state read: serve the agent's latest
         -- checkpoint row even when the binding authority has advanced past
         -- the generation that wrote it (rehost with no newer write). The
@@ -425,7 +431,7 @@ fn authority_select(suffix: &'static str) -> String {
     )
 }
 
-fn authority_from_row(
+pub(crate) fn authority_from_row(
     row: &SqliteRow,
 ) -> Result<AgentCheckpointBindingAuthorityV1, DomainStoreErrorV1> {
     let agent_id = AgentIdV1::new(
