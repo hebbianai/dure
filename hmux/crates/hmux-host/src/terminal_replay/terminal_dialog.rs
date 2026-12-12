@@ -11,8 +11,9 @@
 //! always replaces it.
 //!
 //! The grace starts again whenever the dialog may be another one: when the
-//! program reports a dialog of another kind, when the person submits or
-//! presses Escape in it, and when a provider attention it stood behind
+//! program reports a dialog of another kind, when the person submits,
+//! presses Escape or types a key that may answer it, and when a provider
+//! attention it stood behind
 //! clears (the provider's `working` after an approval can arrive before the
 //! program's own).
 //!
@@ -76,15 +77,19 @@ impl TerminalReplay {
         self.program_reports_blocked() || self.sign_in_confirmation_holds_keys()
     }
 
-    /// Whether a dialog holds the terminal's keys and no key that may have
-    /// answered or dismissed it reached the terminal since it opened: a
-    /// submit, Escape, a key that answered it, Ctrl+C or the Host's own
+    /// Whether the program itself reports a dialog open and no key that may
+    /// have answered or dismissed it reached the terminal since it reported
+    /// it: a submit, Escape, a key that answered it, Ctrl+C or the Host's own
     /// answer. A key written now, on a settled read, is then surely that
     /// dialog's. Keys that only choose in it, such as an arrow, keep it so.
+    /// A provider's confirmation after its sign-in never awaits one this
+    /// way: no program report says it is still drawn, and only the answer
+    /// the Host sees closes it (`SignInConfirmation`), so a key that answers
+    /// nothing there would close it for the Host alone.
     pub(super) fn dialog_awaits_its_answer(&self) -> bool {
-        (self.program_reports_blocked() && self.program_status.dialog_unanswered())
-            || (self.sign_in_confirmation == SignInConfirmation::Open
-                && self.sign_in_confirmation_holds_keys())
+        self.program_reports_blocked()
+            && self.program_status.dialog_unanswered()
+            && !self.sign_in_confirmation_holds_keys()
     }
 
     /// Whether the confirmation of a sign-in holds the keys of the running
@@ -142,7 +147,8 @@ impl TerminalReplay {
         )
     }
 
-    /// The person's submit or bare Escape reached the program while it
+    /// The person's submit, bare Escape or a key the dialog took as its
+    /// answer (`key_the_dialog_takes`) reached the program while it
     /// reported a dialog open: it may have answered or dismissed it, and the
     /// program may already show the next one under the same report. The
     /// dialog still reported waits its grace again from `now`, so a raised

@@ -899,3 +899,42 @@ fn a_gate_raised_after_a_question_is_a_new_attention() {
         gate.attention_id
     );
 }
+
+/// Claude Code's "Login successful. Press Enter to continue" closes only on
+/// the answer the Host sees, and no program report says it is still drawn.
+/// A key that may answer nothing there, such as Space, is never taken as its
+/// answer (#1585): it stays the person's draft, and the confirmation still
+/// holds prompts after its grace instead of reading closed.
+#[test]
+fn a_stray_key_at_the_sign_in_confirmation_stays_the_persons_draft() {
+    let existing = existing_conversation_prompt_target();
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(sequenced(sign_in_report(), 1, Some("prompt-0001")), now)
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(sequenced(signed_in_report(), 2, None), now)
+        .unwrap();
+    assert!(replay.terminal_dialog_open());
+    replay.record_controller_key_input();
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted(" "),
+            ProgramStatusRead::Settled,
+        )
+        .unwrap();
+    assert!(replay.has_unsubmitted_controller_draft());
+
+    replay
+        .expire_agent_runtime_state(Instant::now() + TERMINAL_DIALOG_GRACE)
+        .unwrap();
+    assert!(
+        replay.terminal_dialog_open(),
+        "the confirmation still holds the keys"
+    );
+    assert_eq!(
+        replay.agent_prompt_admission(&existing),
+        AgentPromptAdmission::Refused
+    );
+}

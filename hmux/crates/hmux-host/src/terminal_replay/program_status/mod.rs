@@ -199,8 +199,9 @@ impl ProgramStatus {
         self.open_dialog.map(|dialog| dialog.since)
     }
 
-    /// The person submitted or pressed Escape while the program reported a
-    /// dialog open. That may have answered it, and the program may already
+    /// The person submitted, pressed Escape or typed a key the dialog took
+    /// as its answer while the program reported a dialog open. That may have
+    /// answered it, and the program may already
     /// show the next one under the same report, so the dialog still reported
     /// is dated from now.
     pub(super) fn restart_dialog(&mut self, now: Instant) {
