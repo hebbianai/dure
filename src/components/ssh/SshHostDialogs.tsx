@@ -6,6 +6,7 @@ import type { Project, SshHostConfig } from "@/types";
 import { browseRemoteDirectory, sshConfigHosts } from "@/lib/ipc";
 import {
   normalizeSshConfigAlias,
+  sameSshHostAddress,
   type SshConfigHostDraft,
   sshConfigHostDraft,
   sshConfigRoute,
@@ -16,7 +17,7 @@ import {
 } from "@/lib/ssh/sshCredentialLifecycle";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import { parseSshPort } from "@/lib/ssh/sshPort";
-import { resolveSshConfigAlias, sameSshHostAddress } from "@/lib/ssh/sshConfigAliasRoute";
+import { resolveSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { errorMessage } from "@/lib/payloadGuards";
 import { remoteDirectoryInput, remoteDirectoryParent, remoteDirectoryQuery } from "@/lib/ssh/remoteDirectoryBrowser";
@@ -90,7 +91,9 @@ export function AddSshHostDialog({
       : undefined;
 
   // What is shown, and saved, is where the alias leads now. Connections are
-  // refused until a changed address has been saved here.
+  // refused until a changed address has been saved here. A save that failed
+  // may have found it changed again.
+  const [failedSaves, setFailedSaves] = useState(0);
   useEffect(() => {
     if (alias === undefined) return;
     let disposed = false;
@@ -107,7 +110,7 @@ export function AddSshHostDialog({
     return () => {
       disposed = true;
     };
-  }, [alias, savedHost, configPick]);
+  }, [alias, savedHost, configPick, failedSaves]);
   // Select triggers cannot receive FormField's auto-generated id (the Radix
   // root renders no DOM), so those rows wire htmlFor to explicit trigger ids.
   const fieldId = useId();
@@ -154,9 +157,15 @@ export function AddSshHostDialog({
     setKeyPath(picked.draft.keyPath ?? "");
   };
 
-  /** Leaves the alias: the Host is dialled at the address typed here. */
+  /** Leaves the alias: the Host is dialled at the address typed here. A saved
+   *  one starts from its saved address, which its credentials belong to. */
   const enterByHand = () => {
     flushSync(() => {
+      if (existing) {
+        setHost(existing.host);
+        setPort(String(existing.port));
+        setUser(existing.user);
+      }
       setSource({});
       setConfigPick("");
       setError(null);
@@ -211,6 +220,7 @@ export function AddSshHostDialog({
       onClose();
     } catch (submitError) {
       setError(String(submitError));
+      setFailedSaves((count) => count + 1);
     } finally {
       setBusy(false);
     }

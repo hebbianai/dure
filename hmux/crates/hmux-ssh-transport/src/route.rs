@@ -217,9 +217,11 @@ impl Destination {
     /// Refuses an alias the configuration no longer defines, for a Host saved
     /// with the address `saved_host`. OpenSSH then takes the alias itself for
     /// a host name, and whoever answers to it would be offered the Host's
-    /// credentials.
+    /// credentials. One that still has a proxy is defined: it dropped its
+    /// address, and its own name is the new one.
     pub fn require_defined(&self, alias: &str, saved_host: &str) -> Result<(), SshTransportError> {
-        if self.configured.host.eq_ignore_ascii_case(alias)
+        if self.proxy.is_none()
+            && self.configured.host.eq_ignore_ascii_case(alias)
             && !saved_host.eq_ignore_ascii_case(alias)
         {
             return Err(route_error(

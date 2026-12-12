@@ -482,6 +482,28 @@ fn resolving_an_alias_stops_at_the_callers_deadline() {
     );
 }
 
+/// The advice is asked for after the refusal is certain, so a client that
+/// hangs costs the advice and not the reason.
+#[test]
+fn a_rejected_key_is_reported_in_time_when_openssh_hangs() {
+    let lab = Lab::start();
+    let stalled = scripted_ssh(lab.directory.path(), "sleep 30");
+    let started = Instant::now();
+    let error = lab
+        .run_saved_as(
+            ("127.0.0.1", lab.port, &current_username()),
+            SshRoute::Direct,
+            Duration::from_secs(4),
+            HostKeyPolicy::pinned(["SHA256:another-key".to_string()]).enrolled_with(stalled),
+        )
+        .unwrap_err();
+    assert!(
+        error.ends_with(&format!("({})", lab.fingerprint("host_key"))),
+        "{error}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(4), "{error}");
+}
+
 /// `CanonicalizeHostname` gives the same machine a longer name, and OpenSSH
 /// files its key under that one.
 #[test]

@@ -168,7 +168,8 @@ impl Shell {
     /// Both Windows shells read double quotes and neither reads the other's
     /// way to escape one. No name with a double quote gets this far: OpenSSH
     /// refuses them, and so does [`super::OpenSsh::locate`]. PowerShell splits
-    /// an unquoted word at its commas.
+    /// an unquoted word at its commas. It also expands a `$` inside an account
+    /// name, which then names no account: no quotes keep one in both shells.
     fn word(self, word: &str) -> String {
         let marks: &[u8] = match self {
             Self::Posix => b"._-:,=/@%+",

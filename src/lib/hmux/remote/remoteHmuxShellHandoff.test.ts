@@ -16,6 +16,11 @@ const mocks = vi.hoisted(() => ({
   registerHost: vi.fn(),
   flush: vi.fn(async () => {}),
   durablePreparation: vi.fn(async () => true),
+  leadsWhereSaved: vi.fn(async () => true),
+}));
+
+vi.mock("@/lib/ssh/sshConfigAliasRoute", () => ({
+  leadsWhereSaved: mocks.leadsWhereSaved,
 }));
 
 vi.mock("@/lib/workspace/dock", () => ({
@@ -124,6 +129,23 @@ function unknownSource() {
 }
 
 describe("remote Hmux shell handoff", () => {
+  it("leaves the command to ssh when the Host's alias leads elsewhere now", async () => {
+    unknownSource();
+    const following = { ...host, name: "rts", sshConfigAlias: "rts", followsSshConfig: true as const };
+    mocks.getState.mockReturnValue({ ...mocks.getState(), sshHosts: [following] });
+    mocks.leadsWhereSaved.mockResolvedValueOnce(false);
+    const claim = vi.fn(async () => true);
+    await expect(
+      handleRemoteHmuxShellHandoff(
+        { ...request, argv: ["rts"], destination: { host: "rts" } },
+        claim,
+      ),
+    ).resolves.toEqual({ ok: false, fallback: true });
+    expect(mocks.leadsWhereSaved).toHaveBeenCalledWith(following);
+    expect(claim).not.toHaveBeenCalled();
+    expect(mocks.knownHostTrust).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     const saveLayout = vi.fn();

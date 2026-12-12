@@ -4,21 +4,12 @@ import {
 	sshConfigAliasRoute,
 } from "@/lib/ipc";
 import { errorMessage } from "@/lib/payloadGuards";
+import {
+	type SshHostAddress,
+	sameSshHostAddress,
+	sshConfigRoute,
+} from "@/lib/ssh/sshConfigRegistration";
 import type { SshHostConfig } from "@/types";
-
-/** Where a Host's connections go, and as whom. */
-export type SshHostAddress = Pick<SshHostConfig, "host" | "port" | "user">;
-
-export function sameSshHostAddress(
-	left: SshHostAddress,
-	right: SshHostAddress,
-): boolean {
-	return (
-		left.host.toLowerCase() === right.host.toLowerCase() &&
-		left.port === right.port &&
-		left.user === right.user
-	);
-}
 
 /** Where `ssh <alias>` goes now, as `ssh -G` says. A Host that follows the
  *  alias is saved with this address, and the backend refuses to connect once
@@ -50,4 +41,17 @@ export async function resolveSshConfigAlias(
 		});
 	}
 	return { host: report.host, port: report.port, user: report.user };
+}
+
+/** Whether connections reach a Host where it was saved. The alias of one that
+ *  follows it may lead elsewhere by now, or nowhere. */
+export async function leadsWhereSaved(host: SshHostConfig): Promise<boolean> {
+	const { sshConfigAlias } = sshConfigRoute(host);
+	if (!sshConfigAlias) return true;
+	try {
+		const address = await resolveSshConfigAlias(sshConfigAlias, host.host);
+		return !address || sameSshHostAddress(address, host);
+	} catch {
+		return false;
+	}
 }

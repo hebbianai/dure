@@ -30,6 +30,17 @@ export type SshConfigHostDraft = SshHostDraft & {
 
 const AUTH_MODES: ReadonlySet<string> = new Set(["auto", "password", "key"]);
 
+/** Where a Host's connections go, and as whom. */
+export type SshHostAddress = Pick<SshHostConfig, "host" | "port" | "user">;
+
+export function sameSshHostAddress(left: SshHostAddress, right: SshHostAddress): boolean {
+  return (
+    left.host.toLowerCase() === right.host.toLowerCase() &&
+    left.port === right.port &&
+    left.user === right.user
+  );
+}
+
 export function normalizeSshConfigAlias(alias: string | undefined): string | undefined {
   const normalized = alias?.trim();
   return normalized ? normalized : undefined;
@@ -64,15 +75,21 @@ export function sshConfigHostDraft(
 }
 
 /** Finds one registered projection of an explicitly selected SSH config route.
- *  Manual rows never pass through this identity policy. */
+ *  Manual rows never pass through this identity policy. A Host that follows
+ *  the alias is that route. One that only records it counts while it is saved
+ *  with the draft's address: otherwise the person, or the config since, took
+ *  it elsewhere, and the alias is another Host. */
 export function findRegisteredHost(
   hosts: readonly SshHostConfig[],
   draft: Omit<SshConfigHostDraft, "followsSshConfig">,
 ): SshHostConfig | undefined {
   const alias = draft.sshConfigAlias.toLowerCase();
-  const routed = hosts.find(
+  const imported = hosts.filter(
     (host) => normalizeSshConfigAlias(host.sshConfigAlias)?.toLowerCase() === alias,
   );
+  const routed =
+    imported.find((host) => host.followsSshConfig) ??
+    imported.find((host) => sameSshHostAddress(host, draft));
   if (routed) return routed;
   // Explicit selection is the conservative migration boundary for an
   // untouched pre-provenance import. Ambiguous customized/manual rows remain

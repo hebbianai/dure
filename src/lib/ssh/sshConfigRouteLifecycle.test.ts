@@ -54,7 +54,7 @@ describe("SSH config route lifecycle", () => {
 	});
 
 	it("preserves saved authentication while a Host starts to follow its alias", () => {
-		expect(sshConfigRouteAdoptionUpdate(passwordHost, draft, address)).toEqual({
+		expect(sshConfigRouteAdoptionUpdate(passwordHost, draft)).toEqual({
 			expected: passwordHost,
 			next: {
 				name: passwordHost.name,
@@ -69,34 +69,38 @@ describe("SSH config route lifecycle", () => {
 		});
 	});
 
-	it.each([
-		["address", { host: "10.0.0.9" }],
-		["port", { port: 22 }],
-		["account", { user: "root" }],
-	])("leaves a Host whose %s the person edited where they pointed it", (_, edit) => {
-		const imported = { ...passwordHost, sshConfigAlias: draft.sshConfigAlias };
-		expect(
-			sshConfigRouteAdoptionUpdate(imported, draft, address),
-		).toBeDefined();
-		expect(
-			sshConfigRouteAdoptionUpdate({ ...imported, ...edit }, draft, address),
-		).toBeUndefined();
+	it("registers the address the alias leads to, not the one the scan read", async () => {
+		// Dure's own scan skips the `Match` block that names it.
+		const elsewhere = { ...address, host: "10.0.0.9" };
+		mocks.resolveSshConfigAlias.mockResolvedValue(elsewhere);
+		const created = {
+			host: { ...passwordHost, ...elsewhere },
+			created: true,
+		};
+		mocks.createSshHostDurably.mockResolvedValue(created);
+		await expect(registerSshConfigHostDurably(draft)).resolves.toEqual(created);
+		expect(mocks.createSshHostDurably).toHaveBeenCalledWith(
+			{ ...draft, ...elsewhere },
+			undefined,
+		);
 	});
 
-	it.each([
-		// Dure's own scan skips the `Match` block that names the new address.
-		["leads elsewhere", { ...address, host: "10.0.0.9" }],
-		["cannot be followed here", new Error("which Dure cannot follow")],
-		["is for a backend that predates routes", undefined],
-	])("leaves a Host where it was saved when its alias %s", async (_, answer) => {
+	it("saves nothing for an alias that cannot be followed", async () => {
+		mocks.resolveSshConfigAlias.mockRejectedValue(
+			new Error("which Dure cannot follow"),
+		);
+		await expect(registerSshConfigHostDurably(draft)).rejects.toThrow(
+			"cannot follow",
+		);
+		expect(mocks.createSshHostDurably).not.toHaveBeenCalled();
+	});
+
+	it("leaves a Host as it was saved on a backend that predates routes", async () => {
+		mocks.resolveSshConfigAlias.mockResolvedValue(undefined);
 		const imported = { ...passwordHost, sshConfigAlias: draft.sshConfigAlias };
 		mocks.createSshHostDurably.mockResolvedValue({
 			host: imported,
 			created: false,
-		});
-		mocks.resolveSshConfigAlias.mockImplementation(async () => {
-			if (answer instanceof Error) throw answer;
-			return answer;
 		});
 		await expect(registerSshConfigHostDurably(draft)).resolves.toEqual({
 			host: imported,
@@ -140,7 +144,7 @@ describe("SSH config route lifecycle", () => {
 			created: false,
 		});
 		expect(mocks.updateSshHostCredentialsDurably).toHaveBeenCalledWith(
-			sshConfigRouteAdoptionUpdate(passwordHost, draft, address),
+			sshConfigRouteAdoptionUpdate(passwordHost, draft),
 		);
 	});
 });

@@ -781,4 +781,13 @@ fn an_alias_that_leads_elsewhere_is_not_dialled_until_the_host_is_saved_again() 
 
     let lost = local.alias_route("gone.example", Some("127.0.0.1"));
     assert!(lost.unwrap_err().to_string().contains("no address any more"));
+
+    // One that keeps its route but drops its address leads to its own name,
+    // which is for the person to accept like any other change.
+    lab.configure("Host private.example\n ProxyJump jump");
+    let private = leads_to("private.example", Some("127.0.0.1"));
+    assert_eq!(private.0, "private.example");
+    let saved = lab.options("127.0.0.1", lab.port, &user, Some("private.example"));
+    let refusal = lab.run(&saved).unwrap_err();
+    assert!(refusal.contains("at private.example, port 22"), "{refusal}");
 }

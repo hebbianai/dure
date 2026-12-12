@@ -956,7 +956,8 @@ connect once with the `ssh` command it names, check the key and accept it. Dure
 reads the known_hosts files OpenSSH reads for that Host, and honors revoked
 keys. It cannot check host certificates, so a Host trusted only through
 `@cert-authority` also needs its own key enrolled. A Host whose alias is gone
-from the SSH config is refused rather than dialled by the alias's name. The first
+from the SSH config is refused when the alias's own name would lead to another
+address, port or user than the saved ones. The first
 terminal creation provisions a missing remote Hmux before requesting a session;
 installation errors are returned without creating a pane.
 `pane move` uses the same transaction as the pane menu’s **Move to Space** and

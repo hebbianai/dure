@@ -64,10 +64,20 @@ describe("findRegisteredHost", () => {
   it("uses the SSH config alias as the route identity", () => {
     const match = registered({
       sshConfigAlias: "GATE1",
+      followsSshConfig: true,
       host: "different.example",
       user: "other",
     });
     expect(findRegisteredHost([match], draft)).toBe(match);
+  });
+
+  it("finds an import that only records its alias while it is saved with the same address", () => {
+    const imported = registered({ sshConfigAlias: "gate1" });
+    expect(findRegisteredHost([imported], draft)).toBe(imported);
+    const edited = registered({ sshConfigAlias: "gate1", host: "10.0.0.9" });
+    expect(findRegisteredHost([edited], draft)).toBeUndefined();
+    const following = registered({ id: "host-2", sshConfigAlias: "gate1", followsSshConfig: true });
+    expect(findRegisteredHost([edited, imported, following], draft)).toBe(following);
   });
 
   it("does not collapse different config routes with the same endpoint", () => {

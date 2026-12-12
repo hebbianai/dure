@@ -9,12 +9,10 @@ import {
 	normalizePersistedState,
 	persistedSlice,
 } from "@/lib/persistence/persistedAppState";
-import {
-	resolveSshConfigAlias,
-	sameSshHostAddress,
-} from "@/lib/ssh/sshConfigAliasRoute";
+import { resolveSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import {
 	findRegisteredHost,
+	sameSshHostAddress,
 	sshConfigHostId,
 	sshConfigRoute,
 } from "@/lib/ssh/sshConfigRegistration";
@@ -87,16 +85,6 @@ function changedOperationalFields(update: SshHostCredentialUpdate): boolean {
 			Boolean(sshHostSecretId(expected)) &&
 			!sshHostCredentialClaim(expected))
 	);
-}
-
-/** A new Host that follows an alias is saved with the address its
- *  connections go to, whatever the draft was read from. */
-async function withFollowedAddress(
-	next: SshHostCredentialFields,
-): Promise<SshHostCredentialFields> {
-	const { sshConfigAlias } = sshConfigRoute(next);
-	if (!sshConfigAlias) return next;
-	return { ...next, ...(await resolveSshConfigAlias(sshConfigAlias)) };
 }
 
 /** A saved Host starts to follow an alias, or takes over its new address,
@@ -312,12 +300,6 @@ function createHostWithIdentity(
 			return { host: existing.host, created: false };
 		}
 
-		const fields = await withFollowedAddress(next);
-		// A password was typed for the address that was shown.
-		if (password && !sameSshHostAddress(fields, next)) {
-			throw new Error(t("ssh.hostDialog.changedDuringSave"));
-		}
-
 		// A Host that left its alias keeps the ID its projects and sessions
 		// name, so the alias added again is another Host.
 		const id = aliasId && !aliasIdTaken ? aliasId : `host-${nanoid(8)}`;
@@ -357,7 +339,7 @@ function createHostWithIdentity(
 					};
 				}
 				const host: SshHostConfig = {
-					...fields,
+					...next,
 					id,
 					registrationGeneration,
 					credential,

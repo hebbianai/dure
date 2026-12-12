@@ -400,6 +400,24 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
       expect(onClose).not.toHaveBeenCalled();
       expect(useStore.getState().sshHosts).toEqual([saved]);
       expect(mocks.sshSecretCopy).not.toHaveBeenCalled();
+
+      // The newer address is shown now, and can be saved.
+      await waitFor(() => expect(shown()[0]).toBe("10.0.0.8"));
+      fireEvent.click(screen.getByRole("button", { name: "저장" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      expect(useStore.getState().sshHosts[0].host).toBe("10.0.0.8");
+    });
+
+    it("starts from the saved address when the person leaves the alias", async () => {
+      mocks.routeCheck.mockResolvedValue(moved);
+      const onClose = await open();
+      await screen.findByText(/대신 이 주소로/);
+      fireEvent.click(screen.getByRole("button", { name: "직접 입력" }));
+      expect(shown()).toEqual(["10.0.0.1", "22", "ubuntu"]);
+      fireEvent.click(screen.getByRole("button", { name: "저장" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      expect(useStore.getState().sshHosts[0]).toMatchObject({ host: "10.0.0.1", user: "ubuntu" });
+      expect(useStore.getState().sshHosts[0].followsSshConfig).toBeUndefined();
     });
 
     it("says why an alias cannot be followed and still lets the Host leave it", async () => {

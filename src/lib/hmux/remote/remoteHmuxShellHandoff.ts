@@ -26,6 +26,7 @@ import {
 	remoteHmuxStandaloneCreate,
 	sshConfigHosts,
 } from "@/lib/ipc";
+import { leadsWhereSaved } from "@/lib/ssh/sshConfigAliasRoute";
 import { registerSshLoginHostDurably } from "@/lib/ssh/sshCredentialLifecycle";
 import { sameHmuxManagedLaunchBinding } from "@/lib/terminal/managedBindingEquality";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
@@ -155,6 +156,10 @@ export async function handleRemoteHmuxShellHandoff(
 		if (!(await claim())) return { ok: false, fallback: true };
 		host = (await registerSshLoginHostDurably(candidate)).host;
 	}
+
+	// `ssh` itself goes where the alias leads now, without this Host's saved
+	// credentials.
+	if (!(await leadsWhereSaved(host))) return { ok: false, fallback: true };
 
 	const trust = await remoteHmuxKnownHostTrust(host);
 	const target = planRemoteHmuxCatalogTarget(
