@@ -404,9 +404,9 @@ fn a_nudge_from_another_thread_ends_the_wait_once() {
     assert_eq!(stop.wait(Duration::from_millis(1), true), Waited::Over);
 }
 
-/// How the first wait after a lost stream ended, with a nudge that came at
-/// the page `c-1` of a stream of `frames`.
-fn nudged_at_the_first_page(frames: Stream) -> Waited {
+/// How the first wait after a lost stream of `frames` ended, with a nudge
+/// that came at the news `at` picks.
+fn nudged_at(at: fn(&WatchNews) -> bool, frames: Stream) -> Waited {
     let member = member();
     let host = TestHost::new(&member.organizations, []);
     host.then_watch(streams(1, frames));
@@ -416,7 +416,7 @@ fn nudged_at_the_first_page(frames: Stream) -> Waited {
         &member.kept,
         &stop,
         &mut |news| {
-            if matches!(news, WatchNews::Watched(_)) {
+            if at(&news) {
                 stop.nudge();
             }
         },
@@ -429,11 +429,15 @@ fn nudged_at_the_first_page(frames: Stream) -> Waited {
     first.expect("the stream was lost")
 }
 
+fn a_page(news: &WatchNews) -> bool {
+    matches!(news, WatchNews::Watched(_))
+}
+
 /// A nudge while the host answers is answered by its next frame. The stream's
 /// end, maybe hours later, is a loss like any other.
 #[test]
 fn a_nudge_on_a_stream_that_works_is_not_kept_for_a_later_loss() {
-    let first = nudged_at_the_first_page(vec![watched("c-1"), quiet("c-2")]);
+    let first = nudged_at(a_page, vec![watched("c-1"), quiet("c-2")]);
     assert_eq!(first, Waited::Over);
 }
 
@@ -441,8 +445,15 @@ fn a_nudge_on_a_stream_that_works_is_not_kept_for_a_later_loss() {
 /// learns that it ended: the nudge is for it.
 #[test]
 fn a_nudge_on_a_dead_stream_tries_again_at_once_when_it_ends() {
-    let first = nudged_at_the_first_page(vec![watched("c-1")]);
+    let first = nudged_at(a_page, vec![watched("c-1")]);
     assert_eq!(first, Waited::Nudged);
+}
+
+/// Nor does a stream that opens and dies before its first frame answer it.
+#[test]
+fn a_stream_that_opens_and_gives_nothing_does_not_answer_a_nudge() {
+    let opened: fn(&WatchNews) -> bool = |news| matches!(news, WatchNews::KeyUse(_));
+    assert_eq!(nudged_at(opened, Vec::new()), Waited::Nudged);
 }
 
 /// A nudge that comes while a try is under way is kept when that fails. A
