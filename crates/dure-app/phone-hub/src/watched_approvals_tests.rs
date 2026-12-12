@@ -85,7 +85,7 @@ fn asking(attention_id: &str) -> WatchedApproval {
                 tool_name: "Bash".into(),
                 summary: Some("ls -la".into()),
                 choices: vec!["approve".into(), "approve_always".into(), "deny".into()],
-                exact: true,
+                whole: true,
             },
         },
     }
@@ -184,6 +184,7 @@ fn the_catalog_serves_what_the_watch_read_on_that_sessions_row_alone() {
                         "toolName": "Bash",
                         "summary": "ls -la",
                         "choices": ["approve", "approve_always", "deny"],
+                        "whole": true,
                     },
                 },
             }),
@@ -280,14 +281,15 @@ fn the_newest_read_512_are_held() {
 
 /// The approval is what the desktop publishes of the Host's request: the
 /// characters that only format text are dropped, so no request reads as
-/// another, and a summary with nothing left is none. `exact` says whether any
-/// were there.
+/// another, and a summary with nothing left is none. Dropping any, it no longer
+/// says the whole request.
 #[test]
 fn the_approval_is_what_the_desktop_publishes() {
     let asks = |tool_name: &str, summary: &str| AgentApprovalRequest {
         tool_name: tool_name.into(),
         summary: summary.into(),
         choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+        whole: true,
     };
     let request = |summary: &str| asks("Ba\u{200B}sh", summary);
     let shown = approval("attention-1", &request("rm -rf\u{202E}gpj.exe\n\tbuild"));
@@ -299,11 +301,11 @@ fn the_approval_is_what_the_desktop_publishes() {
                 tool_name: "Bash".into(),
                 summary: Some("rm -rfgpj.exe\n\tbuild".into()),
                 choices: vec!["approve".into(), "deny".into()],
-                exact: false,
+                whole: false,
             },
         }
     );
-    for (tool_name, summary, exact) in [
+    for (tool_name, summary, whole) in [
         ("Bash", "rm -rf build\n\tls", true),
         ("Bash", "", true),
         ("Bash", "rm -rf\u{202E}gpj.exe", false),
@@ -311,8 +313,13 @@ fn the_approval_is_what_the_desktop_publishes() {
         ("Ba\u{200B}sh", "ls", false),
     ] {
         let shown = approval("attention-1", &asks(tool_name, summary));
-        assert_eq!(shown.request.exact, exact, "{tool_name:?} {summary:?}");
+        assert_eq!(shown.request.whole, whole, "{tool_name:?} {summary:?}");
     }
+    let partial = AgentApprovalRequest {
+        whole: false,
+        ..asks("Write", "/tmp/a")
+    };
+    assert!(!approval("attention-1", &partial).request.whole);
     for nothing in ["", "\u{200B}\u{FEFF}"] {
         assert_eq!(
             approval("attention-1", &request(nothing)).request.summary,

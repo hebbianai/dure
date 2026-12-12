@@ -5179,6 +5179,7 @@ fn a_pending_approval_is_answered_once_from_outside_the_terminal() {
                 hmux_client::AgentApprovalChoice::Approve,
                 hmux_client::AgentApprovalChoice::Deny,
             ],
+            whole: true,
         },
     );
     let catalog = LocalSessionCatalog::new(&fixture.discovery_root);

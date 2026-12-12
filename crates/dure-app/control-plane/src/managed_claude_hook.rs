@@ -263,6 +263,8 @@ fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
             .collect::<serde_json::Map<_, _>>();
         if !summarized.is_empty() {
             minimal.insert("tool_input".into(), Value::Object(summarized));
+            // What was dropped does not show in what is left.
+            minimal.insert("tool_input_slimmed".into(), Value::Bool(true));
         }
     }
     if object

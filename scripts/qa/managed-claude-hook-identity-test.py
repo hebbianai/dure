@@ -199,6 +199,8 @@ class ClaudeHookSlimmingTest(unittest.TestCase):
         self.assertEqual(summarized["tool_input"], {"file_path": "/fixture/notes.md"})
         for slim in (bounded, summarized):
             self.assertTrue(slim["permission_suggestions"])
+            # The path alone does not show that the content was dropped.
+            self.assertIs(slim["tool_input_slimmed"], True)
 
     def test_slimmed_body_keeps_the_transcript_path(self):
         native = {

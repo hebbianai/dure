@@ -8,7 +8,10 @@
  * from the computer the alert came from.
  */
 
-import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import type {
+	AgentApprovalChoice,
+	AgentApprovalRequest,
+} from "@/lib/agents/approvalRequest";
 import { type UnifiedRow, sourceOpenable } from "./allSessions";
 import type { NeedsYouCard } from "./homeProjection";
 
@@ -28,6 +31,8 @@ export interface PushActivation {
 		readonly choice: Extract<AgentApprovalChoice, "approve" | "deny">;
 		readonly attentionId: string;
 		readonly terminalEpoch: string;
+		/** What the alert said (`saidTheWhole`). */
+		readonly shown: string;
 	};
 }
 
@@ -90,5 +95,21 @@ export function activatedApproval(
 			card.approval?.attentionId === answer.attentionId &&
 			card.view.row.source.session.terminal_epoch === answer.terminalEpoch &&
 			card.approval.request.choices.includes(answer.choice),
+	);
+}
+
+/**
+ * The alert said the whole of this request, so its Allow once may answer it.
+ * The computer vouches that the tool and the summary are the whole request
+ * (`SessionApprovalRequest` in dure-hub-protocol), and the alert said exactly
+ * those (`alert_line.rs`).
+ */
+export function saidTheWhole(
+	answer: NonNullable<PushActivation["answer"]>,
+	request: AgentApprovalRequest,
+): boolean {
+	return (
+		request.whole === true &&
+		answer.shown === `${request.toolName}: ${request.summary}`
 	);
 }

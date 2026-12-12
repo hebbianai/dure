@@ -13,10 +13,10 @@ export interface AgentApprovalRequest {
 	readonly toolName: string;
 	readonly summary?: string;
 	readonly choices: readonly AgentApprovalChoice[];
-	/** This reading took nothing out of the tool name or the summary. What it
-	 * takes out is invisible, so the text cannot say so itself. The phone
-	 * learns from it whether an alert can show the whole request. */
-	readonly exact?: true;
+	/** The tool name and the summary say the whole request, as the provider
+	 * gave it: its reporter says so, and this reading took nothing out. Neither
+	 * can be seen in the text itself. */
+	readonly whole?: true;
 }
 
 const CHOICES: ReadonlySet<string> = new Set<AgentApprovalChoice>([
@@ -44,15 +44,15 @@ function hasControl(value: string, lineBreaks: boolean): boolean {
 	});
 }
 
-/** What a pending approval asks, from its `toolName`, `summary` and
- * `choices`. Optional presentation from newer Hosts must never invalidate
+/** What a pending approval asks, from its `toolName`, `summary`, `choices`
+ * and `whole`. Optional presentation from newer Hosts must never invalidate
  * the Host's semantic state: anything malformed is simply absent, and the
  * approval is answered in the terminal as before. */
 export function parseAgentApprovalRequest(
 	value: unknown,
 ): AgentApprovalRequest | undefined {
 	if (!record(value)) return undefined;
-	const { toolName, summary, choices } = value;
+	const { toolName, summary, choices, whole } = value;
 	if (
 		typeof toolName !== "string" ||
 		!toolName ||
@@ -78,7 +78,9 @@ export function parseAgentApprovalRequest(
 		toolName: tool,
 		...(shown ? { summary: shown } : {}),
 		choices: choices as AgentApprovalChoice[],
-		...(tool === toolName && shown === asked ? { exact: true as const } : {}),
+		...(whole === true && tool === toolName && shown === asked
+			? { whole: true as const }
+			: {}),
 	};
 }
 

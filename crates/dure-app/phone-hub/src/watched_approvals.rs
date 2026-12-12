@@ -126,8 +126,8 @@ impl WatchedApprovals {
 /// What the desktop publishes of the valid `request` the Host holds as
 /// `attention_id` (`pendingApproval` in `src/lib/agents/approvalRequest.ts`):
 /// the tool, the summary and the choices, without the characters that only
-/// format text (Unicode Cf), and with no summary when none is left. `exact`
-/// says that there were none of those.
+/// format text (Unicode Cf), and with no summary when none is left. It is the
+/// whole request when the Host says so and there were none of those.
 /// `AgentApprovalRequest::is_valid` holds the desktop's bounds.
 #[must_use]
 pub fn approval(attention_id: &str, request: &AgentApprovalRequest) -> SessionApproval {
@@ -138,7 +138,7 @@ pub fn approval(attention_id: &str, request: &AgentApprovalRequest) -> SessionAp
     };
     let tool_name = shown(&request.tool_name);
     let summary = shown(&request.summary);
-    let exact = tool_name == request.tool_name && summary == request.summary;
+    let whole = request.whole && tool_name == request.tool_name && summary == request.summary;
     SessionApproval {
         attention_id: attention_id.to_owned(),
         request: SessionApprovalRequest {
@@ -149,7 +149,7 @@ pub fn approval(attention_id: &str, request: &AgentApprovalRequest) -> SessionAp
                 .iter()
                 .map(|choice| choice.as_str().to_owned())
                 .collect(),
-            exact,
+            whole,
         },
     }
 }

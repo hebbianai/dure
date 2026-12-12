@@ -4,8 +4,13 @@ import { en } from "../src/locales/en.ts";
 import { ko } from "../src/locales/ko.ts";
 
 const TOPIC = "dev.hebbian.ide.mobile";
-/** `PUSH_APPROVAL_CATEGORY` and `PUSH_REPLY_CATEGORY` in dure-hub-protocol: the phone registers their actions. */
-const APPROVAL_CATEGORY = "dure.approval";
+/**
+ * `PUSH_APPROVAL_CATEGORY` and `PUSH_REPLY_CATEGORY` in dure-hub-protocol: the
+ * phone registers their actions. An approval's has Deny only, since the alert
+ * may not show the request. Not `dure.approval`, under which older phones
+ * registered other actions.
+ */
+const APPROVAL_CATEGORY = "dure.request";
 const REPLY_CATEGORY = "dure.reply";
 const BODY = {
   approval: "notifications.push.approvalBody",

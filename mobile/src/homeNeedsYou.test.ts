@@ -39,6 +39,7 @@ const approval: PendingApproval = {
 		toolName: "Bash",
 		summary: "cargo test -p dure",
 		choices: ["approve", "approve_always", "deny"],
+		whole: true,
 	},
 };
 
@@ -213,7 +214,7 @@ describe("needsYou", () => {
 		const [answerable] = cardsOf([
 			session("a", "blocked", { presentation: { approval } }),
 		]);
-		expect(answerable.approval).toMatchObject(approval);
+		expect(answerable.approval).toEqual(approval);
 
 		// The same validator as the Host's own record: a malformed request, or
 		// a computer that does not answer approvals, leaves the card to open the agent.
@@ -547,7 +548,7 @@ describe("answering from home", () => {
 		activate?.({
 			hub: "qa-hub",
 			sessionId: "approve-me",
-			answer: { choice: "approve", attentionId: "attention-7", terminalEpoch: "epoch-approve-me" },
+			answer: { choice: "approve", attentionId: "attention-7", terminalEpoch: "epoch-approve-me", shown: "Bash: cargo test -p dure" },
 		});
 		await settle();
 		expect(biometric.authenticate).toHaveBeenCalledTimes(1);
@@ -561,21 +562,44 @@ describe("answering from home", () => {
 		expect(card()).toBeNull();
 	});
 
+	it("opens the agent instead when the alert's Allow once did not say the whole request", async () => {
+		// The agent is being opened; how that ends is not this test's.
+		native.attachHubSession.mockReturnValueOnce(new Promise(() => {}));
+		dispose = startApp(root);
+		await settle();
+		activate?.({
+			hub: "qa-hub",
+			sessionId: "approve-me",
+			answer: {
+				choice: "approve",
+				attentionId: "attention-7",
+				terminalEpoch: "epoch-approve-me",
+				shown: "An agent is waiting for your approval.",
+			},
+		});
+		await settle();
+		expect(biometric.authenticate).not.toHaveBeenCalled();
+		expect(native.hubAgentApprovalAnswer).not.toHaveBeenCalled();
+		expect(root.textContent).not.toContain(t("notifications.push.answer.gone"));
+		expect(native.attachHubSession).toHaveBeenCalledTimes(1);
+	});
+
 	it("answers nothing for an alert whose approval was replaced, or that another computer raised, and says so", async () => {
 		dispose = startApp(root);
 		await settle();
 		const reads = native.hubOpen.mock.calls.length;
 		for (const [hub, answer] of [
-			["qa-hub", { choice: "deny", attentionId: "attention-6", terminalEpoch: "epoch-approve-me" }],
-			["qa-hub", { choice: "deny", attentionId: "attention-7", terminalEpoch: "epoch-earlier" }],
+			["qa-hub", { choice: "approve", attentionId: "attention-6", terminalEpoch: "epoch-approve-me", shown: "Bash: cargo test -p dure" }],
+			["qa-hub", { choice: "deny", attentionId: "attention-6", terminalEpoch: "epoch-approve-me", shown: "Bash: cargo test -p dure" }],
+			["qa-hub", { choice: "deny", attentionId: "attention-7", terminalEpoch: "epoch-earlier", shown: "Bash: cargo test -p dure" }],
 			// The very approval, but the alert came from another computer.
-			["other-hub", { choice: "deny", attentionId: "attention-7", terminalEpoch: "epoch-approve-me" }],
+			["other-hub", { choice: "deny", attentionId: "attention-7", terminalEpoch: "epoch-approve-me", shown: "Bash: cargo test -p dure" }],
 		] as const) {
 			activate?.({ hub, sessionId: "approve-me", answer });
 			await settle();
 		}
 		// Each press read the list once more before giving up.
-		expect(native.hubOpen.mock.calls.length).toBe(reads + 3);
+		expect(native.hubOpen.mock.calls.length).toBe(reads + 4);
 		expect(biometric.authenticate).not.toHaveBeenCalled();
 		expect(native.hubAgentApprovalAnswer).not.toHaveBeenCalled();
 		expect(root.textContent).toContain(t("notifications.push.answer.gone"));

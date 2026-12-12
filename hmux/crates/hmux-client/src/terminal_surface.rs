@@ -2529,6 +2529,7 @@ mod tests {
                 tool_name: "Bash".into(),
                 summary: "ls".into(),
                 choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+                whole: true,
             })),
             held_prompts: None,
             turn_failure: None,

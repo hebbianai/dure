@@ -175,6 +175,7 @@ fn an_oversized_permission_prompt_keeps_what_it_asks() {
         body["tool_input"],
         serde_json::json!({ "file_path": "/fixture/notes.md" })
     );
+    assert_eq!(body["tool_input_slimmed"], true);
     assert!(
         !body["permission_suggestions"]
             .as_array()

@@ -85,24 +85,7 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         }
         PushKind::Done | PushKind::Input => None,
     };
-    let text = compose(&probe, row, generic, detail)?;
-    Some(AlertText {
-        category: context
-            .approval
-            .as_ref()
-            .map(|approval| category(row, approval, &text.body)),
-        ..text
-    })
-}
-
-/// The category of an alert about `approval` that says `body`: with Allow
-/// once when that is the whole request.
-fn category(row: &HubProbeSession, approval: &PushApproval, body: &str) -> &'static str {
-    if whole_request(row, approval).as_deref() == Some(body) {
-        PUSH_WHOLE_APPROVAL_CATEGORY
-    } else {
-        PUSH_APPROVAL_CATEGORY
-    }
+    compose(&probe, row, context.approval.as_ref(), generic, detail)
 }
 
 /// The relay's text, which says what happened in the phone's language.
@@ -113,11 +96,13 @@ fn generic_body(payload: &[u8]) -> Option<String> {
 }
 
 /// The agent's name and project over the relay's text, and what it asks or
-/// said when there is a `detail`. An agent with neither a name nor a
-/// project keeps the alert as it is.
+/// said when there is a `detail`. An alert about the approval `alerted` gets
+/// the category with Allow once when it then says the whole request. An agent
+/// with neither a name nor a project keeps the alert as it is.
 fn compose(
     probe: &HubProbe,
     row: &HubProbeSession,
+    alerted: Option<&PushApproval>,
     generic: String,
     detail: Option<String>,
 ) -> Option<AlertText> {
@@ -141,19 +126,22 @@ fn compose(
         (None, Some(project)) => project,
         (None, None) => return None,
     };
-    Some(match detail {
-        Some(body) => AlertText {
-            title,
-            subtitle: Some(generic),
-            body,
-            category: None,
-        },
-        None => AlertText {
-            title,
-            subtitle: None,
-            body: generic,
-            category: None,
-        },
+    let (subtitle, body) = match detail {
+        Some(detail) => (Some(generic), detail),
+        None => (None, generic),
+    };
+    let category = alerted.map(|approval| {
+        if whole_request(row, approval).as_deref() == Some(body.as_str()) {
+            PUSH_WHOLE_APPROVAL_CATEGORY
+        } else {
+            PUSH_APPROVAL_CATEGORY
+        }
+    });
+    Some(AlertText {
+        title,
+        subtitle,
+        body,
+        category,
     })
 }
 
@@ -330,7 +318,7 @@ mod tests {
                     tool_name: tool.into(),
                     summary: summary.map(str::to_string),
                     choices: vec!["approve".into(), "deny".into()],
-                    exact: true,
+                    whole: true,
                 },
             }),
             ..SessionPresentation::default()
@@ -358,6 +346,7 @@ mod tests {
             compose(
                 &probe,
                 row,
+                None,
                 "An agent is waiting for your approval.".into(),
                 detail
             ),
@@ -383,7 +372,7 @@ mod tests {
     const MORE: &str = "There is more.";
 
     /// What an alert about `alerted` says of `presentation`'s approval, and
-    /// the actions it offers.
+    /// the category that gives it its actions.
     fn said(
         presentation: SessionPresentation,
         alerted: &PushApproval,
@@ -393,9 +382,9 @@ mod tests {
         entry.approval_answer = answers;
         let probe = probe(vec![entry]);
         let row = &probe.sessions[0];
-        let body = approval_detail(row, Some(alerted), MORE).unwrap();
-        let category = category(row, alerted, &body);
-        (body, category)
+        let detail = approval_detail(row, Some(alerted), MORE);
+        let text = compose(&probe, row, Some(alerted), "x".into(), detail).unwrap();
+        (text.body, text.category.unwrap())
     }
 
     #[test]
@@ -419,6 +408,18 @@ mod tests {
         assert_eq!(
             said(pending("attention-3", "Bash", None), &about, true),
             (format!("Bash\n{MORE}"), PUSH_APPROVAL_CATEGORY)
+        );
+        // An input the computer says is not all of it, such as a file's path.
+        let mut path = pending("attention-3", "Write", Some("/tmp/a"));
+        path.approval.as_mut().unwrap().request.whole = false;
+        assert_eq!(
+            said(path, &about, true),
+            (format!("Write: /tmp/a\n{MORE}"), PUSH_APPROVAL_CATEGORY)
+        );
+        // Another approval than the alerted one: the service's own words.
+        assert_eq!(
+            said(whole(), &alerted("attention-4"), true),
+            ("x".into(), PUSH_APPROVAL_CATEGORY)
         );
         // Whole, and Allow once would not answer it: the computer answers no
         // approvals of this agent, the request offers no such answer, or
@@ -447,7 +448,7 @@ mod tests {
             serde_json::to_value(text(Some(PUSH_WHOLE_APPROVAL_CATEGORY))).unwrap(),
             serde_json::json!({
                 "title": "Fix the login", "body": "Bash: npm test",
-                "category": "dure.approval.whole",
+                "category": "dure.request.whole",
             })
         );
         assert_eq!(
@@ -466,6 +467,7 @@ mod tests {
         let text = compose(
             &probe,
             &probe.sessions[0],
+            None,
             "An agent finished its turn.".into(),
             None,
         );
@@ -481,7 +483,7 @@ mod tests {
         assert_eq!(approval_detail(&probe.sessions[0], None, MORE), None);
         // No desktop title: the agent's Hmux name, as home lists it.
         assert_eq!(
-            compose(&probe, &probe.sessions[1], "x".into(), None).map(|text| text.title),
+            compose(&probe, &probe.sessions[1], None, "x".into(), None).map(|text| text.title),
             Some("hmux-name".into())
         );
     }

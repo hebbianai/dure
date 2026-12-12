@@ -26,23 +26,20 @@ describe("parseAgentApprovalRequest", () => {
 				toolName: "Bash",
 				summary: "cargo test\n  --all",
 				choices: ["approve", "approve_always", "deny"],
+				whole: true,
 			}),
 		).toEqual({
 			toolName: "Bash",
 			summary: "cargo test\n  --all",
 			choices: ["approve", "approve_always", "deny"],
-			exact: true,
+			whole: true,
 		});
 		expect(
 			parseAgentApprovalRequest({
 				toolName: "Read",
 				choices: ["approve", "deny"],
 			}),
-		).toEqual({
-			toolName: "Read",
-			choices: ["approve", "deny"],
-			exact: true,
-		});
+		).toEqual({ toolName: "Read", choices: ["approve", "deny"] });
 	});
 
 	it("drops formatting characters that could reorder what is approved", () => {
@@ -55,19 +52,23 @@ describe("parseAgentApprovalRequest", () => {
 		).toBe("rm fdp.txt");
 	});
 
-	it("says it took nothing out only when that is so", () => {
-		for (const [toolName, summary] of [
-			["Bash", "rm \u202efdp.txt"],
-			["Bash", "\u200b"],
-			["Ba\u200bsh", "ls"],
+	it("is the whole request only when its reporter says so and nothing was taken out", () => {
+		for (const [toolName, summary, whole] of [
+			["Write", "/tmp/a", undefined],
+			["Write", "/tmp/a", false],
+			["Write", "/tmp/a", "yes"],
+			["Bash", "rm \u202efdp.txt", true],
+			["Bash", "\u200b", true],
+			["Ba\u200bsh", "ls", true],
 		]) {
 			expect(
 				parseAgentApprovalRequest({
 					toolName,
 					summary,
 					choices: ["approve", "deny"],
+					whole,
 				}),
-			).not.toHaveProperty("exact");
+			).not.toHaveProperty("whole");
 		}
 	});
 

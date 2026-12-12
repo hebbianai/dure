@@ -28,9 +28,13 @@ pub(crate) fn whole_request(row: &HubProbeSession, approval: &PushApproval) -> O
 }
 
 /// The line an alert says `request` in, and whether that is all of it: the
-/// computer took nothing out, and the tool and its input are each one line
-/// that is shown as it is and fits. A request without an input is never
-/// whole: the computer may not know how to say what it asks.
+/// computer says its text is the whole request, and the tool and its input are
+/// each one line that is shown as it is and fits.
+///
+/// Two characters are shown and still keep a line from being whole. A
+/// variation selector is invisible, and stays because an emoji's look depends
+/// on it. And Apple documents that a notification's text loses printf escapes
+/// before it is shown, so `date +%s` may not read as it was written.
 pub(crate) fn request_line(request: &SessionApprovalRequest) -> Option<(String, bool)> {
     let tool = first_line(&request.tool_name)?;
     let Some(input) = request.summary.as_deref().and_then(first_line) else {
@@ -38,12 +42,15 @@ pub(crate) fn request_line(request: &SessionApprovalRequest) -> Option<(String, 
     };
     let line = clip(&format!("{tool}: {input}"));
     let asked = request.summary.as_deref().unwrap_or_default();
-    let whole = request.exact && line == format!("{}: {asked}", request.tool_name);
+    let whole = request.whole
+        && line == format!("{}: {asked}", request.tool_name)
+        && !line.contains(|character| matches!(character, '%' | '\u{FE00}'..='\u{FE0F}'));
     Some((line, whole))
 }
 
 /// A character an alert can show. Controls, the invisible characters that
-/// reorder or hide text and the letters drawn as blanks are dropped, so an
+/// reorder or hide text (Unicode's default ignorable ones, but for the
+/// variation selectors) and the letters drawn as blanks are dropped, so an
 /// alert cannot show a request other than the one its Allow once answers.
 fn shown(character: char) -> bool {
     !character.is_control()
@@ -52,9 +59,9 @@ fn shown(character: char) -> bool {
             '\u{00AD}'
                 | '\u{034F}'
                 | '\u{061C}'
-                | '\u{115F}'
-                | '\u{1160}'
-                | '\u{180E}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
                 | '\u{200B}'..='\u{200F}'
                 | '\u{202A}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
@@ -62,8 +69,10 @@ fn shown(character: char) -> bool {
                 | '\u{3164}'
                 | '\u{FEFF}'
                 | '\u{FFA0}'
-                | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{E0000}'..='\u{E007F}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
         )
 }
 
@@ -104,29 +113,47 @@ mod tests {
         assert!(long.ends_with('…'));
     }
 
-    /// The letters that draw as blanks, and the format characters beyond the
-    /// bidirectional ones, are not shown either.
+    /// Unicode's default ignorable code points, which draw as nothing, and the
+    /// empty Braille cell.
+    const UNSEEN: [(u32, u32); 18] = [
+        (0x00AD, 0x00AD),
+        (0x034F, 0x034F),
+        (0x061C, 0x061C),
+        (0x115F, 0x1160),
+        (0x17B4, 0x17B5),
+        (0x180B, 0x180F),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x206F),
+        (0x2800, 0x2800),
+        (0x3164, 0x3164),
+        (0xFE00, 0xFE0F),
+        (0xFEFF, 0xFEFF),
+        (0xFFA0, 0xFFA0),
+        (0xFFF0, 0xFFF8),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0000, 0xE0FFF),
+    ];
+
     #[test]
-    fn letters_drawn_as_blanks_and_other_format_characters_are_not_shown() {
-        for hidden in [
-            '\u{00AD}',
-            '\u{061C}',
-            '\u{3164}',
-            '\u{FFA0}',
-            '\u{2800}',
-            '\u{206A}',
-            '\u{E0041}',
-        ] {
-            assert_eq!(
-                first_line(&format!("ls{hidden} -la")).as_deref(),
-                Some("ls -la"),
-                "{hidden:?}"
-            );
+    fn no_request_with_a_character_nobody_sees_is_whole() {
+        let unseen = UNSEEN
+            .into_iter()
+            .flat_map(|(first, last)| first..=last)
+            .filter_map(char::from_u32);
+        for character in unseen {
+            let (line, whole) =
+                request_line(&request("Bash", Some(&format!("ls{character} -la")))).unwrap();
+            assert!(!whole, "{character:?}");
+            let kept = ('\u{FE00}'..='\u{FE0F}').contains(&character);
+            assert_eq!(line == "Bash: ls -la", !kept, "{character:?}");
         }
         assert_eq!(
             first_line("한글 파일.txt").as_deref(),
             Some("한글 파일.txt")
         );
+        assert_eq!(first_line("❤\u{FE0F}").as_deref(), Some("❤\u{FE0F}"));
     }
 
     fn request(tool: &str, summary: Option<&str>) -> SessionApprovalRequest {
@@ -134,7 +161,7 @@ mod tests {
             tool_name: tool.into(),
             summary: summary.map(str::to_string),
             choices: vec!["approve".into(), "deny".into()],
-            exact: true,
+            whole: true,
         }
     }
 
@@ -160,6 +187,7 @@ mod tests {
             "npm\u{200B} test",
             "npm test\u{202E}",
             "npm\u{3164}test",
+            "date +%s",
             &over,
         ] {
             let (_, whole) = request_line(&request("Bash", Some(summary))).unwrap();
@@ -178,11 +206,11 @@ mod tests {
                 .unwrap()
                 .1
         );
-        // A computer that took something out, or predates saying that it did not.
-        let altered = SessionApprovalRequest {
-            exact: false,
+        // A computer that does not say its text is the whole request.
+        let partial = SessionApprovalRequest {
+            whole: false,
             ..request("Bash", Some("ls"))
         };
-        assert_eq!(request_line(&altered), Some(("Bash: ls".into(), false)));
+        assert_eq!(request_line(&partial), Some(("Bash: ls".into(), false)));
     }
 }

@@ -52,12 +52,12 @@ describe("parseAgentRuntimeRecord", () => {
   });
 
   it("reads what a pending approval asks, and leaves malformed content out", () => {
-    const request = { tool_name: "Bash", summary: "cargo test\n  --all", choices: ["approve", "approve_always", "deny"] };
+    const request = { tool_name: "Bash", summary: "cargo test\n  --all", choices: ["approve", "approve_always", "deny"], whole: true };
     expect(parseAgentRuntimeRecord(runtimeRecord({ ...FULL_PAYLOAD, approval_request: request }))?.approvalRequest).toEqual({
       toolName: "Bash",
       summary: "cargo test\n  --all",
       choices: ["approve", "approve_always", "deny"],
-      exact: true,
+      whole: true,
     });
     for (const malformed of [
       "Bash",

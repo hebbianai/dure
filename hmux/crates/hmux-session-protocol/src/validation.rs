@@ -2178,6 +2178,7 @@ mod tests {
                     crate::AgentApprovalChoice::Approve,
                     crate::AgentApprovalChoice::Deny,
                 ],
+                whole: false,
             })),
             ..valid.clone()
         };
@@ -3089,7 +3090,14 @@ mod tests {
                 AgentApprovalChoice::ApproveAlways,
                 AgentApprovalChoice::Deny,
             ],
+            whole: true,
         };
+        // A peer that predates `whole` never says it, and one that cannot say
+        // it sends what that peer sends.
+        let older: AgentApprovalRequest =
+            serde_json::from_str(r#"{"tool_name":"Bash","choices":["approve","deny"]}"#).unwrap();
+        assert!(!older.whole);
+        assert!(!serde_json::to_string(&older).unwrap().contains("whole"));
         let codec = FrameCodec::new(FrameLimits::default());
         let valid = AgentStateReport {
             approval_request: Some(request.clone()),

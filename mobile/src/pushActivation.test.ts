@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
 import type { NeedsYouCard } from "./homeProjection";
-import { activatedApproval, activatedRow } from "./pushActivation";
+import { activatedApproval, activatedRow, saidTheWhole } from "./pushActivation";
 
 function row(sessionId: string, source: Partial<Extract<UnifiedSource, { kind: "hub" }>> & { ready?: boolean } = {}): UnifiedRow {
 	const { ready = true, ...hub } = source;
@@ -57,7 +57,7 @@ describe("activatedApproval", () => {
 	const press = (attentionId: string, choice: "approve" | "deny" = "approve", terminalEpoch = "7", hub = "hub-1") => ({
 		hub,
 		sessionId: "managed_a",
-		answer: { choice, attentionId, terminalEpoch },
+		answer: { choice, attentionId, terminalEpoch, shown: "Bash: ls" },
 	});
 
 	it("finds the card waiting on the very approval the alert named", () => {
@@ -77,5 +77,31 @@ describe("activatedApproval", () => {
 		const cards = [card("managed_a", "attention-3"), card("managed_a", "attention-3", ["approve", "deny"], "hub-2")];
 		expect(activatedApproval(cards, press("attention-3", "approve", "7", "hub-2"))).toBe(cards[1]);
 		expect(activatedApproval(cards, press("attention-3", "approve", "7", "hub-3"))).toBeUndefined();
+	});
+});
+
+describe("saidTheWhole", () => {
+	const said = (shown: string) => ({
+		choice: "approve" as const,
+		attentionId: "attention-3",
+		terminalEpoch: "7",
+		shown,
+	});
+	const choices = ["approve", "deny"] as const;
+
+	it("is so only when the alert said exactly the request, and the computer says that is all of it", () => {
+		const whole = { toolName: "Bash", summary: "npm test", choices, whole: true as const };
+		expect(saidTheWhole(said("Bash: npm test"), whole)).toBe(true);
+		for (const shown of [
+			"An agent is waiting for your approval.",
+			"Bash: npm test\nThere is more.",
+			"Bash: npm",
+			"",
+		])
+			expect(saidTheWhole(said(shown), whole)).toBe(false);
+		// Two lines, of which the alert said one; a path, of a Write.
+		expect(saidTheWhole(said("Bash: npm test"), { ...whole, summary: "npm test\nnpm publish" })).toBe(false);
+		expect(saidTheWhole(said("Write: /tmp/a"), { toolName: "Write", summary: "/tmp/a", choices })).toBe(false);
+		expect(saidTheWhole(said("Bash: undefined"), { toolName: "Bash", choices })).toBe(false);
 	});
 });

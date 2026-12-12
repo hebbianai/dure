@@ -14,6 +14,7 @@ fn awaiting_approval() -> (SessionHost, String) {
                     tool_name: "Bash".into(),
                     summary: "cargo test".into(),
                     choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+                    whole: true,
                 }),
                 ..waiting_report(AgentRuntimeAttention::ApprovalRequired, false)
             },

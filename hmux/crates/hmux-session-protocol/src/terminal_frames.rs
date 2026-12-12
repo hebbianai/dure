@@ -200,6 +200,11 @@ pub struct AgentApprovalRequest {
     pub summary: String,
     /// The answers the provider offers, in its order.
     pub choices: Vec<AgentApprovalChoice>,
+    /// The tool name and the summary say the whole request as the provider
+    /// gave it: the adapter left nothing out, altered nothing and cut
+    /// nothing. An adapter or a Host that predates this never says it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
 }
 
 impl AgentApprovalRequest {
@@ -237,6 +242,7 @@ impl fmt::Debug for AgentApprovalRequest {
             .field("tool_name", &self.tool_name)
             .field("summary_len", &self.summary.len())
             .field("choices", &self.choices)
+            .field("whole", &self.whole)
             .finish()
     }
 }

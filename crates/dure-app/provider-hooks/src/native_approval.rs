@@ -28,6 +28,8 @@ pub struct NativeApprovalPrompt {
     pub summary: String,
     /// Whether the prompt offers "Yes, and don't ask again".
     pub approve_always: bool,
+    /// Whether the summary is the tool's whole input, as Claude gave it.
+    pub whole: bool,
 }
 
 /// Tools whose permission prompt is not a plain approve/deny question: the
@@ -49,6 +51,15 @@ const CLAUDE_SUMMARY_FIELDS: &[(&str, &str)] = &[
     ("Grep", "pattern"),
 ];
 
+/// Input fields beside the summarized one that a person allows nothing more
+/// by: what Claude calls the command, how long it may take, and which part of
+/// a file is read. Any other field, such as what a `Write` writes, means the
+/// summary is not the whole input.
+const CLAUDE_INPUT_ASIDES: &[(&str, &[&str])] = &[
+    ("Bash", &["description", "timeout"]),
+    ("Read", &["limit", "offset"]),
+];
+
 /// Every input field a Claude permission prompt is summarized from, for a
 /// reporter that must slim an oversized hook body without losing it.
 pub fn claude_approval_summary_fields() -> impl Iterator<Item = &'static str> {
@@ -61,6 +72,8 @@ pub fn claude_approval_summary_fields() -> impl Iterator<Item = &'static str> {
 /// "don't ask again" exactly when it has permission suggestions. Cutting each
 /// text in the input to at least `max_summary_bytes` characters leaves the
 /// summary unchanged, which is how the script hook slims an oversized event.
+/// That hook also says so (`tool_input_slimmed`): what it dropped does not
+/// show, so the summary of such an event is never the whole input.
 #[must_use]
 pub fn claude_permission_prompt(
     event: &Map<String, Value>,
@@ -90,14 +103,33 @@ pub fn claude_permission_prompt(
         (None, Some(input)) if !input.is_null() => input.to_string(),
         _ => String::new(),
     };
+    let summary = bounded_summary(&text, max_summary_bytes);
+    let whole = !summary.is_empty()
+        && summary == text
+        && event.get("tool_input_slimmed").is_none()
+        && field.is_none_or(|field| says_the_whole_input(tool_name, field, input));
     ClaudePermissionPrompt::Approval(Some(NativeApprovalPrompt {
         tool_name: tool_name.to_string(),
-        summary: bounded_summary(&text, max_summary_bytes),
+        summary,
+        whole,
         approve_always: event
             .get("permission_suggestions")
             .and_then(Value::as_array)
             .is_some_and(|suggestions| !suggestions.is_empty()),
     }))
+}
+
+/// Whether `field` says all of `tool_name`'s input but its asides.
+fn says_the_whole_input(tool_name: &str, field: &str, input: Option<&Value>) -> bool {
+    let asides = CLAUDE_INPUT_ASIDES
+        .iter()
+        .find(|(tool, _)| *tool == tool_name)
+        .map_or(&[][..], |(_, asides)| asides);
+    input.and_then(Value::as_object).is_some_and(|input| {
+        input
+            .keys()
+            .all(|key| key == field || asides.contains(&key.as_str()))
+    })
 }
 
 fn bounded_summary(text: &str, max_bytes: usize) -> String {
@@ -186,6 +218,79 @@ mod tests {
         }));
         assert_eq!(mcp.summary, r#"{"id":7}"#);
         assert!(claude_approval_summary_fields().any(|field| field == "file_path"));
+    }
+
+    #[test]
+    fn a_summary_is_whole_only_when_it_says_all_of_the_input_as_claude_gave_it() {
+        let whole = |tool: &str, input: Value| {
+            approval(serde_json::json!({ "tool_name": tool, "tool_input": input })).whole
+        };
+        for (tool, input) in [
+            ("Bash", serde_json::json!({ "command": "npm test" })),
+            (
+                "Bash",
+                serde_json::json!({ "command": "a\n\tb", "description": "Run", "timeout": 9 }),
+            ),
+            (
+                "Read",
+                serde_json::json!({ "file_path": "/tmp/a", "offset": 1, "limit": 2 }),
+            ),
+            (
+                "WebFetch",
+                serde_json::json!({ "url": "https://example.test" }),
+            ),
+            (
+                "mcp__fixture__lookup",
+                serde_json::json!({ "id": 7, "q": "a\nb" }),
+            ),
+        ] {
+            assert!(whole(tool, input.clone()), "{tool} {input}");
+        }
+        for (tool, input) in [
+            // What the summary leaves out.
+            (
+                "Write",
+                serde_json::json!({ "file_path": "/tmp/a", "content": "body" }),
+            ),
+            (
+                "Edit",
+                serde_json::json!({ "file_path": "/tmp/a", "old_string": "a", "new_string": "b" }),
+            ),
+            (
+                "Bash",
+                serde_json::json!({ "command": "ls", "dangerouslyDisableSandbox": true }),
+            ),
+            (
+                "Bash",
+                serde_json::json!({ "command": "ls", "run_in_background": true }),
+            ),
+            (
+                "WebFetch",
+                serde_json::json!({ "url": "https://example.test", "prompt": "read" }),
+            ),
+            // What it alters or cuts.
+            ("Bash", serde_json::json!({ "command": "rm a\rb" })),
+            ("Bash", serde_json::json!({ "command": "rm a\u{b}b" })),
+            ("Bash", serde_json::json!({ "command": "rm a\\ " })),
+            ("Bash", serde_json::json!({ "command": "x".repeat(2049) })),
+            // What it cannot say.
+            ("Bash", serde_json::json!({ "command": "" })),
+            ("Bash", serde_json::json!({ "command": ["ls"] })),
+            ("Bash", serde_json::json!("ls")),
+            ("mcp__fixture__lookup", Value::Null),
+        ] {
+            assert!(!whole(tool, input.clone()), "{tool} {input}");
+        }
+        // The script hook's last form of an oversized Write keeps its path
+        // alone, and says so.
+        assert!(
+            !approval(serde_json::json!({
+                "tool_name": "Write",
+                "tool_input": { "file_path": "/tmp/a" },
+                "tool_input_slimmed": true,
+            }))
+            .whole
+        );
     }
 
     #[test]

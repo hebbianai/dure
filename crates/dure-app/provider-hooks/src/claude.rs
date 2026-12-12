@@ -316,6 +316,7 @@ fn permission_request(object: &Map<String, Value>) -> HookState {
         .map(|prompt| AgentApprovalRequest {
             tool_name: prompt.tool_name,
             summary: prompt.summary,
+            whole: prompt.whole,
             choices: [
                 Some(AgentApprovalChoice::Approve),
                 prompt

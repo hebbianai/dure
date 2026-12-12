@@ -136,6 +136,7 @@ async fn phone_hub_serves_a_phone_from_real_hmux_with_no_app() {
                 hmux_client::AgentApprovalChoice::ApproveAlways,
                 hmux_client::AgentApprovalChoice::Deny,
             ],
+            whole: true,
         },
     );
     let attention_id = hmux_client::inspect_local_session(

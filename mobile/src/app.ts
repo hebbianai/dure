@@ -1,6 +1,6 @@
 import { notificationPermission, sendLocalNotification } from "./notificationDelivery";
 import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
-import { activatedApproval, activatedRow, type PushActivation } from "./pushActivation";
+import { activatedApproval, activatedRow, saidTheWhole, type PushActivation } from "./pushActivation";
 import type { RestSighting } from "@/lib/agents/agentIdle";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { withKey, withoutKey } from "@/lib/state/orderedKeys";
@@ -2701,7 +2701,8 @@ export function startApp(root: HTMLElement): () => void {
    * Allow once or Deny pressed on an alert while approvals need Face ID: the
    * app opened, and the answer goes through that approval's Needs you card,
    * past the same sheet. One that was answered or replaced meanwhile is not
-   * answered, and the phone says so.
+   * answered, and the phone says so. Allow once on an alert that did not say
+   * the whole request opens the agent instead, as a tap does.
    */
   async function answerActivatedApproval(activation: PushActivation): Promise<void> {
     const answer = activation.answer;
@@ -2713,8 +2714,10 @@ export function startApp(root: HTMLElement): () => void {
       if (disposed || state.screen !== screen) return;
       card = activatedApproval(projectedHome().needsYou, activation);
     }
-    if (card) await answerHomeApproval(card, answer.choice);
-    else setState({ banner: t("notifications.push.answer.gone") });
+    if (!card?.approval) setState({ banner: t("notifications.push.answer.gone") });
+    else if (answer.choice === "approve" && !saidTheWhole(answer, card.approval.request))
+      await openActivatedAgent({ hub: activation.hub, sessionId: activation.sessionId });
+    else await answerHomeApproval(card, answer.choice);
   }
 
   /**

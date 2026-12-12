@@ -64,7 +64,7 @@ agent:
 
 | Kind | Text (en) | Also carries | Category that identifier adds |
 | --- | --- | --- | --- |
-| `approval` | An agent is waiting for your approval. | `approval` (`attentionId`, `terminalEpoch`) | `dure.approval` |
+| `approval` | An agent is waiting for your approval. | `approval` (`attentionId`, `terminalEpoch`) | `dure.request` |
 | `done` | An agent finished its turn. | `reply` (`terminalEpoch`) | `dure.reply` |
 | `input` | An agent is waiting for your answer. | none | none |
 | `message` | An agent sent you a message. | `notice` | none |
@@ -76,12 +76,15 @@ or without an agent, is refused. A phone set to approvals only gets
 `200 filtered` for every kind but `approval`.
 
 An alert offers Allow once only when it shows the whole request. The service
-never sees the request, so on the phone `dure.approval` has one action, Deny.
+never sees the request, so on the phone `dure.request` has one action, Deny.
 The phone's notification service reads the request from the computer and, when
 the alert's text is all of it, moves the alert to the category
-`dure.approval.whole`, which also has Allow once. The app checks the text
+`dure.request.whole`, which also has Allow once. The app checks the text
 against the request again when Allow once is pressed. The service never sends
-that second category.
+that second category. Nor does it send `dure.approval`, under which older
+phones registered other actions. They show an alert with a category they don't
+know without actions, and a tap still opens the agent. Deploy the service with
+`dure.request` before any computer sends alerts.
 
 ## Limits
 

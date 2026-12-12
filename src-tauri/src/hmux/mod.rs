@@ -671,6 +671,9 @@ pub struct ObserverApprovalRequest {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub summary: String,
     pub choices: Vec<hmux_client::AgentApprovalChoice>,
+    /// The tool name and the summary say the whole request.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
 }
 
 impl fmt::Debug for ObserverApprovalRequest {
@@ -1976,6 +1979,7 @@ fn project_agent_runtime_state(state: AgentRuntimeStateDescriptor) -> ObserverAg
             tool_name: request.tool_name,
             summary: request.summary,
             choices: request.choices,
+            whole: request.whole,
         }),
         held_prompts: state.held_prompts.map(|held| ObserverHeldPrompts {
             count: held.count,
