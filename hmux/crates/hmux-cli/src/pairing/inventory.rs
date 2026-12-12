@@ -11,11 +11,12 @@
 //! operator is expected to maintain.
 //!
 //! What the mirror deliberately does not carry: secrets. `secretId` and the
-//! legacy `password` field stay in the store and the OS credential store. This
+//! legacy `password` field stay in the store and the OS credential store.
 //! Manually entered rows export the coordinates and key path system ssh needs.
 //! Imported rows additionally export their opaque config alias; their direct
 //! fields are the endpoint projection the phone stores, while OpenSSH alone
-//! resolves routing and authentication from the alias.
+//! resolves routing and authentication from the alias. A key is installed
+//! through the alias only while OpenSSH says it still leads to those fields.
 //!
 //! A missing or pre-`sshHosts` mirror is an error, not an empty list. Reporting
 //! zero configured servers when the truth is "we could not read them" would
@@ -52,7 +53,9 @@ pub(crate) enum SshInvocation {
     /// A host entered manually. Its stored user/address/port/key are explicit.
     Explicit,
     /// A host imported from SSH config. OpenSSH owns all routing and auth
-    /// semantics behind this opaque destination, including ProxyJump/Match.
+    /// semantics behind this opaque destination, including ProxyJump/Match,
+    /// and must say it leads to the saved address before a key is installed
+    /// through it.
     ConfigAlias(String),
 }
 

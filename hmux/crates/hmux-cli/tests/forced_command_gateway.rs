@@ -1218,45 +1218,99 @@ fn redeem_pairing(child: &mut Child, public_key: &str) -> serde_json::Value {
     answer
 }
 
-#[test]
-fn pairing_and_revoke_follow_the_same_proxyjump_alias_and_pin_the_target() {
-    let jump = SshdLab::start();
-    let target = SshdLab::start();
-    let substitute = SshdLab::start();
-    jump.authorize_line(&jump.public_key());
-    target.authorize_line(&target.public_key());
-    substitute.authorize_line(&substitute.public_key());
+/// The account names under which the labs' host keys are trusted, so a test can
+/// point the alias at any of them without ever accepting an unknown key.
+const TARGET_TRUST: &str = "target-trust-name";
+const SUBSTITUTE_TRUST: &str = "substitute-trust-name";
 
-    let laptop = tempfile::tempdir().unwrap();
-    let laptop_home = laptop.path();
-    let ssh_directory = laptop_home.join(".ssh");
-    std::fs::create_dir_all(&ssh_directory).unwrap();
-    std::fs::set_permissions(
-        &ssh_directory,
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
-    let known_hosts = ssh_directory.join("known_hosts");
-    std::fs::write(
-        &known_hosts,
-        format!(
-            "jump-trust-name {}\ntarget-trust-name {}\nsubstitute-trust-name {}\n",
-            std::fs::read_to_string(jump.path("host_key.pub"))
+/// A laptop whose `~/.ssh/config` reaches a lab through `jump` by the alias
+/// `target-via-jump`, with every lab's host key already trusted, and the
+/// pairing state that goes with it.
+///
+/// Every lab runs as this account, and the remote `hmux` is started with one
+/// `HOME`, so whichever lab the alias reaches writes the same
+/// `authorized_keys`. That file says whether anything was installed anywhere.
+struct AliasLaptop {
+    home: tempfile::TempDir,
+    config: PathBuf,
+    known_hosts: PathBuf,
+    jump_port: u16,
+    jump_key: PathBuf,
+    ssh_wrapper: PathBuf,
+    remote_home: PathBuf,
+    remote_hmux: String,
+    devices: PathBuf,
+}
+
+impl AliasLaptop {
+    fn new(jump: &SshdLab, target: &SshdLab, substitute: &SshdLab) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let ssh_directory = home.path().join(".ssh");
+        std::fs::create_dir_all(&ssh_directory).unwrap();
+        std::fs::set_permissions(
+            &ssh_directory,
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let known_hosts = ssh_directory.join("known_hosts");
+        let trusted = |lab: &SshdLab| {
+            std::fs::read_to_string(lab.path("host_key.pub"))
                 .unwrap()
-                .trim(),
-            std::fs::read_to_string(target.path("host_key.pub"))
-                .unwrap()
-                .trim(),
-            std::fs::read_to_string(substitute.path("host_key.pub"))
-                .unwrap()
-                .trim(),
-        ),
-    )
-    .unwrap();
-    let config = ssh_directory.join("config");
-    let write_config = |destination: &SshdLab, trust_name: &str| {
+                .trim()
+                .to_string()
+        };
         std::fs::write(
-            &config,
+            &known_hosts,
+            format!(
+                "jump-trust-name {}\n{TARGET_TRUST} {}\n{SUBSTITUTE_TRUST} {}\n",
+                trusted(jump),
+                trusted(target),
+                trusted(substitute),
+            ),
+        )
+        .unwrap();
+        let config = ssh_directory.join("config");
+        let ssh_wrapper = home.path().join("ssh-with-fixture-config");
+        std::fs::write(
+            &ssh_wrapper,
+            format!(
+                "#!/bin/sh\nexec /usr/bin/ssh -F {} \"$@\"\n",
+                shell_word(&config)
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &ssh_wrapper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let remote_home = home.path().join("remote-home");
+        std::fs::create_dir_all(&remote_home).unwrap();
+        let remote_hmux = format!(
+            "env HOME={} {}",
+            shell_word(&remote_home),
+            shell_word(&hmux())
+        );
+        let devices = home.path().join("paired-devices.json");
+        keygen(&home.path().join("qr-metadata-key"), "remote-only-metadata");
+        Self {
+            config,
+            known_hosts,
+            jump_port: jump.port,
+            jump_key: jump.path("client_key"),
+            ssh_wrapper,
+            remote_home,
+            remote_hmux,
+            devices,
+            home,
+        }
+    }
+
+    /// Points `target-via-jump` at `destination`, whose key is trusted under
+    /// `trust_name`.
+    fn point_alias_at(&self, destination: &SshdLab, trust_name: &str) {
+        std::fs::write(
+            &self.config,
             format!(
                 "Host jump-for-target\n\
              HostName 127.0.0.1\n\
@@ -1281,94 +1335,114 @@ fn pairing_and_revoke_follow_the_same_proxyjump_alias_and_pin_the_target() {
              SessionType none\n\
              StdinNull yes\n\
              ForkAfterAuthentication yes\n",
-                jump_port = jump.port,
+                jump_port = self.jump_port,
                 target_port = destination.port,
                 user = current_username(),
-                jump_key = jump.path("client_key").display(),
+                jump_key = self.jump_key.display(),
                 target_key = destination.path("client_key").display(),
-                known_hosts = known_hosts.display(),
+                known_hosts = self.known_hosts.display(),
             ),
         )
         .unwrap();
-    };
-    write_config(&target, "target-trust-name");
-    std::fs::set_permissions(&config, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
-
-    let ssh_wrapper = laptop_home.join("ssh-with-fixture-config");
-    std::fs::write(
-        &ssh_wrapper,
-        format!(
-            "#!/bin/sh\nexec /usr/bin/ssh -F {} \"$@\"\n",
-            shell_word(&config)
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        &ssh_wrapper,
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
-
-    let inventory = laptop_home.join("inventory.json");
-    std::fs::write(
-        &inventory,
-        serde_json::to_vec(&serde_json::json!({
-            "version": 3,
-            "agents": [],
-            "projects": [],
-            "sshHosts": [{
-                "id": "target",
-                "name": "target through jump",
-                "sshConfigAlias": "target-via-jump",
-                // These are the phone's direct endpoint coordinates. The
-                // laptop install route is the opaque alias above.
-                "host": "127.0.0.1",
-                "port": target.port,
-                "user": current_username(),
-                "auth": "key",
-                "keyPath": "/decoy/must-not-reach-argv"
-            }]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let remote_home = laptop_home.join("remote-home");
-    std::fs::create_dir_all(&remote_home).unwrap();
-    let qr_metadata_key = laptop_home.join("qr-metadata-key");
-    keygen(&qr_metadata_key, "remote-only-metadata");
-    let remote_hmux = format!(
-        "env HOME={} {}",
-        shell_word(&remote_home),
-        shell_word(&hmux())
-    );
-    let devices = laptop_home.join("paired-devices.json");
-    let mut child = Command::new(hmux())
-        .env("HOME", laptop_home)
-        .env("HMUX_PAIRING_INVENTORY", &inventory)
-        .env("HMUX_PAIRING_DEVICES", &devices)
-        .env("HMUX_PAIRING_SSH", &ssh_wrapper)
-        .args([
-            "pair",
-            "start",
-            "--remote-only",
-            "--address",
-            "127.0.0.1",
-            "--print-payload",
-            "--port",
-            "0",
-            "--ttl-seconds",
-            "60",
-            "--host-key",
-        ])
-        .arg(qr_metadata_key.with_extension("pub"))
-        .arg("--remote-hmux")
-        .arg(&remote_hmux)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        std::fs::set_permissions(
+            &self.config,
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )
         .unwrap();
+    }
 
-    let answer = redeem_pairing(&mut child, &target.public_key());
+    /// Pairs `phone_key` with the one Host the app saved as `target-via-jump`
+    /// at `saved`'s address, and returns the phone's answer.
+    fn pair(&self, saved: &SshdLab, phone_key: &str) -> serde_json::Value {
+        let laptop_home = self.home.path();
+        let inventory = laptop_home.join("inventory.json");
+        std::fs::write(
+            &inventory,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 3,
+                "agents": [],
+                "projects": [],
+                "sshHosts": [{
+                    "id": "target",
+                    "name": "target through jump",
+                    "sshConfigAlias": "target-via-jump",
+                    // The coordinates the phone is given. The laptop installs
+                    // through the alias above, which must lead here.
+                    "host": "127.0.0.1",
+                    "port": saved.port,
+                    "user": current_username(),
+                    "auth": "key",
+                    "keyPath": "/decoy/must-not-reach-argv"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut child = Command::new(hmux())
+            .env("HOME", laptop_home)
+            .env("HMUX_PAIRING_INVENTORY", &inventory)
+            .env("HMUX_PAIRING_DEVICES", &self.devices)
+            .env("HMUX_PAIRING_SSH", &self.ssh_wrapper)
+            .args([
+                "pair",
+                "start",
+                "--remote-only",
+                "--address",
+                "127.0.0.1",
+                "--print-payload",
+                "--port",
+                "0",
+                "--ttl-seconds",
+                "60",
+                "--host-key",
+            ])
+            .arg(self.qr_metadata_public_key())
+            .arg("--remote-hmux")
+            .arg(&self.remote_hmux)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        redeem_pairing(&mut child, phone_key)
+    }
+
+    fn qr_metadata_public_key(&self) -> PathBuf {
+        self.home.path().join("qr-metadata-key.pub")
+    }
+
+    fn revoke(&self, device_id: &str) -> std::process::ExitStatus {
+        Command::new(hmux())
+            .env("HOME", self.home.path())
+            .env("HMUX_PAIRING_DEVICES", &self.devices)
+            .env("HMUX_PAIRING_SSH", &self.ssh_wrapper)
+            .args(["pair", "revoke", device_id, "--remote-hmux"])
+            .arg(&self.remote_hmux)
+            .status()
+            .unwrap()
+    }
+
+    /// The `authorized_keys` every lab writes, empty when none was written.
+    fn installed_keys(&self) -> String {
+        std::fs::read_to_string(self.remote_home.join(".ssh/authorized_keys")).unwrap_or_default()
+    }
+
+    fn registry(&self) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&self.devices).unwrap()).unwrap()
+    }
+}
+
+#[test]
+fn pairing_and_revoke_follow_the_same_proxyjump_alias_and_pin_the_target() {
+    let jump = SshdLab::start();
+    let target = SshdLab::start();
+    let substitute = SshdLab::start();
+    jump.authorize_line(&jump.public_key());
+    target.authorize_line(&target.public_key());
+    substitute.authorize_line(&substitute.public_key());
+    let laptop = AliasLaptop::new(&jump, &target, &substitute);
+    laptop.point_alias_at(&target, TARGET_TRUST);
+
+    let answer = laptop.pair(&target, &target.public_key());
     assert_eq!(answer["status"], "paired", "{answer}");
     assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
     assert_eq!(
@@ -1382,13 +1456,12 @@ fn pairing_and_revoke_follow_the_same_proxyjump_alias_and_pin_the_target() {
     );
     assert_ne!(
         answer["hosts"][0]["host_key_fingerprint"],
-        public_key_fingerprint(&qr_metadata_key.with_extension("pub")),
+        public_key_fingerprint(&laptop.qr_metadata_public_key()),
         "the remote-only QR compatibility key is not a remote receipt authority"
     );
-    let installed = std::fs::read_to_string(remote_home.join(".ssh/authorized_keys")).unwrap();
+    let installed = laptop.installed_keys();
     assert!(installed.contains("hmux-pairing:"), "{installed}");
-    let registry: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&devices).unwrap()).unwrap();
+    let registry = laptop.registry();
     assert_eq!(
         registry["devices"][0]["hosts"][0]["ssh_config_alias"], "target-via-jump",
         "revocation must retain the exact OpenSSH route: {registry}"
@@ -1400,38 +1473,63 @@ fn pairing_and_revoke_follow_the_same_proxyjump_alias_and_pin_the_target() {
     );
 
     let device_id = answer["device_id"].as_str().unwrap();
-    let revoke = || {
-        Command::new(hmux())
-            .env("HOME", laptop_home)
-            .env("HMUX_PAIRING_DEVICES", &devices)
-            .env("HMUX_PAIRING_SSH", &ssh_wrapper)
-            .args(["pair", "revoke", device_id, "--remote-hmux"])
-            .arg(&remote_hmux)
-            .status()
-            .unwrap()
-    };
-
-    write_config(&substitute, "substitute-trust-name");
-    let mismatch = revoke();
+    laptop.point_alias_at(&substitute, SUBSTITUTE_TRUST);
+    let mismatch = laptop.revoke(device_id);
     assert!(
         !mismatch.success(),
         "an alias redirected to another SSH identity must be refused before mutation"
     );
-    let after_mismatch = std::fs::read_to_string(remote_home.join(".ssh/authorized_keys")).unwrap();
+    let after_mismatch = laptop.installed_keys();
     assert!(after_mismatch.contains("hmux-pairing:"), "{after_mismatch}");
-    let retained: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&devices).unwrap()).unwrap();
-    assert_eq!(retained["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(laptop.registry()["devices"].as_array().unwrap().len(), 1);
 
-    write_config(&target, "target-trust-name");
-    let status = revoke();
+    laptop.point_alias_at(&target, TARGET_TRUST);
+    let status = laptop.revoke(device_id);
     assert!(
         status.success(),
         "revoke must reuse the stored config alias"
     );
-    let after_revoke =
-        std::fs::read_to_string(remote_home.join(".ssh/authorized_keys")).unwrap_or_default();
+    let after_revoke = laptop.installed_keys();
     assert!(!after_revoke.contains("hmux-pairing:"), "{after_revoke}");
+}
+
+#[test]
+fn pairing_refuses_a_host_whose_alias_now_leads_to_another_machine() {
+    let jump = SshdLab::start();
+    let target = SshdLab::start();
+    let substitute = SshdLab::start();
+    jump.authorize_line(&jump.public_key());
+    substitute.authorize_line(&substitute.public_key());
+    let laptop = AliasLaptop::new(&jump, &target, &substitute);
+    // The Host was saved at the target's address, and the alias has moved on
+    // to another machine this laptop also trusts and can log in to.
+    laptop.point_alias_at(&substitute, SUBSTITUTE_TRUST);
+
+    let answer = laptop.pair(&target, &target.public_key());
+
+    assert_eq!(answer["status"], "paired", "{answer}");
+    let host = &answer["hosts"][0];
+    assert_eq!(host["installed"], false, "{answer}");
+    assert_eq!(
+        host["port"], target.port,
+        "the phone is still given the saved address"
+    );
+    let failure = host["failure"].as_str().unwrap();
+    assert!(
+        failure.contains(&format!("127.0.0.1 port {}", substitute.port))
+            && failure.contains(&format!("127.0.0.1 port {}", target.port)),
+        "the refusal names where the alias leads and where the Host was saved: {failure}"
+    );
+    assert_eq!(
+        host["host_key_fingerprint"],
+        serde_json::Value::Null,
+        "{answer}"
+    );
+    let installed = laptop.installed_keys();
+    assert!(
+        !installed.contains("hmux-pairing:"),
+        "nothing may be installed on the machine the alias leads to now: {installed}"
+    );
 }
 
 fn public_key_fingerprint(path: &Path) -> String {

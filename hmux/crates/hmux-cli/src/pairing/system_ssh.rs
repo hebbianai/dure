@@ -2,7 +2,9 @@
 //!
 //! OpenSSH remains the authentication and routing authority. In particular,
 //! config aliases stay opaque rather than being flattened into a second,
-//! incomplete implementation of ProxyJump/Match/IdentityFile semantics.
+//! incomplete implementation of ProxyJump/Match/IdentityFile semantics. Where
+//! an alias leads is asked of OpenSSH too (`ssh -G`), before a key is installed
+//! through it.
 
 use super::inventory::{HostTarget, InventoryHost, SshInvocation};
 use base64::Engine as _;
@@ -10,6 +12,7 @@ use hmux_client::online_pairing::pairing_time_remaining;
 use hmux_ssh_transport::openssh_host_key_algorithms;
 #[cfg(test)]
 use std::ffi::OsStr;
+use std::fmt;
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -80,10 +83,7 @@ impl SystemSsh {
     where
         F: FnOnce(&HostKeyPin) -> Result<(), String>,
     {
-        let operation_deadline = self.operation_deadline();
-        let deadline = deadline.map_or(operation_deadline, |deadline| {
-            deadline.min(operation_deadline)
-        });
+        let deadline = self.bounded(deadline);
         pairing_time_remaining(deadline).map_err(str::to_owned)?;
         let debug_log = tempfile::NamedTempFile::new()
             .map_err(|error| format!("could not create the private OpenSSH debug log: {error}"))?;
@@ -102,6 +102,112 @@ impl SystemSsh {
         }
         let stdout = self.send_and_finish(child, host, input, deadline)?;
         Ok(stdout)
+    }
+
+    /// Refuses a Host whose SSH config alias no longer leads where the Host
+    /// was saved. The phone is given the saved address, so a key installed
+    /// through the alias must land on the machine at that address.
+    ///
+    /// OpenSSH is asked about the very command [`Self::run_authenticated`]
+    /// then runs (`ssh -G` with the same arguments, `-l` included), so `Match`
+    /// and wildcard blocks resolve as they will for it. A Host with explicit
+    /// coordinates is dialled as saved, without the SSH config.
+    pub(crate) fn require_saved_destination(
+        &self,
+        host: &InventoryHost,
+        remote_arguments: &[&str],
+        deadline: Option<Instant>,
+    ) -> Result<(), String> {
+        let HostTarget::Remote(SshInvocation::ConfigAlias(alias)) = &host.target else {
+            return Ok(());
+        };
+        let deadline = self.bounded(deadline);
+        let printed = self.print_config(host, remote_arguments, &[], deadline)?;
+        let mut leads_to = printed.destination;
+        if printed.canonicalizes {
+            // The name the configuration gives, as the Host was saved with it.
+            // A search list completes it, and can answer differently on
+            // another network.
+            let options = ["-o", "CanonicalizeHostname=no"];
+            leads_to.host = self
+                .print_config(host, remote_arguments, &options, deadline)?
+                .destination
+                .host;
+        }
+        let saved = Destination::saved(host);
+        if leads_to.is(&saved)
+            || leads_to.is(&self.saved_as_openssh_writes_it(host, remote_arguments, deadline)?)
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "the SSH config alias {alias} now leads to {leads_to}, but this Host was saved as \
+             {saved}, where the phone will connect. Nothing was installed; edit the Host or the \
+             SSH config so they agree, then pair again"
+        ))
+    }
+
+    /// The saved coordinates as OpenSSH writes them when it dials them
+    /// directly, as pairing dials a Host entered by hand. An address literal
+    /// then reads as it does in an alias's answer (`2001:db8::5`,
+    /// `127.0.0.1`), whatever form the configuration gave it in.
+    fn saved_as_openssh_writes_it(
+        &self,
+        host: &InventoryHost,
+        remote_arguments: &[&str],
+        deadline: Instant,
+    ) -> Result<Destination, String> {
+        let explicit = InventoryHost {
+            target: HostTarget::Remote(SshInvocation::Explicit),
+            ..host.clone()
+        };
+        Ok(self
+            .print_config(&explicit, remote_arguments, &[], deadline)?
+            .destination)
+    }
+
+    /// What `ssh -G` prints for the pairing command with `options` added.
+    fn print_config(
+        &self,
+        host: &InventoryHost,
+        remote_arguments: &[&str],
+        options: &[&str],
+        deadline: Instant,
+    ) -> Result<PrintedConfig, String> {
+        pairing_time_remaining(deadline).map_err(str::to_owned)?;
+        let invocation = self.command(host, remote_arguments, None)?;
+        let mut child = Command::new(invocation.get_program())
+            .arg("-G")
+            .args(options)
+            .args(invocation.get_args())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("could not run {}: {error}", self.program))?;
+        let readers = match OutputReaders::start(&mut child) {
+            Ok(readers) => readers,
+            Err(error) => {
+                terminate(&mut child);
+                return Err(error);
+            }
+        };
+        let status = match wait_until(&mut child, deadline) {
+            Ok(status) => status,
+            Err(error) => {
+                let _ = readers.finish(deadline);
+                return Err(format!("ssh -G for {} failed: {error}", host.name));
+            }
+        };
+        let output = readers.finish(deadline)?;
+        if !status.success() {
+            return Err(format!(
+                "OpenSSH could not say where it would connect for {} ({status}): {}",
+                host.name,
+                first_line(&output.stderr)
+            ));
+        }
+        PrintedConfig::parse(&output.stdout)
     }
 
     fn spawn(
@@ -302,11 +408,100 @@ impl SystemSsh {
         Ok(output.stdout)
     }
 
-    fn operation_deadline(&self) -> Instant {
+    /// The caller's deadline, if any, within this process's own bound.
+    fn bounded(&self, deadline: Option<Instant>) -> Instant {
         // ProxyJump may consume one connection timeout per hop. This is one
         // whole-process bound shared by connect, authentication, and command.
-        Instant::now()
-            + Duration::from_secs(u64::from(self.connect_timeout_seconds).saturating_mul(3) + 5)
+        let operation_deadline = Instant::now()
+            + Duration::from_secs(u64::from(self.connect_timeout_seconds).saturating_mul(3) + 5);
+        deadline.map_or(operation_deadline, |deadline| {
+            deadline.min(operation_deadline)
+        })
+    }
+}
+
+/// The account, address and port an SSH connection logs in to.
+#[derive(Debug)]
+struct Destination {
+    user: String,
+    host: String,
+    port: u16,
+}
+
+impl Destination {
+    /// Where the Host was saved, which is what the phone is given.
+    fn saved(host: &InventoryHost) -> Self {
+        Self {
+            user: host.user.clone(),
+            host: host.host.clone(),
+            port: host.port,
+        }
+    }
+
+    /// Host names compare as DNS compares them; OpenSSH lowercases its own.
+    fn is(&self, other: &Self) -> bool {
+        self.user == other.user
+            && self.port == other.port
+            && self.host.eq_ignore_ascii_case(&other.host)
+    }
+}
+
+impl fmt::Display for Destination {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} at {} port {}",
+            self.user, self.host, self.port
+        )
+    }
+}
+
+/// The lines of `ssh -G` output that say where a connection goes.
+#[derive(Debug)]
+struct PrintedConfig {
+    destination: Destination,
+    /// Whether the host name may have been completed from a search list.
+    canonicalizes: bool,
+}
+
+impl PrintedConfig {
+    fn parse(output: &str) -> Result<Self, String> {
+        let mut user = None;
+        let mut host = None;
+        let mut port = None;
+        let mut canonicalizes = false;
+        for line in output.lines() {
+            let Some((key, value)) = line.split_once(' ') else {
+                continue;
+            };
+            let value = value.trim();
+            match key {
+                "user" => user = Some(value),
+                "hostname" => host = Some(value),
+                "port" => port = value.parse::<u16>().ok(),
+                // `true` or `always` when on. Asking once more costs one
+                // local process, so anything but off counts.
+                "canonicalizehostname" => canonicalizes = !matches!(value, "false" | "no"),
+                _ => {}
+            }
+        }
+        let missing = |field: &str| format!("OpenSSH did not print the {field} it would use");
+        let word = |value: Option<&str>, field: &str| {
+            value
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| missing(field))
+        };
+        Ok(Self {
+            destination: Destination {
+                user: word(user, "user")?,
+                host: word(host, "host name")?,
+                port: port
+                    .filter(|port| *port != 0)
+                    .ok_or_else(|| missing("port"))?,
+            },
+            canonicalizes,
+        })
     }
 }
 
@@ -615,3 +810,7 @@ debug1: Sending command: hmux pair apply-authorized-key\n";
 
 #[cfg(all(test, unix))]
 mod deadline_tests;
+#[cfg(all(test, unix))]
+mod destination_tests;
+#[cfg(all(test, unix))]
+mod fixture;
