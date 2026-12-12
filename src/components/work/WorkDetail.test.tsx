@@ -472,7 +472,7 @@ describe("Work detail", () => {
 			.filter((button) => button !== name);
 		expect(controls.map((button) => button.getAttribute("aria-label"))).toEqual(
 			[
-				t("work.detail.openLargeWindow"),
+				t("terminal.largeView.open"),
 				t("work.detail.showInSpace"),
 				t("work.detail.pin"),
 				t("common.close"),
@@ -624,7 +624,7 @@ describe("Work detail", () => {
 
 		act(() =>
 			within(header)
-				.getByRole("button", { name: t("work.detail.openLargeWindow") })
+				.getByRole("button", { name: t("terminal.largeView.open") })
 				.click(),
 		);
 
@@ -1180,7 +1180,7 @@ describe("Work detail", () => {
 			expect(within(conversation).queryByRole("textbox")).toBeNull();
 			expect(
 				within(conversation).getByRole("button", {
-					name: t("work.detail.openLargeWindow"),
+					name: t("terminal.largeView.open"),
 				}),
 			).toBeTruthy();
 			mounted.unmount();
@@ -1465,7 +1465,7 @@ describe("Work detail", () => {
 		expect(within(conversation).getByText(t("work.conversation.none"))).toBeTruthy();
 		act(() =>
 			within(conversation)
-				.getByRole("button", { name: t("work.detail.openLargeWindow") })
+				.getByRole("button", { name: t("terminal.largeView.open") })
 				.click(),
 		);
 		// No pane holds it, so the large window takes over none.

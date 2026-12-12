@@ -12,7 +12,6 @@ export const work: Record<string, string> = {
 	"work.detail.label": "智能体详情",
 	"work.detail.empty": "选择一个智能体即可在此查看。",
 	"work.detail.showInSpace": "在空间中显示",
-	"work.detail.openLargeWindow": "在大窗口中打开",
 	"work.detail.managers": "管理者",
 	"work.detail.alsoManagedBy": "也由以下智能体管理",
 	"work.detail.relationSource.personChosen": "由你移入",

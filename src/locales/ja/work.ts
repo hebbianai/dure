@@ -12,7 +12,6 @@ export const work: Record<string, string> = {
 	"work.detail.label": "エージェントの詳細",
 	"work.detail.empty": "エージェントを選択するとここに表示されます。",
 	"work.detail.showInSpace": "スペースで表示",
-	"work.detail.openLargeWindow": "大きいウィンドウで開く",
 	"work.detail.managers": "管理元",
 	"work.detail.alsoManagedBy": "ほかの管理元",
 	"work.detail.relationSource.personChosen": "手動で移動",
