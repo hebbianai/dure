@@ -507,6 +507,20 @@ fn a_prompt_queued_around_the_end_of_a_turn_leaves_the_agent_at_rest() {
     session.assert_at_rest_after(2);
 }
 
+/// A Stop hook can refuse the stop: the turn goes on under its identity and
+/// ends again, whether or not a report began it.
+#[test]
+fn a_turn_that_goes_on_after_its_end_ends_again() {
+    let mut session = Session::new();
+    session.works("turn").stops("turn").assert_at_rest_after(1);
+    session.works("turn").stops("turn").assert_at_rest_after(2);
+
+    let mut session = Session::new();
+    session.works("turn").queues_into("turn").stops("turn");
+    session.stops("queued").works("queued").stops("queued");
+    session.assert_at_rest_after(3);
+}
+
 /// Escape ends a turn without a report, and Claude Code runs the prompts
 /// queued into it at once, without one either.
 #[test]

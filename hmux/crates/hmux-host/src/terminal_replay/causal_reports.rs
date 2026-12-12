@@ -27,6 +27,10 @@ impl RecentTurns {
         }
         self.0.push_back(turn.to_string());
     }
+
+    fn forget(&mut self, turn: &str) {
+        self.0.retain(|known| known != turn);
+    }
 }
 
 /// A controller submit that landed in a provider-reported turn, kept until
@@ -163,11 +167,10 @@ impl TerminalReplay {
         &self,
         incoming: &crate::local_protocol::AgentStateReportCausality,
     ) -> bool {
-        self.report_causality.is_some()
-            && incoming
-                .work_id
-                .as_ref()
-                .is_some_and(|turn| !self.begun_turns.contains(turn))
+        incoming
+            .work_id
+            .as_ref()
+            .is_some_and(|turn| !self.begun_turns.contains(turn))
     }
 
     /// Whether the completion `report` proves the provider read the input
@@ -194,6 +197,10 @@ impl TerminalReplay {
                     self.submitted_over_turn = None;
                     if let Some(turn) = &incoming.work_id {
                         self.begun_turns.remember(turn);
+                        // A turn its Stop hook kept going ends once more.
+                        if !report.background_work {
+                            self.accepted_turn_completions.forget(turn);
+                        }
                     }
                     incoming.work_id.clone()
                 } else {

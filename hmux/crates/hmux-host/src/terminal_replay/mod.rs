@@ -320,7 +320,6 @@ use delta_retention::DeltaRetention;
 #[cfg(feature = "ghostty-core")]
 use ghostty_core::GhosttyCoreAdapter;
 use serde::{Deserialize, Serialize};
-
 use std::fmt;
 use std::ops::Deref;
 #[cfg(feature = "ghostty-core")]
