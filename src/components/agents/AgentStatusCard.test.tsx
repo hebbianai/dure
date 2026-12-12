@@ -3,8 +3,9 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activityLabel } from "@/components/agents/StatusBits";
+import { AgentLargeViewSourceProxy } from "@/components/workspace/AgentLargeViewSourceProxy";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { t } from "@/lib/i18n";
+import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -69,6 +70,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	setLang("ko");
 	vi.clearAllMocks();
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 });
@@ -137,7 +139,7 @@ describe("AgentStatusCard", () => {
 		seedAttention({ displayStates: { "agent-1": "waiting" } });
 		card();
 		fireEvent.click(
-			screen.getByRole("button", { name: t("terminal.largeView.openNotice") }),
+			screen.getByRole("button", { name: t("terminal.largeView.open") }),
 		);
 		fireEvent.click(screen.getByRole("button", { name: /Fix the build/ }));
 		expect(mocks.openAgentSessionWindow).toHaveBeenCalledTimes(2);
@@ -156,12 +158,34 @@ describe("AgentStatusCard", () => {
 		).toBeTruthy();
 	});
 
+	// English says both with the same words, so only the others can tell.
+	it.each(["ko", "ja", "zh", "es", "fr", "pt"] as const)(
+		"says what its button does, not the source pane's notice that the window is open (%s)",
+		async (lang) => {
+			await ensureLangLoaded(lang);
+			setLang(lang);
+			card();
+			const action = screen.getByRole("button", {
+				name: t("terminal.largeView.open"),
+			}).textContent;
+			cleanup();
+			render(
+				<AgentLargeViewSourceProxy
+					agentId="agent-1"
+					sourcePaneOwnerId="desktop-1:pane-1"
+				/>,
+			);
+			const notice = screen.getByText(t("terminal.largeView.openNotice")).textContent;
+			expect(action).not.toBe(notice);
+		},
+	);
+
 	it("shows only the hint for an agent the large window cannot present", () => {
 		const unbound = agentFixture({ id: "agent-1", displayName: "Fix the build" });
 		useStore.setState({ agents: [unbound] });
 		card(unbound, "conversation");
 		expect(
-			screen.queryByRole("button", { name: t("terminal.largeView.openNotice") }),
+			screen.queryByRole("button", { name: t("terminal.largeView.open") }),
 		).toBeNull();
 		// Nothing opens from the card, so it is no button to press.
 		expect(screen.queryByRole("button", { name: /Fix the build/ })).toBeNull();

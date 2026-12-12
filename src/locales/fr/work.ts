@@ -12,7 +12,6 @@ export const work: Record<string, string> = {
 	"work.detail.label": "Détails de l’agent",
 	"work.detail.empty": "Sélectionnez un agent pour l’afficher ici.",
 	"work.detail.showInSpace": "Afficher dans l’espace",
-	"work.detail.openLargeWindow": "Ouvrir dans une grande fenêtre",
 	"work.detail.managers": "Géré par",
 	"work.detail.alsoManagedBy": "Également géré par",
 	"work.detail.relationSource.personChosen": "vous l’avez placé là",

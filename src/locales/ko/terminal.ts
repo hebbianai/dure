@@ -45,6 +45,7 @@ export const terminal: Record<string, string> = {
 		"legacy PTY 런타임이 hmux 세션으로 대체되어 이 세션에는 더 이상 연결할 수 없습니다. pane을 닫고 새 터미널을 여세요.",
 	"terminal.commandPane.openFailed": "명령 pane을 열지 못했습니다: {detail}",
 	"terminal.chrome.kill": "종료",
+	"terminal.largeView.open": "큰 창에서 열기",
 	"terminal.largeView.bringToFront": "큰 창 앞으로 가져오기",
 	"terminal.largeView.openNotice": "큰 창에서 열려 있습니다",
 	"terminal.bell.rang": "터미널 벨이 울렸습니다",

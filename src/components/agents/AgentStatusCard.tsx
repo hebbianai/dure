@@ -77,7 +77,7 @@ export function AgentStatusCard({
 						<Expand />
 						{largeView
 							? t("terminal.largeView.bringToFront")
-							: t("terminal.largeView.openNotice")}
+							: t("terminal.largeView.open")}
 					</Button>
 				)}
 				<p className="px-2 text-meta leading-4 text-muted-foreground">
