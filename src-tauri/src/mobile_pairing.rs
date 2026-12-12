@@ -28,8 +28,11 @@
 //! 그래도 로그에 남기지 않는다는 것은 코드로 지킨다 — 아래 어디에도 페이로드를
 //! `eprintln!`이나 `log`로 흘리는 곳이 없다.
 
+use nix::ifaddrs::{getifaddrs, InterfaceAddress};
+use nix::net::if_::InterfaceFlags;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
+use std::net::Ipv4Addr;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter as _, Manager as _};
@@ -218,55 +221,47 @@ pub struct NetworkChoice {
 /// `tailscale0`) 사용자가 바꿀 수도 있다. 대역은 Tailscale이 문서에 못박은
 /// 값이라 더 안정적이다. 다만 이건 힌트일 뿐이라 틀려도 주소는 그대로 쓸 수
 /// 있다 — 화면의 문구 하나가 달라질 뿐이다.
-pub fn looks_tailnet(address: &str) -> bool {
-    let mut parts = address.split('.');
-    let (Some(first), Some(second)) = (parts.next(), parts.next()) else {
-        return false;
-    };
-    let (Ok(first), Ok(second)) = (first.parse::<u8>(), second.parse::<u8>()) else {
-        return false;
-    };
+fn looks_tailnet(address: Ipv4Addr) -> bool {
+    let [first, second, ..] = address.octets();
     first == 100 && (64..=127).contains(&second)
 }
 
-/// 이 기계가 광고할 수 있는 IPv4 주소들.
+/// The IPv4 addresses this computer can offer a phone, tailnet addresses first.
 ///
-/// 루프백은 뺀다 — 폰이 `127.0.0.1`로 올 수는 없고, 목록에 있으면 고를 수 있는
-/// 것처럼 보인다. IPv6도 지금은 뺀다: QR 페이로드가 점 표기 주소를 이스케이프
-/// 없이 싣도록 되어 있어(`qr.rs`의 주석), 콜론이 든 주소는 형식을 바꿔야 한다.
-pub fn network_choices() -> Vec<NetworkChoice> {
-    let mut found = Vec::new();
-    let Ok(output) = Command::new("/sbin/ifconfig").output() else {
-        return found;
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut interface = String::new();
-    for line in text.lines() {
-        if !line.starts_with(char::is_whitespace) {
-            if let Some((name, _)) = line.split_once(':') {
-                interface = name.trim().to_string();
-            }
-        }
-        let trimmed = line.trim_start();
-        let Some(rest) = trimmed.strip_prefix("inet ") else {
-            continue;
-        };
-        let Some(address) = rest.split_whitespace().next() else {
-            continue;
-        };
-        if address == "127.0.0.1" || interface.is_empty() {
-            continue;
-        }
-        found.push(NetworkChoice {
-            address: address.to_string(),
-            interface: interface.clone(),
-            tailnet: looks_tailnet(address),
-        });
-    }
+/// Fails when the OS cannot list them, which is not the same as having none.
+pub fn network_choices() -> Result<Vec<NetworkChoice>, String> {
+    getifaddrs()
+        .map(choices_from)
+        .map_err(|error| format!("Could not read this computer's network addresses: {error}"))
+}
+
+/// The interface addresses a phone could reach. Apart from the tailnet ones they
+/// keep the OS's order, because callers take the first that suits them.
+///
+/// Loopback is left out: a phone cannot come in there, and listing it would
+/// suggest it can. The interface decides that, not the address, because WSL also
+/// gives `lo` an address outside 127.0.0.0/8. IPv6 is left out for now: the QR
+/// payload carries a dotted address unescaped (see `qr.rs`), so an address with
+/// colons needs a new format.
+fn choices_from(addresses: impl Iterator<Item = InterfaceAddress>) -> Vec<NetworkChoice> {
+    let mut choices: Vec<NetworkChoice> = addresses
+        .filter(|entry| {
+            entry.flags.contains(InterfaceFlags::IFF_UP)
+                && !entry.flags.contains(InterfaceFlags::IFF_LOOPBACK)
+        })
+        .filter_map(|entry| {
+            let address = entry.address?.as_sockaddr_in()?.ip();
+            Some(NetworkChoice {
+                address: address.to_string(),
+                interface: entry.interface_name,
+                tailnet: looks_tailnet(address),
+            })
+        })
+        .collect();
     // 테일넷 주소를 위로. 이 목록을 여는 사람은 보통 "다른 망에서도 닿는 주소"를
     // 찾고 있고, 그게 이 화면이 존재하는 이유다.
-    found.sort_by_key(|choice| !choice.tailnet);
-    found
+    choices.sort_by_key(|choice| !choice.tailnet);
+    choices
 }
 
 /// `hmux pair start` 에 넘길 인자.
@@ -470,7 +465,7 @@ pub fn mobile_pairing_stop(app: tauri::AppHandle) {
 
 /// 광고할 수 있는 주소 목록.
 #[tauri::command]
-pub fn mobile_pairing_networks() -> Vec<NetworkChoice> {
+pub fn mobile_pairing_networks() -> Result<Vec<NetworkChoice>, String> {
     network_choices()
 }
 
@@ -877,32 +872,96 @@ mod tests {
     /// 틀린 말을 한다.
     #[test]
     fn the_tailnet_range_is_recognised_at_both_edges() {
-        assert!(looks_tailnet("100.64.0.1"));
-        assert!(looks_tailnet("100.127.255.254"));
-        // 대역 안의 임의 값. 이 기계의 실제 테일넷 주소를 쓰면 사적 값이
-        // 저장소에 남고, 검사하려는 성질(100.64/10 판별)과는 무관하다.
-        assert!(looks_tailnet("100.90.1.2"));
+        assert!(looks_tailnet(Ipv4Addr::new(100, 64, 0, 1)));
+        assert!(looks_tailnet(Ipv4Addr::new(100, 127, 255, 254)));
 
-        assert!(!looks_tailnet("100.63.255.255"));
-        assert!(!looks_tailnet("100.128.0.1"));
-        assert!(!looks_tailnet("192.168.1.10"));
-        assert!(!looks_tailnet("10.0.0.1"));
+        assert!(!looks_tailnet(Ipv4Addr::new(100, 63, 255, 255)));
+        assert!(!looks_tailnet(Ipv4Addr::new(100, 128, 0, 1)));
+        assert!(!looks_tailnet(Ipv4Addr::new(192, 168, 1, 10)));
+        assert!(!looks_tailnet(Ipv4Addr::new(10, 0, 0, 1)));
     }
 
-    #[test]
-    fn nonsense_is_not_a_tailnet_address() {
-        for address in ["", "not-an-address", "100", "100.", "999.999.0.1", "::1"] {
-            assert!(!looks_tailnet(address), "{address:?}");
+    /// One entry as the OS reports it for an interface that is up.
+    fn entry(interface: &str, address: &str) -> InterfaceAddress {
+        let address: std::net::IpAddr = address.parse().unwrap();
+        InterfaceAddress {
+            interface_name: interface.to_string(),
+            flags: InterfaceFlags::IFF_UP,
+            address: Some(std::net::SocketAddr::new(address, 0).into()),
+            netmask: None,
+            broadcast: None,
+            destination: None,
         }
     }
 
-    /// 루프백은 폰이 올 수 없는 주소다. 목록에 있으면 고를 수 있는 것처럼
-    /// 보이고, 고르면 QR이 닿지 않는 주소를 광고한다.
+    fn offered(entries: Vec<InterfaceAddress>) -> Vec<String> {
+        choices_from(entries.into_iter())
+            .iter()
+            .map(|choice| format!("{} {}", choice.interface, choice.address))
+            .collect()
+    }
+
+    /// Whoever opens this list usually wants an address that also works from
+    /// another network. The rest keep the OS's order.
     #[test]
-    fn the_loopback_address_is_never_offered() {
-        for choice in network_choices() {
-            assert_ne!(choice.address, "127.0.0.1");
+    fn tailnet_addresses_are_offered_first() {
+        assert_eq!(
+            offered(vec![
+                entry("wlan0", "192.168.0.5"),
+                entry("docker0", "172.17.0.1"),
+                entry("tailscale0", "100.90.1.2"),
+            ]),
+            [
+                "tailscale0 100.90.1.2",
+                "wlan0 192.168.0.5",
+                "docker0 172.17.0.1",
+            ]
+        );
+    }
+
+    /// Choosing one of these would put an address in the QR that the phone
+    /// cannot reach.
+    #[test]
+    fn addresses_a_phone_cannot_use_are_not_offered() {
+        let loopback = |address| InterfaceAddress {
+            flags: InterfaceFlags::IFF_UP | InterfaceFlags::IFF_LOOPBACK,
+            ..entry("lo", address)
+        };
+        assert_eq!(
+            offered(vec![
+                loopback("127.0.0.1"),
+                loopback("10.255.255.254"),
+                InterfaceAddress {
+                    flags: InterfaceFlags::empty(),
+                    ..entry("eth1", "192.168.1.9")
+                },
+                InterfaceAddress {
+                    address: None,
+                    ..entry("eth0", "192.168.0.5")
+                },
+                entry("eth0", "fe80::1"),
+                entry("eth0", "192.168.0.5"),
+            ]),
+            ["eth0 192.168.0.5"]
+        );
+    }
+
+    /// The address this computer sends from is one a phone on the same network
+    /// can reach, so it must be offered whatever programs are installed (#1360).
+    #[test]
+    fn the_address_this_computer_sends_from_is_offered() {
+        // Connecting a UDP socket only picks a route; nothing is sent.
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        if socket.connect("192.0.2.1:9").is_err() {
+            return; // No network here, so no address to offer.
         }
+        let address = socket.local_addr().unwrap().ip().to_string();
+
+        let choices = network_choices().unwrap();
+        assert!(
+            choices.iter().any(|choice| choice.address == address),
+            "{address} is not in {choices:?}"
+        );
     }
 
     #[test]
@@ -954,17 +1013,6 @@ mod tests {
                     assert!(at(top + row, left + column), "{top},{left} 가운데");
                 }
             }
-        }
-    }
-
-    /// 이 목록을 여는 사람은 보통 "다른 망에서도 닿는 주소"를 찾고 있다.
-    #[test]
-    fn tailnet_addresses_are_offered_first() {
-        let choices = network_choices();
-        let first_plain = choices.iter().position(|choice| !choice.tailnet);
-        let last_tailnet = choices.iter().rposition(|choice| choice.tailnet);
-        if let (Some(plain), Some(tailnet)) = (first_plain, last_tailnet) {
-            assert!(tailnet < plain, "{choices:?}");
         }
     }
 }

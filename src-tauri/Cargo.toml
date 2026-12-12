@@ -113,6 +113,9 @@ dure-phone-hub = { path = "../crates/dure-app/phone-hub" }
 hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 hmux-ssh-transport = { path = "../hmux/crates/hmux-ssh-transport" }
+# `getifaddrs`: the addresses phone pairing and the phone hub can offer
+# (`src/mobile_pairing.rs`).
+nix = { version = "0.31", default-features = false, features = ["net"] }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 # The native confirm of a change the person can't undo (`src/team/commands.rs`

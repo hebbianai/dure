@@ -252,8 +252,9 @@ pub(super) fn resume_in_app(app: &tauri::AppHandle) -> Result<(), String> {
     // 포기하면 "항상 켜짐" 이 "네트워크가 바뀌기 전까지" 가 된다.
     let Some(address) = super::autostart::address_to_resume(
         &record.address,
-        &crate::mobile_pairing::network_choices(),
+        &crate::mobile_pairing::network_choices()?,
     ) else {
+        eprintln!("[hub] Not resumed: this computer has no network address a phone can reach");
         return Ok(());
     };
     if address != record.address {
