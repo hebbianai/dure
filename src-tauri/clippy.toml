@@ -1,0 +1,4 @@
+disallowed-methods = [
+  { path = "std::env::set_var", reason = "the environment belongs to the whole process; a test sets it through test_environment::TestEnvironment" },
+  { path = "std::env::remove_var", reason = "the environment belongs to the whole process; a test sets it through test_environment::TestEnvironment" },
+]

@@ -111,11 +111,13 @@ pub(crate) fn take_snapshot(value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err("Cannot snapshot empty value".to_string());
     }
+    take_snapshot_in(&snapshot_directory()?, value)
+}
 
+fn take_snapshot_in(directory: &Path, value: &str) -> Result<(), String> {
     // Refuse to snapshot empty state over existing non-empty state
     if is_empty_state(value) {
-        let directory = snapshot_directory()?;
-        let snapshots = list_snapshots(&directory)?;
+        let snapshots = list_snapshots(directory)?;
 
         if let Some((last_path, _)) = snapshots.last() {
             let last_content = std::fs::read_to_string(last_path)
@@ -126,13 +128,11 @@ pub(crate) fn take_snapshot(value: &str) -> Result<(), String> {
         }
     }
 
-    let directory = snapshot_directory()?;
-
-    if !should_take_snapshot(&directory)? {
+    if !should_take_snapshot(directory)? {
         return Ok(());
     }
 
-    rotate_snapshots(&directory)?;
+    rotate_snapshots(directory)?;
 
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -176,45 +176,39 @@ mod tests {
 
     #[test]
     fn refuses_empty_snapshot_over_non_empty() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        std::env::set_var("DURE_HOME", temp_dir.path());
-
-        let directory = snapshot_directory().unwrap();
+        let directory = tempfile::tempdir().unwrap();
 
         // Take initial non-empty snapshot
         let non_empty = r#"{"version":7,"state":{"agents":[{"id":"test"}],"accounts":[],"projects":[],"layouts":{}}}"#;
-        take_snapshot(non_empty).unwrap();
+        take_snapshot_in(directory.path(), non_empty).unwrap();
 
         // Attempt to snapshot empty state should fail
         let empty = r#"{"version":7,"state":{"agents":[],"accounts":[],"projects":[],"layouts":{}}}"#;
-        let result = take_snapshot(empty);
+        let result = take_snapshot_in(directory.path(), empty);
 
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Refusing to snapshot empty state"));
 
         // Verify only the non-empty snapshot exists
-        let snapshots = list_snapshots(&directory).unwrap();
+        let snapshots = list_snapshots(directory.path()).unwrap();
         assert_eq!(snapshots.len(), 1);
     }
 
     #[test]
     fn rotates_old_snapshots() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        std::env::set_var("DURE_HOME", temp_dir.path());
-
-        let directory = snapshot_directory().unwrap();
+        let directory = tempfile::tempdir().unwrap();
 
         // Create MAX_SNAPSHOTS + 5 snapshot files
         for i in 0..(MAX_SNAPSHOTS + 5) {
             let name = format!("agent-ide-{}.json", 1000000 + i);
-            let path = directory.join(name);
+            let path = directory.path().join(name);
             let content = format!(r#"{{"version":7,"state":{{"agents":[{{"id":"test{}"}}],"accounts":[],"projects":[],"layouts":{{}}}}}}"#, i);
             std::fs::write(&path, content).unwrap();
         }
 
-        rotate_snapshots(&directory).unwrap();
+        rotate_snapshots(directory.path()).unwrap();
 
-        let snapshots = list_snapshots(&directory).unwrap();
+        let snapshots = list_snapshots(directory.path()).unwrap();
         assert_eq!(snapshots.len(), MAX_SNAPSHOTS - 1);
     }
 
