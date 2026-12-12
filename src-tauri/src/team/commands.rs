@@ -244,6 +244,11 @@ pub enum ShownAnswer {
         /// A conversation this app holds was listed as another place.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         conflict: bool,
+        /// Which ones. An item among them says what the conversation is as
+        /// this app holds it, and not as the host lists it; one that is no
+        /// item is one the app can't say that of.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        conflicting: Vec<ResourceId>,
     },
     Messages(ShownPage),
     Granted(Vec<Action>),
@@ -2052,14 +2057,15 @@ async fn query<R: Runtime>(
                     items,
                     next,
                     dropped,
-                    conflict,
+                    conflicting,
                 } = read.document;
                 let items = items.into_iter().map(named).collect();
                 let shown = ShownAnswer::Conversations {
                     items,
                     next,
                     dropped,
-                    conflict,
+                    conflict: !conflicting.is_empty(),
+                    conflicting,
                 };
                 (shown, read.key_use)
             }

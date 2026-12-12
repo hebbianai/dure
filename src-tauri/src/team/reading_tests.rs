@@ -359,17 +359,23 @@ fn a_root_served_at_another_number_is_what_the_window_draws_the_replies_under() 
     ));
 }
 
+/// A host that lists the open channel as a private conversation does not make
+/// it one in the window: the person would write there what is meant for one.
 #[test]
-fn a_listing_that_changes_a_place_this_app_holds_is_a_conflict() {
+fn a_place_this_app_holds_is_listed_as_held_whatever_the_host_lists() {
     let organization = Organization::new();
     let general = conversation(ConversationKind::Channel);
     let (host, client) = listed(&organization, &general);
     let kept = &organization.member.kept;
     let mut now_a_dm = conversation(ConversationKind::Dm);
     now_a_dm.id = general.id.clone();
-    host.then(opens(3, listing(&[&now_a_dm])));
+    let mut design = conversation(ConversationKind::Channel);
+    design.id = ResourceId::new("design").unwrap();
+    host.then(opens(3, listing(&[&now_a_dm, &design])));
     let read = client.conversations(kept, None, 50).unwrap().document;
-    assert!(read.conflict);
+    assert_eq!(read.conflicting, [general.id.clone()]);
+    let places: Vec<_> = read.items.iter().map(|item| &item.conversation).collect();
+    assert_eq!(places, [&general, &design]);
     // What it held stays.
     assert_eq!(
         client.kept_conversation(kept, &general.id).unwrap().kind,
