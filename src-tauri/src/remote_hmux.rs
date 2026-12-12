@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 use tauri::{Manager, State, WebviewWindow};
 
 use crate::hmux::{
-    structured_terminal::{StructuredTerminalAttachFailure, StructuredTerminalAttachReceipt},
+    wire::stream::{StructuredTerminalAttachFailure, StructuredTerminalAttachReceipt},
     ManagedRehostTargetReceipt,
 };
 use crate::hmux_input_contract::{
