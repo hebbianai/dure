@@ -823,7 +823,10 @@ impl UsageScanCache {
             let entry = Arc::make_mut(entry);
             entry.records.retain(|record| record.ts >= since);
             entry.records.shrink_to_fit();
-            entry.floor = Some(since.clone());
+            // A clock set back must not make what is gone count as kept.
+            if entry.floor.as_deref().is_none_or(|floor| floor < since.as_str()) {
+                entry.floor = Some(since.clone());
+            }
             held -= old;
             self.mark_claude_dirty(key);
         }
@@ -1439,6 +1442,35 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&cache).unwrap()).unwrap();
         assert_eq!(persisted.claude_plan(older, stamp(1), &month_ago), ResumePlan::Full);
         assert!(!cache.enforce_capacity(), "what is left fits");
+    }
+
+    #[test]
+    fn a_clock_set_back_never_brings_given_up_records_back() {
+        let hours_ago = |hours: u64| {
+            kept_recent_since(
+                SystemTime::now() + Duration::from_secs((KEPT_RECENT_HOURS - hours) * 3600),
+            )
+        };
+        let path = Path::new("/log.jsonl");
+        let stamp = FileStamp { mtime: 1, size: 1 };
+        let mut cache = UsageScanCache::empty();
+        let records = (0..=MAX_CLAUDE_RECORDS)
+            .map(|index| ClaudeRecord {
+                id: Some(index.to_string()),
+                ts: "2020-01-01T00:00:00Z".into(),
+                ..Default::default()
+            })
+            .collect();
+        cache.put_claude(path, stamp, Resume::default(), records);
+        // Given up until 10 hours ago, by a clock that ran ahead of this one.
+        let floor = hours_ago(10);
+        Arc::make_mut(cache.claude.get_mut("/log.jsonl").unwrap()).floor = Some(floor.clone());
+
+        assert!(cache.enforce_capacity());
+
+        assert_eq!(cache.claude["/log.jsonl"].floor, Some(floor));
+        assert_eq!(cache.claude_plan(path, stamp, &hours_ago(24)), ResumePlan::Full);
+        assert_eq!(cache.claude_plan(path, stamp, &hours_ago(5)), ResumePlan::Reuse);
     }
 
     #[test]
