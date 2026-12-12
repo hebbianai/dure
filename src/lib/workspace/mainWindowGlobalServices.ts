@@ -31,7 +31,6 @@ import {
 	scanProjectWorktrees,
 	setLowDiskSpace,
 } from "@/lib/scm/worktrees/worktreeReclaimStore";
-import { installNotificationActivationHandler } from "@/lib/settings/notificationActivation";
 import { reconcilePersistedLocalProjects } from "@/lib/spaces/localProjectReconciliation";
 import { useStore } from "@/store";
 
@@ -48,7 +47,6 @@ interface MainWindowGlobalServices {
 	): () => void;
 	installProviderConversationMetadata(): () => void;
 	installManagerLinkSync(): () => void;
-	installNotificationActivation(): () => void;
 	installDiscoveryStateGc(): () => void;
 	installLowDiskWorktrees(): () => void;
 	reconcileCanonicalStops(): Promise<unknown>;
@@ -71,7 +69,6 @@ const defaultServices: MainWindowGlobalServices = {
 		installAgentRuntimeChangeWatch(refreshRuntimeProjection),
 	installProviderConversationMetadata: installProviderConversationMetadataRuntime,
 	installManagerLinkSync: () => installAgentManagerLinkSync(),
-	installNotificationActivation: installNotificationActivationHandler,
 	installDiscoveryStateGc: () =>
 		installDiscoveryStateGcService({
 			runGc: (mode) => hmux.localStateGc<DiscoveryStateGcReport>(mode),
@@ -130,7 +127,6 @@ export function startMainWindowGlobalServices(
 		);
 		cleanups.push(services.installProviderConversationMetadata());
 		cleanups.push(services.installManagerLinkSync());
-		cleanups.push(services.installNotificationActivation());
 		cleanups.push(services.installDiscoveryStateGc());
 		cleanups.push(services.installLowDiskWorktrees());
 		void services.reconcileProjects();

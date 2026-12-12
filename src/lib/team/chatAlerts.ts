@@ -169,6 +169,8 @@ export interface ChatAlertNotice {
 	body: string;
 	/** Its exact id: the one notification adapter shows each once. */
 	eventId: string;
+	/** What a click on it opens. */
+	opens: ChatMessagePlace & { seq: number };
 }
 
 /** What a message says when its first line has no words. */
@@ -184,6 +186,28 @@ export function chatAlertEventId(
 	return `team:${JSON.stringify([alert.organization, alert.conversation, alert.seq])}`;
 }
 
+/** The message an alert is about, where a click on it opens. */
+function placeOf({
+	organization,
+	conversation,
+	seq,
+	thread,
+}: ChatAlert): ChatAlertNotice["opens"] {
+	return {
+		organization,
+		conversation,
+		seq,
+		...(thread === undefined ? {} : { thread }),
+	};
+}
+
+function topLevel({
+	thread: _thread,
+	...place
+}: ChatAlertNotice["opens"]): ChatAlertNotice["opens"] {
+	return place;
+}
+
 function noticeOf(alert: ChatAlert): ChatAlertNotice {
 	return {
 		title:
@@ -195,6 +219,7 @@ function noticeOf(alert: ChatAlert): ChatAlertNotice {
 				: alert.sender,
 		body: alert.preview || t(WORDLESS[alert.reason]),
 		eventId: chatAlertEventId(alert),
+		opens: placeOf(alert),
 	};
 }
 
@@ -228,6 +253,8 @@ export function chatAlertNotices(
 			// Named by its newest message: the same burst told again is the
 			// same summary.
 			eventId: `team-summary:${chatAlertEventId(newest).slice("team:".length)}`,
+			// The conversation of the newest message, at its top level.
+			opens: topLevel(placeOf(newest)),
 		},
 	];
 }

@@ -60,6 +60,7 @@ import { cn } from "@/lib/utils";
 import { useDurableWindowClose } from "@/lib/workspace/window/useDurableWindowClose";
 import { installDureClientViewWorkspaceSync } from "@/lib/workspace/clientViewWorkspaceSync";
 import { startMainWindowGlobalServices } from "@/lib/workspace/mainWindowGlobalServices";
+import { installNotificationActivationHandler } from "@/lib/settings/notificationActivation";
 import { useNativeWindowTheme } from "@/lib/platform/windowAppearance";
 import { useResolvedDark } from "@/lib/theme/themePreference";
 import { shellChromeClass, useWindowShellShape } from "@/lib/workspace/window/windowShellShape";
@@ -70,6 +71,7 @@ import {
 } from "@/lib/sidebar/windowSidebarStore";
 import {
   initialDesktopId,
+  isFullWindow,
   isMainWindow,
   rememberedMainDesktopId,
   rememberMainDesktopId,
@@ -372,6 +374,12 @@ export default function App() {
   useEffect(() => {
     if (!isMainWindow()) return;
     return startMainWindowGlobalServices();
+  }, []);
+  // Every full window opens what a notification click names for it, and
+  // what was for a window that is gone, such as main once it is closed.
+  useEffect(() => {
+    if (!isFullWindow()) return;
+    return installNotificationActivationHandler();
   }, []);
   // 각 창은 독립된 bounded warm set을 유지한다. 최근 Dockview와 터미널 연결을
   // 살려 재전환을 즉시 처리하고, 아직 방문하지 않은 인접 화면만 idle에 준비한다.

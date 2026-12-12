@@ -86,12 +86,12 @@ describe("systemNotify", () => {
 		});
 	});
 
-	it("preserves the exact pane target for notification click activation", async () => {
+	it("preserves the exact target for notification click activation", async () => {
 		invoke.mockResolvedValue({ accepted: true });
 
 		await systemNotify("Codex", "완료", {
 			eventId: "hmux:session:epoch:turn:9",
-			paneTarget: { desktopId: "desktop-b", panelId: "agent:codex" },
+			target: { kind: "pane", desktopId: "desktop-b", panelId: "agent:codex" },
 		});
 
 		expect(invoke).toHaveBeenCalledWith("notification_dispatch", {
@@ -99,7 +99,7 @@ describe("systemNotify", () => {
 			body: "완료",
 			sound: "Ping",
 			eventId: "hmux:session:epoch:turn:9",
-			paneTarget: { desktopId: "desktop-b", panelId: "agent:codex" },
+			target: { kind: "pane", desktopId: "desktop-b", panelId: "agent:codex" },
 		});
 	});
 });

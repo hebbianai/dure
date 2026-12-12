@@ -1,6 +1,6 @@
 import {
 	type NotificationDispatchReceipt,
-	type NotificationPaneTarget,
+	type NotificationTarget,
 	notificationBackendFailure,
 	notificationDispatch,
 } from "@/lib/ipc/notifications";
@@ -16,7 +16,7 @@ export function notifyPrefs(): NotifyPrefs {
 export function systemNotify(
 	title: string,
 	body: string,
-	options?: { eventId?: string; paneTarget?: NotificationPaneTarget },
+	options?: { eventId?: string; target?: NotificationTarget },
 ): Promise<NotificationDispatchReceipt> {
 	const sound = notificationSoundForDispatch(notifyPrefs().sound);
 	return notificationDispatch(
@@ -24,6 +24,6 @@ export function systemNotify(
 		body,
 		sound,
 		options?.eventId,
-		options?.paneTarget,
+		options?.target,
 	).catch(notificationBackendFailure);
 }

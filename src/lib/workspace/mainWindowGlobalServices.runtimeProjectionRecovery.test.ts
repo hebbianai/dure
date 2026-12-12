@@ -28,9 +28,6 @@ vi.mock("@/lib/maintenance/discoveryStateGcService", () => ({
 vi.mock("@/lib/persistence/registry", () => ({
 	startRegistrySync: () => () => undefined,
 }));
-vi.mock("@/lib/settings/notificationActivation", () => ({
-	installNotificationActivationHandler: () => () => undefined,
-}));
 vi.mock("@/lib/spaces/localProjectReconciliation", () => ({
 	reconcilePersistedLocalProjects: async () => undefined,
 }));

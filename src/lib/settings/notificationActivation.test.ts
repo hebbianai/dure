@@ -30,6 +30,8 @@ vi.mock("@/lib/ipc/notifications", () => ({
 	notificationActivationTake,
 }));
 vi.mock("@/lib/platform/tauriBridge", () => ({ listenWhenReady }));
+const openTeamConversation = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/team/openTeamConversation", () => ({ openTeamConversation }));
 
 import {
 	focusNotificationActivation,
@@ -102,7 +104,8 @@ describe("focusNotificationActivation", () => {
 		await expect(
 			focusNotificationActivation({
 				activationId: "hmux:turn:9",
-				paneTarget: {
+				target: {
+					kind: "pane",
 					desktopId: "desktop-at-dispatch",
 					panelId: "agent:codex",
 				},
@@ -124,7 +127,8 @@ describe("focusNotificationActivation", () => {
 		await expect(
 			focusNotificationActivation({
 				activationId: "hmux:turn:10",
-				paneTarget: {
+				target: {
+					kind: "pane",
 					desktopId: "desktop-deleted",
 					panelId: "agent:gone",
 				},
@@ -142,7 +146,8 @@ describe("focusNotificationActivation", () => {
 		await expect(
 			focusNotificationActivation({
 				activationId: "hmux:turn:other-window",
-				paneTarget: {
+				target: {
+					kind: "pane",
 					windowLabel: "win-notification-click-target",
 					desktopId: "desktop-current",
 					panelId: "agent:codex",
@@ -154,13 +159,32 @@ describe("focusNotificationActivation", () => {
 		expect(navigateToPanel).not.toHaveBeenCalled();
 	});
 
+	it("brings the window forward on a team message's conversation", async () => {
+		openTeamConversation.mockReset();
+		const target = {
+			kind: "conversation" as const,
+			windowLabel: "win-1-0",
+			organization: "org-harbor",
+			conversation: "cnv-plans",
+			seq: 12,
+			thread: 9,
+		};
+		await expect(
+			focusNotificationActivation({ activationId: "team:1", target }),
+		).resolves.toBe(true);
+		expect(setFocus).toHaveBeenCalledTimes(1);
+		expect(openTeamConversation).toHaveBeenCalledWith(target);
+		expect(navigateToPanel).not.toHaveBeenCalled();
+	});
+
 	it("installs the wake listener before draining a cold-start activation", async () => {
 		registerDockview("desktop-current", registeredApi);
 		useStore.setState({ activeSpaceId: "desktop-other", layouts: {} });
 		notificationActivationTake
 			.mockResolvedValueOnce({
 				activationId: "hmux:turn:cold",
-				paneTarget: {
+				target: {
+					kind: "pane",
 					desktopId: "desktop-current",
 					panelId: "agent:codex",
 				},

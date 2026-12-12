@@ -116,6 +116,7 @@ describe("createChatAlertNotifier", () => {
 				title: "Ray Kim",
 				body: "message 1",
 				eventId: 'team:["studio","dm-ray",1]',
+				opens: { organization: "studio", conversation: "dm-ray", seq: 1 },
 			},
 		]);
 	});

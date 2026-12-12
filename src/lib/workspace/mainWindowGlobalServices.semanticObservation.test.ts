@@ -76,9 +76,6 @@ vi.mock("@/lib/agents/agentManagerLinkSync", () => ({
 vi.mock("@/lib/persistence/registry", () => ({
 	startRegistrySync: mocks.startRegistry,
 }));
-vi.mock("@/lib/settings/notificationActivation", () => ({
-	installNotificationActivationHandler: () => () => undefined,
-}));
 vi.mock("@/lib/spaces/localProjectReconciliation", () => ({
 	reconcilePersistedLocalProjects: async () => undefined,
 }));
