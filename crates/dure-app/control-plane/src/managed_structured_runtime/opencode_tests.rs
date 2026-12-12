@@ -420,9 +420,9 @@ fn live_opencode_opens_a_long_terminal_conversation_in_chat() {
 const LARGE_READ_BYTES: usize = 52_000_000;
 
 /// The ways an OpenCode turn ends, as the fixture model makes it: refused,
-/// refused once and then answered when OpenCode retries by itself, stopped
-/// while the model holds its answer, and over the model's context, after which
-/// OpenCode compacts the conversation and goes on with the same turn. Only the
+/// refused once and then answered when OpenCode retries by itself, over the
+/// model's context, after which OpenCode compacts the conversation and goes on
+/// with the same turn, and stopped while the model holds its answer. Only the
 /// refused turn is a failure the person is told of.
 #[test]
 #[ignore = "requires isolated OpenCode, fake LLM, and actual Hmux conformance fixture"]
@@ -462,6 +462,9 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
                 true,
             ),
             ("DURE_QA_RETRIED", None, "TurnCompleted", false),
+            ("DURE_QA_OVERFLOW", None, "TurnCompleted", false),
+            // Last, since OpenCode can still be ending a stopped turn when it
+            // takes the next prompt, and then ends that one too.
             (
                 "DURE_QA_STOPPED",
                 Some(Duration::ZERO),
@@ -477,19 +480,25 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
             );
             assert_eq!(told_failure(&page).is_some(), told, "{prompt}");
         }
-        let ends = turn_ends(&page(&service, &binding).await);
+        let page = page(&service, &binding).await;
+        let ends = turn_ends(&page);
         println!("OpenCode turns ended: {ends:?}");
-        assert_eq!(ends.len(), 3, "each turn ends once");
-
-        let page = end_turn(&manager, &service, &binding, "DURE_QA_OVERFLOW", None).await;
-        assert_eq!(turn_ends(&page)[3..], ["TurnCompleted"]);
-        let answers = |text: &str| {
-            let said = |row: &&AgentTimelineRowV1| {
-                matches!(&row.item.body, AgentTimelineItemBodyV1::Message { markdown, .. } if markdown == text)
-            };
-            page.rows.iter().filter(said).count()
-        };
-        assert_eq!(answers("Dure OpenCode fixture answer."), 3, "the retry, the summary and the answer");
+        assert_eq!(ends.len(), 4, "each turn ends once");
+        let answers = page
+            .rows
+            .iter()
+            .filter(|row| {
+                matches!(
+                    &row.item.body,
+                    AgentTimelineItemBodyV1::Message { markdown, .. }
+                        if markdown == "Dure OpenCode fixture answer."
+                )
+            })
+            .count();
+        assert_eq!(
+            answers, 3,
+            "the retry, the compaction's summary and what follows it"
+        );
         manager.stop_binding(&binding, false).await.unwrap();
     });
 }
