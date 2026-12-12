@@ -109,10 +109,11 @@ pub(crate) struct HomeIdentity {
 }
 
 impl HomeIdentity {
-    /// Whether this names `directory`: by its inode alone, which a copy does
-    /// not get and a restart does not change. A whole disk cloned block by
-    /// block keeps it; two computers then share one hub's identity, which the
-    /// hub's redial waits are for (`relay_dial::redial`, #1428).
+    /// Whether this names `directory`: by its inode alone, which a restart
+    /// does not change. A copy on the same volume never gets it, and one
+    /// elsewhere hardly ever. A disk cloned block by block, or a snapshot of
+    /// the volume, keeps it: two hubs then share one identity, which the
+    /// redial waits are for (`relay_dial::redial`, #1428).
     pub(super) fn is(self, directory: HomeIdentity) -> bool {
         self.inode == directory.inode
     }
