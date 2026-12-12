@@ -300,6 +300,57 @@ fn an_enter_waits_for_its_provider_report_without_the_programs_status() {
 }
 
 #[test]
+fn a_second_enter_before_the_redraw_teaches_no_prompt() {
+    // The second Enter lands while the screen still shows the first one's
+    // line, so where the cursor stands is not where a line starts.
+    let mut replay = resting_at_prompt();
+    types(&mut replay, "go");
+    draws(&mut replay, &input_box(30, 100, &["go"]));
+    presses_enter(&mut replay);
+    presses_enter(&mut replay);
+    draws(&mut replay, WORKING);
+    for observation in [
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+        AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+    ] {
+        replay.observe_agent_runtime_state(observation).unwrap();
+    }
+    draws(&mut replay, DONE);
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    // The same text is back on the line, and a resize moves it.
+    types(&mut replay, "go");
+    draws(&mut replay, &input_box(28, 100, &["go"]));
+    ticks_for(&mut replay, LONG);
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert_waits(&replay, "the line still holds the text");
+}
+
+#[test]
+fn an_enter_after_a_key_the_program_never_drew_counts_only_from_a_draw() {
+    // Up may recall a line the stalled program has not drawn. The Host ends
+    // its draft when the line still reads empty, but the Enter then submits
+    // whatever the key put there.
+    let mut replay = resting_after_a_turn();
+    let start = Instant::now();
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::InsertedUncounted,
+            ProgramStatusRead::Unsettled,
+        )
+        .unwrap();
+    ticks_from(&mut replay, start, LINE_SETTLE * 2);
+    assert!(!replay.has_unsubmitted_controller_draft());
+    presses_enter(&mut replay);
+    ticks_from(&mut replay, start + LINE_SETTLE * 2, LONG);
+    assert_waits(&replay, "nothing shows what the key did");
+    // Once the program drew, its empty prompt counts.
+    draws(&mut replay, &input_box(28, 100, &[""]));
+    let drawn_at = start + LINE_SETTLE * 2 + LONG + Duration::from_secs(1);
+    ticks_from(&mut replay, drawn_at, TURNLESS_SUBMIT_SETTLE);
+    assert_released(&replay, "back at the empty prompt");
+}
+
+#[test]
 fn a_key_after_the_enter_starts_the_look_again() {
     let mut replay = resting_at_prompt();
     presses_enter(&mut replay);

@@ -236,14 +236,23 @@ pub(super) struct LineView {
     anchor: Option<LineAnchor>,
     last_key: Option<Instant>,
     reading: Option<DraftText>,
-    /// The program drew something after the last key or Enter.
-    drew_since_key: bool,
+    /// The last key or Enter, until the program draws something after it.
+    undrawn: Option<UndrawnInput>,
     /// Since when every look at the line read it empty, from the first one
     /// after the screen showed the last key or Enter.
     empty_since: Option<Instant>,
     /// The card that offered the last key as a choice, which it may have
     /// answered instead of reaching the line (`choice_keys`).
     offering_card: Option<OfferingCard>,
+}
+
+/// Input the program has drawn nothing since: the screen may still be the one
+/// from before it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UndrawnInput {
+    /// It may have put text on the line.
+    Key,
+    Enter,
 }
 
 /// The prompt of the running program, learned from a submitted line that
@@ -289,7 +298,7 @@ impl LineView {
     pub(super) fn clear(&mut self) {
         *self = Self {
             prompt: std::mem::take(&mut self.prompt),
-            drew_since_key: self.drew_since_key,
+            undrawn: self.undrawn,
             ..Self::default()
         };
     }
@@ -299,7 +308,7 @@ impl LineView {
     /// have drawn yet, so the look for its prompt starts over.
     pub(super) fn submitted(&mut self, anchor: Option<LineAnchor>) {
         self.prompt.submitted = anchor.or_else(|| self.anchor.take());
-        self.drew_since_key = false;
+        self.undrawn = Some(UndrawnInput::Enter);
         self.empty_since = None;
     }
 
@@ -321,7 +330,7 @@ impl LineView {
     /// reading.
     pub(super) fn key_reached_line(&mut self, now: Instant) -> bool {
         self.last_key = Some(now);
-        self.drew_since_key = false;
+        self.undrawn = Some(UndrawnInput::Key);
         self.empty_since = None;
         self.offering_card = None;
         self.forget_reading()
@@ -340,13 +349,20 @@ impl LineView {
 
     /// The program changed its screen.
     pub(super) fn program_drew(&mut self) {
-        self.drew_since_key = true;
+        self.undrawn = None;
     }
 
     /// Whether the program changed its screen since the last key or Enter.
     #[must_use]
     pub(super) fn drew_since_key(&self) -> bool {
-        self.drew_since_key
+        self.undrawn.is_none()
+    }
+
+    /// Whether the last key may have put text on the line that the program
+    /// has not drawn, so a line that reads empty does not show it.
+    #[must_use]
+    pub(super) fn key_undrawn(&self) -> bool {
+        self.undrawn == Some(UndrawnInput::Key)
     }
 
     /// Forgets what was read. Returns whether there was a reading.
@@ -439,7 +455,7 @@ impl LineView {
     /// from the first after the program drew since the last key.
     pub(super) fn counted_text_gone(&mut self, row: &CursorRow, now: Instant) -> bool {
         let line = self.line_on(row);
-        self.reads_empty_for(line, self.drew_since_key, COUNTED_TEXT_GONE, now)
+        self.reads_empty_for(line, self.drew_since_key(), COUNTED_TEXT_GONE, now)
     }
 
     /// Looks at `row` at `now` for the program's prompt after the Enters
@@ -456,7 +472,7 @@ impl LineView {
         now: Instant,
     ) -> bool {
         let line = self.prompt_line_on(row, lines.pressed_at.as_ref());
-        let shown = lines.all_empty || self.drew_since_key;
+        let shown = lines.all_empty || self.drew_since_key();
         self.reads_empty_for(line, shown, TURNLESS_SUBMIT_SETTLE, now)
     }
 
@@ -633,7 +649,10 @@ mod tests {
         view.key_reached_line(start);
         assert!(!view.settled(start + LINE_SETTLE));
         assert!(!view.read(&row("> run|", 40)));
+        // Clearing it forgets the line, but not that its last key is undrawn.
         view.clear();
+        assert!(view.key_undrawn());
+        view.program_drew();
         assert_eq!(view, LineView::default());
     }
 }
