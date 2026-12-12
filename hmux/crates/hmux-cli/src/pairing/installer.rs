@@ -271,6 +271,7 @@ mod tests {
             user: "kattpish".into(),
             auth: auth.into(),
             key_path: None,
+            known_hosts_name: None,
             target: HostTarget::Remote(SshInvocation::Explicit),
         }
     }
@@ -334,6 +335,7 @@ mod tests {
             user: "developer".into(),
             auth: "auto".into(),
             key_path: None,
+            known_hosts_name: None,
             target: HostTarget::ThisLaptop,
         };
 
@@ -366,6 +368,7 @@ mod tests {
             user: "developer".into(),
             auth: "auto".into(),
             key_path: None,
+            known_hosts_name: None,
             target: HostTarget::ThisLaptop,
         };
 

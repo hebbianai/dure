@@ -5,8 +5,10 @@
 //! account, route and where the host key is trusted are taken from it as they
 //! are.
 
+use super::known_host::entry_of;
 use super::process;
-use super::{ConnectCommand, Destination, KnownHost, OpenSsh, PendingProxy};
+use super::{Arrival, ConnectCommand, Destination, KnownHost, OpenSsh, PendingProxy, SavedHost};
+use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
 use std::path::PathBuf;
 use std::process::Command;
@@ -51,9 +53,23 @@ pub(super) struct Resolution {
     /// Whether the host name may have been completed from a search list.
     canonicalizes: bool,
     proxy: Option<Proxy>,
+    /// Whether the `ProxyCommand` hands back a connected descriptor.
+    passes_descriptor: bool,
 }
 
+/// Reads `ssh -G` output for a route Dure follows itself.
 fn parse(output: &str) -> Result<Resolution, String> {
+    let resolution = read(output)?;
+    // A command that hands back a connected descriptor has no stream to run
+    // the SSH client over.
+    if resolution.passes_descriptor && matches!(resolution.proxy, Some(Proxy::Command(_))) {
+        return Err("ProxyCommand with ProxyUseFdpass is not supported".into());
+    }
+    Ok(resolution)
+}
+
+/// Reads `ssh -G` output, whoever follows the route it names.
+fn read(output: &str) -> Result<Resolution, String> {
     let mut host_name = None;
     let mut port = None;
     let mut user = None;
@@ -102,11 +118,6 @@ fn parse(output: &str) -> Result<Resolution, String> {
     let proxy = match (jump, command) {
         (Some(_), Some(_)) => return Err("OpenSSH reported both ProxyJump and ProxyCommand".into()),
         (Some(hops), None) => Some(Proxy::Jump(hops)),
-        // A command that hands back a connected descriptor has no stream
-        // to run the SSH client over.
-        (None, Some(_)) if passes_descriptor => {
-            return Err("ProxyCommand with ProxyUseFdpass is not supported".into());
-        }
         (None, Some(command)) => Some(Proxy::Command(command)),
         (None, None) => None,
     };
@@ -129,7 +140,77 @@ fn parse(output: &str) -> Result<Resolution, String> {
         checks_again_with,
         canonicalizes,
         proxy,
+        passes_descriptor,
     })
+}
+
+/// What `ssh -G` printed for a command its caller ran itself, with arguments
+/// of its own that a `Match` block may test, and whether that command goes
+/// where a Host was saved. The caller's own `ssh` follows the route.
+#[derive(Debug)]
+pub struct PrintedConfig {
+    user: String,
+    configured: SshEndpoint,
+    known_as: String,
+    canonicalizes: bool,
+}
+
+impl PrintedConfig {
+    /// Reads the output of `ssh -G`.
+    pub fn parse(output: &str) -> Result<Self, String> {
+        let resolution = read(output)?;
+        Ok(Self {
+            known_as: entry_of(&resolution),
+            user: resolution.user,
+            configured: SshEndpoint {
+                host: resolution.host_name,
+                port: resolution.port,
+            },
+            canonicalizes: resolution.canonicalizes,
+        })
+    }
+
+    /// Whether a search list may have completed the host name. The name the
+    /// configuration gives is then the one printed for the same command with
+    /// `-o CanonicalizeHostname=no` ([`Self::configured_as`]).
+    #[must_use]
+    pub fn canonicalizes(&self) -> bool {
+        self.canonicalizes
+    }
+
+    /// This, with the host name `uncompleted` printed for the same command
+    /// with `-o CanonicalizeHostname=no`.
+    #[must_use]
+    pub fn configured_as(mut self, uncompleted: Self) -> Self {
+        self.configured.host = uncompleted.configured.host;
+        self
+    }
+
+    /// The host name the configuration gives.
+    #[must_use]
+    pub fn host_name(&self) -> &str {
+        &self.configured.host
+    }
+
+    /// [`Destination::is_where_saved`], for this command.
+    #[must_use]
+    pub fn is_where_saved(&self, saved: SavedHost<'_>) -> bool {
+        self.arrival().is_where_saved(saved)
+    }
+
+    /// [`Destination::moved`], for this command.
+    #[must_use]
+    pub fn moved(&self, alias: &str, saved: SavedHost<'_>) -> SshTransportError {
+        self.arrival().moved(alias, saved)
+    }
+
+    fn arrival(&self) -> Arrival<'_> {
+        Arrival {
+            user: &self.user,
+            configured: &self.configured,
+            known_as: &self.known_as,
+        }
+    }
 }
 
 /// `ssh -G` prints some switches as `yes` and others as `true`.
@@ -425,6 +506,7 @@ mod tests {
                 checks_again_with: Vec::new(),
                 canonicalizes: false,
                 proxy: None,
+                passes_descriptor: false,
             }
         );
         let aliased = parse(&format!("{RESOLVED}hostkeyalias db-trust\n")).unwrap();
@@ -506,6 +588,8 @@ mod tests {
     fn refuses_a_route_it_cannot_run_a_stream_over() {
         let passed = format!("{RESOLVED}proxyusefdpass yes\nproxycommand fdpass-helper %h\n");
         assert!(parse(&passed).unwrap_err().contains("ProxyUseFdpass"));
+        // The caller's own `ssh` can, so its printed configuration is read.
+        assert!(PrintedConfig::parse(&passed).is_ok());
         // OpenSSH never hands a descriptor back from its own jump command.
         let jump = format!("{RESOLVED}proxyusefdpass yes\nproxyjump bastion\n");
         assert_eq!(

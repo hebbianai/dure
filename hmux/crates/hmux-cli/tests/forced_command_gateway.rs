@@ -1352,7 +1352,8 @@ impl AliasLaptop {
     }
 
     /// Pairs `phone_key` with the one Host the app saved as `target-via-jump`
-    /// at `saved`'s address, and returns the phone's answer.
+    /// at `saved`'s address, its key filed under [`TARGET_TRUST`], and returns
+    /// the phone's answer.
     fn pair(&self, saved: &SshdLab, phone_key: &str) -> serde_json::Value {
         let laptop_home = self.home.path();
         let inventory = laptop_home.join("inventory.json");
@@ -1366,6 +1367,7 @@ impl AliasLaptop {
                     "id": "target",
                     "name": "target through jump",
                     "sshConfigAlias": "target-via-jump",
+                    "knownHostsName": TARGET_TRUST,
                     // The coordinates the phone is given. The laptop installs
                     // through the alias above, which must lead here.
                     "host": "127.0.0.1",
@@ -1516,8 +1518,8 @@ fn pairing_refuses_a_host_whose_alias_now_leads_to_another_machine() {
     );
     let failure = host["failure"].as_str().unwrap();
     assert!(
-        failure.contains(&format!("127.0.0.1 port {}", substitute.port))
-            && failure.contains(&format!("127.0.0.1 port {}", target.port)),
+        failure.contains(&format!("127.0.0.1, port {}", substitute.port))
+            && failure.contains(&format!("127.0.0.1, port {}", target.port)),
         "the refusal names where the alias leads and where the Host was saved: {failure}"
     );
     assert_eq!(
@@ -1525,6 +1527,18 @@ fn pairing_refuses_a_host_whose_alias_now_leads_to_another_machine() {
         serde_json::Value::Null,
         "{answer}"
     );
+
+    // The saved address and port, but the key filed under another name: the
+    // same address can be another machine behind another jump host.
+    laptop.point_alias_at(&target, SUBSTITUTE_TRUST);
+    let answer = laptop.pair(&target, &target.public_key());
+    let failure = answer["hosts"][0]["failure"].as_str().unwrap();
+    assert!(
+        failure.contains(&format!("known as {SUBSTITUTE_TRUST}"))
+            && failure.contains(&format!("known as {TARGET_TRUST}")),
+        "{answer}"
+    );
+
     let installed = laptop.installed_keys();
     assert!(
         !installed.contains("hmux-pairing:"),

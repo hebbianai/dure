@@ -25,6 +25,7 @@ pub(super) fn host(invocation: SshInvocation) -> InventoryHost {
         user: "dev".into(),
         auth: "auto".into(),
         key_path: None,
+        known_hosts_name: None,
         target: HostTarget::Remote(invocation),
     }
 }

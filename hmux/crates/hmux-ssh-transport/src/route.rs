@@ -53,7 +53,7 @@ pub use presented::Place;
 use proxy::PendingProxy;
 #[cfg(unix)]
 pub use proxy::{ProxyStream, RouteProcess};
-pub use resolve::JumpHost;
+pub use resolve::{JumpHost, PrintedConfig};
 #[cfg(not(unix))]
 use unsupported::PendingProxy;
 #[cfg(not(unix))]
@@ -297,7 +297,7 @@ impl Destination {
     /// names, and knows the machine there by the same name.
     #[must_use]
     pub fn is_where_saved(&self, saved: SavedHost<'_>) -> bool {
-        self.is_at_saved_address(saved) && self.known_as == saved.name()
+        self.arrival().is_where_saved(saved)
     }
 
     /// Where `alias`, which this was resolved for, leads.
@@ -306,12 +306,12 @@ impl Destination {
         Place::new(alias, &self.user, &self.configured, self.known_as.clone())
     }
 
-    fn is_at_saved_address(&self, saved: SavedHost<'_>) -> bool {
-        self.configured
-            .host
-            .eq_ignore_ascii_case(&saved.endpoint.host)
-            && self.configured.port == saved.endpoint.port
-            && self.user == saved.user
+    fn arrival(&self) -> Arrival<'_> {
+        Arrival {
+            user: &self.user,
+            configured: &self.configured,
+            known_as: &self.known_as,
+        }
     }
 
     /// Refuses a lost alias, and any place but the one `saved` names when the
@@ -330,21 +330,7 @@ impl Destination {
     /// Saving the Host again accepts it.
     #[must_use]
     pub fn moved(&self, alias: &str, saved: SavedHost<'_>) -> SshTransportError {
-        // Where the address is the same, only the name tells the two apart.
-        let same_address = self.is_at_saved_address(saved);
-        let shown = |user: &str, endpoint: &SshEndpoint, name: &str| {
-            let place = format!("{user} at {}, port {}", endpoint.host, endpoint.port);
-            if same_address {
-                format!("{place}, known as {name}")
-            } else {
-                place
-            }
-        };
-        SshTransportError::AliasMoved {
-            alias: alias.to_string(),
-            now: shown(&self.user, &self.configured, &self.known_as),
-            saved: shown(saved.user, saved.endpoint, &saved.name()),
-        }
+        self.arrival().moved(alias, saved)
     }
 
     /// The proxy the route goes through, as `ProxyJump bastion` or
@@ -371,6 +357,49 @@ impl Destination {
     /// the caller dials `endpoint` itself.
     pub fn open(&mut self) -> Result<Option<ProxyStream>, SshTransportError> {
         self.proxy.take().map(PendingProxy::start).transpose()
+    }
+}
+
+/// Where a connection logs in, as it is compared with where a Host was
+/// saved: the account, the address the configuration gives, and the
+/// known_hosts name of the machine there. A [`Destination`] and a
+/// [`PrintedConfig`] are both compared through this one rule.
+#[derive(Clone, Copy)]
+struct Arrival<'a> {
+    user: &'a str,
+    configured: &'a SshEndpoint,
+    known_as: &'a str,
+}
+
+impl Arrival<'_> {
+    fn is_where_saved(self, saved: SavedHost<'_>) -> bool {
+        self.is_at_saved_address(saved) && self.known_as == saved.name()
+    }
+
+    fn is_at_saved_address(self, saved: SavedHost<'_>) -> bool {
+        self.configured
+            .host
+            .eq_ignore_ascii_case(&saved.endpoint.host)
+            && self.configured.port == saved.endpoint.port
+            && self.user == saved.user
+    }
+
+    fn moved(self, alias: &str, saved: SavedHost<'_>) -> SshTransportError {
+        // Where the address is the same, only the name tells the two apart.
+        let same_address = self.is_at_saved_address(saved);
+        let shown = |user: &str, endpoint: &SshEndpoint, name: &str| {
+            let place = format!("{user} at {}, port {}", endpoint.host, endpoint.port);
+            if same_address {
+                format!("{place}, known as {name}")
+            } else {
+                place
+            }
+        };
+        SshTransportError::AliasMoved {
+            alias: alias.to_string(),
+            now: shown(self.user, self.configured, self.known_as),
+            saved: shown(saved.user, saved.endpoint, &saved.name()),
+        }
     }
 }
 
