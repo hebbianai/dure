@@ -1250,6 +1250,28 @@ fn a_conversation_s_name_reaches_a_window_only_when_it_may_show() {
     }
 }
 
+/// Which conversations the host lists as another place, so that a window can say
+/// so in the one it concerns.
+#[test]
+fn a_window_is_told_which_conversations_the_host_lists_otherwise() {
+    let listing = |conflicting: Vec<ResourceId>| {
+        serde_json::to_value(ShownAnswer::Conversations {
+            items: Vec::new(),
+            next: None,
+            dropped: 0,
+            conflict: !conflicting.is_empty(),
+            conflicting,
+        })
+        .unwrap()
+    };
+    let general = ResourceId::new("general").unwrap();
+    assert_eq!(
+        listing(vec![general])["with"],
+        json!({ "items": [], "conflict": true, "conflicting": ["general"] })
+    );
+    assert_eq!(listing(Vec::new())["with"], json!({ "items": [] }));
+}
+
 #[test]
 fn the_bridge_takes_a_target_only_for_an_edit_or_a_deletion_and_needs_one_there() {
     use super::super::test_host::listed;
