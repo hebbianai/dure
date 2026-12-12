@@ -277,9 +277,12 @@ test("only a hosted build imports the certificate, from the protected helper, an
     run: "sh ../scripts/manage-hosted-signing-keychain.sh prepare",
   });
   const index = (name) => steps.findIndex((step) => step.name === name);
-  // Dependency install scripts run before the identity exists.
+  // Dependency install scripts run before the identity exists. Between the
+  // import and the build runs only the protected provisioning check, which
+  // signs a throwaway probe with the identity (#1441).
   expect(steps.indexOf(certificate)).toBeGreaterThan(index("Install pinned dependencies"));
-  expect(steps.indexOf(certificate)).toBe(index("Build signed and notarized beta") - 1);
+  expect(steps.indexOf(certificate)).toBe(index("Check the provisioning profile") - 1);
+  expect(index("Check the provisioning profile")).toBe(index("Build signed and notarized beta") - 1);
   const removal = steps[index("Remove the job keychain")];
   expect(removal).toMatchObject({
     if: `always() && ${HOSTED_ONLY}`,
@@ -541,12 +544,15 @@ test.each(["build", "draft"])(
       `return (${job.if.replaceAll(/needs\.([a-z]+(?:-[a-z]+)+)/g, 'needs["$1"]')});`,
     );
     const dependencies = Array.isArray(job.needs) ? job.needs : [job.needs];
-    const needs = Object.fromEntries(dependencies.map((dependency) => [dependency, { result: "success" }]));
+    // An entitled build, whose draft waits for every prerequisite.
+    const needs = Object.fromEntries(
+      dependencies.map((dependency) => [dependency, { result: "success", outputs: { entitled: "true" } }]),
+    );
     expect(evaluate(needs, () => true, () => false)).toBe(true);
     expect(evaluate(needs, () => true, () => true)).toBe(false);
     for (const dependency of dependencies) {
       for (const result of ["failure", "cancelled", "skipped"]) {
-        expect(evaluate({ ...needs, [dependency]: { result } }, () => true, () => false)).toBe(false);
+        expect(evaluate({ ...needs, [dependency]: { ...needs[dependency], result } }, () => true, () => false)).toBe(false);
       }
     }
   },
@@ -554,21 +560,26 @@ test.each(["build", "draft"])(
 
 test("draft recovery knows every job a release run lists, and no other", () => {
   // A job missing here makes recovery refuse every failed draft as an unexpected job.
-  const linux = YAML.parse(fs.readFileSync(".github/workflows/linux-desktop-build.yml", "utf8"));
+  const called = {
+    "linux-packages": ".github/workflows/linux-desktop-build.yml",
+    launch: ".github/workflows/release-launch-check.yml",
+  };
   const listed = Object.entries(workflow.jobs).flatMap(([key, job]) =>
-    key === "linux-packages"
-      ? Object.values(linux.jobs).map((called) => `linux-packages / ${called.name}`)
+    called[key]
+      ? Object.entries(YAML.parse(fs.readFileSync(called[key], "utf8")).jobs).map(
+          ([id, inner]) => `${key} / ${inner.name ?? id}`,
+        )
       : [job.name ?? key],
   );
   for (const name of listed) expect(isReleaseRunJob(name), name).toBe(true);
   expect([...RELEASE_RUN_JOBS].sort()).toEqual(
-    listed.filter((name) => !name.startsWith("linux-packages / ")).sort(),
+    listed.filter((name) => !Object.keys(called).some((key) => name.startsWith(`${key} / `))).sort(),
   );
   expect(isReleaseRunJob("unreviewed")).toBe(false);
 });
 
 test("the workflow stops at immutable draft staging and never changes the client feed", () => {
-  expect(workflow.jobs.draft.needs).toEqual(["source", "version", "build", "linux-packages", "linux-sign"]);
+  expect(workflow.jobs.draft.needs).toEqual(["source", "version", "build", "launch", "linux-packages", "linux-sign"]);
   const staging = workflow.jobs.draft.steps.find(
     (step) => step.name === "Reconcile only missing draft assets",
   );
@@ -847,7 +858,7 @@ test("linux-sign downloads exactly both packages in parallel, bounded, with one 
 test("the draft carries Linux only after it was signed, and is unchanged with Linux off", () => {
   const draft = workflow.jobs.draft;
   const ok = { result: "success" }, skipped = { result: "skipped" };
-  const macos = { source: ok, version: ok, build: ok };
+  const macos = { source: ok, version: ok, build: { ...ok, outputs: { entitled: "true" } }, launch: ok };
   expect(evaluateIf(draft.if, { ...macos, "linux-packages": skipped, "linux-sign": skipped })).toBe(true);
   expect(evaluateIf(draft.if, { ...macos, "linux-packages": ok, "linux-sign": ok })).toBe(true);
   for (const [packages, signing] of [["failure", "skipped"], ["success", "failure"], ["success", "skipped"], ["cancelled", "skipped"]])
@@ -868,4 +879,137 @@ test("the draft carries Linux only after it was signed, and is unchanged with Li
   expect(argv("/runner temp/release-linux-assets")).toEqual([
     "stage", "v1.2.3", "/runner temp/release-assets", "a".repeat(40), "full", "/runner temp/release-linux-assets",
   ]);
+});
+
+test("only the main executable gets the keychain entitlement, and only once the profile secret exists (#1441)", () => {
+  const steps = workflow.jobs.build.steps;
+  const check = steps.find((step) => step.name === "Check the provisioning profile");
+  const build = steps.find((step) => step.name === "Build signed and notarized beta");
+  const validate = steps.find((step) => step.id === "assets");
+  // The profile, the identity's name and the switch, and nothing that signs.
+  expect(check).toMatchObject({
+    id: "provisioning",
+    env: {
+      APPLE_PROVISIONING_PROFILE: "${{ secrets.APPLE_PROVISIONING_PROFILE }}",
+      APPLE_SIGNING_IDENTITY: "${{ secrets.APPLE_SIGNING_IDENTITY }}",
+      DURE_RELEASE_ENTITLEMENTS: "${{ vars.DURE_RELEASE_ENTITLEMENTS }}",
+    },
+    run: "node ../scripts/check-macos-provisioning.mjs",
+  });
+  expect(Object.keys(check.env)).toHaveLength(3);
+  expect(workflow.jobs.build.outputs.entitled).toBe("${{ steps.provisioning.outputs.entitled }}");
+  // Before the tag nothing reads the profile; only a typo in the switch is
+  // refused there, while the version is unused.
+  for (const name of ["verification", "host-preflight"]) {
+    expect(JSON.stringify(workflow.jobs[name])).not.toContain("PROVISIONING");
+    const jobSteps = workflow.jobs[name].steps;
+    const typo = jobSteps.find((step) => step.name === "Check the keychain entitlement switch");
+    expect(typo, name).toEqual({
+      name: "Check the keychain entitlement switch",
+      env: { DURE_RELEASE_ENTITLEMENTS: "${{ vars.DURE_RELEASE_ENTITLEMENTS }}" },
+      run: "node scripts/check-macos-provisioning.mjs --switch-only",
+    });
+    expect(jobSteps.indexOf(typo), name).toBeGreaterThan(
+      jobSteps.findIndex((step) => step.uses?.startsWith("actions/setup-node@")),
+    );
+  }
+
+  // Tauri builds in a subshell that keeps no notarization credentials for an
+  // entitled app, which the protected build step then entitles, notarizes and
+  // packs itself: the updater key and notarization stay in this one step.
+  expect(build.env).toMatchObject({
+    ENTITLED: "${{ steps.provisioning.outputs.entitled }}",
+    ENTITLEMENTS: "${{ steps.provisioning.outputs.entitlements }}",
+    PROFILE: "${{ steps.provisioning.outputs.profile }}",
+  });
+  const notarization = ["APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID", "APPLE_API_ISSUER", "APPLE_API_KEY", "APPLE_API_KEY_PATH"];
+  const tauri = build.run.indexOf("tauri build");
+  const subshell = build.run.lastIndexOf("(\n", tauri);
+  const withheld = build.run.slice(subshell, tauri);
+  expect(withheld).toContain('if [ "$ENTITLED" = true ]; then');
+  expect(withheld).toContain(`unset ${notarization.join(" ")}`);
+  expect(build.run.indexOf(")\n", tauri)).toBeGreaterThan(tauri);
+  const entitle = build.run.indexOf("node ../scripts/entitle-macos-release.mjs src-tauri/target/release/bundle/macos/Dure.app \"$PROFILE\" \"$ENTITLEMENTS\"");
+  expect(entitle).toBeGreaterThan(build.run.indexOf(")\n", tauri));
+  expect(build.run.slice(build.run.lastIndexOf("if [", entitle), entitle)).toContain('"$ENTITLED" = true');
+
+  // The bundle is held to the profile it was given, or to carrying none.
+  expect(validate.env).toMatchObject({
+    ENTITLEMENTS: "${{ steps.provisioning.outputs.entitlements }}",
+    PROFILE: "${{ steps.provisioning.outputs.profile }}",
+  });
+  expect(validate.run).toContain('${PROFILE:+--entitlements "$ENTITLEMENTS" --profile "$PROFILE"}');
+});
+
+test("an entitled build's draft waits for its app to start; an unentitled one only reports (#1441)", () => {
+  const launch = workflow.jobs.launch;
+  expect(launch).toMatchObject({
+    needs: ["version", "build"],
+    uses: "./.github/workflows/release-launch-check.yml",
+    with: { assets_artifact: "release-assets-${{ needs.version.outputs.tag }}" },
+    permissions: { actions: "read", contents: "read" },
+  });
+  expect(JSON.stringify(launch)).not.toContain("secrets");
+  const report = workflow.jobs["launch-report"];
+  expect(report.needs).toEqual(["version", "build"]);
+  expect(report.permissions).toEqual({ actions: "write", contents: "read" });
+  expect(report.steps.map((step) => step.run.split("\n")[0])).toEqual([
+    'gh workflow run release-launch-check.yml --repo hebbianai/dure --ref main -f tag="$TAG" -f release_run="$GITHUB_RUN_ID"',
+  ]);
+  expect(report.steps[0].env).toEqual({ GH_TOKEN: "${{ github.token }}", TAG: "${{ needs.version.outputs.tag }}" });
+  // Exactly one of them runs for a built release; nothing waits for the report.
+  const runs = (job, entitled, built = "success") =>
+    evaluateIf(job.if, { version: { result: "success" }, build: { result: built, outputs: { entitled } } });
+  expect([runs(launch, "true"), runs(report, "true")]).toEqual([true, false]);
+  expect([runs(launch, "false"), runs(report, "false")]).toEqual([false, true]);
+  expect([runs(launch, "true", "failure"), runs(report, "false", "failure")]).toEqual([false, false]);
+  for (const job of Object.values(workflow.jobs))
+    if (job !== workflow.jobs["queue-wait"]) expect([job.needs ?? []].flat()).not.toContain("launch-report");
+
+  const draft = workflow.jobs.draft;
+  const ok = { result: "success" }, skipped = { result: "skipped" };
+  const needs = (entitled, launched) => ({
+    source: ok, version: ok, build: { ...ok, outputs: { entitled } }, launch: { result: launched },
+    "linux-packages": skipped, "linux-sign": skipped,
+  });
+  for (const launched of ["failure", "cancelled", "skipped"])
+    expect(evaluateIf(draft.if, needs("true", launched)), launched).toBe(false);
+  expect(evaluateIf(draft.if, needs("true", "success"))).toBe(true);
+  expect(evaluateIf(draft.if, needs("false", "skipped"))).toBe(true);
+});
+
+test("the launch check counts only on a Mac that stops what no profile vouches for, and fails when a launch fails (#1441)", () => {
+  const check = YAML.parse(fs.readFileSync(".github/workflows/release-launch-check.yml", "utf8"));
+  expect(Object.keys(check.on).sort()).toEqual(["workflow_call", "workflow_dispatch"]);
+  const job = check.jobs.launch;
+  expect(job.strategy.matrix.os).toEqual(["macos-15", "macos-26"]);
+  expect(job.strategy["fail-fast"]).toBe(false);
+  expect(job["continue-on-error"]).toBeUndefined();
+  expect(JSON.stringify(check)).not.toContain("secrets.");
+  for (const step of job.steps) if (step.uses) expect(step.uses).toMatch(/@[0-9a-f]{40}$/);
+  const index = (name) => job.steps.findIndex((step) => step.name === name);
+  const enforcement = job.steps[index("Require that this Mac stops an app no profile vouches for")];
+  const start = job.steps[index("Start the app from the DMG and as an update")];
+  expect(enforcement.run).toMatch(/^node scripts\/require-macos-launch-enforcement\.mjs /);
+  expect(index("Require that this Mac stops an app no profile vouches for")).toBeLessThan(
+    index("Start the app from the DMG and as an update"),
+  );
+  // GitHub runs an unset shell as `bash -e`, without pipefail; `shell: bash`
+  // is `bash --noprofile --norc -eo pipefail`. Every piped step names it.
+  for (const step of job.steps) if (/\|\s*tee\b/.test(step.run ?? "")) expect(step.shell, step.name).toBe("bash");
+  const asGitHubRuns = (run, env) =>
+    spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], { env: { PATH: "/usr/bin:/bin", ...env } });
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dure-launch-step-"));
+  try {
+    const env = { RUNNER_TEMP: temp, GITHUB_STEP_SUMMARY: path.join(temp, "summary") };
+    const failing = "sh -c 'echo the app exited before its window >&2; exit 1'";
+    const launched = asGitHubRuns(start.run.replace("sh scripts/qa/macos-release-launch-check.sh", failing), env);
+    expect(launched.status).toBe(1);
+    expect(fs.readFileSync(path.join(temp, "launch.log"), "utf8")).toContain("the app exited before its window");
+    expect(asGitHubRuns(enforcement.run.replace("node scripts/require-macos-launch-enforcement.mjs", failing), env).status).toBe(1);
+    // The same text under an unset shell would have passed.
+    expect(spawnSync("bash", ["-e", "-c", start.run.replace("sh scripts/qa/macos-release-launch-check.sh", failing)], { env: { PATH: "/usr/bin:/bin", ...env } }).status).toBe(0);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 });

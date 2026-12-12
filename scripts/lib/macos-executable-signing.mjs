@@ -78,17 +78,25 @@ export function verifyMacosAppCode(app, identity, check) {
 	if (!team) throw new Error("macos_distribution_developer_id_required");
 	check("app_signature", "codesign", ["--verify", "--deep", "--strict", "--test-requirement", `${developerId} and certificate leaf[subject.OU] = "${team}"`, app]);
 	requireProtection(check("app_identity", "codesign", ["--display", "--verbose=4", app]), "app");
-	const visit = (directory) => {
-		for (const name of fs.readdirSync(directory).sort()) {
-			const file = path.join(directory, name);
+	for (const file of machOExecutablesUnder(path.join(app, "Contents", "Resources"))) {
+		// Vendor-signed Node keeps its own valid Developer ID and entitlements.
+		check("resource_signature", "codesign", ["--verify", "--strict", "--all-architectures", "--test-requirement", developerId, file]);
+		requireProtection(check("resource_identity", "codesign", ["--display", "--verbose=4", file]), "resource");
+	}
+}
+
+/** Every Mach-O executable under `directory`, in a stable order. Links are
+ * not followed. */
+export function machOExecutablesUnder(directory) {
+	const found = [];
+	const visit = (current) => {
+		for (const name of fs.readdirSync(current).sort()) {
+			const file = path.join(current, name);
 			const stat = fs.lstatSync(file);
 			if (stat.isDirectory()) visit(file);
-			else if (stat.isFile() && isMachOExecutable(file)) {
-				// Vendor-signed Node keeps its own valid Developer ID and entitlements.
-				check("resource_signature", "codesign", ["--verify", "--strict", "--all-architectures", "--test-requirement", developerId, file]);
-				requireProtection(check("resource_identity", "codesign", ["--display", "--verbose=4", file]), "resource");
-			}
+			else if (stat.isFile() && isMachOExecutable(file)) found.push(file);
 		}
 	};
-	visit(path.join(app, "Contents", "Resources"));
+	visit(directory);
+	return found;
 }

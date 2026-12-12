@@ -180,6 +180,13 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      # The way back to an unentitled build is one repository variable
+      # (#1441). A value that is neither on nor off is refused now, while the
+      # version is unused, rather than read as either. No secret is read.
+      - name: Check the keychain entitlement switch
+        env:
+          DURE_RELEASE_ENTITLEMENTS: ${{ vars.DURE_RELEASE_ENTITLEMENTS }}
+        run: node scripts/check-macos-provisioning.mjs --switch-only
       # From here until the release-host job the release leases its signing
       # host, so storage-admitted builds and the host's other runners wait
       # instead of competing with it; its own builds carry the lease (#836).
@@ -280,6 +287,13 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      # The way back to an unentitled build is one repository variable
+      # (#1441). A value that is neither on nor off is refused now, while the
+      # version is unused, rather than read as either. No secret is read.
+      - name: Check the keychain entitlement switch
+        env:
+          DURE_RELEASE_ENTITLEMENTS: ${{ vars.DURE_RELEASE_ENTITLEMENTS }}
+        run: node scripts/check-macos-provisioning.mjs --switch-only
       - name: Check the signing host session
         run: |
           test "$(uname -m)" = arm64
@@ -359,6 +373,8 @@ jobs:
     runs-on: ${{ fromJSON(needs.source.outputs.macos_runner) }}
     environment: macos-release
     timeout-minutes: 480
+    outputs:
+      entitled: ${{ steps.provisioning.outputs.entitled }}
     defaults:
       run:
         working-directory: source
@@ -423,6 +439,20 @@ jobs:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: sh ../scripts/manage-hosted-signing-keychain.sh prepare
+      # Whether the main executable is signed with the keychain entitlement
+      # (#1441): only once APPLE_PROVISIONING_PROFILE is set, and not while the
+      # repository variable DURE_RELEASE_ENTITLEMENTS is off. Before anything
+      # is built, the profile must authorize the entitlement for this team and
+      # identity with a year left, and a throwaway bundle signed the same way
+      # must get its keychain access group on this runner. It needs the
+      # identity, so it runs after the import.
+      - name: Check the provisioning profile
+        id: provisioning
+        env:
+          APPLE_PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          DURE_RELEASE_ENTITLEMENTS: ${{ vars.DURE_RELEASE_ENTITLEMENTS }}
+        run: node ../scripts/check-macos-provisioning.mjs
       - name: Build signed and notarized beta
         env:
           DURE_TELEMETRY_KEY: ${{ vars.DURE_TELEMETRY_KEY }}
@@ -435,6 +465,9 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+          ENTITLED: ${{ steps.provisioning.outputs.entitled }}
+          ENTITLEMENTS: ${{ steps.provisioning.outputs.entitlements }}
+          PROFILE: ${{ steps.provisioning.outputs.profile }}
         run: |
           test "$(uname -m)" = arm64
           node ../scripts/check-macos-signing.mjs
@@ -449,8 +482,22 @@ jobs:
           # step, so a Finder failure never discards this signed, notarized app.
           # The protected guard lifts an external background-QoS demotion from
           # the build's process tree every 30 s and records a nice/QoS timeline
-          # in the step summary (#836).
-          node ../scripts/run-with-foreground-priority.mjs --label "release build" -- node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json --bundles app
+          # in the step summary (#836). An entitled app is signed once more
+          # below, so Tauri only signs it and keeps no notarization credentials.
+          (
+            if [ "$ENTITLED" = true ]; then
+              unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH
+            fi
+            node ../scripts/run-with-foreground-priority.mjs --label "release build" -- node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json --bundles app
+          )
+          # Tauri signs every target with one entitlements file, and the Hmux
+          # sidecars it would reach are copied out of the bundle, where no
+          # profile vouches for them. So only the main executable is given the
+          # keychain entitlement, here, after Tauri; the app is then notarized
+          # and its updater archive packed again from the final app (#1441).
+          if [ "$ENTITLED" = true ]; then
+            node ../scripts/entitle-macos-release.mjs src-tauri/target/release/bundle/macos/Dure.app "$PROFILE" "$ENTITLEMENTS"
+          fi
       # The bundler can only rebuild the DMG together with the app (re-signing
       # and re-notarizing it), so the image is packaged here from the unchanged
       # app. Finder layout attempts retry under a deadline, then a plain image
@@ -485,7 +532,11 @@ jobs:
         id: assets
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        run: node ../scripts/validate-release-assets.mjs src-tauri/target/release/bundle "$GITHUB_OUTPUT"
+          ENTITLEMENTS: ${{ steps.provisioning.outputs.entitlements }}
+          PROFILE: ${{ steps.provisioning.outputs.profile }}
+        run: >-
+          node ../scripts/validate-release-assets.mjs src-tauri/target/release/bundle "$GITHUB_OUTPUT"
+          ${PROFILE:+--entitlements "$ENTITLEMENTS" --profile "$PROFILE"}
       - name: Stage four immutable files
         env:
           TAG: ${{ needs.version.outputs.tag }}
@@ -651,14 +702,49 @@ jobs:
       - name: Release the release host lease
         run: node scripts/release-host-lease.mjs release
 
+  # The final app starts on every macOS version hosted runners offer, from a
+  # fresh DMG install and as an update from the release people have now. An
+  # app whose provisioning profile the system refuses is stopped at launch and
+  # can't update itself, so an entitled build's draft waits for this (#1441).
+  launch:
+    needs: [version, build]
+    if: always() && !cancelled() && needs.build.result == 'success' && needs.build.outputs.entitled == 'true'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release-launch-check.yml
+    with:
+      assets_artifact: release-assets-${{ needs.version.outputs.tag }}
+
+  # An unentitled build only reports its launch check: it starts as a run of
+  # its own, which nothing here waits for, so neither the draft nor an urgent
+  # release back to an unentitled build is held up by it (#1441).
+  launch-report:
+    needs: [version, build]
+    if: always() && !cancelled() && needs.build.result == 'success' && needs.build.outputs.entitled != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Start the launch check as a report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          gh workflow run release-launch-check.yml --repo hebbianai/dure --ref main -f tag="$TAG" -f release_run="$GITHUB_RUN_ID"
+          echo "The launch check of $TAG runs on its own and holds nothing up: see the Release launch check workflow." >> "$GITHUB_STEP_SUMMARY"
+
   # With Linux switched on, the draft waits for both platforms and carries one
   # latest.json for all of them; with it off, both Linux jobs are skipped and
   # the draft holds the four macOS files exactly as before.
   draft:
-    needs: [source, version, build, linux-packages, linux-sign]
+    needs: [source, version, build, launch, linux-packages, linux-sign]
     if: >-
       always() && !cancelled() && needs.source.result == 'success' &&
       needs.version.result == 'success' && needs.build.result == 'success' &&
+      (needs.launch.result == 'success' || needs.build.outputs.entitled != 'true') &&
       ((needs.linux-packages.result == 'success' && needs.linux-sign.result == 'success') ||
        (needs.linux-packages.result == 'skipped' && needs.linux-sign.result == 'skipped'))
     runs-on: ubuntu-24.04
@@ -713,7 +799,7 @@ jobs:
   # every step is bounded below the job timeout and cannot fail the job. Its
   # own wait for a Linux runner can delay the run's completion by that long.
   queue-wait:
-    needs: [source, candidate, verification, host-preflight, version, build, linux-packages, linux-sign, release-host, draft]
+    needs: [source, candidate, verification, host-preflight, version, build, launch, launch-report, linux-packages, linux-sign, release-host, draft]
     if: always() && github.repository == 'hebbianai/dure'
     continue-on-error: true
     runs-on: ubuntu-24.04
