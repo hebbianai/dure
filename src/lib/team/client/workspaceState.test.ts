@@ -217,6 +217,29 @@ describe("applyWatched", () => {
 		expect(withAnswer(paged, { answer: "granted", actions: [] }, asked)).toBe(paged);
 	});
 
+	it("adds a further page of members to the list it goes on from, naming nobody twice", () => {
+		const first = { read: "channel_members", conversation: "c" } as const;
+		const paged = withAnswer(workspace(), { answer: "channel_members", members: ["mina"], next: "mina" }, first);
+		// Someone of a later page entered before that page was read.
+		const entered = applyWatched(paged, watched([{ event: "entered", conversation: "c", principal: "ray" }]));
+		const page = { answer: "channel_members", members: ["ray", "theo"], next: "theo" } as const;
+		const more = withAnswer(entered, page, { ...first, after: "mina" });
+		expect(more.members.get("c")).toEqual(["mina", "ray", "theo"]);
+		expect(more.moreMembers.get("c")).toBe("theo");
+		const whole = withAnswer(more, { answer: "channel_members", members: ["zoe"] }, { ...first, after: "theo" });
+		expect(whole.members.get("c")).toEqual(["mina", "ray", "theo", "zoe"]);
+		expect(whole.moreMembers.has("c")).toBe(false);
+	});
+
+	it("passes over a further page the list no longer goes on from", () => {
+		const first = { read: "channel_members", conversation: "c" } as const;
+		const paged = withAnswer(workspace(), { answer: "channel_members", members: ["mina"], next: "mina" }, first);
+		const page = { answer: "channel_members", members: ["zoe"] } as const;
+		expect(withAnswer(paged, page, { ...first, after: "ray" })).toBe(paged);
+		const whole = withAnswer(workspace(), { answer: "channel_members", members: ["mina", "ray"] }, first);
+		expect(withAnswer(whole, page, { ...first, after: "mina" })).toBe(whole);
+	});
+
 	it("asks for the list again when the person enters or leaves, passes over what it does not know, and marks a gap stale", () => {
 		const leaving = { event: "left", conversation: "c", principal: "mina" } as const;
 		const left = applyWatched(workspace(), watched([leaving]));

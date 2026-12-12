@@ -75,6 +75,7 @@ export const team: Record<string, string> = {
 	"team.members.show": "Membros: {count}",
 	"team.members.people": "Pessoas",
 	"team.members.agents": "Agentes",
+	"team.members.showMore": "Mostrar mais",
 	"team.members.more": "Há mais membros que não aparecem aqui.",
 	"team.members.you": "você",
 	"team.members.outside": "gerenciado por {manager}, fora desta árvore",
