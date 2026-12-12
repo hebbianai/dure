@@ -135,7 +135,9 @@ impl SystemSsh {
                 .host;
         }
         let saved = Destination::saved(host);
-        if leads_to.is(&saved) {
+        if leads_to.is(&saved)
+            || leads_to.is(&self.saved_as_openssh_writes_it(host, remote_arguments, deadline)?)
+        {
             return Ok(());
         }
         Err(format!(
@@ -143,6 +145,25 @@ impl SystemSsh {
              {saved}, where the phone will connect. Nothing was installed; edit the Host or the \
              SSH config so they agree, then pair again"
         ))
+    }
+
+    /// The saved coordinates as OpenSSH writes them when it dials them
+    /// directly, as pairing dials a Host entered by hand. An address literal
+    /// then reads as it does in an alias's answer (`2001:db8::5`,
+    /// `127.0.0.1`), whatever form the configuration gave it in.
+    fn saved_as_openssh_writes_it(
+        &self,
+        host: &InventoryHost,
+        remote_arguments: &[&str],
+        deadline: Instant,
+    ) -> Result<Destination, String> {
+        let explicit = InventoryHost {
+            target: HostTarget::Remote(SshInvocation::Explicit),
+            ..host.clone()
+        };
+        Ok(self
+            .print_config(&explicit, remote_arguments, &[], deadline)?
+            .destination)
     }
 
     /// What `ssh -G` prints for the pairing command with `options` added.
@@ -181,7 +202,7 @@ impl SystemSsh {
         let output = readers.finish(deadline)?;
         if !status.success() {
             return Err(format!(
-                "OpenSSH could not say where the SSH config alias for {} leads ({status}): {}",
+                "OpenSSH could not say where it would connect for {} ({status}): {}",
                 host.name,
                 first_line(&output.stderr)
             ));

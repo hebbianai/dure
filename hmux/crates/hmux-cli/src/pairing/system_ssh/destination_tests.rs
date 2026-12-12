@@ -7,9 +7,15 @@ fn alias() -> InventoryHost {
     host(SshInvocation::ConfigAlias("db-via-bastion".into()))
 }
 
-/// An `ssh` that prints `config` for `ssh -G`.
+/// An `ssh` whose `ssh -G` prints `config` for the alias, and the saved
+/// coordinates for a Host dialled by them (`-F none`).
 fn printing(config: &str) -> (tempfile::TempDir, SystemSsh) {
-    wrapper(&format!("printf '%s' '{config}'"))
+    wrapper(&format!(
+        r#"case " $* " in
+  *" -F none "*) printf 'user dev\nhostname db.example\nport 2222\n' ;;
+  *) printf '%s' '{config}' ;;
+esac"#
+    ))
 }
 
 fn check(ssh: &SystemSsh, host: &InventoryHost) -> Result<(), String> {
@@ -68,6 +74,35 @@ printf 'user dev\nhostname %s\nport 2222\ncanonicalizehostname true\n' "$name""#
     );
 
     check(&ssh, &alias()).unwrap();
+}
+
+#[test]
+fn an_address_literal_is_compared_as_openssh_itself_writes_it() {
+    let (directory, ssh) = wrapper(r#"exec ssh -F "$(dirname "$0")/config" "$@""#);
+    let config = directory.path().join("config");
+    let alias_to = |address: &str| {
+        let entry = format!("Host db-via-bastion\n  HostName {address}\n  Port 2222\n");
+        std::fs::write(&config, entry).unwrap();
+    };
+    for written in ["2001:0db8::5", "FD00:0:0:0:0:0:0:5", "127.1", "DB.Example"] {
+        alias_to(written);
+        let saved = InventoryHost {
+            host: written.into(),
+            ..alias()
+        };
+        check(&ssh, &saved).unwrap_or_else(|refusal| panic!("{written}: {refusal}"));
+    }
+
+    alias_to("2001:db8::6");
+    let saved = InventoryHost {
+        host: "2001:0db8::5".into(),
+        ..alias()
+    };
+    let refusal = check(&ssh, &saved).unwrap_err();
+    assert!(
+        refusal.contains("now leads to dev at 2001:db8::6 port 2222"),
+        "{refusal}"
+    );
 }
 
 #[test]
