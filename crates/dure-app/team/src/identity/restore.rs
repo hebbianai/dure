@@ -94,6 +94,9 @@ pub struct Parted {
     /// log. If nobody is, nobody can sign anything there, and the workspace
     /// has to be made anew.
     pub owners_left: bool,
+    /// The key of everyone the app's own log has as removed: of those the
+    /// app saw go, the only ones it may remove again.
+    removed: BTreeSet<PublicKey>,
 }
 
 /// One of the app's entries that the host's log lacks.
@@ -164,10 +167,9 @@ pub enum Cannot {
     /// someone else. They are invited anew.
     Taken,
     /// The host's log has this very person, by this id and key, but not as
-    /// she signed them: as an owner where she signed a member, under another
-    /// handle or name, or out; or exactly as she signed them, but let in by
-    /// someone the app saw go, so not in by her reading. She is told;
-    /// nothing is signed.
+    /// she signed them: in another role, under another handle or name, or
+    /// out; or exactly as she signed them but not in by her reading, as when
+    /// someone she saw go let them in. She is told; nothing is signed.
     UsedThere,
     /// The host's log gives their handle to someone else.
     HandleTaken,
@@ -190,9 +192,11 @@ pub enum Lost {
         removable: bool,
     },
     /// `by` let `person` in, and the app does not have them as in by its
-    /// reading of the host's log. Whoever signed it may sign it again, unless
-    /// `anew`: the host's log, or a log the app read, gave their id, key or
-    /// handle away, and only a new invite brings them back.
+    /// reading of the host's log. Whoever signed it may sign it again, once
+    /// they are back themselves if they need to be, unless `anew`: the host's
+    /// log, or a log the app read, gave their id, key or handle away, or
+    /// nobody in the line of who signed whom can sign there, and only a new
+    /// invite brings them back.
     Admission {
         by: Member,
         person: Member,
@@ -206,7 +210,8 @@ pub enum Lost {
 impl Reader<'_> {
     /// Compares the app's log with the host's. The app asks this when the
     /// host's log is shorter than its own, or differs from it at a number it
-    /// holds; with any other host it gets [`WentBack::No`].
+    /// holds; with any other host it gets [`WentBack::No`], unless its own log
+    /// does not read to its end ([`WentBack::OwnLogStops`]).
     pub fn compare(&self, logs: Logs<'_>) -> WentBack {
         let Logs {
             ours,
@@ -277,14 +282,21 @@ impl Reader<'_> {
                 signers.entry(member.principal.clone()).or_insert(signed);
             }
         }
-        let compared = Compared {
+        let removed: BTreeSet<PublicKey> = (held.people())
+            .filter(|person| matches!(person.gone, Some(Gone::Removed { .. })))
+            .map(|person| person.member.person_key)
+            .collect();
+        let mut compared = Compared {
             reader: self,
             host: &host,
             followed: &followed,
             held: &held,
+            removed: &removed,
             hers,
             signers,
+            returnable: BTreeMap::new(),
         };
+        compared.returnable = compared.returnable(&ours);
         let again = if read_beside != BesideRead::All {
             Again::Unread
         } else if !owner_on_both(&host, &followed, self.me) {
@@ -309,6 +321,7 @@ impl Reader<'_> {
             lost,
             returned,
             owners_left,
+            removed,
         }))
     }
 
@@ -328,13 +341,14 @@ impl Reader<'_> {
             person_key: person.person_key,
             at_ms: 0,
         };
-        self.removes(&parted.host, &parted.followed, &departed)
+        self.removes(&parted.host, &parted.followed, &parted.removed, &departed)
     }
 
     fn removes(
         &self,
         host: &MembershipLog,
         followed: &MembershipLog,
+        removed: &BTreeSet<PublicKey>,
         departed: &Departed,
     ) -> Result<(), Cannot> {
         let refused = |why: NoAuthority| Cannot::NoAuthority(why.into());
@@ -352,15 +366,17 @@ impl Reader<'_> {
         self.trust(host)
             .may_change(&change)
             .map_err(Cannot::NoAuthority)?;
-        // In by her log: the ordinary rule, on her reading.
-        if in_with_key(followed, &person).is_some() {
+        // In by her reading: the ordinary rule, on her reading.
+        if in_for_her(followed, &person) {
             return self
                 .trust(followed)
                 .may_change(&change)
                 .map_err(Cannot::NoAuthority);
         }
-        // Out by her log: only someone her app saw go.
-        if !followed.saw_go(&person.person_key) {
+        // Otherwise only someone her own log has as removed. A leave is told
+        // only: a host must not get her to drop the workspace of someone
+        // whose leave it showed her alone.
+        if !removed.contains(&person.person_key) {
             return Err(refused(NoAuthority::NotIn));
         }
         Ok(())
@@ -438,6 +454,11 @@ struct Compared<'r, 'a> {
     /// Who signed each certificate in her log, by the id it names: whoever
     /// signed it, and what it says.
     signers: BTreeMap<PrincipalId, (PrincipalId, Member)>,
+    /// The key of everyone her own log has as removed.
+    removed: &'r BTreeSet<PublicKey>,
+    /// Whether each certificate in her log, by the id it names, can be
+    /// signed again on the host's log.
+    returnable: BTreeMap<PrincipalId, bool>,
 }
 
 impl Compared<'_, '_> {
@@ -469,7 +490,9 @@ impl Compared<'_, '_> {
                     if in_with_key(&host, &departed.person()).is_none() {
                         continue;
                     }
-                    self.reader.removes(&host, &followed, departed).err()
+                    self.reader
+                        .removes(&host, &followed, self.removed, departed)
+                        .err()
                 }
                 Change::Member { member, .. } => match self.certificate(&host, &followed, member) {
                     Ok(None) => continue,
@@ -569,7 +592,12 @@ impl Compared<'_, '_> {
                         (Some(by), Some(member))
                             if in_with_key(self.host, &person).is_some() && !not_her(&person) =>
                         {
-                            let removable = self.reader.removes(self.host, self.followed, departed);
+                            let removable = self.reader.removes(
+                                self.host,
+                                self.followed,
+                                self.removed,
+                                departed,
+                            );
                             Some(Lost::Removal {
                                 by,
                                 person: member,
@@ -581,12 +609,12 @@ impl Compared<'_, '_> {
                 }
                 // Not of someone the app saw go since: nothing was lost then.
                 // Her own certificate is told: it says who can sign her back.
-                Change::Member { by, member } => {
+                Change::Member { member, .. } => {
                     let person = member.person();
                     let told = !in_for_her(self.followed, &person)
                         && !self.followed.saw_go(&member.person_key)
                         && !not_her(&person);
-                    let anew = !self.can_return(by, member, &mut BTreeSet::new());
+                    let anew = !self.returns(member);
                     signer(change).filter(|_| told).map(|by| Lost::Admission {
                         by,
                         person: member.clone(),
@@ -618,29 +646,42 @@ impl Compared<'_, '_> {
             || (self.host.people()).any(|other| other.member.handle == member.handle)
     }
 
-    /// Whether the certificate of `member` that `by` signed can be signed
-    /// again on the host's log: nothing of it was given away there, and `by`
-    /// is an owner on both readings now, or is off the host's log with a
-    /// certificate of their own that can be signed again in turn. Each person
-    /// is visited once, so the walk ends at the founder, who signed herself.
-    fn can_return(
-        &self,
-        by: &PrincipalId,
-        member: &Member,
-        visited: &mut BTreeSet<PrincipalId>,
-    ) -> bool {
-        if !visited.insert(member.principal.clone()) || self.given_away(member) {
-            return false;
+    /// Whether each certificate in her log can be signed again on the host's
+    /// log, by the id it names: nothing of it was given away there, an
+    /// owner's is for a device that may attest, and its signer either is an
+    /// owner on both readings now, or is an owner off the host's log, never
+    /// seen go, whose own certificate can be signed again in turn. Worked out
+    /// once, in log order: whoever signs was let in before, so each answer
+    /// rests on ones already known. The founder signed herself, and her
+    /// certificate is always on the host's log.
+    fn returnable(&self, ours: &[&LogEntry]) -> BTreeMap<PrincipalId, bool> {
+        let mut returnable: BTreeMap<PrincipalId, bool> = BTreeMap::new();
+        for entry in ours {
+            let Change::Member { by, member } = &entry.statement.change else {
+                continue;
+            };
+            if returnable.contains_key(&member.principal) {
+                continue;
+            }
+            let attests = !member.is_owner() || (self.reader.may_attest)(member);
+            let signer = self.signers.get(by).map(|(_, signer)| signer);
+            let signs = signer.is_some_and(|signer| {
+                owner_on_both(self.host, self.followed, &signer.person())
+                    || (signer.is_owner()
+                        && !self.followed.saw_go(&signer.person_key)
+                        && returnable.get(&signer.principal) == Some(&true))
+            });
+            let back = !self.given_away(member) && attests && signs;
+            returnable.insert(member.principal.clone(), back);
         }
-        let Some((signer_by, signer)) = self.signers.get(by) else {
-            return false;
-        };
-        if owner_on_both(self.host, self.followed, &signer.person()) {
-            return true;
-        }
-        // Off the host's log, and never seen go: whoever signed a certificate
-        // that took effect was an owner then, let in by their own first one.
-        !self.followed.saw_go(&signer.person_key) && self.can_return(signer_by, signer, visited)
+        returnable
+    }
+
+    /// Whether `member`'s certificate can be signed again. Only the first
+    /// certificate that names an id can take effect, so it is the one her
+    /// log has for them.
+    fn returns(&self, member: &Member) -> bool {
+        self.returnable.get(&member.principal) == Some(&true)
     }
 
     /// How she comes back as her log had her: nothing when she stands on
@@ -664,8 +705,7 @@ impl Compared<'_, '_> {
         if standing {
             return None;
         }
-        let returns =
-            mine.person_key == me.person_key && self.can_return(by, mine, &mut BTreeSet::new());
+        let returns = mine.person_key == me.person_key && self.returns(mine);
         match self.signers.get(by) {
             Some((_, signer)) if returns => Some(WayBack::SignedBy(signer.clone())),
             _ => Some(WayBack::NewInvite),
@@ -687,7 +727,7 @@ impl Compared<'_, '_> {
                 let removable = went == Went::Removed
                     && self
                         .reader
-                        .removes(self.host, self.followed, &departed)
+                        .removes(self.host, self.followed, self.removed, &departed)
                         .is_ok();
                 Returned {
                     person: person.member.clone(),
@@ -701,8 +741,8 @@ impl Compared<'_, '_> {
     /// How the app saw the person with `key` go, as its own log has it.
     fn how_they_went(&self, key: &PublicKey) -> Went {
         let gone = (self.held.people())
-            .find(|held| &held.member.person_key == key)
-            .and_then(|held| held.gone);
+            .filter(|held| &held.member.person_key == key)
+            .find_map(|held| held.gone);
         match gone {
             Some(Gone::Removed { .. }) => Went::Removed,
             Some(Gone::Left { .. }) => Went::Left,
