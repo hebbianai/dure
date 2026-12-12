@@ -18,7 +18,7 @@ use serde::Deserialize;
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
 
-use crate::listed_sign_ins::ListedSignIns;
+use crate::listed_sign_ins::{ListedSignIn, ListedSignIns};
 use crate::provider_login_observation::{ProviderLoginObservationV1, RegisteredLoginObservationV1};
 use dure_provider_profile::claude_login::{self, StoredCredential};
 use marker::{
@@ -1191,6 +1191,7 @@ where
                     self.listed_sign_ins
                         .signed_in(
                             &profile.credential_generation,
+                            observed_at_ms,
                             self.listed_sign_in(provider_id, &environment, observed_at_ms),
                         )
                         .await
@@ -1214,19 +1215,25 @@ where
         provider_id: &ProviderIdV1,
         environment: &ProviderStateEnvironment,
         observed_at_ms: i64,
-    ) -> Option<bool> {
+    ) -> ListedSignIn {
         let stored = self
             .launch_preparer
             .stored_login(provider_id, environment)
             .await;
         if stored == Some(false) {
-            return stored;
+            return ListedSignIn {
+                signed_in: stored,
+                confirmed: false,
+            };
         }
         let status = self
             .launch_preparer
             .login_signed_in(provider_id, environment, observed_at_ms)
             .await;
-        crate::provider_login_observation::listed_sign_in(stored, status)
+        ListedSignIn {
+            signed_in: crate::provider_login_observation::listed_sign_in(stored, status),
+            confirmed: status == Some(true),
+        }
     }
 
     /// Whether the provider says this account's login is signed out, asked
@@ -2315,6 +2322,19 @@ mod tests {
                 preparer.asked.lock().unwrap().len(),
                 if stored == Some(false) { 1 } else { 2 },
                 "{case}"
+            );
+            // Listed again, only what the provider confirmed stands.
+            registry
+                .observe_registered_logins(&provider, std::slice::from_ref(&registered), NOW_MS)
+                .await;
+            assert_eq!(
+                preparer.asked.lock().unwrap().len(),
+                match (stored, status) {
+                    (Some(false), _) => 1,
+                    (_, Some(true)) => 2,
+                    _ => 3,
+                },
+                "listed again, {case}"
             );
         }
     }
