@@ -1,5 +1,5 @@
 import { Check, ChevronsUpDown, Hash, Lock, Plus } from "lucide-react";
-import { type ReactNode, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useId, useMemo, useState } from "react";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
@@ -22,6 +22,7 @@ import {
 	type TeamListedConversation,
 	type TeamNotice,
 } from "@/lib/team/teamModel";
+import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { organizationControls } from "@/lib/team/grantedControls";
 import { teamPrincipalLine } from "@/lib/team/principalLine";
 import { settle } from "@/lib/team/teamNotices";
@@ -292,10 +293,10 @@ export function TeamChannelsPane({
 	const { snapshot } = useTeamChannels();
 	const { organization, listed, selected, select, creatingChannel, setCreatingChannel } =
 		useChannelsSelection();
-	// A host answers when it does: by then the person may be elsewhere. They
-	// are not taken back, and a refusal is told where it was asked.
-	const shown = useRef(organization?.id);
-	shown.current = organization?.id;
+	// A host answers when it does: by then the person may be elsewhere, and
+	// this pane another one. They are not taken back, and a refusal is told
+	// where it was asked.
+	const still = (asked: string) => (useChannelsView.getState().organization ?? asked) === asked;
 	const [dmNotice, setDmNotice] = useState<{ organization: string; notice: TeamNotice }>();
 	const may = organizationControls(organization?.granted ?? []);
 	const { channels, dms } = useMemo(() => {
@@ -356,7 +357,7 @@ export function TeamChannelsPane({
 									organization={organization.id}
 									onClose={() => setCreatingChannel(false)}
 									onCreated={(conversation) => {
-										if (shown.current !== organization.id) return;
+										if (!still(organization.id)) return;
 										setCreatingChannel(false);
 										select(conversation);
 									}}
@@ -373,7 +374,7 @@ export function TeamChannelsPane({
 										onRefused={(notice) => setDmNotice({ organization: organization.id, notice })}
 										onOpened={(conversation) => {
 											setDmNotice(undefined);
-											if (shown.current === organization.id) select(conversation);
+											if (still(organization.id)) select(conversation);
 										}}
 									/>
 								)

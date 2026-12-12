@@ -66,6 +66,8 @@ async function view(first: readonly string[]) {
 	let listed = first;
 	/** The conversations as the host listed them last. */
 	let conversations: readonly string[] = [];
+	/** Held, what the watch tells waits: a host's answer can come first. */
+	let late: (() => void)[] | undefined;
 	const client: TeamClient = {
 		...host.client,
 		query: async (organization, query) => {
@@ -80,21 +82,42 @@ async function view(first: readonly string[]) {
 			listed.flatMap((id) => workspaces.find((each) => each.workspace.id === id)?.workspace ?? []),
 		watch: (organization, onWatched) => {
 			told.set(organization, onWatched);
-			return host.client.watch(organization, onWatched);
+			return host.client.watch(organization, (watched) => {
+				if (late) late.push(() => onWatched(watched));
+				else onWatched(watched);
+			});
 		},
 	};
-	render(
+	const app = (sidebar: boolean) => (
 		<TeamClientSource client={client}>
-			<TeamChannelsPane />
+			{sidebar && <TeamChannelsPane />}
 			<TeamChannelsMain />
-		</TeamClientSource>,
+		</TeamClientSource>
 	);
+	const { rerender } = render(app(true));
 	await settle(30);
 	return {
 		host,
 		client,
 		told,
+		/** The sidebar closed and opened again. */
+		again: async () => {
+			rerender(app(false));
+			rerender(app(true));
+			await settle();
+		},
 		conversations: () => conversations,
+		holdWatch() {
+			late = [];
+		},
+		releaseWatch: async () => {
+			const waiting = late ?? [];
+			late = undefined;
+			act(() => {
+				for (const tell of waiting) tell();
+			});
+			await settle(40);
+		},
 		list: async (next: readonly string[]) => {
 			listed = next;
 			// Told that its person was removed there, the workspaces are listed again.
@@ -108,7 +131,7 @@ async function view(first: readonly string[]) {
 
 afterEach(() => {
 	cleanup();
-	useChannelsView.setState({ organization: null, conversations: new Map(), panel: null, creatingChannel: null });
+	useChannelsView.setState({ organization: null, conversations: new Map(), panel: null, awaited: null, creatingChannel: null });
 });
 
 const heading = () => screen.getByRole("heading", { level: 1 }).textContent;
@@ -180,11 +203,65 @@ describe("a workspace or a conversation that comes to be listed first", () => {
 	});
 });
 
+describe("what the person chose, and is not listed yet", () => {
+	const create = async (name: string) => {
+		fireEvent.click(screen.getByRole("button", { name: t("team.sidebar.createChannel") }));
+		fireEvent.change(channelName() ?? document.body, { target: { value: name } });
+		await act(async () => {
+			fireEvent.submit(channelName()?.closest("form") ?? document.body);
+		});
+		await settle();
+	};
+
+	it("opens a new channel once the watch tells of it, also when something else comes first", async () => {
+		const { holdWatch, releaseWatch, told } = await view(["org-a"]);
+		holdWatch();
+		await create("plans");
+		// The host took it, and the view does not know it yet.
+		expect(heading()).toBe("harbor-general");
+		act(() => told.get("org-a")?.({ gap: false, events: [{ event: "unknown" }] }));
+		await settle();
+		await releaseWatch();
+		expect(heading()).toBe("plans");
+	});
+
+	it("opens a direct conversation, and not a channel others read", async () => {
+		const { holdWatch, releaseWatch, told } = await view(["org-a"]);
+		holdWatch();
+		fireEvent.keyDown(screen.getByRole("button", { name: t("team.sidebar.startDirectMessage") }), { key: "Enter" });
+		await act(async () => {
+			fireEvent.click(screen.getByRole("menuitem", { name: /Ray at harbor/ }));
+		});
+		act(() => told.get("org-a")?.({ gap: false, events: [{ event: "unknown" }] }));
+		await settle();
+		expect(heading()).toBe("harbor-general");
+		await releaseWatch();
+		expect(heading()).toBe("Ray at harbor");
+	});
+
+	it("opens a workspace just joined once it is listed", async () => {
+		const { list } = await view(["org-a"]);
+		choose("org-b");
+		await settle();
+		expect(heading()).toBe("harbor-general");
+		await list(["org-a", "org-b"]);
+		expect(heading()).toBe("cove-general");
+	});
+
+	it("is let go of once the person chooses something else", async () => {
+		const { list } = await view(["org-a"]);
+		choose("org-b");
+		choose("org-a");
+		await list(["org-b", "org-a"]);
+		expect(heading()).toBe("harbor-general");
+	});
+});
+
 describe("an answer that comes after the person went to another workspace", () => {
 	/** Asks to write to Ray in harbor, goes to cove and writes there; then
 	 * harbor's host answers. */
-	async function late(answer: TeamReply | TeamRefused) {
-		const { client } = await view(["org-a", "org-b"]);
+	async function late(answer: TeamReply | TeamRefused, reopened = false) {
+		const { client, again } = await view(["org-a", "org-b"]);
 		let arrive: (answer: TeamReply | TeamRefused) => void = () => {};
 		const command = vi.mocked(client.command).getMockImplementation();
 		vi.mocked(client.command).mockImplementation((organization, asked) =>
@@ -198,6 +275,7 @@ describe("an answer that comes after the person went to another workspace", () =
 		fireEvent.keyDown(screen.getByRole("button", { name: t("team.sidebar.startDirectMessage") }), { key: "Enter" });
 		fireEvent.click(screen.getByRole("menuitem", { name: /Ray at harbor/ }));
 		await settle();
+		if (reopened) await again();
 		choose("org-b");
 		await settle();
 		fireEvent.change(composer("cove"), { target: { value: "half a thought" } });
@@ -207,6 +285,12 @@ describe("an answer that comes after the person went to another workspace", () =
 
 	it("leaves them where they are, with what they wrote", async () => {
 		await late({ reply: "conversation", id: "general" });
+		expect(heading()).toBe("cove-general");
+		expect(composer("cove").value).toBe("half a thought");
+	});
+
+	it("leaves them there also when the sidebar was closed and opened meanwhile", async () => {
+		await late({ reply: "conversation", id: "general" }, true);
 		expect(heading()).toBe("cove-general");
 		expect(composer("cove").value).toBe("half a thought");
 	});
