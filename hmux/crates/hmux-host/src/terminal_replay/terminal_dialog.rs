@@ -76,6 +76,17 @@ impl TerminalReplay {
         self.program_reports_blocked() || self.sign_in_confirmation_holds_keys()
     }
 
+    /// Whether a dialog holds the terminal's keys and no key that may have
+    /// answered or dismissed it reached the terminal since it opened: a
+    /// submit, Escape, a key that answered it, Ctrl+C or the Host's own
+    /// answer. A key written now, on a settled read, is then surely that
+    /// dialog's. Keys that only choose in it, such as an arrow, keep it so.
+    pub(super) fn dialog_awaits_its_answer(&self) -> bool {
+        (self.program_reports_blocked() && self.program_status.dialog_unanswered())
+            || (self.sign_in_confirmation == SignInConfirmation::Open
+                && self.sign_in_confirmation_holds_keys())
+    }
+
     /// Whether the confirmation of a sign-in holds the keys of the running
     /// agent. An agent that exited took it along.
     fn sign_in_confirmation_holds_keys(&self) -> bool {
