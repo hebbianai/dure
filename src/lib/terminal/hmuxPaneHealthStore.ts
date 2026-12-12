@@ -55,6 +55,12 @@ function effectiveHealth(
 	return facts?.recovery?.health ?? facts?.attachment;
 }
 
+function runningRecovery(
+	facts: HmuxPaneHealthFacts | undefined,
+): HmuxPaneRecoveryRecord | undefined {
+	return facts?.recovery?.running ? facts.recovery : undefined;
+}
+
 function notifyPresentation(paneHealthId: string): void {
 	for (const listener of presentationListeners.get(paneHealthId) ?? []) {
 		listener();
@@ -92,7 +98,7 @@ function getHmuxPaneHealthPresentation(
 function commitHealth(paneHealthId: string, facts: HmuxPaneHealthFacts): void {
 	const health = effectiveHealth(facts);
 	if (!health) {
-		clearHmuxPaneHealth(paneHealthId);
+		if (paneHealth.delete(paneHealthId)) notifyPresentation(paneHealthId);
 		return;
 	}
 	const previous = paneHealth.get(paneHealthId)?.presentation;
@@ -123,9 +129,7 @@ export function publishHmuxPaneHealthObservation(
 		? previous?.attachment
 		: observed;
 	const recovery =
-		observation.kind === "connection" && previous?.recovery?.running
-			? previous.recovery
-			: undefined;
+		observation.kind === "connection" ? runningRecovery(previous) : undefined;
 	if (
 		attachment === previous?.attachment &&
 		recovery === previous?.recovery
@@ -176,10 +180,12 @@ export function beginHmuxPaneRecovery(
 	return recovery;
 }
 
-/** Forget the pane's health, a recovery's word on it included. */
+/** Forget what the pane's view knew: what its attachment observed and how the
+ * last recovery failed. A recovery that still runs is not the view's to end. */
 export function clearHmuxPaneHealth(paneHealthId: string): void {
-	if (!paneHealth.delete(paneHealthId)) return;
-	notifyPresentation(paneHealthId);
+	commitHealth(paneHealthId, {
+		recovery: runningRecovery(paneHealth.get(paneHealthId)),
+	});
 }
 
 export function useHmuxPaneHealthPresentation(

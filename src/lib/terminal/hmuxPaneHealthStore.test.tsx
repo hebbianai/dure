@@ -216,6 +216,24 @@ describe("a recovery beside the pane's attachment", () => {
 		expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("connecting");
 	});
 
+	it("runs on when the pane's view goes away, and still says how it ended", () => {
+		observe(frame);
+		const recovery = beginHmuxPaneRecovery(paneHealthId, "restore all");
+		clearHmuxPaneHealth(paneHealthId);
+		expect(getHmuxPaneHealth(paneHealthId)).toMatchObject({
+			state: "recovering",
+			reason: "restore all",
+		});
+		recovery.fail("worktree missing");
+		expect(getHmuxPaneHealth(paneHealthId)).toMatchObject({
+			state: "error",
+			reason: "worktree missing",
+		});
+		// What is over goes with the view that showed it.
+		clearHmuxPaneHealth(paneHealthId);
+		expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+	});
+
 	it("hears only the pane's latest recovery", () => {
 		const first = beginHmuxPaneRecovery(paneHealthId, "unattended");
 		const second = beginHmuxPaneRecovery(paneHealthId, "restore all");

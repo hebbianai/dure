@@ -1474,6 +1474,29 @@ describe("NativeAgentPanel mount", () => {
 		expect(getHmuxPaneHealth(healthId)).toBeUndefined();
 	});
 
+	it("keeps a running recovery while the pane turns from its card to its terminal", () => {
+		const agent = mountedAgent(0);
+		const healthId = hmuxPaneHealthId(undefined, `agent:${agent.id}`);
+		const props = {
+			agent,
+			backendManaged: true,
+			panelProps: panelProps(agent.id),
+			launchSelection: launchSelection(),
+			switchCredential: vi.fn(),
+			switchToStructuredChat: vi.fn(),
+		};
+		const view = render(<NativeAgentPanel {...props} statusCard />);
+		const recovery = beginHmuxPaneRecovery(healthId, "restore_all");
+		view.rerender(<NativeAgentPanel {...props} statusCard={false} />);
+		expect(getHmuxPaneHealth(healthId)?.state).toBe("recovering");
+		recovery.fail("restore_all_failed");
+		expect(getHmuxPaneHealth(healthId)).toMatchObject({
+			state: "error",
+			reason: "restore_all_failed",
+		});
+		view.unmount();
+	});
+
 	it("brings the toolbar back over a card while the recovery cover's account menu is open", () => {
 		useStore.setState((state) => ({
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
