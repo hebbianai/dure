@@ -23,8 +23,13 @@ export type TeamChannelsScenario =
 	| "client"
 	| "memory"
 	| "memory-unbound"
-	| "host-place"
+	| "host-private"
+	| "host-direct"
+	| "host-open"
 	| "host-members"
+	| "host-missing"
+	| "host-private-owner"
+	| "host-members-owner"
 	| "owner"
 	| "unsent";
 
@@ -526,8 +531,13 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 		value === "client" ||
 		value === "memory" ||
 		value === "memory-unbound" ||
-		value === "host-place" ||
+		value === "host-private" ||
+		value === "host-direct" ||
+		value === "host-open" ||
 		value === "host-members" ||
+		value === "host-missing" ||
+		value === "host-private-owner" ||
+		value === "host-members-owner" ||
 		value === "owner" ||
 		value === "unsent"
 		? value
@@ -576,29 +586,55 @@ function memoryFixture(prompt: boolean): TeamChannelsFixture {
 }
 
 /** "few", where the host shows something else than this app followed: the
- * conversation it opens on as another place, or the members and some
- * conversations. */
-function otherwiseFixture(what: "place" | "members"): TeamChannelsFixture {
+ * conversation it opens on (a private channel, a direct conversation or an
+ * open channel) as another place, the members and some conversations, or
+ * messages that could not be checked. */
+function otherwiseFixture(
+	what: "private" | "direct" | "open" | "members" | "missing",
+	owner = false,
+): TeamChannelsFixture {
 	const fixture = fewFixture();
 	const { snapshot, start } = fixture;
+	const organization = start?.organization ?? "";
+	const all = snapshot.conversations.get(organization) ?? [];
+	const open = all.find(({ conversation }) =>
+		what === "direct"
+			? conversation.kind === "dm" && (snapshot.messages.get(conversation.id)?.length ?? 0) > 0
+			: conversation.id === start?.conversation,
+	)?.conversation.id;
+	const notice = what === "open" ? "told" : "closed";
+	const viewer = snapshot.directory.get(snapshot.viewer);
+	const held = open ? (snapshot.messages.get(open) ?? []) : [];
 	return {
-		...fixture,
+		start: { ...start, organization, ...(open ? { conversation: open } : {}) },
 		snapshot: {
 			...snapshot,
-			organizations: snapshot.organizations.map((organization) =>
-				what === "members" && organization.id === start?.organization
-					? { ...organization, membershipConflict: true, leftOut: true }
-					: organization,
+			...(owner && viewer?.kind === "person"
+				? { directory: new Map(snapshot.directory).set(viewer.id, { ...viewer, role: "owner" as const }) }
+				: {}),
+			organizations: snapshot.organizations.map((each) =>
+				what === "members" && each.id === organization
+					? { ...each, membershipConflict: true as const, leftOut: true as const }
+					: each,
 			),
-			conversations: new Map(
-				[...snapshot.conversations].map(([organization, all]) => [
-					organization,
-					all.map((each) =>
-						what === "place" && each.conversation.id === start?.conversation
-							? { ...each, listedOtherwise: true as const }
-							: each,
-					),
-				]),
+			...(what === "missing" && open
+				? {
+						messages: new Map(snapshot.messages).set(open, held.slice(0, -1)),
+						missing: new Map([[open, [{ seq: held[held.length - 1]?.seq ?? 1 }]]]),
+					}
+				: {}),
+			conversations: new Map(snapshot.conversations).set(
+				organization,
+				all.map((each) =>
+					each.conversation.id === open && what !== "members" && what !== "missing"
+						? {
+								...each,
+								conversation:
+									what === "private" ? { ...each.conversation, visibility: "private" as const } : each.conversation,
+								placeNotice: notice,
+							}
+						: each,
+				),
 			),
 		},
 	};
@@ -673,10 +709,20 @@ export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannel
 			return memoryFixture(true);
 		case "memory-unbound":
 			return memoryFixture(false);
-		case "host-place":
-			return otherwiseFixture("place");
+		case "host-private":
+			return otherwiseFixture("private");
+		case "host-direct":
+			return otherwiseFixture("direct");
+		case "host-open":
+			return otherwiseFixture("open");
 		case "host-members":
 			return otherwiseFixture("members");
+		case "host-missing":
+			return otherwiseFixture("missing");
+		case "host-private-owner":
+			return otherwiseFixture("private", true);
+		case "host-members-owner":
+			return otherwiseFixture("members", true);
 		case "unsent":
 			return unsentFixture();
 		case "owner":

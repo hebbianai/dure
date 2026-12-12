@@ -108,14 +108,16 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 	useEffect(() => actions.show(conversation.id), [actions, conversation.id]);
 	const messages = snapshot.messages.get(conversation.id);
 	const milestones = snapshot.milestones.get(conversation.id);
+	const missing = snapshot.missing?.get(conversation.id)?.find((each) => each.thread === undefined)?.seq;
 	const rows = useMemo(
 		() =>
-			timelineRows(messages ?? [], milestones ?? [], {
-				kind: "conversation",
-				lastReadSeq: readMark,
-				viewer: snapshot.viewer,
-			}),
-		[messages, milestones, readMark, snapshot.viewer],
+			timelineRows(
+				messages ?? [],
+				milestones ?? [],
+				{ kind: "conversation", lastReadSeq: readMark, viewer: snapshot.viewer },
+				missing,
+			),
+		[messages, milestones, readMark, snapshot.viewer, missing],
 	);
 	const openThread = useCallback(
 		(root: number, from: HTMLElement) => open({ kind: "thread", root }, from),
@@ -191,7 +193,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
  * timeline and composer, and the thread or member list beside it; or, in
  * an organization with no conversations yet, the way to start one. */
 export function TeamChannelsMain() {
-	const { organization, selected } = useChannelsSelection();
+	const { organization } = useChannelsSelection();
 	const broken = organization?.memoryBroken;
 	// What this app found amiss heads whatever shows, a thread too. The tree
 	// stays the same with or without it, so the draft, the scroll and the
@@ -205,7 +207,7 @@ export function TeamChannelsMain() {
 					prompt={broken.prompt}
 				/>
 			)}
-			{organization && <TeamHostNotice organization={organization} selected={selected} />}
+			{organization && <TeamHostNotice organization={organization} />}
 			<div className="flex min-h-0 min-w-0 flex-1">
 				<ChannelsMainContent />
 			</div>

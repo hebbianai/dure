@@ -16,6 +16,7 @@ import { createMemberReads, MEMBERS_PAGE } from "@/lib/team/client/memberReads";
 import { inTurn, MAX_RETRY_MS, type Retries, retries, spread } from "@/lib/team/client/pacing";
 import { createPeopleReads } from "@/lib/team/client/peopleReads";
 import { type AskHost, UNREACHABLE, unread } from "@/lib/team/client/reads";
+import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
 import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
 import {
@@ -27,6 +28,7 @@ import {
 	threadKey,
 	withAnswer,
 	withMemoryReset,
+	withWritingAnyway,
 	withReadMark,
 	type WorkspaceState,
 } from "@/lib/team/client/workspaceState";
@@ -248,7 +250,7 @@ export function createTeamClientStore(
 		const mine = ++order.began;
 		const items: Extract<TeamAnswer, { answer: "conversations" }>["items"][number][] = [];
 		let memoryBroken = false;
-		const placeConflicts: ConversationId[] = [];
+		const placeConflicts: FoundPlaceConflict[] = [];
 		const found = (): { checked?: TeamChecked } =>
 			memoryBroken || placeConflicts.length
 				? {
@@ -699,6 +701,12 @@ export function createTeamClientStore(
 			const watch = watching.get(organization);
 			if (watch) void reread(organization, watch, generation);
 			return { taken: true };
+		},
+
+		/** The person writes in `conversation` though its host tells of it as
+		 * another place: this window's to remember, and no one else's. */
+		writeAnyway(organization: OrganizationId, conversation: ConversationId) {
+			update(organization, (held) => withWritingAnyway(held, conversation));
 		},
 
 		/** Sends the change kept for the person's message `message` again. */

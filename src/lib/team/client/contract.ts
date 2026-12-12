@@ -5,6 +5,7 @@
 // What comes back is read here, once, at the boundary: a document this
 // build cannot read becomes a refusal, a variant it does not know becomes
 // the contract's own unknown, and nothing here throws.
+import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import type {
 	ConversationId,
 	OrganizationId,
@@ -111,6 +112,8 @@ export interface TeamWatched {
 	/** The watch passed something over: read again whatever is shown. */
 	gap: boolean;
 	events: readonly TeamEvent[];
+	/** Where messages could not be checked and are not among the events. */
+	missing?: readonly TeamMissing[];
 	/** What this app checked and would not show. */
 	checked?: TeamChecked;
 	/** The watch ended because this device's person was removed: the
@@ -129,9 +132,17 @@ export interface TeamChecked {
 	membershipConflict?: boolean;
 	/** The conversations the host tells of as another place than this app
 	 * holds them as: their kind, who may read them or who they are between. */
-	placeConflicts?: readonly ConversationId[];
+	placeConflicts?: readonly FoundPlaceConflict[];
 	/** This app's own record of what it checked does not hold. */
 	memoryBroken?: boolean;
+}
+
+/** The newest message not shown at one place, since the check let nothing
+ * of it show. */
+export interface TeamMissing {
+	conversation: ConversationId;
+	thread?: number;
+	seq: number;
 }
 
 export interface TeamMessagePage {
@@ -139,6 +150,9 @@ export interface TeamMessagePage {
 	messages: readonly TeamMessage[];
 	/** More lie beyond this page, in the direction asked. */
 	more: boolean;
+	/** The number of the newest message of the page that could not be
+	 * checked, and is not shown. */
+	missing?: number;
 	checked?: TeamChecked;
 }
 
@@ -373,7 +387,7 @@ function readReply(value: unknown): TeamReply | TeamRefused {
 
 /** What this app found on what a host sent, when anything. `placeConflicts`
  * are the conversations concerned, which each form names its own way. */
-function readChecked(doc: Document, placeConflicts: readonly ConversationId[]): TeamChecked | undefined {
+function readChecked(doc: Document, placeConflicts: readonly FoundPlaceConflict[]): TeamChecked | undefined {
 	const checked: TeamChecked = {
 		...(count(doc.dropped) && doc.dropped > 0 ? { dropped: doc.dropped } : {}),
 		...(doc.membershipConflict === true ? { membershipConflict: true } : {}),
@@ -381,6 +395,22 @@ function readChecked(doc: Document, placeConflicts: readonly ConversationId[]): 
 		...(doc.memoryBroken === true ? { memoryBroken: true } : {}),
 	};
 	return Object.keys(checked).length ? checked : undefined;
+}
+
+/** A conversation in conflict. How the host tells of it is only compared
+ * with how it told of it before, so it is kept as one text. */
+function readConflicting(value: unknown): FoundPlaceConflict | undefined {
+	const doc = record(value);
+	if (!doc || !text(doc.id)) return undefined;
+	const told = record(doc.told);
+	return { id: doc.id, ...(told ? { told: JSON.stringify([told.kind, told.visibility, told.parties]) } : {}) };
+}
+
+/** Where messages of a watch batch were not shown. */
+function readMissing(value: unknown): TeamMissing | undefined {
+	const doc = record(value);
+	if (!doc || !text(doc.conversation) || !count(doc.seq)) return undefined;
+	return { conversation: doc.conversation, seq: doc.seq, ...(count(doc.thread) ? { thread: doc.thread } : {}) };
 }
 
 /** A checked message: the core's form with how this app checked it. One
@@ -401,7 +431,7 @@ export function readShown(value: unknown): TeamAnswer | TeamRefused {
 	switch (doc?.answer) {
 		case "conversations": {
 			if (!body) return UNREADABLE;
-			const checked = readChecked(body, each(body.conflicting, (id) => (text(id) ? id : undefined)));
+			const checked = readChecked(body, each(body.conflicting, readConflicting));
 			return {
 				answer: "conversations",
 				items: each(body.items, readListed),
@@ -413,12 +443,13 @@ export function readShown(value: unknown): TeamAnswer | TeamRefused {
 			if (!body) return UNREADABLE;
 			// A page is of one conversation, the place it was checked in.
 			const place = record(body.place)?.id;
-			const checked = readChecked(body, body.placeConflict === true && text(place) ? [place] : []);
+			const checked = readChecked(body, body.placeConflict === true && text(place) ? [{ id: place }] : []);
 			return {
 				answer: "messages",
 				// A message that did not come checked is not shown.
 				messages: each(body.messages, readShownMessage),
 				more: body.more === true,
+				...(count(body.missing) ? { missing: body.missing } : {}),
 				...(checked ? { checked } : {}),
 			};
 		}
@@ -509,7 +540,8 @@ export function readNews(value: unknown): TeamNews {
 	switch (doc?.news) {
 		case "watched": {
 			if (!Array.isArray(doc.events)) return { news: "other" };
-			const checked = readChecked(doc, each(doc.conflicting, (id) => (text(id) ? id : undefined)));
+			const checked = readChecked(doc, each(doc.conflicting, readConflicting));
+			const missing = each(doc.missing, readMissing);
 			return {
 				news: "watched",
 				watched: {
@@ -523,6 +555,7 @@ export function readNews(value: unknown): TeamNews {
 						}
 						return event;
 					}),
+					...(missing.length ? { missing } : {}),
 					...(checked ? { checked } : {}),
 				},
 				more: doc.more === true,

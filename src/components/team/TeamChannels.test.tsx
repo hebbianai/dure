@@ -112,6 +112,7 @@ function actions(): TeamChannelsActions {
 		tryAgain: vi.fn(async () => TAKEN),
 		tryAllAgain: vi.fn(async () => TAKEN),
 		showMoreMembers: vi.fn(async () => TAKEN),
+		writeAnyway: vi.fn(),
 		takeDown: vi.fn(async () => TAKEN),
 	};
 }
@@ -733,50 +734,116 @@ describe("the Channels view", () => {
 		return given;
 	}
 
-	function withHostShowing(
-		found: Partial<TeamChannelsSnapshot["organizations"][number]>,
-		listedOtherwise?: true,
-	) {
-		const viewer = snapshot();
-		const [organization] = viewer.organizations;
-		const listed = (viewer.conversations.get(organization.id) ?? []).map((each) => ({ ...each, listedOtherwise }));
-		render(
-			<TeamChannelsProvider
-				source={{
-					snapshot: {
-						...viewer,
-						organizations: [{ ...organization, ...found }],
-						conversations: new Map([[organization.id, listed]]),
-					},
-					actions: actions(),
-				}}
-			>
-				<TeamChannelsMain />
-			</TeamChannelsProvider>,
-		);
+	type Organization = TeamChannelsSnapshot["organizations"][number];
+	type Listed = NonNullable<ReturnType<TeamChannelsSnapshot["conversations"]["get"]>>[number];
+	/** The channel as a source holds it, with what its host shows otherwise:
+	 * writing there anyway is the source's to remember. */
+	function withHostShowing({
+		organization = {},
+		listed = {},
+		owner = false,
+		missing,
+	}: {
+		organization?: Partial<Organization>;
+		listed?: Partial<Listed>;
+		owner?: boolean;
+		missing?: TeamChannelsSnapshot["missing"];
+	}) {
+		const given = actions();
+		function Holder() {
+			const viewer = snapshot();
+			const [shown, setShown] = useState<TeamChannelsSnapshot>({
+				...viewer,
+				...(owner ? { directory: new Map(viewer.directory).set("mina", { kind: "person", id: "mina", name: MINA.name, handle: MINA.handle, role: "owner" }) } : {}),
+				organizations: [{ ...viewer.organizations[0], ...organization }],
+				conversations: new Map([["o", (viewer.conversations.get("o") ?? []).map((each) => ({ ...each, ...listed }))]]),
+				...(missing ? { missing } : {}),
+			});
+			vi.mocked(given.writeAnyway).mockImplementation((conversation) =>
+				setShown((before) => ({
+					...before,
+					conversations: new Map([
+						[
+							"o",
+							(before.conversations.get("o") ?? []).map((each) =>
+								each.conversation.id === conversation ? { ...each, placeNotice: "told" as const } : each,
+							),
+						],
+					]),
+				})),
+			);
+			return (
+				<TeamChannelsProvider source={{ snapshot: shown, actions: given }}>
+					<TeamChannelsMain />
+				</TeamChannelsProvider>
+			);
+		}
+		render(<Holder />);
+		return given;
 	}
-	const hostNotices = () =>
-		(["team.host.place", "team.host.members", "team.host.leftOut"] as const).filter((key) =>
-			screen.queryByText(t(key)),
-		);
+	const said = () => screen.queryAllByRole("status").map((each) => each.textContent?.replace(t("team.host.writeAnyway"), ""));
+	const composer = () => screen.queryByPlaceholderText(t("team.composer.placeholder", { name: "#design" }));
 
-	it("says in the conversation that the host tells of it as something else", () => {
-		withHostShowing({}, true);
-		expect(hostNotices()).toEqual(["team.host.place"]);
-		// It shows as it was, and can still be read and answered.
+	it("closes the composer where others may read what is written, until the person writes anyway", () => {
+		const given = withHostShowing({ listed: { placeNotice: "closed" } });
+		// What was said still shows, as it was, and can't be added to or changed.
 		expect(screen.getByText("hello")).toBeTruthy();
-		expect(screen.getByPlaceholderText(t("team.composer.placeholder", { name: "#design" }))).toBeTruthy();
+		expect(composer()).toBeNull();
+		expect(screen.queryByRole("button", { name: t("team.message.edit") })).toBeNull();
+		expect(said()).toEqual([t("team.host.placeClosed")]);
+
+		fireEvent.click(screen.getByRole("button", { name: t("team.host.writeAnyway") }));
+		expect(given.writeAnyway).toHaveBeenCalledWith("c");
+		expect(document.activeElement).toBe(composer());
+		expect(said()).toEqual([t("team.host.placeTells")]);
+	});
+
+	it("closes an open thread's composer with the conversation's", () => {
+		withHostShowing({ listed: { placeNotice: "closed" } });
+		fireEvent.click(screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) }));
+		expect(screen.queryByPlaceholderText(t("team.composer.replyPlaceholder"))).toBeNull();
+		const [anyway] = screen.getAllByRole("button", { name: t("team.host.writeAnyway") }).slice(-1);
+		fireEvent.click(anyway);
+		expect(document.activeElement).toBe(screen.getByPlaceholderText(t("team.composer.replyPlaceholder")));
+	});
+
+	it("leaves an open channel's composer open under a line that says it", () => {
+		withHostShowing({ listed: { placeNotice: "told" } });
+		expect(composer()).toBeTruthy();
+		expect(said()).toEqual([t("team.host.placeTells")]);
+		expect(screen.queryByRole("button", { name: t("team.host.writeAnyway") })).toBeNull();
 	});
 
 	it("says above any conversation that the host has other members, or that some conversations are left out", () => {
-		withHostShowing({ membershipConflict: true, leftOut: true });
-		expect(hostNotices()).toEqual(["team.host.members", "team.host.leftOut"]);
+		withHostShowing({ organization: { membershipConflict: true, leftOut: true } });
+		expect(said()).toEqual([t("team.host.members"), t("team.host.leftOut")]);
+		expect(composer()).toBeTruthy();
+	});
+
+	it("asks an owner to check, not to ask an owner", () => {
+		withHostShowing({
+			owner: true,
+			organization: { membershipConflict: true, leftOut: true },
+			listed: { placeNotice: "closed" },
+		});
+		expect(said()).toEqual([
+			t("team.host.membersOwner"),
+			t("team.host.leftOutOwner"),
+			t("team.host.placeClosedOwner"),
+		]);
+	});
+
+	it("says once where messages could not be checked, at the top and in a thread apart", () => {
+		withHostShowing({ missing: new Map([["c", [{ seq: 3 }]]]) });
+		expect(said()).toEqual([t("team.messages.missing")]);
+		fireEvent.click(screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) }));
+		expect(said()).toEqual([t("team.messages.missing")]);
 	});
 
 	it("says nothing of the host while it shows what this app followed", () => {
 		withHostShowing({});
-		expect(hostNotices()).toEqual([]);
-		expect(screen.queryByRole("status")).toBeNull();
+		expect(said()).toEqual([]);
+		expect(composer()).toBeTruthy();
 	});
 
 	it("says nothing of its record while it holds", () => {

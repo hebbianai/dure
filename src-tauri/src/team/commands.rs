@@ -41,7 +41,8 @@ use super::now_ms;
 use super::pending::{command_of, fresh_client_id, Unsent};
 use super::presence::{self, PresenceError, Request};
 use super::reading::{
-    most_telling, Change, ConversationsRead, MessagesRead, RootShown, ShownEvent,
+    most_telling, Change, Conflicting, ConversationsRead, MessagesRead, Missing, RootShown,
+    ShownEvent,
 };
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
@@ -239,14 +240,12 @@ pub enum ShownAnswer {
         /// Items past what a page holds, not shown.
         #[serde(skip_serializing_if = "is_zero")]
         dropped: usize,
-        /// A conversation this app holds was listed as another place.
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        conflict: bool,
-        /// Which ones. An item among them says what the conversation is as
-        /// this app holds it, and not as the host lists it; one that is no
-        /// item is one the app can't say that of.
+        /// The conversations this app holds that the host lists as another
+        /// place, as it lists them. An item among them says what the
+        /// conversation is as this app holds it; one that is no item is one
+        /// the app can't say that of.
         #[serde(skip_serializing_if = "Vec::is_empty")]
-        conflicting: Vec<ResourceId>,
+        conflicting: Vec<ShownConflict>,
     },
     Messages(ShownPage),
     Granted(Vec<Action>),
@@ -280,6 +279,9 @@ pub struct ShownPage {
     pub following: Option<bool>,
     /// How many messages of the page were not shown.
     pub dropped: usize,
+    /// The newest number among those the check let nothing of show.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<u64>,
     /// The host shows another membership than the log this app follows.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub membership_conflict: bool,
@@ -294,7 +296,7 @@ pub struct ShownPage {
 }
 
 /// What makes a conversation's place.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShownPlace {
     pub id: ResourceId,
@@ -302,6 +304,48 @@ pub struct ShownPlace {
     pub visibility: Visibility,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parties: Option<[dure_team::id::PrincipalId; 2]>,
+}
+
+/// A conversation that is another place to the host than to this app: its
+/// kind, who may read it or who it is between, as the host tells them now.
+/// Only its id where the host told nothing of it, and this app's own memory
+/// holds it as another place than this process does.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownConflict {
+    pub id: ResourceId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub told: Option<ShownPlace>,
+}
+
+impl From<Conflicting> for ShownConflict {
+    fn from(conflicting: Conflicting) -> Self {
+        Self {
+            id: conflicting.id,
+            told: conflicting.told.map(shown_place),
+        }
+    }
+}
+
+/// Where messages of a watch page were not shown.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownMissing {
+    pub conversation: ResourceId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<u64>,
+    /// The newest one's number.
+    pub seq: u64,
+}
+
+impl From<Missing> for ShownMissing {
+    fn from(missing: Missing) -> Self {
+        Self {
+            conversation: missing.conversation,
+            thread: missing.thread,
+            seq: missing.seq,
+        }
+    }
 }
 
 impl From<MessagesRead> for ShownPage {
@@ -313,6 +357,7 @@ impl From<MessagesRead> for ShownPage {
             more: read.more,
             following: read.following,
             dropped: read.checked.dropped,
+            missing: read.checked.missing,
             membership_conflict: read.checked.conflict,
             place_conflict: read.checked.place_conflict,
             memory_broken: read.checked.memory_broken,
@@ -363,7 +408,8 @@ fn show_page(
                 more,
                 dropped: shown.dropped + unread,
                 membership_conflict: shown.membership_conflict,
-                place_conflict: shown.place_conflict,
+                conflicting: shown.conflicting.into_iter().map(Into::into).collect(),
+                missing: shown.missing.into_iter().map(Into::into).collect(),
                 memory_broken: shown.memory_broken,
             }
         }
@@ -380,7 +426,8 @@ fn show_page(
                 more,
                 dropped: unread,
                 membership_conflict: false,
-                place_conflict: false,
+                conflicting: Vec::new(),
+                missing: Vec::new(),
                 memory_broken: false,
             }
         }
@@ -617,10 +664,14 @@ pub enum TeamWatchNews {
         /// The host shows another membership than the log this app follows.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         membership_conflict: bool,
-        /// The host told of a conversation as another place than the app
-        /// holds: that event was dropped.
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        place_conflict: bool,
+        /// The conversations that are another place to the host than to this
+        /// app: an event that told so was dropped.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        conflicting: Vec<ShownConflict>,
+        /// Where messages were not shown since the check let nothing of them
+        /// show.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        missing: Vec<ShownMissing>,
         /// This app's own memory of what it verified does not hold.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         memory_broken: bool,
@@ -1126,7 +1177,7 @@ impl TeamPerson {
 }
 
 /// Who is in an organization, as a window is told it.
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamPeople {
     pub people: Vec<TeamPerson>,
@@ -2075,8 +2126,7 @@ async fn query<R: Runtime>(
                     items,
                     next,
                     dropped,
-                    conflict: !conflicting.is_empty(),
-                    conflicting,
+                    conflicting: conflicting.into_iter().map(Into::into).collect(),
                 };
                 (shown, read.key_use)
             }

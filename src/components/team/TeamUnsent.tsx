@@ -2,6 +2,7 @@ import { CircleDashed } from "lucide-react";
 import { useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import type { ConversationId, TeamNotice, TeamUnsent } from "@/lib/team/teamModel";
@@ -12,6 +13,9 @@ function TryAgain({ conversation, message }: { conversation: ConversationId; mes
 	const { actions } = useTeamChannels();
 	const [busy, setBusy] = useState(false);
 	const [refused, setRefused] = useState<TeamNotice>();
+	// Its words go to whoever may read the conversation now: the person
+	// opens the composer first.
+	if (usePlaceNotice(conversation) === "closed") return null;
 	return (
 		<>
 			<Button

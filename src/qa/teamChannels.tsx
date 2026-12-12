@@ -1,6 +1,6 @@
 // Development-only root for the Channels view (#1394): the real sidebar
 // column and main area over an in-memory organization, at
-// `?qaTeamChannels=empty|few|many|memory|memory-unbound|host-place|host-members|owner`, with
+// `?qaTeamChannels=empty|few|many|memory|memory-unbound|owner|host-private|host-direct|host-open|host-members|host-missing`, with
 // `&qaTeamRefuse=<reason>` to have a reset or a take-down refused. main.tsx mounts it under
 // import.meta.env.DEV only, so release builds leave it out. Everything a
 // person does here changes the fixture the way the host would answer.
@@ -325,6 +325,18 @@ export function fixtureActions(
 			update((snapshot) => ({ ...snapshot, unsent: new Map() }));
 			return { taken: true };
 		},
+		writeAnyway: (conversation) =>
+			update((snapshot) => ({
+				...snapshot,
+				conversations: new Map(
+					[...snapshot.conversations].map(([organization, all]) => [
+						organization,
+						all.map((each) =>
+							each.conversation.id === conversation ? { ...each, placeNotice: "told" as const } : each,
+						),
+					]),
+				),
+			})),
 		resetMemory: async (organization) => {
 			const refused = new URLSearchParams(window.location.search).get("qaTeamRefuse");
 			if (refused) return { taken: false, notice: { reason: refused } };

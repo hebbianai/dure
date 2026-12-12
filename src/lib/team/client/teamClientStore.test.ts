@@ -1128,8 +1128,8 @@ describe("a workspace's name and record", () => {
 
 describe("a host that shows something else than this app held", () => {
 	/** A host whose answers come with what the app's check found on them. */
-	async function checking(found: (query: TeamQuery) => TeamChecked | undefined) {
-		const host = createFakeTeamHost(seed());
+	async function checking(found: (query: TeamQuery) => TeamChecked | undefined, organizations = seed()) {
+		const host = createFakeTeamHost(organizations);
 		const client: TeamClient = {
 			...host.client,
 			query: async (organization, query) => {
@@ -1143,29 +1143,56 @@ describe("a host that shows something else than this app held", () => {
 		const organization = () => channelsSnapshot(store.getState(), "org-studio").organizations[0];
 		const otherwise = () =>
 			(channelsSnapshot(store.getState(), "org-studio").conversations.get("org-studio") ?? [])
-				.filter((listed) => listed.listedOtherwise)
-				.map((listed) => listed.conversation.id);
+				.flatMap((listed) => (listed.placeNotice ? [listed.placeNotice] : []));
 		return { host, store, organization, otherwise };
 	}
 
 	it("says which conversation it lists as another place, until a whole list has it as it was", async () => {
 		let altered = true;
 		const { host, store, otherwise } = await checking((query) =>
-			altered && query.read === "conversations" ? { placeConflicts: ["cnv-design"] } : undefined,
+			altered && query.read === "conversations" ? { placeConflicts: [{ id: "cnv-design", told: "private" }] } : undefined,
 		);
-		expect(otherwise()).toEqual(["cnv-design"]);
+		expect(otherwise()).toEqual(["told"]);
 		// A page of its messages checks nothing of the list: the line stays.
 		await store.show("org-studio", "cnv-design");
-		expect(otherwise()).toEqual(["cnv-design"]);
+		expect(otherwise()).toEqual(["told"]);
 		altered = false;
 		host.restartLog("org-studio");
 		await vi.waitFor(() => expect(otherwise()).toEqual([]));
 		store.stop();
 	});
 
+	it("closes a private channel's composer until the person writes anyway, whatever the host goes back to", async () => {
+		const organizations = seed();
+		organizations[0].conversations[0].conversation = {
+			...organizations[0].conversations[0].conversation,
+			visibility: "private",
+		};
+		let told: string | undefined = "open";
+		const { host, store, otherwise } = await checking(
+			(query) => (told && query.read === "conversations" ? { placeConflicts: [{ id: "cnv-design", told }] } : undefined),
+			organizations,
+		);
+		expect(otherwise()).toEqual(["closed"]);
+		const lists = vi.spyOn(host.client, "query");
+		const listedAgain = async (as: string | undefined) => {
+			told = as;
+			lists.mockClear();
+			host.restartLog("org-studio");
+			await vi.waitFor(() => expect(lists.mock.calls.some(([, asked]) => asked.read === "conversations")).toBe(true));
+		};
+		await listedAgain(undefined);
+		expect(otherwise()).toEqual(["closed"]);
+		channelsActions(store).writeAnyway("cnv-design");
+		expect(otherwise()).toEqual([]);
+		await listedAgain("a direct conversation");
+		await vi.waitFor(() => expect(otherwise()).toEqual(["closed"]));
+		store.stop();
+	});
+
 	it("says that a conversation is left out, when the app can't show it as it was", async () => {
 		const { store, organization, otherwise } = await checking((query) =>
-			query.read === "conversations" ? { placeConflicts: ["cnv-gone"] } : undefined,
+			query.read === "conversations" ? { placeConflicts: [{ id: "cnv-gone", told: "private" }] } : undefined,
 		);
 		expect(otherwise()).toEqual([]);
 		expect(organization().leftOut).toBe(true);
@@ -1174,11 +1201,11 @@ describe("a host that shows something else than this app held", () => {
 
 	it("says it from a page of messages too, though the list says nothing", async () => {
 		const { store, otherwise } = await checking((query) =>
-			query.read === "timeline" ? { placeConflicts: ["cnv-design"] } : undefined,
+			query.read === "timeline" ? { placeConflicts: [{ id: "cnv-design", told: "private" }] } : undefined,
 		);
 		expect(otherwise()).toEqual([]);
 		await store.show("org-studio", "cnv-design");
-		expect(otherwise()).toEqual(["cnv-design"]);
+		expect(otherwise()).toEqual(["told"]);
 		store.stop();
 	});
 

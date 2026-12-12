@@ -33,6 +33,8 @@ export interface MessagePlace {
 	channel: boolean;
 	/** What the host grants the reader on the organization itself. */
 	organizationGranted: readonly string[];
+	/** Nothing is written there until the person says so (`placeNotice`). */
+	closed?: boolean;
 }
 
 export function messageControls(
@@ -56,7 +58,7 @@ export function messageControls(
 			!inThread &&
 			message.threadRoot === undefined &&
 			granted.includes(ACTION.reply),
-		edit: own && !message.question,
+		edit: own && !message.question && !place.closed,
 		remove: own,
 		// As the host decides it (policy v1): an owner moderates through the
 		// organization's role (conversation.moderate) in a channel they are a

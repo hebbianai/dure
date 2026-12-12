@@ -983,6 +983,7 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
             key_use: None,
             place_conflict: true,
             memory_broken: true,
+            missing: Some(7),
         },
         more: false,
         following: Some(true),
@@ -1022,6 +1023,7 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
     assert_eq!(with["dropped"], 2);
     assert_eq!(with["membershipConflict"], true);
     assert_eq!(with["placeConflict"], true);
+    assert_eq!(with["missing"], 7);
     assert_eq!(with["memoryBroken"], true);
     // The place it was checked in, and the root its replies were checked
     // under.
@@ -1227,7 +1229,8 @@ fn a_watch_page_that_could_not_be_checked_is_an_empty_gap_and_the_watch_goes_on(
             more: true,
             dropped: 2,
             membership_conflict: false,
-            place_conflict: false,
+            conflicting: Vec::new(),
+            missing: Vec::new(),
             memory_broken: false,
         }]
     );
@@ -1300,20 +1303,32 @@ fn a_conversation_s_name_reaches_a_window_only_when_it_may_show() {
 /// so in the one it concerns.
 #[test]
 fn a_window_is_told_which_conversations_the_host_lists_otherwise() {
-    let listing = |conflicting: Vec<ResourceId>| {
+    use super::super::test_host::conversation;
+    let listing = |conflicting: Vec<Conflicting>| {
         serde_json::to_value(ShownAnswer::Conversations {
             items: Vec::new(),
             next: None,
             dropped: 0,
-            conflict: !conflicting.is_empty(),
-            conflicting,
+            conflicting: conflicting.into_iter().map(Into::into).collect(),
         })
         .unwrap()
     };
-    let general = ResourceId::new("general").unwrap();
+    // As the host lists it now, so that a window sees it change again; only
+    // its id where the host said nothing of it.
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let id = general.id.clone();
+    let told = Conflicting {
+        id: id.clone(),
+        told: Some(general),
+    };
+    let untold = Conflicting { id, told: None };
     assert_eq!(
-        listing(vec![general])["with"],
-        json!({ "items": [], "conflict": true, "conflicting": ["general"] })
+        listing(vec![told, untold])["with"],
+        json!({ "items": [], "conflicting": [
+            { "id": "general",
+              "told": { "id": "general", "kind": "channel", "visibility": "open" } },
+            { "id": "general" },
+        ] })
     );
     assert_eq!(listing(Vec::new())["with"], json!({ "items": [] }));
 }

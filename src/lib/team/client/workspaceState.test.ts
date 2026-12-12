@@ -309,6 +309,46 @@ describe("applyWatched", () => {
 	});
 });
 
+describe("messages that could not be checked", () => {
+	const missing = (state: WorkspaceState) => state.timelines.get("c")?.missing;
+	const read = (state: WorkspaceState, range: "latest" | { before: number }, at?: number) =>
+		withAnswer(
+			state,
+			{ answer: "messages", messages: [message(5)], more: false, ...(at === undefined ? {} : { missing: at }) },
+			{ read: "timeline", conversation: "c", range },
+		);
+
+	it("are told by the newest one, until the newest page is read without any", () => {
+		const held = read(workspace(), "latest", 4);
+		expect(missing(held)).toBe(4);
+		expect(missing(read(held, { before: 5 }, 2))).toBe(4);
+		expect(missing(read(held, { before: 5 }))).toBe(4);
+		expect(missing(read(held, "latest"))).toBeUndefined();
+	});
+
+	it("are told by the watch only in the window they would have joined", () => {
+		const told = (state: WorkspaceState, thread?: number) =>
+			applyWatched(state, { gap: false, events: [], missing: [{ conversation: "c", seq: 9, ...(thread ? { thread } : {}) }] });
+		expect(missing(told(workspace()))).toBe(9);
+		const thread = withAnswer(
+			workspace(),
+			{ answer: "messages", messages: [], more: false },
+			{ read: "thread", conversation: "c", root: 1, range: "latest" },
+		);
+		const inThread = told(thread, 1);
+		expect(inThread.threads.get(threadKey("c", 1))?.missing).toBe(9);
+		expect(missing(inThread)).toBeUndefined();
+	});
+
+	it("are gone once the host removed everything up to there", () => {
+		const held = read(workspace(), "latest", 4);
+		const purged = (through: number) =>
+			missing(applyWatched(held, watched([{ event: "purged", conversation: "c", through }])));
+		expect(purged(3)).toBe(4);
+		expect(purged(4)).toBeUndefined();
+	});
+});
+
 describe("withReadMark", () => {
 	it("clears what was read, and never moves a mark back", () => {
 		const behind = applyWatched(workspace(), watched([{ event: "posted", message: message(3, { mentions: ["mina"] }) }, { event: "posted", message: message(4) }]));

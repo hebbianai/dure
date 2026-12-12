@@ -100,10 +100,12 @@ export function TeamMessageRow({
 	modeNow.current = mode;
 	const author = directory.get(message.author);
 	const { organization, listed } = useChannelsSelection();
-	const place = listed.find((each) => each.conversation.id === message.conversation)?.conversation;
+	const here = listed.find((each) => each.conversation.id === message.conversation);
+	const place = here?.conversation;
 	const controls = messageControls(granted, message, viewer, inThread, {
 		channel: place?.kind === "channel",
 		organizationGranted: organization?.granted ?? [],
+		closed: here?.placeNotice === "closed",
 	});
 	// The confirm names the author and the place as the system's prompt
 	// does, so an owner is asked about one message only once in words.

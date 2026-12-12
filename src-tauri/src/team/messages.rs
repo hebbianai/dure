@@ -30,6 +30,11 @@ use super::record::{Joined, Kept};
 pub struct Checked {
     pub shown: Vec<Shown>,
     pub dropped: usize,
+    /// The newest number among the messages the check let nothing of show:
+    /// the person is told that some are missing there. Not those past what a
+    /// page may hold, which are there to read, nor any while this app's own
+    /// memory does not hold, which is told on its own.
+    pub missing: Option<u64>,
     /// Reading the log for this page found that the host shows another
     /// membership: the person is told (D0 4.1).
     pub conflict: bool,
@@ -48,6 +53,7 @@ impl Checked {
     /// A page's verdicts as the memory let them show.
     fn of(
         verdicts: Vec<Option<Shown>>,
+        seqs: &[u64],
         conflict: bool,
         key_use: Option<Use>,
         remembered: &Remembered,
@@ -59,14 +65,25 @@ impl Checked {
             key_use,
             ..Self::default()
         };
-        for verdict in verdicts {
+        for (verdict, seq) in verdicts.into_iter().zip(seqs) {
             match verdict {
                 Some(shown) => checked.shown.push(shown),
-                None => checked.dropped += 1,
+                None => {
+                    checked.dropped += 1;
+                    checked.missing = checked.missing.max(Some(*seq));
+                }
             }
+        }
+        if checked.memory_broken {
+            checked.missing = None;
         }
         checked
     }
+}
+
+/// The numbers of `messages`, in their order.
+pub(super) fn numbers(messages: &[Message]) -> Vec<u64> {
+    messages.iter().map(|message| message.seq).collect()
 }
 
 /// A change signed as the host shows the message now.
@@ -158,6 +175,7 @@ impl DeviceClient {
         root: Option<&Message>,
         span: Option<Span>,
     ) -> Result<Checked, Failed> {
+        let seqs = numbers(&messages);
         let (verdicts, conflict, key_use) = self.verdicts(kept, conversation, messages, root)?;
         // What the memory lets show, kept before anything of it is shown.
         let mut remembered = self.remembered(
@@ -170,7 +188,7 @@ impl DeviceClient {
             }],
         )?;
         let verdicts = remembered.pages.pop().unwrap_or_default();
-        Ok(Checked::of(verdicts, conflict, key_use, &remembered))
+        Ok(Checked::of(verdicts, &seqs, conflict, key_use, &remembered))
     }
 
     /// As [`Self::check_messages`] for a thread's replies, with `root` itself
@@ -187,6 +205,7 @@ impl DeviceClient {
     ) -> Result<(Checked, RootShown), Failed> {
         let (root_verdicts, root_conflict, root_use) =
             self.verdicts(kept, conversation, vec![root.clone()], None)?;
+        let seqs = numbers(&messages);
         let (verdicts, conflict, key_use) =
             self.verdicts(kept, conversation, messages, Some(root))?;
         let mut remembered = self.remembered(
@@ -215,6 +234,7 @@ impl DeviceClient {
             .next();
         let checked = Checked::of(
             verdicts,
+            &seqs,
             conflict || root_conflict,
             heard(key_use, root_use),
             &remembered,
