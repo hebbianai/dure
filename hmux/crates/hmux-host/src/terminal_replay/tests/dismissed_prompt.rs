@@ -7,7 +7,8 @@
 //! after the approval) to `idle`.
 use super::*;
 use crate::local_protocol::{
-    AgentApprovalChoice, AgentApprovalRequest, AgentStartupGate, ProgramStatusState,
+    AgentApprovalChoice, AgentApprovalRequest, AgentStartupGate, AgentStateReportCausality,
+    ProgramStatusState,
 };
 
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
@@ -51,8 +52,34 @@ fn report_approval(replay: &mut TerminalReplay) -> AgentRuntimeStateProjection {
     report_prompt(replay, AgentRuntimeAttention::ApprovalRequired)
 }
 
-/// The provider's report that it asks to run `command`.
-fn approval_of(command: &str) -> AgentStateReportObservation {
+/// `report` as event `sequence` of a provider reported through ordered
+/// events, as Claude Code's hooks report it.
+fn event(sequence: u64, report: AgentStateReportObservation) -> AgentStateReportObservation {
+    AgentStateReportObservation {
+        causality: Some(AgentStateReportCausality {
+            sequence,
+            work_id: Some("turn-1".into()),
+        }),
+        ..report
+    }
+}
+
+/// A provider reported through ordered events in a turn, with its program
+/// working. Its next event is the second.
+fn in_a_turn_of_events() -> TerminalReplay {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let working = state_report(
+        AgentRuntimeActivity::Working,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    replay.apply_agent_state_report(event(1, working)).unwrap();
+    replay.ingest_output(WORKING).unwrap();
+    replay
+}
+
+/// Event `sequence`: the provider asks to run `command`.
+fn approval_event(sequence: u64, command: &str) -> AgentStateReportObservation {
     let mut asks = state_report(
         AgentRuntimeActivity::Waiting,
         AgentRuntimeAttention::ApprovalRequired,
@@ -63,15 +90,18 @@ fn approval_of(command: &str) -> AgentStateReportObservation {
         summary: command.into(),
         choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
     });
-    asks
+    event(sequence, asks)
 }
 
-fn report_approval_of(replay: &mut TerminalReplay, command: &str) -> AgentRuntimeStateProjection {
-    applied(
+/// The provider asks in event `sequence`. Returns the attention's name.
+fn ask(replay: &mut TerminalReplay, sequence: u64) -> String {
+    let asked = applied(
         replay
-            .apply_agent_state_report(approval_of(command))
+            .apply_agent_state_report(approval_event(sequence, &format!("command {sequence}")))
             .unwrap(),
-    )
+    );
+    assert_eq!(asked.attention, AgentRuntimeAttention::ApprovalRequired);
+    asked.attention_id.expect("the attention is named")
 }
 
 /// A provider in a turn that reported `attention`, with the dialog the
@@ -325,11 +355,11 @@ fn an_approval_a_hook_answered_ends_when_its_work_is_interrupted() {
         (&[PERMISSION], &[WORKING], "closed after the report"),
         (&[], &[], "never drawn"),
     ] {
-        let mut replay = in_a_turn();
+        let mut replay = in_a_turn_of_events();
         for status in before_the_report {
             replay.ingest_output(status).unwrap();
         }
-        let attention_id = report_approval(&mut replay).attention_id.expect(case);
+        let attention_id = ask(&mut replay, 2);
         for status in after_the_report {
             replay.ingest_output(status).unwrap();
         }
@@ -343,34 +373,55 @@ fn an_approval_a_hook_answered_ends_when_its_work_is_interrupted() {
 }
 
 /// Where the person's Escape reaches a program that asks, before the
-/// provider's report of the request arrives: what the program reports before
-/// the key and after it, short of `idle`.
-const ESCAPES_BEFORE_THE_REPORT: [(&[&[u8]], &[&[u8]], &str); 4] = [
-    (&[PERMISSION, WORKING], &[], "over the approved tool"),
-    (&[PERMISSION], &[WORKING], "over a dialog the hook answers"),
-    (&[PERMISSION], &[], "over a dialog it dismisses"),
-    (
-        &[],
-        &[PERMISSION],
-        "over that dialog, before the Host read it",
-    ),
+/// provider's report of the request arrives.
+struct EscapeBeforeTheReport {
+    case: &'static str,
+    /// What the program reports before the key.
+    before: &'static [&'static [u8]],
+    /// What it reports after the key, short of `idle`.
+    after: &'static [&'static [u8]],
+}
+
+const ESCAPES_BEFORE_THE_REPORT: [EscapeBeforeTheReport; 4] = [
+    EscapeBeforeTheReport {
+        case: "over the approved tool",
+        before: &[PERMISSION, WORKING],
+        after: &[],
+    },
+    EscapeBeforeTheReport {
+        case: "over a dialog the hook answers",
+        before: &[PERMISSION],
+        after: &[WORKING],
+    },
+    EscapeBeforeTheReport {
+        case: "over a dialog it dismisses",
+        before: &[PERMISSION],
+        after: &[],
+    },
+    EscapeBeforeTheReport {
+        case: "over that dialog, before the Host read it",
+        before: &[],
+        after: &[PERMISSION],
+    },
 ];
 
-fn escaped(before: &[&[u8]], after: &[&[u8]], replaces_an_approval: bool) -> TerminalReplay {
-    let mut replay = in_a_turn();
-    if replaces_an_approval {
-        replay.ingest_output(PERMISSION).unwrap();
-        replay.ingest_output(WORKING).unwrap();
-        report_approval_of(&mut replay, "an earlier command");
+impl EscapeBeforeTheReport {
+    fn replay(&self, replaces_an_approval: bool) -> TerminalReplay {
+        let mut replay = in_a_turn_of_events();
+        if replaces_an_approval {
+            replay.ingest_output(PERMISSION).unwrap();
+            replay.ingest_output(WORKING).unwrap();
+            ask(&mut replay, 2);
+        }
+        for status in self.before {
+            replay.ingest_output(status).unwrap();
+        }
+        escape_in_the_terminal(&mut replay);
+        for status in self.after {
+            replay.ingest_output(status).unwrap();
+        }
+        replay
     }
-    for status in before {
-        replay.ingest_output(status).unwrap();
-    }
-    escape_in_the_terminal(&mut replay);
-    for status in after {
-        replay.ingest_output(status).unwrap();
-    }
-    replay
 }
 
 /// The provider's report takes a moment to arrive, and the person's Escape
@@ -379,12 +430,11 @@ fn escaped(before: &[&[u8]], after: &[&[u8]], replaces_an_approval: bool) -> Ter
 /// all the same.
 #[test]
 fn an_approval_reported_after_the_interrupting_key_ends_when_the_program_is_idle() {
-    for (before, after, case) in ESCAPES_BEFORE_THE_REPORT {
+    for escape in ESCAPES_BEFORE_THE_REPORT {
+        let case = escape.case;
         for replaces_an_approval in [false, true] {
-            let mut replay = escaped(before, after, replaces_an_approval);
-            let reported = report_approval_of(&mut replay, "the interrupted command");
-            assert_eq!(reported.attention, AgentRuntimeAttention::ApprovalRequired);
-
+            let mut replay = escape.replay(replaces_an_approval);
+            ask(&mut replay, 3);
             replay.ingest_output(IDLE).unwrap();
             assert_ended_by_the_interrupt(
                 &replay,
@@ -399,13 +449,16 @@ fn an_approval_reported_after_the_interrupting_key_ends_when_the_program_is_idle
 /// it is never raised.
 #[test]
 fn an_approval_reported_just_after_the_interrupt_is_never_raised() {
-    for (before, after, case) in ESCAPES_BEFORE_THE_REPORT {
+    for escape in ESCAPES_BEFORE_THE_REPORT {
+        let case = escape.case;
         for replaces_an_approval in [false, true] {
-            let mut replay = escaped(before, after, replaces_an_approval);
+            let mut replay = escape.replay(replaces_an_approval);
             replay.ingest_output(IDLE).unwrap();
             let idle = replay.agent_runtime_state().cloned();
             assert_eq!(
-                replay.apply_agent_state_report(approval_of("it")).unwrap(),
+                replay
+                    .apply_agent_state_report(approval_event(3, "the interrupted command"))
+                    .unwrap(),
                 AgentStateReportFold::NoOp,
                 "{case}"
             );
@@ -415,24 +468,66 @@ fn an_approval_reported_just_after_the_interrupt_is_never_raised() {
     }
 }
 
-/// A request reported later than that is new, such as a background agent's,
-/// and one reported after work nobody interrupted is the provider's to end.
+/// A request reported later than that is new, such as a background agent's:
+/// the interrupt before it ends nothing of it, whatever the idle program
+/// reports next. One reported after work nobody interrupted is the
+/// provider's to end.
 #[test]
 fn an_approval_the_interrupt_did_not_end_waits() {
-    let mut replay = escaped(&[PERMISSION, WORKING], &[], false);
+    let mut replay = in_a_turn_of_events();
+    escape_in_the_terminal(&mut replay);
     replay.ingest_output(IDLE).unwrap();
     let later = Instant::now() + Duration::from_secs(4);
-    let reported = applied(
+    let asked = applied(
         replay
-            .apply_agent_state_report_at(approval_of("a later command"), later)
+            .apply_agent_state_report_at(approval_event(2, "a later command"), later)
             .unwrap(),
     );
-    assert_still_asked(&replay, reported.attention_id.as_deref().unwrap());
+    replay
+        .ingest_output_at(b"\x1b]7501;state=idle:msg=YWdhaW4=\x07", later)
+        .unwrap();
+    assert_still_asked(&replay, asked.attention_id.as_deref().unwrap());
+
+    let mut replay = in_a_turn_of_events();
+    replay.ingest_output(IDLE).unwrap();
+    let attention_id = ask(&mut replay, 2);
+    assert_still_asked(&replay, &attention_id);
+}
+
+/// Only a prompt is over with the turn that asked it: a failure reported
+/// just after an interrupt still shows.
+#[test]
+fn a_failure_reported_just_after_the_interrupt_shows() {
+    let mut replay = in_a_turn_of_events();
+    escape_in_the_terminal(&mut replay);
+    replay.ingest_output(IDLE).unwrap();
+    let failure = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::Error,
+        false,
+    );
+    let reported = applied(replay.apply_agent_state_report(event(2, failure)).unwrap());
+    assert_eq!(reported.attention, AgentRuntimeAttention::Error);
+}
+
+/// A reporter without source order follows its provider's own state, and
+/// the program may show something else: Codex's driver reports the main
+/// conversation while its `/side` chat is on screen. Keys that open that
+/// chat, or interrupt its turn, say nothing of what the main conversation
+/// asks before or after them.
+#[test]
+fn an_approval_of_a_conversation_off_screen_waits() {
+    let mut replay = in_a_turn();
+    replay.record_controller_key_input();
+    replay.ingest_output(IDLE).unwrap();
+    let attention_id = report_approval(&mut replay).attention_id.unwrap();
+    assert_still_asked(&replay, &attention_id);
 
     let mut replay = in_a_turn();
+    let attention_id = report_approval(&mut replay).attention_id.unwrap();
+    escape_in_the_terminal(&mut replay);
     replay.ingest_output(IDLE).unwrap();
-    let reported = report_approval(&mut replay);
-    assert_still_asked(&replay, reported.attention_id.as_deref().unwrap());
+    assert_still_asked(&replay, &attention_id);
 }
 
 /// An Escape that closed a menu interrupts nothing: the turn goes on, and
@@ -440,11 +535,11 @@ fn an_approval_the_interrupt_did_not_end_waits() {
 /// that Escape does (`a_rest_nobody_answered_ends_nothing`).
 #[test]
 fn an_approval_asked_after_an_escape_that_interrupted_nothing_waits() {
-    let mut replay = in_a_turn();
+    let mut replay = in_a_turn_of_events();
     escape_in_the_terminal(&mut replay);
     let later = Instant::now() + Duration::from_secs(2);
     replay.ingest_output_at(PERMISSION, later).unwrap();
-    let attention_id = report_approval(&mut replay).attention_id.unwrap();
+    let attention_id = ask(&mut replay, 2);
     replay.ingest_output_at(IDLE, later).unwrap();
     assert_still_asked(&replay, &attention_id);
     assert!(replay.attention_response_admitted(&attention_id));
@@ -454,7 +549,9 @@ fn an_approval_asked_after_an_escape_that_interrupted_nothing_waits() {
 /// stopped by the person: the provider's reports say what that was.
 #[test]
 fn work_that_stops_by_itself_ends_no_prompt() {
-    let (mut replay, attention_id) = approval_asked();
+    let mut replay = in_a_turn_of_events();
+    replay.ingest_output(PERMISSION).unwrap();
+    let attention_id = ask(&mut replay, 2);
     replay.ingest_output(WORKING).unwrap();
     replay.ingest_output(IDLE).unwrap();
     assert_still_asked(&replay, &attention_id);
@@ -492,7 +589,7 @@ fn a_dismissed_gate_waits_for_the_providers_report() {
             false,
         );
         gate.startup_gate = Some(AgentStartupGate::Login);
-        let asked = applied(replay.apply_agent_state_report(gate).unwrap());
+        let asked = applied(replay.apply_agent_state_report(event(2, gate)).unwrap());
         asked.attention_id.expect("the gate is an attention")
     };
     let assert_gate_stands = |replay: &TerminalReplay, attention_id: &str, case: &str| {
@@ -502,13 +599,13 @@ fn a_dismissed_gate_waits_for_the_providers_report() {
     };
 
     for (program, case) in [(SIGN_IN, "its screen"), (WORKING, "work after it")] {
-        let mut replay = in_a_turn();
+        let mut replay = in_a_turn_of_events();
         let attention_id = report_gate(&mut replay);
         replay.ingest_output(program).unwrap();
         escape_to_idle(&mut replay);
         assert_gate_stands(&replay, &attention_id, case);
     }
-    let mut replay = in_a_turn();
+    let mut replay = in_a_turn_of_events();
     escape_to_idle(&mut replay);
     let attention_id = report_gate(&mut replay);
     assert_gate_stands(&replay, &attention_id, "work before it");

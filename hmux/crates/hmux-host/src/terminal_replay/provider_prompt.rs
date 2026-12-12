@@ -22,7 +22,9 @@
 //!   it came before the attention was raised: the dialog may be gone before
 //!   the provider's report of it arrives. A prompt whose report arrives just
 //!   after the interrupt never opens, and its report is dropped
-//!   (`reports_interrupted_prompt`);
+//!   (`reports_interrupted_prompt`). This holds only for a provider reported
+//!   through ordered events, which report no interrupt themselves
+//!   (`provider_reports_ordered_events`);
 //! - a left prompt ends its episode once the program is `idle`, with no turn
 //!   counted. A turn the program reports `done` or `error` is the provider's
 //!   to report;
@@ -104,12 +106,15 @@ impl TerminalReplay {
         })
     }
 
-    /// Whether key input interrupted the program so recently that a prompt
-    /// reported now is one it asked before.
+    /// Whether key input interrupted the provider's turn, as its program
+    /// shows and no report will say, so recently that a prompt reported now
+    /// is one it asked before.
     fn just_interrupted(&self, now: Instant) -> bool {
-        self.program_status
-            .interrupted_since()
-            .is_some_and(|at| now.saturating_duration_since(at) < LATE_PROMPT_REPORT)
+        self.provider_reports_ordered_events()
+            && self
+                .program_status
+                .interrupted_since()
+                .is_some_and(|at| now.saturating_duration_since(at) < LATE_PROMPT_REPORT)
     }
 
     /// Whether `report` asks what the person's keys already interrupted: the

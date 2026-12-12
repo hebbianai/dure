@@ -118,6 +118,17 @@ impl TerminalReplay {
         .then_some(over.input)
     }
 
+    /// Whether the provider is reported through events its source orders,
+    /// each delivered on its own: Claude Code's hooks. They say nothing of
+    /// what no event covers, such as an interrupt, and one can arrive after
+    /// what it reports is over. A reporter without source order follows its
+    /// provider's own state, interrupts included, while the program may show
+    /// something else: Codex's driver reports the main conversation while
+    /// its `/side` chat is on screen.
+    pub(super) fn provider_reports_ordered_events(&self) -> bool {
+        self.report_causality.is_some()
+    }
+
     pub(super) fn remember_report_causality(&mut self, report: &AgentStateReportObservation) {
         match &report.causality {
             Some(incoming) => {
