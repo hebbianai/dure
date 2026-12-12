@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { RetiredLegacyPane } from "@/components/terminal/RetiredLegacyPane";
 import type { HmuxSessionExitReceipt } from "@/lib/terminal/structuredTerminalRecord";
 import { TerminalView } from "@/components/terminal/TerminalView";
+import { useDetachedTerminalPane } from "@/components/terminal/useDetachedTerminalPane";
 import { PaneRehostBoundary } from "@/components/workspace/PaneRehostBoundary";
 import {
   useWorkspaceDurableLayoutCommit,
@@ -84,6 +85,10 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
   const paneHostLabel =
     paneHostName ?? (paneHostId ? t("common.remote") : "local");
   const effectiveCwd = liveCwd || cwd;
+  const paneContext = `pane=${props.api.id} session=${sessionId}${
+    effectiveCwd ? ` cwd=${effectiveCwd}` : ""
+  }`;
+  useDetachedTerminalPane(props.api.id, paneContext);
   const paramsRef = useRef(props.params);
   paramsRef.current = props.params;
   const remoteTransitionInFlight = useRef(false);
@@ -354,7 +359,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
                 ownerKey: JSON.stringify([terminalRuntimePresentationOwnerKey(binding), effectiveCwd]),
                 automatic: true,
                 intent: "start_fresh",
-                context: `pane=${props.api.id} session=${sessionId} cwd=${effectiveCwd}`,
+                context: paneContext,
                 // A dead shell comes back as a fresh shell in its folder.
                 resume: async () => {
                   await restoreStandaloneShell(

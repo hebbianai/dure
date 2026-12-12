@@ -10,6 +10,7 @@ import {
 } from "@/lib/agents/chatHandoverRuntime";
 import { RetiredLegacyPane } from "@/components/terminal/RetiredLegacyPane";
 import { TerminalView } from "@/components/terminal/TerminalView";
+import { useDetachedTerminalPane } from "@/components/terminal/useDetachedTerminalPane";
 import { usePaneVisible } from "@/components/workspace/usePaneVisible";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
 import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
@@ -45,6 +46,7 @@ import { convergeManagedAgentRehost } from "@/lib/sessions/managed/managedAgentR
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
 import { useAgentPaneAttentionAck } from "@/components/agents/useAgentPaneAttentionAck";
+import { agentPaneContext } from "@/lib/workspace/pane/agentPaneContext";
 import { openSplitLauncherOn, paneSplitTargetForPanel } from "@/lib/workspace/pane/paneSplit";
 import { paneViewCloseMenu } from "@/lib/workspace/pane/paneKillMenu";
 import { resolveAgentPaneTitle } from "@/lib/workspace/pane/paneTitle";
@@ -135,6 +137,16 @@ export function NativeAgentPanel({
   const paneVisible = usePaneVisible(props.api);
   const paneProvider = agent?.provider;
   const paneDesktopId = useWorkspaceRuntimeDesktopId();
+  const recoveryConversationId = (
+    hmuxPaneConversationId(binding) ?? agent.conversationId
+  )?.trim();
+  const paneContext = agentPaneContext({
+    agentId,
+    paneId,
+    sessionId: agent.sessionId,
+    conversationId: recoveryConversationId,
+  });
+  useDetachedTerminalPane(paneId, paneContext);
   useEffect(() => {
     // 삭제된/미해석 에이전트는 계측하지 않는다 — 'agent:unknown' 고아 샘플 방지.
     if (!paneProvider) return;
@@ -368,9 +380,6 @@ export function NativeAgentPanel({
         }
       : undefined;
 
-  const recoveryConversationId = (
-    hmuxPaneConversationId(binding) ?? agent.conversationId
-  )?.trim();
   const continuingAgent = conversationPeers[0];
   // Attach failure and clean exit share this one action authority. The action
   // starts a new Host directly; presentation state never admits or rejects it.
@@ -423,14 +432,7 @@ export function NativeAgentPanel({
         setResuming(false);
       }
     },
-    context: [
-      `agent=${agent.id}`,
-      `pane=${props.api.id}`,
-      `session=${agent.sessionId}`,
-      recoveryConversationId ? `conversation=${recoveryConversationId}` : "",
-    ]
-      .filter(Boolean)
-      .join(" "),
+    context: paneContext,
   };
 
   // 대화 목록 로드 (드롭다운 열 때)

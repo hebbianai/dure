@@ -8,6 +8,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import type { TerminalViewProps } from "@/components/terminal/TerminalViewProps";
+import { useDetachedTerminalPane } from "@/components/terminal/useDetachedTerminalPane";
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
 import {
 	hmuxStandaloneBinding,
@@ -36,14 +37,17 @@ const components = {
 	terminal: ({
 		api,
 		params,
-	}: IDockviewPanelProps<{ binding: HmuxPaneBindingV1 }>) => (
-		<TerminalView
-			paneApi={api}
-			sessionId={params.binding.sessionId}
-			kind="pty"
-			binding={params.binding}
-		/>
-	),
+	}: IDockviewPanelProps<{ binding: HmuxPaneBindingV1 }>) => {
+		useDetachedTerminalPane(api.id);
+		return (
+			<TerminalView
+				paneApi={api}
+				sessionId={params.binding.sessionId}
+				kind="pty"
+				binding={params.binding}
+			/>
+		);
+	},
 };
 
 for (const paneId of ["pane-react-stable", "launcher:historical-react"]) {
@@ -88,7 +92,7 @@ for (const paneId of ["pane-react-stable", "launcher:historical-react"]) {
 				mounted.container.querySelector('[data-content="launcher"]'),
 			).toBeNull();
 			if (visibilityState === "hidden") {
-				expect(paneActionSnapshot(paneId)).toBeUndefined();
+				expect(paneActionSnapshot(paneId)?.status).toBe("detached");
 				expect(mounted.container.querySelector("[data-session-id]")).toBeNull();
 				act(() => {
 					visibility.mockReturnValue("visible");
@@ -107,7 +111,8 @@ for (const paneId of ["pane-react-stable", "launcher:historical-react"]) {
 				visibility.mockReturnValue("hidden");
 				document.dispatchEvent(new Event("visibilitychange"));
 			});
-			expect(paneActionSnapshot(paneId)).toBeUndefined();
+			// The hidden window released the terminal; the pane is still mounted.
+			expect(paneActionSnapshot(paneId)?.status).toBe("detached");
 			expect(api.getPanel(paneId)).toBe(current);
 			expect(current.params).toEqual({ binding });
 			act(() => {

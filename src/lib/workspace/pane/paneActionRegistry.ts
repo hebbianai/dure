@@ -13,9 +13,14 @@ import { unmountedPaneActionRefusal } from "./paneAction";
  * while the pane presentation is mounted in this window. */
 
 /** Closed union: it is what `dure client pane state` prints, so a new value
- * is a contract change. Terminal-family panes report attach state; structured
- * chat panes report the turn lifecycle. */
-type TerminalPaneStatus = "connecting" | "attached" | "attach_failed";
+ * is a contract change. Terminal-family panes report attach state, `detached`
+ * while no terminal is mounted in the pane; structured chat panes report the
+ * turn lifecycle. */
+type TerminalPaneStatus =
+	| "connecting"
+	| "attached"
+	| "attach_failed"
+	| "detached";
 export type ChatPaneStatus =
 	| "idle"
 	| "turn_active"
@@ -115,21 +120,21 @@ export function registerPaneActions(entry: OwnedPaneActionEntry): () => void {
 	};
 }
 
-/** Status comes from the failing surface first, then the newest healthy one.
+/** Status comes from the failing surface first, then the newest healthy one,
+ * and last from a pane that only says nothing is attached in it.
  * Named actions compose across mounted surfaces without becoming status. */
 type PaneStatusEntry = OwnedPaneActionEntry & {
 	readonly status: PaneActionStatus;
 };
 
 function selectedEntry(paneId: string): PaneStatusEntry | undefined {
-	const list = entries.get(paneId);
-	if (!list || list.length === 0) return undefined;
+	const reports = (entries.get(paneId) ?? []).filter(
+		(entry): entry is PaneStatusEntry => entry.status !== undefined,
+	);
 	return (
-		list.find(
-			(entry): entry is PaneStatusEntry =>
-				entry.status !== undefined && entry.error !== undefined,
-		) ??
-		list.find((entry): entry is PaneStatusEntry => entry.status !== undefined)
+		reports.find((entry) => entry.error !== undefined) ??
+		reports.find((entry) => entry.status !== "detached") ??
+		reports[0]
 	);
 }
 

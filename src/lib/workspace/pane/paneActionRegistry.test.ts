@@ -71,6 +71,40 @@ describe("paneActionRegistry", () => {
 		}
 	});
 
+	it.each(["attached", "attach_failed"] as const)(
+		"lets a mounted terminal's %s speak for a pane that stands detached",
+		(status) => {
+			const paneId = "agent:standing";
+			const terminal = registerPaneActions({ owner: {}, paneId, status, actions: {} });
+			// The pane registers after the terminal inside it, and again on updates.
+			const standing = registerPaneActions({ owner: {},
+				paneId,
+				status: "detached",
+				context: "pane=agent:standing",
+				actions: {},
+			});
+			const header = registerPaneActions({ owner: {},
+				paneId,
+				actions: { refresh: async () => {} },
+			});
+			try {
+				expect(paneActionSnapshot(paneId)?.status).toBe(status);
+				terminal();
+				expect(paneActionSnapshot(paneId)).toEqual({
+					paneId,
+					status: "detached",
+					context: "pane=agent:standing",
+					actions: ["refresh"],
+				});
+			} finally {
+				header();
+				standing();
+				terminal();
+			}
+			expect(paneActionSnapshot(paneId)).toBeUndefined();
+		},
+	);
+
 	it("composes an action-only surface without replacing pane status", () => {
 		const status = registerPaneActions({ owner: {},
 			paneId: "term:composed",

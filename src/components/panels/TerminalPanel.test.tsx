@@ -40,7 +40,7 @@ const mocks = vi.hoisted(() => ({
   prepareConversion: vi.fn(),
   commitConversion: vi.fn(),
   createStandalone: vi.fn(),
-  attachRecovery: undefined as { resume: () => Promise<void> } | undefined,
+  attachRecovery: undefined as TerminalAttachRecovery | undefined,
   commitDockviewMutation: vi.fn((input: { mutate: () => unknown }) =>
     input.mutate(),
   ),
@@ -50,7 +50,7 @@ vi.mock("@/components/terminal/TerminalView", () => ({
   TerminalView: (props: {
     binding?: import("@/lib/terminal/terminalBinding").TerminalPaneBindingV1;
     onKill?: () => void;
-    attachRecovery?: { resume: () => Promise<void> };
+    attachRecovery?: TerminalAttachRecovery;
     onRemoteManagedStarted?: (
       marker: import("@/lib/hmux/remote/remoteHmuxCommandBridge").RemoteHmuxManagedStartedMarkerV1,
     ) => void;
@@ -147,9 +147,11 @@ import {
   remoteHmuxManagedBinding,
   remoteHmuxStandaloneBinding,
 } from "@/lib/terminal/terminalBinding";
+import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
 import type { TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
 import { dockviewRegistry } from "@/lib/workspace/dock/dockRegistry";
+import { paneActionSnapshot } from "@/lib/workspace/pane/paneActionRegistry";
 
 const legacyLocalBinding = (sessionId: string) =>
   ({
@@ -506,6 +508,23 @@ describe("TerminalPanel", () => {
       }
     },
   );
+
+  it("answers pane state for as long as it is mounted, with or without a terminal", () => {
+    const binding = hmuxStandaloneBinding("shell", "workspace");
+    const props = panelProps({ sessionId: "shell", cwd: "/repo", binding });
+    const view = render(<TerminalPanel {...props} />);
+    expect(paneActionSnapshot(props.api.id)).toEqual({
+      paneId: props.api.id,
+      status: "detached",
+      context: `pane=${props.api.id} session=shell cwd=/repo`,
+      actions: [],
+    });
+    expect(mocks.attachRecovery?.context).toBe(
+      paneActionSnapshot(props.api.id)?.context,
+    );
+    view.unmount();
+    expect(paneActionSnapshot(props.api.id)).toBeUndefined();
+  });
 
   it("renders the retirement notice instead of a terminal for a legacy binding", () => {
     const rendered = render(
