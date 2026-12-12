@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::VecDeque,
+    ffi::OsString,
     fs,
     io::{BufRead, Read},
     path::{Path, PathBuf},
@@ -26,7 +27,8 @@ mod pi;
 mod tools;
 mod transcript_file;
 pub use accounts::{
-    ProviderStateRoots, account_profile_directories, newest_conversation_file, read_newest,
+    MAX_ACCOUNT_PROFILES, MAX_ACCOUNT_ROOT_ENTRIES, account_profile_directories,
+    newest_conversation_file, read_newest,
 };
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
 use claude_local_command::{ClaudeLocalCommand, claude_local_command};
@@ -197,6 +199,9 @@ pub fn text_content(value: &Value) -> Option<String> {
     }
 }
 
+/// The content part types whose text a Codex message carries.
+pub const CODEX_TEXT_PART_TYPES: &[&str] = &["input_text", "output_text", "text"];
+
 pub fn codex_content_text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) if !text.trim().is_empty() => Some(text.clone()),
@@ -204,10 +209,9 @@ pub fn codex_content_text(value: &Value) -> Option<String> {
             let text = parts
                 .iter()
                 .filter(|part| {
-                    matches!(
-                        part.get("type").and_then(Value::as_str),
-                        Some("input_text" | "output_text" | "text")
-                    )
+                    part.get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| CODEX_TEXT_PART_TYPES.contains(&kind))
                 })
                 .filter_map(|part| part.get("text").and_then(Value::as_str))
                 .collect::<String>();
@@ -217,25 +221,58 @@ pub fn codex_content_text(value: &Value) -> Option<String> {
     }
 }
 
-pub fn provider_context_injection(text: &str) -> bool {
+/// The text of a Codex user-role record, the person's message or context
+/// Codex wrote itself ([`provider_context_injection`] tells them apart).
+pub fn codex_user_text(value: &Value) -> Option<String> {
+    let payload = value.get("payload").unwrap_or(value);
+    match payload.get("type").and_then(Value::as_str) {
+        Some("user_message") => payload
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        Some("message") if payload.get("role").and_then(Value::as_str) == Some("user") => {
+            payload.get("content").and_then(codex_content_text)
+        }
+        _ => None,
+    }
+}
+
+/// How the user-role records a provider writes itself start: its
+/// instructions, environment and reminders, never the person's message.
+const CONTEXT_INJECTION_PREFIXES: &[&str] = &[
+    "# AGENTS.md instructions for ",
+    "<system-reminder>",
+    "<environment_context>",
+    "<INSTRUCTIONS>",
+    "<permissions instructions>",
+    "<collaboration_mode>",
+    "<apps_instructions>",
+    "<plugins_instructions>",
+    "<skills_instructions>",
+];
+
+/// The note Claude Code writes above a local command's output.
+const CLAUDE_COMMAND_CAVEAT: &str = "Caveat:";
+
+/// How a user-role record that `provider` wrote itself starts. The readers
+/// that run where a transcript lives (the desktop's remote scripts) are
+/// given this same list, so they tell the person's messages apart alike.
+pub fn context_injection_prefixes(provider: &str) -> impl Iterator<Item = &'static str> {
+    let caveat = (provider == "claude").then_some(CLAUDE_COMMAND_CAVEAT);
+    CONTEXT_INJECTION_PREFIXES.iter().copied().chain(caveat)
+}
+
+fn starts_with_any<'a>(text: &str, mut prefixes: impl Iterator<Item = &'a str>) -> bool {
     let text = text.trim_start();
-    [
-        "# AGENTS.md instructions for ",
-        "<system-reminder>",
-        "<environment_context>",
-        "<INSTRUCTIONS>",
-        "<permissions instructions>",
-        "<collaboration_mode>",
-        "<apps_instructions>",
-        "<plugins_instructions>",
-        "<skills_instructions>",
-    ]
-    .iter()
-    .any(|prefix| text.starts_with(prefix))
+    prefixes.any(|prefix| text.starts_with(prefix))
+}
+
+pub fn provider_context_injection(text: &str) -> bool {
+    starts_with_any(text, CONTEXT_INJECTION_PREFIXES.iter().copied())
 }
 
 pub fn claude_context_injection(text: &str) -> bool {
-    provider_context_injection(text) || text.trim_start().starts_with("Caveat:")
+    starts_with_any(text, context_injection_prefixes("claude"))
 }
 
 /// A user record Claude Code wrote itself, which is not the person's message:
@@ -303,27 +340,17 @@ pub fn claude_turn(value: &Value) -> Option<(ConversationTurnRole, String)> {
 }
 
 pub fn codex_turn(value: &Value) -> Option<(ConversationTurnRole, String)> {
+    if let Some(text) = codex_user_text(value) {
+        return (!provider_context_injection(&text)).then_some((ConversationTurnRole::User, text));
+    }
     let payload = value.get("payload").unwrap_or(value);
-    if payload.get("type").and_then(Value::as_str) == Some("user_message") {
-        let text = payload.get("message").and_then(Value::as_str)?.to_string();
-        if provider_context_injection(&text) {
-            return None;
-        }
-        return Some((ConversationTurnRole::User, text));
-    }
-    if payload.get("type").and_then(Value::as_str) != Some("message") {
+    if payload.get("type").and_then(Value::as_str) != Some("message")
+        || payload.get("role").and_then(Value::as_str) != Some("assistant")
+    {
         return None;
     }
-    let role = match payload.get("role").and_then(Value::as_str) {
-        Some("user") => ConversationTurnRole::User,
-        Some("assistant") => ConversationTurnRole::Agent,
-        _ => return None,
-    };
     let text = payload.get("content").and_then(codex_content_text)?;
-    if role == ConversationTurnRole::User && provider_context_injection(&text) {
-        return None;
-    }
-    Some((role, text))
+    Some((ConversationTurnRole::Agent, text))
 }
 
 pub fn find_claude_conversation(root: &Path, conversation_id: &str) -> Option<(PathBuf, PathBuf)> {
@@ -1025,6 +1052,30 @@ pub struct TranscriptRoots {
 }
 
 impl TranscriptRoots {
+    /// The roots the providers themselves use for one user, given how its
+    /// environment names them (`var`): `CLAUDE_CONFIG_DIR` or `~/.claude`,
+    /// `CODEX_HOME` or `~/.codex`, and `PI_CODING_AGENT_SESSION_DIR`, or the
+    /// `sessions` of `PI_CODING_AGENT_DIR` or `~/.pi/agent`. An empty value
+    /// names nothing, as for the providers.
+    #[must_use]
+    pub fn resolve(home: &Path, var: impl Fn(&str) -> Option<OsString>) -> Self {
+        let named = |name: &str| {
+            var(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        let state = |name: &str, default: &str| named(name).unwrap_or_else(|| home.join(default));
+        Self {
+            claude_projects: state("CLAUDE_CONFIG_DIR", ".claude").join("projects"),
+            codex_sessions: state("CODEX_HOME", ".codex").join("sessions"),
+            pi_sessions: named("PI_CODING_AGENT_SESSION_DIR").unwrap_or_else(|| {
+                named("PI_CODING_AGENT_DIR")
+                    .unwrap_or_else(|| home.join(".pi").join("agent"))
+                    .join("sessions")
+            }),
+        }
+    }
+
     /// The roots under one provider state directory, the one a backend names
     /// a provider's state with: a credential profile's directory (Claude's
     /// `CLAUDE_CONFIG_DIR`, Codex's `CODEX_HOME`) or the provider's default,

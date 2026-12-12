@@ -5,11 +5,7 @@ use serde_json::Value;
 /// The default roots and the Dure account root of a home made for one test.
 fn locations(temporary: &tempfile::TempDir) -> TranscriptLocations {
     TranscriptLocations {
-        roots: ProviderStateRoots {
-            claude_projects: temporary.path().join(".claude/projects"),
-            codex_sessions: temporary.path().join(".codex/sessions"),
-            pi_sessions: Some(temporary.path().join(".pi/agent/sessions")),
-        },
+        roots: TranscriptRoots::resolve(temporary.path(), |_| None),
         home: Some(temporary.path().to_path_buf()),
     }
 }
@@ -174,8 +170,6 @@ fn the_conversation_view_reads_a_pi_session() {
     let path = locations
         .roots
         .pi_sessions
-        .as_ref()
-        .unwrap()
         .join("--repo--")
         .join(format!("2026-11-27T00-00-00-000Z_{conversation_id}.jsonl"));
     fs::create_dir_all(path.parent().unwrap()).unwrap();

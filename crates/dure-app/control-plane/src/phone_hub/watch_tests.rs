@@ -179,10 +179,9 @@ impl Watched {
             home.path(),
             hosts.state.hmux_identity.clone(),
             dure_agent_transcripts::TranscriptLocations {
-                roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+                roots: dure_provider_profile::transcript::TranscriptRoots::resolve(
                     std::path::Path::new("/nonexistent-home"),
-                    None,
-                    None,
+                    |_| None,
                 ),
                 home: None,
             },
