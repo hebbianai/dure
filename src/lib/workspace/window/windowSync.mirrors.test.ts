@@ -29,13 +29,17 @@ vi.mock("@tauri-apps/api/event", () => ({ emitTo: native.emitTo }));
 import {
 	beginHmuxPaneRecovery,
 	getHmuxPaneHealth,
+	subscribeHmuxPaneRecoveries,
 } from "@/lib/terminal/hmuxPaneHealthStore";
 import { startWindowSync } from "@/lib/workspace/window/windows";
-import { durableAppStorage } from "@/store";
+import { DURABLE_APP_STORE_NAME, durableAppStorage, useStore } from "@/store";
+import { managedAgentFixture } from "@/test/agentFixtures";
 
 const RUNTIME = "dure://agent-session/mirrored-runtime";
 const RECOVERIES = "dure://pane/mirrored-recoveries";
 const MAIN_WINDOW = { kind: "WebviewWindow", label: "main" };
+const session = (sessionId: string) =>
+	managedAgentFixture({ id: "one", sessionId });
 const recovery = {
 	paneHealthId: "space:agent:one",
 	recoveryId: "recovery-1",
@@ -84,6 +88,8 @@ it("publishes what only the main window knows", async () => {
 it.each(["?desktop=space", "?popout=space"])(
 	"asks the main window for it and holds it in the window %s",
 	async (search) => {
+		useStore.setState({ agents: [session("lost")] });
+		await durableAppStorage.flush();
 		window.history.replaceState(null, "", `/${search}`);
 		const stop = startWindowSync();
 		await vi.waitFor(() => expect(native.emitTo).toHaveBeenCalledTimes(2));
@@ -103,12 +109,29 @@ it.each(["?desktop=space", "?popout=space"])(
 			state: "recovering",
 			reason: recovery.reason,
 		});
+		// The main window commits the new session, then ends the recovery.
+		await durableAppStorage.transact(DURABLE_APP_STORE_NAME, (current) => ({
+			value: current && {
+				...current,
+				state: { ...current.state, agents: [session("successor")] },
+			},
+			result: undefined,
+		}));
+		const sessionAtTheEnd = vi.fn();
+		const stopLooking = subscribeHmuxPaneRecoveries(() =>
+			sessionAtTheEnd(useStore.getState().agents[0]?.sessionId),
+		);
+		expect(useStore.getState().agents[0]?.sessionId).toBe("lost");
 		native.listeners.get(RECOVERIES)?.listener({ payload: [] });
 		await vi.waitFor(() =>
 			expect(getHmuxPaneHealth(recovery.paneHealthId)).toBeUndefined(),
 		);
+		expect(sessionAtTheEnd.mock.calls).toEqual([["successor"]]);
+		stopLooking();
 		stop();
 		expect(native.listeners.has(RECOVERIES)).toBe(false);
-		expect(native.emitted).toEqual([]);
+		const emitted = native.emitted.map(({ event }) => event);
+		expect(emitted).not.toContain(RUNTIME);
+		expect(emitted).not.toContain(RECOVERIES);
 	},
 );
