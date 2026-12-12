@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent, AgentActivity } from "@/types";
@@ -12,8 +12,6 @@ import {
 	createSessionRuntimeStoreSlice,
 	hasSessionAgentRuntimeObservation,
 } from "./sessionRuntimeStoreSlice";
-
-const FRESHNESS_MS = 1_000;
 
 /** One window's real runtime slice behind a minimal zustand-like host. */
 function windowStore(agents: Agent[] = []) {
@@ -46,7 +44,6 @@ function followingWindow(agents: Agent[] = []) {
 		begin: (sessionId) =>
 			window.host.state.beginSessionAgentRuntimeObservation(sessionId),
 		recordExit,
-		freshnessMs: FRESHNESS_MS,
 	});
 	// What crosses between windows is JSON.
 	const receive = (runtime: MirroredAgentRuntime) =>
@@ -136,9 +133,6 @@ describe("mirroredAgentRuntime", () => {
 });
 
 describe("createMirroredAgentRuntimeObservations", () => {
-	beforeEach(() => vi.useFakeTimers());
-	afterEach(() => vi.useRealTimers());
-
 	it("observes in another window what the main window observes, until it stops", () => {
 		const main = windowStore();
 		const other = followingWindow();
@@ -161,22 +155,6 @@ describe("createMirroredAgentRuntimeObservations", () => {
 		// The main window's stream reconnects: it no longer vouches for s1.
 		observation.dispose();
 		other.receive(mirroredAgentRuntime(main.host.state));
-		expect(other.observed("s1")).toBe(false);
-	});
-
-	it("lapses once the main window stops repeating what it vouches for", () => {
-		const main = windowStore();
-		const other = followingWindow();
-		main.host.state
-			.beginSessionAgentRuntimeObservation("s1")
-			.publish(runtimeState("e1", "1"));
-		other.receive(mirroredAgentRuntime(main.host.state));
-
-		vi.advanceTimersByTime(FRESHNESS_MS - 1);
-		other.receive(mirroredAgentRuntime(main.host.state));
-		vi.advanceTimersByTime(FRESHNESS_MS - 1);
-		expect(other.observed("s1")).toBe(true);
-		vi.advanceTimersByTime(1);
 		expect(other.observed("s1")).toBe(false);
 	});
 

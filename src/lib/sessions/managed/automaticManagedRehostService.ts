@@ -596,6 +596,7 @@ function createAutomaticManagedRebootConvergence(): () => Promise<boolean> {
 						identity: candidate.identity,
 					});
 				}
+				return progress.replacement !== undefined;
 			},
 		);
 		return changed;
