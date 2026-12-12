@@ -311,6 +311,20 @@ pub struct DeviceToken {
     pub token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<dure_hub_protocol::push::PushSubscription>,
+    /// Whether the push service took `push` from this computer. A
+    /// subscription is the phone's wish and is kept without it. A build from
+    /// before it drops it when it rewrites the list: the service is asked
+    /// again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub registered: bool,
+}
+
+impl DeviceToken {
+    /// Where this phone's alerts go: the subscription the service took.
+    #[must_use]
+    pub fn alerted(&self) -> Option<&dure_hub_protocol::push::PushSubscription> {
+        self.push.as_ref().filter(|_| self.registered)
+    }
 }
 
 /// 새 기기 토큰. 32바이트 OS 난수.
@@ -327,6 +341,7 @@ pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, Ident
         label,
         token: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes),
         push: None,
+        registered: false,
     })
 }
 
