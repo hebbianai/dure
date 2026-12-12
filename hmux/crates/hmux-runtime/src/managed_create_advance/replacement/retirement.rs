@@ -55,14 +55,14 @@ pub(super) fn resume(
     }
 }
 
-/// The replay asks for another launch than the frozen plan. The generation the
-/// frozen target's chain ends at decides. One never started or found dead is
-/// abandoned, which releases its writer claim, and the plan follows the
-/// request. One that got Ready runs exactly once: the replay adopts it for the
-/// same conversation. For another conversation it is stopped exactly first;
-/// no one holds it, since the replacement completes only with it. While it
-/// still starts, the replay is retried. Only the source retirement carries
-/// over a new plan.
+/// The replay asks for another launch than the frozen plan. The plan follows
+/// the request once the frozen target's chain ends at a generation that never
+/// runs again, or stays as it was when that generation is adopted
+/// (`settle_frozen`). Only the source retirement carries over a new plan.
+///
+/// Finishing a retirement that was cut uncovers the successor recorded before
+/// it, so the chain's end is looked up again until it stays the same: a
+/// successor left behind would keep the old launch and refuse every later one.
 fn replan(
     root: &Path,
     reservation: &mut RecoveryReservation,
@@ -76,42 +76,19 @@ fn replan(
     if prepared.request == *request {
         return Ok(());
     }
-    let tip = chain_tip(
-        root,
-        replacement_root_request(&prepared.request).map_err(|error| error.to_string())?,
-    )?;
-    let frozen_target = tip.request;
-    // A target admitted but never reserved for launch (a successor edge
-    // without its create record, or a record only prepared) never ran.
-    // Reserving it under the frozen launch, as that launch would have, lets
-    // reconciliation abandon it like any target that never started.
-    let never_reserved = match managed_create_ledger::reconcile_identity(
-        root,
-        &reconcile_identity(&frozen_target)?,
-    )? {
-        managed_create_ledger::ManagedCreateReconcileLedgerState::Pending => true,
-        managed_create_ledger::ManagedCreateReconcileLedgerState::NotFound => tip.unborn,
-        _ => false,
-    };
-    if never_reserved {
-        managed_create_ledger::reserve_request(root, &frozen_target, tip.lineage)
-            .map_err(|error| error.to_string())?;
-    }
-    match managed_create_reconcile::reconcile_request(root, &frozen_target) {
-        ManagedCreateReconcileBrokerResponse::NotFound => {}
-        // A target of the same conversation that started under the saved
-        // launch runs exactly once: the replay adopts it, whatever its hints.
-        ManagedCreateReconcileBrokerResponse::Completed(_)
-            if prepared.request.conversation_identity() == request.conversation_identity() =>
-        {
+    let same_conversation =
+        prepared.request.conversation_identity() == request.conversation_identity();
+    let target = replacement_root_request(&prepared.request).map_err(|error| error.to_string())?;
+    let mut tip = chain_tip(root, target.clone())?;
+    loop {
+        if settle_frozen(root, &tip, same_conversation)? == Frozen::Adopted {
             return Ok(());
         }
-        reconciled => {
-            let identity = reconcile_identity(&frozen_target)?;
-            if let Some(stop) = super::exact_generation_retirement(root, &identity, reconciled)? {
-                stop_managed_provider(&stop).map_err(|error| error.to_string())?;
-            }
+        let newest = chain_tip(root, target.clone())?;
+        if newest.request.session_id() == tip.request.session_id() {
+            break;
         }
+        tip = newest;
     }
     let replanned = PreparedReplacement {
         request: request.clone(),
@@ -120,6 +97,50 @@ fn replan(
     reservation.replan_operation_payload(RecoveryOperationPayload::new(
         serde_json::to_string(&replanned).map_err(|error| error.to_string())?,
     )?)
+}
+
+/// What became of a generation the frozen plan launched.
+#[derive(Eq, PartialEq)]
+enum Frozen {
+    /// It runs, and the replay keeps it under the launch it started with.
+    Adopted,
+    /// It never runs again.
+    Over,
+}
+
+/// Settles the generation a frozen target's chain ends at. One never started
+/// or found dead is abandoned, which releases its writer claim. One that got
+/// Ready runs exactly once: the replay adopts it for the `same_conversation`.
+/// For another conversation it is stopped exactly first; no one holds it,
+/// since the replacement completes only with it. While it still starts, this
+/// fails and the replay is retried.
+fn settle_frozen(root: &Path, tip: &ChainTip, same_conversation: bool) -> Result<Frozen, String> {
+    let identity = reconcile_identity(&tip.request)?;
+    // A target admitted but never reserved for launch (a successor edge
+    // without its create record, or a record only prepared) never ran.
+    // Reserving it under the frozen launch, as that launch would have, lets
+    // reconciliation abandon it like any target that never started.
+    let never_reserved = match managed_create_ledger::reconcile_identity(root, &identity)? {
+        managed_create_ledger::ManagedCreateReconcileLedgerState::Pending => true,
+        managed_create_ledger::ManagedCreateReconcileLedgerState::NotFound => tip.unborn,
+        _ => false,
+    };
+    if never_reserved {
+        managed_create_ledger::reserve_request(root, &tip.request, tip.lineage)
+            .map_err(|error| error.to_string())?;
+    }
+    match managed_create_reconcile::reconcile_request(root, &tip.request) {
+        ManagedCreateReconcileBrokerResponse::NotFound => {}
+        ManagedCreateReconcileBrokerResponse::Completed(_) if same_conversation => {
+            return Ok(Frozen::Adopted);
+        }
+        reconciled => {
+            if let Some(stop) = super::exact_generation_retirement(root, &identity, reconciled)? {
+                stop_managed_provider(&stop).map_err(|error| error.to_string())?;
+            }
+        }
+    }
+    Ok(Frozen::Over)
 }
 
 /// The generation a target's successor chain ends at: the target itself, or

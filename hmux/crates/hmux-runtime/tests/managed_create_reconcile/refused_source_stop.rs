@@ -923,6 +923,12 @@ fn with_missing_provider(request: &ManagedCreateRequest, name: &str) -> ManagedC
     serde_json::from_value(request).unwrap()
 }
 
+fn with_another_permission_mode(request: &ManagedCreateRequest) -> ManagedCreateRequest {
+    let mut changed = serde_json::to_value(request).unwrap();
+    changed["permissionMode"] = serde_json::json!("bypass_approvals");
+    serde_json::from_value(changed).unwrap()
+}
+
 fn assert_failed(
     refreshed: &Result<ManagedCreateAdvanceResolution, hmux_client::ManagedCreateError>,
 ) {
@@ -1004,11 +1010,9 @@ fn a_started_target_runs_once_when_the_next_refresh_changes_its_policy() {
     fixture.wait_for_exited(&source);
     let started = wait_for_ready(&fixture, &replacement_root(&fixture.request));
 
-    let mut changed = serde_json::to_value(&fixture.request).unwrap();
-    changed["permissionMode"] = serde_json::json!("bypass_approvals");
     let adopted = match fixture
         .creator()
-        .replace_current_and_advance(serde_json::from_value(changed).unwrap())
+        .replace_current_and_advance(with_another_permission_mode(&fixture.request))
         .expect("the Refresh must answer with the started target")
     {
         ManagedCreateAdvanceResolution::Advanced(adopted) => adopted,
@@ -1153,5 +1157,51 @@ fn a_replan_retires_the_newest_generation_of_the_frozen_chain() {
             .expect("the fourth request must start its conversation"),
     );
     fixture.wait_for_exited(&successor);
+    fixture.release(&target);
+}
+
+/// The target got Ready and exited, and the next Refresh was cut while it
+/// retired that target, with the successor already recorded. Finishing that
+/// retirement uncovers the successor, which was created under the old launch
+/// and has to be abandoned too before the plan follows a changed request.
+#[test]
+fn a_changed_refresh_starts_after_a_cut_retirement_left_a_successor() {
+    let fixture = RefreshFixture::new("cut-retirement-successor");
+    let source = fixture.source();
+    let ready = refresh_broker(
+        &fixture,
+        &fixture.request,
+        &[(
+            "HMUX_TEST_MANAGED_CREATE_ADVANCE_FAULT",
+            "replacement_after_target_ready_before_completion".as_ref(),
+        )],
+    );
+    assert!(ready.is_none(), "the replacement was not cut: {ready:?}");
+    fixture.wait_for_exited(&source);
+    let started = wait_for_ready(&fixture, &replacement_root(&fixture.request));
+    let hold_open = fixture.state.path().join("hold-open");
+    fs::remove_file(&hold_open).unwrap();
+    fixture.wait_for_exited(&started);
+    fs::write(&hold_open, b"1").unwrap();
+    let retiring = refresh_broker(
+        &fixture,
+        &fixture.request,
+        &[(
+            "HMUX_TEST_MANAGED_STOP_FAULT",
+            "after_create_ledger_retirement_checkpoint".as_ref(),
+        )],
+    );
+    assert!(
+        retiring.is_none(),
+        "the retirement was not cut: {retiring:?}"
+    );
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(with_another_permission_mode(&fixture.request))
+            .expect("the changed Refresh must start"),
+    );
+    assert_ne!(target.host_instance_id, started.host_instance_id);
     fixture.release(&target);
 }
