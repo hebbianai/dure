@@ -21,10 +21,12 @@ function Terminal({
 	docked,
 	lines,
 	followsTail = true,
+	cursorRow,
 }: {
 	docked: boolean;
 	lines: string[];
 	followsTail?: boolean;
+	cursorRow?: number;
 }) {
 	const surface = useRef<HTMLDivElement>(null);
 	const grid = useRef<HTMLDivElement>(null);
@@ -38,7 +40,11 @@ function Terminal({
 							{line}
 						</div>
 					))}
+					{cursorRow !== undefined && (
+						<i className="terminal-viewport-cursor" data-row={cursorRow} />
+					)}
 				</div>
+				<input aria-label="find" />
 			</div>
 		</div>
 	);
@@ -54,10 +60,24 @@ beforeEach(() => {
 	// Rows where they stand in a grid whose text is raised as the surface says.
 	vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
 		function (this: HTMLElement) {
-			if (!this.classList.contains("terminal-viewport-row"))
-				return new DOMRect(0, 0, 560, 360);
-			const index = [...(this.parentElement?.children ?? [])].indexOf(this);
-			return new DOMRect(0, index * ROW - raised(this.ownerDocument), 560, ROW);
+			const place = [...(this.parentElement?.children ?? [])].indexOf(this);
+			const row = this.classList.contains("terminal-viewport-row")
+				? place
+				: this.classList.contains("terminal-viewport-cursor")
+					? Number(this.dataset.row)
+					: undefined;
+			if (row === undefined) return new DOMRect(0, 0, 560, 360);
+			// A resize holds the layer by its style, here one row lower.
+			const held = this.closest<HTMLElement>("[data-terminal-follows-tail]")?.style
+				.bottom
+				? ROW
+				: 0;
+			return new DOMRect(
+				0,
+				row * ROW + held - raised(this.ownerDocument),
+				560,
+				ROW,
+			);
 		},
 	);
 });
@@ -97,6 +117,22 @@ it("follows a live session that prints on", async () => {
 	await vi.waitFor(() => expect(lift(view)).toBe("0 -60px"));
 });
 
+it("keeps the cursor in view on an empty row below the text", () => {
+	const lines = [...full.slice(0, 17), "", "", ""];
+	expect(lift(render(<Terminal docked lines={lines} cursorRow={17} />))).toBe(
+		"0 -24px",
+	);
+});
+
+it("looks again when a resize holds the text and when it lets go", async () => {
+	const view = render(<Terminal docked lines={full} />);
+	const layer = view.getByText("line 0").parentElement as HTMLElement;
+	layer.style.bottom = "0px";
+	await vi.waitFor(() => expect(lift(view)).toBe("0 -78px"));
+	layer.style.bottom = "";
+	await vi.waitFor(() => expect(lift(view)).toBe("0 -60px"));
+});
+
 it("leaves a sideways turn to a grid wider than the pane", () => {
 	const view = render(<Terminal docked lines={full} />);
 	fireEvent.wheel(view.getByText("line 0"), { deltaX: 40, deltaY: -2 });
@@ -111,8 +147,12 @@ it("shows the end again when a person types or is back at the end of the history
 	up();
 	fireEvent.keyDown(row, { key: "c", metaKey: true });
 	fireEvent.keyDown(row, { key: "Shift" });
+	fireEvent.keyDown(view.getByLabelText("find"), { key: "Enter" });
 	expect(lift(view)).toBe("none");
 	fireEvent.keyDown(row, { key: "y" });
+	expect(lift(view)).toBe("0 -60px");
+	up();
+	fireEvent.paste(row);
 	expect(lift(view)).toBe("0 -60px");
 
 	up();
