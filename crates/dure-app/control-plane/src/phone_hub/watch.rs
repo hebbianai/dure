@@ -22,6 +22,10 @@
 //! design 6.3). With a screen attached it keeps the resting pace: the
 //! screen's alerts nudge it for the agents the screen shows (question 2).
 //!
+//! The agents on chat have no Host to read. While the watch runs, a feed of
+//! their conversations tells each change (`chat_watch.rs`), and the same task
+//! looks at it the same way, under their agent ids.
+//!
 //! A backend lists it as `alerts.v1`.
 
 use std::collections::HashMap;
@@ -33,7 +37,9 @@ use dure_app::{
 };
 use dure_app_sqlite::{NativeTerminalAgentV1, SqliteDomainStore};
 use dure_hub_protocol::push::{PushApproval, PushId, PushReply};
-use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Producer, Raised, Subject};
+use dure_phone_hub::alerts::{
+    AgentFacts, Alert, MAX_EVENT_ID_BYTES, Occasion, Producer, Raised, Subject,
+};
 use dure_phone_hub::attention::{self, Episode, EpisodeKind, Heard, Reading};
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
 use dure_phone_hub::seats;
@@ -43,7 +49,10 @@ use serde::Deserialize as _;
 use tokio::sync::mpsc;
 
 use super::Alerting;
-use super::alerts::{FirstLook, WatchPass, now_ms};
+use super::alerts::{FirstLook, Runtime, WatchPass, now_ms};
+use super::chat_watch::{self, ChatFeed, ChatNews, Conversation, Untold};
+use crate::agent_conversation_activity::AgentActivityV1;
+use crate::agent_conversation_api::AgentConversationApi;
 use crate::agent_manager::{self, RowManager};
 use crate::agent_spawn_parents::{self, RunParent};
 use crate::hmux_session_inspection::AgentRuntimeActivity;
@@ -95,12 +104,22 @@ enum Told {
     Settled(tokio::sync::oneshot::Sender<()>),
 }
 
+/// Where an agent runs.
+enum On {
+    /// In a terminal of this runtime workspace.
+    Terminal {
+        workspace_id: String,
+    },
+    Chat(Conversation),
+}
+
 /// What one reading shows of an agent.
 struct Shown {
-    /// The agent's phone key: the Hmux session its current binding names.
+    /// The agent's phone key: the Hmux session its current binding names, or
+    /// its agent id on chat.
     key: String,
     agent_id: AgentIdV1,
-    workspace_id: String,
+    on: On,
     reading: Reading,
     /// The request Allow once and Deny answer, when the Host holds one that
     /// offers both.
@@ -112,6 +131,28 @@ struct Shown {
 }
 
 impl Shown {
+    /// A chat agent. Its alert answers nothing and takes no reply: both name
+    /// a Host. A tap opens the conversation, where the person does either.
+    fn chat(activity: &AgentActivityV1) -> Self {
+        let (reading, conversation) = chat_watch::reading(activity);
+        Self {
+            key: activity.agent_id.as_str().to_owned(),
+            agent_id: activity.agent_id.clone(),
+            on: On::Chat(conversation),
+            reading,
+            answer: None,
+            asks: None,
+            reply: None,
+        }
+    }
+
+    fn runtime(&self) -> Runtime {
+        match self.on {
+            On::Terminal { .. } => Runtime::Terminal,
+            On::Chat(_) => Runtime::Chat,
+        }
+    }
+
     fn of(host: &HostReading) -> Option<Self> {
         let reading = Reading::deserialize(&host.reported).ok()?;
         let running = reading.lifecycle == AgentRuntimeLifecycle::Running;
@@ -149,7 +190,9 @@ impl Shown {
         Some(Self {
             key: host.authority.binding.session_id.clone(),
             agent_id: host.agent_id.clone(),
-            workspace_id: host.authority.runtime_workspace_id.clone(),
+            on: On::Terminal {
+                workspace_id: host.authority.runtime_workspace_id.clone(),
+            },
             reading,
             answer,
             asks,
@@ -186,6 +229,9 @@ impl AlertWatch {
         let behind = Arc::new(AtomicBool::new(false));
         let watch = Watch {
             store: Arc::clone(&state.store),
+            conversations: Arc::clone(&state.agent_conversations),
+            chats: None,
+            untold: Untold::new(),
             hmux: state.hmux_identity.clone(),
             now_ms: Arc::clone(&now_ms),
             alerting: None,
@@ -302,6 +348,12 @@ impl HostReader for AlertWatch {
 /// The watch's task.
 struct Watch {
     store: Arc<SqliteDomainStore>,
+    /// Announces each change to a conversation.
+    conversations: Arc<AgentConversationApi<SqliteDomainStore>>,
+    /// The feed of the chat agents, while the watch runs.
+    chats: Option<ChatFeed>,
+    /// The chat agents whose alert did not get out yet.
+    untold: Untold,
     hmux: HmuxToolchainIdentity,
     now_ms: Clock,
     /// The hub this pass raises through, while the watch runs.
@@ -319,7 +371,17 @@ struct Watch {
 
 impl Watch {
     async fn run(mut self, mut told: mpsc::UnboundedReceiver<Told>) {
-        while let Some(told) = told.recv().await {
+        loop {
+            let told = tokio::select! {
+                told = told.recv() => told,
+                news = next_of(self.chats.as_ref()) => {
+                    self.chat_news(news).await;
+                    continue;
+                }
+            };
+            let Some(told) = told else {
+                break;
+            };
             match told {
                 Told::Begin(alerting) => self.begin(alerting),
                 Told::Listed { key, agent } => {
@@ -330,7 +392,9 @@ impl Watch {
                     self.pass.agents.insert(agent);
                     self.pass.binding_unread = true;
                 }
-                Told::Read(shown) => self.look(*shown).await,
+                Told::Read(shown) => {
+                    self.look(&shown).await;
+                }
                 // It shows no approval the watch can read.
                 Told::Unshown(key) => {
                     if let Some(alerting) = &self.alerting {
@@ -339,6 +403,7 @@ impl Watch {
                 }
                 Told::End { complete } => {
                     self.end(complete).await;
+                    self.tell_chats_again().await;
                     self.behind.store(false, Ordering::Release);
                     self.nudges.wake();
                 }
@@ -368,6 +433,13 @@ impl Watch {
             if let Some(now) = &alerting {
                 now.owner.watch_starts();
             }
+            self.chats = None;
+            self.untold.clear();
+        }
+        // One that failed starts over, with a list of every agent.
+        if alerting.is_some() && self.chats.as_ref().is_none_or(ChatFeed::ended) {
+            let changes = self.conversations.notifications();
+            self.chats = Some(ChatFeed::open(Arc::clone(&self.store), changes));
         }
         self.alerting = alerting;
         self.pass = WatchPass::default();
@@ -387,23 +459,64 @@ impl Watch {
         alerting.owner.end_pass(complete, pass).await;
     }
 
+    /// What the feed of the chat agents has to say.
+    async fn chat_news(&mut self, news: ChatNews) {
+        match news {
+            ChatNews::Shows(activity) => self.look_at_chat(activity).await,
+            ChatNews::Left(agent) => {
+                self.untold.remove(&agent);
+                if let Some(alerting) = &self.alerting {
+                    alerting.owner.chat_left(&agent);
+                }
+            }
+            ChatNews::Listed(listed) => {
+                if listed.complete {
+                    self.untold.retain(|agent, _| listed.agents.contains(agent));
+                }
+                if let Some(alerting) = &self.alerting {
+                    alerting.owner.end_chats(listed).await;
+                }
+            }
+        }
+    }
+
+    /// Look at a chat agent, and again after each read of the Hosts, however
+    /// that went, until what it was due to tell is dealt with: the feed says a
+    /// state only once. The owner holds each try back until it is due.
+    async fn look_at_chat(&mut self, activity: AgentActivityV1) {
+        if self.look(&Shown::chat(&activity)).await {
+            self.untold.remove(&activity.agent_id);
+        } else {
+            self.untold.insert(activity.agent_id.clone(), activity);
+        }
+    }
+
+    async fn tell_chats_again(&mut self) {
+        for activity in std::mem::take(&mut self.untold).into_values() {
+            self.look_at_chat(activity).await;
+        }
+    }
+
     /// Tell the person what `shown` is due to tell, once. What was heard is
     /// kept only once the owner dealt with it, so what did not reach the
-    /// phones is raised again on the next pass.
-    async fn look(&mut self, shown: Shown) {
+    /// phones is raised again on the next pass. Whether it was dealt with.
+    async fn look(&mut self, shown: &Shown) -> bool {
         let Some(alerting) = self.alerting.clone() else {
-            return;
+            return true;
         };
-        // Before the alert goes: a phone reads what it asks as it arrives.
-        alerting.approvals.read(&shown.key, shown.asks.clone());
+        let runtime = shown.runtime();
+        if runtime == Runtime::Terminal {
+            // Before the alert goes: a phone reads what it asks as it arrives.
+            alerting.approvals.read(&shown.key, shown.asks.clone());
+        }
         let owner = &alerting.owner;
-        let known = owner.heard(&shown.key);
-        let first = owner.first_look(&shown.agent_id);
+        let known = owner.heard(runtime, &shown.key);
+        let first = owner.first_look(runtime, &shown.agent_id);
         let (mut due, mut heard) = compare(&shown.reading, known.as_ref(), first);
         if due
             .as_ref()
             .is_some_and(|episode| episode.kind == EpisodeKind::SignIn)
-            && self.recovery_takes(&shown).await
+            && self.recovery_takes(shown).await
         {
             // Not a wait yet: the reading tells what else it shows.
             let mut reading = shown.reading.clone();
@@ -411,20 +524,33 @@ impl Watch {
             reading.attention_id = None;
             (due, heard) = compare(&reading, known.as_ref(), first);
         }
+        if let (Some(episode), On::Chat(conversation)) = (&due, &shown.on) {
+            let now = (self.now_ms)();
+            let past = conversation
+                .already_past(&self.store, &shown.reading, episode, known.as_ref(), now)
+                .await;
+            if past {
+                due = None;
+            }
+        }
         let Some(episode) = due else {
-            owner.hear(&shown.key, &shown.agent_id, heard);
+            owner.hear(runtime, &shown.key, &shown.agent_id, heard);
             owner.looked(&shown.key);
-            return;
+            return true;
         };
         let event_id = episode.event_id(
             &format!("hmux:{}", shown.key),
             &shown.reading.terminal_epoch,
         );
+        let unsendable = event_id.len() > MAX_EVENT_ID_BYTES;
+        if unsendable {
+            eprintln!("[phone-hub] An agent's alert has too long a name to be sent");
+        }
         // The screen told it first.
-        if owner.was_sent(&event_id) {
-            owner.hear(&shown.key, &shown.agent_id, heard);
+        if unsendable || owner.was_sent(&event_id) {
+            owner.hear(runtime, &shown.key, &shown.agent_id, heard);
             owner.looked(&shown.key);
-            return;
+            return true;
         }
         let occasion = match episode.kind {
             EpisodeKind::Approval => Occasion::Approval {
@@ -436,7 +562,7 @@ impl Watch {
                 reply: shown.reply.clone(),
             },
         };
-        let facts = self.facts(&alerting.layout, &shown, &occasion).await;
+        let facts = self.facts(&alerting.layout, shown, &occasion).await;
         let provider = self
             .store
             .agent(&shown.agent_id)
@@ -468,12 +594,13 @@ impl Watch {
             Raised::Failed(_) | Raised::NotHosted => false,
         };
         if dealt_with {
-            owner.hear(&shown.key, &shown.agent_id, heard);
+            owner.hear(runtime, &shown.key, &shown.agent_id, heard);
         }
         if matches!(raised, Raised::Held(_)) {
             owner.keep_heard().await;
         }
         owner.looked(&shown.key);
+        dealt_with
     }
 
     /// What the person's rules read of the agent: only what can hold
@@ -483,11 +610,15 @@ impl Watch {
         AgentFacts {
             muted: muted(&layout.get(), &shown.key, shown.agent_id.as_str()),
             dispatched_worker: (finished || *occasion == Occasion::Question)
-                && self
-                    .store
-                    .delegate_once_worker_session(&shown.key, &shown.workspace_id)
-                    .await
-                    .unwrap_or(false),
+                && match &shown.on {
+                    On::Terminal { workspace_id } => {
+                        self.store
+                            .delegate_once_worker_session(&shown.key, workspace_id)
+                            .await
+                    }
+                    On::Chat(_) => self.store.delegate_once_worker_agent(&shown.agent_id).await,
+                }
+                .unwrap_or(false),
             managed: finished
                 && managed_by_an_agent(&self.store, &self.hmux, &shown.agent_id).await,
         }
@@ -532,6 +663,14 @@ impl Watch {
             *since = now;
         }
         now.saturating_sub(*since) < SIGN_OUT_GRACE_MS
+    }
+}
+
+/// The next news of the chat agents, if their feed is open.
+async fn next_of(chats: Option<&ChatFeed>) -> ChatNews {
+    match chats {
+        Some(chats) => chats.next().await,
+        None => std::future::pending().await,
     }
 }
 

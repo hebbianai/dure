@@ -2497,4 +2497,21 @@ async fn bindings_page_in_order_and_the_newest_finished_turn_is_found_behind_lat
             .unwrap(),
         Some(completed.cursor.clone())
     );
+
+    // When a row was written, by its position or its item, in this timeline.
+    let written = async |epoch: &AgentTimelineEpochV1, row| {
+        store
+            .agent_timeline_row_time(&first.interaction_session_id, epoch, row)
+            .await
+            .unwrap()
+    };
+    let epoch = &completed.cursor.epoch;
+    let sequence = completed.cursor.sequence;
+    use crate::AgentTimelineRowKey::{Item, Sequence};
+    assert_eq!(written(epoch, Sequence(sequence)).await, Some(122));
+    assert_eq!(written(epoch, Item("started-1")).await, Some(121));
+    assert_eq!(written(epoch, Sequence(sequence + 100)).await, None);
+    assert_eq!(written(epoch, Item("nothing")).await, None);
+    let older = AgentTimelineEpochV1::new("timeline-before").unwrap();
+    assert_eq!(written(&older, Sequence(sequence)).await, None);
 }

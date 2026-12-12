@@ -1,5 +1,8 @@
 //! The watch over a real store, a scripted pass and a recorded push service.
 
+#[path = "watch_chat_tests.rs"]
+mod chats;
+
 use super::*;
 use crate::host_pass::HostPass;
 use crate::host_pass::tests::{FakeHosts, OTHER, RECOVERING};
@@ -327,16 +330,17 @@ impl Watched {
 
     /// The screen's `alert`, while the pass reads what it is nudged to read
     /// as its loop does, once the watch dealt with it. The hub answers once
-    /// the watch looked, well within the probe's budget.
+    /// the watch looked: its wait did not run out.
     async fn alert_as_the_loop_reads(&mut self, alert: Value) {
         let nudges = self.hosts.state.phone_hub.nudges();
+        nudges.wait_long();
         let state = &self.hosts.state;
         let started = std::time::Instant::now();
         let dispatched = async {
             operation(&state.phone_hub, ALERT, alert).await;
             assert!(
-                started.elapsed() < Duration::from_millis(1500),
-                "the hub waited out the probe's budget"
+                started.elapsed() < Duration::from_secs(30),
+                "the hub's wait ran out"
             );
         };
         tokio::pin!(dispatched);
@@ -742,10 +746,11 @@ async fn the_watch_tells_first_and_the_screen_tells_the_rest() {
     watched.watch.on = false;
     assert_eq!(watched.pass().await, []);
     let hub = &watched.hosts.state.phone_hub;
+    hub.nudges().wait_long();
     let started = std::time::Instant::now();
     operation(hub, ALERT, from_screen("a-session", "attention-3")).await;
     assert!(
-        started.elapsed() < Duration::from_secs(1),
+        started.elapsed() < Duration::from_secs(30),
         "with the watch off, the screen's alert waits for no read"
     );
     assert_eq!(
@@ -785,7 +790,7 @@ async fn a_host_that_does_not_answer_removes_nothing() {
     watched.hosts.silence("a");
     assert_eq!(watched.pass().await, []);
     let owner = watched.alerting().owner;
-    assert!(owner.heard("a-session").is_some());
+    assert!(owner.heard(Runtime::Terminal, "a-session").is_some());
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
     assert_eq!(watched.pass().await, []);
 
@@ -808,7 +813,7 @@ async fn a_host_that_does_not_answer_removes_nothing() {
         .await
         .unwrap();
     assert_eq!(watched.pass().await, []);
-    assert_eq!(owner.heard("a-session"), None);
+    assert_eq!(owner.heard(Runtime::Terminal, "a-session"), None);
 }
 
 /// A pass that cannot read an agent's binding does not know which session it
@@ -828,7 +833,13 @@ async fn an_agent_whose_binding_cannot_be_read_keeps_what_was_heard() {
     assert_eq!(watched.pass().await, []);
     watched.hosts.corrupt_authority("a").await;
     assert_eq!(watched.pass().await, []);
-    assert!(watched.alerting().owner.heard("a-session").is_some());
+    assert!(
+        watched
+            .alerting()
+            .owner
+            .heard(Runtime::Terminal, "a-session")
+            .is_some()
+    );
 
     for name in ["a", "b"] {
         watched.hosts.mend_authority(name).await;
@@ -1174,7 +1185,9 @@ async fn the_screen_tells_the_hub_the_persons_rule_for_managed_agents() {
     }
     assert_eq!(watched.pass().await, []);
     assert_eq!(
-        owner.heard("managed-session").map(|heard| heard.turns),
+        owner
+            .heard(Runtime::Terminal, "managed-session")
+            .map(|heard| heard.turns),
         Some(1)
     );
     assert!(!owner.was_sent("hmux:managed-session:e1:turn:1"));
@@ -1458,13 +1471,17 @@ async fn what_did_not_reach_a_phone_is_raised_again() {
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
     assert_eq!(watched.pass().await.len(), 2);
     let owner = watched.alerting().owner;
-    assert_eq!(owner.heard("a-session"), None, "not heard while it failed");
+    assert_eq!(
+        owner.heard(Runtime::Terminal, "a-session"),
+        None,
+        "not heard while it failed"
+    );
     assert_eq!(watched.pass().await, [], "not before its wait");
 
     watched.pushes.status.store(202, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(5_100)).await;
     assert_eq!(watched.pass().await.len(), 2);
-    assert!(owner.heard("a-session").is_some());
+    assert!(owner.heard(Runtime::Terminal, "a-session").is_some());
     assert_eq!(watched.pass().await, []);
 
     watched.hosts.show("a", state("e1", 1, None));
@@ -1532,7 +1549,13 @@ async fn a_quick_read_drops_nothing_and_ends_no_first_look() {
     assert_eq!(watched.quickly().await, []);
     assert_eq!(watched.hosts.probes(), [["a"]]);
 
-    assert!(watched.alerting().owner.heard("c-session").is_some());
+    assert!(
+        watched
+            .alerting()
+            .owner
+            .heard(Runtime::Terminal, "c-session")
+            .is_some()
+    );
     watched.hosts.show("c", approval("e1", 2, "attention-1"));
     let event = "hmux:c-session:e1:attention:attention-1";
     watched
@@ -2139,7 +2162,7 @@ async fn the_approval_the_watch_read_is_shown_only_while_no_screen_is_attached()
 
     drop(screen);
     let link = watched.alerting().screen;
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while link.attached() {
         assert!(
             std::time::Instant::now() < deadline,

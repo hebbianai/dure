@@ -78,6 +78,7 @@ mod workspace_catalog;
 
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
 pub use agent_spawn::AgentSpawnListing;
+pub use agent_timeline::AgentTimelineRowKey;
 pub use session_checkout::SessionCheckoutAdmission;
 
 pub use orchestration::{
@@ -152,6 +153,27 @@ impl SqliteDomainStore {
         workspace_id: &str,
     ) -> Result<bool, DomainStoreErrorV1> {
         workflow::launched_worker_in(&self.pool, session_id, workspace_id).await
+    }
+
+    /// [`Self::delegate_once_worker_session`] for an Agent that may have left
+    /// the Session its Dispatch launched, as one switched to chat did.
+    pub async fn delegate_once_worker_agent(
+        &self,
+        agent_id: &AgentIdV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        workflow::launched_worker(&self.pool, agent_id).await
+    }
+
+    /// When a row of a conversation's timeline was written, in Unix
+    /// milliseconds: the one at `sequence`, or the one that holds `item_id`.
+    /// `None` once that timeline holds no such row.
+    pub async fn agent_timeline_row_time(
+        &self,
+        interaction_session_id: &dure_app::AgentInteractionSessionIdV1,
+        timeline_epoch: &dure_app::AgentTimelineEpochV1,
+        row: AgentTimelineRowKey<'_>,
+    ) -> Result<Option<i64>, DomainStoreErrorV1> {
+        agent_timeline::row_time(&self.pool, interaction_session_id, timeline_epoch, row).await
     }
 
     /// Current native binding authorities that name one runtime Session,

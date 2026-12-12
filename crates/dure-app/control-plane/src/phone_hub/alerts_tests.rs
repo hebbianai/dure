@@ -702,22 +702,38 @@ async fn the_record_keeps_what_was_heard_of_the_newest_agents() {
         .collect();
     for key in &every {
         hub.later(Duration::from_millis(1));
-        owner.hear(key, &agent(key), heard("e1", 1, &[]));
+        owner.hear(Runtime::Terminal, key, &agent(key), heard("e1", 1, &[]));
     }
     // Hearing the same again is no change; a new turn is.
     hub.later(Duration::from_millis(1));
-    owner.hear("session-001", &agent("session-001"), heard("e1", 1, &[]));
-    owner.hear("session-000", &agent("session-000"), heard("e1", 2, &[]));
+    owner.hear(
+        Runtime::Terminal,
+        "session-001",
+        &agent("session-001"),
+        heard("e1", 1, &[]),
+    );
+    owner.hear(
+        Runtime::Terminal,
+        "session-000",
+        &agent("session-000"),
+        heard("e1", 2, &[]),
+    );
     let listed = every.iter().cloned().collect();
     owner.end_pass(true, pass(listed)).await;
     owner.close(true);
 
     let next = hub.owner();
-    assert_eq!(next.heard("session-000"), Some(heard("e1", 2, &[])));
+    assert_eq!(
+        next.heard(Runtime::Terminal, "session-000"),
+        Some(heard("e1", 2, &[]))
+    );
     for dropped in ["session-001", "session-002"] {
-        assert_eq!(next.heard(dropped), None, "{dropped}");
+        assert_eq!(next.heard(Runtime::Terminal, dropped), None, "{dropped}");
     }
-    assert_eq!(next.heard("session-003"), Some(heard("e1", 1, &[])));
+    assert_eq!(
+        next.heard(Runtime::Terminal, "session-003"),
+        Some(heard("e1", 1, &[]))
+    );
     let waits: Vec<String> = (0..HEARD_WAITS + 2)
         .map(|wait| format!("attention-{wait}"))
         .collect();
@@ -729,7 +745,7 @@ async fn the_record_keeps_what_was_heard_of_the_newest_agents() {
     later.write_record(&record.to_string());
     let newest: Vec<&str> = waits[2..].iter().map(String::as_str).collect();
     assert_eq!(
-        later.owner().heard("session-a"),
+        later.owner().heard(Runtime::Terminal, "session-a"),
         Some(heard("e1", 0, &newest))
     );
 }
@@ -742,13 +758,23 @@ async fn a_complete_pass_forgets_the_sessions_it_did_not_list() {
     let hub = Hub::new();
     let owner = hub.owner();
     owner.watch_starts();
-    owner.hear("session-a", &agent("session-a"), heard("e1", 1, &[]));
-    owner.hear("session-b", &agent("session-b"), heard("e1", 1, &[]));
+    owner.hear(
+        Runtime::Terminal,
+        "session-a",
+        &agent("session-a"),
+        heard("e1", 1, &[]),
+    );
+    owner.hear(
+        Runtime::Terminal,
+        "session-b",
+        &agent("session-b"),
+        heard("e1", 1, &[]),
+    );
     owner.end_pass(false, pass(keys(&["session-a"]))).await;
-    assert!(owner.heard("session-b").is_some());
+    assert!(owner.heard(Runtime::Terminal, "session-b").is_some());
     owner.end_pass(true, pass(keys(&["session-a"]))).await;
-    assert!(owner.heard("session-a").is_some());
-    assert_eq!(owner.heard("session-b"), None);
+    assert!(owner.heard(Runtime::Terminal, "session-a").is_some());
+    assert_eq!(owner.heard(Runtime::Terminal, "session-b"), None);
 }
 
 /// A pass that could not read some agent's binding does not know which
@@ -760,7 +786,7 @@ async fn a_binding_that_cannot_be_read_keeps_what_was_heard_and_the_first_look()
     let owner = hub.owner();
     owner.watch_starts();
     for key in ["session-a", "session-b"] {
-        owner.hear(key, &agent(key), heard("e1", 1, &[]));
+        owner.hear(Runtime::Terminal, key, &agent(key), heard("e1", 1, &[]));
     }
     let mut unread = pass(keys(&["session-a"]));
     unread
@@ -768,11 +794,17 @@ async fn a_binding_that_cannot_be_read_keeps_what_was_heard_and_the_first_look()
         .extend([agent("session-b"), agent("session-c")]);
     unread.binding_unread = true;
     owner.end_pass(true, unread).await;
-    assert!(owner.heard("session-b").is_some());
-    assert_eq!(owner.first_look(&agent("session-c")), FirstLook::Seed);
-    assert_eq!(owner.first_look(&agent("session-d")), FirstLook::Record);
+    assert!(owner.heard(Runtime::Terminal, "session-b").is_some());
+    assert_eq!(
+        owner.first_look(Runtime::Terminal, &agent("session-c")),
+        FirstLook::Seed
+    );
+    assert_eq!(
+        owner.first_look(Runtime::Terminal, &agent("session-d")),
+        FirstLook::Record
+    );
     owner.end_pass(true, pass(keys(&["session-a"]))).await;
-    assert_eq!(owner.heard("session-b"), None);
+    assert_eq!(owner.heard(Runtime::Terminal, "session-b"), None);
 }
 
 /// A build before the watch reads the record this one writes: what the watch
@@ -793,6 +825,7 @@ async fn a_build_before_the_watch_reads_its_record() {
     owner.watch_starts();
     hub.raise(&owner, finished("1")).await;
     owner.hear(
+        Runtime::Terminal,
         "session-a",
         &agent("session-a"),
         heard("e1", 1, &["attention-1"]),
@@ -818,14 +851,31 @@ async fn the_first_look_follows_how_current_the_record_is() {
     // and did not hear is still owed that look; one listed later is new.
     let first = hub.owner();
     first.watch_starts();
-    assert_eq!(first.first_look(&agent("session-a")), FirstLook::Seed);
-    first.hear("session-a", &agent("session-a"), heard("e1", 1, &[]));
-    assert_eq!(first.first_look(&agent("session-a")), FirstLook::Record);
+    assert_eq!(
+        first.first_look(Runtime::Terminal, &agent("session-a")),
+        FirstLook::Seed
+    );
+    first.hear(
+        Runtime::Terminal,
+        "session-a",
+        &agent("session-a"),
+        heard("e1", 1, &[]),
+    );
+    assert_eq!(
+        first.first_look(Runtime::Terminal, &agent("session-a")),
+        FirstLook::Record
+    );
     first
         .end_pass(true, pass(keys(&["session-a", "session-b"])))
         .await;
-    assert_eq!(first.first_look(&agent("session-b")), FirstLook::Seed);
-    assert_eq!(first.first_look(&agent("session-c")), FirstLook::Record);
+    assert_eq!(
+        first.first_look(Runtime::Terminal, &agent("session-b")),
+        FirstLook::Seed
+    );
+    assert_eq!(
+        first.first_look(Runtime::Terminal, &agent("session-c")),
+        FirstLook::Record
+    );
     // b closed before its Host answered: no agent is owed its first look.
     first.end_pass(true, pass(keys(&["session-a"]))).await;
     first.close(true);
@@ -833,38 +883,125 @@ async fn the_first_look_follows_how_current_the_record_is() {
     // Closed just now, with the watch's last complete pass: a handover.
     let next = hub.owner();
     next.watch_starts();
-    assert_eq!(next.first_look(&agent("session-c")), FirstLook::Record);
+    assert_eq!(
+        next.first_look(Runtime::Terminal, &agent("session-c")),
+        FirstLook::Record
+    );
     // It writes, and stops without closing.
-    next.hear("session-a", &agent("session-a"), heard("e1", 2, &[]));
+    next.hear(
+        Runtime::Terminal,
+        "session-a",
+        &agent("session-a"),
+        heard("e1", 2, &[]),
+    );
     next.end_pass(true, pass(keys(&["session-a"]))).await;
     drop(next);
     let after_crash = hub.owner();
     after_crash.watch_starts();
     assert_eq!(
-        after_crash.first_look(&agent("session-c")),
+        after_crash.first_look(Runtime::Terminal, &agent("session-c")),
         FirstLook::WaitsOnly
     );
 
     // A clean close more than a minute before the watch starts.
     let clean = hub.owner();
     clean.watch_starts();
-    clean.hear("session-a", &agent("session-a"), heard("e1", 2, &[]));
+    clean.hear(
+        Runtime::Terminal,
+        "session-a",
+        &agent("session-a"),
+        heard("e1", 2, &[]),
+    );
     clean.end_pass(true, pass(keys(&["session-a"]))).await;
     clean.close(true);
     hub.later(Duration::from_secs(61));
     let late = hub.owner();
     late.watch_starts();
-    assert_eq!(late.first_look(&agent("session-c")), FirstLook::WaitsOnly);
+    assert_eq!(
+        late.first_look(Runtime::Terminal, &agent("session-c")),
+        FirstLook::WaitsOnly
+    );
 
     // A record that cannot be read is not no record.
     let unreadable = Hub::new();
     unreadable.write_record("{ not json");
     let owner = unreadable.owner();
     owner.watch_starts();
-    assert_eq!(owner.first_look(&agent("session-a")), FirstLook::WaitsOnly);
+    assert_eq!(
+        owner.first_look(Runtime::Terminal, &agent("session-a")),
+        FirstLook::WaitsOnly
+    );
     // A new home has none.
     owner.home_is_new();
-    assert_eq!(owner.first_look(&agent("session-a")), FirstLook::Seed);
+    assert_eq!(
+        owner.first_look(Runtime::Terminal, &agent("session-a")),
+        FirstLook::Seed
+    );
+}
+
+/// The chat agents' first look follows the record's own word on them. Where a
+/// build before them left a current record, the terminal agents are compared
+/// with it while the chat agents are seeded, and a host that went through
+/// only one of the two hands over that one alone.
+#[tokio::test]
+async fn the_chats_first_look_is_their_own() {
+    let hub = Hub::new();
+    let chats = |agents: &[&str]| ListedChats {
+        agents: agents.iter().map(|name| agent(name)).collect(),
+        complete: true,
+    };
+    let looks = |owner: &AlertOwner| {
+        owner.watch_starts();
+        [Runtime::Terminal, Runtime::Chat].map(|on| owner.first_look(on, &agent("new")))
+    };
+    let terminals = |owner: Arc<AlertOwner>| async move {
+        owner.end_pass(true, pass(keys(&[]))).await;
+        owner.close(true);
+    };
+    let first = hub.owner();
+    assert_eq!(looks(&first), [FirstLook::Seed, FirstLook::Seed]);
+    terminals(first).await;
+    // It never went through the chat agents, as the build before them.
+    let next = hub.owner();
+    assert_eq!(looks(&next), [FirstLook::Record, FirstLook::Seed]);
+    next.hear(
+        Runtime::Chat,
+        "agent-c",
+        &agent("c"),
+        heard("e1", 1, &["w-1"]),
+    );
+    next.end_chats(chats(&["c"])).await;
+    assert_eq!(
+        next.first_look(Runtime::Chat, &agent("new")),
+        FirstLook::Record
+    );
+    terminals(next).await;
+    // Both are current: a handover of both, with what was heard.
+    let handed = hub.owner();
+    assert_eq!(looks(&handed), [FirstLook::Record, FirstLook::Record]);
+    assert_eq!(
+        handed.heard(Runtime::Chat, "agent-c"),
+        Some(heard("e1", 1, &["w-1"]))
+    );
+    assert_eq!(handed.heard(Runtime::Terminal, "agent-c"), None);
+    handed.chat_left(&agent("c"));
+    assert_eq!(handed.heard(Runtime::Chat, "agent-c"), None);
+    terminals(handed).await;
+    hub.later(Duration::from_secs(61));
+    let late = hub.owner();
+    assert_eq!(looks(&late), [FirstLook::WaitsOnly, FirstLook::WaitsOnly]);
+    late.home_is_new();
+    assert_eq!(
+        late.first_look(Runtime::Chat, &agent("new")),
+        FirstLook::Seed
+    );
+
+    let unreadable = Hub::new();
+    unreadable.write_record("{ not json");
+    assert_eq!(
+        looks(&unreadable.owner()),
+        [FirstLook::WaitsOnly, FirstLook::WaitsOnly]
+    );
 }
 
 /// An agent still owed its first look keeps it when the watch starts again
@@ -875,20 +1012,39 @@ async fn an_agent_owed_its_first_look_keeps_it_when_the_watch_starts_again() {
     let hub = Hub::new();
     let owner = hub.owner();
     owner.watch_starts();
-    owner.hear("session-a", &agent("session-a"), heard("e1", 1, &[]));
+    owner.hear(
+        Runtime::Terminal,
+        "session-a",
+        &agent("session-a"),
+        heard("e1", 1, &[]),
+    );
     owner
         .end_pass(true, pass(keys(&["session-a", "session-b", "session-c"])))
         .await;
     owner.watch_stops();
     owner.watch_starts();
-    assert_eq!(owner.first_look(&agent("session-b")), FirstLook::Seed);
-    assert_eq!(owner.first_look(&agent("session-d")), FirstLook::Record);
-    owner.hear("session-b", &agent("session-b"), heard("e1", 4, &[]));
+    assert_eq!(
+        owner.first_look(Runtime::Terminal, &agent("session-b")),
+        FirstLook::Seed
+    );
+    assert_eq!(
+        owner.first_look(Runtime::Terminal, &agent("session-d")),
+        FirstLook::Record
+    );
+    owner.hear(
+        Runtime::Terminal,
+        "session-b",
+        &agent("session-b"),
+        heard("e1", 4, &[]),
+    );
     owner.close(true);
 
     let next = hub.owner();
     next.watch_starts();
-    assert_eq!(next.first_look(&agent("session-c")), FirstLook::WaitsOnly);
+    assert_eq!(
+        next.first_look(Runtime::Terminal, &agent("session-c")),
+        FirstLook::WaitsOnly
+    );
     next.close(true);
 
     // Owed as the record was then, it stays so when the watch starts again
@@ -898,8 +1054,14 @@ async fn an_agent_owed_its_first_look_keeps_it_when_the_watch_starts_again() {
     after.end_pass(true, pass(keys(&["session-c"]))).await;
     after.watch_stops();
     after.watch_starts();
-    assert_eq!(after.first_look(&agent("session-c")), FirstLook::WaitsOnly);
-    assert_eq!(after.first_look(&agent("session-d")), FirstLook::Record);
+    assert_eq!(
+        after.first_look(Runtime::Terminal, &agent("session-c")),
+        FirstLook::WaitsOnly
+    );
+    assert_eq!(
+        after.first_look(Runtime::Terminal, &agent("session-d")),
+        FirstLook::Record
+    );
 }
 
 /// The watch seeds a record it never ended a complete pass on, as one a
@@ -911,20 +1073,34 @@ async fn only_a_record_the_watch_never_compared_with_is_seeded() {
     hub.write_record(r#"{ "alerts_version": 1, "sent": ["hmux:s:e1:turn:1"] }"#);
     let owner = hub.owner();
     owner.watch_starts();
-    assert_eq!(owner.first_look(&agent("session-a")), FirstLook::Seed);
-    owner.hear("session-a", &agent("session-a"), heard("e1", 1, &[]));
+    assert_eq!(
+        owner.first_look(Runtime::Terminal, &agent("session-a")),
+        FirstLook::Seed
+    );
+    owner.hear(
+        Runtime::Terminal,
+        "session-a",
+        &agent("session-a"),
+        heard("e1", 1, &[]),
+    );
     owner.end_pass(true, pass(keys(&["session-a"]))).await;
     owner.close(true);
     let next = hub.owner();
     next.watch_starts();
-    assert_eq!(next.first_look(&agent("session-b")), FirstLook::Record);
+    assert_eq!(
+        next.first_look(Runtime::Terminal, &agent("session-b")),
+        FirstLook::Record
+    );
 
     let unreadable = Hub::new();
     unreadable.write_record("{ not json");
     unreadable.owner().close(true);
     let next = unreadable.owner();
     next.watch_starts();
-    assert_eq!(next.first_look(&agent("session-a")), FirstLook::WaitsOnly);
+    assert_eq!(
+        next.first_look(Runtime::Terminal, &agent("session-a")),
+        FirstLook::WaitsOnly
+    );
 }
 
 /// The owner sends the screen's alert as it comes, whether the watch runs or

@@ -19,7 +19,7 @@ pub(crate) async fn read(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
 ) -> Result<AgentTimelinePageV1, &'static str> {
-    read_tail(state, binding, 1)
+    read_tail(&state.store, binding, 1)
         .await
         .map_err(|_| "schedule_runtime_unavailable")?
         .ok_or("schedule_runtime_conversation_changed")
