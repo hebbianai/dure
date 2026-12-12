@@ -34,6 +34,7 @@ use crate::plugin_native_cli::{
     prepare_plugin_native_cli_command, PluginNativeCliExecution, PluginNativeCliHostContext,
     PluginNativeCliPrepareError, PreparedPluginNativeCliCommand,
 };
+use crate::volume_identity::VolumeIdentity;
 
 #[cfg(unix)]
 use hebbian_bounded_process::{UnixBoundCommandFailure, UnixDirectoryAnchor};
@@ -101,6 +102,17 @@ struct LeasedPhysicalTarget {
     canonical_path: PathBuf,
     directory: File,
     binding: PluginNativePhysicalTargetBindingV2,
+}
+
+impl LeasedPhysicalTarget {
+    /// Whether both hold the same open directory. Equal bindings don't say so:
+    /// a copy of the volume has the same filesystem ID and inodes.
+    fn holds_same_directory(&self, other: &Self) -> bool {
+        match (self.directory.metadata(), other.directory.metadata()) {
+            (Ok(held), Ok(other)) => same_filesystem_object(&held, &other),
+            _ => false,
+        }
+    }
 }
 
 pub(crate) struct PreparedBoundPluginNativeCliCommand<'a> {
@@ -229,7 +241,10 @@ impl PluginNativeTargetLeases {
                 &target.binding.key,
                 target.binding.role,
             )?;
-            if fresh.binding != target.binding || fresh.canonical_path != target.canonical_path {
+            if fresh.binding != target.binding
+                || fresh.canonical_path != target.canonical_path
+                || !fresh.holds_same_directory(target)
+            {
                 return Err(PluginNativeTargetBindingHostError::BindingChanged {
                     key: target.binding.key.clone(),
                 });
@@ -944,7 +959,16 @@ fn resolve_target(
         });
     }
     validate_authority(&handle_metadata, key)?;
-    let binding = binding_from_metadata(authority, key, role, &canonical_path, &handle_metadata)?;
+    let volume = VolumeIdentity::of(&directory)
+        .map_err(|_| PluginNativeTargetBindingHostError::TargetUnavailable { key: key.clone() })?;
+    let binding = binding_from_metadata(
+        authority,
+        key,
+        role,
+        &canonical_path,
+        volume,
+        &handle_metadata,
+    )?;
     Ok(LeasedPhysicalTarget {
         canonical_path,
         directory,
@@ -1087,6 +1111,7 @@ fn binding_from_metadata(
     key: &PhysicalTargetKeyV2,
     role: PluginNativePhysicalTargetRoleV2,
     canonical_path: &Path,
+    volume: VolumeIdentity,
     metadata: &std::fs::Metadata,
 ) -> Result<PluginNativePhysicalTargetBindingV2, PluginNativeTargetBindingHostError> {
     use std::os::unix::ffi::OsStrExt;
@@ -1102,13 +1127,13 @@ fn binding_from_metadata(
         b"dure.plugin-native.canonical-path/v1",
         &[canonical_path.as_os_str().as_bytes()],
     )?;
-    let dev = metadata.dev().to_be_bytes();
+    let volume = volume.to_bytes();
     let ino = metadata.ino().to_be_bytes();
     let uid = metadata.uid().to_be_bytes();
     let filesystem_object_identity = hmac_digest(
         &authority.secret,
-        b"dure.plugin-native.filesystem-object/v1",
-        &[&dev, &ino, &uid],
+        b"dure.plugin-native.filesystem-object/v2",
+        &[&volume, &ino, &uid],
     )?;
     let mode = (metadata.mode() & 0o7777).to_be_bytes();
     let authority_identity = hmac_digest(
@@ -1145,6 +1170,7 @@ fn binding_from_metadata(
     _key: &PhysicalTargetKeyV2,
     _role: PluginNativePhysicalTargetRoleV2,
     _canonical_path: &Path,
+    _volume: VolumeIdentity,
     _metadata: &std::fs::Metadata,
 ) -> Result<PluginNativePhysicalTargetBindingV2, PluginNativeTargetBindingHostError> {
     Err(PluginNativeTargetBindingHostError::UnsupportedPlatform)
@@ -1355,10 +1381,14 @@ mod tests {
     use dure_app::{
         AgentAdapterIdV2, AgentInstallScopeV2, AgentIntegrationIdV2, AgentNativeMarketplaceNameV2,
         AgentNativePluginCliCommandV2, AgentNativePluginExecutableV2, AgentNativePluginNameV2,
-        AgentNativePluginRegistrationTargetV2, AgentNativePluginSelectorV2, PluginVersionV2,
+        AgentNativePluginRegistrationTargetV2, AgentNativePluginSelectorV2, DomainStoreErrorV1,
+        OperationEventIdV1, OperationIdV1, PluginApplyJournalEventBodyV2,
+        PluginApplyJournalEventV2, PluginApplyJournalStore, PluginApplyOperationKindV2, PluginIdV2,
+        PluginNativeApplyAuthorityStore, PluginVersionV2,
     };
     #[cfg(feature = "provider-conformance-test-support")]
     use dure_app::{AgentNativePluginMarketplaceSourceV2, PluginResourcePathV2};
+    use dure_app_sqlite::SqliteDomainStore;
     #[cfg(feature = "provider-conformance-test-support")]
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::os::unix::fs::PermissionsExt;
@@ -1392,25 +1422,72 @@ mod tests {
         }
     }
 
-    fn target_leases_for_path(path: &Path) -> PluginNativeTargetLeases {
+    fn path_authority() -> PluginNativeTargetBindingAuthority {
+        PluginNativeTargetBindingAuthority::for_test([0x42; 32])
+    }
+
+    fn with_path_context<T>(
+        path: &Path,
+        run: impl FnOnce(&PluginNativeCliHostContext<'_>) -> T,
+    ) -> T {
         let key = PhysicalTargetKeyV2::new("profile").unwrap();
-        let targets = BTreeMap::from([(key.clone(), path.to_path_buf())]);
+        let targets = BTreeMap::from([(key, path.to_path_buf())]);
         let version = PluginVersionV2::new("1.0.0").unwrap();
         let executable = std::fs::canonicalize("/usr/bin/true").unwrap();
-        let context = PluginNativeCliHostContext {
+        run(&PluginNativeCliHostContext {
             executable: AgentNativePluginExecutableV2::Codex,
             executable_path: &executable,
             executable_version: &version,
             package_root: path,
             neutral_working_directory: path,
             physical_targets: &targets,
-        };
-        resolve_plugin_native_target_leases(
-            &[step(key)],
-            &context,
-            &PluginNativeTargetBindingAuthority::for_test([0x42; 32]),
+        })
+    }
+
+    fn target_leases_for_path(path: &Path) -> PluginNativeTargetLeases {
+        let key = PhysicalTargetKeyV2::new("profile").unwrap();
+        with_path_context(path, |context| {
+            resolve_plugin_native_target_leases(&[step(key)], context, &path_authority()).unwrap()
+        })
+    }
+
+    /// What observing `directory` on `volume` would store for `key`.
+    fn binding_on(
+        volume: VolumeIdentity,
+        key: &str,
+        path: &Path,
+        directory: &Path,
+    ) -> PluginNativePhysicalTargetBindingV2 {
+        binding_from_metadata(
+            &path_authority(),
+            &PhysicalTargetKeyV2::new(key).unwrap(),
+            PluginNativePhysicalTargetRoleV2::ProfileRoot,
+            path,
+            volume,
+            &std::fs::metadata(directory).unwrap(),
         )
         .unwrap()
+    }
+
+    fn started(
+        operation: &str,
+        binding: &PluginNativePhysicalTargetBindingV2,
+    ) -> PluginApplyJournalEventV2 {
+        PluginApplyJournalEventV2 {
+            event_id: OperationEventIdV1::new(format!("{operation}-started")).unwrap(),
+            operation_id: OperationIdV1::new(operation).unwrap(),
+            sequence: 1,
+            body: PluginApplyJournalEventBodyV2::Started {
+                idempotency_key: format!("{operation}-request"),
+                plugin_id: PluginIdV2::new("dure.beads").unwrap(),
+                plugin_version: PluginVersionV2::new("1.0.0").unwrap(),
+                compensation_for: None,
+                target_bindings: Some(vec![binding.clone()]),
+                operation_kind: PluginApplyOperationKindV2::Install,
+                steps: vec![step(binding.key.clone())],
+            },
+            recorded_at_ms: 1,
+        }
     }
 
     struct OwnedChild(Child);
@@ -1636,6 +1713,134 @@ mod tests {
             leases.validate(&context),
             Err(PluginNativeTargetBindingHostError::BindingChanged { .. })
                 | Err(PluginNativeTargetBindingHostError::TargetIdentityUnstable { .. })
+        ));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_stored_binding_outlives_the_device_number_but_not_the_directory_or_its_volume() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let profile = root.join("profile");
+        let replacement = root.join("replacement");
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::create_dir(&replacement).unwrap();
+        let volume = VolumeIdentity::of(&File::open(&profile).unwrap()).unwrap();
+        let VolumeIdentity::Filesystem(id) = volume else {
+            panic!("the test directory's filesystem reports no ID");
+        };
+        // No mounted volume has this device number.
+        let before = VolumeIdentity::new(Some(id), u64::MAX);
+        let other_volume = VolumeIdentity::new(Some(id ^ 1), u64::MAX);
+
+        tauri::async_runtime::block_on(async {
+            let store = SqliteDomainStore::open(temp.path().join("domain.sqlite"))
+                .await
+                .unwrap();
+            let interrupted = started(
+                "interrupted",
+                &binding_on(before, "profile", &profile, &profile),
+            );
+            store.append_plugin_apply_event(&interrupted).await.unwrap();
+
+            let observed = target_leases_for_path(&profile);
+            store
+                .validate_plugin_native_target_bindings(
+                    &interrupted.operation_id,
+                    observed.bindings(),
+                )
+                .await
+                .expect("the interrupted operation goes on");
+            store
+                .append_plugin_apply_event(&started("next", &observed.bindings()[0]))
+                .await
+                .expect("the next change is accepted");
+
+            for (operation, replaced) in [
+                (
+                    "other-directory",
+                    binding_on(volume, "profile", &profile, &replacement),
+                ),
+                (
+                    "other-volume",
+                    binding_on(other_volume, "profile", &profile, &profile),
+                ),
+            ] {
+                assert!(matches!(
+                    store
+                        .validate_plugin_native_target_bindings(
+                            &interrupted.operation_id,
+                            std::slice::from_ref(&replaced),
+                        )
+                        .await,
+                    Err(DomainStoreErrorV1::IdentityConflict { .. })
+                ));
+                assert!(matches!(
+                    store
+                        .append_plugin_apply_event(&started(operation, &replaced))
+                        .await,
+                    Err(DomainStoreErrorV1::IdentityConflict { .. })
+                ));
+            }
+            store.close().await;
+        });
+    }
+
+    #[test]
+    fn directories_with_one_inode_are_the_same_target_only_on_one_volume() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path();
+        let volume = VolumeIdentity::new(Some(7), 41);
+        let other_volume = VolumeIdentity::new(Some(8), 42);
+
+        tauri::async_runtime::block_on(async {
+            let store = SqliteDomainStore::open(temp.path().join("domain.sqlite"))
+                .await
+                .unwrap();
+            for (operation, binding) in [
+                (
+                    "first",
+                    binding_on(volume, "first", Path::new("/first"), directory),
+                ),
+                (
+                    "other-volume",
+                    binding_on(other_volume, "second", Path::new("/second"), directory),
+                ),
+            ] {
+                store
+                    .append_plugin_apply_event(&started(operation, &binding))
+                    .await
+                    .unwrap();
+            }
+            let alias = binding_on(volume, "alias", Path::new("/alias"), directory);
+            assert!(matches!(
+                store
+                    .append_plugin_apply_event(&started("alias", &alias))
+                    .await,
+                Err(DomainStoreErrorV1::IdentityConflict { .. })
+            ));
+            store.close().await;
+        });
+    }
+
+    #[test]
+    fn a_lease_compares_the_directory_it_holds_with_the_one_at_the_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().join("profile");
+        let other = temp.path().join("other");
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let mut leases = target_leases_for_path(&profile);
+        with_path_context(&profile, |context| leases.validate(context)).unwrap();
+
+        // A copy of the volume mounted over the path has an equal binding.
+        // Holding another directory stands in for it.
+        for target in leases.targets.values_mut() {
+            target.directory = File::open(&other).unwrap();
+        }
+        assert!(matches!(
+            with_path_context(&profile, |context| leases.validate(context)),
+            Err(PluginNativeTargetBindingHostError::BindingChanged { .. })
         ));
     }
 
@@ -2104,12 +2309,14 @@ mod tests {
         std::fs::create_dir(&target).unwrap();
         let canonical = std::fs::canonicalize(&target).unwrap();
         let metadata = std::fs::metadata(&canonical).unwrap();
+        let volume = VolumeIdentity::of(&File::open(&canonical).unwrap()).unwrap();
         let authority = PluginNativeTargetBindingAuthority::for_test([0x31; 32]);
         let first = binding_from_metadata(
             &authority,
             &PhysicalTargetKeyV2::new("first").unwrap(),
             PluginNativePhysicalTargetRoleV2::ProfileRoot,
             &canonical,
+            volume,
             &metadata,
         )
         .unwrap();
@@ -2118,6 +2325,7 @@ mod tests {
             &PhysicalTargetKeyV2::new("second").unwrap(),
             PluginNativePhysicalTargetRoleV2::WorkspaceRoot,
             &canonical,
+            volume,
             &metadata,
         )
         .unwrap();

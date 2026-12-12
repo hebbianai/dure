@@ -133,6 +133,7 @@ mod usage;
 mod usage_cache;
 mod usage_cache_runtime;
 mod usage_recent_runtime;
+mod volume_identity;
 mod working_directory;
 #[cfg(test)]
 mod windows_managed_provider_launch;
