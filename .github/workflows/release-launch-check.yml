@@ -2,14 +2,20 @@ name: Release launch check
 
 # Starts a macOS release's final app on every macOS version that hosted
 # runners offer for Apple silicon, from a fresh DMG install and as an update
-# from the release in the beta feed, and requires each to reach a running app
+# from an earlier release, and requires each start to reach a running app
 # (scripts/qa/macos-release-launch-check.sh). An app whose provisioning profile
 # the system refuses is stopped at launch and can't update itself (#1441).
-# The Release workflow calls it before its draft. A maintainer can dispatch it
-# for a published release to rehearse the check on its own.
+#
+# - An entitled release calls it, and its draft waits for it.
+# - An unentitled release starts it as a run of its own that nothing waits for,
+#   so it only reports.
+# - A maintainer can dispatch it for a published release to rehearse it.
+#
+# A runner's green counts only if that Mac stops an app whose restricted
+# entitlements no profile authorizes, so every job proves that first.
 #
 # Hosted runners offer macOS 15 and 26 for Apple silicon. macOS 11 to 14, and
-# versions newer than 26, are accepted by the operator on a Mac that has them.
+# versions newer than 26, are started by hand on a Mac that has them.
 on:
   workflow_call:
     inputs:
@@ -17,16 +23,26 @@ on:
         description: This run's artifact holding Dure_*.dmg and Dure.app.tar.gz
         required: true
         type: string
-      report_only:
-        description: Report a failure without failing the run, for a release the check does not gate
+      previous_tag:
+        description: Release to update from (vX.Y.Z); the one the beta feed offers when empty
         required: false
-        default: false
-        type: boolean
+        default: ""
+        type: string
   workflow_dispatch:
     inputs:
       tag:
-        description: Published release whose macOS files to start (vX.Y.Z)
+        description: Release whose macOS files to start (vX.Y.Z)
         required: true
+        type: string
+      release_run:
+        description: Release run whose release-assets-<tag> artifact to start; the published release's files when empty
+        required: false
+        default: ""
+        type: string
+      previous_tag:
+        description: Release to update from (vX.Y.Z); the one the beta feed offers when empty
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -34,7 +50,7 @@ permissions:
 
 jobs:
   # A dispatch from another branch waits here while main and release runs need
-  # hosted macOS first (#836); the release's own call never waits.
+  # hosted macOS first (#836); a release's own call or dispatch never waits.
   macos-turn:
     name: Hosted macOS turn
     permissions:
@@ -51,7 +67,6 @@ jobs:
         os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
-    continue-on-error: ${{ inputs.report_only == true }}
     permissions:
       actions: read
       contents: read
@@ -60,50 +75,69 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.assets_artifact != ''
         with:
           name: ${{ inputs.assets_artifact }}
           path: ${{ runner.temp }}/assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.assets_artifact == '' && inputs.release_run != ''
+        with:
+          name: release-assets-${{ inputs.tag }}
+          run-id: ${{ inputs.release_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/assets
       - name: Download the published release's macOS files
-        if: inputs.assets_artifact == ''
+        if: inputs.assets_artifact == '' && inputs.release_run == ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/assets" --pattern 'Dure_*.dmg' --pattern 'Dure.app.tar.gz'
-      # The release people have now is the one the beta feed offers, read
-      # from the endpoint the app itself asks.
-      - name: Find the release people have now
+      - name: Require that this Mac stops an app no profile vouches for
+        # bash -eo pipefail: the step ends with the check's own status, not tee's.
+        shell: bash
+        run: node scripts/require-macos-launch-enforcement.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+      # Without a named release, the one people have now: what the beta feed
+      # offers, read from the endpoint the app itself asks.
+      - name: Find the release to update from
         id: previous
+        shell: bash
+        env:
+          PREVIOUS_TAG: ${{ inputs.previous_tag }}
         run: |
-          feed=$(node -p 'require("./src-tauri/tauri.beta.conf.json").plugins.updater.endpoints[0]')
-          url=$(curl -fsSL --retry 3 "$feed" | node -e 'let s="";process.stdin.on("data",(c)=>s+=c).on("end",()=>console.log(JSON.parse(s).platforms["darwin-aarch64"].url))')
+          if [ -n "$PREVIOUS_TAG" ]; then
+            url="https://github.com/hebbianai/dure/releases/download/$PREVIOUS_TAG/Dure.app.tar.gz"
+          else
+            feed=$(node -p 'require("./src-tauri/tauri.beta.conf.json").plugins.updater.endpoints[0]')
+            url=$(curl -fsSL --retry 3 "$feed" | node -e 'let s="";process.stdin.on("data",(c)=>s+=c).on("end",()=>console.log(JSON.parse(s).platforms["darwin-aarch64"].url))')
+          fi
           case "$url" in
-            https://github.com/hebbianai/dure/releases/download/*/Dure.app.tar.gz) ;;
-            *) echo "unexpected archive URL in the beta feed: $url" >&2; exit 1 ;;
+            https://github.com/hebbianai/dure/releases/download/v*/Dure.app.tar.gz) ;;
+            *) echo "unexpected archive URL: $url" >&2; exit 1 ;;
           esac
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Updates from $url" >> "$GITHUB_STEP_SUMMARY"
       - name: Start the app from the DMG and as an update
+        # bash -eo pipefail: the step ends with the launch's own status, not tee's.
+        shell: bash
         env:
           DURE_MACOS_SMOKE_EVIDENCE: ${{ runner.temp }}/launch-evidence
           PREVIOUS: ${{ steps.previous.outputs.url }}
         run: |
-          # Without pipefail the step would end with tee's status and pass a
-          # failed launch.
-          set -o pipefail
           sh scripts/qa/macos-release-launch-check.sh "$RUNNER_TEMP/assets" "$PREVIOUS" 2>&1 | tee "$RUNNER_TEMP/launch.log"
           tail -n 1 "$RUNNER_TEMP/launch.log" >> "$GITHUB_STEP_SUMMARY"
       - name: Report a failed launch
         if: failure()
+        shell: bash
         env:
-          REPORT_ONLY: ${{ inputs.report_only == true }}
+          OS: ${{ matrix.os }}
         run: |
-          if [ "$REPORT_ONLY" = true ]; then
-            echo "::warning::The app did not start on ${{ matrix.os }}; this release is not held for it. See the job log and launch-evidence-${{ matrix.os }}."
-          fi
           {
-            echo "The app did not start on ${{ matrix.os }}: see launch-evidence-${{ matrix.os }}. Last lines:"
+            echo "The launch check failed on $OS. Last lines (all of it in launch-evidence-$OS):"
             echo '```'
             tail -n 15 "$RUNNER_TEMP/launch.log" 2>/dev/null || true
             echo '```'

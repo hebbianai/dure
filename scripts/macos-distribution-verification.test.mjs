@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { verifyMacosDistribution, verifyReleaseEntitlements } from "./lib/macos-distribution-verification.mjs";
+import { verifyDistributedCopies, verifyMacosDistribution, verifyReleaseEntitlements } from "./lib/macos-distribution-verification.mjs";
 
 const identity = "Developer ID Application: Fixture (TEAM123456)";
 let root;
@@ -189,5 +189,63 @@ describe("the keychain entitlement in the bundle (#1441)", () => {
 		);
 		embed("checked profile bytes");
 		expect(() => verifyReleaseEntitlements(bundle, null, reading({}))).toThrow("macos_distribution_profile_unexpected");
+	});
+});
+
+describe("the copies people receive (#1441)", () => {
+	const distributed = () => ({
+		...assets,
+		app: path.join(root, "bundle", "Dure.app"),
+		tarball: path.join(root, "bundle", "Dure.app.tar.gz"),
+	});
+	// Stand-ins for tar and hdiutil lay out the unpacked and mounted apps.
+	const laidOut = (calls, fail) => (stage, command, args) => {
+		calls.push([stage, command, args]);
+		if (stage === "archive_unpack") fs.mkdirSync(path.join(args[3], "Contents/Resources"), { recursive: true });
+		if (stage === "dmg_attach") fs.mkdirSync(path.join(args[5], "Dure.app/Contents/Resources"), { recursive: true });
+		if (stage === "dmg_detach") fs.rmSync(path.join(args[1], "Dure.app"), { recursive: true });
+		if (fail?.(stage, args)) throw new Error(`${stage}: refused`);
+		return hardened;
+	};
+
+	test("the app unpacked from the archive as the updater does, and the DMG's app, each pass Apple's acceptance", () => {
+		const calls = [];
+		verifyDistributedCopies(distributed(), identity, laidOut(calls));
+		const [unpack] = calls;
+		expect(unpack.slice(1, 2)).toEqual(["tar"]);
+		expect(unpack[2]).toEqual(["-xzf", distributed().tarball, "-C", unpack[2][3], "--strip-components", "1"]);
+		expect(path.basename(unpack[2][3])).toBe("Dure.app");
+		const attach = calls.find(([stage]) => stage === "dmg_attach");
+		expect(attach[2]).toEqual(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", attach[2][5], assets.dmg]);
+		expect(calls.at(-1).slice(0, 2)).toEqual(["dmg_detach", "hdiutil"]);
+		const acceptedOn = (copy) => calls.filter(([, , args]) => args.at(-1) === copy).map(([stage]) => stage);
+		for (const copy of [unpack[2][3], path.join(attach[2][5], "Dure.app")])
+			expect(acceptedOn(copy)).toEqual(["app_signature", "app_identity", "app_ticket", "app_gatekeeper"]);
+		// Nothing is left behind once the volume is detached.
+		expect(fs.existsSync(path.dirname(path.dirname(unpack[2][3])))).toBe(false);
+	});
+
+	test("a volume that won't detach is left alone, with what it holds", () => {
+		const calls = [];
+		const stuck = laidOut(calls, (stage) => stage === "dmg_detach");
+		verifyDistributedCopies(distributed(), identity, (stage, command, args) => {
+			if (stage === "dmg_detach") {
+				calls.push([stage, command, args]);
+				throw new Error("busy");
+			}
+			return stuck(stage, command, args);
+		});
+		const mount = calls.find(([stage]) => stage === "dmg_attach")[2][5];
+		expect(fs.existsSync(path.join(mount, "Dure.app"))).toBe(true);
+		fs.rmSync(path.dirname(mount), { recursive: true });
+	});
+
+	test("a copy that fails acceptance names which copy", () => {
+		expect(() =>
+			verifyDistributedCopies(distributed(), identity, laidOut([], (stage, args) => stage === "app_gatekeeper" && args.at(-1).includes("/updated/"))),
+		).toThrow("macos_distribution_archive_copy_refused: app_gatekeeper: refused");
+		expect(() =>
+			verifyDistributedCopies(distributed(), identity, laidOut([], (stage, args) => stage === "app_ticket" && args.at(-1).includes("/mount/"))),
+		).toThrow("macos_distribution_dmg_copy_refused: app_ticket: refused");
 	});
 });

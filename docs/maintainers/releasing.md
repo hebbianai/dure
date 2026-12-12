@@ -161,8 +161,9 @@ A release with the profile does this in its `build` job:
   certificate, or has less than 365 days left. It then signs a throwaway bundle
   of `scripts/native/keychain-access-probe.c` with the same profile,
   entitlements and identity. The bundle must start and get its access group, and
-  must be refused a group it doesn't hold. An ad-hoc copy must be refused too.
-  The probe only looks up an item that never exists.
+  must be refused a group it doesn't hold. The same bundle without the profile
+  must be stopped at launch, and an ad-hoc copy must be refused the group. The
+  probe only looks up an item that never exists.
 - Tauri signs every target with one entitlements file. The Hmux sidecars it
   would reach are copied out of the bundle, where no profile vouches for them,
   and the system would stop them. So Tauri builds and signs without
@@ -172,7 +173,9 @@ A release with the profile does this in its `build` job:
   final app, binding the version Tauri bound.
 - `validate-release-assets.mjs` requires the entitlements on the main
   executable only, beside the checked profile. A release without the profile
-  must carry neither.
+  must carry neither. Every release's app also passes codesign, its stapled
+  ticket and Gatekeeper twice more: unpacked from the updater archive the way
+  the updater does it, and as the DMG holds it.
 
 **Going back.** To release without the entitlement again, for example after a
 launch problem shows up once published, set the repository variable
@@ -393,19 +396,27 @@ and then deletes the downloaded copies (`original/`, `downloaded/` and
 `anonymous/`, about 1 GB). The selection record and receipt stay. A command that
 fails keeps every downloaded copy for reconciliation.
 
-The run's `launch` jobs ([release launch check](../../.github/workflows/release-launch-check.yml))
-start the final app on macOS 15 and 26, the versions hosted runners offer for
-Apple silicon. Each starts it once from a fresh DMG install, and once as an
-update from the release the beta feed offers: that release starts first, then
-its bundle is swapped for this one the way the updater does it. A fresh install
-must reach a window, install its packaged CLI and start its backend. The updated
-app finds the earlier release's CLI and backend, so it must reach its own window
-and stay up. For a
-release signed with the keychain entitlement, the draft waits for these jobs.
-Without the entitlement they only report. To rehearse the check on a published
-release, dispatch it with `-f tag=vX.Y.Z`. No runner offers macOS 11 to 14 or
-versions newer than 26: start the app on a Mac with those versions as part of
-the acceptance below, at least the newest one.
+The [release launch check](../../.github/workflows/release-launch-check.yml)
+starts the final app on macOS 15 and 26, the versions hosted runners offer for
+Apple silicon. Each job first requires its Mac to stop an ad-hoc app that claims
+the keychain entitlement without a profile, and logs System Integrity Protection.
+A Mac that starts such an app proves nothing about a profile. Then it starts the
+app once from a fresh DMG install, and once as an update from the release the
+beta feed offers: that release starts first, then its bundle is swapped for this
+one the way the updater does it. Each start must reach a window, install the CLI
+build the bundle carries, run its backend from that build, and stay up.
+- For a release signed with the keychain entitlement, the run's `launch` jobs
+  hold the draft until they pass.
+- Without the entitlement, `launch-report` starts the check as a separate run of
+  the workflow. Nothing waits for that run, so it neither holds the draft nor an
+  urgent release back to an unentitled build.
+- To rehearse it, dispatch the workflow with `-f tag=vX.Y.Z`. Add
+  `-f previous_tag=vA.B.C` to update from an older release.
+
+No runner offers macOS 11 to 14 or versions newer than 26. Start the app on a Mac
+with those versions as part of the acceptance below. Before the first release
+signed with the keychain entitlement is published, its signed build must have
+started by hand on at least one macOS from 11 to 14.
 
 Before publishing, inspect the unchanged signed DMG and mode-preserved archive:
 download them into a separate disposable directory, check them against the

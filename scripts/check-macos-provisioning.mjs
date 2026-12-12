@@ -4,8 +4,9 @@
 // profile that could ship an app the system won't start (#1441). The profile
 // must authorize src-tauri/macos-release.entitlements (from the working
 // directory, the release's source) for this team and signing certificate with
-// a year left, and a throwaway bundle signed the same way must get its access
-// group on this runner.
+// a year left. On this runner, a throwaway bundle signed the same way must get
+// its access group, and the same bundle without the profile must be stopped at
+// launch: a runner that starts it would vouch for nothing.
 //
 //   check-macos-provisioning.mjs
 //   check-macos-provisioning.mjs --switch-only
@@ -21,19 +22,19 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { proveKeychainGroup } from "./lib/macos-keychain-probe.mjs";
+import { releaseCases, runProbeCases } from "./lib/macos-keychain-probe.mjs";
 import {
 	keychainGroup,
 	provisioningProblems,
 	provisioningRefusal,
 	readEntitlements,
 	readProvisioningProfile,
+	RELEASE_BUNDLE_IDENTIFIER,
+	RELEASE_ENTITLEMENTS,
 	releaseEntitlementMode,
 } from "./lib/macos-provisioning.mjs";
 import { developerIdTeam } from "./lib/macos-signing-readiness.mjs";
 
-const BUNDLE_IDENTIFIER = "io.hebbian.ade";
-const ENTITLEMENTS = "src-tauri/macos-release.entitlements";
 
 /** The SHA-1 of the codesigning identity named `identity`, as the keychain
  * lists it. */
@@ -75,7 +76,7 @@ function main(args) {
 	const identity = process.env.APPLE_SIGNING_IDENTITY;
 	const team = developerIdTeam(identity);
 	if (!team) throw new Error("macos_distribution_developer_id_required");
-	const entitlementsPath = path.resolve(ENTITLEMENTS);
+	const entitlementsPath = path.resolve(RELEASE_ENTITLEMENTS);
 	const entitlements = readEntitlements(entitlementsPath);
 	const temp = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "dure-provisioning-"));
 	const profilePath = path.join(temp, "embedded.provisionprofile");
@@ -86,7 +87,7 @@ function main(args) {
 	} catch {
 		throw new Error(provisioningRefusal(["it is not a provisioning profile Apple signed: security cms could not read it"]));
 	}
-	const request = { profile, team, bundleIdentifier: BUNDLE_IDENTIFIER, entitlements, now: new Date() };
+	const request = { profile, team, bundleIdentifier: RELEASE_BUNDLE_IDENTIFIER, entitlements, now: new Date() };
 	const problems = provisioningProblems(request);
 	if (problems.length === 0) {
 		problems.push(...provisioningProblems({ ...request, certificate: identityCertificate(identity) }));
@@ -94,20 +95,19 @@ function main(args) {
 	if (problems.length === 0) {
 		const workDir = path.join(temp, "probe");
 		problems.push(
-			...proveKeychainGroup({
+			...runProbeCases(releaseCases(keychainGroup(entitlements)), {
 				workDir,
-				bundleIdentifier: BUNDLE_IDENTIFIER,
+				bundleIdentifier: RELEASE_BUNDLE_IDENTIFIER,
 				identity,
 				profilePath,
 				entitlementsPath,
-				group: keychainGroup(entitlements),
 			}),
 		);
 		fs.rmSync(workDir, { recursive: true, force: true });
 	}
 	if (problems.length > 0) throw new Error(provisioningRefusal(problems));
 	console.log(
-		`The profile authorizes ${Object.keys(entitlements).join(", ")} for ${team}.${BUNDLE_IDENTIFIER} until ${profile.expiration.toISOString().slice(0, 10)}, and the access group answered on this runner.`,
+		`The profile authorizes ${Object.keys(entitlements).join(", ")} for ${team}.${RELEASE_BUNDLE_IDENTIFIER} until ${profile.expiration.toISOString().slice(0, 10)}, and the access group answered on this runner.`,
 	);
 	console.log(mode.summary);
 	append("GITHUB_STEP_SUMMARY", mode.summary);

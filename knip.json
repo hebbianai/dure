@@ -28,6 +28,7 @@
 				"@bufbuild/protoc-gen-es"
 			],
 			"ignoreBinaries": [
+				"csrutil",
 				"ditto",
 				"hdiutil",
 				"osacompile",

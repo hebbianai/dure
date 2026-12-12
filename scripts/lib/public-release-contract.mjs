@@ -39,6 +39,7 @@ export const RELEASE_RUN_JOBS = Object.freeze([
   "version",
   "build",
   LINUX_SIGNING_JOB,
+  "launch-report",
   "release-host",
   "draft",
   "queue-wait",

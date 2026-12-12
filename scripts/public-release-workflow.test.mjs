@@ -946,48 +946,70 @@ test("an entitled build's draft waits for its app to start; an unentitled one on
   expect(launch).toMatchObject({
     needs: ["version", "build"],
     uses: "./.github/workflows/release-launch-check.yml",
-    with: {
-      assets_artifact: "release-assets-${{ needs.version.outputs.tag }}",
-      report_only: "${{ needs.build.outputs.entitled != 'true' }}",
-    },
+    with: { assets_artifact: "release-assets-${{ needs.version.outputs.tag }}" },
     permissions: { actions: "read", contents: "read" },
   });
   expect(JSON.stringify(launch)).not.toContain("secrets");
+  const report = workflow.jobs["launch-report"];
+  expect(report.needs).toEqual(["version", "build"]);
+  expect(report.permissions).toEqual({ actions: "write", contents: "read" });
+  expect(report.steps.map((step) => step.run.split("\n")[0])).toEqual([
+    'gh workflow run release-launch-check.yml --repo hebbianai/dure --ref main -f tag="$TAG" -f release_run="$GITHUB_RUN_ID"',
+  ]);
+  expect(report.steps[0].env).toEqual({ GH_TOKEN: "${{ github.token }}", TAG: "${{ needs.version.outputs.tag }}" });
+  // Exactly one of them runs for a built release; nothing waits for the report.
+  const runs = (job, entitled, built = "success") =>
+    evaluateIf(job.if, { version: { result: "success" }, build: { result: built, outputs: { entitled } } });
+  expect([runs(launch, "true"), runs(report, "true")]).toEqual([true, false]);
+  expect([runs(launch, "false"), runs(report, "false")]).toEqual([false, true]);
+  expect([runs(launch, "true", "failure"), runs(report, "false", "failure")]).toEqual([false, false]);
+  for (const job of Object.values(workflow.jobs))
+    if (job !== workflow.jobs["queue-wait"]) expect([job.needs ?? []].flat()).not.toContain("launch-report");
+
   const draft = workflow.jobs.draft;
   const ok = { result: "success" }, skipped = { result: "skipped" };
   const needs = (entitled, launched) => ({
     source: ok, version: ok, build: { ...ok, outputs: { entitled } }, launch: { result: launched },
     "linux-packages": skipped, "linux-sign": skipped,
   });
-  for (const launched of ["failure", "cancelled", "skipped"]) {
+  for (const launched of ["failure", "cancelled", "skipped"])
     expect(evaluateIf(draft.if, needs("true", launched)), launched).toBe(false);
-    expect(evaluateIf(draft.if, needs("false", launched)), launched).toBe(true);
-  }
   expect(evaluateIf(draft.if, needs("true", "success"))).toBe(true);
+  expect(evaluateIf(draft.if, needs("false", "skipped"))).toBe(true);
+});
 
+test("the launch check counts only on a Mac that stops what no profile vouches for, and fails when a launch fails (#1441)", () => {
   const check = YAML.parse(fs.readFileSync(".github/workflows/release-launch-check.yml", "utf8"));
+  expect(Object.keys(check.on).sort()).toEqual(["workflow_call", "workflow_dispatch"]);
   const job = check.jobs.launch;
   expect(job.strategy.matrix.os).toEqual(["macos-15", "macos-26"]);
   expect(job.strategy["fail-fast"]).toBe(false);
-  // A report-only run never fails the release run that publishing requires.
-  expect(job["continue-on-error"]).toBe("${{ inputs.report_only == true }}");
-  // An unset shell is `bash -e` without pipefail: a piped launch must keep
-  // its own status, or a failed launch passes.
-  const start = job.steps.find((step) => step.name === "Start the app from the DMG and as an update");
-  expect(start.shell).toBeUndefined();
-  expect(start.run.indexOf("set -o pipefail")).toBeGreaterThanOrEqual(0);
-  expect(start.run.indexOf("set -o pipefail")).toBeLessThan(start.run.indexOf("| tee"));
-  const failing = start.run.replace("sh scripts/qa/macos-release-launch-check.sh", "sh -c 'echo launch failed >&2; exit 1'");
+  expect(job["continue-on-error"]).toBeUndefined();
+  expect(JSON.stringify(check)).not.toContain("secrets.");
+  for (const step of job.steps) if (step.uses) expect(step.uses).toMatch(/@[0-9a-f]{40}$/);
+  const index = (name) => job.steps.findIndex((step) => step.name === name);
+  const enforcement = job.steps[index("Require that this Mac stops an app no profile vouches for")];
+  const start = job.steps[index("Start the app from the DMG and as an update")];
+  expect(enforcement.run).toMatch(/^node scripts\/require-macos-launch-enforcement\.mjs /);
+  expect(index("Require that this Mac stops an app no profile vouches for")).toBeLessThan(
+    index("Start the app from the DMG and as an update"),
+  );
+  // GitHub runs an unset shell as `bash -e`, without pipefail; `shell: bash`
+  // is `bash --noprofile --norc -eo pipefail`. Every piped step names it.
+  for (const step of job.steps) if (/\|\s*tee\b/.test(step.run ?? "")) expect(step.shell, step.name).toBe("bash");
+  const asGitHubRuns = (run, env) =>
+    spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], { env: { PATH: "/usr/bin:/bin", ...env } });
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dure-launch-step-"));
   try {
-    const result = spawnSync("bash", ["-e", "-c", failing], {
-      env: { PATH: "/usr/bin:/bin", RUNNER_TEMP: temp, GITHUB_STEP_SUMMARY: path.join(temp, "summary") },
-    });
-    expect(result.status).toBe(1);
-    expect(fs.readFileSync(path.join(temp, "launch.log"), "utf8")).toContain("launch failed");
+    const env = { RUNNER_TEMP: temp, GITHUB_STEP_SUMMARY: path.join(temp, "summary") };
+    const failing = "sh -c 'echo the app exited before its window >&2; exit 1'";
+    const launched = asGitHubRuns(start.run.replace("sh scripts/qa/macos-release-launch-check.sh", failing), env);
+    expect(launched.status).toBe(1);
+    expect(fs.readFileSync(path.join(temp, "launch.log"), "utf8")).toContain("the app exited before its window");
+    expect(asGitHubRuns(enforcement.run.replace("node scripts/require-macos-launch-enforcement.mjs", failing), env).status).toBe(1);
+    // The same text under an unset shell would have passed.
+    expect(spawnSync("bash", ["-e", "-c", start.run.replace("sh scripts/qa/macos-release-launch-check.sh", failing)], { env: { PATH: "/usr/bin:/bin", ...env } }).status).toBe(0);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
-  expect(JSON.stringify(check)).not.toContain("secrets.");
-  for (const step of job.steps) if (step.uses) expect(step.uses).toMatch(/@[0-9a-f]{40}$/);
 });

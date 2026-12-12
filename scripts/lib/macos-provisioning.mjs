@@ -4,6 +4,11 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
+/** The release's identifier, and its entitlements file relative to a
+ * checkout of the release's source. */
+export const RELEASE_BUNDLE_IDENTIFIER = "io.hebbian.ade";
+export const RELEASE_ENTITLEMENTS = "src-tauri/macos-release.entitlements";
+
 /** Days a profile must still be valid when a release is built. Apple means
  * Developer ID profiles to be ignored once they expire, but an app whose
  * profile the system refuses can't start, and so can't update itself. */

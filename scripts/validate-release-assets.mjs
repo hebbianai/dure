@@ -2,7 +2,11 @@
 import fs from "node:fs";
 import { parseArgs } from "node:util";
 import { inspectReleaseBundle } from "./lib/release-bundle-contract.mjs";
-import { verifyMacosDistribution, verifyReleaseEntitlements } from "./lib/macos-distribution-verification.mjs";
+import {
+  verifyDistributedCopies,
+  verifyMacosDistribution,
+  verifyReleaseEntitlements,
+} from "./lib/macos-distribution-verification.mjs";
 import { readEntitlements } from "./lib/macos-provisioning.mjs";
 
 const usage =
@@ -29,6 +33,7 @@ if (!bundleRoot || !githubOutput || Boolean(entitlements) !== Boolean(profile)) 
 try {
   const assets = inspectReleaseBundle(bundleRoot);
   verifyMacosDistribution(assets, process.env.APPLE_SIGNING_IDENTITY);
+  verifyDistributedCopies(assets, process.env.APPLE_SIGNING_IDENTITY);
   verifyReleaseEntitlements(
     assets,
     profile ? { entitlements: readEntitlements(entitlements), profilePath: profile } : null,

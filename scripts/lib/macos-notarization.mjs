@@ -9,6 +9,11 @@ import path from "node:path";
 const API = ["APPLE_API_ISSUER", "APPLE_API_KEY", "APPLE_API_KEY_PATH"];
 const APPLE_ID = ["APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID"];
 
+/** `env` without either notarization route, for commands that don't notarize. */
+export function withoutNotarization(env) {
+	return Object.fromEntries(Object.entries(env).filter(([name]) => !API.includes(name) && !APPLE_ID.includes(name)));
+}
+
 /** notarytool's credential arguments for the route the release step uses:
  * the API key when its path is set, the Apple ID otherwise. Never printed. */
 export function notarytoolCredentials(env) {

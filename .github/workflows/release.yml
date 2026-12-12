@@ -705,18 +705,36 @@ jobs:
   # The final app starts on every macOS version hosted runners offer, from a
   # fresh DMG install and as an update from the release people have now. An
   # app whose provisioning profile the system refuses is stopped at launch and
-  # can't update itself, so an entitled build's draft waits for this check to
-  # pass; for an unentitled build it only reports (#1441).
+  # can't update itself, so an entitled build's draft waits for this (#1441).
   launch:
     needs: [version, build]
-    if: always() && !cancelled() && needs.build.result == 'success'
+    if: always() && !cancelled() && needs.build.result == 'success' && needs.build.outputs.entitled == 'true'
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/release-launch-check.yml
     with:
       assets_artifact: release-assets-${{ needs.version.outputs.tag }}
-      report_only: ${{ needs.build.outputs.entitled != 'true' }}
+
+  # An unentitled build only reports its launch check: it starts as a run of
+  # its own, which nothing here waits for, so neither the draft nor an urgent
+  # release back to an unentitled build is held up by it (#1441).
+  launch-report:
+    needs: [version, build]
+    if: always() && !cancelled() && needs.build.result == 'success' && needs.build.outputs.entitled != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Start the launch check as a report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          gh workflow run release-launch-check.yml --repo hebbianai/dure --ref main -f tag="$TAG" -f release_run="$GITHUB_RUN_ID"
+          echo "The launch check of $TAG runs on its own and holds nothing up: see the Release launch check workflow." >> "$GITHUB_STEP_SUMMARY"
 
   # With Linux switched on, the draft waits for both platforms and carries one
   # latest.json for all of them; with it off, both Linux jobs are skipped and
@@ -781,7 +799,7 @@ jobs:
   # every step is bounded below the job timeout and cannot fail the job. Its
   # own wait for a Linux runner can delay the run's completion by that long.
   queue-wait:
-    needs: [source, candidate, verification, host-preflight, version, build, launch, linux-packages, linux-sign, release-host, draft]
+    needs: [source, candidate, verification, host-preflight, version, build, launch, launch-report, linux-packages, linux-sign, release-host, draft]
     if: always() && github.repository == 'hebbianai/dure'
     continue-on-error: true
     runs-on: ubuntu-24.04
