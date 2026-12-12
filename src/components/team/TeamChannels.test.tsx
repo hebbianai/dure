@@ -692,6 +692,58 @@ describe("changes not sent yet", () => {
 		expect(given.tryAgain).toHaveBeenCalledWith("c", "x");
 	});
 
+	it("moves a post the host didn't answer out of the composer, so Enter never sends it twice", async () => {
+		const viewer = snapshot();
+		const post = vi.fn(async () => ({ taken: false as const, notice: { reason: "not_sent" } }));
+		const given = { ...actions(), post };
+		const shown = (kept: readonly { change: "post"; message: string; body: string }[]) => (
+			<TeamChannelsProvider
+				source={{ snapshot: { ...viewer, unsent: new Map([["c", kept]]) }, actions: given }}
+			>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(shown([]));
+		const composer = () => screen.getByRole("textbox") as HTMLTextAreaElement;
+		const enter = () =>
+			act(async () => {
+				fireEvent.keyDown(composer(), { key: "Enter" });
+			});
+		fireEvent.change(composer(), { target: { value: "is anyone there?" } });
+		await enter();
+		expect(post).toHaveBeenCalledTimes(1);
+		expect(composer().value).toBe("");
+		expect(screen.getByText(t("team.notice.notSent"))).toBeTruthy();
+		// This device's list of what it keeps comes after the answer.
+		rerender(shown([{ change: "post", message: "p-1", body: "is anyone there?" }]));
+		expect(screen.getByText("is anyone there?")).toBeTruthy();
+		expect(screen.getByText(t("team.notice.notSent"))).toBeTruthy();
+		await enter();
+		expect(post).toHaveBeenCalledTimes(1);
+
+		// Sent again and answered, nothing says it isn't sent.
+		rerender(shown([]));
+		expect(screen.queryByText(t("team.notice.notSent"))).toBeNull();
+	});
+
+	it("keeps in the composer what the host refused, or this device did not keep", async () => {
+		for (const reason of ["too_many_unsent", "denied", "unavailable"]) {
+			const post = vi.fn(async () => ({ taken: false as const, notice: { reason } }));
+			render(
+				<TeamChannelsProvider source={{ snapshot: snapshot(), actions: { ...actions(), post } }}>
+					<TeamChannelsMain />
+				</TeamChannelsProvider>,
+			);
+			const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+			fireEvent.change(composer, { target: { value: "hello" } });
+			await act(async () => {
+				fireEvent.keyDown(composer, { key: "Enter" });
+			});
+			expect(composer.value, reason).toBe("hello");
+			cleanup();
+		}
+	});
+
 	it("shows a post not sent yet above the composer with its words, never a way to discard it", async () => {
 		const given = withUnsent();
 		expect(screen.getByText("is anyone there?")).toBeTruthy();

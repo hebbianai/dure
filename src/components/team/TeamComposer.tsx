@@ -2,7 +2,7 @@ import { AtSign, Paperclip } from "lucide-react";
 import { TeamUnsentPosts } from "@/components/team/TeamUnsent";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
@@ -33,6 +33,9 @@ import {
 } from "@/lib/team/teamModel";
 import { draftWarnings, settle } from "@/lib/team/teamNotices";
 
+/** A post this device keeps until the host answers it. */
+const NOT_SENT = "not_sent";
+
 /** The composer of a conversation or a thread, on the floating glass box
  * every Dure chat shares. `@` lists the conversation's people and agents
  * and records the one picked, by id (design 9.2). Files ride as chips.
@@ -62,6 +65,13 @@ export function TeamComposer({
 	const keptPosts = (snapshot.unsent?.get(conversation) ?? []).filter(
 		(kept) => kept.change === "post" && kept.thread === threadRoot,
 	);
+	// "Not sent yet" is about those: once the last is out, it is over.
+	const waiting = useRef(0);
+	useEffect(() => {
+		if (waiting.current > 0 && keptPosts.length === 0)
+			setNotice((shown) => (shown?.reason === NOT_SENT ? undefined : shown));
+		waiting.current = keptPosts.length;
+	}, [keptPosts.length]);
 	const [sending, setSending] = useState(false);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -112,8 +122,10 @@ export function TeamComposer({
 		setSending(false);
 		setNotice(outcome.notice);
 		// A refused post keeps its draft; one that went out, limited or not,
-		// clears it.
-		if (outcome.taken) {
+		// clears it. So does one the host did not answer: this device keeps it,
+		// and shows it above to send again. Left here, Enter would send the same
+		// words as another message.
+		if (outcome.taken || outcome.notice.reason === NOT_SENT) {
 			setDraft("");
 			setChosen([]);
 			setFiles([]);
