@@ -12,8 +12,9 @@
 //! configuration leads elsewhere since, a Host that logs in with a password,
 //! or as another user, is refused until the person has seen the new address
 //! and saved it. One that logs in with an agent or a key may go to another
-//! address of the same machine. Only known_hosts can tell that, so the caller
-//! that reads it decides ([`Destination::is_where_saved`]).
+//! address of the same machine. That is the machine whose key was presented
+//! where the Host was saved ([`Place::presented`]). Before one was, only
+//! known_hosts can tell, so the caller that reads it chooses the pins.
 //!
 //! When the route goes through a proxy, the proxy OpenSSH itself would start
 //! is started here, with its standard input and output on one end of a socket
@@ -33,6 +34,7 @@
 //! A proxied one is refused rather than dialled directly.
 
 mod known_host;
+mod presented;
 mod process;
 #[cfg(unix)]
 mod proxy;
@@ -46,6 +48,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub use known_host::{ConnectCommand, KnownHost};
+pub use presented::Place;
 #[cfg(unix)]
 use proxy::PendingProxy;
 #[cfg(unix)]
@@ -62,8 +65,13 @@ pub enum SshRoute {
     /// Dial the endpoint's address.
     #[default]
     Direct,
-    /// Go where OpenSSH sends this config alias, the way it sends it.
-    ConfigAlias { alias: String, openssh: OpenSsh },
+    /// Go where OpenSSH sends this config alias, the way it sends it, for a
+    /// Host saved with the known_hosts name `known_as`.
+    ConfigAlias {
+        alias: String,
+        known_as: Option<String>,
+        openssh: OpenSsh,
+    },
 }
 
 impl SshRoute {
@@ -71,21 +79,37 @@ impl SshRoute {
     /// alias when it follows one.
     pub fn for_config_alias(
         alias: Option<&str>,
+        known_as: Option<&str>,
         openssh: &OpenSsh,
     ) -> Result<Self, SshTransportError> {
         match alias {
             None => Ok(Self::Direct),
-            Some(alias) => Self::config_alias(alias, openssh.clone()),
+            Some(alias) => Self::config_alias(alias, known_as, openssh.clone()),
         }
     }
 
-    /// The route `openssh` resolves for `alias`.
-    pub fn config_alias(alias: &str, openssh: OpenSsh) -> Result<Self, SshTransportError> {
+    /// The route `openssh` resolves for `alias`, for a Host saved with the
+    /// known_hosts name `known_as`.
+    pub fn config_alias(
+        alias: &str,
+        known_as: Option<&str>,
+        openssh: OpenSsh,
+    ) -> Result<Self, SshTransportError> {
         validate_alias(alias).map_err(|detail| route_error(alias, detail))?;
         Ok(Self::ConfigAlias {
             alias: alias.to_string(),
+            known_as: known_as.map(str::to_string),
             openssh,
         })
+    }
+
+    /// The known_hosts name a Host that follows an alias was saved with.
+    #[must_use]
+    pub fn known_as(&self) -> Option<&str> {
+        match self {
+            Self::Direct => None,
+            Self::ConfigAlias { known_as, .. } => known_as.as_deref(),
+        }
     }
 
     /// The config alias the route follows.
@@ -108,7 +132,7 @@ impl SshRoute {
     ) -> Result<Destination, SshTransportError> {
         match self {
             Self::Direct => Ok(Destination::direct(saved.endpoint.clone(), saved.user)),
-            Self::ConfigAlias { alias, openssh } => {
+            Self::ConfigAlias { alias, openssh, .. } => {
                 let (destination, _) = openssh.resolve(alias, limit)?;
                 destination.require_saved(alias, saved)?;
                 Ok(destination)
@@ -122,9 +146,29 @@ impl SshRoute {
 pub struct SavedHost<'a> {
     pub endpoint: &'a SshEndpoint,
     pub user: &'a str,
+    /// The known_hosts name its key was filed under, when one was saved. The
+    /// same address can stand for another machine behind another jump host.
+    pub known_as: Option<&'a str>,
     /// Whether it logs in with a password, which the machine it reaches
     /// receives.
     pub sends_password: bool,
+}
+
+impl SavedHost<'_> {
+    /// The known_hosts name of the machine it was saved with.
+    #[must_use]
+    pub fn name(&self) -> String {
+        self.known_as.map_or_else(
+            || known_host::name_of(&self.endpoint.host, self.endpoint.port),
+            str::to_string,
+        )
+    }
+
+    /// Where `alias` led when the Host was saved.
+    #[must_use]
+    pub fn place(&self, alias: &str) -> Place {
+        Place::new(alias, self.user, self.endpoint, self.name())
+    }
 }
 
 /// The OpenSSH client that resolves and runs a route.
@@ -212,12 +256,15 @@ pub struct Destination {
     /// completes its name, which can differ from one network to the next. A
     /// Host is saved with this one.
     pub configured: SshEndpoint,
+    /// The known_hosts name of the machine there.
+    pub known_as: String,
     proxy: Option<PendingProxy>,
 }
 
 impl Destination {
     fn direct(endpoint: SshEndpoint, user: &str) -> Self {
         Self {
+            known_as: known_host::name_of(&endpoint.host, endpoint.port),
             configured: endpoint.clone(),
             endpoint,
             user: user.to_string(),
@@ -247,9 +294,19 @@ impl Destination {
     }
 
     /// Whether the configuration leads to the address and account `saved`
-    /// names.
+    /// names, and knows the machine there by the same name.
     #[must_use]
     pub fn is_where_saved(&self, saved: SavedHost<'_>) -> bool {
+        self.is_at_saved_address(saved) && self.known_as == saved.name()
+    }
+
+    /// Where `alias`, which this was resolved for, leads.
+    #[must_use]
+    pub fn place(&self, alias: &str) -> Place {
+        Place::new(alias, &self.user, &self.configured, self.known_as.clone())
+    }
+
+    fn is_at_saved_address(&self, saved: SavedHost<'_>) -> bool {
         self.configured
             .host
             .eq_ignore_ascii_case(&saved.endpoint.host)
@@ -273,13 +330,20 @@ impl Destination {
     /// Saving the Host again accepts it.
     #[must_use]
     pub fn moved(&self, alias: &str, saved: SavedHost<'_>) -> SshTransportError {
-        let shown = |user: &str, endpoint: &SshEndpoint| {
-            format!("{user} at {}, port {}", endpoint.host, endpoint.port)
+        // Where the address is the same, only the name tells the two apart.
+        let same_address = self.is_at_saved_address(saved);
+        let shown = |user: &str, endpoint: &SshEndpoint, name: &str| {
+            let place = format!("{user} at {}, port {}", endpoint.host, endpoint.port);
+            if same_address {
+                format!("{place}, known as {name}")
+            } else {
+                place
+            }
         };
         SshTransportError::AliasMoved {
             alias: alias.to_string(),
-            now: shown(&self.user, &self.configured),
-            saved: shown(saved.user, saved.endpoint),
+            now: shown(&self.user, &self.configured, &self.known_as),
+            saved: shown(saved.user, saved.endpoint, &saved.name()),
         }
     }
 
@@ -372,7 +436,7 @@ mod tests {
 
     #[test]
     fn an_alias_is_one_word_that_cannot_become_an_option() {
-        let route = |alias| SshRoute::for_config_alias(alias, &OpenSsh::of_user());
+        let route = |alias| SshRoute::for_config_alias(alias, None, &OpenSsh::of_user());
         assert_eq!(route(Some("db.corp")).unwrap().alias(), Some("db.corp"));
         for alias in ["", "-oProxyCommand=x", "two words", "tab\there", "line\n"] {
             let error = route(Some(alias)).unwrap_err();
@@ -394,6 +458,7 @@ mod tests {
         let saved = SavedHost {
             endpoint: &endpoint("10.0.0.5"),
             user: "dev",
+            known_as: None,
             sends_password: true,
         };
         let destination = SshRoute::Direct.resolve(saved, Duration::ZERO).unwrap();
@@ -408,6 +473,7 @@ mod tests {
         let saved = SavedHost {
             endpoint: &endpoint(host),
             user,
+            known_as: None,
             sends_password,
         };
         now.require_saved("db.corp", saved)
@@ -440,6 +506,39 @@ mod tests {
         }
         let found = to("10.0.0.5", "dev");
         assert_eq!(refusal(&found, "10.0.0.5", "dev", true), None);
+    }
+
+    /// Such as one private address behind another jump host.
+    #[test]
+    fn the_same_address_under_another_known_hosts_name_is_another_place() {
+        let mut now = Destination::direct(endpoint("10.0.0.5"), "dev");
+        now.known_as = "db-b".into();
+        let at = endpoint("10.0.0.5");
+        let saved = |known_as, sends_password| SavedHost {
+            endpoint: &at,
+            user: "dev",
+            known_as,
+            sends_password,
+        };
+        assert!(now.is_where_saved(saved(Some("db-b"), true)));
+        for known_as in [Some("db-a"), None] {
+            assert!(!now.is_where_saved(saved(known_as, false)));
+        }
+        let error = now
+            .require_saved("db.corp", saved(Some("db-a"), true))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("known as db-b, but") && error.contains("known as db-a."),
+            "{error}"
+        );
+
+        let presented = |alias, known_as| saved(known_as, false).place(alias).presented();
+        now.place("presented-test").record_presented("SHA256:b");
+        let recorded = presented("presented-test", Some("db-b"));
+        assert_eq!(recorded.as_deref(), Some("SHA256:b"));
+        assert_eq!(presented("presented-test", Some("db-a")), None);
+        assert_eq!(presented("another-alias", Some("db-b")), None);
     }
 
     #[test]

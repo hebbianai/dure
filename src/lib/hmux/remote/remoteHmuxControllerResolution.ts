@@ -28,6 +28,7 @@ export async function resolveRemoteHmuxStandaloneController(
 			host.host,
 			host.port,
 			host.sshConfigAlias ?? "",
+			host.knownHostsName ?? "",
 		]),
 		() => remoteHmuxKnownHostTrust(host),
 	);

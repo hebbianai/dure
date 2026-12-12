@@ -12,6 +12,7 @@ pub(crate) struct SshTargetRequest {
     pub(crate) key_path: Option<String>,
     pub(crate) host_key_fingerprints: Vec<String>,
     pub(crate) ssh_config_alias: Option<String>,
+    pub(crate) known_hosts_name: Option<String>,
 }
 
 impl SshTargetRequest {
@@ -41,6 +42,7 @@ impl SshTargetRequest {
             passphrase: None,
             host_key_fingerprints: self.host_key_fingerprints.clone(),
             ssh_config_alias: self.ssh_config_alias.clone(),
+            known_hosts_name: self.known_hosts_name.clone(),
         }
     }
 }
@@ -112,8 +114,10 @@ mod tests {
     fn a_host_from_an_ssh_config_alias_keeps_its_alias_for_the_connection() {
         let mut target = target();
         target.ssh_config_alias = Some("db-via-bastion".into());
+        target.known_hosts_name = Some("db-trust".into());
         let options = target.checkout_options().unwrap();
         assert_eq!(options.ssh_config_alias.as_deref(), Some("db-via-bastion"));
+        assert_eq!(options.known_hosts_name.as_deref(), Some("db-trust"));
     }
 
     #[test]

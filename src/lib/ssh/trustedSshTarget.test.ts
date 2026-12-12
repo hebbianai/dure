@@ -11,6 +11,7 @@ const target = {
 	keyPath: "~/.ssh/id_ed25519",
 	hostKeyFingerprints: ["SHA256:abcdefghijklmnop"],
 	sshConfigAlias: "db-via-bastion",
+	knownHostsName: "db-trust",
 } as const;
 
 describe("parseTrustedSshTargetV1", () => {
@@ -18,7 +19,7 @@ describe("parseTrustedSshTargetV1", () => {
 		expect(parseTrustedSshTargetV1(JSON.parse(JSON.stringify(target)))).toEqual(
 			target,
 		);
-		const { sshConfigAlias: _alias, ...direct } = target;
+		const { sshConfigAlias: _alias, knownHostsName: _name, ...direct } = target;
 		expect(parseTrustedSshTargetV1(direct)).toEqual(direct);
 	});
 
@@ -29,6 +30,7 @@ describe("parseTrustedSshTargetV1", () => {
 			{ ...target, auth: "agent" },
 			{ ...target, hostKeyFingerprints: [] },
 			{ ...target, sshConfigAlias: "" },
+			{ ...target, knownHostsName: 1 },
 			{ ...target, proxyJump: "bastion" },
 			null,
 		]) {

@@ -126,6 +126,9 @@ export interface SshHostConfig {
    *  the alias only recorded where it was imported from: its address may have
    *  been edited since, so it is dialled as saved. */
   followsSshConfig?: true;
+  /** The known_hosts name of the machine the alias led to when the Host was
+   *  saved. Behind another jump host, the same address can be another one. */
+  knownHostsName?: string;
   host: string;
   port: number;
   user: string;

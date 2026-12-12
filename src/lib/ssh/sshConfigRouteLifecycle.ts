@@ -13,8 +13,8 @@ import {
 import type { SshHostConfig } from "@/types";
 
 /** Makes a Host saved before aliases were followed follow the one it came from.
- *  It is saved with the address the alias leads to, so its credentials stay
- *  with the machine they were saved for. */
+ *  It is saved with the address the alias leads to, which `draft` carries, so
+ *  its credentials stay with the machine they were saved for. */
 export function sshConfigRouteAdoptionUpdate(
 	host: SshHostConfig,
 	draft: SshConfigHostDraft,
@@ -25,9 +25,10 @@ export function sshConfigRouteAdoptionUpdate(
 			name: host.name,
 			sshConfigAlias: draft.sshConfigAlias,
 			followsSshConfig: true,
-			host: host.host,
-			port: host.port,
-			user: host.user,
+			host: draft.host,
+			port: draft.port,
+			user: draft.user,
+			knownHostsName: draft.knownHostsName,
 			auth: host.auth,
 			keyPath: host.keyPath,
 		},
@@ -45,10 +46,8 @@ export async function registerSshConfigHostDurably(
 	if (password && address && !sameSshHostAddress(address, draft)) {
 		throw new Error(t("ssh.hostDialog.changedDuringSave"));
 	}
-	const registration = await createSshHostDurably(
-		{ ...draft, ...address },
-		password,
-	);
+	const resolved = { ...draft, ...address };
+	const registration = await createSshHostDurably(resolved, password);
 	// Without an answer a Host saved earlier is dialled as it was saved.
 	if (
 		registration.created ||
@@ -59,7 +58,7 @@ export async function registerSshConfigHostDurably(
 	}
 	return {
 		host: await updateSshHostCredentialsDurably(
-			sshConfigRouteAdoptionUpdate(registration.host, draft),
+			sshConfigRouteAdoptionUpdate(registration.host, resolved),
 		),
 		created: false,
 	};

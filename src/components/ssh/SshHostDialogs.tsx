@@ -93,6 +93,7 @@ export function AddSshHostDialog({
       ? existing
       : undefined;
   const [aliasNow, setAliasNow] = useState<SshAliasDestination>();
+  const [knownHostsName, setKnownHostsName] = useState(seed?.knownHostsName);
   const [failedSaves, setFailedSaves] = useState(0);
 
   // A new Host is saved with the address the alias leads to. A saved one keeps
@@ -108,6 +109,7 @@ export function AddSshHostDialog({
         if (disposed || !now) return;
         const shown = following && now.accepted ? following : now.address;
         setAliasNow(now);
+        setKnownHostsName(shown.knownHostsName);
         setHost(shown.host);
         setPort(String(shown.port));
         setUser(shown.user);
@@ -186,6 +188,21 @@ export function AddSshHostDialog({
   // "0", and stored 99999 and -5 as written (owner report 2026-09-08).
   const parsedPort = parseSshPort(port);
 
+  const aliasSays = () => {
+    if (!alias || !following || !aliasNow || aliasNow.accepted) {
+      return t("ssh.hostDialog.aliasDecides", { alias: alias ?? "" });
+    }
+    const previous = shownAddress(following);
+    if (!sameSshHostAddress(aliasNow.address, following)) {
+      return t("ssh.hostDialog.aliasMoved", { alias, previous });
+    }
+    return t("ssh.hostDialog.aliasRenamed", {
+      alias,
+      name: aliasNow.address.knownHostsName ?? previous,
+      previous: following.knownHostsName ?? previous,
+    });
+  };
+
   const submit = async () => {
     if (!host.trim() || !user.trim() || !parsedPort.ok) return;
     setBusy(true);
@@ -193,6 +210,7 @@ export function AddSshHostDialog({
     const data = {
       name: name.trim() || `${user.trim()}@${host.trim()}`,
       ...source,
+      ...(alias !== undefined && { knownHostsName }),
       host: host.trim(),
       port: parsedPort.port,
       user: user.trim(),
@@ -290,12 +308,7 @@ export function AddSshHostDialog({
             description={
               alias && (
                 <>
-                  {following && aliasNow && !aliasNow.accepted
-                    ? t("ssh.hostDialog.aliasMoved", {
-                        alias,
-                        previous: shownAddress(following),
-                      })
-                    : t("ssh.hostDialog.aliasDecides", { alias })}{" "}
+                  {aliasSays()}{" "}
                   {following &&
                     aliasNow?.accepted &&
                     !sameSshHostAddress(aliasNow.address, following) && (

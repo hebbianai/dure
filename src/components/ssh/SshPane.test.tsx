@@ -41,7 +41,7 @@ import { SshPane } from "@/components/ssh/SshPane";
 import { updateSshHostCredentialsDurably } from "@/lib/ssh/sshCredentialLifecycle";
 import {
   SSH_CONFIG_HOST_DRAG_TYPE,
-  sameSshHostAddress,
+  sameSshHostPlace,
   sshConfigHostDraft,
   sshConfigHostId,
 } from "@/lib/ssh/sshConfigRegistration";
@@ -84,7 +84,7 @@ function configRow(target: string): HTMLElement {
 /** Where the backend says an alias leads. Of a saved Host, it accepts the
  *  address it was saved with, and another only for the `sameMachine`. */
 function leadsTo(
-  over: Partial<Pick<SshHostConfig, "host" | "port" | "user">> = {},
+  over: Partial<Pick<SshHostConfig, "host" | "port" | "user" | "knownHostsName">> = {},
   sameMachine = false,
 ) {
   const address = { host: "10.0.0.1", port: 22, user: "ubuntu", ...over };
@@ -93,7 +93,7 @@ function leadsTo(
     accepted:
       saved === undefined ||
       (sameMachine && saved.auth !== "password") ||
-      sameSshHostAddress(saved, address),
+      sameSshHostPlace(saved, address),
   });
 }
 
@@ -391,6 +391,29 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     fireEvent.click(screen.getByRole("button", { name: "저장" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     expect(useStore.getState().sshHosts).toEqual([{ ...host, name: "Gate" }]);
+  });
+
+  it("asks about another server at the same address by its known_hosts name", async () => {
+    const host: SshHostConfig = {
+      ...sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser),
+      id: "host-gate1",
+      registrationGeneration: "generation-1",
+      knownHostsName: "site-a",
+    };
+    useStore.setState({ sshHosts: [host] });
+    await writeDurableSshProjection({ sshHosts: [host] });
+    mocks.routeCheck.mockImplementation(leadsTo({ knownHostsName: "site-b" }));
+    const onClose = vi.fn();
+    render(<AddSshHostDialog existing={host} onClose={onClose} />);
+    await screen.findByText(/이 주소에서 ‘site-a’ 대신 ‘site-b’ 서버에/);
+    expect(useStore.getState().sshHosts).toEqual([host]);
+
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    const [saved] = useStore.getState().sshHosts;
+    expect(saved).toMatchObject({ host: "10.0.0.1", knownHostsName: "site-b" });
+    // It is another machine, whatever else is the same.
+    expect(saved.registrationGeneration).not.toBe(host.registrationGeneration);
   });
 
   it("takes a password only for the address the alias leads to now", async () => {

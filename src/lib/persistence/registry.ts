@@ -63,6 +63,8 @@ interface RegistrySshHost {
   id: string;
   name: string;
   sshConfigAlias: string | null;
+  /** The known_hosts name of the machine the alias led to when it was saved. */
+  knownHostsName: string | null;
   host: string;
   port: number;
   user: string;
@@ -172,6 +174,7 @@ export function buildRegistry() {
     id: host.id,
     name: host.name,
     sshConfigAlias: host.sshConfigAlias ?? null,
+    knownHostsName: host.knownHostsName ?? null,
     host: host.host,
     port: host.port,
     user: host.user,

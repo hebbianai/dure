@@ -806,6 +806,9 @@ describe("SSH credential lifecycle", () => {
 			registrationGeneration: undefined,
 			secretId: undefined,
 			password: "legacy-password",
+			sshConfigAlias: "remote",
+			followsSshConfig: true,
+			knownHostsName: "remote-trust",
 		};
 		await installHost(legacy);
 
@@ -813,6 +816,11 @@ describe("SSH credential lifecycle", () => {
 
 		expect(mocks.sshSecretSet).toHaveBeenCalledOnce();
 		const migrated = durableHost();
+		expect(migrated).toMatchObject({
+			sshConfigAlias: "remote",
+			followsSshConfig: true,
+			knownHostsName: "remote-trust",
+		});
 		expect(migrated.registrationGeneration).toHaveLength(16);
 		expect(migrated.credential).toMatchObject({
 			hostId: migrated.id,

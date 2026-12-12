@@ -8,6 +8,7 @@ export const ssh: Record<string, string> = {
 	"ssh.hostDialog.aliasLost": "SSH 配置中已没有“{alias}”的地址。请在配置中恢复，或手动输入地址。",
 	"ssh.hostDialog.aliasMoved": "SSH 配置中的别名“{alias}”现在指向此地址，不再是 {previous}。保存后即可使用。",
 	"ssh.hostDialog.aliasReaches": "目前通过另一个地址（{address}）连接到同一台服务器。",
+	"ssh.hostDialog.aliasRenamed": "SSH 配置中的别名“{alias}”现在会在此地址连接名为“{name}”的服务器，而不是“{previous}”。保存后即可使用。",
 	"ssh.hostDialog.aliasUnresolved": "无法在 SSH 配置中查询“{alias}”。请确认可以在终端中运行“ssh {alias}”，或手动输入地址。",
 	"ssh.hostDialog.aliasUnsupported": "“{alias}”需要经由其他主机或代理（{route}）连接，此电脑上的 Dure 尚不支持。请输入可以直接连接的地址。",
 	"ssh.hostDialog.auth": "认证",

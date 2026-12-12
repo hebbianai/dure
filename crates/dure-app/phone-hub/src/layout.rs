@@ -85,6 +85,8 @@ pub struct SshAccess {
     pub key_path: Option<String>,
     /// The SSH config alias whose route reaches the Host, when it came from one.
     pub ssh_config_alias: Option<String>,
+    /// The known_hosts name of the machine it led to when the Host was saved.
+    pub known_hosts_name: Option<String>,
 }
 
 /// A chat-owned agent the sidebar shows (#562).
@@ -386,7 +388,7 @@ mod tests {
         let sent = serde_json::json!({
             "id": "box-1", "name": "Box", "host": "box.example", "port": 2222,
             "user": "me", "auth": "key", "secret_id": null, "key_path": "/keys/box",
-            "ssh_config_alias": "box",
+            "ssh_config_alias": "box", "known_hosts_name": "box-trust",
         });
         let host: RemoteHost = serde_json::from_value(sent.clone()).unwrap();
         assert_eq!(
@@ -399,6 +401,7 @@ mod tests {
                 secret_id: None,
                 key_path: Some("/keys/box".into()),
                 ssh_config_alias: Some("box".into()),
+                known_hosts_name: Some("box-trust".into()),
             })
         );
         assert_eq!(serde_json::to_value(&host).unwrap(), sent);
@@ -449,6 +452,7 @@ mod tests {
                     secret_id: Some("secret-1".into()),
                     key_path: Some("/keys/box".into()),
                     ssh_config_alias: Some("box".into()),
+                    known_hosts_name: Some("box-trust".into()),
                 }),
             }],
             chat_agents: vec![ChatAgent {

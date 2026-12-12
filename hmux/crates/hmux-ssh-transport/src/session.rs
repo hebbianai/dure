@@ -212,6 +212,16 @@ impl HostKeyPolicy {
     fn accepts(&self, fingerprint: &str) -> bool {
         self.pinned.iter().any(|pinned| pinned == fingerprint)
     }
+
+    /// Whether a machine that presented the pinned key `fingerprint` is the one
+    /// a Host was saved with. `saved` is the key that was presented there.
+    /// Without one, the pins tell it only while they hold one key of each type.
+    fn tells_saved_machine(&self, saved: Option<&str>, fingerprint: &str) -> bool {
+        match saved {
+            Some(saved) => saved == fingerprint,
+            None => self.pinned.len() == self.known_types.len(),
+        }
+    }
 }
 
 const MAX_KNOWN_HOSTS_BYTES: u64 = 1024 * 1024;
@@ -437,13 +447,16 @@ pub(crate) async fn connect_authenticated(
             Err(error) => Err(russh::Error::IO(error)),
         },
     };
+    let offered = offered_fingerprint
+        .lock()
+        .expect("offered fingerprint lock")
+        .clone();
+    if let Some(fingerprint) = &offered {
+        require_saved_machine(config, &destination, fingerprint)?;
+    }
     let mut session = match connected {
         Ok(session) => session,
         Err(error) => {
-            let offered = offered_fingerprint
-                .lock()
-                .expect("offered fingerprint lock")
-                .clone();
             return Err(match offered {
                 Some(fingerprint) => SshTransportError::HostKeyRejected {
                     target,
@@ -465,10 +478,36 @@ pub(crate) async fn connect_authenticated(
     Ok(session)
 }
 
+/// Refuses the machine that presented `fingerprint` where an alias leads
+/// elsewhere than the Host was saved with, unless that is the saved machine.
+/// No login has been tried there yet.
+fn require_saved_machine(
+    config: &SshExecConfig,
+    destination: &Destination,
+    fingerprint: &str,
+) -> Result<(), SshTransportError> {
+    let Some(alias) = config.route.alias() else {
+        return Ok(());
+    };
+    destination.place(alias).record_presented(fingerprint);
+    let saved = Saved::of(config);
+    let saved = saved.host();
+    let policy = &config.host_key;
+    let is_saved_machine = || {
+        policy.accepts(fingerprint)
+            && policy.tells_saved_machine(saved.place(alias).presented().as_deref(), fingerprint)
+    };
+    if destination.is_where_saved(saved) || is_saved_machine() {
+        return Ok(());
+    }
+    Err(destination.moved(alias, saved))
+}
+
 /// What a configuration's Host was saved with, for the blocking pool.
 struct Saved {
     endpoint: SshEndpoint,
     user: String,
+    known_as: Option<String>,
     sends_password: bool,
 }
 
@@ -477,6 +516,7 @@ impl Saved {
         Self {
             endpoint: config.endpoint.clone(),
             user: config.user.clone(),
+            known_as: config.route.known_as().map(str::to_string),
             sends_password: matches!(config.authentication, SshAuthentication::Password(_)),
         }
     }
@@ -485,6 +525,7 @@ impl Saved {
         SavedHost {
             endpoint: &self.endpoint,
             user: &self.user,
+            known_as: self.known_as.as_deref(),
             sends_password: self.sends_password,
         }
     }

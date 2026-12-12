@@ -97,6 +97,8 @@ export interface SshConnectOpts {
 	hostKeyFingerprints?: readonly string[];
 	/** The SSH config alias whose route the connection follows. */
 	sshConfigAlias?: string;
+	/** The known_hosts name of the machine it led to when the Host was saved. */
+	knownHostsName?: string;
 	passphrase?: string;
 	/** 원격 hebbian-session 데몬 경로(있으면 지속). 없으면 생 셸. */
 	sessionBin?: string;
@@ -486,6 +488,7 @@ export async function remoteHmuxKnownHostTrust(
 		| "auth"
 		| "sshConfigAlias"
 		| "followsSshConfig"
+		| "knownHostsName"
 	>,
 ): Promise<RemoteHmuxHostTrustV1> {
 	if (!(await backendSupports(BACKEND_FEATURES.hmuxRemoteKnownHostTrust))) {
@@ -695,12 +698,16 @@ export const sshConfigHosts = () => invoke<SshConfigScan>("ssh_config_hosts");
  *  longer defines. */
 export const sshConfigAliasRoute = (
 	alias: string,
-	saved?: Pick<SshHostConfig, "host" | "port" | "user" | "auth">,
+	saved?: Pick<
+		SshHostConfig,
+		"host" | "port" | "user" | "auth" | "knownHostsName"
+	>,
 ) =>
 	invoke<{
 		host: string;
 		port: number;
 		user: string;
+		knownHostsName: string;
 		accepted: boolean;
 		lost: string | null;
 		route: string | null;
@@ -713,6 +720,7 @@ export const sshConfigAliasRoute = (
 				port: saved.port,
 				user: saved.user,
 				auth: saved.auth,
+				knownHostsName: saved.knownHostsName,
 			},
 		}),
 	});

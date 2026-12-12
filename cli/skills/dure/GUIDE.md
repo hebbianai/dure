@@ -943,10 +943,11 @@ address, account and route (`ProxyJump` hops or `ProxyCommand`) each time Dure
 connects, `Match` and wildcard blocks included. The Host is saved with the
 address, port and user OpenSSH names. When the SSH config later leads to another
 address of the same server, a Host that logs in with an agent or key follows it:
-the user must be the same, and a key trusted for the new address must be trusted
-for the saved one too. Anything else, and every change for a Host with a saved
-password, is refused until the person opens the Host in Dure, checks the new
-address and saves it. The jump hosts Dure starts must already be in
+the user must be the same, and the server must present the host key it presented
+where the Host was saved (two cloned servers with one host key can't be told
+apart). Anything else, and every change for a Host with a saved password, is
+refused until the person opens the Host in Dure, checks the new address and
+saves it. That includes another `HostKeyAlias` at the same address. The jump hosts Dure starts must already be in
 `known_hosts`, and nothing prompts. A `ProxyCommand` runs as
 written, so for that route the endpoint's own pinned key is the guarantee.
 Every connection checks the endpoint's key against `known_hosts`, under the

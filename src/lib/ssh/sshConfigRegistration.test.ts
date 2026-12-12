@@ -4,6 +4,7 @@ import {
   findRegisteredHost,
   isGroupOpen,
   parseSshHostDraft,
+  sameSshHostAddress,
   serializeSshHostDraft,
   sshConfigHostDraft,
   sshConfigHostId,
@@ -56,6 +57,18 @@ describe("sshConfigHostDraft", () => {
       keyPath: "~/.ssh/id_ed25519",
     });
   });
+});
+
+it("compares a literal address in the form OpenSSH prints", () => {
+  const at = (host: string) => ({ host, port: 22, user: "ubuntu" });
+  for (const [written, printed] of [
+    ["2001:0db8::5", "2001:db8::5"],
+    ["FD00:0:0:0:0:0:0:5", "fd00::5"],
+    ["DB.Corp", "db.corp"],
+  ]) {
+    expect(sameSshHostAddress(at(written), at(printed))).toBe(true);
+  }
+  expect(sameSshHostAddress(at("2001:db8::5"), at("2001:db8::6"))).toBe(false);
 });
 
 describe("findRegisteredHost", () => {

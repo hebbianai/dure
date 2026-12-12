@@ -10,8 +10,8 @@
 use super::known_hosts;
 use super::SshOptions;
 use hmux_ssh_transport::{
-    ask_for_known_types_first, ConnectCommand, Destination, KnownHost, OpenSsh, RouteProcess,
-    SavedHost, SshEndpoint, SshTransportError,
+    ask_for_known_types_first, ConnectCommand, Destination, KnownHost, OpenSsh, Place,
+    RouteProcess, SavedHost, SshEndpoint, SshTransportError,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -31,15 +31,18 @@ const HOST_KEY_PREFERENCE: [&str; 6] = [
     "rsa-sha2-256",
 ];
 
-/// The Host a request describes, which logs in with `auth`.
+/// The Host a request describes, which was saved with the known_hosts name
+/// `known_as` and logs in with `auth`.
 pub(crate) fn saved_host<'a>(
     endpoint: &'a SshEndpoint,
     user: &'a str,
+    known_as: Option<&'a str>,
     auth: Option<&str>,
 ) -> SavedHost<'a> {
     SavedHost {
         endpoint,
         user,
+        known_as,
         sends_password: auth == Some("password"),
     }
 }
@@ -93,11 +96,11 @@ impl Local {
         })
     }
 
-    /// The keys trusted for `now` that are trusted for the saved address too,
-    /// or were trusted for the alias while it led there. The machine that
-    /// answers with one of them is the one the Host was saved with. What the
-    /// configuration says is not enough, also not a `HostKeyAlias`. Fails for
-    /// a machine whose key is not trusted at all, with the way to enrol it.
+    /// The keys trusted for `now` that tell the machine the Host was saved
+    /// with: the one it presented there, or, before it did, those filed under
+    /// the name it was saved with. What the configuration says is not enough,
+    /// also not a `HostKeyAlias`. Fails for a machine whose key is not trusted
+    /// at all, with the way to enrol it.
     fn keys_of_saved_machine(
         &self,
         saved: SavedHost<'_>,
@@ -105,10 +108,10 @@ impl Local {
         now: &KnownHost,
     ) -> Result<Vec<String>, String> {
         let mut keys = known_hosts::fingerprints(now)?;
-        let mut saved_keys = known_hosts::trusted_where_saved(saved, alias);
-        if let Ok((_, known_host)) = self.openssh.locate(saved, None, CONNECT_TIMEOUT) {
-            saved_keys.extend(known_hosts::fingerprints(&known_host).unwrap_or_default());
-        }
+        let saved_keys = match saved.place(alias).presented() {
+            Some(key) => vec![key],
+            None => known_hosts::keys_of_one_machine(&saved.name(), now),
+        };
         keys.retain(|key| saved_keys.contains(key));
         Ok(keys)
     }
@@ -116,12 +119,7 @@ impl Local {
     /// The keys the endpoint must offer, when `ssh` can get that far. A jump
     /// host `ssh` would refuse is named first, with the command that enrols
     /// it: neither Dure nor the endpoint's own command gets past it.
-    fn pins(
-        &self,
-        saved: SavedHost<'_>,
-        ssh_config_alias: Option<&str>,
-        located: &Located,
-    ) -> Result<Vec<String>, String> {
+    fn pins(&self, located: &Located) -> Result<Vec<String>, String> {
         for hop in located.destination.jump_hosts() {
             let jump_host = self
                 .openssh
@@ -129,14 +127,10 @@ impl Local {
                 .map_err(|error| error.to_string())?;
             known_hosts::require_known_jump_host(&jump_host)?;
         }
-        if let Some(keys) = &located.same_machine {
-            return Ok(keys.clone());
+        match &located.same_machine {
+            Some(keys) => Ok(keys.clone()),
+            None => known_hosts::fingerprints(&located.known_host),
         }
-        let pins = known_hosts::fingerprints(&located.known_host)?;
-        if let Some(alias) = ssh_config_alias {
-            known_hosts::remember_where_saved(saved, alias, &pins);
-        }
-        Ok(pins)
     }
 
     /// The keys a Host's endpoint must offer. The russh trust command and
@@ -149,7 +143,7 @@ impl Local {
         ssh_config_alias: Option<&str>,
     ) -> Result<Vec<String>, String> {
         let located = self.locate(saved, ssh_config_alias)?;
-        self.pins(saved, ssh_config_alias, &located)
+        self.pins(&located)
     }
 }
 
@@ -159,6 +153,11 @@ pub(super) struct Attached {
     proxy: Option<RouteProcess>,
     target: String,
     pins: Vec<String>,
+    /// The refusal of another machine, where an alias leads to another place
+    /// than the Host was saved with.
+    moved: Option<String>,
+    /// Where the alias leads, to record the key that is presented there.
+    place: Option<Place>,
     connect: ConnectCommand,
     user: String,
 }
@@ -178,8 +177,14 @@ impl Attached {
             .host_key()
             .ok_or_else(|| "ssh host key is unavailable after handshake".to_string())?;
         let fingerprint = super::host_key_fingerprint(key);
+        if let Some(place) = &self.place {
+            place.record_presented(&fingerprint);
+        }
         if self.pins.contains(&fingerprint) {
             return Ok(());
+        }
+        if let Some(moved) = &self.moved {
+            return Err(moved.clone());
         }
         let rejected = SshTransportError::HostKeyRejected {
             target: self.target.clone(),
@@ -206,14 +211,23 @@ pub(super) fn attach(
         host: opts.host.clone(),
         port: opts.port.unwrap_or(22),
     };
-    let saved = saved_host(&endpoint, &opts.user, opts.auth.as_deref());
+    let saved = saved_host(
+        &endpoint,
+        &opts.user,
+        opts.known_hosts_name.as_deref(),
+        opts.auth.as_deref(),
+    );
     let alias = opts.ssh_config_alias.as_deref();
     let located = local.locate(saved, alias)?;
-    let pins = if opts.host_key_fingerprints.is_empty() {
-        local.pins(saved, alias, &located)?
-    } else {
-        opts.host_key_fingerprints.clone()
+    let pins = match &located.same_machine {
+        // Also for pins from a lookup the alias has moved since.
+        Some(keys) => keys.clone(),
+        None if opts.host_key_fingerprints.is_empty() => local.pins(&located)?,
+        None => opts.host_key_fingerprints.clone(),
     };
+    let moved = located.same_machine.as_ref().and(alias);
+    let moved = moved.map(|alias| located.destination.moved(alias, saved).to_string());
+    let place = alias.map(|alias| located.destination.place(alias));
     let mut preference = HOST_KEY_PREFERENCE;
     let Located {
         mut destination,
@@ -246,6 +260,8 @@ pub(super) fn attach(
             destination.endpoint.host, destination.endpoint.port
         ),
         pins,
+        moved,
+        place,
         connect: known_host.connect,
         user: destination.user,
     })
@@ -285,6 +301,7 @@ pub(crate) struct SshConfigAliasHost {
     pub(super) port: u16,
     pub(super) user: String,
     pub(super) auth: String,
+    pub(super) known_hosts_name: Option<String>,
 }
 
 /// What a Host that follows an alias is saved with.
@@ -295,6 +312,8 @@ pub(crate) struct SshConfigAliasRoute {
     host: String,
     port: u16,
     user: String,
+    /// The name its key is filed under. A Host is saved with it too.
+    known_hosts_name: String,
     /// Whether connections to the saved Host go there ([`Local::locate`]), or
     /// wait until the person has saved that address.
     accepted: bool,
@@ -308,6 +327,20 @@ pub(crate) struct SshConfigAliasRoute {
 }
 
 impl Local {
+    /// Whether `alias` leads to another place of the machine `saved` was saved
+    /// with, as far as known_hosts and the last connection there tell.
+    fn reaches_saved_machine(&self, saved: SavedHost<'_>, alias: &str) -> bool {
+        let Ok(located) = self.locate(saved, Some(alias)) else {
+            return false;
+        };
+        let keys = located.same_machine.unwrap_or_default();
+        located
+            .destination
+            .place(alias)
+            .presented()
+            .is_none_or(|presented| keys.contains(&presented))
+    }
+
     /// Where `alias` leads now, for a Host that is being saved, or for one
     /// that is already.
     pub(super) fn alias_route(
@@ -330,13 +363,15 @@ impl Local {
                 host: saved.host.clone(),
                 port: saved.port,
             };
-            let host = saved_host(&endpoint, &saved.user, Some(&saved.auth));
-            destination.is_where_saved(host) || self.locate(host, Some(alias)).is_ok()
+            let known_as = saved.known_hosts_name.as_deref();
+            let host = saved_host(&endpoint, &saved.user, known_as, Some(&saved.auth));
+            destination.is_where_saved(host) || self.reaches_saved_machine(host, alias)
         });
         Ok(SshConfigAliasRoute {
             host,
             port: destination.configured.port,
             user: destination.user.clone(),
+            known_hosts_name: destination.known_as.clone(),
             accepted,
             lost,
             route: destination.proxy().map(str::to_string),

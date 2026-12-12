@@ -244,6 +244,7 @@ impl Lab {
             passphrase: None,
             host_key_fingerprints: Vec::new(),
             ssh_config_alias: alias.map(str::to_string),
+            known_hosts_name: None,
         }
     }
 
@@ -263,6 +264,7 @@ impl Lab {
             key_path: opts.key_path.clone(),
             host_key_fingerprints: pins,
             ssh_config_alias: opts.ssh_config_alias.clone(),
+            known_hosts_name: opts.known_hosts_name.clone(),
         };
         let mut config = build_config_from(&request, &self.local())?;
         config.command = "printf routed".into();
@@ -296,9 +298,25 @@ impl Lab {
     }
 }
 
-/// A Host that follows `alias`, saved with what `ssh -G` names for it.
+/// A Host that follows `alias`, saved with what `ssh -G` names for it and the
+/// known_hosts name of that machine.
 fn aliased(lab: &Lab, alias: &str) -> SshOptions {
-    lab.options("127.0.0.1", lab.port, &current_username(), Some(alias))
+    let name = if alias.ends_with(".lab") {
+        "db-trust".to_string()
+    } else {
+        format!("[127.0.0.1]:{}", lab.port)
+    };
+    known_as(
+        lab.options("127.0.0.1", lab.port, &current_username(), Some(alias)),
+        &name,
+    )
+}
+
+fn known_as(opts: SshOptions, name: &str) -> SshOptions {
+    SshOptions {
+        known_hosts_name: Some(name.into()),
+        ..opts
+    }
 }
 
 #[test]
@@ -373,7 +391,7 @@ fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
     };
     // Never trusted: the remote Hmux trust command and libssh2 refuse alike.
     let user = current_username();
-    let saved = saved_host(&direct, &user, None);
+    let saved = saved_host(&direct, &user, Some("db-trust"), None);
     let russh = local.host_fingerprints(saved, None).unwrap_err();
     let libssh2 = lab.run(&lab.direct()).unwrap_err();
     assert_eq!(russh, libssh2);
@@ -411,7 +429,7 @@ fn a_host_known_only_by_its_rsa_key_is_asked_for_that_key() {
         host: "127.0.0.1".into(),
         port: lab.port,
     };
-    let saved = saved_host(&endpoint, "", None);
+    let saved = saved_host(&endpoint, "", None, None);
     let pins = lab.local().host_fingerprints(saved, None).unwrap();
     assert_eq!(
         known_hosts::types_of(&pins, || panic!("the lookup knows the type")),
@@ -562,14 +580,14 @@ fn a_hashed_entry_is_found_for_a_name_in_another_case() {
     };
     let refusal = lab
         .local()
-        .host_fingerprints(saved_host(&endpoint, "", None), None)
+        .host_fingerprints(saved_host(&endpoint, "", None, None), None)
         .unwrap_err();
     lab.follow(&refusal);
     let enrolled = std::fs::read_to_string(lab.known_hosts()).unwrap();
     assert!(enrolled.contains("\n|1|"), "{enrolled}");
     assert_eq!(
         lab.local()
-            .host_fingerprints(saved_host(&endpoint, "", None), None)
+            .host_fingerprints(saved_host(&endpoint, "", None, None), None)
             .unwrap()
             .len(),
         1
@@ -751,6 +769,7 @@ fn alias_report(lab: &Lab, opts: &SshOptions) -> serde_json::Value {
         port: opts.port.unwrap(),
         user: opts.user.clone(),
         auth: opts.auth.clone().unwrap(),
+        known_hosts_name: opts.known_hosts_name.clone(),
     };
     let alias = opts.ssh_config_alias.as_deref().unwrap();
     serde_json::to_value(lab.local().alias_route(alias, Some(&saved)).unwrap()).unwrap()
@@ -768,6 +787,7 @@ fn assert_asks(lab: &Lab, opts: &SshOptions) {
                         port: opts.port.unwrap(),
                     },
                     &opts.user,
+                    opts.known_hosts_name.as_deref(),
                     opts.auth.as_deref(),
                 ),
                 opts.ssh_config_alias.as_deref(),
@@ -806,6 +826,10 @@ fn a_key_login_follows_its_alias_to_another_address_of_the_same_machine() {
     let unknown = lab.run(&roaming).unwrap_err();
     assert!(unknown.contains("no enrolled known_hosts key"), "{unknown}");
 
+    // A key filed without its port is no proof of the machine on that port.
+    lab.trust(&[("127.0.0.1", "host_key"), (&office, "host_key")]);
+    assert_asks(&lab, &roaming);
+
     lab.trust(&[(&home, "host_key"), (&office, "host_key")]);
     let pins = vec![lab.pin("host_key")];
     assert_eq!(lab.run(&roaming).unwrap(), "routed");
@@ -830,46 +854,127 @@ fn a_key_login_follows_its_alias_to_another_address_of_the_same_machine() {
         (&office, "host_key"),
     ]);
     let logins = lab.logins();
-    let rejected = lab.run(&roaming).unwrap_err();
-    assert!(rejected.starts_with("ssh host key rejected"), "{rejected}");
+    let moved = lab.run(&roaming).unwrap_err();
+    assert!(moved.contains("now leads to"), "{moved}");
+    assert_eq!(alias_report(&lab, &roaming)["accepted"], false);
     let endpoint = SshEndpoint {
         host: roaming.host.clone(),
         port: lab.port,
     };
-    let saved = saved_host(&endpoint, &roaming.user, None);
+    let name = roaming.known_hosts_name.as_deref();
+    let saved = saved_host(&endpoint, &roaming.user, name, None);
     let pins = lab.local().host_fingerprints(saved, Some("roaming")).unwrap();
     assert_eq!(pins, [lab.pin("other_key")]);
     assert_eq!(lab.logins(), logins);
 }
 
-/// With a `HostKeyAlias` the saved address has no key of its own. Its machine
-/// is known by the key that was trusted while the alias led there, and not by
-/// the name, which the configuration can give to any machine.
+fn configure_named(lab: &Lab, host: &str, port: u16, name: &str) {
+    lab.configure(&format!(
+        "Host named\n HostName {host}\n Port {port}\n User {}\n HostKeyAlias {name}",
+        current_username()
+    ));
+}
+
+/// The saved machine is looked up under the name it was saved with, and not
+/// taken for another because the configuration gives that the same address or
+/// the same alias.
 #[test]
-fn a_host_key_alias_alone_does_not_make_another_address_the_same_machine() {
+fn a_machine_is_told_by_the_known_hosts_name_it_was_saved_with() {
     let lab = Lab::start();
-    let place = |host: &str, trust: &str| {
-        lab.configure(&format!(
-            "Host named\n HostName {host}\n Port {}\n User {}\n HostKeyAlias {trust}",
-            lab.port,
-            current_username()
-        ));
-    };
-    let named = aliased(&lab, "named");
+    let named = || known_as(aliased(&lab, "named"), "box");
     lab.trust(&[("box", "host_key"), ("new-box", "host_rsa")]);
 
-    // Never seen where it was saved.
-    place("localhost", "box");
-    assert_asks(&lab, &named);
+    // Another address of it, also before Dure was there once.
+    configure_named(&lab, "localhost", lab.port, "box");
+    assert_eq!(lab.run(&named()).unwrap(), "routed");
 
-    place("127.0.0.1", "box");
-    assert_eq!(lab.run(&named).unwrap(), "routed");
-    place("localhost", "box");
-    assert_eq!(lab.run(&named).unwrap(), "routed");
+    configure_named(&lab, "localhost", lab.port, "new-box");
+    assert_asks(&lab, &named());
+}
 
-    // The name and the address both moved to another machine.
-    place("localhost", "new-box");
-    assert_asks(&lab, &named);
+/// One private address behind two jump hosts, each with its own machine.
+#[test]
+fn another_machine_at_the_same_address_is_not_the_saved_one() {
+    let lab = Lab::start();
+    let site_a = || known_as(aliased(&lab, "named"), "db-a");
+    configure_named(&lab, "127.0.0.1", lab.port, "db-b");
+    lab.trust(&[("db-a", "other_key"), ("db-b", "host_key")]);
+    for opts in [site_a(), with_password(site_a())] {
+        assert_asks(&lab, &opts);
+        let refusal = lab.run(&opts).unwrap_err();
+        assert!(
+            refusal.contains("known as db-b, but") && refusal.contains("known as db-a."),
+            "{refusal}"
+        );
+    }
+    // Pins looked up before the configuration changed.
+    let stale = lab.run_russh(&site_a(), vec![lab.pin("other_key")]);
+    assert!(stale.unwrap_err().contains("now leads to"));
+    // A Host saved without a name was known by its address.
+    let unnamed = SshOptions {
+        known_hosts_name: None,
+        ..site_a()
+    };
+    assert_asks(&lab, &unnamed);
+    assert_eq!(lab.logins(), 0);
+
+    // Only the name is new: the machine holds the key it was saved with.
+    lab.trust(&[("db-a", "host_key"), ("db-b", "host_key")]);
+    assert_eq!(lab.run(&site_a()).unwrap(), "routed");
+    let pins = vec![lab.pin("host_key")];
+    assert_eq!(lab.run_russh(&site_a(), pins).unwrap(), "routed");
+    assert_asks(&lab, &with_password(site_a()));
+}
+
+/// A name can hold the keys of a whole pool. Every one is trusted, and only
+/// the one that was presented tells the node a Host was saved with.
+#[test]
+fn two_nodes_under_one_known_hosts_name_are_two_machines() {
+    let (lab, other) = (Lab::start(), Lab::start());
+    std::fs::copy(
+        lab.path("client_key.pub"),
+        other.path("authorized_keys"),
+    )
+    .unwrap();
+    std::fs::copy(other.path("host_key.pub"), lab.path("node_key.pub")).unwrap();
+    lab.trust(&[("pool", "host_key"), ("pool", "node_key")]);
+    let saved_at = |port: u16| {
+        let opts = lab.options("127.0.0.1", port, &current_username(), Some("named"));
+        known_as(opts, "pool")
+    };
+    let pool = || vec![lab.pin("host_key"), lab.pin("node_key")];
+
+    // Nothing was presented yet, so the name alone cannot tell.
+    configure_named(&lab, "127.0.0.1", other.port, "pool");
+    assert_asks(&lab, &saved_at(lab.port));
+    let untold = lab.run_russh(&saved_at(lab.port), pool()).unwrap_err();
+    assert!(untold.contains("now leads to"), "{untold}");
+
+    // Either client records the key the saved node presents.
+    for russh in [false, true] {
+        let (saved, moved) = if russh { (&other, &lab) } else { (&lab, &other) };
+        let opts = saved_at(saved.port);
+        configure_named(&lab, "127.0.0.1", saved.port, "pool");
+        let reached = if russh {
+            lab.run_russh(&opts, pool())
+        } else {
+            lab.run(&opts)
+        };
+        assert_eq!(reached.unwrap(), "routed");
+
+        configure_named(&lab, "127.0.0.1", moved.port, "pool");
+        let logins = moved.logins();
+        for refusal in [
+            lab.run(&opts).unwrap_err(),
+            lab.run_russh(&opts, pool()).unwrap_err(),
+        ] {
+            assert!(refusal.contains("now leads to"), "{refusal}");
+        }
+        assert_eq!(alias_report(&lab, &opts)["accepted"], false);
+        assert_eq!(moved.logins(), logins);
+        // Saving the Host there accepts the other node.
+        assert_eq!(lab.run(&saved_at(moved.port)).unwrap(), "routed");
+    }
 }
 
 /// Saving the Host again accepts where the alias leads now.
@@ -889,7 +994,9 @@ fn an_alias_that_leads_elsewhere_is_dialled_once_the_host_is_saved_again() {
     lab.configure("Match originalhost db.lab\n HostName localhost\nMatch all");
     assert_asks(&lab, &with_password(aliased(&lab, "db.lab")));
     let report = alias_report(&lab, &with_password(aliased(&lab, "db.lab")));
+    assert_eq!(report["knownHostsName"], "db-trust");
     let again = lab.options(report["host"].as_str().unwrap(), lab.port, &alias.user, Some("db.lab"));
+    let again = known_as(again, "db-trust");
     // The server takes no passwords, but it is asked now.
     let tried = lab.run(&with_password(again)).unwrap_err();
     assert!(tried.starts_with("password auth: "), "{tried}");

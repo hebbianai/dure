@@ -16,7 +16,7 @@ use base64::Engine;
 use hebbian_bounded_process::{self as bounded_process, CommandOutput, CommandSpec};
 #[cfg(not(windows))]
 use hmux_ssh_transport::SshEndpoint;
-use hmux_ssh_transport::{KnownHost, SavedHost};
+use hmux_ssh_transport::KnownHost;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -30,23 +30,19 @@ const KEYGEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Every line of one name, in a file a person may have kept for years.
 const MAX_KEYGEN_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
-/// The pins for a Host saved as `user` at `host:port` that logs in with
-/// `auth`, looked up as OpenSSH looks them up for it, through its SSH config
-/// alias when it has one. Only remote Hmux asks, which the Windows build does
-/// not have.
+/// The pins for a Host saved as `user` at `endpoint` with the known_hosts name
+/// `known_as`, which logs in with `auth`. They are looked up as OpenSSH looks
+/// them up for it, through its SSH config alias when it has one. Only remote
+/// Hmux asks, which the Windows build does not have.
 #[cfg(not(windows))]
 pub(crate) fn host_fingerprints(
-    host: &str,
-    port: u16,
+    endpoint: &SshEndpoint,
     user: &str,
     auth: &str,
     ssh_config_alias: Option<&str>,
+    known_as: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    let endpoint = SshEndpoint {
-        host: host.to_string(),
-        port,
-    };
-    let saved = super::route::saved_host(&endpoint, user, Some(auth));
+    let saved = super::route::saved_host(endpoint, user, known_as, Some(auth));
     super::route::Local::of_user().host_fingerprints(saved, ssh_config_alias)
 }
 
@@ -159,6 +155,24 @@ fn trusted_keys(known_host: &KnownHost) -> Result<BTreeSet<HostKey>, Untrusted> 
         (.., true) => Untrusted::ByCommand,
         _ => Untrusted::Unknown,
     })
+}
+
+/// The keys filed under `name` in the files that are read for `now`, where
+/// they can all be one machine's: with two keys of one type, as for a pool of
+/// servers, they are not. A key filed without its port says nothing about the
+/// machine on that port.
+pub(super) fn keys_of_one_machine(name: &str, now: &KnownHost) -> Vec<String> {
+    let named = KnownHost {
+        entry: name.to_string(),
+        entry_without_port: None,
+        ..now.clone()
+    };
+    let keys = trusted_keys(&named).unwrap_or_default();
+    let types = keys.iter().map(|key| &key.key_type).collect::<BTreeSet<_>>();
+    if types.len() < keys.len() {
+        return Vec::new();
+    }
+    keys.into_iter().map(|key| key.fingerprint).collect()
 }
 
 /// The SHA-256 pins of the keys trusted for `known_host`, or why there are
@@ -304,35 +318,6 @@ fn remember_types(keys: &BTreeSet<HostKey>) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .extend(types);
-}
-
-/// The keys trusted for an SSH config alias while it led where its Host was
-/// saved, by the alias and that address. They tell the machine again when the
-/// alias leads to another address of it and the saved address has no entry of
-/// its own in known_hosts, as with a `HostKeyAlias`. Without them, as after a
-/// restart elsewhere, the person is asked.
-static WHERE_SAVED: LazyLock<Mutex<HashMap<String, BTreeSet<String>>>> =
-    LazyLock::new(Mutex::default);
-
-fn place(saved: SavedHost<'_>, alias: &str) -> String {
-    let SavedHost { endpoint, user, .. } = saved;
-    [alias, user, &endpoint.host, &endpoint.port.to_string()].join("\n")
-}
-
-pub(super) fn remember_where_saved(saved: SavedHost<'_>, alias: &str, pins: &[String]) {
-    WHERE_SAVED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(place(saved, alias), pins.iter().cloned().collect());
-}
-
-pub(super) fn trusted_where_saved(saved: SavedHost<'_>, alias: &str) -> BTreeSet<String> {
-    WHERE_SAVED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&place(saved, alias))
-        .cloned()
-        .unwrap_or_default()
 }
 
 /// The types of the keys `pins` names, for the endpoint to be asked for first.

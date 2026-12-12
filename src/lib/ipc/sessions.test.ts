@@ -146,6 +146,7 @@ describe("trusted SSH target", () => {
 		name: "db.corp",
 		sshConfigAlias: "db.corp",
 		followsSshConfig: true as const,
+		knownHostsName: "db-trust",
 		host: "db.corp",
 		port: 22,
 		user: "agent",
@@ -165,11 +166,13 @@ describe("trusted SSH target", () => {
 				user: "agent",
 				auth: "auto",
 				sshConfigAlias: "db.corp",
+				knownHostsName: "db-trust",
 			},
 		);
 		expect(prepared).toMatchObject({
 			hostId: routed.id,
 			sshConfigAlias: "db.corp",
+			knownHostsName: "db-trust",
 			hostKeyFingerprints: ["SHA256:abcdefghijklmnop"],
 		});
 	});
@@ -186,6 +189,7 @@ describe("trusted SSH target", () => {
 			password: undefined,
 			keyPath: undefined,
 			sshConfigAlias: "db.corp",
+			knownHostsName: "db-trust",
 		});
 		// Saved while the alias only said where it was imported from.
 		expect(

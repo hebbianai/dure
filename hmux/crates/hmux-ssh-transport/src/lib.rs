@@ -89,7 +89,7 @@ pub use managed_broker::{
     reconcile_managed_stop_over_ssh, rehost_managed_over_ssh, stop_managed_over_ssh,
 };
 pub use route::{
-    ConnectCommand, Destination, JumpHost, KnownHost, OpenSsh, ProxyStream, RouteProcess,
+    ConnectCommand, Destination, JumpHost, KnownHost, OpenSsh, Place, ProxyStream, RouteProcess,
     SavedHost, SshRoute,
 };
 pub use session::{

@@ -954,6 +954,10 @@ fn hub_remote_target(
     let Some(ssh) = &host.ssh else {
         return Err(format!("This computer has no SSH address for {}", host.name));
     };
+    let endpoint = SshEndpoint {
+        host: ssh.host.clone(),
+        port: ssh.port,
+    };
     Ok(RemoteHmuxTargetRequest {
         host_id: host.id.clone(),
         host: ssh.host.clone(),
@@ -963,13 +967,14 @@ fn hub_remote_target(
         secret_id: ssh.secret_id.clone(),
         key_path: ssh.key_path.clone(),
         host_key_fingerprints: known_hosts::host_fingerprints(
-            &ssh.host,
-            ssh.port,
+            &endpoint,
             &ssh.user,
             &ssh.auth,
             ssh.ssh_config_alias.as_deref(),
+            ssh.known_hosts_name.as_deref(),
         )?,
         ssh_config_alias: ssh.ssh_config_alias.clone(),
+        known_hosts_name: ssh.known_hosts_name.clone(),
     })
 }
 
@@ -1846,9 +1851,16 @@ pub(crate) async fn remote_hmux_known_host_fingerprints(
     user: String,
     auth: String,
     ssh_config_alias: Option<String>,
+    known_hosts_name: Option<String>,
 ) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        known_hosts::host_fingerprints(&host, port, &user, &auth, ssh_config_alias.as_deref())
+        known_hosts::host_fingerprints(
+            &SshEndpoint { host, port },
+            &user,
+            &auth,
+            ssh_config_alias.as_deref(),
+            known_hosts_name.as_deref(),
+        )
     })
         .await
         .map_err(|error| format!("remote_hmux_known_host_task_failed: {error}"))?
@@ -1948,7 +1960,8 @@ pub(crate) fn build_config_from(
 ) -> Result<SshExecConfig, String> {
     request.validate()?;
     let alias = request.ssh_config_alias.as_deref();
-    let route = SshRoute::for_config_alias(alias, &local.openssh)
+    let known_as = request.known_hosts_name.as_deref();
+    let route = SshRoute::for_config_alias(alias, known_as, &local.openssh)
         .map_err(|error| format!("remote_hmux_target_invalid: {error}"))?;
     let authentication = resolve_authentication(request)?;
     let endpoint = SshEndpoint {
@@ -1958,7 +1971,7 @@ pub(crate) fn build_config_from(
     let pins = &request.host_key_fingerprints;
     let known_types = known_hosts::types_of(pins, || {
         // Only to learn the types: a Host with none keeps the usual order.
-        let saved = saved_host(&endpoint, &request.user, Some(&request.auth));
+        let saved = saved_host(&endpoint, &request.user, known_as, Some(&request.auth));
         let _ = local.host_fingerprints(saved, alias);
     });
     let host_key = HostKeyPolicy::pinned(pins.iter().cloned())
@@ -2237,6 +2250,7 @@ mod tests {
             key_path: Some("/does/not/exist".into()),
             host_key_fingerprints: vec!["SHA256:abcdefghijklmnop".into()],
             ssh_config_alias: None,
+            known_hosts_name: None,
         }
     }
 
@@ -2502,10 +2516,10 @@ mod tests {
         request.key_path = Some(key.path().display().to_string());
         assert_eq!(build_config(&request).unwrap().route, SshRoute::Direct);
         request.ssh_config_alias = Some("db-via-bastion".into());
-        assert!(matches!(
-            build_config(&request).unwrap().route,
-            SshRoute::ConfigAlias { alias, .. } if alias == "db-via-bastion"
-        ));
+        request.known_hosts_name = Some("db-trust".into());
+        let route = build_config(&request).unwrap().route;
+        assert_eq!(route.alias(), Some("db-via-bastion"));
+        assert_eq!(route.known_as(), Some("db-trust"));
     }
 
     #[test]

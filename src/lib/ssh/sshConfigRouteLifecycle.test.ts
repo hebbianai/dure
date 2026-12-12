@@ -34,7 +34,12 @@ const draft: SshConfigHostDraft = {
 };
 
 /** Where `ssh -G` says the alias leads. */
-const address = { host: "gate.example.test", port: 2202, user: "deploy" };
+const address = {
+	host: "gate.example.test",
+	port: 2202,
+	user: "deploy",
+	knownHostsName: "gate-trust",
+};
 
 const passwordHost: SshHostConfig = {
 	id: "host-1",
@@ -54,7 +59,8 @@ describe("SSH config route lifecycle", () => {
 	});
 
 	it("preserves saved authentication while a Host starts to follow its alias", () => {
-		expect(sshConfigRouteAdoptionUpdate(passwordHost, draft)).toEqual({
+		const resolved = { ...draft, ...address };
+		expect(sshConfigRouteAdoptionUpdate(passwordHost, resolved)).toEqual({
 			expected: passwordHost,
 			next: {
 				name: passwordHost.name,
@@ -63,6 +69,7 @@ describe("SSH config route lifecycle", () => {
 				host: passwordHost.host,
 				port: passwordHost.port,
 				user: passwordHost.user,
+				knownHostsName: "gate-trust",
 				auth: "password",
 				keyPath: undefined,
 			},
@@ -147,7 +154,7 @@ describe("SSH config route lifecycle", () => {
 			created: false,
 		});
 		expect(mocks.updateSshHostCredentialsDurably).toHaveBeenCalledWith(
-			sshConfigRouteAdoptionUpdate(passwordHost, draft),
+			sshConfigRouteAdoptionUpdate(passwordHost, { ...draft, ...address }),
 		);
 	});
 });

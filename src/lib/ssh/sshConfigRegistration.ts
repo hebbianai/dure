@@ -1,5 +1,6 @@
 import type { SshConfigHost, SshHostConfig } from "@/types";
 import { LEGACY_PRODUCT_COMPATIBILITY } from "@/lib/platform/legacyProductCompatibility";
+import { canonicalSshNetworkHost } from "@/lib/ssh/sshNetworkHost";
 
 /** 설정 파일 호스트를 사이드바에서 드래그할 때 쓰는 dataTransfer 타입. */
 export const SSH_CONFIG_HOST_DRAG_TYPE = "dure/ssh-config-host";
@@ -32,10 +33,20 @@ const AUTH_MODES: ReadonlySet<string> = new Set(["auto", "password", "key"]);
 
 /** Where a Host's connections go, and as whom. */
 export type SshHostAddress = Pick<SshHostConfig, "host" | "port" | "user">;
+/** That, and which machine was there. */
+export type SshHostPlace = SshHostAddress & Pick<SshHostConfig, "knownHostsName">;
+
+export function sameSshHostPlace(left: SshHostPlace, right: SshHostPlace): boolean {
+  return sameSshHostAddress(left, right) && left.knownHostsName === right.knownHostsName;
+}
+
+/** OpenSSH prints a literal address in its standard form, whatever way the
+ *  config writes it. */
+const standardHost = (host: string) => canonicalSshNetworkHost(host) ?? host.toLowerCase();
 
 export function sameSshHostAddress(left: SshHostAddress, right: SshHostAddress): boolean {
   return (
-    left.host.toLowerCase() === right.host.toLowerCase() &&
+    standardHost(left.host) === standardHost(right.host) &&
     left.port === right.port &&
     left.user === right.user
   );
@@ -48,12 +59,15 @@ export function normalizeSshConfigAlias(alias: string | undefined): string | und
 
 /** What every SSH connection request carries about a Host's route: the alias
  *  whose address, account and ProxyJump or ProxyCommand the connection follows,
- *  as `ssh <alias>` does, when the Host was registered to follow one. */
+ *  as `ssh <alias>` does, when the Host was registered to follow one, and the
+ *  machine it led to then. */
 export function sshConfigRoute(
-  host: Pick<SshHostConfig, "sshConfigAlias" | "followsSshConfig">,
-): { sshConfigAlias?: string } {
+  host: Pick<SshHostConfig, "sshConfigAlias" | "followsSshConfig" | "knownHostsName">,
+): Pick<SshHostConfig, "sshConfigAlias" | "knownHostsName"> {
   const alias = normalizeSshConfigAlias(host.sshConfigAlias);
-  return alias && host.followsSshConfig ? { sshConfigAlias: alias } : {};
+  if (!alias || !host.followsSshConfig) return {};
+  const { knownHostsName } = host;
+  return { sshConfigAlias: alias, ...(knownHostsName ? { knownHostsName } : {}) };
 }
 
 /** `~/.ssh/config` 호스트 → 등록 호스트 초안. `User`가 없으면 로컬 사용자명을 쓴다. */

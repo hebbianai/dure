@@ -285,7 +285,7 @@ impl Lab {
             "commanded" => "192.0.2.1",
             _ => "127.0.0.1",
         };
-        let route = SshRoute::config_alias(alias, openssh).unwrap();
+        let route = SshRoute::config_alias(alias, None, openssh).unwrap();
         self.run_saved_as(
             (host, self.port, &current_username()),
             route,
@@ -389,9 +389,25 @@ fn an_alias_that_leads_elsewhere_is_followed_by_a_key_and_not_by_a_password() {
     let user = current_username();
     let route = || {
         let openssh = OpenSsh::new("ssh", lab.path("config"));
-        SshRoute::config_alias("db.lab", openssh).unwrap()
+        SshRoute::config_alias("db.lab", None, openssh).unwrap()
     };
-    let pinned = || HostKeyPolicy::pinned([lab.fingerprint("host_key")]);
+    // The same alias in a configuration that names the machine anew.
+    let moved = lab.path("moved-config");
+    std::fs::write(
+        &moved,
+        format!(
+            "Host db.lab\n HostKeyAlias renamed\nHost *\nInclude \"{}\"\n",
+            lab.path("config").display()
+        ),
+    )
+    .unwrap();
+    let moved_route = || {
+        let openssh = OpenSsh::new("ssh", lab.path("moved-config"));
+        SshRoute::config_alias("db.lab", None, openssh).unwrap()
+    };
+    let pinned = || {
+        HostKeyPolicy::pinned([lab.fingerprint("host_key")]).of_types(["ssh-ed25519".to_string()])
+    };
     let send_password = |saved| {
         let password = SshAuthentication::Password("saved-secret".into());
         lab.log_in(saved, route(), COMMAND_TIMEOUT, pinned(), password)
@@ -431,6 +447,21 @@ fn an_alias_that_leads_elsewhere_is_followed_by_a_key_and_not_by_a_password() {
         );
         assert_eq!(lab.await_logins(2 * (count + 1)), 2 * (count + 1));
     }
+    // A trusted key that is not the one presented where the Host was saved.
+    let rsa =
+        HostKeyPolicy::pinned([lab.fingerprint("host_rsa")]).of_types(["ssh-rsa".to_string()]);
+    assert_eq!(
+        lab.run_saved_as(here, route(), COMMAND_TIMEOUT, rsa.clone())
+            .unwrap(),
+        "routed"
+    );
+    let logins = lab.await_logins(8);
+    let error = lab
+        .run_saved_as(here, moved_route(), COMMAND_TIMEOUT, pinned())
+        .unwrap_err();
+    assert!(error.contains("now leads to"), "{error}");
+    // Only the jump host was passed on the way.
+    assert_eq!(lab.await_logins(logins + 1), logins + 1);
     // Where it was saved, the password is tried.
     assert!(
         send_password(here).contains("authentication"),
@@ -556,6 +587,7 @@ fn a_name_completed_from_a_search_list_is_the_same_host() {
         let saved = SavedHost {
             endpoint: &registered(host),
             user: "me",
+            known_as: alias.map(|_| "[box.search.example]:2200"),
             sends_password: true,
         };
         once_started(|| openssh.locate(saved, alias, COMMAND_TIMEOUT))

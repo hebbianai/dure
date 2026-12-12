@@ -133,6 +133,7 @@ mod tests {
             // fixture rather than stopping at the known_hosts lookup.
             host_key_fingerprints: vec!["SHA256:fixture-pin-that-no-server-offers".into()],
             ssh_config_alias: None,
+            known_hosts_name: None,
         }));
         server.join().unwrap();
         assert!(matches!(result, GitAvailability::Unknown { .. }));

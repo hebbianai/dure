@@ -33,12 +33,13 @@ pub struct KnownHost {
 
 impl KnownHost {
     pub(super) fn new(resolution: &Resolution, mut connect: ConnectCommand) -> Self {
-        // OpenSSH files an address under the name it resolved, in lower case.
         let host = resolution.host_name.to_ascii_lowercase();
-        let (entry, entry_without_port) = match (&resolution.host_key_alias, resolution.port) {
-            (Some(alias), _) => (alias.clone(), None),
-            (None, 22) => (host, None),
-            (None, port) => (format!("[{host}]:{port}"), Some(host)),
+        let (entry, entry_without_port) = match &resolution.host_key_alias {
+            Some(alias) => (alias.clone(), None),
+            None => (
+                name_of(&host, resolution.port),
+                (resolution.port != 22).then_some(host),
+            ),
         };
         for option in &resolution.checks_again_with {
             connect = connect.with_option((*option).into());
@@ -61,6 +62,15 @@ impl KnownHost {
         self.user_files
             .first()
             .is_some_and(|file| file != Path::new("/dev/null"))
+    }
+}
+
+/// The name OpenSSH files the key of an address under, in lower case.
+pub(super) fn name_of(host: &str, port: u16) -> String {
+    let host = host.to_ascii_lowercase();
+    match port {
+        22 => host,
+        port => format!("[{host}]:{port}"),
     }
 }
 

@@ -67,6 +67,9 @@ pub struct SshOptions {
     /// The `~/.ssh/config` alias the Host was registered from, whose
     /// `ProxyJump` or `ProxyCommand` route the connection follows.
     pub ssh_config_alias: Option<String>,
+    /// The known_hosts name of the machine that alias led to when the Host was
+    /// saved.
+    pub known_hosts_name: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -223,6 +226,7 @@ struct PoolKey {
     host_key_fingerprints: Vec<String>,
     /// Two private networks can each have a box at the same address.
     ssh_config_alias: Option<String>,
+    known_hosts_name: Option<String>,
 }
 
 impl PoolKey {
@@ -238,6 +242,7 @@ impl PoolKey {
             key_path: opts.key_path.clone(),
             host_key_fingerprints,
             ssh_config_alias: opts.ssh_config_alias.clone(),
+            known_hosts_name: opts.known_hosts_name.clone(),
         }
     }
 }

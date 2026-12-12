@@ -14,7 +14,12 @@ vi.mock("@/lib/ipc", () => ({
 import { t } from "@/lib/i18n";
 import { canFollowAlias, resolveSshConfigAlias } from "./sshConfigAliasRoute";
 
-const address = { host: "10.0.0.5", port: 2200, user: "ops" };
+const address = {
+	host: "10.0.0.5",
+	port: 2200,
+	user: "ops",
+	knownHostsName: "db-trust",
+};
 const report = {
 	...address,
 	accepted: true,

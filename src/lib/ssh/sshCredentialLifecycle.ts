@@ -12,7 +12,7 @@ import {
 import { resolveSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import {
 	findRegisteredHost,
-	sameSshHostAddress,
+	sameSshHostPlace,
 	sshConfigHostId,
 	sshConfigRoute,
 } from "@/lib/ssh/sshConfigRegistration";
@@ -75,9 +75,7 @@ function changedOperationalFields(update: SshHostCredentialUpdate): boolean {
 		!expected.registrationGeneration ||
 		expected.sshConfigAlias !== next.sshConfigAlias ||
 		expected.followsSshConfig !== next.followsSshConfig ||
-		expected.host !== next.host ||
-		expected.port !== next.port ||
-		expected.user !== next.user ||
+		!sameSshHostPlace(expected, next) ||
 		expected.auth !== next.auth ||
 		expected.keyPath !== next.keyPath ||
 		Boolean(update.password) ||
@@ -98,7 +96,7 @@ async function requireFollowedAddress({
 	if (
 		!sshConfigAlias ||
 		(sshConfigAlias === sshConfigRoute(expected).sshConfigAlias &&
-			sameSshHostAddress(expected, next) &&
+			sameSshHostPlace(expected, next) &&
 			expected.auth === next.auth)
 	) {
 		return;
@@ -473,6 +471,7 @@ export async function migrateLegacySshCredentials(): Promise<void> {
 					name: host.name,
 					sshConfigAlias: host.sshConfigAlias,
 					followsSshConfig: host.followsSshConfig,
+					knownHostsName: host.knownHostsName,
 					host: host.host,
 					port: host.port,
 					user: host.user,

@@ -160,6 +160,7 @@ export function remoteStopAuthorityIdentity(
 		target.keyPath ?? null,
 		[...target.hostKeyFingerprints].sort(),
 		target.sshConfigAlias ?? null,
+		target.knownHostsName ?? null,
 	]);
 }
 
@@ -179,6 +180,7 @@ function configuredSshStopAuthorityIdentity(
 				host.password ?? null,
 				host.keyPath ?? null,
 				sshConfigRoute(host).sshConfigAlias ?? null,
+				sshConfigRoute(host).knownHostsName ?? null,
 			])
 		: undefined;
 }

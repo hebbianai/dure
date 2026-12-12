@@ -5,14 +5,14 @@ import {
 	sshConfigAliasRoute,
 } from "@/lib/ipc";
 import {
-	type SshHostAddress,
+	type SshHostPlace,
 	sshConfigRoute,
 } from "@/lib/ssh/sshConfigRegistration";
 import type { SshHostConfig } from "@/types";
 
 /** Where `ssh <alias>` goes now. */
 export interface SshAliasDestination {
-	readonly address: SshHostAddress;
+	readonly address: SshHostPlace;
 	/** Whether connections to the saved Host go there. They do to another
 	 *  address of the same machine, unless the Host logs in with a saved
 	 *  password. Anything else waits until the person has saved the address. */
@@ -36,7 +36,7 @@ function unfollowable(code: string, message: string, detail: unknown): Error {
  *  the saved address, so it has nothing to say. */
 export async function resolveSshConfigAlias(
 	alias: string,
-	saved?: SshHostAddress & Pick<SshHostConfig, "auth">,
+	saved?: SshHostPlace & Pick<SshHostConfig, "auth">,
 ): Promise<SshAliasDestination | undefined> {
 	if (!(await backendSupports(BACKEND_FEATURES.sshConfigAliasRoute))) {
 		return undefined;
@@ -68,8 +68,8 @@ export async function resolveSshConfigAlias(
 			report.refusal,
 		);
 	}
-	const { host, port, user, accepted } = report;
-	return { address: { host, port, user }, accepted };
+	const { host, port, user, knownHostsName, accepted } = report;
+	return { address: { host, port, user, knownHostsName }, accepted };
 }
 
 /** Whether Dure takes a command for the Host to where `ssh` would. `port` is

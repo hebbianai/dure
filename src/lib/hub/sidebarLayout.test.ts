@@ -319,6 +319,7 @@ describe("buildSidebarLayout", () => {
 					auth: "auto",
 					sshConfigAlias: "db-via-bastion",
 					followsSshConfig: true,
+					knownHostsName: "db-trust",
 				},
 			],
 		);
@@ -327,6 +328,7 @@ describe("buildSidebarLayout", () => {
 			expect.objectContaining({
 				host: "10.0.0.5",
 				ssh_config_alias: "db-via-bastion",
+				known_hosts_name: "db-trust",
 			}),
 		]);
 	});

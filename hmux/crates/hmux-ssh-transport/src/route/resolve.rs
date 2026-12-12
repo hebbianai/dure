@@ -263,6 +263,7 @@ pub(super) fn alias(
         endpoint,
         user: resolution.user,
         configured,
+        known_as: known_host.entry.clone(),
         proxy,
     };
     Ok((destination, known_host))
