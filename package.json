@@ -296,7 +296,7 @@
     "dockview-react": "^7.0.2",
     "highlight.js": "^11.11.1",
     "lucide-react": "^1.23.0",
-    "nanoid": "^5.1.16",
+    "nanoid": "^6.0.2",
     "radix-ui": "^1.6.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
