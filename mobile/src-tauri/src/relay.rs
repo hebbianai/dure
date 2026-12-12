@@ -214,7 +214,9 @@ pub fn learn_host_key(
     };
     let config = ssh_config_with(&probe, credential, gateway_command())?;
     match list_sessions_within(config, DEFAULT_LIST_BUDGET) {
-        Err(RelayError::Ssh(SshTransportError::HostKeyRejected { fingerprint })) => Ok(fingerprint),
+        Err(RelayError::Ssh(SshTransportError::HostKeyRejected { fingerprint, .. })) => {
+            Ok(fingerprint)
+        }
         Err(error) => Err(error),
         // Unreachable unless a host key hashes to the body above, which is not
         // a base64 SHA-256 at all. Named rather than ignored: silently treating

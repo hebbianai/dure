@@ -63,14 +63,32 @@ pub fn openssh_host_key_algorithms() -> String {
         .join(",")
 }
 
-pub(crate) fn client_config() -> Arc<russh::client::Config> {
+/// Moves the algorithms that prove a key of a `known` type to the front, each
+/// group in the order it had. A server with several host keys shows the one it
+/// is asked for first, so without this one that is known only by its RSA key
+/// would show another and look like a stranger. OpenSSH orders its own list
+/// the same way.
+pub fn ask_for_known_types_first<T: AsRef<str>>(algorithms: &mut [T], known: &[String]) {
+    algorithms.sort_by_key(|algorithm| {
+        let key_type = match algorithm.as_ref() {
+            "rsa-sha2-512" | "rsa-sha2-256" => "ssh-rsa",
+            other => other,
+        };
+        !known.iter().any(|known| known == key_type)
+    });
+}
+
+/// A client that asks for host keys of `known_types` first.
+pub(crate) fn client_config(known_types: &[String]) -> Arc<russh::client::Config> {
+    let mut algorithms = HOST_KEY_ALGORITHMS.to_vec();
+    ask_for_known_types_first(&mut algorithms, known_types);
     Arc::new(russh::client::Config {
         // A phone's connection dies quietly. Without keepalives a session that
         // has already gone away stays open until a write eventually fails.
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
         preferred: russh::Preferred {
-            key: Cow::Borrowed(HOST_KEY_ALGORITHMS),
+            key: Cow::Owned(algorithms),
             ..russh::Preferred::default()
         },
         ..russh::client::Config::default()
@@ -123,6 +141,10 @@ impl fmt::Debug for SshAuthentication {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct HostKeyPolicy {
     pinned: Vec<String>,
+    /// The types of the pinned keys, such as `ssh-rsa`, where they are known.
+    known_types: Vec<String>,
+    /// How a person replaces a pin that no longer matches.
+    remedy: Option<String>,
 }
 
 impl HostKeyPolicy {
@@ -130,7 +152,24 @@ impl HostKeyPolicy {
     pub fn pinned(fingerprints: impl IntoIterator<Item = String>) -> Self {
         Self {
             pinned: fingerprints.into_iter().collect(),
+            known_types: Vec::new(),
+            remedy: None,
         }
+    }
+
+    /// Asks the host for its keys of these types first
+    /// ([`ask_for_known_types_first`]).
+    #[must_use]
+    pub fn of_types(mut self, known_types: impl IntoIterator<Item = String>) -> Self {
+        self.known_types = known_types.into_iter().collect();
+        self
+    }
+
+    /// Says what the person can do when the host offers another key.
+    #[must_use]
+    pub fn with_remedy(mut self, remedy: impl Into<String>) -> Self {
+        self.remedy = Some(remedy.into());
+        self
     }
 
     /// Resolve exact endpoint keys from one stable owner-only OpenSSH trust
@@ -158,9 +197,24 @@ impl HostKeyPolicy {
                 detail: format!("no key for {host}:{port}"),
             });
         }
-        Ok(Self::pinned(keys.into_iter().map(|(_, key)| {
-            key.fingerprint(HashAlg::Sha256).to_string()
-        })))
+        let types = keys
+            .iter()
+            .map(|(_, key)| key.algorithm().as_str().to_string())
+            .collect::<Vec<_>>();
+        Ok(Self::pinned(
+            keys.into_iter()
+                .map(|(_, key)| key.fingerprint(HashAlg::Sha256).to_string()),
+        )
+        .of_types(types))
+    }
+
+    /// The refusal of a key `target` offered that is not pinned.
+    pub(crate) fn rejected(&self, target: &str, fingerprint: String) -> SshTransportError {
+        SshTransportError::HostKeyRejected {
+            target: target.to_string(),
+            fingerprint,
+            remedy: self.remedy.clone(),
+        }
     }
 
     fn accepts(&self, fingerprint: &str) -> bool {
@@ -370,7 +424,7 @@ pub(crate) async fn connect_authenticated(
     let connected = match proxy {
         None => {
             russh::client::connect(
-                client_config(),
+                client_config(&config.host_key.known_types),
                 (
                     destination.endpoint.host.as_str(),
                     destination.endpoint.port,
@@ -380,7 +434,14 @@ pub(crate) async fn connect_authenticated(
             .await
         }
         Some(proxy) => match proxy.into_async() {
-            Ok(stream) => russh::client::connect_stream(client_config(), stream, handler).await,
+            Ok(stream) => {
+                russh::client::connect_stream(
+                    client_config(&config.host_key.known_types),
+                    stream,
+                    handler,
+                )
+                .await
+            }
             Err(error) => Err(russh::Error::IO(error)),
         },
     };
@@ -390,7 +451,7 @@ pub(crate) async fn connect_authenticated(
             .expect("offered fingerprint lock")
             .clone();
         match offered {
-            Some(fingerprint) => SshTransportError::HostKeyRejected { fingerprint },
+            Some(fingerprint) => config.host_key.rejected(&target, fingerprint),
             None => SshTransportError::Connect {
                 target: target.clone(),
                 detail: match &process {
@@ -809,13 +870,39 @@ mod tests {
 
     #[test]
     fn russh_and_openssh_share_one_host_key_preference() {
-        let config = client_config();
+        let config = client_config(&[]);
         assert_eq!(config.preferred.key.as_ref(), HOST_KEY_ALGORITHMS);
         assert_eq!(
             openssh_host_key_algorithms(),
             "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,\
              ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256,ssh-rsa"
         );
+    }
+
+    #[test]
+    fn a_host_is_asked_first_for_the_key_types_it_is_known_by() {
+        let asked = |known: &[&str]| {
+            let known = known.iter().map(|known| (*known).to_string());
+            client_config(&known.collect::<Vec<_>>())
+                .preferred
+                .key
+                .iter()
+                .map(|algorithm| algorithm.as_str().to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        // One RSA key proves itself with three algorithms.
+        assert_eq!(
+            asked(&["ssh-rsa"]),
+            "rsa-sha2-512,rsa-sha2-256,ssh-rsa,ssh-ed25519,ecdsa-sha2-nistp256,\
+             ecdsa-sha2-nistp384,ecdsa-sha2-nistp521"
+        );
+        assert!(
+            asked(&["ssh-rsa", "ecdsa-sha2-nistp384"])
+                .starts_with("ecdsa-sha2-nistp384,rsa-sha2-512,")
+        );
+        // An unfamiliar type changes nothing.
+        assert_eq!(asked(&["ssh-future"]), openssh_host_key_algorithms());
     }
 
     #[test]

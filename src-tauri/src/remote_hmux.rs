@@ -49,6 +49,7 @@ use crate::hmux_input_contract::{
 };
 use crate::managed_create_resolution::ManagedCreateAdvanceCommandResolution;
 use crate::ssh;
+use crate::ssh::known_hosts;
 use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
 
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(15);
@@ -960,7 +961,7 @@ fn hub_remote_target(
         auth: ssh.auth.clone(),
         secret_id: ssh.secret_id.clone(),
         key_path: ssh.key_path.clone(),
-        host_key_fingerprints: crate::ssh::known_hosts::host_fingerprints(
+        host_key_fingerprints: known_hosts::host_fingerprints(
             &ssh.host,
             ssh.port,
             ssh.ssh_config_alias.as_deref(),
@@ -1842,7 +1843,7 @@ pub(crate) async fn remote_hmux_known_host_fingerprints(
     ssh_config_alias: Option<String>,
 ) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::ssh::known_hosts::host_fingerprints(&host, port, ssh_config_alias.as_deref())
+        known_hosts::host_fingerprints(&host, port, ssh_config_alias.as_deref())
     })
         .await
         .map_err(|error| format!("remote_hmux_known_host_task_failed: {error}"))?
@@ -1936,15 +1937,24 @@ fn build_config(request: &RemoteHmuxTargetRequest) -> Result<SshExecConfig, Stri
     let route = SshRoute::for_config_alias(request.ssh_config_alias.as_deref())
         .map_err(|error| format!("remote_hmux_target_invalid: {error}"))?;
     let authentication = resolve_authentication(request)?;
-    let mut config = SshExecConfig::new(
-        SshEndpoint {
-            host: request.host.clone(),
-            port: request.port,
-        },
-        request.user.clone(),
-        authentication,
-        HostKeyPolicy::pinned(request.host_key_fingerprints.clone()),
-    );
+    let endpoint = SshEndpoint {
+        host: request.host.clone(),
+        port: request.port,
+    };
+    let pins = &request.host_key_fingerprints;
+    let known_types = known_hosts::types_of(pins, || {
+        // Only to learn the types: a Host with none keeps the usual order.
+        let _ = known_hosts::host_fingerprints(
+            &request.host,
+            request.port,
+            request.ssh_config_alias.as_deref(),
+        );
+    });
+    let remedy = known_hosts::changed_key_remedy(&route.connect_command(&endpoint));
+    let host_key = HostKeyPolicy::pinned(pins.iter().cloned())
+        .of_types(known_types)
+        .with_remedy(remedy);
+    let mut config = SshExecConfig::new(endpoint, request.user.clone(), authentication, host_key);
     config.route = route;
     Ok(config)
 }

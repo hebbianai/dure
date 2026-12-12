@@ -88,10 +88,12 @@ pub use managed_broker::{
     RemoteManagedRehostError, RemoteManagedStopError, reconcile_managed_rehost_over_ssh,
     reconcile_managed_stop_over_ssh, rehost_managed_over_ssh, stop_managed_over_ssh,
 };
-pub use route::{Destination, KnownHost, OpenSsh, ProxyStream, RouteProcess, SshRoute};
+pub use route::{
+    ConnectCommand, Destination, KnownHost, OpenSsh, ProxyStream, RouteProcess, SshRoute,
+};
 pub use session::{
     DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,
-    openssh_host_key_algorithms,
+    ask_for_known_types_first, openssh_host_key_algorithms,
 };
 pub use standalone_create::{RetainedRemoteStandaloneCreation, create_standalone_durably_over_ssh};
 pub use transport::{SshFrameReader, SshFrameWriter, SshInterrupt};

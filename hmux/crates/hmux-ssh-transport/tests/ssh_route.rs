@@ -49,9 +49,9 @@ fn current_username() -> String {
         })
 }
 
-fn keygen(path: &Path) {
+fn keygen(key_type: &str, path: &Path) {
     let status = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", "route-lab", "-f"])
+        .args(["-q", "-t", key_type, "-N", "", "-C", "route-lab", "-f"])
         .arg(path)
         .status()
         .unwrap();
@@ -72,14 +72,16 @@ impl Lab {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path();
         std::fs::set_permissions(path, PermissionsExt::from_mode(0o700)).unwrap();
-        keygen(&path.join("host_key"));
-        keygen(&path.join("client_key"));
+        keygen("ed25519", &path.join("host_key"));
+        keygen("rsa", &path.join("host_rsa"));
+        keygen("ed25519", &path.join("client_key"));
         std::fs::copy(path.join("client_key.pub"), path.join("authorized_keys")).unwrap();
         std::fs::write(
             path.join("sshd_config"),
             format!(
                 "ListenAddress 127.0.0.1\n\
                  HostKey {host_key}\n\
+                 HostKey {host_rsa}\n\
                  AuthorizedKeysFile {authorized_keys}\n\
                  PasswordAuthentication no\n\
                  KbdInteractiveAuthentication no\n\
@@ -89,6 +91,7 @@ impl Lab {
                  AllowTcpForwarding yes\n\
                  LogLevel VERBOSE\n",
                 host_key = path.join("host_key").display(),
+                host_rsa = path.join("host_rsa").display(),
                 authorized_keys = path.join("authorized_keys").display(),
             ),
         )
@@ -254,17 +257,31 @@ impl Lab {
     }
 
     fn run_with(&self, alias: &str, openssh: OpenSsh, timeout: Duration) -> Result<String, String> {
-        let fingerprint = Command::new("ssh-keygen")
+        let host_key = HostKeyPolicy::pinned([self.fingerprint("host_key")]);
+        self.run_pinned(alias, openssh, timeout, host_key)
+    }
+
+    fn fingerprint(&self, key: &str) -> String {
+        let listed = Command::new("ssh-keygen")
             .arg("-lf")
-            .arg(self.path("host_key.pub"))
+            .arg(self.path(&format!("{key}.pub")))
             .output()
             .unwrap();
-        let fingerprint = String::from_utf8(fingerprint.stdout)
+        String::from_utf8(listed.stdout)
             .unwrap()
             .split_whitespace()
             .nth(1)
             .unwrap()
-            .to_string();
+            .to_string()
+    }
+
+    fn run_pinned(
+        &self,
+        alias: &str,
+        openssh: OpenSsh,
+        timeout: Duration,
+        host_key: HostKeyPolicy,
+    ) -> Result<String, String> {
         let mut config = SshExecConfig::new(
             SshEndpoint {
                 host: "registered.invalid".to_string(),
@@ -275,7 +292,7 @@ impl Lab {
                 openssh_pem: std::fs::read_to_string(self.path("client_key")).unwrap(),
                 passphrase: None,
             },
-            HostKeyPolicy::pinned([fingerprint]),
+            host_key,
         );
         config.route = SshRoute::config_alias(alias, openssh).unwrap();
         config.command = "printf routed".to_string();
@@ -370,4 +387,36 @@ fn resolving_an_alias_stops_at_the_callers_deadline() {
         "took {:?}: {error}",
         started.elapsed()
     );
+}
+
+#[test]
+fn a_host_pinned_by_its_rsa_key_is_asked_for_that_key_first() {
+    let lab = Lab::start();
+    let run = |policy| {
+        let openssh = OpenSsh::new("ssh", lab.path("config"));
+        lab.run_pinned("direct", openssh, COMMAND_TIMEOUT, policy)
+    };
+    let pinned = HostKeyPolicy::pinned([lab.fingerprint("host_rsa")]);
+    // Asked in the usual order, the server shows its ed25519 key.
+    let stranger = run(pinned.clone()).unwrap_err();
+    assert!(
+        stranger.contains(&lab.fingerprint("host_key")) && stranger.contains("127.0.0.1:"),
+        "{stranger}"
+    );
+    assert_eq!(
+        run(pinned.of_types(["ssh-rsa".to_string()])).unwrap(),
+        "routed"
+    );
+}
+
+#[test]
+fn an_alias_gone_from_the_configuration_is_refused_before_any_dial() {
+    let lab = Lab::start();
+    // Registered at `registered.invalid`; nothing defines this alias.
+    let error = lab.run("localhost").unwrap_err();
+    assert!(
+        error.contains("no address any more") && error.contains("registered.invalid"),
+        "{error}"
+    );
+    assert_eq!(lab.logins(), 0);
 }

@@ -307,6 +307,29 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     expect(mocks.sshCredentialClaimRetire).not.toHaveBeenCalled();
   });
 
+  it("locks what an SSH config alias decides until the person enters it by hand", async () => {
+    const draft = sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser);
+    const onClose = vi.fn();
+    render(<AddSshHostDialog prefill={draft} onClose={onClose} />);
+    const fields = () =>
+      ["호스트", "포트", "사용자"].map((name) => screen.getByLabelText<HTMLInputElement>(name));
+    expect(fields().map((field) => field.disabled)).toEqual([true, true, true]);
+    expect(screen.getByText(/별칭\(gate1\)/)).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByLabelText("표시 이름 (선택)"));
+
+    fireEvent.click(screen.getByRole("button", { name: "직접 입력" }));
+    expect(fields().map((field) => field.disabled)).toEqual([false, false, false]);
+    expect(document.activeElement).toBe(fields()[0]);
+    expect(screen.queryByText(/별칭\(gate1\)/)).toBeNull();
+
+    fireEvent.change(fields()[0], { target: { value: "10.0.0.9" } });
+    fireEvent.click(screen.getByRole("button", { name: "추가" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    const [host] = useStore.getState().sshHosts;
+    expect(host.host).toBe("10.0.0.9");
+    expect(host.sshConfigAlias).toBeUndefined();
+  });
+
   it("credential failure preserves a same-ID Host successor that acquired a Project", async () => {
     const draft = {
       ...sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser),

@@ -5,52 +5,42 @@
 //! says, through the alias's route (`hmux_ssh_transport::SshRoute`). Any other
 //! Host is dialled at its address. Either way the endpoint's key is pinned:
 //! to the fingerprints the request carries, or, when it carries none, to the
-//! keys known_hosts holds under the name OpenSSH uses (`super::known_hosts`).
+//! keys OpenSSH trusts for it (`super::known_hosts`).
 
 use super::known_hosts;
 use super::SshOptions;
-use hmux_ssh_transport::{Destination, OpenSsh, RouteProcess, SshEndpoint, SshRoute};
+use hmux_ssh_transport::{
+    ask_for_known_types_first, ConnectCommand, OpenSsh, RouteProcess, SshEndpoint,
+    SshTransportError,
+};
 use serde::Serialize;
 use ssh2::Session;
 use std::net::TcpStream;
-use std::path::PathBuf;
 use std::time::Duration;
 
 /// How long dialling, and resolving an alias before it, may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The OpenSSH client and home a connection is resolved and pinned with.
+/// The host key algorithms libssh2 is asked to use, best first.
+const HOST_KEY_PREFERENCE: [&str; 6] = [
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "rsa-sha2-512",
+    "rsa-sha2-256",
+];
+
+/// The OpenSSH client a connection is resolved and pinned with.
 pub(crate) struct Local {
     pub(super) openssh: OpenSsh,
-    pub(super) home: PathBuf,
 }
 
 impl Local {
-    pub(crate) fn of_user() -> Result<Self, String> {
-        Ok(Self {
+    pub(crate) fn of_user() -> Self {
+        Self {
             openssh: OpenSsh::of_user(),
-            home: dirs::home_dir().ok_or_else(|| {
-                "remote_hmux_host_untrusted: home directory is unavailable".to_string()
-            })?,
-        })
-    }
-
-    /// Where a Host registered at `endpoint` goes, through its alias when it
-    /// has one.
-    pub(super) fn resolve(
-        &self,
-        endpoint: &SshEndpoint,
-        user: &str,
-        ssh_config_alias: Option<&str>,
-    ) -> Result<Destination, String> {
-        let route = match ssh_config_alias {
-            None => SshRoute::Direct,
-            Some(alias) => SshRoute::config_alias(alias, self.openssh.clone())
-                .map_err(|error| error.to_string())?,
-        };
-        route
-            .resolve(endpoint, user, CONNECT_TIMEOUT)
-            .map_err(|error| error.to_string())
+        }
     }
 
     /// The keys a Host's endpoint must offer. The russh trust command and
@@ -62,12 +52,11 @@ impl Local {
         endpoint: &SshEndpoint,
         ssh_config_alias: Option<&str>,
     ) -> Result<Vec<String>, String> {
-        let destination = self.resolve(endpoint, "", ssh_config_alias)?;
-        self.pins(&destination)
-    }
-
-    fn pins(&self, destination: &Destination) -> Result<Vec<String>, String> {
-        known_hosts::fingerprints_in(&destination.known_host, &self.home)
+        let (_, known_host) = self
+            .openssh
+            .locate(endpoint, "", ssh_config_alias, CONNECT_TIMEOUT)
+            .map_err(|error| error.to_string())?;
+        known_hosts::fingerprints(&known_host)
     }
 }
 
@@ -75,7 +64,9 @@ impl Local {
 /// offer, and the account to authenticate as.
 pub(super) struct Attached {
     proxy: Option<RouteProcess>,
+    target: String,
     pins: Vec<String>,
+    connect: ConnectCommand,
     user: String,
 }
 
@@ -95,12 +86,14 @@ impl Attached {
             .ok_or_else(|| "ssh host key is unavailable after handshake".to_string())?;
         let fingerprint = super::host_key_fingerprint(key);
         if self.pins.contains(&fingerprint) {
-            Ok(())
-        } else {
-            Err(format!(
-                "ssh host key rejected: {fingerprint} is not registered"
-            ))
+            return Ok(());
         }
+        let rejected = SshTransportError::HostKeyRejected {
+            target: self.target.clone(),
+            fingerprint,
+            remedy: Some(known_hosts::changed_key_remedy(&self.connect)),
+        };
+        Err(format!("ssh host key rejected: {rejected}"))
     }
 
     pub(super) fn user(&self) -> &str {
@@ -108,8 +101,9 @@ impl Attached {
     }
 }
 
-/// Gives `session` its stream: the Host's route when it has one. Nothing is
-/// dialled for a Host whose key is not pinned.
+/// Gives `session` its stream, the Host's route when it has one, and the order
+/// to ask for host keys in. Nothing is dialled for a Host whose key is not
+/// pinned.
 pub(super) fn attach(
     session: &mut Session,
     opts: &SshOptions,
@@ -119,12 +113,29 @@ pub(super) fn attach(
         host: opts.host.clone(),
         port: opts.port.unwrap_or(22),
     };
-    let mut destination = local.resolve(&endpoint, &opts.user, opts.ssh_config_alias.as_deref())?;
+    let (mut destination, known_host) = local
+        .openssh
+        .locate(
+            &endpoint,
+            &opts.user,
+            opts.ssh_config_alias.as_deref(),
+            CONNECT_TIMEOUT,
+        )
+        .map_err(|error| error.to_string())?;
     let pins = if opts.host_key_fingerprints.is_empty() {
-        local.pins(&destination)?
+        known_hosts::fingerprints(&known_host)?
     } else {
         opts.host_key_fingerprints.clone()
     };
+    let mut preference = HOST_KEY_PREFERENCE;
+    let known_types = known_hosts::types_of(&pins, || {
+        // Only to learn the types: a Host with none keeps the usual order.
+        let _ = known_hosts::fingerprints(&known_host);
+    });
+    ask_for_known_types_first(&mut preference, &known_types);
+    session
+        .method_pref(ssh2::MethodType::HostKey, &preference.join(","))
+        .map_err(|error| format!("host key preference: {error}"))?;
     let proxy = match destination.open().map_err(|error| error.to_string())? {
         Some(proxy) => {
             let process = proxy.process();
@@ -138,7 +149,12 @@ pub(super) fn attach(
     };
     Ok(Attached {
         proxy,
+        target: format!(
+            "{}:{}",
+            destination.endpoint.host, destination.endpoint.port
+        ),
         pins,
+        connect: known_host.connect,
         user: destination.user,
     })
 }
@@ -175,7 +191,7 @@ pub(crate) struct SshConfigAliasRoute {
 #[tauri::command]
 pub(crate) async fn ssh_config_alias_route(alias: String) -> Result<SshConfigAliasRoute, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let destination = OpenSsh::of_user()
+        let (destination, _) = OpenSsh::of_user()
             .resolve(&alias, CONNECT_TIMEOUT)
             .map_err(|error| error.to_string())?;
         Ok(SshConfigAliasRoute {

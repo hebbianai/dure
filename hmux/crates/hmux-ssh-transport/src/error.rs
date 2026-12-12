@@ -19,11 +19,15 @@ pub enum SshTransportError {
     Connect { target: String, detail: String },
     /// The route an SSH config alias takes to the host could not be followed.
     Route { alias: String, detail: String },
-    /// The host presented a key that was not pinned. Reported with the
-    /// fingerprint the host actually offered, because the legitimate reason to
-    /// see this — a rebuilt box — is only actionable if you can see what to
-    /// re-pin.
-    HostKeyRejected { fingerprint: String },
+    /// The host presented a key that was not pinned. Reported with the host
+    /// and the fingerprint it actually offered, because the legitimate reason
+    /// to see this — a rebuilt box — is only actionable if you can see what to
+    /// re-pin, and with how the person pins it where the client knows.
+    HostKeyRejected {
+        target: String,
+        fingerprint: String,
+        remedy: Option<String>,
+    },
     /// The supplied private key could not be decoded (or needs a passphrase).
     PrivateKey { detail: String },
     /// The selected SSH agent could not provide a usable signer.
@@ -62,10 +66,20 @@ impl fmt::Display for SshTransportError {
                 formatter,
                 "could not follow the route of SSH config alias {alias}: {detail}"
             ),
-            Self::HostKeyRejected { fingerprint } => write!(
-                formatter,
-                "the host offered an unpinned SSH host key ({fingerprint})"
-            ),
+            Self::HostKeyRejected {
+                target,
+                fingerprint,
+                remedy,
+            } => {
+                write!(
+                    formatter,
+                    "{target} offered an SSH host key that is not trusted for it ({fingerprint})"
+                )?;
+                match remedy {
+                    Some(remedy) => write!(formatter, ". {remedy}"),
+                    None => Ok(()),
+                }
+            }
             Self::PrivateKey { detail } => {
                 write!(formatter, "the SSH private key could not be used: {detail}")
             }

@@ -1,14 +1,16 @@
-//! What `ssh -G` says about an alias.
+//! What `ssh -G` says about a Host.
 //!
-//! `ssh -G` prints the configuration `ssh <alias>` would use, with `Include`,
-//! `Match`, wildcard blocks and `%` tokens in `HostName` already applied. The
-//! address, account, host-key name and route are taken from it as they are.
+//! `ssh -G` prints the configuration `ssh <host>` would use, with `Include`,
+//! `Match`, wildcard blocks and `%` tokens already applied. The address,
+//! account, route and where the host key is trusted are taken from it as they
+//! are.
 
 use super::process;
-use super::{Destination, KnownHost, OpenSsh, PendingProxy};
+use super::{ConnectCommand, Destination, KnownHost, OpenSsh, PendingProxy};
 use crate::session::SshEndpoint;
+use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use super::proxy::Profile;
@@ -35,11 +37,14 @@ impl Proxy {
 
 /// The parts of `ssh -G` output a connection needs.
 #[derive(Debug, PartialEq)]
-struct Resolution {
+pub(super) struct Resolution {
     host_name: String,
     port: u16,
     user: String,
-    host_key_alias: Option<String>,
+    pub(super) host_key_alias: Option<String>,
+    pub(super) user_known_hosts: Vec<PathBuf>,
+    pub(super) global_known_hosts: Vec<PathBuf>,
+    pub(super) revoked_host_keys: Option<PathBuf>,
     proxy: Option<Proxy>,
 }
 
@@ -48,6 +53,9 @@ fn parse(output: &str) -> Result<Resolution, String> {
     let mut port = None;
     let mut user = None;
     let mut host_key_alias = None;
+    let mut user_known_hosts = Vec::new();
+    let mut global_known_hosts = Vec::new();
+    let mut revoked_host_keys = None;
     let mut jump = None;
     let mut command = None;
     let mut passes_descriptor = false;
@@ -62,6 +70,12 @@ fn parse(output: &str) -> Result<Resolution, String> {
             "user" => user = Some(value.to_string()),
             "hostkeyalias" if !value.eq_ignore_ascii_case("none") => {
                 host_key_alias = Some(value.to_string());
+            }
+            "userknownhostsfile" => user_known_hosts = files(value),
+            "globalknownhostsfile" => global_known_hosts = files(value),
+            // One file, so its spaces are its own.
+            "revokedhostkeys" if !value.eq_ignore_ascii_case("none") => {
+                revoked_host_keys = Some(expand_home(value));
             }
             "proxyjump" if !value.eq_ignore_ascii_case("none") => jump = Some(value.to_string()),
             "proxycommand" if !value.eq_ignore_ascii_case("none") => {
@@ -82,7 +96,7 @@ fn parse(output: &str) -> Result<Resolution, String> {
         (None, Some(command)) => Some(Proxy::Command(command)),
         (None, None) => None,
     };
-    let missing = |field: &str| format!("OpenSSH did not report the alias's {field}");
+    let missing = |field: &str| format!("OpenSSH did not report its {field}");
     Ok(Resolution {
         host_name: host_name
             .filter(|name| !name.is_empty())
@@ -94,43 +108,121 @@ fn parse(output: &str) -> Result<Resolution, String> {
             .filter(|user| !user.is_empty())
             .ok_or_else(|| missing("user"))?,
         host_key_alias,
+        user_known_hosts,
+        global_known_hosts,
+        revoked_host_keys,
         proxy,
     })
 }
 
-/// Where `ssh <alias>` goes, within `limit`.
-pub(super) fn destination(
+/// The files one line lists. OpenSSH prints them separated by spaces and
+/// unquoted, so a word that cannot begin a path continues the one before it.
+fn files(value: &str) -> Vec<PathBuf> {
+    let mut files: Vec<String> = Vec::new();
+    for word in value.split(' ') {
+        match files.last_mut() {
+            Some(file) if !begins_path(word) => {
+                file.push(' ');
+                file.push_str(word);
+            }
+            _ => files.push(word.to_string()),
+        }
+    }
+    files
+        .iter()
+        .filter(|file| !file.is_empty() && !file.eq_ignore_ascii_case("none"))
+        .map(|file| expand_home(file))
+        .collect()
+}
+
+fn begins_path(word: &str) -> bool {
+    let drive = matches!(word.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+    drive || word.starts_with(['/', '\\', '~']) || word.eq_ignore_ascii_case("none")
+}
+
+/// Releases of OpenSSH differ in whether `ssh -G` expands a leading `~`.
+fn expand_home(file: &str) -> PathBuf {
+    match file.strip_prefix("~/") {
+        Some(rest) => super::home_directory().join(rest),
+        None => PathBuf::from(file),
+    }
+}
+
+/// Asks `ssh -G` about `destination`, with `options` ahead of it.
+fn ask(
+    openssh: &OpenSsh,
+    profile: &Profile,
+    options: &[String],
+    destination: &str,
+    limit: Duration,
+) -> Result<Resolution, String> {
+    let mut command = Command::new(&openssh.program);
+    command
+        .args(profile.arguments())
+        .arg("-G")
+        .args(options)
+        .args(["--", destination]);
+    let output = process::output_within(command, limit)
+        .map_err(|error| format!("`ssh -G {destination}` failed: {error}"))?;
+    parse(&output)
+}
+
+/// Where `ssh <alias>` goes and where its key is trusted, within `limit`.
+pub(super) fn alias(
     openssh: &OpenSsh,
     alias: &str,
     limit: Duration,
-) -> Result<Destination, String> {
+) -> Result<(Destination, KnownHost), String> {
     let profile = Profile::write(openssh)?;
-    let mut command = Command::new(&openssh.program);
-    command.args(profile.arguments()).args(["-G", "--", alias]);
-    let output = process::output_within(command, limit)
-        .map_err(|error| format!("`ssh -G {alias}` failed: {error}"))?;
-    let resolution = parse(&output)?;
+    let mut resolution = ask(openssh, &profile, &[], alias, limit)?;
     let endpoint = SshEndpoint {
-        host: resolution.host_name,
+        host: resolution.host_name.clone(),
         port: resolution.port,
     };
-    let known_host = KnownHost {
-        name: resolution
-            .host_key_alias
-            .unwrap_or_else(|| endpoint.host.clone()),
-        port: endpoint.port,
-        enrol: format!("ssh {alias}"),
-    };
+    let known_host = KnownHost::new(
+        &resolution,
+        &endpoint,
+        ConnectCommand::to(&endpoint, Some(alias)),
+    );
     let proxy = resolution
         .proxy
+        .take()
         .map(|proxy| PendingProxy::new(proxy, alias, &endpoint, &resolution.user, openssh, profile))
         .transpose()?;
-    Ok(Destination {
+    let destination = Destination {
         endpoint,
         user: resolution.user,
-        known_host,
         proxy,
-    })
+    };
+    Ok((destination, known_host))
+}
+
+/// Where the key of the Host at `endpoint` is trusted, within `limit`. The
+/// address is the Host's own, so only the trust is taken from OpenSSH.
+pub(super) fn address(
+    openssh: &OpenSsh,
+    endpoint: &SshEndpoint,
+    user: &str,
+    limit: Duration,
+) -> Result<KnownHost, String> {
+    let deadline = Instant::now() + limit;
+    let profile = Profile::write(openssh)?;
+    let mut options = vec!["-p".to_string(), endpoint.port.to_string()];
+    if !user.is_empty() {
+        options.extend(["-l".into(), user.into()]);
+    }
+    let mut connect = ConnectCommand::to(endpoint, None);
+    let mut resolution = ask(openssh, &profile, &options, &endpoint.host, limit)?;
+    if !resolution.host_name.eq_ignore_ascii_case(&endpoint.host) {
+        // The configuration sends this name to another machine. Dure dials the
+        // address it was given, so `ssh` has to be held to it as well.
+        let held = format!("HostName={}", endpoint.host.replace('%', "%%"));
+        options.extend(["-o".into(), held.clone()]);
+        let left = deadline.saturating_duration_since(Instant::now());
+        resolution = ask(openssh, &profile, &options, &endpoint.host, left)?;
+        connect = connect.with_option(held);
+    }
+    Ok(KnownHost::new(&resolution, endpoint, connect))
 }
 
 #[cfg(test)]
@@ -138,7 +230,9 @@ mod tests {
     use super::*;
 
     const RESOLVED: &str = "user ops\nhostname db.corp.internal\nport 2200\n\
-                            stricthostkeychecking true\nproxyusefdpass no\n";
+                            stricthostkeychecking true\nproxyusefdpass no\n\
+                            globalknownhostsfile /etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2\n\
+                            userknownhostsfile /home/me/.ssh/known_hosts\nrevokedhostkeys none\n";
 
     #[test]
     fn takes_the_address_account_and_key_name_openssh_resolved() {
@@ -150,12 +244,44 @@ mod tests {
                 port: 2200,
                 user: "ops".into(),
                 host_key_alias: None,
+                user_known_hosts: vec!["/home/me/.ssh/known_hosts".into()],
+                global_known_hosts: vec![
+                    "/etc/ssh/ssh_known_hosts".into(),
+                    "/etc/ssh/ssh_known_hosts2".into(),
+                ],
+                revoked_host_keys: None,
                 proxy: None,
             }
         );
         let aliased = parse(&format!("{RESOLVED}hostkeyalias db-trust\n")).unwrap();
         assert_eq!(aliased.host_key_alias.as_deref(), Some("db-trust"));
         assert!(parse("user ops\nport 22\n").is_err());
+    }
+
+    #[test]
+    fn reads_the_files_openssh_lists_without_quotes() {
+        let paths = |value: &str| {
+            files(value)
+                .into_iter()
+                .map(|path| path.to_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            paths("/a/known_hosts /b/with some space/hosts /c"),
+            ["/a/known_hosts", "/b/with some space/hosts", "/c"]
+        );
+        assert_eq!(
+            paths("C:\\Users\\Some One/.ssh/known_hosts D:\\hosts"),
+            ["C:\\Users\\Some One/.ssh/known_hosts", "D:\\hosts"]
+        );
+        assert!(paths("none").is_empty());
+        assert_eq!(paths("/dev/null"), ["/dev/null"]);
+        assert!(!paths("~/.ssh/known_hosts")[0].starts_with('~'));
+        let revoked = parse(&format!("{RESOLVED}revokedhostkeys /etc/my revoked keys\n")).unwrap();
+        assert_eq!(
+            revoked.revoked_host_keys,
+            Some("/etc/my revoked keys".into())
+        );
     }
 
     #[test]

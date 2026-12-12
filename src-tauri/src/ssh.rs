@@ -25,10 +25,6 @@ mod route_tests;
 #[cfg(test)]
 mod sftp_pool_tests;
 
-const OPENSSH_HOST_KEY_PREFERENCE: &str = concat!(
-    "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,",
-    "ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256"
-);
 const MAX_EXEC_COMMAND_BYTES: usize = 65_536;
 const MAX_EXEC_STDIN_BYTES: usize = 8_470_528;
 const MAX_EXEC_COMBINED_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
@@ -104,15 +100,13 @@ fn expand_path(p: &str) -> std::path::PathBuf {
 }
 
 pub(crate) fn connect(opts: &SshOptions) -> Result<Session, String> {
-    connect_from(opts, &route::Local::of_user()?)
+    connect_from(opts, &route::Local::of_user())
 }
 
 /// A session whose endpoint offered a pinned key and accepted `opts`'
 /// credentials. Nothing is sent before the key is checked.
 fn connect_from(opts: &SshOptions, local: &route::Local) -> Result<Session, String> {
     let mut sess = Session::new().map_err(|e| e.to_string())?;
-    sess.method_pref(ssh2::MethodType::HostKey, OPENSSH_HOST_KEY_PREFERENCE)
-        .map_err(|e| format!("host key preference: {e}"))?;
     let attached = route::attach(&mut sess, opts, local)?;
     sess.set_timeout(20_000);
     sess.handshake()
@@ -715,11 +709,6 @@ pub fn upload_once(opts: &SshOptions, path: &str, data: Vec<u8>) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mirrors_openssh_plain_host_key_preference() {
-        assert!(OPENSSH_HOST_KEY_PREFERENCE.starts_with("ssh-ed25519,"));
-    }
 
     #[test]
     fn transient_nonblocking_io_remains_pending() {

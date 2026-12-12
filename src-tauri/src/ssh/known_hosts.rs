@@ -1,25 +1,32 @@
 //! The SSH host keys this machine already trusts.
 //!
-//! Dure never trusts a host key on first use. A key is trusted when a
-//! known_hosts file OpenSSH reads holds it under the name OpenSSH looks it up
-//! by: the alias's `HostKeyAlias` or the host name, with the port when it is
-//! not 22 (`hmux_ssh_transport::KnownHost`). Every connection, libssh2 or
-//! russh, direct or through a route, is pinned to these keys.
+//! Dure never trusts a host key on first use. It accepts the keys OpenSSH
+//! would accept without asking: those filed under the Host's name in the
+//! known_hosts files `ssh` reads for it (`hmux_ssh_transport::KnownHost`),
+//! less the revoked ones. Every connection, libssh2 or russh, direct or
+//! through a route, is pinned to these keys.
+//!
+//! `ssh-keygen -F` finds the lines, so hashed names and patterns match as they
+//! do for `ssh`. One thing `ssh` accepts is not: a host certificate, which
+//! neither SSH client here can check. A Host trusted only through its
+//! certificate authority is refused with a way to add its own key.
 
-use base64::engine::general_purpose::STANDARD_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use base64::Engine;
-use hmux_ssh_transport::KnownHost;
 #[cfg(not(windows))]
 use hmux_ssh_transport::SshEndpoint;
+use hmux_ssh_transport::{ConnectCommand, KnownHost};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::Write;
+use std::path::Path;
 use std::process::Command;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
-/// The pins for a Host registered at `host:port`, looked up under the name
-/// OpenSSH uses for it, through its SSH config alias when it has one. Only
-/// remote Hmux asks, which the Windows build does not have.
+/// The pins for a Host registered at `host:port`, looked up as OpenSSH looks
+/// them up for it, through its SSH config alias when it has one. Only remote
+/// Hmux asks, which the Windows build does not have.
 #[cfg(not(windows))]
 pub(crate) fn host_fingerprints(
     host: &str,
@@ -30,213 +37,285 @@ pub(crate) fn host_fingerprints(
         host: host.to_string(),
         port,
     };
-    super::route::Local::of_user()?.host_fingerprints(&endpoint, ssh_config_alias)
+    super::route::Local::of_user().host_fingerprints(&endpoint, ssh_config_alias)
 }
 
-/// The SHA-256 pins of the keys known for `known_host` under `home`'s
-/// known_hosts files, or why there are none.
-pub(crate) fn fingerprints_in(known_host: &KnownHost, home: &Path) -> Result<Vec<String>, String> {
-    if known_host.name.is_empty()
-        || known_host.port == 0
-        || known_host
-            .name
-            .bytes()
-            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
-    {
-        return Err("remote_hmux_target_invalid: host and port are required".into());
-    }
-    let lookup = known_host.lookup();
-    let config = fs::read_to_string(home.join(".ssh").join("config")).ok();
-    let mut enrolled = false;
-    let mut fingerprints = BTreeSet::new();
-    for known_hosts in user_known_hosts_files(home, config.as_deref()) {
-        if !known_hosts.is_file() {
-            continue;
-        }
-        let output = Command::new("ssh-keygen")
-            .args(["-F", &lookup, "-f"])
-            .arg(&known_hosts)
-            .output()
-            .map_err(|error| {
-                format!("remote_hmux_host_untrusted: could not inspect known_hosts: {error}")
-            })?;
-        if !output.status.success() {
-            continue;
-        }
-        enrolled = true;
-        fingerprints.extend(fingerprints_from_known_hosts_search(&output.stdout)?);
-    }
-    if !enrolled {
-        return Err(unenrolled_host_error(known_host));
-    }
-    if fingerprints.is_empty() {
-        return Err(format!(
-            "remote_hmux_host_untrusted: {lookup} has no usable known_hosts key"
-        ));
-    }
-    Ok(fingerprints.into_iter().collect())
-}
-
-/// The way in is OpenSSH's own prompt, where a person compares the key
-/// before accepting it. For an alias that is `ssh <alias>`, which also asks
-/// about every jump host on the way.
-fn unenrolled_host_error(known_host: &KnownHost) -> String {
+/// What a person does about a Host that offers another key than the trusted
+/// one. OpenSSH itself names the line to remove from known_hosts.
+pub(crate) fn changed_key_remedy(connect: &ConnectCommand) -> String {
     format!(
-        "remote_hmux_host_untrusted: {} has no enrolled known_hosts key. \
-         Connect once with `{}`, check and accept its host key, then try again",
-        known_host.lookup(),
-        known_host.enrol
+        "If its key changed on purpose, run `{connect}`: OpenSSH names the known_hosts line to \
+         remove, and running it again lets you check and accept the new key"
     )
 }
 
-/// The known_hosts files OpenSSH trusts on this machine: its defaults plus
-/// every `UserKnownHostsFile` the user's ssh config names. A host pinned in a
-/// per-host file, such as a local forward with its own `UserKnownHostsFile`,
-/// connects strictly with `ssh` and must not read as unenrolled here. Entries
-/// are still matched by the exact host and port name, so a file only vouches
-/// for the names it pins.
-fn user_known_hosts_files(home: &Path, config: Option<&str>) -> Vec<PathBuf> {
-    let ssh = home.join(".ssh");
-    let mut files = vec![ssh.join("known_hosts"), ssh.join("known_hosts2")];
-    for line in config.unwrap_or_default().lines() {
-        let line = line.trim();
-        let keyword_end = line
-            .find(|c: char| c.is_whitespace() || c == '=')
-            .unwrap_or(line.len());
-        if !line[..keyword_end].eq_ignore_ascii_case("UserKnownHostsFile") {
-            continue;
-        }
-        let value = line[keyword_end..].trim_start_matches(|c: char| c.is_whitespace() || c == '=');
-        for entry in value.split_whitespace() {
-            let entry = entry.trim_matches('"');
-            if entry.eq_ignore_ascii_case("none") || entry.contains('%') {
-                continue;
-            }
-            let path = match entry.strip_prefix("~/") {
-                Some(rest) => home.join(rest),
-                None => PathBuf::from(entry),
-            };
-            if path.is_absolute() && !files.contains(&path) {
-                files.push(path);
-            }
-        }
-    }
-    files
+/// One public key as known_hosts writes it.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct HostKey {
+    /// Such as `ssh-ed25519`.
+    key_type: String,
+    /// The key itself, in base64.
+    blob: String,
+    fingerprint: String,
 }
 
-fn fingerprints_from_known_hosts_search(output: &[u8]) -> Result<Vec<String>, String> {
-    let text = std::str::from_utf8(output)
-        .map_err(|_| "remote_hmux_host_untrusted: known_hosts output is not UTF-8".to_string())?;
-    let mut fingerprints = BTreeSet::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
+impl HostKey {
+    /// `None` for a key that does not decode, which OpenSSH skips too.
+    fn new(key_type: &str, blob: &str) -> Option<Self> {
+        let key = STANDARD.decode(blob).ok()?;
+        Some(Self {
+            key_type: key_type.to_string(),
+            blob: blob.to_string(),
+            fingerprint: format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(key))),
+        })
+    }
+}
+
+/// What the known_hosts lines for one Host say.
+#[derive(Debug, Default, PartialEq)]
+struct Entries {
+    keys: BTreeSet<HostKey>,
+    revoked: BTreeSet<HostKey>,
+    /// A certificate authority vouches for the Host.
+    authority: bool,
+}
+
+impl Entries {
+    /// Adds the lines `ssh-keygen -F` printed.
+    fn read(&mut self, output: &str) {
+        for line in output.lines() {
+            let mut fields = line.split_whitespace().peekable();
+            let marker = fields.next_if(|field| field.starts_with('@'));
+            let (Some(name), Some(key_type), Some(blob)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            if name.starts_with('#') {
+                continue;
+            }
+            match marker {
+                Some("@cert-authority") => self.authority = true,
+                Some("@revoked") => self.revoked.extend(HostKey::new(key_type, blob)),
+                // A marker OpenSSH does not know makes the line invalid.
+                Some(_) => {}
+                None => self.keys.extend(HostKey::new(key_type, blob)),
+            }
         }
-        let mut fields = line.split_whitespace();
-        let _hosts = fields.next();
-        let _algorithm = fields.next();
-        let Some(encoded_key) = fields.next() else {
-            continue;
-        };
-        let key = base64::engine::general_purpose::STANDARD
-            .decode(encoded_key)
-            .map_err(|_| {
-                "remote_hmux_host_untrusted: known_hosts contains an invalid public key".to_string()
-            })?;
-        fingerprints.insert(format!(
-            "SHA256:{}",
-            STANDARD_NO_PAD.encode(Sha256::digest(key))
+    }
+}
+
+/// The SHA-256 pins of the keys trusted for `known_host`, or why there are
+/// none and what the person can do about it.
+pub(super) fn fingerprints(known_host: &KnownHost) -> Result<Vec<String>, String> {
+    let mut entries = Entries::default();
+    for file in known_host.user_files.iter().chain(&known_host.global_files) {
+        if file.is_file() {
+            entries.read(&search(&known_host.entry, file)?);
+        }
+    }
+    let Entries {
+        mut keys,
+        mut revoked,
+        authority,
+    } = entries;
+    if let Some(file) = &known_host.revoked_keys {
+        revoked.extend(listed_as_revoked(&keys, file)?);
+    }
+    let known = !keys.is_empty();
+    keys.retain(|key| !revoked.contains(key));
+    if keys.is_empty() {
+        return Err(refusal(known_host, known, authority));
+    }
+    remember_types(&keys);
+    Ok(keys.into_iter().map(|key| key.fingerprint).collect())
+}
+
+/// The lines of `file` that name `entry`, as OpenSSH matches them.
+fn search(entry: &str, file: &Path) -> Result<String, String> {
+    let output = Command::new("ssh-keygen")
+        .args(["-F", entry, "-f"])
+        .arg(file)
+        .output()
+        .map_err(|error| untrusted(format!("could not inspect known_hosts: {error}")))?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The `keys` that `RevokedHostKeys` lists. OpenSSH refuses every host while
+/// it cannot read that file, and so does this.
+fn listed_as_revoked(keys: &BTreeSet<HostKey>, file: &Path) -> Result<Vec<HostKey>, String> {
+    let unreadable = |reason: String| {
+        untrusted(format!(
+            "the SSH config's RevokedHostKeys file {} could not be checked: {reason}",
+            file.display()
+        ))
+    };
+    let contents = fs::read(file).map_err(|error| unreadable(error.to_string()))?;
+    if contents.starts_with(b"SSHKRL\n\0") {
+        let mut revoked = Vec::new();
+        for key in keys {
+            if in_revocation_list(key, file).map_err(unreadable)? {
+                revoked.push(key.clone());
+            }
+        }
+        return Ok(revoked);
+    }
+    // Otherwise it is a list of public keys, one on each line.
+    let text = String::from_utf8_lossy(&contents);
+    let listed = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .flat_map(str::split_whitespace)
+        .collect::<BTreeSet<_>>();
+    Ok(keys
+        .iter()
+        .filter(|key| listed.contains(key.blob.as_str()))
+        .cloned()
+        .collect())
+}
+
+/// Whether OpenSSH's binary revocation list holds `key`.
+fn in_revocation_list(key: &HostKey, list: &Path) -> Result<bool, String> {
+    let mut file = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
+    writeln!(file, "{} {}", key.key_type, key.blob).map_err(|error| error.to_string())?;
+    let output = Command::new("ssh-keygen")
+        .args(["-Q", "-f"])
+        .arg(list)
+        .arg(file.path())
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        Ok(false)
+    } else if String::from_utf8_lossy(&output.stdout).contains("REVOKED") {
+        Ok(true)
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
+/// Why no key is trusted for `known_host`, with the way to trust one. That is
+/// OpenSSH's own prompt, where a person compares the key before accepting it.
+fn refusal(known_host: &KnownHost, known: bool, authority: bool) -> String {
+    let KnownHost { entry, connect, .. } = known_host;
+    if known {
+        return untrusted(format!(
+            "every key known for {entry} is marked as revoked on this computer. Ask whoever \
+             runs the server for its new key"
         ));
     }
-    Ok(fingerprints.into_iter().collect())
+    if !known_host.remembers_accepted_keys() {
+        return untrusted(format!(
+            "the SSH config keeps no known_hosts file for {entry}, so a key you accept would be \
+             forgotten. Set UserKnownHostsFile to a real file for it, then connect once with \
+             `{connect}`, check and accept its host key, and try again"
+        ));
+    }
+    if authority {
+        let connect = connect.clone().asking_for_a_plain_key();
+        return untrusted(format!(
+            "{entry} is trusted only through a certificate authority, which Dure cannot check \
+             yet. Connect once with `{connect}`, check and accept the server's own key, then \
+             try again"
+        ));
+    }
+    untrusted(format!(
+        "{entry} has no enrolled known_hosts key. Connect once with `{connect}`, check and \
+         accept its host key, then try again"
+    ))
+}
+
+fn untrusted(reason: String) -> String {
+    format!("remote_hmux_host_untrusted: {reason}")
+}
+
+/// The type of each key a lookup has read, by fingerprint, and `None` for a
+/// pin no lookup found. Pins travel as fingerprints, which do not say what to
+/// ask the server for. A fingerprint names one key for good, so an entry
+/// never goes stale.
+static KEY_TYPES: LazyLock<Mutex<HashMap<String, Option<String>>>> = LazyLock::new(Mutex::default);
+
+fn remember_types(keys: &BTreeSet<HostKey>) {
+    let types = keys
+        .iter()
+        .map(|key| (key.fingerprint.clone(), Some(key.key_type.clone())));
+    KEY_TYPES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(types);
+}
+
+/// The types of the keys `pins` names, for the endpoint to be asked for first.
+/// `look_up` reads the Host's known_hosts again when a pin is new to this
+/// process, such as one saved with a session before a restart.
+pub(crate) fn types_of(pins: &[String], look_up: impl FnOnce()) -> Vec<String> {
+    let known = |pin: &String| {
+        KEY_TYPES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(pin)
+    };
+    if !pins.iter().all(known) {
+        look_up();
+    }
+    let mut types = KEY_TYPES.lock().unwrap_or_else(PoisonError::into_inner);
+    pins.iter()
+        .filter_map(|pin| types.entry(pin.clone()).or_default().clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn known_host(name: &str, port: u16, enrol: &str) -> KnownHost {
-        KnownHost {
-            name: name.into(),
-            port,
-            enrol: enrol.into(),
-        }
-    }
+    const HELLO: &str = "SHA256:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ";
 
     #[test]
-    fn known_hosts_lookup_includes_files_named_by_ssh_config() {
-        let home = Path::new("/home/fixture");
-        let config = "Host forward\n    HostName 127.0.0.1\n    UserKnownHostsFile ~/.ssh/known_hosts_forward /etc/ssh/pinned \"~/.ssh/known_hosts\"\nHost other\n  userknownhostsfile=/dev/null\nHost off\n    UserKnownHostsFile none ~/.ssh/%h_hosts\n";
+    fn known_hosts_lines_are_told_apart_by_their_marker() {
+        let mut entries = Entries::default();
+        entries.read(
+            "# Host db.corp found: line 1 CA\n\
+             @cert-authority *.corp ssh-rsa d29ybGQ=\n\
+             # Host db.corp found: line 2 REVOKED\n\
+             @revoked *.corp ssh-dss d29ybGQ=\n\
+             # Host db.corp found: line 3\n\
+             db.corp ssh-ed25519 aGVsbG8= a comment\n\
+             db.corp ssh-ed25519 aGVsbG8=\n\
+             db.corp ssh-ed25519 not*base64\n\
+             @future db.corp ssh-ed25519 d29ybGQ=\n",
+        );
+        assert!(entries.authority);
+        let keys = entries.keys.iter().collect::<Vec<_>>();
+        assert_eq!(keys.len(), 1, "{keys:?}");
         assert_eq!(
-            user_known_hosts_files(home, Some(config)),
-            vec![
-                home.join(".ssh/known_hosts"),
-                home.join(".ssh/known_hosts2"),
-                home.join(".ssh/known_hosts_forward"),
-                PathBuf::from("/etc/ssh/pinned"),
-                PathBuf::from("/dev/null"),
-            ]
+            (keys[0].key_type.as_str(), keys[0].fingerprint.as_str()),
+            ("ssh-ed25519", HELLO)
         );
         assert_eq!(
-            user_known_hosts_files(home, None),
-            vec![
-                home.join(".ssh/known_hosts"),
-                home.join(".ssh/known_hosts2")
-            ]
-        );
-    }
-
-    #[test]
-    fn known_hosts_search_is_projected_to_deduplicated_sha256_pins() {
-        let output = b"\
-# Host server.example found: line 1\n\
-server.example ssh-ed25519 aGVsbG8=\n\
-server.example ssh-ed25519 aGVsbG8=\n\
-server.example ssh-rsa d29ybGQ=\n";
-        assert_eq!(
-            fingerprints_from_known_hosts_search(output).unwrap(),
-            vec![
-                "SHA256:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ".to_string(),
-                "SHA256:SG6kYiTRu0+2gPNPfJrZao8k7Ii+c+qOWmxlJg6cuKc".to_string(),
-            ]
+            entries.revoked,
+            BTreeSet::from([HostKey::new("ssh-dss", "d29ybGQ=").unwrap()])
         );
     }
 
     #[test]
-    fn keys_are_found_under_the_name_openssh_looks_them_up_by() {
-        let home = tempfile::tempdir().unwrap();
-        let ssh = home.path().join(".ssh");
-        fs::create_dir_all(&ssh).unwrap();
-        fs::write(
-            ssh.join("known_hosts"),
-            "[db-trust]:2200 ssh-ed25519 aGVsbG8=\n10.0.0.5 ssh-ed25519 d29ybGQ=\n",
-        )
-        .unwrap();
-        let aliased = known_host("db-trust", 2200, "ssh db");
-        assert_eq!(
-            fingerprints_in(&aliased, home.path()).unwrap(),
-            ["SHA256:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ"]
-        );
-        // The same machine by its address is a different entry.
-        let by_address = known_host("10.0.0.5", 2200, "ssh db");
-        assert!(fingerprints_in(&by_address, home.path())
-            .unwrap_err()
-            .starts_with("remote_hmux_host_untrusted: [10.0.0.5]:2200 has no enrolled"));
-    }
+    fn a_pin_saved_before_a_restart_is_looked_up_once() {
+        let saved = vec!["SHA256:saved-before-the-restart".to_string()];
+        let mut lookups = 0;
+        let found = types_of(&saved, || {
+            lookups += 1;
+            remember_types(&BTreeSet::from([HostKey {
+                key_type: "ssh-rsa".into(),
+                blob: String::new(),
+                fingerprint: saved[0].clone(),
+            }]));
+        });
+        assert_eq!((found, lookups), (vec!["ssh-rsa".to_string()], 1));
+        assert_eq!(types_of(&saved, || unreachable!()), ["ssh-rsa"]);
 
-    #[test]
-    fn an_unenrolled_host_names_the_ssh_command_that_enrols_its_key() {
-        assert_eq!(
-            unenrolled_host_error(&known_host("example.test", 22, "ssh example.test")),
-            "remote_hmux_host_untrusted: example.test has no enrolled known_hosts key. \
-             Connect once with `ssh example.test`, check and accept its host key, then try again"
-        );
-        assert!(
-            unenrolled_host_error(&known_host("db-trust", 2200, "ssh db.corp"))
-                .starts_with("remote_hmux_host_untrusted: [db-trust]:2200 has no")
-                && unenrolled_host_error(&known_host("db-trust", 2200, "ssh db.corp"))
-                    .contains("Connect once with `ssh db.corp`")
-        );
+        // One that known_hosts no longer holds is not looked for every time.
+        let dropped = vec!["SHA256:no-longer-in-known-hosts".to_string()];
+        assert!(types_of(&dropped, || {}).is_empty());
+        assert!(types_of(&dropped, || unreachable!()).is_empty());
     }
 }

@@ -113,9 +113,17 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         let key = std::fs::read_to_string(ssh.join("id_ed25519.pub")).unwrap();
-        std::fs::write(ssh.join("known_hosts"), format!("[127.0.0.1]:{port} {key}")).unwrap();
+        let known_hosts = ssh.join("known_hosts");
+        std::fs::write(&known_hosts, format!("[127.0.0.1]:{port} {key}")).unwrap();
+        // OpenSSH finds its default known_hosts through the account, not HOME.
+        std::fs::write(
+            ssh.join("config"),
+            format!("UserKnownHostsFile \"{}\"\n", known_hosts.display()),
+        )
+        .unwrap();
 
-        // The server's key is read from the home, so the app runs in this one.
+        // The SSH config and the key are read from the home, so the app runs
+        // in this one.
         let asked = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "hub::screen_answers::tests::silent_server_child"])
             .args(["--ignored", "--nocapture"])

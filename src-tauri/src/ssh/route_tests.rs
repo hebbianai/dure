@@ -1,11 +1,12 @@
 //! The desktop's libssh2 connection against a real OpenSSH server.
 //!
 //! One private `sshd` on loopback plays the jump host and the endpoint, and
-//! its log counts logins. The client's home, config and known_hosts are the
-//! lab's, never the user's.
+//! its log counts logins. The client's config and known_hosts are the lab's,
+//! never the user's. Keys are enrolled by running the command a refusal
+//! suggests, so these tests also hold that the command works.
 
 use super::route::Local;
-use super::{connect_from, exec_on, SshOptions};
+use super::{connect_from, exec_on, known_hosts, SshOptions};
 use hmux_ssh_transport::{OpenSsh, SshEndpoint};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
@@ -36,9 +37,9 @@ fn current_username() -> String {
         })
 }
 
-fn keygen(path: &Path) {
+fn keygen(key_type: &str, path: &Path) {
     let status = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .args(["-q", "-t", key_type, "-N", "", "-C", "", "-f"])
         .arg(path)
         .status()
         .unwrap();
@@ -64,14 +65,15 @@ impl Lab {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path();
         std::fs::set_permissions(path, PermissionsExt::from_mode(0o700)).unwrap();
-        keygen(&path.join("host_key"));
-        keygen(&path.join("client_key"));
-        keygen(&path.join("other_key"));
+        keygen("ed25519", &path.join("host_key"));
+        keygen("rsa", &path.join("host_rsa"));
+        keygen("ed25519", &path.join("client_key"));
+        keygen("ed25519", &path.join("other_key"));
         std::fs::copy(path.join("client_key.pub"), path.join("authorized_keys")).unwrap();
         std::fs::write(
             path.join("sshd_config"),
             format!(
-                "ListenAddress 127.0.0.1\nHostKey {d}/host_key\n\
+                "ListenAddress 127.0.0.1\nHostKey {d}/host_key\nHostKey {d}/host_rsa\n\
                  AuthorizedKeysFile {d}/authorized_keys\nPasswordAuthentication no\n\
                  KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\n\
                  AllowTcpForwarding yes\nLogLevel VERBOSE\n",
@@ -134,45 +136,90 @@ impl Lab {
             .to_string()
     }
 
-    /// The jump host is trusted by its `HostKeyAlias`; `*.lab` names the
-    /// endpoint's real address, port, account and key name only in a
-    /// wildcard block.
+    fn known_hosts(&self) -> PathBuf {
+        self.home().join(".ssh").join("known_hosts")
+    }
+
     fn write_client_home(&self) {
         let ssh = self.home().join(".ssh");
         std::fs::create_dir_all(&ssh).unwrap();
         std::fs::set_permissions(&ssh, PermissionsExt::from_mode(0o700)).unwrap();
         self.trust(&[]);
+        self.configure("");
+    }
+
+    /// The jump host is trusted by its `HostKeyAlias`; `*.lab` names the
+    /// endpoint's real address, port, account and key name only in a wildcard
+    /// block. `first` comes ahead of both. New keys are refused outright, as
+    /// many configurations have it.
+    fn configure(&self, first: &str) {
+        let config = self.home().join(".ssh").join("config");
         std::fs::write(
-            ssh.join("config"),
+            &config,
             format!(
-                "Host jump\n HostName 127.0.0.1\n Port {port}\n User {user}\n \
-                 IdentityFile {d}/client_key\n IdentitiesOnly yes\n HostKeyAlias jump-trust\n \
-                 UserKnownHostsFile {known_hosts}\n StrictHostKeyChecking yes\n\
+                "{first}\n\
+                 Host jump\n HostName 127.0.0.1\n Port {port}\n User {user}\n \
+                 IdentityFile {d}/client_key\n IdentitiesOnly yes\n HostKeyAlias jump-trust\n\
                  Host *.lab\n HostName 127.0.0.1\n Port {port}\n User {user}\n \
-                 HostKeyAlias db-trust\n ProxyJump jump\n",
+                 HostKeyAlias db-trust\n ProxyJump jump\n\
+                 Host *\n StrictHostKeyChecking yes\n IdentityAgent none\n \
+                 UserKnownHostsFile {known_hosts}\n GlobalKnownHostsFile {d}/global_hosts\n",
                 port = self.port,
                 user = current_username(),
                 d = self.directory.path().display(),
-                known_hosts = ssh.join("known_hosts").display(),
+                known_hosts = self.known_hosts().display(),
             ),
         )
         .unwrap();
-        std::fs::set_permissions(ssh.join("config"), PermissionsExt::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(config, PermissionsExt::from_mode(0o600)).unwrap();
     }
 
-    /// known_hosts holds the jump host's key and these `(name, key)` lines.
+    /// known_hosts holds the jump host's key and these `(name, key)` lines. A
+    /// name can carry a marker, as `@revoked *`.
     fn trust(&self, entries: &[(&str, &str)]) {
         let mut lines = format!("jump-trust {}\n", self.key_line("host_key"));
         for (name, key) in entries {
             lines.push_str(&format!("{name} {}\n", self.key_line(key)));
         }
-        std::fs::write(self.home().join(".ssh").join("known_hosts"), lines).unwrap();
+        std::fs::write(self.known_hosts(), lines).unwrap();
+    }
+
+    /// Runs the command `refusal` names, as a person would, and answers yes to
+    /// OpenSSH's question about the key.
+    fn follow(&self, refusal: &str) {
+        let command = refusal.split('`').nth(1).expect("a command to run");
+        let answer = self.path("answer-yes");
+        std::fs::write(&answer, "#!/bin/sh\necho yes\n").unwrap();
+        std::fs::set_permissions(&answer, PermissionsExt::from_mode(0o700)).unwrap();
+        // Only `ssh` is told where the lab's configuration is.
+        let script = format!("ssh() {{ command ssh -F \"$LAB_CONFIG\" \"$@\"; }}\n{command}");
+        let before = std::fs::read_to_string(self.known_hosts()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            // It ends at the login: the lab gives the endpoint no key to use.
+            let output = Command::new("/bin/sh")
+                .args(["-c", &script])
+                .env("LAB_CONFIG", self.home().join(".ssh").join("config"))
+                .env("SSH_ASKPASS", &answer)
+                .env("SSH_ASKPASS_REQUIRE", "force")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            if std::fs::read_to_string(self.known_hosts()).unwrap() != before {
+                return;
+            }
+            // A script just written can be briefly busy on Linux.
+            assert!(
+                Instant::now() < deadline,
+                "`{command}` enrolled nothing: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     fn local(&self) -> Local {
         Local {
             openssh: OpenSsh::new("ssh", self.home().join(".ssh").join("config")),
-            home: self.home(),
         }
     }
 
@@ -209,6 +256,12 @@ impl Lab {
     }
 }
 
+/// `*.lab`, registered at an address, port and account that are all wrong:
+/// only `ssh -G` names the real ones.
+fn aliased(lab: &Lab, alias: &str) -> SshOptions {
+    lab.options("registered.invalid", 1, "registered-user", Some(alias))
+}
+
 #[test]
 fn a_request_without_fingerprints_is_pinned_to_known_hosts() {
     let lab = Lab::start();
@@ -221,10 +274,6 @@ fn a_request_without_fingerprints_is_pinned_to_known_hosts() {
         )),
         "{unenrolled}"
     );
-    assert!(
-        unenrolled.contains(&format!("`ssh -p {} 127.0.0.1`", lab.port)),
-        "{unenrolled}"
-    );
     assert_eq!(
         lab.logins(),
         0,
@@ -233,31 +282,42 @@ fn a_request_without_fingerprints_is_pinned_to_known_hosts() {
 
     lab.trust(&[(&endpoint, "other_key")]);
     let impostor = lab.run(&lab.direct()).unwrap_err();
-    assert!(impostor.starts_with("ssh host key rejected"), "{impostor}");
+    assert!(
+        impostor.starts_with(&format!(
+            "ssh host key rejected: 127.0.0.1:{} offered",
+            lab.port
+        )) && impostor.contains(&format!("-p {} -- 127.0.0.1`: OpenSSH names", lab.port)),
+        "{impostor}"
+    );
     assert_eq!(lab.logins(), 0);
 
-    lab.trust(&[(&endpoint, "host_key")]);
+    lab.trust(&[]);
+    lab.follow(&unenrolled);
     assert_eq!(lab.run(&lab.direct()).unwrap(), "routed");
     assert_eq!(lab.logins(), 1);
 }
 
+/// OpenSSH files a `HostKeyAlias` key under the alias alone, whatever the
+/// port.
 #[test]
 fn an_alias_goes_where_openssh_resolves_it_and_is_pinned_under_its_name() {
     let lab = Lab::start();
-    // Registered at an address, port and account that are all wrong: only
-    // `ssh -G db.lab` names the real ones.
-    let alias = lab.options("registered.invalid", 1, "registered-user", Some("db.lab"));
+    let alias = aliased(&lab, "db.lab");
     let unenrolled = lab.run(&alias).unwrap_err();
     assert!(
-        unenrolled.contains(&format!("[db-trust]:{} has no enrolled", lab.port))
-            && unenrolled.contains("Connect once with `ssh db.lab`"),
+        unenrolled.starts_with("remote_hmux_host_untrusted: db-trust has no enrolled")
+            && unenrolled.contains("-- db.lab`"),
         "{unenrolled}"
     );
+    assert_eq!(lab.logins(), 0);
 
-    lab.trust(&[(&format!("[db-trust]:{}", lab.port), "host_key")]);
+    lab.follow(&unenrolled);
+    let enrolled = std::fs::read_to_string(lab.known_hosts()).unwrap();
+    assert!(enrolled.contains("\ndb-trust ssh-ed25519 "), "{enrolled}");
+    let before = lab.logins();
     assert_eq!(lab.run(&alias).unwrap(), "routed");
     // The jump host, then the endpoint over the jump's forwarded stream.
-    assert_eq!(lab.logins(), 2);
+    assert_eq!(lab.logins(), before + 2);
 }
 
 #[test]
@@ -268,11 +328,10 @@ fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
         host: "127.0.0.1".into(),
         port: lab.port,
     };
-    let aliased = SshEndpoint {
+    let registered = SshEndpoint {
         host: "registered.invalid".into(),
         port: 1,
     };
-    let alias = lab.options("registered.invalid", 1, "registered-user", Some("db.lab"));
 
     // Never trusted: the remote Hmux trust command and libssh2 refuse alike.
     let russh = local.host_fingerprints(&direct, None).unwrap_err();
@@ -281,11 +340,11 @@ fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
 
     lab.trust(&[
         (&format!("[127.0.0.1]:{}", lab.port), "host_key"),
-        (&format!("[db-trust]:{}", lab.port), "host_key"),
+        ("db-trust", "host_key"),
     ]);
     for (endpoint, alias, opts) in [
         (&direct, None, lab.direct()),
-        (&aliased, Some("db.lab"), alias),
+        (&registered, Some("db.lab"), aliased(&lab, "db.lab")),
     ] {
         // What remote Hmux pins the Host to...
         let pins = local.host_fingerprints(endpoint, alias).unwrap();
@@ -298,4 +357,179 @@ fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
         };
         assert_eq!(lab.run(&handed).unwrap(), "routed");
     }
+}
+
+/// The server has an ed25519 key as well, which a client asks for first by
+/// itself.
+#[test]
+fn a_host_known_only_by_its_rsa_key_is_asked_for_that_key() {
+    let lab = Lab::start();
+    lab.trust(&[(&format!("[127.0.0.1]:{}", lab.port), "host_rsa")]);
+    assert_eq!(lab.run(&lab.direct()).unwrap(), "routed");
+    let endpoint = SshEndpoint {
+        host: "127.0.0.1".into(),
+        port: lab.port,
+    };
+    let pins = lab.local().host_fingerprints(&endpoint, None).unwrap();
+    assert_eq!(
+        known_hosts::types_of(&pins, || panic!("the lookup knows the type")),
+        ["ssh-rsa"]
+    );
+}
+
+#[test]
+fn a_certificate_authority_does_not_hide_a_key_and_is_not_one() {
+    let lab = Lab::start();
+    let endpoint = format!("[127.0.0.1]:{}", lab.port);
+    let authority = "@cert-authority [127.0.0.1]:*";
+
+    lab.trust(&[(authority, "other_key"), (&endpoint, "host_key")]);
+    assert_eq!(lab.run(&lab.direct()).unwrap(), "routed");
+
+    lab.trust(&[(authority, "other_key")]);
+    let only_authority = lab.run(&lab.direct()).unwrap_err();
+    assert!(
+        only_authority.contains("trusted only through a certificate authority"),
+        "{only_authority}"
+    );
+    lab.follow(&only_authority);
+    assert_eq!(lab.run(&lab.direct()).unwrap(), "routed");
+}
+
+#[test]
+fn a_revoked_key_is_refused_wherever_it_is_revoked() {
+    let lab = Lab::start();
+    let endpoint = format!("[127.0.0.1]:{}", lab.port);
+    let refused = |how: &str| {
+        let refusal = lab.run(&lab.direct()).unwrap_err();
+        assert!(refusal.contains("marked as revoked"), "{how}: {refusal}");
+    };
+
+    lab.trust(&[("@revoked *", "host_key"), (&endpoint, "host_key")]);
+    refused("known_hosts");
+
+    lab.trust(&[(&endpoint, "host_key")]);
+    let global = lab.path("global_hosts");
+    std::fs::write(
+        &global,
+        format!("@revoked * {}\n", lab.key_line("host_key")),
+    )
+    .unwrap();
+    refused("global known_hosts");
+    std::fs::remove_file(global).unwrap();
+
+    let list = lab.path("revoked");
+    lab.configure(&format!("RevokedHostKeys {}", list.display()));
+    let unreadable = lab.run(&lab.direct()).unwrap_err();
+    assert!(
+        unreadable.contains("RevokedHostKeys file") && unreadable.contains("could not be checked"),
+        "{unreadable}"
+    );
+    std::fs::write(&list, format!("{}\n", lab.key_line("other_key"))).unwrap();
+    assert_eq!(lab.run(&lab.direct()).unwrap(), "routed");
+    std::fs::write(&list, format!("{}\n", lab.key_line("host_key"))).unwrap();
+    refused("a list of keys");
+    for (key, revoked) in [("other_key", false), ("host_key", true)] {
+        std::fs::remove_file(&list).unwrap();
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-k", "-f"])
+            .arg(&list)
+            .arg(lab.path(&format!("{key}.pub")))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        if revoked {
+            refused("a binary revocation list");
+        } else {
+            assert_eq!(lab.run(&lab.direct()).unwrap(), "routed");
+        }
+    }
+    assert_eq!(lab.logins(), 2);
+}
+
+/// The files are the ones OpenSSH reads for that Host and no other: named in
+/// an included file, with a space and a token in the name, or kept by the
+/// administrator.
+#[test]
+fn each_host_is_trusted_by_its_own_known_hosts_files() {
+    let lab = Lab::start();
+    let included = lab.path("included config");
+    let own = lab.path("own known hosts.db-trust");
+    std::fs::write(
+        &included,
+        format!(
+            "Host own.lab\n UserKnownHostsFile \"{}/own known hosts.%k\"\n\
+             Host forgetful.lab\n UserKnownHostsFile /dev/null\n",
+            lab.directory.path().display()
+        ),
+    )
+    .unwrap();
+    lab.configure(&format!("Include \"{}\"", included.display()));
+    std::fs::write(&own, format!("db-trust {}\n", lab.key_line("host_key"))).unwrap();
+
+    assert_eq!(lab.run(&aliased(&lab, "own.lab")).unwrap(), "routed");
+    let other = lab.run(&aliased(&lab, "db.lab")).unwrap_err();
+    assert!(other.contains("no enrolled known_hosts key"), "{other}");
+    let forgetful = lab.run(&aliased(&lab, "forgetful.lab")).unwrap_err();
+    assert!(
+        forgetful.contains("a key you accept would be forgotten"),
+        "{forgetful}"
+    );
+
+    let global = lab.path("global_hosts");
+    std::fs::write(&global, format!("db-trust {}\n", lab.key_line("host_key"))).unwrap();
+    assert_eq!(lab.run(&aliased(&lab, "db.lab")).unwrap(), "routed");
+}
+
+#[test]
+fn a_hashed_entry_is_found_for_a_name_in_another_case() {
+    let lab = Lab::start();
+    lab.configure("HashKnownHosts yes");
+    let endpoint = SshEndpoint {
+        host: "LocalHost".into(),
+        port: lab.port,
+    };
+    let refusal = lab.local().host_fingerprints(&endpoint, None).unwrap_err();
+    lab.follow(&refusal);
+    let enrolled = std::fs::read_to_string(lab.known_hosts()).unwrap();
+    assert!(enrolled.contains("\n|1|"), "{enrolled}");
+    assert_eq!(
+        lab.local()
+            .host_fingerprints(&endpoint, None)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// Dure dials the address it was given, so the suggested command must not
+/// follow a configuration that sends that name elsewhere.
+#[test]
+fn a_configured_name_does_not_move_the_command_to_another_machine() {
+    let lab = Lab::start();
+    lab.configure("Host 127.0.0.1\n HostName elsewhere.invalid");
+    let refusal = lab.run(&lab.direct()).unwrap_err();
+    assert!(refusal.contains("-o HostName=127.0.0.1 "), "{refusal}");
+    lab.follow(&refusal);
+    assert_eq!(lab.run(&lab.direct()).unwrap(), "routed");
+}
+
+/// Without its block the alias is only a name, and whoever answers to it would
+/// be offered the Host's credentials.
+#[test]
+fn an_alias_gone_from_the_configuration_is_not_dialled() {
+    let lab = Lab::start();
+    let gone = lab.options(
+        "127.0.0.1",
+        lab.port,
+        &current_username(),
+        Some("localhost"),
+    );
+    let refusal = lab.run(&gone).unwrap_err();
+    assert!(
+        refusal.contains("the SSH config gives it no address any more")
+            && refusal.contains("instead of 127.0.0.1"),
+        "{refusal}"
+    );
+    assert_eq!(lab.logins(), 0);
 }

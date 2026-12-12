@@ -942,8 +942,12 @@ alias's `HostKeyAlias` when it sets one. An alias OpenSSH cannot resolve, or
 one that goes through a proxy where the app cannot follow it (Windows for now),
 is refused with `ssh_config_route_unavailable` or `ssh_config_route_unsupported`;
 register an address Dure can reach directly with `--hostname`/`--port` instead.
-If `remote_hmux_host_untrusted` says no key is enrolled, connect once with the
-`ssh` command it names and accept the key. The first
+`remote_hmux_host_untrusted` says why no key is trusted and what to do: usually
+connect once with the `ssh` command it names, check the key and accept it. Dure
+reads the known_hosts files OpenSSH reads for that Host, and honors revoked
+keys. It cannot check host certificates, so a Host trusted only through
+`@cert-authority` also needs its own key enrolled. A Host whose alias is gone
+from the SSH config is refused rather than dialled by the alias's name. The first
 terminal creation provisions a missing remote Hmux before requesting a session;
 installation errors are returned without creating a pane.
 `pane move` uses the same transaction as the pane menu’s **Move to Space** and

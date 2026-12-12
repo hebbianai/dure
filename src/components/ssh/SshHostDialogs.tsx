@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, ChevronUp, FileText, Folder, FolderOpen } from "lucide-react";
 import type { Project, SshHostConfig } from "@/types";
@@ -70,6 +71,10 @@ export function AddSshHostDialog({
   const [error, setError] = useState<string | null>(null);
   const [configOptions, setConfigOptions] = useState<SshConfigOption[]>([]);
   const [configPick, setConfigPick] = useState("");
+  const hostInput = useRef<HTMLInputElement>(null);
+  // OpenSSH takes these three from the alias on every connection, so a value
+  // typed here would be ignored.
+  const alias = normalizeSshConfigAlias(sshConfigAlias);
   // Select triggers cannot receive FormField's auto-generated id (the Radix
   // root renders no DOM), so those rows wire htmlFor to explicit trigger ids.
   const fieldId = useId();
@@ -98,7 +103,7 @@ export function AddSshHostDialog({
     };
   }, [existing]);
 
-  /** 고른 호스트로 폼을 채운다 — 이후 사용자가 자유롭게 고칠 수 있다. */
+  /** 고른 호스트로 폼을 채운다. 주소·포트·계정은 별칭이 정하므로 잠긴다. */
   const applyConfigHost = (key: string) => {
     const picked = configOptions.find((o) => o.key === key);
     if (!picked) return;
@@ -112,6 +117,15 @@ export function AddSshHostDialog({
     setKeyPath(picked.draft.keyPath ?? "");
   };
 
+  /** Leaves the alias: the Host is dialled at the address typed here. */
+  const enterByHand = () => {
+    flushSync(() => {
+      setSshConfigAlias(undefined);
+      setConfigPick("");
+    });
+    hostInput.current?.focus();
+  };
+
   // A malformed port is refused where it was typed rather than coerced on the
   // way out — the old `parseInt(port, 10) || 22` saved 22 for "abc" and for
   // "0", and stored 99999 and -5 as written (owner report 2026-09-08).
@@ -123,7 +137,7 @@ export function AddSshHostDialog({
     setError(null);
     const data = {
       name: name.trim() || `${user.trim()}@${host.trim()}`,
-      sshConfigAlias: normalizeSshConfigAlias(sshConfigAlias),
+      sshConfigAlias: alias,
       host: host.trim(),
       port: parsedPort.port,
       user: user.trim(),
@@ -192,7 +206,13 @@ export function AddSshHostDialog({
           )}
           <div className="grid grid-cols-3 gap-2">
             <FormField className="col-span-2" label={t("common.host")}>
-              <Input value={host} onChange={(e) => setHost(e.target.value)} placeholder="example.com" />
+              <Input
+                ref={hostInput}
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                placeholder="example.com"
+                disabled={alias !== undefined}
+              />
             </FormField>
             <FormField
               label={t("ssh.hostDialog.port")}
@@ -203,15 +223,45 @@ export function AddSshHostDialog({
                 onChange={(e) => setPort(e.target.value)}
                 placeholder="22"
                 inputMode="numeric"
+                disabled={alias !== undefined}
                 aria-invalid={parsedPort.ok ? undefined : true}
               />
             </FormField>
           </div>
-          <FormField label={t("common.user")}>
-            <Input value={user} onChange={(e) => setUser(e.target.value)} placeholder="ubuntu" />
+          <FormField
+            label={t("common.user")}
+            description={
+              alias && (
+                <>
+                  {t("ssh.hostDialog.aliasDecides", { alias })}{" "}
+                  <Button
+                    type="button"
+                    variant="link"
+                    className="h-auto p-0 text-[11px] font-normal"
+                    onClick={enterByHand}
+                  >
+                    {t("ssh.hostDialog.enterByHand")}
+                  </Button>
+                </>
+              )
+            }
+          >
+            <Input
+              value={user}
+              onChange={(e) => setUser(e.target.value)}
+              placeholder="ubuntu"
+              disabled={alias !== undefined}
+            />
           </FormField>
           <FormField label={t("ssh.hostDialog.displayName")}>
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("ssh.hostDialog.displayNamePlaceholder")} />
+            <Input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t("ssh.hostDialog.displayNamePlaceholder")}
+              // The first field a person can change while the alias holds the
+              // ones above; otherwise the dialog would open on leaving it.
+              autoFocus={alias !== undefined}
+            />
           </FormField>
           <FormField label={t("ssh.hostDialog.auth")} htmlFor={`${fieldId}-auth`}>
             <Select value={auth} onValueChange={(v) => setAuth(v as SshHostConfig["auth"])}>
