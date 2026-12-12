@@ -141,8 +141,9 @@ describe("createChatAlertNotifier", () => {
 			const batch = applied(held, posted(message(seq)));
 			notifier.observe(batch);
 			held = batch.after;
-			// Each one before the last has waited its whole quiet time.
-			await vi.advanceTimersByTimeAsync(GATHER_MS - 200);
+			// As what came while the app was away reached the real app: in
+			// pieces 1.3 s apart.
+			await vi.advanceTimersByTimeAsync(1_300);
 		}
 		expect(sent).toEqual([]);
 		await vi.advanceTimersByTimeAsync(GATHER_MS);
