@@ -71,11 +71,7 @@ exec cat > "$typed"
         &dure_home,
         state.hmux_identity.clone(),
         dure_agent_transcripts::TranscriptLocations {
-            roots: dure_provider_profile::transcript::ProviderStateRoots {
-                claude_projects: home.join(".claude/projects"),
-                codex_sessions: home.join(".codex/sessions"),
-                pi_sessions: None,
-            },
+            roots: dure_provider_profile::transcript::TranscriptRoots::resolve(&home, |_| None),
             home: None,
         },
         dure_phone_hub::push::PushService::new(None),

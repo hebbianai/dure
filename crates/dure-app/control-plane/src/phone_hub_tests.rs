@@ -43,10 +43,9 @@ fn toolchain(root: &Path) -> HmuxToolchainIdentity {
 /// Transcript roots no test writes to.
 fn nowhere() -> TranscriptLocations {
     TranscriptLocations {
-        roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+        roots: dure_provider_profile::transcript::TranscriptRoots::resolve(
             Path::new("/nonexistent-home"),
-            None,
-            None,
+            |_| None,
         ),
         home: None,
     }

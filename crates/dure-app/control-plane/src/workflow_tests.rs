@@ -904,10 +904,9 @@ fn request() -> DelegateOnceRequestV1 {
 /// Transcript roots no fixture writes to.
 fn no_transcripts() -> dure_agent_transcripts::TranscriptLocations {
     dure_agent_transcripts::TranscriptLocations {
-        roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+        roots: dure_provider_profile::transcript::TranscriptRoots::resolve(
             Path::new("/nonexistent-home"),
-            None,
-            None,
+            |_| None,
         ),
         home: None,
     }

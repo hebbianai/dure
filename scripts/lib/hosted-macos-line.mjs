@@ -1,0 +1,149 @@
+// Who may start jobs on the account's few hosted macOS runners next (#836, #1598).
+//
+// Main and release work never asks: the release, and the public checks on main,
+// on what its merge queue is about to put there and on a release tag. Every
+// other run stands in one line, oldest first, and the run at its front asks
+// decideTurn() until it may start. The next run then comes to the front.
+//
+// It starts when neither a release, nor main or its merge queue, nor the run that
+// had its turn before still has to get a hosted macOS runner. That last part is
+// what keeps the line short: pull requests that all found the way free at the
+// same moment used to put 28 jobs in front of the merge queue's next entry.
+//
+// decideTurn() is pure. scripts/hosted-macos-turn.mjs reads the state it judges.
+// Maintainers can switch this rule off without a merge, back to the one before it
+// (docs/maintainers/ci-switches.md): a revert would have to wait in the very line
+// that it repairs.
+import { jobIsWaiting } from "./ci-queue-wait.mjs";
+
+// The public checks' job that calls the turn. Their plan skips it when the
+// change needs no hosted macOS job, and GitHub then lists it under this name; a
+// turn that runs is listed as "<name> / <job>" instead.
+export const TURN_JOB_NAME = "Hosted macOS turn";
+// Main's merge queue, main and a run that had its turn go first as long as
+// something moves. After this long without it, waiting helps nobody: GitHub has
+// left a job without a runner for more than two hours with no macOS job running
+// anywhere (v0.2.112). An unreadable state gets the same time since the run asked.
+export const STALL_LIMIT_MS = 90 * 60_000;
+// One failed look says nothing about the runs ahead, so an unreadable state ends
+// no wait before it has lasted this long at the front.
+export const UNREADABLE_MS = 10 * 60_000;
+// The longest a run stands at the front. GitHub ends a job on a hosted runner
+// after six hours, which would fail the run's checks.
+export const FRONT_LIMIT_MS = 5 * 60 * 60_000;
+
+const isHostedMacos = (job) =>
+  Array.isArray(job?.labels) && job.labels.some((label) => /^macos-/i.test(label));
+const reachedRunner = (job) => Boolean(job?.runner_name);
+const turnSkipped = (job) => job?.name === TURN_JOB_NAME && job.conclusion === "skipped";
+const timeOf = (value) => Date.parse(value ?? "") || 0;
+const waitingMacosJobs = (jobs) => jobs.filter((job) => isHostedMacos(job) && jobIsWaiting(job));
+
+// The release's last jobs on hosted macOS runners, which it queues together.
+export const RELEASE_BUILD_JOB = "build";
+export const RELEASE_SUPPLY_JOB = "linux-packages";
+
+/**
+ * Why an unfinished release still has to get a hosted macOS runner, or null. It
+ * asks for them in stages, and GitHub lists a stage's jobs only once they are
+ * queued, so it goes first until its last stage has its runners. The rest of a
+ * release, an hour or more, needs no others (the wiring test checks this).
+ */
+export function releaseNeed({ jobs }) {
+  const builds = jobs.filter((job) => job.name === RELEASE_BUILD_JOB);
+  const supplies = jobs.filter((job) => job.name === RELEASE_SUPPLY_JOB || job.name.startsWith(`${RELEASE_SUPPLY_JOB} / `));
+  // A build that waits for an approval may be listed without its labels.
+  const unlabelled = builds.some((job) => jobIsWaiting(job) && !job.labels?.length);
+  if (unlabelled || waitingMacosJobs(jobs).length > 0) return "has hosted macOS jobs waiting for a runner";
+  return builds.length > 0 && supplies.length > 0 ? null : "has not queued its builds yet";
+}
+
+/** Why an unfinished main or queue run still needs a hosted macOS runner, or null. */
+function needOf({ jobs }) {
+  // Its plan selected no hosted macOS job.
+  if (jobs.some(turnSkipped)) return null;
+  if (waitingMacosJobs(jobs).length > 0) return "has hosted macOS jobs waiting for a runner";
+  // These workflows queue all their hosted macOS jobs at once (the wiring test
+  // checks this), so one that reached a runner means that all of them are listed.
+  if (!jobs.some((job) => isHostedMacos(job) && reachedRunner(job))) return "has not started its hosted macOS jobs yet";
+  return null;
+}
+
+/**
+ * When main or its merge queue last moved: a commit landed (each starts a push
+ * run), a run started or started again, or one of their hosted macOS jobs was
+ * queued or got a runner. `runs` are their newest runs in any state, `main` the
+ * unfinished ones with jobs.
+ */
+export function lastMove({ runs, main }) {
+  return Math.max(
+    0,
+    ...runs.flatMap((run) => [timeOf(run.created_at), timeOf(run.run_started_at)]),
+    ...main.flatMap(({ jobs }) =>
+      jobs
+        .filter((job) => isHostedMacos(job) && job.conclusion !== "skipped")
+        .flatMap((job) => [timeOf(job.created_at), reachedRunner(job) ? timeOf(job.started_at) : 0]),
+    ),
+  );
+}
+
+/**
+ * Whether the run at the front of the line starts its hosted macOS jobs now.
+ *
+ * `state`:
+ * - `now`, and `frontSince`, when the run came to the front;
+ * - `askedAt`, when it joined the line;
+ * - `switchedOff`, whether the rule is switched off, also next to a `problem`;
+ * - `problem`, why GitHub could not be read, and `problemSince`, or else:
+ * - `release`, the unfinished release with its jobs, or null;
+ * - `urgent`, whether the run's pull request carries the urgent label;
+ * - `main`, the unfinished main and queue runs with their jobs, and `movedAt`
+ *   (see lastMove);
+ * - `ahead`, the other runs that wait for a runner, with their jobs. Only runs
+ *   that had their turn can: the ones behind in the line have no such job yet.
+ *
+ * Answers { start: true, because } or { start: false, run, reason }, with run
+ * null when no run is to blame. `because` is "turn" or "urgent", or the limit that
+ * ended the wait: "front", "stalled" (main and its queue), "stuck" (the run
+ * before), "unreadable", or "switched off".
+ */
+export function decideTurn(state) {
+  const { now } = state;
+  if (now - state.frontSince >= FRONT_LIMIT_MS) return { start: true, because: "front" };
+  if (state.problem) {
+    const lasted = now - state.problemSince >= UNREADABLE_MS;
+    // Switched off, the rule must not hold anyone for what can't be read.
+    const limit = state.switchedOff ? UNREADABLE_MS : STALL_LIMIT_MS;
+    if ((lasted || state.switchedOff) && now - state.askedAt >= limit) return { start: true, because: "unreadable" };
+    return { start: false, run: null, reason: `The check failed: ${state.problem}` };
+  }
+  if (state.switchedOff) {
+    // The rule until #1598: yield to a release for 5 hours and to main and its
+    // queue for 90 minutes, both since the run asked, and to no other run.
+    const waited = now - state.askedAt;
+    const holder = state.release
+      ? waited < FRONT_LIMIT_MS && { run: state.release.run, reason: "has not finished" }
+      : waited < STALL_LIMIT_MS && state.main.map((entry) => ({ run: entry.run, reason: needOf(entry) })).find(({ reason }) => reason);
+    return holder ? { start: false, ...holder } : { start: true, because: "switched off" };
+  }
+  const needed = state.release && releaseNeed(state.release);
+  if (needed) return { start: false, run: state.release.run, reason: needed };
+  if (state.urgent) return { start: true, because: "urgent" };
+
+  let because = "turn";
+  for (const entry of state.main) {
+    const reason = needOf(entry);
+    if (!reason) continue;
+    if (now - state.movedAt < STALL_LIMIT_MS) return { start: false, run: entry.run, reason };
+    because = "stalled";
+  }
+  for (const { run, jobs } of state.ahead) {
+    const waiting = waitingMacosJobs(jobs);
+    if (waiting.length === 0) continue;
+    if (now - Math.min(...waiting.map((job) => timeOf(job.created_at))) < STALL_LIMIT_MS) {
+      return { start: false, run, reason: "had its turn before and still waits for a hosted macOS runner" };
+    }
+    if (because === "turn") because = "stuck";
+  }
+  return { start: true, because };
+}
