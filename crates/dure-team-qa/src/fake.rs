@@ -486,7 +486,7 @@ impl Shared {
             match session.line().poll(MAX_TEAM_SMALL_BYTES, tick) {
                 Ok(Some(_)) => heard = Instant::now(),
                 Ok(None) => {}
-                Err(End::Closed | End::Lost | End::Broken(_) | End::TimedOut) => return,
+                Err(End::Closed | End::Lost(_) | End::Broken(_) | End::TimedOut) => return,
             }
         }
     }
