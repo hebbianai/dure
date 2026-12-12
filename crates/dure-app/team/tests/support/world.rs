@@ -12,14 +12,15 @@ use dure_team::frame::Cursor;
 use dure_team::home::{HomeAgent, Moved, Observed, TurnCause, chain, for_person, observe};
 use dure_team::host::feature::EVERY;
 use dure_team::host::{
-    Answer, Caller, Change, Command, CursorAt, CursorFor, Cursors, Event, Listed, MAX_EVENTS,
-    Query, Refusal, Reply, Watched,
+    Answer, Caller, Change, Command, CursorAt, CursorFor, Cursors, Event, HostFacts, Listed,
+    MAX_PAGE_ITEMS, Query, Refusal, Reply, Watched,
 };
 use dure_team::id::{
     AgentRef, ClientId, DeviceId, HomeId, KeystoreClass, LimitKind, OrgId, PrincipalId,
     PrincipalKind, RelationId, ResourceId, RoleName, TurnId,
 };
 use dure_team::identity::Membership;
+use dure_team::identity::RootName;
 use dure_team::member::Charter;
 use dure_team::memory::{Link, LinkRefusal, MemoryHome, MemoryHost, PlainCursors};
 use dure_team::policy::{Attested, Condition, Context, Policy, RelationRow, Subject};
@@ -111,6 +112,22 @@ pub fn caller_at(person: &str, backend: &str) -> Caller {
     Caller {
         home: Some(home(backend)),
         ..caller(person)
+    }
+}
+
+/// Takes down message `seq` of `id`, named as `host` has it, or by a name nobody
+/// has when there is no such message.
+pub fn take_down(host: &MemoryHost, id: &ResourceId, seq: u64) -> Command {
+    let found = HostFacts::message(host, id, seq).map(|message| RootName::of(&message));
+    let name = found.unwrap_or_else(|| RootName {
+        principal: principal("prn-nobody"),
+        device: None,
+        client_id: ClientId::new("c-nobody").expect("an id"),
+    });
+    Command::Moderate {
+        conversation: id.clone(),
+        seq,
+        name,
     }
 }
 
@@ -297,10 +314,10 @@ impl World {
     /// Everything `person` is told that happened after entry `seq` of the
     /// log, page by page.
     pub fn told(&self, person: &str, seq: u64) -> Vec<Event> {
-        let mut page = self.watch(person, seq, MAX_EVENTS);
+        let mut page = self.watch(person, seq, MAX_PAGE_ITEMS);
         let mut events = page.events;
         while page.more {
-            page = self.watch_at(person, NOW, Some(page.cursor), MAX_EVENTS);
+            page = self.watch_at(person, NOW, Some(page.cursor), MAX_PAGE_ITEMS);
             events.append(&mut page.events);
         }
         events

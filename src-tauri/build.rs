@@ -141,7 +141,35 @@ fn main() {
     // The team space's commands, reached only by the windows of the `team`
     // capability (`src/team/commands_tests.rs` checks the list).
     let team = InlinedPlugin::new()
-        .commands(&["workspaces", "command", "told", "watch", "watch_stop", "hello"])
+        .commands(&[
+            "workspaces",
+            "query",
+            "command",
+            "unsent",
+            "try_all_again",
+            "try_again",
+            "reset_memory",
+            "take_down",
+            "people",
+            "told",
+            "watch",
+            "watch_stop",
+            "hello",
+            "invite",
+            "invites",
+            "cancel_invite",
+            "waiting",
+            "admit",
+            "refuse",
+            "read_link",
+            "join",
+            "joins",
+            "confirm_match",
+            "cancel_join",
+            "dismiss_join",
+            "remove_member",
+            "leave",
+        ])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
     tauri_build::try_build(
         tauri_build::Attributes::new()

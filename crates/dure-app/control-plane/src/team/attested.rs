@@ -4,27 +4,13 @@
 //! command is decided as that device's, attested as far as its signature
 //! says. The host never takes "signed" or "present" from anything else.
 
-use dure_team::host::{Caller, Command, Host, IdSource, Refusal, Reply, Served, serve_command};
+use dure_team::frame::ToHost;
+use dure_team::host::{
+    Caller, Command, Host, IdSource, Refusal, Reply, Served, serve_framed_command,
+};
 use dure_team::id::ClientId;
 use dure_team::identity::{Attestation, SentCommand};
 use dure_team::policy::{Attested, Context};
-use serde::Deserialize;
-
-/// A command frame as a client writes it: `{ "frame": "command", "requires":
-/// [...], "document": <command> }`. Fields this build does not know are
-/// passed over (D0 1.2). What `requires` names is not asked yet: the core has
-/// no refusal for a missing feature.
-#[derive(Debug, Deserialize)]
-struct CommandFrame {
-    frame: Kind,
-    document: Command,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Kind {
-    Command,
-}
 
 /// A frame that is not a command frame.
 #[derive(Debug)]
@@ -36,24 +22,29 @@ pub(crate) struct SignedCommand {
     pub(crate) client_id: ClientId,
     pub(crate) bytes: Vec<u8>,
     pub(crate) command: Command,
+    /// The features the command relies on, as its frame names them.
+    requires: Vec<String>,
     pub(crate) attestation: Attestation,
 }
 
 impl SignedCommand {
-    /// Reads a command frame. The bytes are kept as they came: the
+    /// Reads a command frame (D0 9.2). The bytes are kept as they came: the
     /// attestation is checked against exactly them.
     pub(crate) fn read(
         client_id: ClientId,
         bytes: Vec<u8>,
         attestation: Attestation,
     ) -> Result<Self, NotACommand> {
-        let frame: CommandFrame =
+        let frame: ToHost<Command> =
             serde_json::from_slice(&bytes).map_err(|error| NotACommand(error.to_string()))?;
-        let Kind::Command = frame.frame;
+        let ToHost::Command { requires, document } = frame else {
+            return Err(NotACommand("not a command frame".to_string()));
+        };
         Ok(Self {
             client_id,
             bytes,
-            command: frame.document,
+            command: document,
+            requires,
             attestation,
         })
     }
@@ -71,16 +62,29 @@ impl SignedCommand {
             client_id: &self.client_id,
             bytes: &self.bytes,
         };
+        let refused = |refusal| Served {
+            answer: Err(refusal),
+            changes: Vec::new(),
+            effects: Vec::new(),
+        };
         let device = host.facts.device_record(&self.attestation.device);
         let Some(device) =
             device.filter(|device| self.attestation.holds(&sent, &device.key, host.keys))
         else {
-            return Served {
-                answer: Err(Refusal::InvalidSignature("attestation".into())),
-                changes: Vec::new(),
-                effects: Vec::new(),
-            };
+            return refused(Refusal::InvalidSignature("attestation".into()));
         };
+        // What the device signed is checked first; then whether the command
+        // names the request it came with (7). Whether this host offers what
+        // its frame relies on (D0 9.2) is asked as the core asks what the
+        // command relies on: once where the device's person stands is
+        // settled, so that someone gone or waiting is told that.
+        if self
+            .command
+            .client_id()
+            .is_some_and(|named| named != &self.client_id)
+        {
+            return refused(Refusal::ClientIdMismatch);
+        }
         let caller = Caller {
             principal: device.principal,
             device: Some(device.id),
@@ -97,6 +101,6 @@ impl SignedCommand {
                 },
             },
         };
-        serve_command(host, ids, &caller, &self.command)
+        serve_framed_command(host, ids, &caller, &self.command, &self.requires)
     }
 }

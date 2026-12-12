@@ -9,7 +9,7 @@ use dure_team::memory::LinkRefusal;
 use dure_team::policy::{Attested, DenyReason};
 use dure_team::principal::{PrincipalFacts, Standing};
 use dure_team::resource::Scope;
-use support::world::{HARBOR, NOW, World, caller, conversation, org, principal};
+use support::world::{HARBOR, NOW, World, caller, conversation, org, principal, take_down};
 
 fn add(id: &str, person: &str) -> Command {
     Command::AddMember {
@@ -79,10 +79,7 @@ fn a_member_of_a_private_channel_puts_another_person_in_it() {
         world.run("prn-zoe", add("plans", "prn-mina")),
         Ok(Reply::Done)
     );
-    let moderate = Command::Moderate {
-        conversation: conversation("plans"),
-        seq: 1,
-    };
+    let moderate = take_down(&world.host, &conversation("plans"), 1);
     assert_eq!(world.run("prn-mina", moderate), Ok(Reply::Done));
 }
 

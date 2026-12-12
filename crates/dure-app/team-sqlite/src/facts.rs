@@ -128,6 +128,32 @@ impl<'a> Facts<'a> {
         Ok(found.into_iter().take(limit).collect())
     }
 
+    /// [`HostFacts::channels_like`]: the candidates, as [`Self::candidates`]
+    /// finds them, whose names look like `name`. It starts from the rows that
+    /// make them candidates, so it costs what someone holds and what their
+    /// sets hold, and nothing of the channels kept from them.
+    fn channels_of(
+        &self,
+        name: &str,
+        principal: &PrincipalId,
+        set_roles: &[RoleName],
+        limit: usize,
+    ) -> Result<Vec<ResourceId>, StoreError> {
+        let (principal, kind) = (principal.as_str(), kind::CONVERSATION);
+        let limited = bound(limit);
+        let own = params![principal, kind, name, limited];
+        let own = sql::OWN_CHANNELS_LIKE.many(self.connection, own, row::id)?;
+        let mut found: BTreeSet<ResourceId> = own.into_iter().collect();
+        let sets = sql::SETS_OF.many(self.connection, [principal, kind], row::set_of)?;
+        for [of, id, held] in &sets {
+            for role in set_roles {
+                let values = params![of, id, held, kind, role.as_str(), name, limited];
+                found.extend(sql::SET_CHANNELS_LIKE.many(self.connection, values, row::id)?);
+            }
+        }
+        Ok(found.into_iter().take(limit).collect())
+    }
+
     /// The messages under `root`, or the top-level ones, in `range`,
     /// oldest first.
     fn page(
@@ -286,6 +312,24 @@ impl HostFacts for Facts<'_> {
         self.found(member::charter(self.connection))
     }
 
+    fn frozen(&self) -> bool {
+        let frozen = sql::FROZEN.one(self.connection, [], |row| {
+            Ok(row.get::<_, i64>("frozen")? != 0)
+        });
+        self.found(frozen.map(|frozen| frozen.unwrap_or(false)))
+    }
+
+    fn freezes(&self) -> u64 {
+        let freezes = sql::FREEZES.one(self.connection, [], |row| {
+            let number: i64 = row.get("freeze")?;
+            u64::try_from(number).map_err(|_| StoreError::Corrupt {
+                what: "a freeze number",
+                why: number.to_string(),
+            })
+        });
+        self.found(freezes.map(Option::unwrap_or_default))
+    }
+
     fn person_record(&self, id: &PrincipalId) -> Option<Person> {
         self.found(member::person(self.connection, id))
     }
@@ -343,8 +387,14 @@ impl HostFacts for Facts<'_> {
         self.found(sql::CONVERSATION.one(self.connection, [id.as_str()], row::conversation))
     }
 
-    fn channel_named(&self, name: &str) -> Option<ResourceId> {
-        self.found(sql::CHANNEL_NAMED.one(self.connection, [name], row::id))
+    fn channels_like(
+        &self,
+        name: &str,
+        principal: &PrincipalId,
+        set_roles: &[RoleName],
+        limit: usize,
+    ) -> Vec<ResourceId> {
+        self.found(self.channels_of(name, principal, set_roles, limit))
     }
 
     fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize {
@@ -538,6 +588,7 @@ impl HostFacts for Facts<'_> {
                 record.home.as_ref().map(HomeId::as_str),
                 for_whom,
                 record.denied.as_ref().map(Denial::as_str),
+                record.about.as_ref().map(PrincipalId::as_str),
             ];
             sql::AUDITED_IN.one(self.connection, values, |_| Ok(()))
         });

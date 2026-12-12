@@ -10,6 +10,7 @@ import {
 } from "@/lib/agents/chatHandoverRuntime";
 import { RetiredLegacyPane } from "@/components/terminal/RetiredLegacyPane";
 import { TerminalView } from "@/components/terminal/TerminalView";
+import { useHmuxPaneHealthLifetime } from "@/components/terminal/useHmuxPaneHealthLifetime";
 import { usePaneVisible } from "@/components/workspace/usePaneVisible";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
 import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
@@ -53,6 +54,7 @@ import {
   hmuxPaneConversationId,
   isHmuxPaneBinding,
 } from "@/lib/terminal/terminalBinding";
+import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import type {
   TerminalAttachRecovery,
   TerminalAttachSignInRecovery,
@@ -135,6 +137,11 @@ export function NativeAgentPanel({
   const paneVisible = usePaneVisible(props.api);
   const paneProvider = agent?.provider;
   const paneDesktopId = useWorkspaceRuntimeDesktopId();
+  // TerminalView does the same for the pane while it presents the terminal.
+  useHmuxPaneHealthLifetime(
+    statusCard ? hmuxPaneHealthId(paneDesktopId, paneId) : undefined,
+    isHmux ? binding : undefined,
+  );
   useEffect(() => {
     // 삭제된/미해석 에이전트는 계측하지 않는다 — 'agent:unknown' 고아 샘플 방지.
     if (!paneProvider) return;

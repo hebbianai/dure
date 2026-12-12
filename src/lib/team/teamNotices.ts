@@ -42,6 +42,8 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["unknown_message", "team.notice.unknownMessage"],
 	["too_many_reactions", "team.notice.tooManyReactions"],
 	["name_taken", "team.notice.nameTaken"],
+	["invalid_name.invisible_character", "team.notice.nameInvisible"],
+	["invalid_name.too_long", "team.notice.nameLong"],
 	[UNAVAILABLE, "team.notice.unavailable"],
 	// The workspace flows' reasons (`flows/flowsModel.ts` lists the app's own).
 	["presence.cancelled", "team.notice.presenceCancelled"],
@@ -71,14 +73,64 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["invalid_invite.expiry", "team.notice.inviteClock"],
 	["organization.invites", "team.notice.openInvites"],
 	["frozen", "team.notice.frozen"],
+	["memory_holds", "team.notice.memoryHolds"],
+	["not_sent", "team.notice.notSent"],
+	["earlier_not_sent", "team.notice.earlierNotSent"],
+	["too_many_unsent", "team.notice.tooManyUnsent"],
+	["not_an_owner", "team.notice.notAnOwner"],
+	["already_taken_down", "team.notice.alreadyTakenDown"],
 	["feature_missing", "team.notice.featureMissing"],
 	["hosting.backend", "team.notice.hostingBackend"],
 	["hosting.update", "team.notice.hostingUpdate"],
 	["hosting.platform", "team.notice.hostingPlatform"],
+	// This computer's hub, by why it did not do a hosting request.
+	// The hub is not on: phones can't reach this computer, as for a route.
+	["hosting.not_hosted", "team.notice.hostingRoute"],
+	["hosting.broken", "team.notice.hostingHub"],
+	["hosting.copied", "team.notice.hostingHub"],
+	["hosting.unknown", "team.notice.hostingGone"],
+	["hosting.route", "team.notice.hostingRoute"],
+	["hosting.full", "team.notice.hostingFull"],
+	["hosting.storage", "team.notice.hostingStorage"],
+	["not_founded", "team.notice.notFounded"],
+	["founding_unsettled", "team.notice.foundingUnsettled"],
+]);
+
+/** A reason whose words name a Settings page that puts it right: where
+ * the notice can open it, the page's name is a link to it, in the same
+ * sentence. */
+export const NOTICE_LINKS: ReadonlyMap<
+	string,
+	{ key: string; link: string; page: "mobile" }
+> = new Map([
+	[
+		"hosting.route",
+		{
+			key: "team.notice.hostingRouteLinked",
+			link: "team.notice.hostingRouteSettings",
+			page: "mobile",
+		},
+	],
+	[
+		"hosting.not_hosted",
+		{
+			key: "team.notice.hostingRouteLinked",
+			link: "team.notice.hostingRouteSettings",
+			page: "mobile",
+		},
+	],
 ]);
 
 export function noticeKey(reason: string): string {
 	return NOTICE.get(reason) ?? "team.notice.notDone";
+}
+
+/** Reasons that say what was asked is already so: told as done, not as a
+ * failure. */
+const ALREADY_DONE: ReadonlySet<string> = new Set(["already_taken_down"]);
+
+export function noticeSaysDone(reason: string): boolean {
+	return ALREADY_DONE.has(reason);
 }
 
 /** A request's outcome, with a source that threw, at once or later, read

@@ -1,0 +1,82 @@
+{
+  "about": "Entries of the audit's second form, beside those of the first. An entry that names whom it is about (`about`) is in the form `dure.team.audit/v2`: its hash is the SHA-256, in lowercase hex, of the first form's lines with the form named `dure.team.audit/v2`, and one line more for whom it is about. An entry about nobody is in the first form, as in audit-v1.json, which leaves the form out of a document. The last is a join that failed: whoever held the invite asked, and the reason is the refusal's code.",
+  "entries": [
+    {
+      "seq": 1,
+      "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "hash": "c995b3397d94c4797b62e36a9019ba712889467ca9a7e7e737b6bd725b028f79",
+      "atMs": 1000,
+      "principal": "prn-mina",
+      "caller": "prn-mina",
+      "device": "mdev-mina-1",
+      "action": "conversation.create",
+      "resource": {
+        "scope": {
+          "in": "organization",
+          "id": "org-harbor"
+        },
+        "kind": "organization",
+        "id": "org-harbor"
+      }
+    },
+    {
+      "form": "dure.team.audit/v2",
+      "seq": 2,
+      "previousHash": "c995b3397d94c4797b62e36a9019ba712889467ca9a7e7e737b6bd725b028f79",
+      "hash": "1100fc7e9d0dfa7e82a716c69ae2d8e4807abbdab1c9b249d8c7a4f1c6b82e8b",
+      "atMs": 2000,
+      "principal": "prn-mina",
+      "caller": "prn-mina",
+      "device": "mdev-mina-1",
+      "action": "member.revoke",
+      "resource": {
+        "scope": {
+          "in": "organization",
+          "id": "org-harbor"
+        },
+        "kind": "organization",
+        "id": "org-harbor"
+      },
+      "about": "prn-theo"
+    },
+    {
+      "form": "dure.team.audit/v2",
+      "seq": 3,
+      "previousHash": "1100fc7e9d0dfa7e82a716c69ae2d8e4807abbdab1c9b249d8c7a4f1c6b82e8b",
+      "hash": "8edcf6bd8311346e175e5435fabaa0d50d6ebebfec18d8221771b99f67ba91f8",
+      "atMs": 3000,
+      "principal": "prn-zoe",
+      "caller": "prn-zoe",
+      "device": "mdev-zoe-1",
+      "action": "message.moderate",
+      "resource": {
+        "scope": {
+          "in": "organization",
+          "id": "org-harbor"
+        },
+        "kind": "conversation",
+        "id": "general"
+      },
+      "denied": "no_grant",
+      "about": "prn-mina"
+    },
+    {
+      "seq": 4,
+      "previousHash": "8edcf6bd8311346e175e5435fabaa0d50d6ebebfec18d8221771b99f67ba91f8",
+      "hash": "4800e0495b375f7a17c811c07daf150e8b1ad64b9f7c69a2404bebc6197902fb",
+      "atMs": 4000,
+      "principal": "inv-7",
+      "caller": "inv-7",
+      "action": "organization.join",
+      "resource": {
+        "scope": {
+          "in": "organization",
+          "id": "org-harbor"
+        },
+        "kind": "organization",
+        "id": "org-harbor"
+      },
+      "denied": "key_in_use"
+    }
+  ]
+}

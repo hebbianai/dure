@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::Visibility;
+use dure_team::frame::Cursor;
 use dure_team::host::{
-    Answer, Caller, Challenge, Command, Founded, Founding, Hello, HostFrame, JoinerFrame, Newcomer,
-    Outcome, PendingJoin, Query, Refusal, Reply, RequestFrame,
+    Answer, Caller, Challenge, Command, Founded, Founding, Hello, HostFrame, JoinerFrame,
+    MAX_PAGE_ITEMS, Newcomer, Outcome, PendingJoin, Query, Refusal, Reply, RequestFrame, Watched,
 };
 use dure_team::id::{
     ClientId, DeviceId, DeviceKind, InviteId, KeystoreClass, LimitKind, PrincipalId, ResourceId,
@@ -689,6 +690,19 @@ impl Team {
     pub fn decide(&self, name: &str, command: &Command) -> Result<Outcome, Refusal> {
         let caller = self.caller(name, Attested::Present);
         self.host.decide(&self.policy, &caller, command)
+    }
+
+    /// One page of what `name` is told after `cursor`, or, with none, where
+    /// they start.
+    pub fn watch(&self, name: &str, cursor: Option<Cursor>) -> Watched {
+        let query = Query::Watch {
+            cursor,
+            limit: MAX_PAGE_ITEMS,
+        };
+        match self.ask(name, &query) {
+            Ok(Answer::Watched(watched)) => watched,
+            other => panic!("{name} watches: {other:?}"),
+        }
     }
 
     pub fn ask(&self, name: &str, query: &Query) -> Result<Answer, Refusal> {

@@ -6,15 +6,17 @@ mod support;
 use dure_team::conversation::Visibility;
 use dure_team::frame::{Cursor, FromHost};
 use dure_team::host::{
-    CURSOR_LASTS_MS, Change, Command, CursorAt, CursorFor, Cursors, Event, Happened, HostFacts,
-    MAX_EVENTS, MAX_EVENTS_BYTES, Query, Refusal, Reply, Watched,
+    Answer, CURSOR_LASTS_MS, Change, Command, CursorAt, CursorFor, Cursors, Event, Happened,
+    HostFacts, MAX_PAGE_BYTES, MAX_PAGE_ITEMS, Query, Refusal, Reply, Watched,
 };
 use dure_team::id::{ClientId, DeviceId, OrgId, PrincipalKind};
+use dure_team::identity::Membership;
 use dure_team::identity::Signature;
 use dure_team::memory::{LinkRefusal, PlainCursors};
 use dure_team::policy::DenyReason;
 use dure_team::principal::{PrincipalFacts, Standing};
 use dure_team::resource::Scope;
+use support::member::Team;
 use support::world::{HARBOR, NOW, World, agent, caller, conversation, member_row, org, principal};
 
 /// One event in a line, for a test to compare.
@@ -62,6 +64,7 @@ fn told(event: &Event) -> String {
             conversation,
             principal,
         } => format!("left {conversation} {principal}"),
+        Event::Members => "members".to_string(),
         Event::Unknown => "unknown".to_string(),
     }
 }
@@ -111,7 +114,7 @@ fn a_watcher_is_told_what_happened_where_it_may_read() {
 
     // Whoever was told less goes on from the newest entry too.
     for person in ["prn-mina", "prn-theo"] {
-        let watched = world.watch(person, 0, MAX_EVENTS);
+        let watched = world.watch(person, 0, MAX_PAGE_ITEMS);
         let place = world.place(person, &watched.cursor);
         assert_eq!((place, watched.more, watched.gap), (Some(7), false, false));
     }
@@ -453,12 +456,12 @@ fn a_watcher_reads_a_page_of_events_at_a_time() {
     assert_eq!(pages(0), [1, 1, 1, 1]);
     assert_eq!(pages(usize::MAX), [4]);
 
-    for nth in 0..MAX_EVENTS {
+    for nth in 0..MAX_PAGE_ITEMS {
         world.post("prn-theo", "general", None, &format!("{nth}"), &[]);
     }
     let largest = world.watch("prn-theo", from, usize::MAX);
-    assert_eq!((largest.events.len(), largest.more), (MAX_EVENTS, true));
-    assert_eq!(world.told("prn-theo", from).len(), MAX_EVENTS + 4);
+    assert_eq!((largest.events.len(), largest.more), (MAX_PAGE_ITEMS, true));
+    assert_eq!(world.told("prn-theo", from).len(), MAX_PAGE_ITEMS + 4);
 }
 
 /// A gap says that a watcher was away for longer than a cursor lasts, and
@@ -468,7 +471,7 @@ fn only_how_long_a_watcher_was_away_makes_a_gap() {
     const POSTS: usize = 1_500;
     let (mut world, quiet) = (two_channels(), two_channels());
     world.without_hurry();
-    let cursor = world.watch_at("prn-theo", NOW, None, MAX_EVENTS).cursor;
+    let cursor = world.watch_at("prn-theo", NOW, None, MAX_PAGE_ITEMS).cursor;
     for _ in 0..POSTS {
         world.post("prn-mina", "general", None, "busy", &[]);
     }
@@ -477,7 +480,7 @@ fn only_how_long_a_watcher_was_away_makes_a_gap() {
     for now_ms in [NOW, nine_minutes, oldest] {
         let (mut told, mut from) = (0, cursor.clone());
         loop {
-            let page = world.watch_at("prn-theo", now_ms, Some(from), MAX_EVENTS);
+            let page = world.watch_at("prn-theo", now_ms, Some(from), MAX_PAGE_ITEMS);
             assert!(!page.gap);
             told += page.events.len();
             from = page.cursor;
@@ -486,7 +489,7 @@ fn only_how_long_a_watcher_was_away_makes_a_gap() {
             }
         }
         assert_eq!(told, POSTS);
-        let page = quiet.watch_at("prn-theo", now_ms, Some(cursor.clone()), MAX_EVENTS);
+        let page = quiet.watch_at("prn-theo", now_ms, Some(cursor.clone()), MAX_PAGE_ITEMS);
         assert_eq!((page.gap, page.events.len(), page.more), (false, 0, false));
     }
     for world in [&world, &quiet] {
@@ -640,11 +643,11 @@ fn a_watcher_s_pages_are_the_same_whatever_others_write() {
 #[test]
 fn a_watcher_who_stays_is_never_told_of_a_gap() {
     let mut world = apart();
-    let mut cursor = world.watch_at("prn-theo", NOW, None, MAX_EVENTS).cursor;
+    let mut cursor = world.watch_at("prn-theo", NOW, None, MAX_PAGE_ITEMS).cursor;
     for nth in 1..20 {
         let now_ms = NOW + nth * CURSOR_LASTS_MS;
         say(&mut world, "prn-mina", now_ms - 1, "plans");
-        let page = world.watch_at("prn-theo", now_ms, Some(cursor), MAX_EVENTS);
+        let page = world.watch_at("prn-theo", now_ms, Some(cursor), MAX_PAGE_ITEMS);
         assert_eq!(seen(&page), (false, Vec::new(), false), "{nth}");
         cursor = page.cursor;
         assert_eq!(
@@ -713,14 +716,14 @@ fn a_watcher_without_a_cursor_of_its_own_begins_at_the_newest_entry() {
         Some(world.cursor("prn-theo", newest + 1, NOW)),
         Some(world.cursor("prn-theo", u64::MAX, NOW)),
     ] {
-        let page = world.watch_at("prn-theo", NOW, cursor.clone(), MAX_EVENTS);
+        let page = world.watch_at("prn-theo", NOW, cursor.clone(), MAX_PAGE_ITEMS);
         let found = (page.gap, page.events.len(), page.more);
         assert_eq!(found, (true, 0, false), "{cursor:?}");
         assert_eq!(world.place("prn-theo", &page.cursor), Some(newest));
     }
-    let page = world.watch_at("prn-theo", NOW, None, MAX_EVENTS);
+    let page = world.watch_at("prn-theo", NOW, None, MAX_PAGE_ITEMS);
     world.post("prn-mina", "general", None, "after", &[]);
-    let next = world.watch_at("prn-theo", NOW, Some(page.cursor), MAX_EVENTS);
+    let next = world.watch_at("prn-theo", NOW, Some(page.cursor), MAX_PAGE_ITEMS);
     let lines: Vec<String> = next.events.iter().map(told).collect();
     assert_eq!(lines, ["posted general 2 \"after\""]);
 
@@ -780,7 +783,7 @@ fn a_watch_shows_nothing_of_what_the_watcher_may_not_see() {
         let Ok(Reply::Conversation { id: dm }) = world.run("prn-mina", dm) else {
             panic!("a conversation of two");
         };
-        let first = world.watch_at("prn-theo", NOW, None, MAX_EVENTS);
+        let first = world.watch_at("prn-theo", NOW, None, MAX_PAGE_ITEMS);
         let found = (first.gap, first.events.len(), first.more);
         let write = |world: &mut World, times: usize| {
             for nth in 0..times {
@@ -789,12 +792,12 @@ fn a_watch_shows_nothing_of_what_the_watcher_may_not_see() {
             }
         };
         write(&mut world, private);
-        let quiet = pages(&world, Some(first.cursor.clone()), MAX_EVENTS);
+        let quiet = pages(&world, Some(first.cursor.clone()), MAX_PAGE_ITEMS);
         for nth in 0..60 {
             world.post("prn-mina", "general", None, &format!("{nth}"), &[]);
             write(&mut world, private / 50);
         }
-        let sizes = [1, 7, 30, MAX_EVENTS];
+        let sizes = [1, 7, 30, MAX_PAGE_ITEMS];
         let told = sizes.map(|limit| pages(&world, Some(first.cursor.clone()), limit));
         (found, quiet, told)
     };
@@ -812,11 +815,11 @@ fn a_page_holds_as_many_events_as_can_be_sent() {
     let from = world.host.log_head();
     // Each is written in twice its length.
     let long = "\"".repeat(16 * 1024);
-    for _ in 0..MAX_EVENTS {
+    for _ in 0..MAX_PAGE_ITEMS {
         world.post("prn-mina", "general", None, &long, &[]);
     }
     let one = serde_json::to_vec(&world.told("prn-theo", from)[0]).expect("an event");
-    let mut page = world.watch("prn-theo", from, MAX_EVENTS);
+    let mut page = world.watch("prn-theo", from, MAX_PAGE_ITEMS);
     let mut told = 0;
     loop {
         told += page.events.len();
@@ -826,13 +829,13 @@ fn a_page_holds_as_many_events_as_can_be_sent() {
         let frame = FromHost::<_, ()>::Watched { document: page };
         assert!(serde_json::to_vec(&frame).expect("a frame").len() < 1024 * 1024);
         // It was filled as far as whole events go.
-        assert!(!more || events + one.len() + 8 > MAX_EVENTS_BYTES);
+        assert!(!more || events + one.len() + 8 > MAX_PAGE_BYTES);
         if !more {
             break;
         }
-        page = world.watch_at("prn-theo", NOW, Some(cursor), MAX_EVENTS);
+        page = world.watch_at("prn-theo", NOW, Some(cursor), MAX_PAGE_ITEMS);
     }
-    assert_eq!(told, MAX_EVENTS);
+    assert_eq!(told, MAX_PAGE_ITEMS);
 
     // No command writes as much. A store that has it says so, and the watcher
     // gets what came before.
@@ -846,12 +849,12 @@ fn a_page_holds_as_many_events_as_can_be_sent() {
         edited_at_ms: NOW,
         signed: None,
     }]);
-    let page = world.watch("prn-theo", from, MAX_EVENTS);
+    let page = world.watch("prn-theo", from, MAX_PAGE_ITEMS);
     assert_eq!((page.events.len(), page.more), (1, true));
     assert!(matches!(&page.events[0], Event::Posted(message) if message.seq == before));
     let query = Query::Watch {
         cursor: Some(page.cursor),
-        limit: MAX_EVENTS,
+        limit: MAX_PAGE_ITEMS,
     };
     assert_eq!(world.ask("prn-theo", query), Err(Refusal::TooLarge));
 }
@@ -893,5 +896,44 @@ fn only_who_has_a_place_in_the_organization_watches_it() {
     assert_eq!(
         world.ask("prn-theo", query),
         Err(Refusal::Denied(DenyReason::Standing))
+    );
+}
+
+/// Who came, who went and who holds which role is told by the membership log
+/// alone (D0 9.3). The watch says that the log has more, once in a page however
+/// much, and names nobody; whoever watches asks for the entries and checks
+/// them.
+#[test]
+fn the_watch_tells_that_the_membership_log_has_more_and_nothing_of_it() {
+    let mut team = Team::founded("mina");
+    team.add("theo", "organization.member");
+    let start = team.watch("theo", None);
+    assert!(start.gap);
+    let head = team.host.head();
+    team.add("zoe", "organization.member");
+    team.add("ada", "organization.viewer");
+    let page = team.watch("theo", Some(start.cursor));
+    assert_eq!(page.events, [Event::Members]);
+    let told = serde_json::to_value(&page.events[0]).expect("an event");
+    assert_eq!(told, serde_json::json!({"event": "members"}));
+    // What the log says of them, Theo reads there.
+    let after = Query::Members {
+        after: head.seq,
+        superseded_after: 0,
+        limit: 10,
+    };
+    let Ok(Answer::Members(members)) = team.ask("theo", &after) else {
+        panic!("Theo reads the log");
+    };
+    assert_eq!(members.entries.len(), 2);
+    // Someone who goes is told of the same way, and nothing else is.
+    team.remove("mina", "zoe");
+    let gone = team.watch("theo", Some(page.cursor));
+    assert_eq!(gone.events, [Event::Members]);
+    let leaving = team.leaving("ada");
+    assert_eq!(team.run("ada", &leaving), Ok(Reply::Done));
+    assert_eq!(
+        team.watch("theo", Some(gone.cursor)).events,
+        [Event::Members]
     );
 }

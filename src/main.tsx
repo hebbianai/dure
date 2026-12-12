@@ -13,6 +13,7 @@ import { installWindowPerformanceReporter } from "@/lib/workspace/performance/wi
 import { installAppRestartParticipant } from "@/lib/workspace/window/appRestart";
 import { currentWindowRole } from "@/lib/workspace/window/windowRole";
 import { installQa } from "./qa";
+import { TeamSpaceRoot } from "@/components/team/TeamSpaceRoot";
 
 removeRetiredInteractionInboxProjection();
 installQa();
@@ -123,7 +124,9 @@ const imePreeditQa =
 const renderAppRoot = () =>
 	root.render(
 		<AppErrorBoundary label="app">
-			<App />
+			<TeamSpaceRoot>
+				<App />
+			</TeamSpaceRoot>
 		</AppErrorBoundary>,
 	);
 // Design Mode B단계 실기 프로브 — qa.autorun에 designmode가 있을 때만 돈다.

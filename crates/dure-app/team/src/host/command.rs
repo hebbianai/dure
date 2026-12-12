@@ -18,7 +18,7 @@ use crate::id::{
 };
 use crate::identity::{
     self, DeviceCertificate, EntryHash, InviteStatement, JoinAnswer, LogEntry, LogHead, PublicKey,
-    Random,
+    Random, RootName,
 };
 use crate::member::{Charter, Device, Invite, Join, Person};
 use crate::notify::{Alert, NotificationPref};
@@ -106,6 +106,16 @@ pub enum Command {
     Seal {
         certificate: Box<LogEntry>,
         device_certificate: Box<DeviceCertificate>,
+    },
+    /// Opens again an organization its host froze, as an owner present at
+    /// the device (D0 6), answering the freeze numbered `freeze`: the newest,
+    /// as `hello` says. One signed for an earlier freeze opens no later one.
+    /// The host freezes it by itself ([`freeze`]): that only takes away, and
+    /// asks nobody.
+    ///
+    /// [`freeze`]: super::freeze
+    Unfreeze {
+        freeze: u64,
     },
     /// Invites one person, as the owner who sends it signed. The host gives
     /// the invite its id. Sent again, it names the invite it made the first
@@ -231,10 +241,13 @@ pub enum Command {
         #[serde(flatten)]
         signed: Option<SignedDelete>,
     },
-    /// Removes someone else's message, as a moderator.
+    /// Removes someone else's message, as a moderator. `name` is the message
+    /// as the moderator's app showed it, so that a host takes down no other at
+    /// that number.
     Moderate {
         conversation: ResourceId,
         seq: u64,
+        name: RootName,
     },
     /// Gives a message one reaction of the caller's, or with `on: false`
     /// takes it back. Doing either twice changes nothing.
@@ -533,7 +546,7 @@ pub enum Refusal {
     /// The organization was frozen by whoever runs its host.
     Frozen,
     /// The request relies on something this host does not do
-    /// ([`speaks`](super::speaks)).
+    /// ([`Host::speaks`](super::Host::speaks)).
     FeatureMissing {
         feature: String,
     },
@@ -546,6 +559,11 @@ pub enum Refusal {
     /// at this one: someone was faster, or the app missed some.
     EditOutOfOrder {
         revision: u64,
+    },
+    /// An unfreeze answers another freeze than the newest, which is this
+    /// one: it was signed for an earlier freeze, and opens no later one.
+    FreezeMismatch {
+        freeze: u64,
     },
     /// What the caller's device confirmed names another client id than the
     /// command does ([`Command::client_id`]).
@@ -590,6 +608,15 @@ impl From<DenyReason> for Refusal {
 pub enum Change {
     /// Makes the organization, as the first change of its store.
     Found(Charter),
+    /// The host froze the organization, as its freeze numbered `number`, the
+    /// one after the last: from now on it is read-only, but for what its
+    /// owners do about an incident, anyone's leave, and the membership
+    /// entries owners signed ([`goes_on_frozen`](super::goes_on_frozen)).
+    Freeze {
+        number: u64,
+    },
+    /// An owner opened the organization again.
+    Unfreeze,
     /// Someone new, whom the membership log does not have yet.
     AddPerson {
         facts: PrincipalFacts,
@@ -836,7 +863,10 @@ impl Change {
             | Self::SetLimit { .. }
             | Self::Count { .. }
             | Self::MarkRead { .. }
-            | Self::Log { .. } => false,
+            | Self::Log { .. }
+            // Whether it is frozen is one mark on the organization.
+            | Self::Freeze { .. }
+            | Self::Unfreeze => false,
         }
     }
 }

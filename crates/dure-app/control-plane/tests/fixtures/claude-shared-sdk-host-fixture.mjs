@@ -17,12 +17,10 @@ function relayQueryFactory() {
 		const abortFromHost = () => abort.abort(signal.reason);
 		signal.addEventListener("abort", abortFromHost, { once: true });
 		if (signal.aborted) abortFromHost();
-		const diagnostics = [];
 		const spawn = createClaudeRelaySpawner({
 			endpoint: binding.process.relayEndpoint,
 			identity: binding.identity,
 			launchCapability: binding.process.relayCapability,
-			onDiagnostic: (value) => diagnostics.push(value),
 		});
 		const child = spawn({
 			args: binding.process.args,
@@ -68,7 +66,7 @@ function relayQueryFactory() {
 				return;
 			}
 			emit("assistant_delta", { text: pendingTurn.received.toString("utf8") });
-			pendingTurn.resolve({ diagnostics: diagnostics.length, stopReason: "end_turn" });
+			pendingTurn.resolve({ stopReason: "end_turn" });
 			pendingTurn = undefined;
 		});
 

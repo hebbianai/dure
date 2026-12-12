@@ -23,6 +23,7 @@ macro_rules! features {
 features! {
     CONVERSATIONS_READ = "conversations.read.v1",
     CONVERSATIONS_MANAGE = "conversations.manage.v1",
+    CONVERSATIONS_MEMBERS = "conversations.members.v1",
     MESSAGES_POST = "messages.post.v1",
     THREADS = "threads.v1",
     REACTIONS = "reactions.v1",
@@ -58,13 +59,8 @@ pub const FEATURES: &[&str] = &[
     SIGNATURES,
     LIMITS,
     MODERATION,
+    CONVERSATIONS_MEMBERS,
 ];
-
-/// Checks that a host of this build offers everything a request relies on. The
-/// first thing it does not is named.
-pub fn speaks(requires: &[String]) -> Result<(), Refusal> {
-    offered(FEATURES, requires.iter().map(String::as_str))
-}
 
 fn offered<'r>(
     offers: &[&str],
@@ -98,6 +94,12 @@ fn counted_by(kind: &LimitKind) -> Option<&'static str> {
     }
 }
 
+/// What a message's edit or deletion relies on.
+fn posts(signed: bool) -> Vec<&'static str> {
+    let signs = signed.then_some(SIGNATURES);
+    std::iter::once(MESSAGES_POST).chain(signs).collect()
+}
+
 impl Command {
     /// The features it relies on. None for what founds an organization, before
     /// there is a member to offer anything to.
@@ -112,18 +114,22 @@ impl Command {
                 thread,
                 mentions,
                 attachments,
+                signed,
                 ..
             } => {
                 let more = [
                     (thread.is_some(), THREADS),
                     (!mentions.is_empty(), MENTIONS_PEOPLE),
                     (!attachments.is_empty(), FILES),
+                    (signed.is_some(), SIGNATURES),
                 ];
                 let more = more.into_iter().filter(|(relies, _)| *relies);
                 let posts = std::iter::once(MESSAGES_POST);
                 posts.chain(more.map(|(_, feature)| feature)).collect()
             }
-            Self::Edit { .. } | Self::Delete { .. } => vec![MESSAGES_POST],
+            // What is signed relies on a host that checks it (D0 8.2).
+            Self::Edit { signed, .. } => posts(signed.is_some()),
+            Self::Delete { signed, .. } => posts(signed.is_some()),
             Self::Upload { .. } => vec![FILES],
             Self::React { .. } => vec![REACTIONS],
             Self::MarkRead { .. } => vec![READ_STATE],
@@ -150,7 +156,7 @@ impl Command {
             | Self::SeatAgent { .. }
             | Self::UnseatAgent { .. }
             | Self::Settle { .. } => vec![AGENTS],
-            Self::Seal { .. } | Self::Unsupported => Vec::new(),
+            Self::Seal { .. } | Self::Unfreeze { .. } | Self::Unsupported => Vec::new(),
         }
     }
 }
@@ -163,6 +169,7 @@ impl Query {
             Self::Conversations { .. } | Self::Timeline { .. } | Self::Granted { .. } => {
                 Some(CONVERSATIONS_READ)
             }
+            Self::ChannelMembers { .. } => Some(CONVERSATIONS_MEMBERS),
             Self::Thread { .. } => Some(THREADS),
             Self::Members { .. } => Some(MEMBERS),
             Self::PendingJoins { .. } => Some(JOIN),
@@ -177,6 +184,21 @@ impl Query {
 }
 
 impl Host<'_> {
+    /// Refuses a request whose frame relies on what this host does not offer,
+    /// naming the first such feature (D0 9.2). It is asked of the host, not
+    /// of the build: a host may offer less than its build could. Whatever
+    /// runs a host serves every frame a member sends through
+    /// [`serve_framed_command`] or [`serve_framed_query`], which ask this
+    /// where what the request itself relies on is asked: after where the
+    /// caller stands, so that someone who is gone or waits is told that,
+    /// and before anything is decided.
+    ///
+    /// [`serve_framed_command`]: super::serve_framed_command
+    /// [`serve_framed_query`]: super::serve_framed_query
+    pub fn speaks(&self, requires: &[String]) -> Result<(), Refusal> {
+        offered(self.features, requires.iter().map(String::as_str))
+    }
+
     /// Refuses `caller` what this host does not offer. Whatever an agent does
     /// relies on agents, besides what it is.
     pub(super) fn offers(

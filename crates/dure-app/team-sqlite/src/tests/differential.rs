@@ -16,20 +16,20 @@ use dure_team::conversation::{
 use dure_team::frame::Cursor;
 use dure_team::host::{
     Answer, CURSOR_LASTS_MS, Caller, Change, Command, CursorAt, CursorFor, Cursors, HostFacts,
-    MAX_EVENTS, Query, Refusal, Reply, Settlement, log_keeps,
+    MAX_PAGE_ITEMS, Query, Refusal, Reply, Settlement, log_keeps,
 };
 use dure_team::id::{
     Action, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
     ResourceId, RoleName,
 };
-use dure_team::identity::{EntryHash, LogHead, MessageSignature, Signature, Version};
+use dure_team::identity::{EntryHash, LogHead, MessageSignature, RootName, Signature, Version};
 use dure_team::memory::{MemoryHost, PlainCursors};
 use dure_team::policy::{Attested, Context, MAX_SET_ROWS, Policy};
 use dure_team::resource::{ResourceRef, Scope};
 
 use super::support::{
     Both, DEVICE_UNTIL, HARBOR, NOW, caller, device_of, devices, look, org, people, person_row,
-    principal, resource, set_row, sign,
+    principal, reading_roles, resource, set_row, sign,
 };
 
 /// Numbers that look drawn at random and are the same for the same seed.
@@ -73,6 +73,10 @@ const NAMES: &[&str] = &[
     "General",
     "random",
     "plans",
+    // The same, with a Cyrillic а, and a name in its two spellings.
+    "pl\u{430}ns",
+    "caf\u{e9}",
+    "cafe\u{301}",
     "ops",
     "a b",
     "日本語",
@@ -270,7 +274,7 @@ impl Script {
             }
             return (asks, command);
         }
-        let command = self.command();
+        let command = self.command(memory);
         let entitled = match &command {
             Command::Edit {
                 conversation, seq, ..
@@ -307,7 +311,7 @@ impl Script {
         self.authors.get(conversation)?.get(place).cloned()
     }
 
-    fn command(&mut self) -> Command {
+    fn command(&mut self, memory: &MemoryHost) -> Command {
         let (conversation, seq) = self.message();
         match self.draw.below(78) {
             0..4 => Command::CreateChannel {
@@ -367,8 +371,25 @@ impl Script {
                 seq,
                 signed: None,
             },
-            51..59 => Command::Moderate { conversation, seq },
-            59..66 => Command::React {
+            // Only with the person there, as an owner's app sends it.
+            51..61 => {
+                // Mostly the message there, as the moderator's app shows it.
+                let there = memory.message(&conversation, seq);
+                let name = there.filter(|_| !self.astray()).map_or_else(
+                    || RootName {
+                        principal: self.person(),
+                        device: None,
+                        client_id: self.client(),
+                    },
+                    |message| RootName::of(&message),
+                );
+                Command::Moderate {
+                    conversation,
+                    seq,
+                    name,
+                }
+            }
+            61..66 => Command::React {
                 conversation,
                 seq,
                 emoji: self.draw.of(EMOJI).to_string(),
@@ -461,7 +482,7 @@ impl Script {
     fn query(&mut self, memory: &MemoryHost, asks: &Caller) -> Query {
         let (conversation, seq) = self.message();
         let limit = self.size();
-        match self.draw.below(9) {
+        match self.draw.below(10) {
             0..2 => Query::Conversations {
                 after: self.draw.one_in(3).then_some(conversation),
                 limit,
@@ -497,6 +518,11 @@ impl Script {
             },
             6..8 => Query::Watch {
                 cursor: self.cursor(memory, asks),
+                limit,
+            },
+            8 => Query::ChannelMembers {
+                conversation,
+                after: self.draw.one_in(3).then(|| self.person()),
                 limit,
             },
             _ => Query::Audit {
@@ -602,6 +628,27 @@ async fn the_same_requests_get_the_same_answers() {
                     *answered.entry(name_of(&query)).or_default() += 1;
                 }
             }
+            // Now and then the host freezes the organization, and a few steps
+            // later its owner opens it again; one freeze lasts over the
+            // restart below.
+            match step % 100 {
+                48 => both.freeze().await,
+                53 => {
+                    let mina = Caller {
+                        context: Context {
+                            now_ms: script.now_ms,
+                            attested: Attested::Present,
+                        },
+                        ..caller("prn-mina", script.now_ms)
+                    };
+                    let unfreeze = Command::Unfreeze {
+                        freeze: both.memory.freezes(),
+                    };
+                    let opened = both.run(&mina, &unfreeze).await;
+                    assert_eq!(opened, Ok(Reply::Done));
+                }
+                _ => {}
+            }
             // Halfway, the host is stopped and started again.
             if step == STEPS / 2 {
                 both.reopen().await;
@@ -637,12 +684,14 @@ async fn the_same_requests_get_the_same_answers() {
         "Thread",
         "Granted",
         "Watch",
+        "ChannelMembers",
         "Audit",
     ] {
         let times = answered.get(query).copied().unwrap_or(0);
         assert!(times >= 10, "{query}: {times} in {answered:?}");
     }
     for refusal in [
+        "Frozen",
         "Denied",
         "NameTaken",
         "ClientIdReused",
@@ -748,6 +797,7 @@ fn odd_records() -> Vec<Change> {
         action: Action::new("message.post").expect("an action"),
         resource: bots.clone(),
         denied: None,
+        about: None,
     };
     let counted = Change::Count {
         key: CounterKey::of(&AGENT_RUN, None, Some(&bots.id)),
@@ -914,8 +964,15 @@ fn conversation_lookups(
     conversations: &[ResourceId],
     clients: &[ClientId],
 ) {
+    let roles = reading_roles();
     for name in NAMES {
-        assert_eq!(store.channel_named(name), memory.channel_named(name));
+        for person in people() {
+            for limit in [1, 3] {
+                let like =
+                    |facts: &dyn HostFacts| facts.channels_like(name, &person, &roles, limit);
+                assert_eq!(like(store), like(memory), "{name} {person}");
+            }
+        }
     }
     for person in people() {
         for client in clients {
@@ -998,6 +1055,8 @@ fn host_lookups(
     conversations: &[ResourceId],
     now_ms: i64,
 ) {
+    assert_eq!(memory.frozen(), store.frozen(), "frozen");
+    assert_eq!(memory.freezes(), store.freezes(), "freezes");
     let organization = [LimitPlace::Organization, LimitPlace::Unknown].into_iter();
     let places = organization
         .chain(
@@ -1075,6 +1134,14 @@ fn host_lookups(
             device: DeviceId::new("dev-other").ok(),
             ..entry.record.clone()
         };
+        // About someone else, or nobody, it is another record.
+        let about_other = AuditRecord {
+            about: match entry.record.about {
+                Some(_) => None,
+                None => Some(principal("prn-zoe")),
+            },
+            ..entry.record.clone()
+        };
         let other_org = AuditRecord {
             resource: ResourceRef {
                 scope: Scope::Organization(OrgId::new("org-other").expect("an id")),
@@ -1084,7 +1151,13 @@ fn host_lookups(
         };
         let at = entry.record.at_ms;
         let around = [window(at), at..at + 1, at + 1..i64::MAX, 0..at];
-        for record in [&entry.record, &for_others, &other_device, &other_org] {
+        for record in [
+            &entry.record,
+            &for_others,
+            &other_device,
+            &other_org,
+            &about_other,
+        ] {
             for window in windows.iter().chain(&around) {
                 assert_eq!(
                     store.audited_in(record, window),
@@ -1116,7 +1189,7 @@ async fn what_happened_is_kept_for_as_long_as_a_watcher_may_need_it() {
     let mut both = Both::harbor().await;
     let id = both.general().await;
     let watch = async |both: &Both, at_ms: i64, cursor: Option<Cursor>| {
-        let limit = MAX_EVENTS;
+        let limit = MAX_PAGE_ITEMS;
         let watched = both
             .ask(&caller("prn-mina", at_ms), &Query::Watch { cursor, limit })
             .await;

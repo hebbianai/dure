@@ -15,12 +15,15 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::page::{Filling, page_limit};
 use super::search::searched;
 use super::{Caller, Change, Command, Host, Query, Refusal};
-use crate::admission::LIMITS;
+use crate::admission::{LIMITS, LimitPlace};
 use crate::audit::{AuditEntry, AuditRecord, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, window};
+use crate::id::{InviteId, PrincipalId};
+use crate::identity;
 use crate::names::action;
-use crate::policy::{Actor, Context, DenyReason, MAX_PAGE};
+use crate::policy::{Actor, Context, DenyReason};
 use crate::resource::ResourceRef;
 
 /// What was asked of a host.
@@ -88,7 +91,9 @@ impl Host<'_> {
                     within(conversation),
                     Kept::Change,
                 ),
-                Command::Seal { .. } => (action::ORGANIZATION_MANAGE, organization(), Kept::Each),
+                Command::Seal { .. } | Command::Unfreeze { .. } => {
+                    (action::ORGANIZATION_MANAGE, organization(), Kept::Each)
+                }
                 Command::Invite { .. } => (action::MEMBER_INVITE, organization(), Kept::Change),
                 // An invite is taken back once, and nothing may keep an owner
                 // from it.
@@ -211,6 +216,12 @@ impl Host<'_> {
                 Query::PendingJoins { .. } => {
                     (action::MEMBER_CONFIRM, organization(), Kept::Denied)
                 }
+                // Who is in a conversation shows nothing said there.
+                Query::ChannelMembers { conversation, .. } => (
+                    action::CONVERSATION_READ,
+                    within(conversation),
+                    Kept::Denied,
+                ),
                 Query::Conversations { .. } | Query::Granted { .. } | Query::Unsupported => {
                     return None;
                 }
@@ -286,11 +297,14 @@ impl Host<'_> {
             &self.organization_ref(),
             context,
         )?;
-        let limit = limit.clamp(1, MAX_PAGE);
-        let mut entries = self.facts.audit_after(after, limit + 1);
-        let more = entries.len() > limit;
-        entries.truncate(limit);
-        Ok(AuditPage { entries, more })
+        let limit = page_limit(limit);
+        let found = self.facts.audit_after(after, limit + 1);
+        let all = found.len();
+        let entries = Filling::up_to(limit).fill(found)?;
+        Ok(AuditPage {
+            more: entries.len() < all,
+            entries,
+        })
     }
 }
 
@@ -362,6 +376,7 @@ pub(super) fn witnessed(
         action: action::of(attempted),
         resource,
         denied,
+        about: about(request),
     };
     let window = window(caller.context.now_ms);
     if once && host.facts.audited_in(&record, &window) {
@@ -395,11 +410,88 @@ pub(super) fn witnessed(
             _ => return Vec::new(),
         }
     }
+    vec![appended(host, record)]
+}
+
+/// `record`, after the newest entry of the audit.
+fn appended(host: &Host<'_>, record: AuditRecord) -> Change {
     let (seq, previous) = host
         .facts
         .audit_tail()
         .map_or((0, GENESIS.to_string()), |tail| (tail.seq, tail.hash));
-    vec![Change::Audit(seal(seq + 1, &previous, record))]
+    Change::Audit(seal(seq + 1, &previous, record))
+}
+
+/// Whom a request is about, when that is someone besides who asked and the
+/// resource it is recorded on does not name them.
+fn about(request: Request<'_>) -> Option<PrincipalId> {
+    let Request::Command(command) = request else {
+        return None;
+    };
+    match command {
+        Command::AddMember { person, .. } => Some(person.clone()),
+        // Someone who waits under an invite is nobody to the owners who did
+        // not make it (D0 11), and all owners read the audit: answering or
+        // turning them away names nobody. Confirming them names a member of
+        // the log.
+        // Whom the entry lets in or takes out, also one given back to a host.
+        Command::ConfirmMember { certificate: entry }
+        | Command::RemoveMember { statement: entry }
+        | Command::ExtendLog { entry, .. } => match &entry.statement.change {
+            identity::Change::Member { member, .. } => Some(member.principal.clone()),
+            identity::Change::Removal { departed, .. } | identity::Change::Leave { departed } => {
+                Some(departed.principal.clone())
+            }
+            identity::Change::Unknown => None,
+        },
+        Command::Moderate { name, .. } => Some(name.principal.clone()),
+        Command::SetLimit {
+            place: LimitPlace::Principal { id },
+            ..
+        } => Some(id.clone()),
+        Command::SeatAgent { agent, .. } => Some(agent.clone()),
+        _ => None,
+    }
+}
+
+/// What the audit records of a join that failed (D0 5.2): that whoever held
+/// the invite asked to join, and why it was refused, each time. A join under
+/// an invite this host does not have writes nothing: who holds no invite of
+/// the organization writes nothing to its audit.
+pub(super) fn join_failed(
+    host: &Host<'_>,
+    invite: &InviteId,
+    now_ms: i64,
+    refusal: &Refusal,
+) -> Vec<Change> {
+    if host.facts.invite(invite).is_none() {
+        return Vec::new();
+    }
+    let holder = PrincipalId::of_invite(invite);
+    let record = AuditRecord {
+        at_ms: now_ms,
+        principal: holder.clone(),
+        caller: holder,
+        device: None,
+        home: None,
+        for_whom: Vec::new(),
+        action: action::of(action::ORGANIZATION_JOIN),
+        resource: host.organization_ref(),
+        denied: Some(why(refusal)),
+        about: None,
+    };
+    vec![appended(host, record)]
+}
+
+/// A refusal as the audit names it: a denial by its reason, anything else by
+/// its code.
+fn why(refusal: &Refusal) -> Denial {
+    if let Refusal::Denied(reason) = refusal {
+        return Denial::of(*reason);
+    }
+    let written = serde_json::to_value(refusal).unwrap_or_default();
+    let code = written["refused"].as_str().unwrap_or("unknown").to_string();
+    Denial::try_from(code).unwrap_or_else(|_| Denial::of(DenyReason::Unknown))
 }
 
 #[cfg(test)]
@@ -462,13 +554,16 @@ mod tests {
                 "create_channel" | "open_dm" | "join" | "leave" | "add_member" => {
                     vec!["conversations.manage.v1"]
                 }
-                "post" => {
-                    let more = [("thread", "threads.v1"), ("mentions", "mentions.people.v1")];
+                "post" | "edit" | "delete" => {
+                    let more = [
+                        ("thread", "threads.v1"),
+                        ("mentions", "mentions.people.v1"),
+                        ("signature", "signatures.v1"),
+                    ];
                     let more = more.iter().filter(|(field, _)| !document[field].is_null());
                     let posts = std::iter::once("messages.post.v1");
                     posts.chain(more.map(|(_, feature)| *feature)).collect()
                 }
-                "edit" | "delete" => vec!["messages.post.v1"],
                 "react" => vec!["reactions.v1"],
                 "mark_read" => vec!["read_state.v1"],
                 "upload" => vec!["files.v1"],
@@ -505,6 +600,9 @@ mod tests {
         };
         let org = "org-harbor";
         let there = json!("plans");
+        // What an app signs brings this besides what it says.
+        let log = json!({"seq": 1, "hash": "00".repeat(32)});
+        let signature = json!("00".repeat(64));
         let recorded = |action, on, kept| Some((action, on, kept));
         let commands = [
             (
@@ -552,7 +650,7 @@ mod tests {
                 recorded("organization.manage", org, Kept::Change),
             ),
             (
-                json!({"do": "moderate", "conversation": there, "seq": 1}),
+                json!({"do": "moderate", "conversation": there, "seq": 1, "name": {"principal": "prn-theo", "clientId": "c"}}),
                 recorded("message.moderate", "plans", Kept::Each),
             ),
             (
@@ -568,11 +666,26 @@ mod tests {
                 recorded("message.post", "plans", Kept::OthersOnce),
             ),
             (
+                json!({"do": "post", "conversation": there, "body": "x", "clientId": "c",
+                       "sentAtMs": 1, "log": log, "signature": signature}),
+                recorded("message.post", "plans", Kept::OthersOnce),
+            ),
+            (
                 json!({"do": "edit", "conversation": there, "seq": 1, "body": "x"}),
                 recorded("message.edit_own", "plans", Kept::OthersOnce),
             ),
             (
+                json!({"do": "edit", "conversation": there, "seq": 1, "body": "x", "revision": 2,
+                       "editedAtMs": 1, "log": log, "signature": signature}),
+                recorded("message.edit_own", "plans", Kept::OthersOnce),
+            ),
+            (
                 json!({"do": "delete", "conversation": there, "seq": 1}),
+                recorded("message.delete_own", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "delete", "conversation": there, "seq": 1, "revision": 2,
+                       "deletedAtMs": 1, "log": log, "signature": signature}),
                 recorded("message.delete_own", "plans", Kept::OthersOnce),
             ),
             (

@@ -5,15 +5,15 @@ use dure_team::file::Received;
 use dure_team::host::{
     Answer, Change, Command, Disk, Happened, Query, Refusal, Reply, Served, serve_command,
 };
-use dure_team::id::{AgentRef, ClientId, HomeId, LimitKind, OrgId, ResourceId};
+use dure_team::id::{AgentRef, ClientId, HomeId, KeystoreClass, LimitKind, OrgId, ResourceId};
 use dure_team::notify::NotificationPref;
-use dure_team::policy::Attested;
+use dure_team::policy::{Attested, DenyReason};
 use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 
 use super::support::{
-    Both, HARBOR, NOW, Runner, caller, channel, harbor, harbor_run_by, look, org, person_row, post,
-    principal, quiet_ports, resource, run, set_row, sign, stored,
+    Both, HARBOR, NOW, Runner, caller, channel, harbor, harbor_on, harbor_run_by, look, named, org,
+    person_row, post, principal, quiet_ports, resource, run, set_row, sign, stored,
 };
 use crate::disk::Floors;
 use crate::error::StoreError;
@@ -244,7 +244,7 @@ async fn an_audit_entry_keeps_the_form_it_was_made_in() {
     let directory = tempfile::tempdir().expect("a directory");
     let store = harbor(&directory).await;
     general(&store).await;
-    let newer = "dure.team.audit/v2";
+    let newer = "dure.team.audit/v3";
     store
         .with(move |harbor| {
             let connection = &harbor.connection;
@@ -411,7 +411,7 @@ async fn a_request_nobody_waits_for_any_more_is_passed_over() {
     held.let_go().await;
     // Served after it, so its turn has come and gone.
     general(&store).await;
-    let found = look(&store, |facts| facts.channel_named("given-up")).await;
+    let found = look(&store, |facts| named(facts, "given-up")).await;
     assert_eq!(found.expect("looked up"), None);
 }
 
@@ -456,7 +456,7 @@ async fn what_is_stored_is_told_whether_or_not_anybody_waits_for_the_answer() {
     };
     assert!(told.iter().any(posted), "{told:?}");
     // Nobody is told of what was not stored.
-    let general = look(&store, |facts| facts.channel_named("general")).await;
+    let general = look(&store, |facts| named(facts, "general")).await;
     let general = general.expect("looked up").expect("general");
     let on = resource("conversation", general.as_str());
     let row = person_row("r-1", "prn-nobody", "conversation.member", on);
@@ -509,7 +509,37 @@ async fn closing_finishes_what_was_asked_before_and_stops_every_handle() {
         .await
         .expect("opened again");
     let found = look(&store, |facts| {
-        ["before", "after", "late"].map(|name| facts.channel_named(name).is_some())
+        ["before", "after", "late"].map(|name| named(facts, name).is_some())
     });
     assert_eq!(found.await.expect("looked up"), [true, false, false]);
+}
+
+/// A device that keeps its keys in a plain file proves what one the system
+/// binds them to proves only on a host started for a test (D0 section 7,
+/// ruling 12). Anywhere else what it signs proves nothing, and creating a
+/// channel, which needs that proof, is refused.
+#[tokio::test]
+async fn a_device_with_keys_in_a_file_proves_something_only_where_the_host_takes_test_keys() {
+    for test_keys in [false, true] {
+        let directory = tempfile::tempdir().expect("a directory");
+        let ports = Ports {
+            test_keys,
+            ..Runner::default().ports()
+        };
+        let store = harbor_on(&directory, ports).await;
+        let in_a_file = |harbor: &mut Organization| {
+            let file = KeystoreClass::FILE;
+            let moved = "UPDATE device SET keystore = ?1 WHERE id = 'dev-theo'";
+            harbor.connection.execute(moved, [file])
+        };
+        assert_eq!(store.with(in_a_file).await.expect("served"), 1);
+        let made = store.run(caller("prn-theo", NOW), channel("plans")).await;
+        match (test_keys, made.expect("served")) {
+            (false, Err(refused)) => {
+                assert_eq!(refused, Refusal::from(DenyReason::NeedsAttestation));
+            }
+            (true, Ok(Reply::Conversation { .. })) => {}
+            (_, other) => panic!("test keys {test_keys}: {other:?}"),
+        }
+    }
 }

@@ -11,13 +11,15 @@ use super::cursors::PlainCursors;
 use super::keys::{Handed, NoKeys};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
 use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
-use crate::conversation::{Conversation, Delivery, DeliveryState, Message, Range, set_reaction};
+use crate::conversation::{
+    Conversation, Delivery, DeliveryState, Message, Range, looks_like, set_reaction,
+};
 use crate::file::Upload;
 use crate::host::{
     Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded, Founding, Greeted,
     Host, HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query, Refusal,
-    Reply, Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found, greeted,
-    join, log_keeps, opened, serve_command, serve_query, swept,
+    Reply, Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found, freeze,
+    greeted, log_keeps, opened, serve_command, serve_join, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -43,6 +45,10 @@ pub struct MemoryHost {
     people: BTreeMap<PrincipalId, Person>,
     devices: BTreeMap<DeviceId, Device>,
     charter: Option<Charter>,
+    /// Whether its host froze the organization, and the number of its newest
+    /// freeze.
+    frozen: bool,
+    freezes: u64,
     /// The membership log, each entry with its hash. An entry's number is
     /// its place.
     membership: Vec<(identity::LogEntry, EntryHash)>,
@@ -139,6 +145,8 @@ impl MemoryHost {
             people: BTreeMap::new(),
             devices: BTreeMap::new(),
             charter: None,
+            frozen: false,
+            freezes: 0,
             membership: Vec::new(),
             superseded: Vec::new(),
             invites: BTreeMap::new(),
@@ -276,10 +284,19 @@ impl MemoryHost {
         frame: &JoinerFrame,
     ) -> Result<HostFrame, Refusal> {
         let mut ids = self.ids.clone();
-        let joining = join(&self.hosting(policy), &mut ids, invite, now_ms, frame)?;
+        let served = serve_join(&self.hosting(policy), &mut ids, invite, now_ms, frame);
         self.ids = ids;
-        self.apply(joining.changes);
-        Ok(joining.frame)
+        self.apply(served.changes);
+        served.answer
+    }
+
+    /// Freezes the organization, as its host does by itself: it says
+    /// whether that changed anything.
+    pub fn freeze(&mut self, policy: &Policy) -> bool {
+        let changes = freeze(&self.hosting(policy));
+        let froze = !changes.is_empty();
+        self.apply(changes);
+        froze
     }
 
     /// Forgets who waited until their time ran out, and says how many.
@@ -350,6 +367,12 @@ impl MemoryHost {
             }
         }
         answer
+    }
+
+    /// Refuses a frame that relies on what this host does not offer, as
+    /// whatever runs a host asks before it decides the frame's request.
+    pub fn speaks(&self, policy: &Policy, requires: &[String]) -> Result<(), Refusal> {
+        self.hosting(policy).speaks(requires)
     }
 
     /// The whole audit log, oldest first, for a test to read what was
@@ -424,6 +447,11 @@ impl MemoryHost {
                         .add_organization(self.organization.clone(), charter.facts());
                     self.charter = Some(charter);
                 }
+                Change::Freeze { number } => {
+                    self.frozen = true;
+                    self.freezes = number;
+                }
+                Change::Unfreeze => self.frozen = false,
                 Change::AddPerson { facts, person } => {
                     self.policy.add_principal(person.id.clone(), facts);
                     self.people.insert(person.id.clone(), *person);
@@ -918,6 +946,14 @@ impl HostFacts for MemoryHost {
         self.charter.clone()
     }
 
+    fn frozen(&self) -> bool {
+        self.frozen
+    }
+
+    fn freezes(&self) -> u64 {
+        self.freezes
+    }
+
     fn person_record(&self, id: &PrincipalId) -> Option<Person> {
         self.people.get(id).cloned()
     }
@@ -1020,11 +1056,24 @@ impl HostFacts for MemoryHost {
         self.conversations.get(id).cloned()
     }
 
-    fn channel_named(&self, name: &str) -> Option<ResourceId> {
-        self.conversations
-            .values()
-            .find(|conversation| conversation.name.as_deref() == Some(name))
-            .map(|conversation| conversation.id.clone())
+    fn channels_like(
+        &self,
+        name: &str,
+        principal: &PrincipalId,
+        set_roles: &[RoleName],
+        limit: usize,
+    ) -> Vec<ResourceId> {
+        let looks = Some(looks_like(name));
+        let kind = kind::of(kind::CONVERSATION);
+        let scope = self.scope();
+        let policy = &self.policy;
+        let candidates =
+            policy.candidate_objects(principal, &scope, &kind, set_roles, None, usize::MAX);
+        let like = candidates.into_iter().filter(|id| {
+            let named = self.conversations.get(id).and_then(|it| it.name.as_deref());
+            named.map(looks_like) == looks
+        });
+        like.take(limit).collect()
     }
 
     fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize {

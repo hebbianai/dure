@@ -98,6 +98,20 @@ pub fn seat(layout: &mut SidebarLayout, agents: Vec<UnplacedAgent>) {
     }
 }
 
+/// The seat of the agent `agent_id`, listed under `key`: its own, or the one
+/// that names it under another key, which [`seat`] gives it.
+#[must_use]
+pub fn seat_of<'a>(
+    layout: &'a SidebarLayout,
+    key: &str,
+    agent_id: &str,
+) -> Option<&'a SessionPlacement> {
+    layout
+        .placements
+        .get(key)
+        .or_else(|| layout.placements.get(&seat_naming(layout, agent_id)?))
+}
+
 /// The key of a seat that names `agent_id`, the first in key order when
 /// several do, so every catalog picks the same one.
 fn seat_naming(layout: &SidebarLayout, agent_id: &str) -> Option<String> {
@@ -324,6 +338,32 @@ mod tests {
             ["Workspace"],
             "no group is added for a seat that moved"
         );
+    }
+
+    /// An agent's seat is the one it would be given: its own, else the seat
+    /// that names it under another key.
+    #[test]
+    fn an_agents_seat_is_the_one_it_would_be_given() {
+        let layout = SidebarLayout {
+            placements: HashMap::from([
+                (
+                    "session-before".to_string(),
+                    placed("Workspace", 3, Some("agent-moved")),
+                ),
+                ("session-open".to_string(), placed("Workspace", 0, None)),
+            ]),
+            desktop_order: vec!["Workspace".to_string()],
+            ..SidebarLayout::default()
+        };
+        assert_eq!(
+            seat_of(&layout, "session-after", "agent-moved"),
+            Some(&placed("Workspace", 3, Some("agent-moved")))
+        );
+        assert_eq!(
+            seat_of(&layout, "session-open", "agent-moved"),
+            Some(&placed("Workspace", 0, None))
+        );
+        assert_eq!(seat_of(&layout, "session-after", "agent-other"), None);
     }
 
     /// With no layout to add to, the hub sends none: a phone keeps the

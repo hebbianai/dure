@@ -6,8 +6,8 @@ mod support;
 use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::{MAX_NAME_BYTES, Range, Visibility};
 use dure_team::host::{
-    Answer, Caller, Command, Effect, HostFacts, JoinerFrame, Logged, MAX_REVOKED_ENTRIES, Query,
-    Refusal, Reply,
+    Answer, Caller, Command, Effect, Event, HostFacts, JoinerFrame, Logged, MAX_PAGE_ITEMS,
+    MAX_REVOKED_ENTRIES, Query, Refusal, Reply,
 };
 use dure_team::id::{
     DeviceId, DeviceKind, Handle, LimitKind, PrincipalId, ResourceId, ResourceKind,
@@ -17,7 +17,7 @@ use dure_team::identity::{
     MemberDevice, Membership, MembershipLog, NoAuthority, Trust,
 };
 use dure_team::memory::{Link, LinkRefusal, MemoryHome};
-use dure_team::policy::{Attested, DenyReason, MAX_PAGE, PolicyFacts};
+use dure_team::policy::{Attested, DenyReason, PolicyFacts};
 use dure_team::principal::Standing;
 use dure_team::resource::{ResourceRef, Scope};
 use support::keys::TestKeys;
@@ -731,10 +731,10 @@ fn the_log_is_read_from_any_entry_with_each_members_device() {
         let from = after as usize;
         assert_eq!(page.entries, all[from.min(4)..(from.min(4) + shown)]);
     }
-    for index in 0..MAX_PAGE {
+    for index in 0..MAX_PAGE_ITEMS {
         team.add(&format!("p{index}"), "organization.member");
     }
-    assert_eq!(served(&team, "mina").len(), MAX_PAGE);
+    assert_eq!(served(&team, "mina").len(), MAX_PAGE_ITEMS);
     assert_eq!(team.log().head(), team.host.head());
 }
 
@@ -816,14 +816,17 @@ fn a_restored_host_gets_its_entries_back_from_any_member() {
         .collect();
     assert_eq!(roles, [role("organization.member")]);
     assert!(matches!(before.hello("vera"), Err(Refusal::Revoked { .. })));
-    // Who gave an entry back is in the audit, once for each.
+    // Who gave an entry back is in the audit, once for each, with whom it let
+    // in or took out.
     let records = before.host.audit().into_iter().map(|entry| entry.record);
     let given: Vec<_> = records
         .filter(|record| record.action.as_str() == "membership.extend")
-        .map(|record| record.principal)
+        .map(|record| (record.principal, record.about))
         .collect();
     assert_eq!(given.len() as u64, now.host.head().seq - 3);
-    assert!(given.iter().all(|who| who == &before.id("ada")));
+    assert!(given.iter().all(|(who, _)| who == &before.id("ada")));
+    let about: Vec<_> = given.into_iter().map(|(_, about)| about).collect();
+    assert_eq!(about, [Some(before.id("theo")), Some(before.id("vera"))]);
     // Sent again, they change nothing.
     let written = before.host.written();
     for logged in &entries {
@@ -1238,9 +1241,24 @@ fn what_an_app_set_aside_is_kept_beside_the_log() {
         Err(Refusal::LogConflict(head))
     );
     let people = served(&team, "mina");
+    let watching = team.watch("mina", None);
+    // However much everyone else wrote, they are kept: nothing others write
+    // holds back what says who went.
+    let everyones = dure_team::host::Change::SetLimit {
+        limit: LimitKind::new("organization.events").expect("a limit"),
+        place: LimitPlace::Organization,
+        to: Some(Limit {
+            max: 1,
+            window_ms: Some(600_000),
+        }),
+    };
+    team.host.apply(vec![everyones]);
     for entry in &lost {
         assert_eq!(team.run("ada", &keep(entry)), Ok(Reply::Done));
     }
+    // Whoever watches is told the log has more, and reads it there.
+    let told = team.watch("mina", Some(watching.cursor)).events;
+    assert_eq!(told, [Event::Members]);
     // The same again, and one the log has, change nothing.
     let written = team.host.written();
     for entry in lost.iter().chain(people.iter().map(|logged| &logged.entry)) {

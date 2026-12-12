@@ -25,7 +25,11 @@ impl Statement {
         connection: &Connection,
         values: impl Params,
     ) -> Result<usize, StoreError> {
-        Ok(connection.prepare_cached(self.sql)?.execute(values)?)
+        let mut statement = connection.prepare_cached(self.sql)?;
+        let written = statement.execute(values)?;
+        #[cfg(test)]
+        meter::count(&statement);
+        Ok(written)
     }
 
     /// Writes exactly one row. Anything else means the change does not fit
@@ -49,8 +53,13 @@ impl Statement {
         read: impl FnOnce(&Row<'_>) -> Result<T, StoreError>,
     ) -> Result<Option<T>, StoreError> {
         let mut statement = connection.prepare_cached(self.sql)?;
-        let mut rows = statement.query(values)?;
-        rows.next()?.map(read).transpose()
+        let found = {
+            let mut rows = statement.query(values)?;
+            rows.next()?.map(read).transpose()
+        };
+        #[cfg(test)]
+        meter::count(&statement);
+        found
     }
 
     pub(crate) fn many<T>(
@@ -59,10 +68,11 @@ impl Statement {
         values: impl Params,
         read: impl FnMut(&Row<'_>) -> Result<T, StoreError>,
     ) -> Result<Vec<T>, StoreError> {
-        connection
-            .prepare_cached(self.sql)?
-            .query_and_then(values, read)?
-            .collect()
+        let mut statement = connection.prepare_cached(self.sql)?;
+        let found = statement.query_and_then(values, read)?.collect();
+        #[cfg(test)]
+        meter::count(&statement);
+        found
     }
 
     /// The one number a statement gives.
@@ -114,7 +124,7 @@ macro_rules! audit_where {
     ($condition:literal) => {
         concat!(
             "SELECT seq, form, previous_hash, hash, at_ms, principal, caller, device, home, for_whom,
-                    action, resource_kind, resource_id, denied
+                    action, resource_kind, resource_id, denied, about
              FROM audit WHERE ",
             $condition
         )
@@ -126,6 +136,10 @@ statements! {
     /// it names only what every version of them has.
     PINNED = "SELECT id FROM organization WHERE one = 1";
     ORGANIZATION = "SELECT kind, person FROM organization WHERE one = 1";
+    FROZEN = "SELECT frozen FROM organization WHERE one = 1";
+    FREEZES = "SELECT freeze FROM organization WHERE one = 1";
+    FREEZE = "UPDATE organization SET frozen = 1, freeze = ?1 WHERE one = 1";
+    UNFREEZE = "UPDATE organization SET frozen = 0 WHERE one = 1";
     FOUND_ORGANIZATION = "INSERT INTO organization (one, id, kind, person) VALUES (1, ?1, ?2, ?3)";
 
     PRINCIPAL = "SELECT kind, standing, owner, expires_at_ms FROM principal WHERE id = ?1";
@@ -175,14 +189,37 @@ statements! {
     CONVERSATION =
         "SELECT id, kind, visibility, name, party, other_party, last_seq, purged_through
          FROM conversation WHERE id = ?1";
-    CHANNEL_NAMED = "SELECT id FROM conversation WHERE name = ?1";
+    /// The channels whose names look like one, among the objects someone
+    /// holds a row of their own on. It starts from their rows, so what it costs
+    /// tells nothing of anyone else's channels: `CROSS JOIN` keeps that order
+    /// whatever SQLite comes to think of the tables, and each channel is found
+    /// by its key, which never misses, before its look is compared (`+` keeps
+    /// an index of looks out of it: how far a miss there reads would tell of
+    /// the looks of others' channels).
+    OWN_CHANNELS_LIKE =
+        "SELECT DISTINCT own.object_id FROM relation AS own
+         CROSS JOIN conversation AS channel ON channel.id = own.object_id
+         WHERE own.principal = ?1 AND own.object_kind = ?2
+           AND +channel.name_looks = looks_like(?3)
+         ORDER BY own.object_id LIMIT ?4";
+    /// The channels whose names look like one, among the objects of one kind
+    /// on which one set has one role. It starts from that set's rows, and
+    /// finds each channel as the one before.
+    SET_CHANNELS_LIKE =
+        "SELECT DISTINCT given.object_id FROM relation AS given
+         CROSS JOIN conversation AS channel ON channel.id = given.object_id
+         WHERE given.set_kind = ?1 AND given.set_id = ?2 AND given.set_role = ?3
+           AND given.object_kind = ?4 AND given.role = ?5
+           AND +channel.name_looks = looks_like(?6)
+         ORDER BY given.object_id LIMIT ?7";
     DM_BETWEEN = "SELECT id FROM conversation WHERE party = ?1 AND other_party = ?2";
     PUT_CONVERSATION =
-        "INSERT INTO conversation (id, organization_id, kind, visibility, name, party,
-                                   other_party, last_seq, purged_through)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO conversation (id, organization_id, kind, visibility, name, name_looks,
+                                   party, other_party, last_seq, purged_through)
+         VALUES (?1, ?2, ?3, ?4, ?5, looks_like(?5), ?6, ?7, ?8, ?9)
          ON CONFLICT (id) DO UPDATE SET
              kind = excluded.kind, visibility = excluded.visibility, name = excluded.name,
+             name_looks = excluded.name_looks,
              party = excluded.party, other_party = excluded.other_party,
              last_seq = excluded.last_seq, purged_through = excluded.purged_through";
     REQUESTED =
@@ -284,7 +321,7 @@ statements! {
         "SELECT 1 FROM audit
          WHERE principal = ?1 AND action = ?2 AND resource_id = ?3 AND at_ms >= ?4 AND at_ms < ?5
            AND resource_kind = ?6 AND caller = ?7 AND device IS ?8 AND home IS ?9
-           AND for_whom = ?10 AND denied IS ?11
+           AND for_whom = ?10 AND denied IS ?11 AND about IS ?12
          LIMIT 1";
     DENIALS_IN =
         "SELECT denied FROM audit
@@ -292,8 +329,8 @@ statements! {
          ORDER BY at_ms, seq LIMIT ?4";
     ADD_AUDIT =
         "INSERT INTO audit (seq, form, previous_hash, hash, at_ms, principal, caller, device,
-                            home, for_whom, action, resource_kind, resource_id, denied)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)";
+                            home, for_whom, action, resource_kind, resource_id, denied, about)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)";
 }
 
 #[cfg(test)]
@@ -330,5 +367,31 @@ impl Statement {
 
     pub(crate) fn name(self) -> &'static str {
         self.name
+    }
+}
+
+/// What the statements run on one thread cost, for a test that holds all a
+/// request reads to a bound: the store serves each request on its own thread.
+#[cfg(test)]
+pub(crate) mod meter {
+    use std::cell::Cell;
+
+    use rusqlite::StatementStatus;
+
+    thread_local! {
+        static STEPS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Adds what `statement` did since it was last counted.
+    pub(super) fn count(statement: &rusqlite::Statement<'_>) {
+        let steps = statement.reset_status(StatementStatus::VmStep);
+        STEPS.with(|total| total.set(total.get() + u64::try_from(steps).unwrap_or(0)));
+    }
+
+    /// What it costs this thread to run `work`, in SQLite's VM steps.
+    pub(crate) fn steps<T>(work: impl FnOnce() -> T) -> (T, u64) {
+        let before = STEPS.with(Cell::get);
+        let done = work();
+        (done, STEPS.with(Cell::get) - before)
     }
 }

@@ -6,17 +6,23 @@
 //! agent posts through its owner's backend, and the host vouches for it. It
 //! is shown as an agent's, never with the mark of a person's signature.
 //! Whatever claims a person's authorship without a signature that holds is
-//! dropped and counted, never shown, also briefly.
+//! dropped and counted, never shown, also briefly; but a channel message the
+//! host left as an owner's take-down leaves one, with nothing of it, is shown
+//! as removed: where it was, naming no one.
 
-use dure_team::conversation::{Conversation, Message};
-use dure_team::host::{Command, SignedDelete, SignedEdit, SignedPost};
-use dure_team::id::PrincipalId;
+use dure_team::conversation::{Conversation, ConversationKind, Message, Range};
+use dure_team::host::{Command, Query, SignedDelete, SignedEdit, SignedPost};
+use dure_team::id::{DeviceId, PrincipalId};
 use dure_team::identity::{
-    Content, LogHead, Membership, MessageName, PersonRef, Place, RootName, Trust, Version, Written,
+    Content, LogHead, Membership, MessageName, NotSigned, PersonRef, Place, RootName, Trust, Use,
+    Version, Written,
 };
 
-use super::client::{ClientError, DeviceClient, Failed};
+use super::client::{Answered, ClientError, DeviceClient, Failed};
+use super::held::{Page, Remembered, Span};
+use super::lock;
 use super::membership::{Followed, Reading, Why};
+use super::reading::{heard, told_too, RootShown};
 use super::record::{Joined, Kept};
 
 /// The messages of one page that may be shown, and how many were not.
@@ -27,15 +33,95 @@ pub struct Checked {
     /// Reading the log for this page found that the host shows another
     /// membership: the person is told (D0 4.1).
     pub conflict: bool,
+    /// What the host's counts said when the log was read for this page.
+    pub key_use: Option<Use>,
+    /// The conversation is another place than this app holds it as: its
+    /// kind, visibility or parties changed. Nothing there shows as signed.
+    pub place_conflict: bool,
+    /// This app's own memory of what it verified does not hold: nothing that
+    /// depends on it shows as signed. A fault of this app's files, not the
+    /// host's.
+    pub memory_broken: bool,
+}
+
+impl Checked {
+    /// A page's verdicts as the memory let them show.
+    fn of(
+        verdicts: Vec<Option<Shown>>,
+        conflict: bool,
+        key_use: Option<Use>,
+        remembered: &Remembered,
+    ) -> Self {
+        let mut checked = Self {
+            conflict,
+            place_conflict: remembered.place_conflict,
+            memory_broken: remembered.broken,
+            key_use,
+            ..Self::default()
+        };
+        for verdict in verdicts {
+            match verdict {
+                Some(shown) => checked.shown.push(shown),
+                None => checked.dropped += 1,
+            }
+        }
+        checked
+    }
+}
+
+/// A change signed as the host shows the message now.
+pub(super) struct Found {
+    pub(super) command: Command,
+    /// What the host's counts said while it was signed.
+    pub(super) said: Option<Use>,
+    /// For an edit or a deletion: the device that posted the message.
+    pub(super) posted_by: Option<DeviceId>,
 }
 
 /// A message that may be shown, and whose word it is.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Shown {
     /// A person signed it: `author` is who they are, by their key.
     Signed { message: Message, author: PersonRef },
     /// An agent's, as the host vouches for it. Nobody signed it.
     Agent { message: Message },
+    /// Removed, as the host says: in its place in a channel, deleted, with
+    /// nothing of it left and no signature, as an owner's take-down leaves a
+    /// message. This is the host's word, unverified: a take-down keeps no
+    /// proof today (an owner's signed `Moderate` served as one is a possible
+    /// later addition), and a host can withhold any message anyway. It names
+    /// no one, shows nothing of what was said, and nothing is done to it: no
+    /// reply is signed under it. An author's own deletion, which they sign,
+    /// is `Signed`. Its author, client id and device stay so that the memory
+    /// can tell which message it says is gone; a window gets no device.
+    Removed { message: Message },
+}
+
+/// Whether `message` is left as the host leaves one an owner took down:
+/// deleted, with no text, mentions, files or signature, in a channel (a
+/// direct conversation has no take-down), and above what retention took
+/// away, whose marks of a thread's first message look the same.
+fn removed(conversation: &Conversation, message: &Message) -> bool {
+    conversation.kind == ConversationKind::Channel
+        && message.seq > conversation.purged_through
+        && message.deleted_at_ms.is_some()
+        && message.body.is_empty()
+        && message.mentions.is_empty()
+        && message.attachments.is_empty()
+        && message.signed.is_none()
+}
+
+/// What a removed message keeps: where it was, when it went, and the name
+/// the memory knows it by (author, device and client id).
+fn removed_form(message: Message) -> Message {
+    Message {
+        on_behalf_of: Vec::new(),
+        edited_at_ms: None,
+        not_delivered: Vec::new(),
+        reactions: Vec::new(),
+        sent_at_ms: None,
+        ..message
+    }
 }
 
 impl DeviceClient {
@@ -49,18 +135,124 @@ impl DeviceClient {
         messages: Vec<Message>,
         root: Option<&Message>,
     ) -> Result<Checked, Failed> {
-        let Some(place) = Place::of(conversation) else {
+        self.check_page(kept, conversation, messages, root, None)
+    }
+
+    /// As [`Self::check_messages`], for a page of a conversation's top level
+    /// read in order: the memory takes note of the numbers it was read over.
+    pub(super) fn check_timeline(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        messages: Vec<Message>,
+        span: Option<Span>,
+    ) -> Result<Checked, Failed> {
+        self.check_page(kept, conversation, messages, None, span)
+    }
+
+    fn check_page(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        messages: Vec<Message>,
+        root: Option<&Message>,
+        span: Option<Span>,
+    ) -> Result<Checked, Failed> {
+        let (verdicts, conflict, key_use) = self.verdicts(kept, conversation, messages, root)?;
+        // What the memory lets show, kept before anything of it is shown.
+        let mut remembered = self.remembered(
+            kept,
+            vec![Page {
+                conversation,
+                verdicts,
+                span,
+                delivered: Vec::new(),
+            }],
+        )?;
+        let verdicts = remembered.pages.pop().unwrap_or_default();
+        Ok(Checked::of(verdicts, conflict, key_use, &remembered))
+    }
+
+    /// As [`Self::check_messages`] for a thread's replies, with `root` itself
+    /// checked as a timeline message in the same breath: the memory learns
+    /// what both teach in one save. The replies are a page of the thread
+    /// read over `span`. With the root as a window is shown it.
+    pub(super) fn check_with_root(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        messages: Vec<Message>,
+        root: &Message,
+        span: Option<Span>,
+    ) -> Result<(Checked, RootShown), Failed> {
+        let (root_verdicts, root_conflict, root_use) =
+            self.verdicts(kept, conversation, vec![root.clone()], None)?;
+        let (verdicts, conflict, key_use) =
+            self.verdicts(kept, conversation, messages, Some(root))?;
+        let mut remembered = self.remembered(
+            kept,
+            vec![
+                Page {
+                    conversation,
+                    verdicts: root_verdicts,
+                    span: None,
+                    delivered: Vec::new(),
+                },
+                Page {
+                    conversation,
+                    verdicts,
+                    span,
+                    delivered: Vec::new(),
+                },
+            ],
+        )?;
+        let verdicts = remembered.pages.pop().unwrap_or_default();
+        let root_verdict = remembered
+            .pages
+            .pop()
+            .unwrap_or_default()
+            .into_iter()
+            .next();
+        let checked = Checked::of(
+            verdicts,
+            conflict || root_conflict,
+            heard(key_use, root_use),
+            &remembered,
+        );
+        Ok((checked, RootShown::of(root_verdict.flatten(), root)))
+    }
+
+    /// As [`Self::check_messages`], with a verdict for each message in its
+    /// order: what may be shown of it, or nothing. With whether the host
+    /// shows another membership.
+    pub(super) fn verdicts(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        messages: Vec<Message>,
+        root: Option<&Message>,
+    ) -> Result<Verdicts, Failed> {
+        if Place::of(conversation).is_none() {
             // A conversation of a kind or with parties that contradict each
             // other: nothing in it names anyone.
-            return Ok(Checked {
-                dropped: messages.len(),
-                ..Checked::default()
-            });
-        };
-        // The log is read on first when a message names an entry beyond it,
-        // since what it does not reach is not shown. It is also read on when
-        // a message claims no signature: only the log as the host has it now
-        // says whether its author is a person, also one who joined since.
+            return Ok((messages.iter().map(|_| None).collect(), false, None));
+        }
+        let (conflict, key_use) = self.read_on_for(kept, &messages)?;
+        let verdicts = self.judge(kept, conversation, messages, root)?;
+        Ok((verdicts, conflict, key_use))
+    }
+
+    /// Reads the log on first when one of `messages` needs it: one names an
+    /// entry beyond the log, since what the log does not reach is not shown;
+    /// or one claims no signature, since only the log as the host has it now
+    /// says whether its author is a person, also one who joined since. Says
+    /// whether the host shows another membership, and what the host's counts
+    /// said if it was asked.
+    pub(super) fn read_on_for(
+        &self,
+        kept: &Kept,
+        messages: &[Message],
+    ) -> Result<(bool, Option<Use>), Failed> {
         let followed = self.followed(kept)?;
         let read_on = {
             let head = lock(&followed).log_head();
@@ -69,20 +261,38 @@ impl DeviceClient {
                 None => true,
             })
         };
-        let mut conflict = false;
-        if read_on {
-            match self.follow(kept)? {
-                Reading::Removed => return Err(ClientError::Removed.into()),
-                // A log that does not reach what this app followed: the host
-                // shows less membership than the app saw.
-                Reading::Conflict { .. }
-                | Reading::Broken {
-                    why: Why::Behind, ..
-                } => conflict = true,
-                Reading::Read { .. } | Reading::Broken { .. } => {}
-            }
+        if !read_on {
+            return Ok((false, None));
         }
+        let (reading, key_use) = self.follow_telling(kept)?;
+        match reading {
+            Reading::Removed => Err(Failed {
+                error: ClientError::Removed,
+                key_use,
+            }),
+            // A log that does not reach what this app followed: the host
+            // shows less membership than the app saw.
+            Reading::Conflict { .. }
+            | Reading::Broken {
+                why: Why::Behind, ..
+            } => Ok((true, key_use)),
+            Reading::Read { .. } | Reading::Broken { .. } => Ok((false, key_use)),
+        }
+    }
 
+    /// Each message's verdict by the log as this app follows it now, which
+    /// it does not read on: what may be shown of it, or nothing.
+    pub(super) fn judge(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        messages: Vec<Message>,
+        root: Option<&Message>,
+    ) -> Result<Vec<Option<Shown>>, Failed> {
+        let Some(place) = Place::of(conversation) else {
+            return Ok(messages.iter().map(|_| None).collect());
+        };
+        let followed = self.followed(kept)?;
         let joined = kept.joined();
         let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
         let followed = lock(&followed);
@@ -94,10 +304,7 @@ impl DeviceClient {
         };
         let root_seq = root.map(|root| root.seq);
         let root = root.map(RootName::of);
-        let mut checked = Checked {
-            conflict,
-            ..Checked::default()
-        };
+        let mut verdicts = Vec::with_capacity(messages.len());
         for message in messages {
             // Each message is shown only where it says it is: in this
             // conversation, at the top of it or under the root of this
@@ -119,18 +326,41 @@ impl DeviceClient {
                             trust.message(&followed.devices, &written, signature).ok()
                         })
                 });
-            match signed_by {
-                Some(author) => checked.shown.push(Shown::Signed {
+            verdicts.push(match signed_by {
+                Some(author) => Some(Shown::Signed {
                     message: as_signed(message),
                     author,
                 }),
-                None if agents => checked.shown.push(Shown::Agent { message }),
-                None => checked.dropped += 1,
-            }
+                None if agents => Some(Shown::Agent { message }),
+                None if in_place && removed(conversation, &message) => Some(Shown::Removed {
+                    message: removed_form(message),
+                }),
+                None => None,
+            });
         }
-        Ok(checked)
+        Ok(verdicts)
     }
 }
+
+/// The message a window shows and asks to change, by its name as the window
+/// has it: its author and its client id.
+#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Target {
+    pub author: PrincipalId,
+    pub client_id: dure_team::id::ClientId,
+}
+
+impl Target {
+    /// Whether `message` is the one named.
+    pub(super) fn names(&self, message: &Message) -> bool {
+        message.author == self.author && message.client_id == self.client_id
+    }
+}
+
+/// Each message's verdict in order, whether the host shows another
+/// membership, and what its counts said when the log was read.
+pub(super) type Verdicts = (Vec<Option<Shown>>, bool, Option<Use>);
 
 /// A signed message with when it was edited or deleted as its author
 /// signed it, not as the host says.
@@ -182,7 +412,7 @@ impl DeviceClient {
             device: joined.device.clone(),
             client_id: client_id.clone(),
         };
-        let not_ours = || ClientError::NotSigned;
+        let not_ours = || ClientError::Unsignable;
         let signature = |name: &MessageName, content: Option<Content<'_>>, version: Version| {
             Written {
                 name,
@@ -193,7 +423,11 @@ impl DeviceClient {
             }
             .sign(&joined.organization, version, &keys, &joined.device_key)
             .map(|signed| signed.value)
-            .map_err(|_| ClientError::NotSigned)
+            .map_err(|error| match error {
+                // A place this build has no signed form for: nothing to sign.
+                NotSigned::NoForm => ClientError::Unsignable,
+                NotSigned::Key(_) => ClientError::NotSigned,
+            })
         };
         match command {
             Command::Post {
@@ -297,6 +531,220 @@ impl DeviceClient {
         }
     }
 
+    /// Signs what the person writes, over what the host shows now as this
+    /// app checks it (D0 8.2): the conversation as the host lists it, the
+    /// message a reply's thread began with, which must show, and for an
+    /// edit or a deletion the message as it stands, which must be the
+    /// person's own and signed.
+    ///
+    /// `thread` says in which thread an edit or a deletion finds a reply.
+    /// It only says where to look: what is signed is what the app finds
+    /// there and checks. Any command but a post, an edit or a deletion comes
+    /// back as it is; one that carries a signature already is not signed.
+    ///
+    /// With the most telling of what the host's counts said on the way, as
+    /// a failure carries it too.
+    pub fn sign_as_found(
+        &self,
+        kept: &Kept,
+        command: Command,
+        thread: Option<u64>,
+        target: Option<&Target>,
+        now_ms: u64,
+    ) -> Result<(Command, Option<Use>), Failed> {
+        self.sign_found(kept, command, thread, target, now_ms)
+            .map(|found| (found.command, found.said))
+    }
+
+    /// As [`Self::sign_as_found`], with the device that posted the message
+    /// an edit or a deletion changes, as this app checked it.
+    pub(super) fn sign_found(
+        &self,
+        kept: &Kept,
+        command: Command,
+        thread: Option<u64>,
+        target: Option<&Target>,
+        now_ms: u64,
+    ) -> Result<Found, Failed> {
+        let mut said: Option<Use> = None;
+        let told = |failed: Failed, said: Option<Use>| match said {
+            Some(said) => told_too(failed, said),
+            None => failed,
+        };
+        let unsignable = || Failed::from(ClientError::Unsignable);
+        let (id, root, changes) = match &command {
+            Command::Post {
+                conversation,
+                thread,
+                signed: None,
+                ..
+            } => (conversation.clone(), *thread, None),
+            Command::Edit {
+                conversation,
+                seq,
+                signed: None,
+                ..
+            }
+            | Command::Delete {
+                conversation,
+                seq,
+                signed: None,
+            } => (conversation.clone(), thread, Some(*seq)),
+            Command::Post { .. } | Command::Edit { .. } | Command::Delete { .. } => {
+                return Err(unsignable())
+            }
+            _ => {
+                return Ok(Found {
+                    command,
+                    said: None,
+                    posted_by: None,
+                })
+            }
+        };
+        // An edit or a deletion is of the message the window shows, and a
+        // reply answers the root the window shows, each by its name: the
+        // host's number only says where to look.
+        if (changes.is_some() || root.is_some()) != target.is_some() {
+            return Err(unsignable());
+        }
+        let conversation = self.conversation(kept, &id)?;
+        // Not in a place this app holds as another, nor with a memory that
+        // does not hold: the person would sign under a place the app knows
+        // is not so.
+        if self.place_is_held_otherwise(kept, &conversation)? {
+            return Err(unsignable());
+        }
+        let root = match root {
+            Some(seq) => {
+                let (root, fetched) = self
+                    .root(kept, &conversation, seq)
+                    .map_err(|failed| told(failed, said))?;
+                said = heard(said, fetched);
+                let root = root.ok_or_else(|| told(unsignable(), said))?;
+                // A new reply answers what the person sees: the root the
+                // window names, and one that shows. An edit's or deletion's
+                // reply already names its root.
+                if changes.is_none() {
+                    if target.is_none_or(|target| !target.names(&root)) {
+                        return Err(told(unsignable(), said));
+                    }
+                    let checked = self
+                        .check_messages(kept, &conversation, vec![root.clone()], None)
+                        .map_err(|failed| told(failed, said))?;
+                    // One the host says was removed shows nothing to answer.
+                    if !matches!(
+                        checked.shown.first(),
+                        Some(Shown::Signed { .. } | Shown::Agent { .. })
+                    ) {
+                        return Err(told(unsignable(), said));
+                    }
+                }
+                Some(root)
+            }
+            None => None,
+        };
+        let current = match changes {
+            Some(seq) => {
+                let current = self
+                    .current(kept, &conversation, root.as_ref(), seq)
+                    .map_err(|failed| told(failed, said))?;
+                said = heard(said, Some(current.key_use));
+                // What the host serves at that number is the message the
+                // window shows, or nothing is signed.
+                if target.is_none_or(|target| !target.names(&current.document)) {
+                    return Err(told(unsignable(), said));
+                }
+                Some(current.document)
+            }
+            None => None,
+        };
+        let signed = self
+            .sign(
+                kept,
+                &conversation,
+                root.as_ref(),
+                current.as_ref(),
+                command,
+                now_ms,
+            )
+            .map_err(|error| told(error.into(), said))?;
+        Ok(Found {
+            command: signed,
+            said,
+            posted_by: current.and_then(|current| current.device),
+        })
+    }
+
+    /// Message `seq` of `conversation`, under `root` for a reply, as this
+    /// app checks it now: one a person signed.
+    fn current(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        root: Option<&Message>,
+        seq: u64,
+    ) -> Result<Answered<Message>, Failed> {
+        let Answered { document, key_use } = self.shown_at(kept, conversation, root, seq)?;
+        match document {
+            Shown::Signed { message, .. } => Ok(Answered {
+                document: message,
+                key_use,
+            }),
+            Shown::Agent { .. } | Shown::Removed { .. } => Err(Failed {
+                error: ClientError::Unsignable,
+                key_use: Some(key_use),
+            }),
+        }
+    }
+
+    /// Message `seq` of `conversation`, under `root` for a reply, as this
+    /// app checks it now, when it shows.
+    pub(super) fn shown_at(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+        root: Option<&Message>,
+        seq: u64,
+    ) -> Result<Answered<Shown>, Failed> {
+        let unsignable = |key_use| Failed {
+            error: ClientError::Unsignable,
+            key_use,
+        };
+        let before = seq.checked_sub(1).ok_or_else(|| unsignable(None))?;
+        let range = Range::After(before);
+        let query = match root {
+            Some(root) => Query::Thread {
+                conversation: conversation.id.clone(),
+                root: root.seq,
+                range,
+                limit: 1,
+            },
+            None => Query::Timeline {
+                conversation: conversation.id.clone(),
+                range,
+                limit: 1,
+            },
+        };
+        let page = self.messages_page(kept, &query)?;
+        let key_use = page.key_use;
+        let found: Vec<Message> = page
+            .document
+            .into_iter()
+            .filter(|message| message.seq == seq)
+            .take(1)
+            .collect();
+        let checked = self
+            .check_messages(kept, conversation, found, root)
+            .map_err(|failed| told_too(failed, key_use))?;
+        match checked.shown.into_iter().next() {
+            Some(shown) => Ok(Answered {
+                document: shown,
+                key_use,
+            }),
+            None => Err(unsignable(Some(key_use))),
+        }
+    }
+
     /// The newest entry of the log this device follows, read first when
     /// it has read none.
     fn head(&self, kept: &Kept) -> Result<LogHead, ClientError> {
@@ -350,12 +798,6 @@ fn versioned(message: &Message) -> Option<(MessageName, u64, u64)> {
     let name = MessageName::of(message)?;
     let signed = message.signed.as_ref()?;
     Some((name, signed.signature.version.revision, message.sent_at_ms?))
-}
-
-fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

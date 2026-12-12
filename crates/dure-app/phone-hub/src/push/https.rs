@@ -3,7 +3,7 @@
 //! It brings its own TLS provider, so a host needs no process-wide one, and
 //! trusts what the operating system trusts.
 
-use super::{PushHttp, SignedRequest, Unreachable};
+use super::{Answer, PushHttp, SignedRequest, Unreachable};
 use std::sync::Arc;
 use std::time::Duration;
 use ureq::config::AutoHeaderValue;
@@ -28,8 +28,15 @@ impl Default for HttpsPush {
     }
 }
 
+/// The wait a `Retry-After` header asks for, in seconds. The push service
+/// sends no other form.
+fn retry_after(response: &ureq::http::Response<ureq::Body>) -> Option<Duration> {
+    let seconds = response.headers().get("retry-after")?.to_str().ok()?;
+    seconds.trim().parse().ok().map(Duration::from_secs)
+}
+
 impl PushHttp for HttpsPush {
-    fn post(&self, url: &Url, request: &SignedRequest) -> Result<u16, Unreachable> {
+    fn post(&self, url: &Url, request: &SignedRequest) -> Result<Answer, Unreachable> {
         let body = serde_json::to_vec(request).map_err(|_| Unreachable)?;
         let tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)
@@ -47,7 +54,10 @@ impl PushHttp for HttpsPush {
             .post(url.as_str())
             .content_type("application/json")
             .send(&body)
-            .map(|response| response.status().as_u16())
+            .map(|response| Answer {
+                status: response.status().as_u16(),
+                retry_after: retry_after(&response),
+            })
             .map_err(|_| Unreachable)
     }
 }

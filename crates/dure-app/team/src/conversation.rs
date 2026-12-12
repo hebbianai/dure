@@ -493,11 +493,11 @@ pub(crate) fn check_line(line: &str, max_bytes: usize) -> Result<(), &'static st
     Ok(())
 }
 
-/// Why what a person or an organization is called is not acceptable: one
-/// line that shows what it holds. Names need not differ, so this does not
-/// keep two from looking alike. It keeps out what has no place in any name:
-/// characters that are never drawn, that turn the reading direction, or that
-/// draw a blank.
+/// Why what a person, an organization or a channel is called is not
+/// acceptable: one line that shows what it holds. It keeps out what has no
+/// place in any name: characters that are never drawn, that turn the reading
+/// direction, or that draw a blank. It does not keep two names from looking
+/// alike: where they must differ, as a channel's do, the caller checks that.
 pub fn check_called(name: &str) -> Result<(), &'static str> {
     check_line(name, MAX_NAME_BYTES)?;
     if name.chars().any(is_unseen)
@@ -542,9 +542,18 @@ fn joins_letters(character: char) -> bool {
     matches!(character, '\u{200c}'..='\u{200d}' | '\u{fe00}'..='\u{fe0f}')
 }
 
-/// Why a channel name is not acceptable. A name is one line.
+/// Why a channel name is not acceptable: it is called as a person or an
+/// organization is, so it shows everything it holds.
 pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
-    check_line(name, MAX_NAME_BYTES)
+    check_called(name)
+}
+
+/// What a name looks like: its skeleton by Unicode's UTS 39, the same for two
+/// names that a reader cannot tell apart, such as one with a Latin and one with
+/// a Cyrillic а. A store keeps it beside a channel's name, to find one that
+/// looks the same.
+pub fn looks_like(name: &str) -> String {
+    unicode_security::confusable_detection::skeleton(name).collect()
 }
 
 #[cfg(test)]

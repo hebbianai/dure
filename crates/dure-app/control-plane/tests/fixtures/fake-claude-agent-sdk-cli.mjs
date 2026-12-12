@@ -336,9 +336,12 @@ for await (const line of lines) {
 			});
 		} else if (text === "exit-after-turn") {
 			// Claude ends by itself once its turn is written, as a crashed or
-			// killed Claude does: nothing asked it to stop.
+			// killed Claude does: nothing asked it to stop. What it last says
+			// on stderr is kept with its session's failure.
 			completeTurn(value);
-			process.stdout.write("", () => process.exit(0));
+			process.stderr.write("fake claude: ending after its turn\n", () =>
+				process.stdout.write("", () => process.exit(0)),
+			);
 		} else {
 			completeTurn(value);
 		}

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use dure_team::conversation::Visibility;
 use dure_team::host::feature::EVERY;
 use dure_team::host::{
-    Answer, Caller, Change, Command, HostFacts, Query, Refusal, Reply, Route, Served,
+    Answer, Caller, Change, Command, HostFacts, Query, Refusal, Reply, Route, Served, freeze,
 };
 use dure_team::id::KeystoreClass;
 use dure_team::id::{
@@ -16,7 +16,10 @@ use dure_team::id::{
 use dure_team::identity::LogHead;
 use dure_team::member::Charter;
 use dure_team::memory::{Ids, MemoryHost, NoKeys, PlainCursors};
-use dure_team::policy::{Attested, Condition, Context, Policy, RelationRow, SetRef, Subject};
+use dure_team::names::action;
+use dure_team::policy::{
+    Attested, Condition, Context, Policy, RelationRow, SetRef, Subject, set_roles,
+};
 use dure_team::principal::{DeviceFacts, OrganizationKind, PrincipalFacts, Standing};
 use dure_team::resource::{ResourceRef, Scope};
 use rusqlite::params;
@@ -235,6 +238,7 @@ pub(super) fn quiet_ports() -> Ports {
             relay: "relay.example:443".to_string(),
         },
         features: EVERY,
+        test_keys: false,
     }
 }
 
@@ -269,12 +273,15 @@ pub(super) async fn harbor(directory: &TempDir) -> TeamStore {
 }
 
 pub(super) async fn harbor_run_by(directory: &TempDir, runner: &Runner) -> TeamStore {
-    let made = TeamStore::found(directory.path(), org(HARBOR), runner.ports(), |_, _| {
-        Served {
-            answer: Ok(()),
-            changes: on_record(),
-            effects: Vec::new(),
-        }
+    harbor_on(directory, runner.ports()).await
+}
+
+/// Harbor in one file, with its people, run with `ports`.
+pub(super) async fn harbor_on(directory: &TempDir, ports: Ports) -> TeamStore {
+    let made = TeamStore::found(directory.path(), org(HARBOR), ports, |_, _| Served {
+        answer: Ok(()),
+        changes: on_record(),
+        effects: Vec::new(),
     });
     let (store, ()) = made.await.expect("stored").expect("Harbor is founded");
     in_a_hurry(&store).await;
@@ -466,6 +473,22 @@ impl Both {
         self.runner.told();
     }
 
+    /// Freezes the organization in both, as its host does by itself.
+    pub(super) async fn freeze(&mut self) {
+        let froze = self.memory.freeze(&self.policy);
+        let stored = self.store.serve(|host, _| {
+            let changes = freeze(host);
+            let froze = !changes.is_empty();
+            Served {
+                answer: Ok(froze),
+                changes,
+                effects: Vec::new(),
+            }
+        });
+        assert_eq!(stored.await.expect("served"), Ok(froze));
+        self.runner.told();
+    }
+
     /// Sends a command as the app of its caller does, with what they write
     /// signed.
     pub(super) async fn run(
@@ -540,4 +563,16 @@ impl Both {
         in_a_hurry(&self.store).await;
         self.store.with(count_with(&self.ids)).await;
     }
+}
+
+/// The roles by which a set's row lets someone read a conversation.
+pub(super) fn reading_roles() -> Vec<RoleName> {
+    set_roles(&Policy::v1(), &action::of(action::CONVERSATION_READ))
+}
+
+/// The channel whose name looks like `name` among what Mina may read, who
+/// makes the channels of these tests, if there is one.
+pub(super) fn named(facts: &dyn HostFacts, name: &str) -> Option<ResourceId> {
+    let mina = principal("prn-mina");
+    facts.channels_like(name, &mina, &reading_roles(), 1).pop()
 }

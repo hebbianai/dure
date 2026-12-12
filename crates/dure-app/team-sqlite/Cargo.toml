@@ -15,7 +15,7 @@ getrandom = "0.4"
 # libsqlite3-sys is the one sqlx links: a process that held two copies of
 # SQLite could drop each other's file locks. Both name `links = "sqlite3"`,
 # so versions that do not agree fail to resolve.
-rusqlite = { version = "0.39", default-features = false, features = ["bundled", "cache"] }
+rusqlite = { version = "0.39", default-features = false, features = ["bundled", "cache", "functions"] }
 serde = "1"
 serde_json = "1"
 tokio = { version = "1", features = ["sync"] }

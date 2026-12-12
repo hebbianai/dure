@@ -20,6 +20,7 @@ use super::wire::{
     self, Detached, FromScreen, Greeting, HelloError, Refusal, RemoteRows, Stream, ToScreen,
 };
 use super::{ScreenKind, UntilStream};
+use crate::alerts::AlertRules;
 use crate::roundtrip::Deliver;
 use crate::terminal_width::TerminalWidths;
 use dure_hub_protocol::frame::{self, FrameError};
@@ -53,6 +54,8 @@ const ANSWER_MARGIN: Duration = Duration::from_millis(250);
 pub trait Published: Send + Sync {
     fn layout(&self, layout: crate::layout::SidebarLayout);
     fn launch_offer(&self, offer: HubLaunchOffer);
+    /// The person's alert rules. They stay when the screen leaves.
+    fn alert_rules(&self, rules: AlertRules);
     /// The screen left. What it published no longer follows the desktop.
     fn screen_left(&self);
 }
@@ -290,6 +293,7 @@ impl HubLink {
             match message {
                 FromScreen::Layout { layout } => self.published.layout(layout),
                 FromScreen::LaunchOffer { offer } => self.published.launch_offer(offer),
+                FromScreen::AlertRules { rules } => self.published.alert_rules(rules),
                 FromScreen::RemoteRows { id, rows } => screen.listed(&id, rows),
                 FromScreen::Unknown => {}
             }

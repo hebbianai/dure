@@ -7,6 +7,7 @@
 
 use super::wire::{self, Detached, FromScreen, Greeting, Refusal, RemoteRows, Stream, ToScreen};
 use super::{ScreenKind, UntilStream};
+use crate::alerts::AlertRules;
 use crate::layout::SidebarLayout;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::terminal_width::Snapshot;
@@ -160,8 +161,14 @@ pub fn attach(
 }
 
 impl Attachment {
-    /// Tell the hub the sidebar the main window published.
-    pub fn publish_layout(&self, layout: SidebarLayout) {
+    /// Tell the hub the sidebar the main window published, each remote box by
+    /// its id and name only: the hub asks this screen to reach a box by its id
+    /// ([`ScreenBoxes`](super::remote_boxes::ScreenBoxes)), so how to reach it
+    /// stays in the app.
+    pub fn publish_layout(&self, mut layout: SidebarLayout) {
+        for host in &mut layout.remote_hosts {
+            host.ssh = None;
+        }
         self.published
             .change(|waiting| waiting.layout = Some(layout));
     }
@@ -169,6 +176,11 @@ impl Attachment {
     /// Tell the hub where a phone may start an agent.
     pub fn publish_launch_offer(&self, offer: HubLaunchOffer) {
         self.published.change(|waiting| waiting.offer = Some(offer));
+    }
+
+    /// Tell the hub the person's alert rules.
+    pub fn publish_alert_rules(&self, rules: AlertRules) {
+        self.published.change(|waiting| waiting.rules = Some(rules));
     }
 }
 
@@ -248,6 +260,7 @@ struct Published {
 struct Waiting {
     layout: Option<SidebarLayout>,
     offer: Option<HubLaunchOffer>,
+    rules: Option<AlertRules>,
     /// Answers a phone waits for, so they go first.
     rows: VecDeque<FromScreen>,
     closed: bool,
@@ -285,6 +298,9 @@ impl Published {
             }
             if let Some(offer) = waiting.offer.take() {
                 return Some(FromScreen::LaunchOffer { offer });
+            }
+            if let Some(rules) = waiting.rules.take() {
+                return Some(FromScreen::AlertRules { rules });
             }
             waiting = self
                 .changed

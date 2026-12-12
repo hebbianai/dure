@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::decide::Draft;
 use super::directory::Newcomer;
+use super::page::page_limit;
 use super::{Caller, Change, Host, IdSource, Refusal, Reply};
 use crate::admission::ORGANIZATION_INVITES;
 use crate::conversation::ConversationKind;
@@ -23,7 +24,7 @@ use crate::identity::{
 };
 use crate::member::{Attempt, Invite, Join, MAX_INVITE_HELLOS, Person};
 use crate::names::{action, role};
-use crate::policy::{Actor, Attested, Context, DenyReason, MAX_PAGE};
+use crate::policy::{Actor, Attested, Context, DenyReason};
 
 /// The longest an invite lasts: a day.
 pub const INVITE_LASTS_MS: i64 = 24 * 60 * 60 * 1_000;
@@ -105,7 +106,7 @@ impl Challenge {
 
 /// A frame that was decided on: what to write, and what to answer.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Joining {
+pub(super) struct Joining {
     pub changes: Vec<Change>,
     pub frame: HostFrame,
 }
@@ -118,6 +119,8 @@ pub fn opened(host: &Host<'_>, invite: &InviteId, now_ms: i64) -> Result<Vec<Cha
     if invite.attempt.is_some() || invite.hellos >= MAX_INVITE_HELLOS {
         return Err(Refusal::InviteUsed);
     }
+    // Nobody joins a frozen organization, and an invite is not spent there.
+    host.unfrozen()?;
     host.taken(vec![Change::PutInvite(Invite {
         hellos: invite.hellos + 1,
         ..invite
@@ -126,7 +129,7 @@ pub fn opened(host: &Host<'_>, invite: &InviteId, now_ms: i64) -> Result<Vec<Cha
 
 /// Decides one frame of whoever holds the key of `invite`, as the transport
 /// proved. The first frame spends the invite, whatever happens next.
-pub fn join(
+pub(super) fn join(
     host: &Host<'_>,
     ids: &mut dyn IdSource,
     invite: &InviteId,
@@ -144,6 +147,7 @@ pub fn join(
         },
     };
     let invite = host.good_invite(invite, now_ms)?;
+    host.unfrozen()?;
     let mut draft = Draft::new(host, ids, &caller);
     let organization = host.organization_ref();
     draft.allow(&caller.person(), action::ORGANIZATION_JOIN, &organization)?;
@@ -617,7 +621,7 @@ impl Host<'_> {
             &self.organization_ref(),
             context,
         )?;
-        let limit = limit.clamp(1, MAX_PAGE);
+        let limit = page_limit(limit);
         // Of anyone else's joins not even the page says anything.
         let theirs = self
             .uncertified(after)

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use super::audit::{Request, witnessed};
 use super::directory::Place;
+use super::frozen::goes_on_frozen;
 use super::log::{entries_of, with_log};
 use super::post::Posting;
 use super::staged::Staged;
@@ -25,13 +26,32 @@ pub fn decide(
     caller: &Caller,
     command: &Command,
 ) -> Result<Outcome, Refusal> {
+    decide_framed(host, ids, caller, command, &[])
+}
+
+/// Decides one command a member's frame carried, which relies on `frame`
+/// besides what the command is. That is asked where what the command relies
+/// on is: once where the caller stands is settled.
+pub(super) fn decide_framed(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+    frame: &[String],
+) -> Result<Outcome, Refusal> {
     // Whoever waits to be let in sends two commands, which ask for themselves
     // who sends them: sealing what they founded, and what a join still needs.
     match (host.place(caller)?, command) {
         (Place::Asked, _) | (_, Command::Seal { .. } | Command::RevealJoin { .. }) => {}
         (Place::Waits, _) => return Err(DenyReason::Standing.into()),
     }
+    // A frozen organization is read-only, but for what its owners do about an
+    // incident, anyone's leave, and the membership entries owners signed (D0 6).
+    if !goes_on_frozen(command) {
+        host.unfrozen()?;
+    }
     host.offers(caller, command.requires())?;
+    host.speaks(frame)?;
     let mut draft = Draft::new(host, ids, caller);
     let reply = draft.carry_out(command)?;
     draft.admit_change(command)?;
@@ -76,6 +96,7 @@ impl Ceiling {
     pub(super) fn of(command: &Command) -> Self {
         match command {
             Command::Seal { .. }
+            | Command::Unfreeze { .. }
             | Command::CancelInvite { .. }
             | Command::AnswerJoin { .. }
             | Command::RevealJoin { .. }
@@ -241,6 +262,7 @@ impl<'a> Draft<'a> {
                 certificate,
                 device_certificate,
             } => self.seal(certificate, device_certificate),
+            Command::Unfreeze { freeze } => self.unfreeze(&self.themselves()?, *freeze),
             Command::Invite { statement } => self.invite(&self.actor()?, statement),
             Command::CancelInvite { key } => self.cancel_invite(&self.actor()?, key),
             Command::AnswerJoin { principal, answer } => {
@@ -306,9 +328,11 @@ impl<'a> Draft<'a> {
                 seq,
                 signed,
             } => self.delete(&self.actor()?, conversation, *seq, signed.as_ref()),
-            Command::Moderate { conversation, seq } => {
-                self.moderate(&self.actor()?, conversation, *seq)
-            }
+            Command::Moderate {
+                conversation,
+                seq,
+                name,
+            } => self.moderate(&self.actor()?, conversation, *seq, name),
             Command::Upload {
                 conversation,
                 name,

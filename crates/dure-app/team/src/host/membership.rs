@@ -6,7 +6,7 @@ use crate::admission::MEMBER_CHANNELS;
 use crate::conversation::{Conversation, ConversationKind, Visibility, check_name, dm_parties};
 use crate::id::{ClientId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
-use crate::policy::{Actor, SetRef, Subject};
+use crate::policy::{Actor, MAX_LIST_PASSED, SetRef, Subject, set_roles};
 use crate::resource::ResourceRef;
 
 /// The role of someone in a conversation, by whether they take part in the
@@ -20,6 +20,25 @@ fn place(takes_part: bool) -> &'static str {
 }
 
 impl Draft<'_> {
+    /// Whether `actor` may read a channel whose name looks like `name`. A name
+    /// is one channel's among what someone sees, and only that counts: a
+    /// refusal tells nobody of a channel kept from them (D0 11). So the
+    /// channels looked at are found as a list finds them, by rows that may
+    /// give `actor` the reading, and none that has nothing of theirs is ever
+    /// counted. Each is then asked of the rules.
+    fn sees_like(&self, actor: &Actor, name: &str) -> bool {
+        let read = action::of(action::CONVERSATION_READ);
+        let set_roles = set_roles(self.host.policy, &read);
+        let like =
+            self.host
+                .facts
+                .channels_like(name, &actor.principal, &set_roles, MAX_LIST_PASSED);
+        like.iter().any(|id| {
+            let channel = self.host.conversation_ref(id);
+            self.allows(actor, action::CONVERSATION_READ, &channel)
+        })
+    }
+
     /// The role a person holds in a conversation someone else puts them
     /// in: a member's when they take part in the organization's
     /// conversations, and a viewer's when they only view the organization.
@@ -88,7 +107,7 @@ impl Draft<'_> {
             };
         }
         check_name(name).map_err(|why| Refusal::InvalidName(why.into()))?;
-        if self.host.facts.channel_named(name).is_some() {
+        if self.sees_like(actor, name) {
             return Err(Refusal::NameTaken);
         }
         let made = self.channel_gate(&MEMBER_CHANNELS, &actor.principal);

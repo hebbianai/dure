@@ -14,6 +14,7 @@ use std::ops::RangeInclusive;
 use serde::{Deserialize, Serialize};
 
 use super::log::{Happened, LogEntry};
+use super::page::{Filling, page_limit};
 use super::{Caller, Host, HostFacts, Refusal};
 use crate::admission::CLOCK_SLACK_MS;
 use crate::conversation::{Conversation, Message, Reaction};
@@ -21,14 +22,6 @@ use crate::frame::Cursor;
 use crate::id::{DeviceId, OrgId, PrincipalId, ResourceId};
 use crate::names::action;
 use crate::policy::{Actor, Context, MAX_PAGE};
-use crate::wire::written_bytes;
-
-/// The most events of one page.
-pub const MAX_EVENTS: usize = 50;
-
-/// The most bytes the events of one page are written in. With the rest of the
-/// page and the frame around it, that is less than a mebibyte.
-pub const MAX_EVENTS_BYTES: usize = 1023 * 1024;
 
 /// How old a cursor may be and still be gone on from.
 pub const CURSOR_LASTS_MS: i64 = 10 * 60 * 1_000;
@@ -127,6 +120,13 @@ pub enum Event {
         conversation: ResourceId,
         principal: PrincipalId,
     },
+    /// The membership log, or what is kept beside it, has more: a watcher
+    /// asks for it ([`Query::Members`]) and checks it, and only what holds
+    /// there says who came, who went and who holds which role. It names
+    /// nobody, and comes once in a page however much there is.
+    ///
+    /// [`Query::Members`]: super::Query::Members
+    Members,
     /// Something a newer host told of that this build does not know. A
     /// watcher passes over it.
     #[serde(other)]
@@ -183,9 +183,10 @@ pub(super) fn watch(
         actor,
         context: &caller.context,
         reads: BTreeMap::new(),
+        told_members: false,
     };
-    let limit = limit.clamp(1, MAX_EVENTS);
-    let (mut events, mut bytes) = (Vec::new(), 0_usize);
+    let mut filling = Filling::up_to(page_limit(limit));
+    let mut events = Vec::new();
     let mut told = from;
     let mut waits = None;
     'log: loop {
@@ -193,9 +194,7 @@ pub(super) fn watch(
         let to_the_end = entries.len() < MAX_PAGE;
         for entry in entries {
             if let Some(event) = watcher.event(&entry) {
-                // One byte stands between two events.
-                bytes = bytes.saturating_add(written_bytes(&event) + 1);
-                if events.len() == limit || bytes > MAX_EVENTS_BYTES {
+                if !filling.takes(&event)? {
                     waits = Some(entry.at_ms);
                     break 'log;
                 }
@@ -206,9 +205,6 @@ pub(super) fn watch(
         if to_the_end {
             break;
         }
-    }
-    if waits.is_some() && events.is_empty() {
-        return Err(Refusal::TooLarge);
     }
     // Past this the log may no longer have the event that waits. The watcher
     // may see it, so when the cursor ends tells them of nobody else.
@@ -239,6 +235,8 @@ struct Watcher<'a> {
     /// Whether the actor may read each conversation met so far: asked once
     /// for one answer, and never kept beyond it.
     reads: BTreeMap<ResourceId, bool>,
+    /// Whether this page told of the membership log already.
+    told_members: bool,
 }
 
 impl Watcher<'_> {
@@ -310,6 +308,11 @@ impl Watcher<'_> {
                 conversation: conversation.clone(),
                 principal: principal.clone(),
             }),
+            // Who watches may read the organization, and so its log.
+            Happened::Members => {
+                let first = !std::mem::replace(&mut self.told_members, true);
+                first.then_some(Event::Members)
+            }
             Happened::Unknown => None,
         }
     }

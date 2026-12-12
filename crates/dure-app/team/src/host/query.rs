@@ -3,12 +3,14 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::audit::AuditPage;
+use super::channel_members::ChannelMembersPage;
 use super::directory::Place;
 use super::entries::MembersPage;
 use super::files::fetch;
 use super::hello::Hello;
 use super::join::PendingJoinsPage;
 use super::notify::Chosen;
+use super::page::{Filling, page_limit};
 use super::read::Listed;
 use super::search::{Hits, SearchCursor, Wanted, search};
 use super::watch::{Watched, watch};
@@ -18,9 +20,7 @@ use crate::file::Attachment;
 use crate::frame::Cursor;
 use crate::id::{Action, AttachmentId, PrincipalId, ResourceId};
 use crate::names::action;
-use crate::policy::{
-    Actor, Attested, Context, DenyReason, MAX_PAGE, PageRequest, authorized_objects,
-};
+use crate::policy::{Actor, Attested, Context, DenyReason, PageRequest, authorized_objects};
 use crate::resource::ResourceRef;
 use crate::wire::or_bare;
 
@@ -53,6 +53,15 @@ pub enum Query {
     },
     /// Who asked to join with an invite of the caller's own, and waits.
     PendingJoins {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<PrincipalId>,
+        limit: usize,
+    },
+    /// Who is in a conversation: those with a row of their own there who
+    /// may still read it, in principal id order after `after`. Asked only by
+    /// whoever may read it.
+    ChannelMembers {
+        conversation: ResourceId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<PrincipalId>,
         limit: usize,
@@ -131,6 +140,7 @@ pub enum Answer {
     Hello(Box<Hello>),
     Members(MembersPage),
     PendingJoins(PendingJoinsPage),
+    ChannelMembers(ChannelMembersPage),
     Messages(MessagePage),
     Granted(Vec<Action>),
     Watched(Watched),
@@ -189,6 +199,18 @@ fn confirmable(caller: &Caller) -> Caller {
 
 /// Answers one query, or says why not.
 pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
+    answer_framed(host, caller, query, &[])
+}
+
+/// Answers one query a member's frame carried, which relies on `frame`
+/// besides what the query is. That is asked where what the query relies on
+/// is: once where the caller stands is settled.
+pub(super) fn answer_framed(
+    host: &Host<'_>,
+    caller: &Caller,
+    query: &Query,
+    frame: &[String],
+) -> Result<Answer, Refusal> {
     let place = host
         .place(caller)
         .map_err(|refusal| match (refusal, query) {
@@ -205,6 +227,7 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
         return Err(DenyReason::Standing.into());
     }
     host.offers(caller, query.requires())?;
+    host.speaks(frame)?;
     let caller = &confirmable(caller);
     // A read is answered as whoever a write would be carried out as: an
     // agent with its requesters, its managers and its own seats.
@@ -220,7 +243,7 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
                 &caller.context,
                 PageRequest {
                     after: after.clone(),
-                    limit: *limit,
+                    limit: page_limit(*limit),
                 },
             )
             .map_err(|_| Refusal::Denied(DenyReason::UnknownAction))?;
@@ -249,6 +272,18 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
         Query::PendingJoins { after, limit } => host
             .pending_joins_page(&actor, &caller.context, after.as_ref(), *limit)
             .map(Answer::PendingJoins),
+        Query::ChannelMembers {
+            conversation,
+            after,
+            limit,
+        } => {
+            // Before anything of the conversation is looked up: whoever may
+            // not read it is told the same whether or not it exists.
+            read(host, &actor, caller, conversation)?;
+            let now_ms = caller.context.now_ms;
+            host.channel_members(conversation, after.as_ref(), *limit, now_ms)
+                .map(Answer::ChannelMembers)
+        }
         Query::Timeline {
             conversation,
             range,
@@ -258,12 +293,9 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
             if *range == Range::Unknown {
                 return Err(Refusal::Unsupported);
             }
-            let limit = (*limit).clamp(1, MAX_PAGE);
-            Ok(Answer::Messages(page(
-                host.facts.timeline(conversation, *range, limit + 1),
-                *range,
-                limit,
-            )))
+            let limit = page_limit(*limit);
+            let found = host.facts.timeline(conversation, *range, limit + 1);
+            page(found, *range, limit).map(Answer::Messages)
         }
         Query::Thread {
             conversation,
@@ -275,18 +307,15 @@ pub fn answer(host: &Host<'_>, caller: &Caller, query: &Query) -> Result<Answer,
             if *range == Range::Unknown {
                 return Err(Refusal::Unsupported);
             }
-            let limit = (*limit).clamp(1, MAX_PAGE);
+            let limit = page_limit(*limit);
             let follows = || {
                 let thread = host.thread_of(conversation, *root);
                 thread.is_ok_and(|root| host.following(&actor.principal, &root))
             };
+            let found = host.facts.replies(conversation, *root, *range, limit + 1);
             Ok(Answer::Messages(MessagePage {
                 following: caller.acting.is_none().then(follows),
-                ..page(
-                    host.facts.replies(conversation, *root, *range, limit + 1),
-                    *range,
-                    limit,
-                )
+                ..page(found, *range, limit)?
             }))
         }
         Query::Attachment {
@@ -365,20 +394,23 @@ fn read(
 
 /// One page out of `limit + 1` messages read in sequence order: the extra
 /// one only says that more exist, on the side the range reads away from.
-fn page(mut messages: Vec<Message>, range: Range, limit: usize) -> MessagePage {
-    let more = messages.len() > limit;
-    if more {
-        match range {
-            // The newest, or the ones before a point: the extra is the oldest.
-            Range::Latest | Range::Before(_) => {
-                messages.remove(0);
-            }
-            Range::After(_) | Range::Unknown => messages.truncate(limit),
+/// A page of `messages`, oldest first, as many as fit: the newest of them, or
+/// those before a point, from the newest back; those after a point from the
+/// oldest on.
+fn page(messages: Vec<Message>, range: Range, limit: usize) -> Result<MessagePage, Refusal> {
+    let found = messages.len();
+    let mut filling = Filling::up_to(limit);
+    let messages = match range {
+        Range::Latest | Range::Before(_) => {
+            let mut newest = filling.fill(messages.into_iter().rev())?;
+            newest.reverse();
+            newest
         }
-    }
-    MessagePage {
+        Range::After(_) | Range::Unknown => filling.fill(messages)?,
+    };
+    Ok(MessagePage {
+        more: messages.len() < found,
         messages,
-        more,
         following: None,
-    }
+    })
 }

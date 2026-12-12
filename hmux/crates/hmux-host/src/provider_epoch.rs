@@ -1,7 +1,7 @@
 use crate::local_protocol::ScreenSnapshot;
 pub use hmux_session_protocol::exit::{
-    ExitTombstone, ProviderExitKind, SessionFailureCapsule, SessionFailurePhase,
-    SessionFailureRetryPosture,
+    ExitTombstone, ProviderExitDiagnostic, ProviderExitKind, SessionFailureCapsule,
+    SessionFailurePhase, SessionFailureRetryPosture,
 };
 
 pub const PROCESS_SESSION_CLEANUP_INCOMPLETE_REASON: &str = "process_session_cleanup_incomplete";
