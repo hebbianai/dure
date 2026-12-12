@@ -439,6 +439,33 @@ runner, such as a frontend change, waits for none. The existing
 a test holds it to each Rust job's `Cargo.lock`: when a job starts to link another
 crate of this repository, give that crate's path the job's scope there.
 
+A pull request leaves its macOS checks to the merge queue: the Hmux and desktop
+jobs and the macOS part of the shared-protocol job run on its queue entry, on
+the commit the queue then puts on `main`. Its page then shows the check
+`macOS checks run in the merge queue`. A pull request runs them itself when it
+changes [what only a Mac can check](scripts/lib/pull-request-macos-checks.mjs):
+Rust files with a module that exists only in a macOS build, native sources,
+entitlements, signing and release files, and the pinned Ghostty core. This
+decides only where the selected macOS checks run; a change that selects none
+still runs none. To ask for the macOS checks otherwise, set the label
+`ci: macos` before the next push, or run
+`gh workflow run public-repository.yml --ref <branch>`, which runs every check
+on the branch. Every other event runs all the checks it selects, and only those
+runs count as evidence for a commit of `main`. Maintainers can [switch this
+off](docs/maintainers/ci-switches.md) without a merge.
+
+**Run the local gate on a Mac before a change in `src-tauri` or `hmux` is
+queued.** A failure in the queue takes the pull request out and starts the checks
+of everything behind it again.
+
+```sh
+nice -n 10 pnpm verify:push:desktop    # src-tauri
+nice -n 10 pnpm verify:push:hmux-core  # hmux
+```
+
+Say in the pull request's text which of them passed, and on which commit.
+Without a Mac, say so; a maintainer then sets the label `ci: macos`.
+
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation
 checks, plus every selected frontend, script, mobile web, shared-protocol, Hmux,
@@ -473,11 +500,21 @@ Pull requests that change the Linux packaging path also run the
 AppImage and Debian packages for x86_64 and arm64 and starts each AppImage under
 a virtual display. It is not part of `Public repository checks`.
 
+The [Windows installer workflow](.github/workflows/windows-desktop.yml) builds
+the installer and starts the packaged app. It is not part of
+`Public repository checks` either, and the merge queue does not run it. It
+builds `main` every night, opening an issue when that fails, and a pull request
+only when that changes [what is particular to
+Windows](scripts/lib/windows-installer-paths.mjs) or has the label `ci: macos`,
+because its inputs take a hosted macOS runner for 17 minutes. For a risky
+change, start it on the branch:
+`gh workflow run windows-desktop.yml --ref <branch>`.
+
 Hosted macOS runners are the account's scarcest runners, and main and release
 work gets them first: the Release workflow on `main`, and the public checks on
 `main`, on an entry of its merge queue or on a release tag. Every other run with
-a job on a hosted macOS runner (the Hmux, desktop and shared-protocol checks of
-a pull request, the macOS supply of the Windows installer and of the Linux
+a job on a hosted macOS runner (a pull request that runs its macOS checks
+itself, the macOS supply of the Windows installer and of the Linux
 packages, a dispatch on another branch such as the checks the Dependabot jobs
 start, and the release build rehearsal) first waits for its [hosted macOS
 turn](.github/workflows/hosted-macos-turn.yml). These runs stand in one line,

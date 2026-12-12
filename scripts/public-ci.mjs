@@ -25,13 +25,20 @@
 // that reaches the pushed commit, the push run repeats no code check; a commit
 // that skipped the queue stops it there, and the push run checks the rest.
 //
+// A pull request leaves the checks that need a hosted macOS runner to its merge
+// queue entry, unless it touches what only a Mac can check or somebody asks for
+// them (lib/pull-request-macos-checks.mjs). Only pull requests do: their runs are
+// evidence for no commit of main, and every other event runs all it selects.
+//
 // The plan also names the commit it verifiably compared against, so checks
 // relative to a base (the god-file growth check) measure the same change. A
 // run that could not compare has no base and runs those checks without one.
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { gitHubApi } from "./lib/github-api.mjs";
 import { mergeQueueEntryBase } from "./lib/main-merge-queue.mjs";
+import { macosRequest, onlyMacCanCheck } from "./lib/pull-request-macos-checks.mjs";
 import {
   classifyChangedPaths,
   gitDiffNameOnlyArgs,
@@ -72,7 +79,15 @@ export const HOSTED_MACOS_JOBS = Object.freeze([
   "runDesktopChecks",
   "runSharedProtocolChecks",
 ]);
-const PLAN_KEYS = Object.freeze(["runCodeChecks", ...Object.keys(RUST_JOB_SCOPES), "runMacosTurn"]);
+// The one of them that also runs on Linux and Windows. Without a turn it leaves
+// out only its macOS part.
+export const PARTLY_MACOS_JOBS = Object.freeze(["runSharedProtocolChecks"]);
+const PLAN_KEYS = Object.freeze([
+  "runCodeChecks",
+  ...Object.keys(RUST_JOB_SCOPES),
+  "runMacosTurn",
+  "macosInQueue",
+]);
 // Every plan output: the job selections, then the commit the plan compared
 // against (empty when it could not compare).
 const PLAN_OUTPUT_KEYS = Object.freeze([...PLAN_KEYS, "comparisonBase"]);
@@ -88,6 +103,8 @@ const CODE_RESULTS = Object.freeze({
   MOBILE_WEB_RESULT: "RUN_CODE_CHECKS",
   // Holds the hosted macOS jobs of a pull request; on other events it does nothing.
   MACOS_TURN_RESULT: "RUN_MACOS_TURN",
+  // Only says on the pull request's page where those jobs run.
+  MACOS_IN_QUEUE_RESULT: "MACOS_IN_QUEUE",
   SHARED_PROTOCOL_RESULT: "RUN_SHARED_PROTOCOL_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
@@ -190,11 +207,14 @@ export function planPublicCi({
   eventName,
   base,
   head,
+  // Why somebody wants the macOS checks on this pull request (macosRequest).
+  macosRequested = null,
   cwd = process.cwd(),
   environment = process.env,
 }) {
   const full = (reason) => ({
     ...Object.fromEntries(PLAN_KEYS.map((key) => [key, true])),
+    macosInQueue: false,
     comparisonBase: null,
     reason,
   });
@@ -224,10 +244,19 @@ export function planPublicCi({
     const rustJobs = Object.fromEntries(
       Object.entries(RUST_JOB_SCOPES).map(([job, consumed]) => [job, consumed.some((scope) => scopes.includes(scope))]),
     );
+    const needsMacos = HOSTED_MACOS_JOBS.some((job) => rustJobs[job]);
+    const onlyMac = paths.find(onlyMacCanCheck);
+    const macosHere = macosRequested ?? (onlyMac ? `it changes ${onlyMac}, which only a Mac can check` : null);
+    const macosInQueue = eventName === "pull_request" && needsMacos && !macosHere;
+    if (macosInQueue) {
+      for (const job of HOSTED_MACOS_JOBS) if (!PARTLY_MACOS_JOBS.includes(job)) rustJobs[job] = false;
+    }
     return {
       runCodeChecks: scopes.length > 0,
       ...rustJobs,
-      runMacosTurn: HOSTED_MACOS_JOBS.some((job) => rustJobs[job]),
+      runMacosTurn: needsMacos && !macosInQueue,
+      macosInQueue,
+      ...(eventName === "pull_request" && needsMacos && macosHere ? { macosHere } : {}),
       comparisonBase: base.toLowerCase(),
       reason: checkedByQueue
         ? "checked-in-merge-queue"
@@ -269,6 +298,7 @@ function main() {
       eventName: process.env.CI_EVENT_NAME,
       base: process.env.CI_BASE_SHA,
       head: process.env.CI_HEAD_SHA,
+      macosRequested: process.env.CI_MACOS_REQUEST || null,
     });
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     appendFileSync(
@@ -276,6 +306,12 @@ function main() {
       PLAN_OUTPUT_KEYS.map((key) => `${planOutputName(key)}=${plan[key] ?? ""}\n`).join(""),
     );
     console.log(JSON.stringify(plan));
+  } else if (command === "macos-request") {
+    const { GITHUB_OUTPUT, GITHUB_REPOSITORY: repository, PULL_REQUEST: pullRequest } = process.env;
+    if (!GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
+    const request = macosRequest({ api: gitHubApi, repository, pullRequest });
+    appendFileSync(GITHUB_OUTPUT, `reason=${(request ?? "").replaceAll(/\s+/g, " ")}\n`);
+    console.log(request ? `This pull request runs its macOS checks itself: ${request}.` : "No label asks for the macOS checks here.");
   } else if (command === "push-base") {
     // Any lookup error fails closed: the run fails and the base stays put.
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
@@ -295,7 +331,7 @@ function main() {
     requirePublicCiSuccess(process.env);
     console.log("Every selected public repository check succeeded.");
   } else {
-    throw new Error("Usage: node scripts/public-ci.mjs <plan|push-base|check>");
+    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|plan|push-base|check>");
   }
 }
 

@@ -18,6 +18,7 @@ import { parse as parseToml } from "smol-toml";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { MACOS_LABEL } from "./lib/pull-request-macos-checks.mjs";
 import { classifyChangedPaths, PUSH_GATE_SCOPES } from "./lib/push-gate-scope.mjs";
 import {
   DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,
@@ -29,6 +30,7 @@ import {
   checkedQueueEntries,
   findPushBase,
   HOSTED_MACOS_JOBS,
+  PARTLY_MACOS_JOBS,
   planPublicCi,
   RUST_JOB_SCOPES,
 } from "./public-ci.mjs";
@@ -46,6 +48,7 @@ const codeResults = {
   SCRIPTS_PROCESS_RESULT: "RUN_CODE_CHECKS",
   MOBILE_WEB_RESULT: "RUN_CODE_CHECKS",
   MACOS_TURN_RESULT: "RUN_MACOS_TURN",
+  MACOS_IN_QUEUE_RESULT: "MACOS_IN_QUEUE",
   SHARED_PROTOCOL_RESULT: "RUN_SHARED_PROTOCOL_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
@@ -118,11 +121,13 @@ function results(
     desktop = runCodeChecks,
     relay = runCodeChecks,
     sharedProtocol = runCodeChecks,
+    macosInQueue = false,
   } = {},
 ) {
   const plans = {
     RUN_CODE_CHECKS: runCodeChecks,
-    RUN_MACOS_TURN: hmux || desktop || sharedProtocol,
+    RUN_MACOS_TURN: !macosInQueue && (hmux || desktop || sharedProtocol),
+    MACOS_IN_QUEUE: macosInQueue,
     RUN_SHARED_PROTOCOL_CHECKS: sharedProtocol,
     RUN_HMUX_CHECKS: hmux,
     RUN_APP_CHECKS: app,
@@ -154,19 +159,25 @@ function runRequiredCheck(environment) {
 describe("public CI main pushes", () => {
   it("gives the planner no actor identity, ref or credentials to exempt a push with", () => {
     const plan = workflow.jobs.plan.steps.find((step) => step.id === "plan");
-    expect(Object.keys(plan.env).sort()).toEqual(["CI_BASE_SHA", "CI_EVENT_NAME", "CI_HEAD_SHA"]);
+    expect(Object.keys(plan.env).sort()).toEqual(["CI_BASE_SHA", "CI_EVENT_NAME", "CI_HEAD_SHA", "CI_MACOS_REQUEST"]);
+    // Only a pull request run can have it, and it only adds checks.
+    expect(plan.env.CI_MACOS_REQUEST).toBe("${{ steps.macos.outputs.reason }}");
     expect(JSON.stringify(plan)).not.toMatch(/github\.(?:actor|token)|secrets\./);
     expect(JSON.stringify(workflow.jobs.plan)).not.toMatch(/github\.actor|secrets\./);
   });
 
-  it("reads earlier runs only in the push base step, which hands the planner commits", () => {
+  it("reads GitHub only in the push base step and, on pull requests, for the labels", () => {
     const lookup = workflow.jobs.plan.steps.find((step) => step.id === "push-base");
     expect(lookup.run).toBe("node scripts/public-ci.mjs push-base");
     expect(lookup.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}" });
-    expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read" });
+    const labels = workflow.jobs.plan.steps.find((step) => step.id === "macos");
+    expect(labels.run).toBe("node scripts/public-ci.mjs macos-request");
+    expect(labels.if).toBe("github.event_name == 'pull_request'");
+    expect(labels.env).toEqual({ GH_TOKEN: "${{ github.token }}", PULL_REQUEST: "${{ github.event.pull_request.number }}" });
+    expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
     for (const [name, job] of Object.entries(workflow.jobs)) {
       for (const step of job.steps ?? []) {
-        if (step !== lookup) expect(JSON.stringify(step), name).not.toContain("github.token");
+        if (step !== lookup && step !== labels) expect(JSON.stringify(step), name).not.toContain("github.token");
       }
     }
     // Any lookup error fails the plan job: the step neither continues on error
@@ -673,8 +684,29 @@ describe("public CI workflow wiring", () => {
 
   it("runs the shared protocol job, and the hosted macOS turn, only when the plan selects them", () => {
     const { "shared-protocol": sharedProtocol, "macos-turn": turn } = workflow.jobs;
-    expect(sharedProtocol.if).toBe("${{ needs.plan.outputs.run_shared_protocol_checks == 'true' }}");
     expect(turn.if).toBe("${{ needs.plan.outputs.run_macos_turn == 'true' }}");
+    // It runs without a turn when its macOS part is left to the merge queue, but
+    // never past a turn that failed, or in a cancelled run.
+    const runs = (selected, planned, result, cancelled = false) =>
+      evaluateExpression(sharedProtocol.if, {
+        cancelled: () => cancelled,
+        needs: {
+          plan: { outputs: { run_shared_protocol_checks: selected, run_macos_turn: planned } },
+          "macos-turn": { result },
+        },
+      });
+    expect(runs("true", "true", "success")).toBe(true);
+    expect(runs("true", "false", "skipped")).toBe(true);
+    for (const result of ["failure", "cancelled", "skipped"]) expect(runs("true", "true", result), result).toBe(false);
+    expect(runs("true", "false", "skipped", true)).toBe(false);
+    expect(runs("false", "true", "success")).toBe(false);
+    expect(runs("", "", "skipped")).toBe(false);
+    const { os, exclude } = sharedProtocol.strategy.matrix;
+    const excluded = (planned) =>
+      exclude.map((entry) => evaluateExpression(entry.os, { needs: { plan: { outputs: { run_macos_turn: planned } } } }));
+    expect(os).toEqual(["ubuntu-24.04", "windows-2025", "macos-15"]);
+    expect(excluded("false")).toEqual(["macos-15"]);
+    expect(excluded("true")).toEqual(["none"]);
     // Every job that needs the turn is one the plan counts for it. Otherwise its
     // skipped turn would skip it too, and the required result would fail.
     const needTurn = Object.entries(workflow.jobs)
@@ -682,6 +714,24 @@ describe("public CI workflow wiring", () => {
       .map(([, job]) => job.if.match(/outputs\.(\w+) == 'true'/)[1]);
     const planOutput = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
     expect(needTurn.sort()).toEqual(HOSTED_MACOS_JOBS.map(planOutput).sort());
+    // The others run on macOS alone, so a pull request can leave them out whole.
+    for (const [name, job] of Object.entries(workflow.jobs)) {
+      if (name === "public-repository" || ![job.needs].flat().includes("macos-turn")) continue;
+      const key = HOSTED_MACOS_JOBS.find((selected) => job.if.includes(`outputs.${planOutput(selected)} ==`));
+      expect(/^macos-/.test(job["runs-on"]), name).toBe(!PARTLY_MACOS_JOBS.includes(key));
+    }
+  });
+
+  it("says on the pull request's page where its macOS checks run", () => {
+    const job = workflow.jobs["macos-in-queue"];
+    expect(job.name).toBe("macOS checks run in the merge queue");
+    expect(job.if).toBe("${{ needs.plan.outputs.macos_in_queue == 'true' }}");
+    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    const run = spawnSync("bash", ["-euo", "pipefail", "-c", job.steps[0].run], {
+      env: { ...process.env, GITHUB_STEP_SUMMARY: "/dev/stdout" },
+      encoding: "utf8",
+    });
+    expect(run.stdout).toContain(`\`${MACOS_LABEL}\``);
   });
 
   // The desktop gate stages the product Hmux runtime sidecar, which links the
@@ -847,7 +897,9 @@ describe("public CI required result", () => {
   });
 
   it.each(Object.keys(codeResults))("rejects unexpectedly skipped %s in a code change", (key) => {
-    expect(runRequiredCheck({ ...results(true), [key]: "skipped" }).status).toBe(1);
+    const selected = results(true, { macosInQueue: codeResults[key] === "MACOS_IN_QUEUE" });
+    expect(selected[key]).toBe("success");
+    expect(runRequiredCheck({ ...selected, [key]: "skipped" }).status).toBe(1);
   });
 
   it("does not treat a missing or malformed plan output as a documentation-only change", () => {
@@ -856,6 +908,13 @@ describe("public CI required result", () => {
         expect(runRequiredCheck({ ...results(false), [plan]: value }).status, plan).toBe(1);
       }
     }
+  });
+
+  it("accepts a pull request that leaves its macOS checks to the merge queue, and nothing less", () => {
+    const left = { hmux: false, desktop: false, macosInQueue: true };
+    expect(runRequiredCheck(results(true, left)).status).toBe(0);
+    expect(runRequiredCheck({ ...results(true, left), SHARED_PROTOCOL_RESULT: "skipped" }).status).toBe(1);
+    expect(runRequiredCheck({ ...results(true, left), MACOS_IN_QUEUE_RESULT: "failure" }).status).toBe(1);
   });
 
   it("holds each Rust workspace job to its own plan output", () => {
@@ -1018,9 +1077,71 @@ describe("public CI change planning", () => {
     const fixture = repositoryFixture();
     fixture.write(path);
     const head = fixture.commit();
-    expect(planPublicCi({ ...fixture, head, eventName: "pull_request" })).toMatchObject({
+    expect(planPublicCi({ ...fixture, head, eventName: "merge_group" })).toMatchObject({
       runCodeChecks: true,
       ...rust,
+    });
+  });
+
+  describe("macOS checks of a pull request", () => {
+    const plan = (paths, options = {}) => {
+      const fixture = repositoryFixture();
+      for (const path of paths) fixture.write(path);
+      const head = fixture.commit();
+      return planPublicCi({ ...fixture, head, eventName: "pull_request", ...options });
+    };
+    const everywhere = [
+      "src-tauri/src/lib.rs",
+      "hmux/crates/hmux-host/src/lib.rs",
+      "crates/dure-hub-protocol/src/lib.rs",
+      ".github/workflows/public-repository.yml",
+      "unrecognized/input.bin",
+    ];
+
+    it("run in the merge queue; every other check stays on the pull request", () => {
+      for (const path of everywhere) {
+        const here = plan([path]);
+        const queue = plan([path], { eventName: "merge_group" });
+        expect(here, path).toMatchObject({ runHmuxChecks: false, runDesktopChecks: false, runMacosTurn: false, macosInQueue: true });
+        for (const key of ["runCodeChecks", "runAppChecks", "runRelayChecks", "runSharedProtocolChecks"]) {
+          expect(here[key], `${path}: ${key}`).toBe(queue[key]);
+        }
+      }
+    });
+
+    it("are left out by no other event, so every commit of main has them behind it", () => {
+      // Evidence for main comes from these runs only (checkedMainCommits and
+      // checkedQueueEntries), never from a pull request's own run.
+      for (const path of everywhere) {
+        for (const eventName of ["merge_group", "push", "workflow_dispatch"]) {
+          const there = plan([path], { eventName });
+          expect(there, `${path}: ${eventName}`).toMatchObject({ runDesktopChecks: true, runMacosTurn: true, macosInQueue: false });
+        }
+      }
+      const runs = { workflow_runs: ["push", "workflow_dispatch", "merge_group", "pull_request"].map((event, index) => ({
+        event, status: "completed", conclusion: "success", head_sha: String(index).repeat(40),
+        head_branch: event === "merge_group" ? `gh-readonly-queue/main/pr-7-${"b".repeat(40)}` : "main",
+      })) };
+      expect([...checkedMainCommits(runs), ...checkedQueueEntries(runs).keys()]).toEqual(["0", "1", "2"].map((digit) => digit.repeat(40)));
+    });
+
+    it("stay where a Mac alone can check the change, or where somebody asks for them", () => {
+      expect(plan(["src-tauri/src/lib.rs", "src-tauri/src/clipboard_image.rs"])).toMatchObject({
+        runDesktopChecks: true, runMacosTurn: true, macosInQueue: false,
+        macosHere: "it changes src-tauri/src/clipboard_image.rs, which only a Mac can check",
+      });
+      expect(plan(["hmux/crates/hmux-host/src/lib.rs"], { macosRequested: "somebody asked" })).toMatchObject({
+        runHmuxChecks: true, runDesktopChecks: true, runMacosTurn: true, macosInQueue: false, macosHere: "somebody asked",
+      });
+      // Nobody can ask for checks the change doesn't select.
+      expect(plan(["src/app.ts"], { macosRequested: "somebody asked" })).toMatchObject({ runMacosTurn: false, macosInQueue: false });
+      expect(plan(["README.md"])).toMatchObject({ runMacosTurn: false, macosInQueue: false });
+    });
+
+    it("all run when the change can't be compared", () => {
+      for (const override of [{ base: undefined }, { base: "a".repeat(40) }]) {
+        expect(plan(["src-tauri/src/lib.rs"], override)).toMatchObject({ runHmuxChecks: true, runDesktopChecks: true, runMacosTurn: true, macosInQueue: false });
+      }
     });
   });
 
@@ -1045,7 +1166,7 @@ describe("public CI change planning", () => {
     const fixture = repositoryFixture();
     fixture.write(path);
     const head = fixture.commit();
-    for (const eventName of ["pull_request", "merge_group", "push"]) {
+    for (const eventName of ["merge_group", "push"]) {
       expect(planPublicCi({ ...fixture, head, eventName }), eventName).toMatchObject({
         runCodeChecks: true,
         runSharedProtocolChecks: sharedProtocol,
@@ -1177,7 +1298,10 @@ describe("public CI change planning", () => {
     for (const path of [
       "scripts/public-ci.mjs",
       "scripts/lib/git-environment.mjs",
+      "scripts/lib/github-api.mjs",
+      "scripts/lib/github-labels.mjs",
       "scripts/lib/main-merge-queue.mjs",
+      "scripts/lib/pull-request-macos-checks.mjs",
       "scripts/lib/push-gate-scope.mjs",
       "scripts/lib/hmux-test-only-path.mjs",
       "scripts/lib/package-manifest-script-impact.mjs",
@@ -1203,7 +1327,7 @@ describe("public CI change planning", () => {
     expect(JSON.parse(stdout).runCodeChecks).toBe(false);
     expect(readFileSync(output, "utf8")).toBe(
       "run_code_checks=false\nrun_hmux_checks=false\nrun_app_checks=false\nrun_desktop_checks=false\nrun_relay_checks=false\n" +
-        "run_shared_protocol_checks=false\nrun_macos_turn=false\n" +
+        "run_shared_protocol_checks=false\nrun_macos_turn=false\nmacos_in_queue=false\n" +
         `comparison_base=${fixture.base}\n`,
     );
     execFileSync(process.execPath, [join(fixture.cwd, "scripts/public-ci.mjs"), "check"], {
