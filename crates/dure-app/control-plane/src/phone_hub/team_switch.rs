@@ -95,6 +95,16 @@ impl TeamSwitch {
     }
 }
 
+/// What was stopped here and could not be kept yet: the next backend would
+/// read what stood before it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Unsaved {
+    /// The person turned it off.
+    pub(super) choice: bool,
+    /// The trial offer was taken back.
+    pub(super) trial: bool,
+}
+
 /// Where the choice and the trial offer are kept.
 #[derive(Clone, Debug)]
 pub(super) struct SwitchHome {
@@ -144,6 +154,12 @@ impl SwitchHome {
     /// the person chose stays.
     pub(super) fn offer_trial(&self, _lock: &HostLock, on: bool) -> Result<(), ControlPlaneError> {
         self.say(TRIAL, on)
+    }
+
+    /// Keeps what could not be kept when it was stopped, where it can be now.
+    pub(super) fn keep_stopped(&self, lock: &HostLock, unsaved: &mut Unsaved) {
+        unsaved.choice = unsaved.choice && self.choose(lock, false).is_err();
+        unsaved.trial = unsaved.trial && self.offer_trial(lock, false).is_err();
     }
 
     fn said(&self, name: &str) -> Option<bool> {

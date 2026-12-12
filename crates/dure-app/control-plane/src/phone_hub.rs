@@ -96,7 +96,7 @@ use sha2::Digest as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
-use team_switch::{Offers, SwitchHome, TeamSwitch};
+use team_switch::{Offers, SwitchHome, TeamSwitch, Unsaved};
 use tokio::sync::Mutex;
 pub(crate) use watch::AlertWatch;
 #[cfg(test)]
@@ -237,6 +237,9 @@ struct Hosting {
     team: Arc<TeamHost>,
     /// Whether members may reach the team organizations here.
     switch: TeamSwitch,
+    /// What turned it off and is not kept yet: tried again at each request,
+    /// and as this backend ends.
+    unsaved: Unsaved,
     /// The team organizations' own link to the relay, and the route it was
     /// started with, while it runs.
     team_link: Arc<RelayLink>,
@@ -423,6 +426,8 @@ impl PhoneHubService {
         }
         let mut hosting = self.hosting.lock().await;
         let hosting = hosting.as_mut().ok_or_else(not_hosted)?;
+        self.switch
+            .keep_stopped(&hosting.lock, &mut hosting.unsaved);
         let answer = if team_ops::OPERATIONS.contains(&operation) {
             team_ops::dispatch(hosting, operation, body).await
         } else {
@@ -564,8 +569,9 @@ impl PhoneHubService {
             TEAM_LINK_SET => {
                 let request: TeamLinkRequest = parse(body)?;
                 // Off is never refused, and stops the link also where it can't
-                // be kept: the caller is told, since the next backend reads
-                // what was kept before. On is what the file says after.
+                // be kept: the caller is told, since a backend that starts
+                // before it could be reads what was kept before. On is what
+                // the file says after.
                 if request.on && hosting.switch.offered.is_none() {
                     return Err(BackendDispatchError::from("team_link_not_offered"));
                 }
@@ -573,6 +579,7 @@ impl PhoneHubService {
                 // stop in between comes back as it was chosen.
                 let kept = self.switch.choose(&hosting.lock, request.on);
                 hosting.switch.chosen = request.on && self.switch.read(&hosting.lock).chosen;
+                hosting.unsaved.choice = !request.on && kept.is_err();
                 kept.map_err(switch_not_kept)?;
                 Ok(status(hosting))
             }
@@ -589,6 +596,7 @@ impl PhoneHubService {
                     } else {
                         self.switch.offered(false)
                     };
+                    hosting.unsaved.trial = !offer && kept.is_err();
                     kept.map_err(switch_not_kept)?;
                 }
                 Ok(json!({
@@ -703,6 +711,7 @@ impl PhoneHubService {
         let mut hosting = Hosting {
             team,
             switch: self.switch.read(&lock),
+            unsaved: Unsaved::default(),
             team_link: Arc::new(RelayLink::default()),
             team_route: None,
             team_gate: None,
@@ -861,6 +870,8 @@ impl PhoneHubService {
         let _ = tokio::task::spawn_blocking(move || alerts.close(own_home)).await;
         let kept = Arc::clone(&hosting.kept);
         let _ = tokio::task::spawn_blocking(move || kept.close()).await;
+        self.switch
+            .keep_stopped(&hosting.lock, &mut hosting.unsaved);
         drop(hosting.lock);
     }
 

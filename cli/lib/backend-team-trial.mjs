@@ -10,6 +10,10 @@ import { LOCAL_PROFILE_ID, selectBackendProfileForRequest } from "./local-backen
 const USAGE = "dure backend team-trial [offer|withdraw|status] [--json]";
 const OFFER = { offer: true, withdraw: false, status: undefined };
 
+/** Ruled on #1682: a trial's keys are never brought along. */
+const WONT_MOVE =
+  "Workspaces made in the trial won't move to the version that keeps its keys in the protected keychain. Don't keep anything in them that has to last.";
+
 const offeredText = (on) => `Team chat is now offered on this Mac, for an internal trial. It isn't a released feature.
 
 ${
@@ -17,7 +21,7 @@ ${
     ? "  - It's on now: it was turned on here before, and is as it was."
     : "  - Nothing is on until it's turned on in Settings → Workspaces (this version doesn't show that switch yet)."
 }
-  - Its keys stay in this Mac's login keychain until #1441 moves them to the one only Dure can open.
+  - ${WONT_MOVE}
   - To take the offer back: dure backend team-trial withdraw
     That stops the link to teammates. Workspaces, keys and history stay.
 `;
@@ -36,13 +40,14 @@ const REFUSALS = {
 const NOT_KEPT = {
   offer: "Dure couldn't save the offer on this computer. Free some disk space, then try again. To see how it stands: dure backend team-trial status",
   withdraw:
-    "Dure couldn't save that the offer is taken back. It's off now, but comes back when Dure's backend restarts. Free some disk space, then try again.",
+    "Dure couldn't save that the offer is taken back. It's off now, and Dure saves that as soon as it can. Until then it would come back when Dure's backend restarts, so free some disk space.",
 };
 
 function standing({ offeredBy, on }) {
   if (!offeredBy) return "Team chat is not offered on this computer.\n";
   const by = offeredBy === "trial" ? "for an internal trial" : "by its Dure version";
-  return `Team chat is offered on this computer ${by}, and is ${on ? "on" : "off"}.\n`;
+  const stands = `Team chat is offered on this computer ${by}, and is ${on ? "on" : "off"}.\n`;
+  return offeredBy === "trial" ? `${stands}${WONT_MOVE}\n` : stands;
 }
 
 function report(action, result) {

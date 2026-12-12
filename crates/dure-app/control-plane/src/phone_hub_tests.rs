@@ -1682,22 +1682,27 @@ async fn team_link_runs(service: &PhoneHubService) -> bool {
 }
 
 /// Turning it off, and taking the trial offer back, stop the link also where
-/// that can't be kept: the caller is told, since it comes back with the next
-/// backend. Turning it on, or offering it, then changes nothing: what was on
-/// stays on.
+/// that can't be kept: the caller is told, since it may come back with the
+/// next backend. It is kept as soon as it can be: at the next request, and at
+/// the latest as this backend ends. Turning it on, or offering it, then
+/// changes nothing: what was on stays on.
 #[tokio::test]
 async fn what_cannot_be_kept_still_stops_the_team_link() {
-    for (name, body, features) in [
-        (
-            TEAM_LINK_SET,
-            json!({ "schemaVersion": 1, "on": false }),
-            with_features(&["team_link_choice.v1"]),
-        ),
-        (
-            TEAM_TRIAL,
-            json!({ "schemaVersion": 1, "offer": false }),
-            with_features(&[]),
-        ),
+    let off = (
+        TEAM_LINK_SET,
+        json!({ "schemaVersion": 1, "on": false }),
+        with_features(&["team_link_choice.v1"]),
+    );
+    let withdrawn = (
+        TEAM_TRIAL,
+        json!({ "schemaVersion": 1, "offer": false }),
+        with_features(&[]),
+    );
+    for (asked_again, (name, body, features)) in [
+        (true, off.clone()),
+        (false, off),
+        (true, withdrawn.clone()),
+        (false, withdrawn),
     ] {
         let dure_home = tempfile::tempdir().unwrap();
         let service = hosting_offering(dure_home.path(), TRIAL_ONLY).await;
@@ -1717,8 +1722,17 @@ async fn what_cannot_be_kept_still_stops_the_team_link() {
         let refused = read_only(dure_home.path(), service.dispatch(name, &body)).await;
         assert_eq!(refused.unwrap_err().code, "team_switch_not_kept", "{name}");
         assert!(!team_link_runs(&service).await, "{name}");
-        assert_eq!(listed(&service).await, features);
+        if asked_again {
+            assert_eq!(listed(&service).await, features);
+            // What a backend that is killed leaves.
+            let next = SwitchHome::new(dure_home.path().to_path_buf(), TRIAL_ONLY);
+            let hosting = service.hosting.lock().await;
+            assert!(!next.read(&hosting.as_ref().unwrap().lock).on(), "{name}");
+        }
         service.shutdown().await;
+        let next = hosting_offering(dure_home.path(), TRIAL_ONLY).await;
+        assert_eq!(listed(&next).await, features, "the next backend, {name}");
+        next.shutdown().await;
     }
 
     let dure_home = tempfile::tempdir().unwrap();

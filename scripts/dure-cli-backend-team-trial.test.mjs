@@ -35,7 +35,7 @@ async function run(args, { answer, backend = LOCAL, environment = {}, json = fal
 const OFFERED = { offeredBy: "trial", chosen: false, on: false };
 
 describe("dure backend team-trial", () => {
-  it("offers the trial and says what it is, where the keys stay and how to take it back", async () => {
+  it("offers the trial and says what it is, that its workspaces will not move along and how to take it back", async () => {
     const { exitCode, out, requestBackend } = await run(["offer"], { answer: OFFERED });
     expect(exitCode).toBe(0);
     expect(requestBackend.mock.calls[0][1]).toEqual({
@@ -47,7 +47,9 @@ describe("dure backend team-trial", () => {
     expect(out).toContain("Nothing is on until it's turned on in Settings → Workspaces");
     // Slice 2 brings the switch, and takes this line away.
     expect(out).toContain("this version doesn't show that switch yet");
-    expect(out).toContain("login keychain");
+    // Ruled on #1682: nothing of a trial moves along.
+    expect(out).toContain("won't move to the version that keeps its keys in the protected keychain");
+    expect(out).toContain("Don't keep anything in them that has to last.");
     expect(out).toContain("dure backend team-trial withdraw");
   });
 
@@ -67,7 +69,8 @@ describe("dure backend team-trial", () => {
   it("asks how it stands without changing it", async () => {
     const { out, requestBackend } = await run([], { answer: OFFERED });
     expect(requestBackend.mock.calls[0][1].body).toEqual({ schemaVersion: 1 });
-    expect(out).toBe("Team chat is offered on this computer for an internal trial, and is off.\n");
+    expect(out).toMatch(/^Team chat is offered on this computer for an internal trial, and is off\.\n/);
+    expect(out).toContain("won't move to the version that keeps its keys in the protected keychain");
     expect((await run(["status"], { answer: { offeredBy: null, chosen: false, on: false } })).out).toBe(
       "Team chat is not offered on this computer.\n",
     );
@@ -124,7 +127,7 @@ describe("dure backend team-trial", () => {
     expect((await run(["status"], { answer: refused("phone_hub_not_hosted") })).err).toContain("still starting");
     const notKept = await run(["withdraw"], { answer: refused("team_switch_not_kept") });
     expect(notKept.exitCode).toBe(2);
-    expect(notKept.err).toContain("It's off now");
+    expect(notKept.err).toContain("It's off now, and Dure saves that as soon as it can.");
     expect((await run(["offer"], { answer: refused("team_switch_not_kept") })).err).toContain("dure backend team-trial status");
   });
 
