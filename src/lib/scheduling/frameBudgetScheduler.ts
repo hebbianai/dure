@@ -69,6 +69,11 @@ const LANE_POLICIES: Record<SchedulerLane, LanePolicy> = {
 const GLOBAL_SLICE_BUDGET_MS = 12;
 /** rAF가 이 시간 안에 오지 않으면 타이머로 슬라이스를 강제 구동한다. */
 const FRAME_FALLBACK_DELAY_MS = 250;
+/** The least time between the slices that admit a deferred background unit.
+ * Background panes get a frame every 225 ms (structured_terminal_access.rs).
+ * This is a little shorter, so a wait between the two wears off instead of
+ * lasting for as long as both keep their rhythm. */
+const DEFERRED_SLICE_SPACING_MS = 200;
 
 export interface LaneTelemetry {
 	unitsRun: number;
@@ -115,7 +120,9 @@ export class FrameBudgetScheduler {
 	};
 	private frameHandle: number | undefined;
 	private fallbackHandle: number | undefined;
+	private fallbackDueAtMs = 0;
 	private lastRevealRunAtMs: number | undefined;
+	private lastBackgroundSliceAtMs = Number.NEGATIVE_INFINITY;
 	private disposed = false;
 
 	constructor(
@@ -129,6 +136,8 @@ export class FrameBudgetScheduler {
 	 * Inline units must be chunked to a few milliseconds. Deferred units move
 	 * their material cost past the callback boundary, so one sustained unit is
 	 * admitted per lane slice; a caller-owned cold burst may share that slice.
+	 * That spacing is all a deferred background unit waits for: after a quiet
+	 * spell it runs on the next timer turn.
 	 * Cancellation releases pending work immediately. Retaining its handle does
 	 * not retain the callback after cancellation, execution or disposal.
 	 */
@@ -226,10 +235,23 @@ export class FrameBudgetScheduler {
 			this.host.cancelFrame(this.frameHandle);
 			this.frameHandle = undefined;
 		}
+		const delayMs = this.nextFallbackDelayMs();
+		const dueAtMs = this.host.now() + delayMs;
+		// Only a deferred unit can ask for an earlier wake than the armed one.
+		if (
+			this.fallbackHandle !== undefined &&
+			dueAtMs < this.fallbackDueAtMs &&
+			this.hasDeferredBackgroundUnit()
+		) {
+			this.host.clearTimeout(this.fallbackHandle);
+			this.fallbackHandle = undefined;
+		}
 		if (this.fallbackHandle === undefined) {
+			this.fallbackDueAtMs = dueAtMs;
 			this.fallbackHandle = this.host.setTimeout(() => {
 				this.fallbackHandle = undefined;
 				const now = this.host.now();
+				this.lastBackgroundSliceAtMs = now;
 				const revealStalled =
 					this.queues.reveal.size > 0 &&
 					(this.lastRevealRunAtMs === undefined ||
@@ -246,18 +268,29 @@ export class FrameBudgetScheduler {
 					now,
 					revealStalled ? SCHEDULER_LANES : BACKGROUND_LANES,
 				);
-			}, this.nextFallbackDelayMs());
+			}, delayMs);
 		}
 	}
 
 	private nextFallbackDelayMs(): number {
-		if (this.queues.reveal.size === 0 || this.lastRevealRunAtMs === undefined) {
-			return FRAME_FALLBACK_DELAY_MS;
-		}
-		return Math.max(
-			0,
-			FRAME_FALLBACK_DELAY_MS -
-				(this.host.now() - this.lastRevealRunAtMs),
+		const now = this.host.now();
+		const untilAfter = (sinceMs: number, delayMs: number) =>
+			Math.max(0, delayMs - (now - sinceMs));
+		return Math.min(
+			this.queues.reveal.size > 0 && this.lastRevealRunAtMs !== undefined
+				? untilAfter(this.lastRevealRunAtMs, FRAME_FALLBACK_DELAY_MS)
+				: FRAME_FALLBACK_DELAY_MS,
+			this.hasDeferredBackgroundUnit()
+				? untilAfter(this.lastBackgroundSliceAtMs, DEFERRED_SLICE_SPACING_MS)
+				: FRAME_FALLBACK_DELAY_MS,
+		);
+	}
+
+	private hasDeferredBackgroundUnit(): boolean {
+		return BACKGROUND_LANES.some((lane) =>
+			[...this.queues[lane]].some(
+				(unit) => unit.policy.completion === "deferred",
+			),
 		);
 	}
 

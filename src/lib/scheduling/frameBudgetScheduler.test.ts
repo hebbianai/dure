@@ -135,7 +135,8 @@ describe("FrameBudgetScheduler", () => {
 				{ completion: "deferred" },
 			);
 		}
-		host.advance(250);
+		// The slice before was 250 ms ago, so the first one runs at once.
+		host.advance(199);
 		expect(ran).toEqual([
 			"cold-0",
 			"cold-1",
@@ -145,7 +146,7 @@ describe("FrameBudgetScheduler", () => {
 		]);
 		expect(scheduler.getTelemetry().catchup.yields).toBe(1);
 
-		host.advance(750);
+		host.advance(600);
 		expect(ran).toEqual([
 			"cold-0",
 			"cold-1",
@@ -157,6 +158,78 @@ describe("FrameBudgetScheduler", () => {
 			"steady-3",
 		]);
 		expect(scheduler.getTelemetry().catchup.yields).toBe(3);
+	});
+
+	it("spaces deferred units from the last background slice, not from when they were queued", () => {
+		const { host, scheduler } = setup();
+		const ranAt: number[] = [];
+		const paint = () =>
+			scheduler.schedule("catchup", () => ranAt.push(host.nowMs), "paint", {
+				completion: "deferred",
+			});
+		host.advance(1_000);
+		paint();
+		host.advance(100);
+		expect(ranAt).toEqual([1_000]);
+
+		paint();
+		host.advance(99);
+		expect(ranAt).toEqual([1_000]);
+		host.advance(1);
+		expect(ranAt).toEqual([1_000, 1_200]);
+	});
+
+	it("catches up with a producer that is a little slower than the spacing", () => {
+		const { host, scheduler } = setup();
+		const waits: number[] = [];
+		// The first unit falls behind a slice that ran for something else.
+		scheduler.schedule("catchup", () => {}, "other", { completion: "deferred" });
+		host.advance(20);
+		for (let index = 0; index < 8; index += 1) {
+			const queuedAt = host.nowMs;
+			scheduler.schedule(
+				"catchup",
+				() => waits.push(host.nowMs - queuedAt),
+				"paint",
+				{ completion: "deferred" },
+			);
+			host.advance(225);
+		}
+		expect(waits).toEqual([180, 155, 130, 105, 80, 55, 30, 5]);
+	});
+
+	it("brings an armed wake forward for a deferred unit only", () => {
+		const { host, scheduler } = setup();
+		const ran: string[] = [];
+		scheduler.schedule("maintenance", () => ran.push("maintenance"));
+		host.advance(100);
+		scheduler.schedule("catchup", () => ran.push("inline"));
+		host.advance(100);
+		expect(ran).toEqual([]);
+
+		scheduler.schedule("catchup", () => ran.push("deferred"), "paint", {
+			completion: "deferred",
+		});
+		host.advance(0);
+		// The wake is shared, so what waited longer comes along.
+		expect(ran).toEqual(["inline", "deferred", "maintenance"]);
+		expect(host.pendingTimerCount()).toBe(0);
+	});
+
+	it("looks again only once per interval while the person types", () => {
+		const { host, scheduler } = setup();
+		const ran: string[] = [];
+		scheduler.notifyInteraction("input");
+		scheduler.schedule("catchup", () => ran.push("paint"), "paint", {
+			completion: "deferred",
+		});
+		host.advance(0);
+		expect(ran).toEqual([]);
+		expect(host.pendingTimerCount()).toBe(1);
+		host.advance(199);
+		expect(ran).toEqual([]);
+		host.advance(1);
+		expect(ran).toEqual(["paint"]);
 	});
 
 	it("yields catchup work after its existing time budget", () => {

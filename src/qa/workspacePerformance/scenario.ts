@@ -20,6 +20,7 @@ export type WorkspacePerformanceQaPhase =
 	| "retention"
 	| "observers"
 	| "hidden_spaces"
+	| "background_panes"
 	| "native_focus";
 
 export function workspacePerformanceScenario(
@@ -65,6 +66,7 @@ export function workspacePerformanceQaPhaseFromLocation(
 		phase !== "retention" &&
 		phase !== "observers" &&
 		phase !== "hidden_spaces" &&
+		phase !== "background_panes" &&
 		phase !== "native_focus"
 	) {
 		throw new Error(`unknown workspace performance phase: ${phase}`);

@@ -613,6 +613,27 @@ describe("TerminalViewportDomRenderer", () => {
 		expect(host.dataset.projectionRevision).toBe("2");
 	});
 
+	it("leaves the clipping to the host on macOS", async () => {
+		vi.resetModules();
+		const platform = vi.spyOn(navigator, "platform", "get");
+		platform.mockReturnValue("MacIntel");
+		const onMac = await import("./TerminalViewportDomRenderer");
+		platform.mockRestore();
+		const host = document.createElement("div");
+		onMac
+			.createTerminalViewportDomRenderer()
+			.render(
+				host,
+				installedFrame([{ cells: [{ text: "a" }] }]),
+				rendererOptions,
+			);
+
+		expect(host.style.overflow).toBe("clip");
+		expect(
+			host.querySelector<HTMLElement>(".terminal-viewport-row")?.style.overflow,
+		).toBe("");
+	});
+
 	it("keeps rows on the terminal grid and overlays the cursor outside document flow", () => {
 		const host = document.createElement("div");
 		const renderer = createTerminalViewportDomRenderer();
@@ -640,6 +661,7 @@ describe("TerminalViewportDomRenderer", () => {
 			rowDisplay: row?.style.display,
 			rowHeight: row?.style.height,
 			rowLineHeight: row?.style.lineHeight,
+			hostOverflow: host.style.overflow,
 			rowOverflow: row?.style.overflow,
 			rowWhiteSpace: row?.style.whiteSpace,
 			rowWidth: row?.style.width,
@@ -653,6 +675,7 @@ describe("TerminalViewportDomRenderer", () => {
 			rowDisplay: "block",
 			rowHeight: "20px",
 			rowLineHeight: "20px",
+			hostOverflow: "clip",
 			rowOverflow: "hidden",
 			rowWhiteSpace: "pre",
 			rowWidth: "400px",

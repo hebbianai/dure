@@ -12,5 +12,12 @@
 		"windowMs": 30000,
 		"edgeHoldMs": 10000,
 		"clientTimeoutMs": 900000
+	},
+	"background_panes": {
+		"modes": ["every_frame", "paced", "every_frame", "paced"],
+		"settleMs": 8000,
+		"windowMs": 30000,
+		"edgeHoldMs": 10000,
+		"clientTimeoutMs": 900000
 	}
 }
