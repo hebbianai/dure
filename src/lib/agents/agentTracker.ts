@@ -1,5 +1,4 @@
-import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
-import { t } from "@/lib/i18n";
+import { notifyAgentExited } from "@/lib/agents/agentAttentionNotifier";
 import { useStore } from "@/store";
 
 /**
@@ -34,13 +33,7 @@ export function installAgentTracker(): () => void {
 					const observedAlive =
 						knownActivity !== undefined && knownActivity !== "exited";
 					state.setAgentActivity(agent.id, "exited");
-					if (observedAlive) {
-						void notifyAgentEvent(
-							agent.id,
-							"exited",
-							t("app.notifications.agentProcessExited"),
-						);
-					}
+					if (observedAlive) void notifyAgentExited(agent.id);
 				}
 				continue;
 			}

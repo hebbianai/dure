@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({
   attentionSubscribe: vi.fn(),
   getCurrentWebviewWindow: vi.fn(() => ({ label: "main" })),
   getDockview: vi.fn(),
-  isMainWindow: vi.fn(() => true),
+  isAlertingWindow: vi.fn(async () => true),
   mountedDockviewEntries: vi.fn(),
   notifyPrefs: vi.fn(),
   pushAgentNotification: vi.fn(),
@@ -47,8 +47,8 @@ vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
   getDockview: mocks.getDockview,
   mountedDockviewEntries: mocks.mountedDockviewEntries,
 }));
-vi.mock("@/lib/workspace/window/windows", () => ({
-  isMainWindow: mocks.isMainWindow,
+vi.mock("@/lib/workspace/window/alertingWindow", () => ({
+  isAlertingWindow: mocks.isAlertingWindow,
 }));
 vi.mock("@/store", () => ({
   useStore: { getState: () => mocks.storeState },
@@ -59,6 +59,7 @@ import {
   episodeNotificationBody,
   installAgentAttentionNotifier,
   notifyAgentEvent,
+  notifyAgentExited,
 } from "@/lib/agents/agentAttentionNotifier";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 
@@ -72,7 +73,7 @@ beforeEach(() => {
   // A new main window opens on Work; these cases act on the Spaces deck.
   useWindowSidebarStore.getState().setTab("spaces");
   vi.stubGlobal("document", { hasFocus: () => true });
-  mocks.isMainWindow.mockReturnValue(true);
+  mocks.isAlertingWindow.mockResolvedValue(true);
   const api = mountedPane("agent:agent-a");
   mocks.getDockview.mockReturnValue(api);
   mocks.mountedDockviewEntries.mockReturnValue([["desktop-a", api]]);
@@ -211,12 +212,27 @@ describe("phone push delivery", () => {
     ]);
   });
 
-  it("leaves phone delivery to the main window and an exact event identity", () => {
-    mocks.isMainWindow.mockReturnValue(false);
-    notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-a" });
-    mocks.isMainWindow.mockReturnValue(true);
+  it("leaves phone delivery to an exact event identity", () => {
     notifyAgentEvent("agent-a", "approval", "Approval");
     expect(mocks.pushAgentNotification).not.toHaveBeenCalled();
+  });
+});
+
+describe("notifyAgentExited", () => {
+  it("tells an exit from the window that shows the app's alerts only", async () => {
+    mocks.isAlertingWindow.mockResolvedValueOnce(false);
+    await notifyAgentExited("agent-a");
+    mocks.isAlertingWindow.mockRejectedValueOnce(new Error("windows unavailable"));
+    await notifyAgentExited("agent-a");
+    expect(mocks.systemNotify).not.toHaveBeenCalled();
+
+    await notifyAgentExited("agent-a");
+    expect(mocks.systemNotify).toHaveBeenCalledOnce();
+    expect(mocks.systemNotify).toHaveBeenCalledWith(
+      "Codex · Workspace",
+      "app.notifications.agentProcessExited",
+      expect.anything(),
+    );
   });
 });
 

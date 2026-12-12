@@ -59,6 +59,11 @@ import { cn } from "@/lib/utils";
 import { useDurableWindowClose } from "@/lib/workspace/window/useDurableWindowClose";
 import { installDureClientViewWorkspaceSync } from "@/lib/workspace/clientViewWorkspaceSync";
 import { startMainWindowGlobalServices } from "@/lib/workspace/mainWindowGlobalServices";
+import {
+  startAlertingWindowServices,
+  startMainStandInServices,
+} from "@/lib/workspace/alertingWindowServices";
+import { whileAlertingWindow } from "@/lib/workspace/window/alertingWindow";
 import { useNativeWindowTheme } from "@/lib/platform/windowAppearance";
 import { useResolvedDark } from "@/lib/theme/themePreference";
 import { shellChromeClass, useWindowShellShape } from "@/lib/workspace/window/windowShellShape";
@@ -365,6 +370,14 @@ export default function App() {
   useEffect(() => {
     if (!isMainWindow()) return;
     return startMainWindowGlobalServices();
+  }, []);
+  // The app's alerts come from one window: main while it is open, otherwise
+  // the full window torn out first, which also observes what they read in
+  // main's place.
+  useEffect(() => whileAlertingWindow(startAlertingWindowServices), []);
+  useEffect(() => {
+    if (isMainWindow()) return;
+    return whileAlertingWindow(startMainStandInServices);
   }, []);
   // 각 창은 독립된 bounded warm set을 유지한다. 최근 Dockview와 터미널 연결을
   // 살려 재전환을 즉시 처리하고, 아직 방문하지 않은 인접 화면만 idle에 준비한다.
