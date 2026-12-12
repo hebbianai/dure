@@ -21,6 +21,10 @@ interface HmuxPaneRecoveryRecord {
 	readonly health: HmuxPaneHealth & { readonly reason: string };
 	/** The operation that still runs; absent once it failed. */
 	readonly running?: HmuxPaneRecovery;
+	/** The pane's view let go of the session it showed when this began. */
+	readonly sessionReplaced?: boolean;
+	/** The operation is over; only the pane's next session is awaited. */
+	readonly awaitsSession?: boolean;
 }
 
 /** The two facts behind a pane's health, each with one writer: what its own
@@ -161,6 +165,10 @@ export interface HmuxPaneRecovery {
 	/** It is over, however it went: the pane shows its attachment's own health
 	 * again, or none where no terminal is attached. */
 	end(): void;
+	/** It is over, but the pane may learn of its new session later: the pane
+	 * goes on saying so until its view lets go of the lost session, for at
+	 * most `waitMs`. */
+	endWithNextSession(waitMs: number): void;
 }
 
 /** Show the pane as recovering while an operation outside its attachment
@@ -171,18 +179,33 @@ export function beginHmuxPaneRecovery(
 	reason: string,
 ): HmuxPaneRecovery {
 	const id = crypto.randomUUID();
-	const settle = (health?: HmuxPaneRecoveryRecord["health"]) => {
+	/** Replaces this recovery's record while the pane still listens to it. */
+	const update = (
+		next: (
+			record: HmuxPaneRecoveryRecord,
+		) => HmuxPaneRecoveryRecord | undefined,
+	) => {
 		const current = paneHealth.get(paneHealthId);
 		if (current?.recovery?.running !== recovery) return;
 		commitHealth(paneHealthId, {
 			attachment: current.attachment,
-			recovery: health && { id, health },
+			recovery: next(current.recovery),
 		});
 	};
+	const end = () => update(() => undefined);
 	const recovery: HmuxPaneRecovery = {
 		fail: (cause) =>
-			settle({ state: "error", reason: cause, updatedAt: Date.now() }),
-		end: () => settle(),
+			update(() => ({
+				id,
+				health: { state: "error", reason: cause, updatedAt: Date.now() },
+			})),
+		end,
+		endWithNextSession: (waitMs) => {
+			update((record) =>
+				record.sessionReplaced ? undefined : { ...record, awaitsSession: true },
+			);
+			globalThis.setTimeout(end, waitMs);
+		},
 	};
 	commitHealth(paneHealthId, {
 		attachment: paneHealth.get(paneHealthId)?.attachment,
@@ -229,10 +252,15 @@ export function subscribeHmuxPaneRecoveries(listener: () => void): () => void {
 }
 
 /** Forget what the pane's view knew: what its attachment observed and how the
- * last recovery failed. A recovery that still runs is not the view's to end. */
+ * last recovery failed. A recovery that still runs is not the view's to end,
+ * only one that awaits the session the view turns to. */
 export function clearHmuxPaneHealth(paneHealthId: string): void {
+	const running = runningRecovery(paneHealth.get(paneHealthId));
 	commitHealth(paneHealthId, {
-		recovery: runningRecovery(paneHealth.get(paneHealthId)),
+		recovery:
+			running && !running.awaitsSession
+				? { ...running, sessionReplaced: true }
+				: undefined,
 	});
 }
 

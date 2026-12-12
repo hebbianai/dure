@@ -54,9 +54,8 @@ export interface MainWindowFact<Fact> {
 	/** A publication as another window received it, or undefined where it
 	 * cannot be read whole. */
 	parse(payload: unknown): Fact | undefined;
-	/** Starts another window's hold. `catchUp` resolves once that window has
-	 * read the durable store as it is by then. */
-	hold(catchUp: () => Promise<void>): MainWindowFactHolder<Fact>;
+	/** Starts another window's hold. */
+	hold(): MainWindowFactHolder<Fact>;
 }
 
 /** How one fact crosses between windows. */
@@ -74,10 +73,7 @@ export interface MainWindowMirror {
 	/** The main window's side: publishes the fact to every window. */
 	publish(transport?: MainWindowMirrorTransport): () => void;
 	/** Every other window's side: holds what the main window vouches for. */
-	follow(
-		catchUp: () => Promise<void>,
-		transport?: MainWindowMirrorTransport,
-	): () => void;
+	follow(transport?: MainWindowMirrorTransport): () => void;
 }
 
 function tauriTransport(event: string): MainWindowMirrorTransport {
@@ -160,10 +156,9 @@ function publishFact<Fact>(
 
 function followFact<Fact>(
 	fact: MainWindowFact<Fact>,
-	catchUp: () => Promise<void>,
 	transport: MainWindowMirrorTransport,
 ): () => void {
-	const held = fact.hold(catchUp);
+	const held = fact.hold();
 	let lapse: ReturnType<typeof setTimeout> | undefined;
 	const release = () => {
 		globalThis.clearTimeout(lapse);
@@ -208,7 +203,6 @@ export function createMainWindowMirror<Fact>(
 	const native = tauriTransport(fact.event);
 	return {
 		publish: (transport = native) => publishFact(fact, transport),
-		follow: (catchUp, transport = native) =>
-			followFact(fact, catchUp, transport),
+		follow: (transport = native) => followFact(fact, transport),
 	};
 }

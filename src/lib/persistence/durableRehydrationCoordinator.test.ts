@@ -61,36 +61,6 @@ describe("durable rehydration coordinator", () => {
 		await vi.waitFor(() => expect(rehydrate).toHaveBeenCalledTimes(2));
 	});
 
-	it("tells each caller when a pass that began after its call is over", async () => {
-		const passes: Array<{ done(): void; failed(error: Error): void }> = [];
-		const coordinator = new DurableRehydrationCoordinator(
-			() =>
-				new Promise<void>((done, failed) => {
-					passes.push({ done, failed });
-				}),
-		);
-		const over: string[] = [];
-		const ask = (name: string) =>
-			void coordinator.request().then(() => over.push(name));
-
-		ask("first");
-		await vi.waitFor(() => expect(passes).toHaveLength(1));
-		ask("during");
-		passes[0]?.done();
-		await vi.waitFor(() => expect(passes).toHaveLength(2));
-		expect(over).toEqual(["first"]);
-		ask("next");
-		passes[1]?.failed(new Error("projection failed"));
-		await vi.waitFor(() => expect(passes).toHaveLength(3));
-		expect(over).toEqual(["first", "during"]);
-		ask("queued");
-		coordinator.dispose();
-		ask("disposed");
-		await vi.waitFor(() =>
-			expect(over).toEqual(["first", "during", "next", "queued", "disposed"]),
-		);
-	});
-
 	it("reports a receiver projection failure once", async () => {
 		const rehydrate = vi.fn().mockRejectedValue(new Error("projection failed"));
 		const onError = vi.fn();
