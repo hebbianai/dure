@@ -311,6 +311,17 @@ pub struct DeviceToken {
     pub token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<dure_hub_protocol::push::PushSubscription>,
+    /// How this device got its token, when that was by redeeming a one-time
+    /// code (`pairing_codes.rs`). A build from before them drops it when it
+    /// rewrites the list: the device then has no date, and is never taken for
+    /// one nobody uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redeemed: Option<Redeemed>,
+    /// A digest of the secret and name of that redemption, so the same phone
+    /// may repeat it after the hub started again (`pairing_codes.rs`). It
+    /// opens nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redemption: Option<String>,
     /// Whether the push service took `push` from this computer. A
     /// subscription is the phone's wish and is kept without it. A build from
     /// before it drops it when it rewrites the list: the service is asked
@@ -327,22 +338,40 @@ impl DeviceToken {
     }
 }
 
+/// A phone that redeemed a one-time code.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Redeemed {
+    /// When, in Unix milliseconds.
+    pub at_ms: u64,
+    /// Whether the phone has connected with its token since. Until then the
+    /// answer that held the token may have been lost, and the code used up
+    /// for nobody.
+    pub connected: bool,
+}
+
 /// 새 기기 토큰. 32바이트 OS 난수.
 ///
 /// 시드된 생성기를 쓰지 않는다 — fork 나 스냅샷이 사용자 공간 상태를 복제할 수
 /// 있고, 같은 토큰이 두 기기에 나가면 취소가 무엇을 취소하는지 알 수 없게 된다.
 pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, IdentityError> {
+    Ok(DeviceToken {
+        device_id,
+        label,
+        token: random_token()?,
+        push: None,
+        redeemed: None,
+        redemption: None,
+        registered: false,
+    })
+}
+
+/// 32 bytes of the operating system's randomness, as text.
+pub(super) fn random_token() -> Result<String, IdentityError> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|error| {
         IdentityError::Generate(format!("Could not read random bytes: {error}"))
     })?;
-    Ok(DeviceToken {
-        device_id,
-        label,
-        token: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes),
-        push: None,
-        registered: false,
-    })
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
 }
 
 /// 제시된 토큰이 등록된 기기 중 하나인지.

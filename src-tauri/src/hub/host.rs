@@ -40,6 +40,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         .set(task.clone())
         .map_err(|_| "The phone connection was already started".to_string())?;
     tauri::async_runtime::spawn(work);
+    super::commands::take_back_left_open(app);
     tauri::async_runtime::spawn(async move {
         backend.each_time_ready(|| task.decide()).await;
     });

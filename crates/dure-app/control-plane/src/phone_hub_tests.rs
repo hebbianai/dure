@@ -1,6 +1,7 @@
 use super::test_support::{Phone, Socket, attach_as, operation, relay, turn_on, wait_registered};
 use super::*;
-use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::frame::FrameError;
+use dure_hub_protocol::hello::{HelloError, HubRequest};
 use dure_hub_protocol::push::{
     ApnsEnvironment, PushLanguage, PushPreference, PushSubscription, PushSubscriptionResult,
 };
@@ -113,7 +114,7 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     assert_eq!(
         status["features"],
-        json!(["host.v1", "screen.v1", "alerts.v1"])
+        json!(["host.v1", "screen.v1", "alerts.v1", "one_time_codes.v1"])
     );
     assert_eq!(status["home"], "absent");
     assert_eq!(status["ownerChannel"], Value::Null);
@@ -146,6 +147,78 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
 
     let off = operation(&service, DISABLE, json!({ "schemaVersion": 1 })).await;
     assert_eq!(off["relay"]["running"], false);
+    service.shutdown().await;
+}
+
+/// Drawing a code registers nothing. The phone that redeems it through the
+/// relay is registered under the id the code reserved, also after the relay
+/// link was started again, and no second phone is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drawn_code_registers_the_one_phone_that_redeems_it() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let relay = relay();
+    let service = hosting(dure_home.path()).await;
+    let status = turn_on(&service, &relay).await;
+    let devices = async || {
+        let listed = operation(&service, DEVICES, json!({ "schemaVersion": 1 })).await;
+        listed["devices"].as_array().unwrap().clone()
+    };
+    let draw = || {
+        operation(
+            &service,
+            DRAW_CODE,
+            json!({ "schemaVersion": 1, "label": "My phone" }),
+        )
+    };
+
+    let code = draw().await;
+    assert_eq!(code["serverId"], status["serverId"]);
+    assert_eq!(code["fingerprint"], status["fingerprint"]);
+    assert_eq!(code["relayEndpoint"], relay);
+    assert_eq!(code["token"], Value::Null);
+    assert!(devices().await.is_empty());
+
+    assert!(code["redeemableForMs"].as_u64().unwrap() > 0);
+    turn_on(&service, &relay).await;
+    let phone = Phone::redeeming(&code, "First phone").await.unwrap();
+    // A refusal reaches the phone through the relay as the hub's clean close.
+    assert!(matches!(
+        Phone::redeeming(&code, "Second phone").await.err(),
+        Some(HelloError::Frame(FrameError::Closed))
+    ));
+    let listed = devices().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["device_id"], code["deviceId"]);
+    assert_eq!(listed[0]["label"], "First phone");
+    assert_eq!(listed[0]["redeemed"]["connected"], false);
+
+    phone.catalog().await;
+    assert_eq!(devices().await[0]["redeemed"]["connected"], true);
+
+    let withdraw = |code: &Value| {
+        operation(
+            &service,
+            WITHDRAW_CODE,
+            json!({ "schemaVersion": 1, "deviceId": code["deviceId"] }),
+        )
+    };
+    assert_eq!(withdraw(&code).await["withdrawal"], "redeemed");
+    let withdrawn = draw().await;
+    assert_eq!(withdraw(&withdrawn).await["withdrawal"], "withdrawn");
+    assert!(matches!(
+        Phone::redeeming(&withdrawn, "Late phone").await.err(),
+        Some(HelloError::Frame(FrameError::Closed))
+    ));
+    let revoked = draw().await;
+    let answer = operation(
+        &service,
+        REVOKE,
+        json!({ "schemaVersion": 1, "deviceId": revoked["deviceId"] }),
+    )
+    .await;
+    assert_eq!(answer["revoked"], true);
+    assert!(Phone::redeeming(&revoked, "Late phone").await.is_err());
+    assert_eq!(devices().await.len(), 1);
     service.shutdown().await;
 }
 

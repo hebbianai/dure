@@ -35,6 +35,7 @@ pub mod layout;
 pub mod listener;
 pub mod open_files;
 pub mod pairing;
+pub mod pairing_codes;
 mod places;
 pub mod push;
 mod record_images;

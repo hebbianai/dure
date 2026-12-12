@@ -373,22 +373,3 @@ fn a_request_this_build_does_not_answer_gets_nothing_after_the_ack() {
         );
     }
 }
-
-/// A device token is not a pairing code's secret: a paired phone that asks to
-/// redeem gets no token, so it cannot register a device the person never
-/// paired.
-#[test]
-fn a_paired_phone_cannot_redeem_its_token_for_another_device() {
-    let hub = TestHub::start(|services| services);
-
-    let rest = after_the_ack(
-        &hub,
-        HubRequest::RedeemOfferV1 {
-            redemption_id: "redemption-1".to_string().into(),
-            device_label: "Another phone".into(),
-        },
-    );
-
-    assert!(rest.is_empty(), "{} bytes followed the ack", rest.len());
-    assert_eq!(hub.devices(), ["test phone"]);
-}

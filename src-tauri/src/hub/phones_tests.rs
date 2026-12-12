@@ -40,22 +40,55 @@ fn request() -> PairingRequest {
         device_label: "Phone".into(),
         advertised_address: " 192.168.0.11 ".into(),
         relay_endpoint: String::new(),
+        one_time: false,
     }
+}
+
+fn one_time() -> PairingRequest {
+    PairingRequest {
+        one_time: true,
+        ..request()
+    }
+}
+
+/// [`registered_here`], from a backend that draws one-time codes.
+fn drawing_codes() -> Value {
+    let mut status = registered_here();
+    status["features"] = json!(["host.v1", "one_time_codes.v1"]);
+    status
+}
+
+fn drawn() -> Value {
+    let mut code = paired();
+    code.as_object_mut().unwrap().remove("token");
+    code["secret"] = json!("S".repeat(43));
+    code["redeemableForMs"] = json!(240_000);
+    code
+}
+
+fn listed(devices: Value) -> Value {
+    json!({ "schemaVersion": 1, "devices": devices })
 }
 
 /// SSH invites that answer from a script and check, when asked to remove a
 /// device's keys, that the hub still holds its token.
 struct Invites<'a> {
     backend: &'a ScriptedBackend,
+    open_code: Result<(), String>,
     start: Result<String, String>,
     unreachable: Vec<PairingRevokeFailure>,
     asked: Mutex<Vec<String>>,
 }
 
 impl<'a> Invites<'a> {
+    fn note(&self, asked: String) {
+        self.asked.lock().unwrap().push(asked);
+    }
+
     fn new(backend: &'a ScriptedBackend) -> Self {
         Self {
             backend,
+            open_code: Ok(()),
             start: Ok(DIRECT.to_string()),
             unreachable: Vec::new(),
             asked: Mutex::new(Vec::new()),
@@ -87,6 +120,26 @@ impl SshInvites for Invites<'_> {
             .push(format!("revoke {device_id} forget={forget_unreachable}"));
         Ok(self.unreachable.clone())
     }
+
+    async fn take_back(
+        &self,
+        device_id: &str,
+        forget_unreachable: bool,
+    ) -> Result<Vec<PairingRevokeFailure>, String> {
+        assert!(!forget_unreachable, "only the person forgets a server");
+        self.note(format!("take_back {device_id}"));
+        Ok(self.unreachable.clone())
+    }
+
+    fn open_code(&self, device_id: &str) -> Result<(), String> {
+        self.note(format!("open {device_id}"));
+        self.open_code.clone()
+    }
+
+    fn close_code(&self, device_id: &str) -> Result<(), String> {
+        self.note(format!("close {device_id}"));
+        Ok(())
+    }
 }
 
 fn hub(script: &ScriptedBackend) -> BackendHub<&ScriptedBackend> {
@@ -110,6 +163,7 @@ async fn pairing_leaves_a_registered_relay_alone_and_names_the_relay_in_the_qr()
         ["phone_hub.status", "phone_hub.status", "phone_hub.pair"]
     );
     assert_eq!(made.device_id, "phone-1");
+    assert_eq!(made.redeemable_for_ms, None);
     assert_eq!(
         *invites.asked.lock().unwrap(),
         ["start 192.168.0.11 phone-1"]
@@ -124,6 +178,288 @@ async fn pairing_leaves_a_registered_relay_alone_and_names_the_relay_in_the_qr()
     assert_eq!(qr.server_id.as_deref(), Some("server-1"));
     assert_eq!(qr.direct_pairing_payload.as_deref(), Some(DIRECT));
     assert_eq!(script.asked.lock().unwrap()[2].1["label"], "Phone");
+}
+
+/// The SSH invite is recorded under the id the code reserved, so that one
+/// removal later reaches both.
+#[tokio::test]
+async fn a_one_time_code_puts_a_secret_and_the_same_invite_in_the_qr() {
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Ok(listed(json!([]))))
+        .then("phone_hub.status", Ok(drawing_codes()))
+        .then("phone_hub.draw_code", Ok(drawn()));
+    let invites = Invites::new(&script);
+
+    let made = offer(&hub(&script), &invites, one_time())
+        .await
+        .expect("an offer");
+
+    assert_eq!(made.device_id, "phone-1");
+    // What the backend says is left, not this app's own idea of it.
+    assert_eq!(made.redeemable_for_ms, Some(240_000));
+    assert_eq!(
+        *invites.asked.lock().unwrap(),
+        ["open phone-1", "start 192.168.0.11 phone-1"]
+    );
+    let qr = pairing::decode(&made.payload).expect("the QR decodes");
+    assert_eq!(qr.grant, pairing::OfferGrant::Secret("S".repeat(43)));
+    assert_eq!(qr.relay_endpoint.as_deref(), Some(DEFAULT_RELAY_ENDPOINT));
+    assert_eq!(qr.direct_pairing_payload.as_deref(), Some(DIRECT));
+    assert_eq!(script.asked.lock().unwrap()[4].1["label"], "Phone");
+}
+
+/// The app and its backend update apart. The QR says which kind it became.
+#[tokio::test]
+async fn a_backend_from_before_one_time_codes_draws_the_other_kind() {
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Ok(listed(json!([]))))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.pair", Ok(paired()));
+
+    let made = offer(&hub(&script), &Invites::new(&script), one_time())
+        .await
+        .expect("an offer");
+
+    assert_eq!(made.redeemable_for_ms, None);
+    let qr = pairing::decode(&made.payload).expect("the QR decodes");
+    assert_eq!(qr.grant, pairing::OfferGrant::Token("B".repeat(43)));
+}
+
+#[tokio::test]
+async fn a_failed_ssh_invite_takes_the_code_back() {
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Ok(listed(json!([]))))
+        .then("phone_hub.status", Ok(drawing_codes()))
+        .then("phone_hub.draw_code", Ok(drawn()))
+        .then(
+            "phone_hub.revoke",
+            Ok(json!({ "schemaVersion": 1, "revoked": true })),
+        );
+    let mut invites = Invites::new(&script);
+    invites.start = Err("Could not start the SSH invite".to_string());
+
+    let error = offer(&hub(&script), &invites, one_time()).await.err();
+
+    assert_eq!(error.as_deref(), Some("Could not start the SSH invite"));
+    assert_eq!(script.asked.lock().unwrap()[5].1["deviceId"], "phone-1");
+    assert_eq!(
+        *invites.asked.lock().unwrap(),
+        ["open phone-1", "start 192.168.0.11 phone-1", "close phone-1"]
+    );
+}
+
+/// A key the invite gave could outlive this app's memory of it.
+#[tokio::test]
+async fn no_invite_starts_for_a_code_that_is_not_written_down() {
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Ok(listed(json!([]))))
+        .then("phone_hub.status", Ok(drawing_codes()))
+        .then("phone_hub.draw_code", Ok(drawn()))
+        .then(
+            "phone_hub.revoke",
+            Ok(json!({ "schemaVersion": 1, "revoked": true })),
+        );
+    let mut invites = Invites::new(&script);
+    invites.open_code = Err("The disk is full".to_string());
+
+    let error = offer(&hub(&script), &invites, one_time()).await.err();
+
+    assert_eq!(error.as_deref(), Some("The disk is full"));
+    assert_eq!(
+        *invites.asked.lock().unwrap(),
+        ["open phone-1", "close phone-1"]
+    );
+}
+
+/// A phone whose answer was lost left a device nobody holds the token of. It
+/// goes, its own server keys first. No other device does, nor the keys of one
+/// the same phone paired as since.
+#[tokio::test]
+async fn drawing_a_code_removes_the_devices_nobody_came_back_for() {
+    let now_ms = u64::try_from(crate::dure_backend_transport::now_ms().unwrap()).unwrap();
+    let long_ago = now_ms - 8 * 24 * 60 * 60 * 1000;
+    let device = |id: &str, at_ms: u64, connected: bool| {
+        json!({
+            "device_id": id,
+            "label": "Phone",
+            "redeemed": { "at_ms": at_ms, "connected": connected },
+        })
+    };
+    let devices = listed(json!([
+        { "device_id": "older-app", "label": "Phone" },
+        device("in-use", long_ago, true),
+        device("abandoned", long_ago, false),
+        device("just-paired", now_ms, false),
+    ]));
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Ok(devices.clone()))
+        .then("phone_hub.devices", Ok(devices))
+        .then(
+            "phone_hub.revoke",
+            Ok(json!({ "schemaVersion": 1, "revoked": true })),
+        )
+        .then("phone_hub.status", Ok(drawing_codes()))
+        .then("phone_hub.draw_code", Ok(drawn()));
+    let invites = Invites::new(&script);
+
+    offer(&hub(&script), &invites, one_time())
+        .await
+        .expect("an offer");
+
+    assert_eq!(
+        *invites.asked.lock().unwrap(),
+        [
+            "take_back abandoned",
+            "open phone-1",
+            "start 192.168.0.11 phone-1"
+        ]
+    );
+    assert_eq!(script.asked.lock().unwrap()[4].1["deviceId"], "abandoned");
+}
+
+/// The phone came back between the two reads: it is kept.
+#[tokio::test]
+async fn a_phone_that_connects_meanwhile_is_not_removed() {
+    let now_ms = u64::try_from(crate::dure_backend_transport::now_ms().unwrap()).unwrap();
+    let long_ago = now_ms - 8 * 24 * 60 * 60 * 1000;
+    let device = |connected: bool| {
+        listed(json!([{
+            "device_id": "away",
+            "label": "Phone",
+            "redeemed": { "at_ms": long_ago, "connected": connected },
+        }]))
+    };
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Ok(device(false)))
+        .then("phone_hub.devices", Ok(device(true)))
+        .then("phone_hub.status", Ok(drawing_codes()))
+        .then("phone_hub.draw_code", Ok(drawn()));
+    let invites = Invites::new(&script);
+
+    offer(&hub(&script), &invites, one_time())
+        .await
+        .expect("an offer");
+
+    assert!(!script.operations().contains(&"phone_hub.revoke"));
+    assert_eq!(
+        *invites.asked.lock().unwrap(),
+        ["open phone-1", "start 192.168.0.11 phone-1"]
+    );
+}
+
+/// Take back the code of `phone-1`, as the command does.
+async fn taken_back(hubs: &Recorded, forget: bool) -> Result<CodeWithdrawal, String> {
+    let outcome = withdraw_code(hubs, Route::Backend, "phone-1").await?;
+    settle_code(&hubs, "phone-1", outcome, forget).await
+}
+
+/// A code is taken back only if no phone redeemed it. One the hub has dropped
+/// since is the same: whoever used only its SSH invite has keys on the servers
+/// and is on no list, so nothing else would ever take them back.
+#[tokio::test]
+async fn a_code_no_phone_redeemed_takes_its_ssh_keys_back() {
+    for (answer, ssh) in [("withdrawn", true), ("gone", true), ("redeemed", false)] {
+        let hubs = Recorded::default();
+        *hubs.withdrawal.lock().unwrap() = answer;
+        let taken = taken_back(&hubs, false).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(taken).unwrap(),
+            json!({ "outcome": answer, "failures": [] })
+        );
+        let mut expected = vec!["backend withdraw_code phone-1"];
+        if ssh {
+            expected.push("ssh take_back phone-1");
+        }
+        expected.push("ssh close phone-1");
+        assert_eq!(hubs.log(), expected, "{answer}");
+    }
+
+    let script = ScriptedBackend::default().then(
+        "phone_hub.withdraw_code",
+        Ok(json!({ "schemaVersion": 1, "withdrawal": "redeemed" })),
+    );
+    assert_eq!(
+        hub(&script).withdraw_code("phone-1").await,
+        Ok(Withdrawal::Redeemed)
+    );
+    assert_eq!(script.asked.lock().unwrap()[0].1["deviceId"], "phone-1");
+}
+
+/// The person is told which servers may still let in whoever used the invite,
+/// and the code stays written down until they are done or the person gives up.
+#[tokio::test]
+async fn a_code_stays_open_while_a_server_may_hold_its_key() {
+    let hubs = Recorded {
+        unreachable: vec![PairingRevokeFailure {
+            name: "build box".into(),
+            failure: "Offline".into(),
+        }],
+        ..Recorded::default()
+    };
+    let closed = |hubs: &Recorded| hubs.log().contains(&"ssh close phone-1".to_string());
+    let taken = taken_back(&hubs, false).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(taken).unwrap(),
+        json!({
+            "outcome": "withdrawn",
+            "failures": [{ "name": "build box", "failure": "Offline" }],
+        })
+    );
+    assert!(!closed(&hubs));
+
+    taken_back(&hubs, true).await.unwrap();
+    assert_eq!(
+        hubs.log()[3..],
+        ["ssh take_back phone-1 forget", "ssh close phone-1"]
+    );
+}
+
+/// A hub that does not answer, then a server that is off, then neither.
+#[tokio::test]
+async fn a_code_is_taken_back_again_until_nothing_of_it_is_left() {
+    let taken = |servers: usize| {
+        Ok(CodeWithdrawal {
+            outcome: Withdrawal::Gone,
+            failures: vec![
+                PairingRevokeFailure {
+                    name: "build box".into(),
+                    failure: "Offline".into(),
+                };
+                servers
+            ],
+        })
+    };
+    let answers = Mutex::new(vec![taken(0), taken(0), taken(1), Err("No answer".into())]);
+    take_back_until_done(Duration::ZERO, Duration::ZERO, || {
+        let answer = answers.lock().unwrap().pop().unwrap();
+        async { answer }
+    })
+    .await;
+    assert_eq!(answers.lock().unwrap().len(), 1, "done after the third");
+}
+
+#[tokio::test]
+async fn a_list_that_cannot_be_read_does_not_hold_up_a_code() {
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Err(BackendHubError::NotHosted))
+        .then("phone_hub.status", Ok(drawing_codes()))
+        .then("phone_hub.draw_code", Ok(drawn()));
+    let made = offer(&hub(&script), &Invites::new(&script), one_time()).await;
+    assert!(made.is_ok());
 }
 
 #[tokio::test]
@@ -254,9 +590,10 @@ async fn revoking_removes_the_server_keys_before_the_hub_token() {
             failures: Vec::new()
         }
     );
+    // And its invite, which may still wait, once nothing names its device.
     assert_eq!(
         *invites.asked.lock().unwrap(),
-        ["revoke phone-1 forget=false"]
+        ["revoke phone-1 forget=false", "take_back phone-1"]
     );
     assert_eq!(script.operations(), ["phone_hub.revoke"]);
 }
@@ -318,10 +655,24 @@ async fn an_alert_goes_to_the_backends_hub_as_raised() {
 }
 
 /// Two hubs and the SSH side, each writing what it was asked into one log.
-#[derive(Default)]
 struct Recorded {
     log: Mutex<Vec<String>>,
     failing: bool,
+    /// What `withdraw_code` answers.
+    withdrawal: Mutex<&'static str>,
+    /// The servers `take_back` does not reach.
+    unreachable: Vec<PairingRevokeFailure>,
+}
+
+impl Default for Recorded {
+    fn default() -> Self {
+        Self {
+            log: Mutex::default(),
+            failing: false,
+            withdrawal: Mutex::new("withdrawn"),
+            unreachable: Vec::new(),
+        }
+    }
 }
 
 impl Recorded {
@@ -365,19 +716,27 @@ impl PhoneHost for Named<'_> {
         self.log.note(format!("{} dial_relay", self.name))
     }
 
-    async fn register(&self, label: String) -> Result<Registration, String> {
+    async fn register(&self, _label: String) -> Result<Granted, String> {
         self.log.note(format!("{} register", self.name))?;
-        Ok(Registration {
-            device: DeviceToken {
-                device_id: "phone-1".into(),
-                label,
-                token: "B".repeat(43),
-                push: None,
-                registered: false,
-            },
+        Ok(Granted {
+            device_id: "phone-1".into(),
+            grant: OfferGrant::Token("B".repeat(43)),
+            redeemable_for: None,
             fingerprint: format!("SHA256:{}", "C".repeat(43)),
             box_label: "Studio".into(),
         })
+    }
+
+    async fn draw_code(&self, _label: String) -> Result<Option<Granted>, String> {
+        self.log.note(format!("{} draw_code", self.name))?;
+        Ok(None)
+    }
+
+    async fn withdraw_code(&self, device_id: &str) -> Result<Withdrawal, String> {
+        self.log
+            .note(format!("{} withdraw_code {device_id}", self.name))?;
+        let answer = *self.log.withdrawal.lock().unwrap();
+        Ok(serde_json::from_value(json!(answer)).unwrap())
     }
 
     async fn revoke(&self, device_id: &str) -> Result<bool, String> {
@@ -408,6 +767,24 @@ impl SshInvites for &Recorded {
     ) -> Result<Vec<PairingRevokeFailure>, String> {
         self.note(format!("ssh revoke {device_id}"))?;
         Ok(Vec::new())
+    }
+
+    async fn take_back(
+        &self,
+        device_id: &str,
+        forget_unreachable: bool,
+    ) -> Result<Vec<PairingRevokeFailure>, String> {
+        let forget = if forget_unreachable { " forget" } else { "" };
+        self.note(format!("ssh take_back {device_id}{forget}"))?;
+        Ok(self.unreachable.clone())
+    }
+
+    fn open_code(&self, device_id: &str) -> Result<(), String> {
+        self.note(format!("ssh open {device_id}"))
+    }
+
+    fn close_code(&self, device_id: &str) -> Result<(), String> {
+        self.note(format!("ssh close {device_id}"))
     }
 }
 
@@ -494,6 +871,7 @@ async fn pairing_and_revoking_reach_the_routes_hub_and_the_servers() {
             "ssh start phone-1",
             "ssh revoke phone-1",
             "in_app revoke phone-1",
+            "ssh take_back phone-1",
         ]
     );
 }

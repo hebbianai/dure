@@ -4,7 +4,10 @@ import { en } from "@/locales/en";
 import {
 	HUB_NOTICES,
 	MOBILE_INSTALL_URL,
+	codeEnded,
 	mobilePageBody,
+	pairingCodeSettled,
+	pairingCodeState,
 	preferredPairingAddress,
 	splitAroundPlaceholder,
 } from "./mobilePairing";
@@ -53,6 +56,66 @@ describe("splitAroundPlaceholder", () => {
 			before: "Send it to your phone.",
 			after: "",
 		});
+	});
+});
+
+describe("pairingCodeState", () => {
+	const code = { deviceId: "phone-1", endsAt: { wallMs: 1000, monoMs: 50 } };
+	const device = (connected: boolean) => ({
+		device_id: "phone-1",
+		label: "Pixel 11",
+		redeemed: { at_ms: 900, connected },
+	});
+	const other = { ...device(true), device_id: "phone-2" };
+
+	it("is open until a phone redeems it or its time is up", () => {
+		expect(pairingCodeState(code, [other], false)).toEqual({ kind: "open" });
+		expect(pairingCodeState(code, [other], true)).toEqual({ kind: "expired" });
+	});
+
+	it("says who redeemed it, also after its time, and whether that phone connected", () => {
+		for (const ended of [false, true]) {
+			expect(pairingCodeState(code, [other, device(false)], ended)).toEqual({
+				kind: "used",
+				device: device(false),
+			});
+			expect(pairingCodeState(code, [device(true)], ended)).toEqual({
+				kind: "paired",
+				device: device(true),
+			});
+		}
+	});
+
+	/** An older build rewrote the list without the redemption. */
+	it("takes a device without a redemption record for paired", () => {
+		const rewritten = { device_id: "phone-1", label: "Pixel 11" };
+		expect(pairingCodeState(code, [rewritten], false)).toEqual({
+			kind: "paired",
+			device: rewritten,
+		});
+	});
+
+	/** Its device is on the list before any phone has the code. */
+	it("learns nothing from the list about a code that is not one-time", () => {
+		const listed = { device_id: "phone-1", label: "My phone" };
+		expect(pairingCodeState({ deviceId: "phone-1" }, [listed], true)).toEqual({ kind: "open" });
+	});
+
+	/** A clock set back, or a computer that slept, never keeps a code alive. */
+	it("ends a code on whichever clock gets there first", () => {
+		expect(codeEnded(code, { wallMs: 999, monoMs: 49 })).toBe(false);
+		expect(codeEnded(code, { wallMs: 1000, monoMs: 0 })).toBe(true);
+		expect(codeEnded(code, { wallMs: 0, monoMs: 50 })).toBe(true);
+		expect(codeEnded({ deviceId: "phone-1" }, { wallMs: 9e12, monoMs: 9e12 })).toBe(false);
+	});
+
+	it("stops looking once nothing can change, or the phone stayed quiet", () => {
+		const used = { kind: "used" as const, device: device(false) };
+		expect(pairingCodeSettled({ kind: "open" }, 9e12)).toBe(false);
+		expect(pairingCodeSettled({ kind: "expired" }, 0)).toBe(true);
+		expect(pairingCodeSettled({ kind: "paired", device: device(true) }, 0)).toBe(true);
+		expect(pairingCodeSettled(used, 900 + 10 * 60_000)).toBe(false);
+		expect(pairingCodeSettled(used, 901 + 10 * 60_000)).toBe(true);
 	});
 });
 

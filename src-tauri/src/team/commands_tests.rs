@@ -524,27 +524,28 @@ fn a_window_a_page_names_like_a_full_window_is_not_a_caller() {
 
 #[test]
 fn only_the_apps_own_page_is_a_caller() {
+    let server = "http://127.0.0.1:23456".parse().unwrap();
     for url in [
         "tauri://localhost/",
         "http://tauri.localhost/",
         "https://tauri.localhost/x",
     ] {
-        assert!(local_page(&url.parse().unwrap()), "{url}");
+        assert!(local_page(&url.parse().unwrap(), None), "{url}");
     }
     for url in [
         "https://example.com/",
         "http://localhost:8080/",
+        "http://127.0.0.1:1420/",
         "tauri://elsewhere/",
         "file:///etc/passwd",
         "http://tauri.localhost.example.com/",
     ] {
-        assert!(!local_page(&url.parse().unwrap()), "{url}");
+        assert!(!local_page(&url.parse().unwrap(), Some(&server)), "{url}");
     }
     // The development server, in a development build only.
-    assert_eq!(
-        local_page(&"http://localhost:1420/".parse().unwrap()),
-        cfg!(debug_assertions)
-    );
+    let page = "http://127.0.0.1:23456/index.html".parse().unwrap();
+    assert!(local_page(&page, Some(&server)));
+    assert!(!local_page(&page, None));
 }
 
 fn device(organization: &Organization, host: &TestHost) -> Device {
