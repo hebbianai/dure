@@ -163,6 +163,33 @@ describe("provider conversation discovery", () => {
 		]);
 	});
 
+	it("reads only the source asked for and names the ones it could not read", async () => {
+		const hosts = [host("build", "auto"), host("asleep", "auto")];
+		mocks.listLocal.mockResolvedValue([record("here", 1)]);
+		mocks.listRemote.mockImplementation((hostId: string) =>
+			hostId === "asleep"
+				? Promise.reject(new Error("connection timed out"))
+				: Promise.resolve([record("there", 2, hostId)]),
+		);
+		const unread: string[] = [];
+		const list = async (sourceKey?: string) =>
+			(
+				await listProviderConversations(hosts, sourceKey, (key) =>
+					unread.push(key),
+				)
+			).map((conversation) => conversation.id);
+
+		expect(await list("ssh:build")).toEqual(["there"]);
+		expect(mocks.listLocal).not.toHaveBeenCalled();
+		expect(mocks.listRemote).toHaveBeenCalledTimes(1);
+		expect(await list("local")).toEqual(["here"]);
+		expect(await list("ssh:gone")).toEqual([]);
+		expect(unread).toEqual([]);
+		expect(await list("ssh:asleep")).toEqual([]);
+		expect(await list()).toEqual(["there", "here"]);
+		expect(unread).toEqual(["ssh:asleep", "ssh:asleep"]);
+	});
+
 	it("bounds automatic remote discovery to eight eligible hosts", async () => {
 		mocks.listLocal.mockResolvedValue([]);
 		mocks.listRemote.mockResolvedValue([]);

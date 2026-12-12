@@ -1,4 +1,5 @@
 import type { ProviderConversationDetailsTarget } from "@/lib/agents/providerConversationDiscovery";
+import type { ConversationSource } from "@/lib/agents/providerConversationSources";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import type { Agent, Project } from "@/types";
 
@@ -19,7 +20,20 @@ export function providerConversationTargetKey(
 	]);
 }
 
-/** Resolve transcript location from durable location facts, never runtime kind. */
+/** Where an agent's provider keeps its conversations, from durable location
+ * facts, never runtime kind. */
+export function providerConversationLocation(
+	agent: Pick<Agent, "runtimeBinding">,
+	project: ProviderConversationProjectLocation | undefined,
+): ConversationSource | undefined {
+	const source = agent.runtimeBinding?.source ?? project?.kind;
+	if (source === "local") return { executionLocation: "local" };
+	if (source !== "ssh") return undefined;
+	const hostId = agent.runtimeBinding?.hostId ?? project?.sshHostId;
+	return hostId ? { executionLocation: "ssh", hostId } : undefined;
+}
+
+/** The exact conversation an agent is on, and where it is kept. */
 export function providerConversationTargetForAgent(
 	agent: Agent,
 	project: ProviderConversationProjectLocation | undefined,
@@ -27,22 +41,6 @@ export function providerConversationTargetForAgent(
 	const conversationId = managedConversationId(agent);
 	if (!conversationId) return undefined;
 
-	const source = agent.runtimeBinding?.source ?? project?.kind;
-	if (source === "local") {
-		return {
-			provider: agent.provider,
-			conversationId,
-			executionLocation: "local",
-		};
-	}
-	if (source !== "ssh") return undefined;
-
-	const hostId = agent.runtimeBinding?.hostId ?? project?.sshHostId;
-	if (!hostId) return undefined;
-	return {
-		provider: agent.provider,
-		conversationId,
-		executionLocation: "ssh",
-		hostId,
-	};
+	const location = providerConversationLocation(agent, project);
+	return location && { provider: agent.provider, conversationId, ...location };
 }

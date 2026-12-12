@@ -1,5 +1,10 @@
+import {
+	listedConversationSourceKeys,
+	providerConversationSourceKey,
+} from "@/lib/agents/providerConversationSources";
+import { providerConversationLocation } from "@/lib/agents/providerConversationTarget";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
-import type { SshHostConfig } from "@/types";
+import type { Agent, Project, SshHostConfig } from "@/types";
 
 /** Quiet time after the last observed event before one refresh runs. */
 const RECENT_SESSION_HISTORY_LIVE_DEBOUNCE_MS = 1_500;
@@ -7,6 +12,11 @@ const RECENT_SESSION_HISTORY_LIVE_DEBOUNCE_MS = 1_500;
 export interface RecentSessionHistoryLiveState {
 	readonly sessionActivity: Record<string, { text: string; at?: number }>;
 	readonly sessionAgentRuntimeState: Record<string, HmuxAgentRuntimeState>;
+	readonly agents: readonly Pick<
+		Agent,
+		"sessionId" | "projectId" | "runtimeBinding"
+	>[];
+	readonly projects: readonly Pick<Project, "id" | "kind" | "sshHostId">[];
 	readonly sshHosts: readonly SshHostConfig[];
 }
 
@@ -20,16 +30,17 @@ interface RecentSessionHistoryLiveStore {
  * prompt and renames it once a summary exists; Claude rewrites its summary).
  * Both are already projected into the store, so the history snapshot the
  * unopened rows read is refreshed from those transitions instead of on a
- * timer. Returns true when the transition warrants a refresh. */
-export function recentSessionHistoryTitleTransition(
+ * timer. Returns the sessions such a transition happened in. */
+export function recentSessionHistoryTitleTransitions(
 	previous: RecentSessionHistoryLiveState,
 	next: RecentSessionHistoryLiveState,
-): boolean {
+): string[] {
+	const sessions = new Set<string>();
 	if (previous.sessionActivity !== next.sessionActivity) {
 		for (const [sessionId, entry] of Object.entries(next.sessionActivity)) {
 			const before = previous.sessionActivity[sessionId];
 			if (!before || before.text !== entry.text || before.at !== entry.at) {
-				return true;
+				sessions.add(sessionId);
 			}
 		}
 	}
@@ -39,22 +50,42 @@ export function recentSessionHistoryTitleTransition(
 		)) {
 			const before = previous.sessionAgentRuntimeState[sessionId];
 			if (!before) continue;
-			if (before.activity === "working" && state.activity === "waiting") {
-				return true;
-			}
 			if (
-				state.turnCompletedCount !== undefined &&
-				before.turnCompletedCount !== state.turnCompletedCount
+				(before.activity === "working" && state.activity === "waiting") ||
+				(state.turnCompletedCount !== undefined &&
+					before.turnCompletedCount !== state.turnCompletedCount)
 			) {
-				return true;
+				sessions.add(sessionId);
 			}
 		}
 	}
-	return false;
+	return [...sessions];
 }
 
-/** Subscribe the shared history resource to title-changing transitions. One
- * subscription per app; the returned function stops it. */
+/** The sources that can hold a session's conversation: its agent's place, or
+ * all of them when the session is no agent with a known place, such as a shell
+ * in which somebody started a CLI. */
+function conversationSourceKeys(
+	state: RecentSessionHistoryLiveState,
+	sessionId: string,
+): string[] {
+	const agent = state.agents.find(
+		(candidate) => candidate.sessionId === sessionId,
+	);
+	const location =
+		agent &&
+		providerConversationLocation(
+			agent,
+			state.projects.find((project) => project.id === agent.projectId),
+		);
+	return location
+		? [providerConversationSourceKey(location)]
+		: listedConversationSourceKeys(state.sshHosts);
+}
+
+/** Subscribe the shared history resource to title-changing transitions. Only
+ * the source a transition happened in is listed again. One subscription per
+ * app; the returned function stops it. */
 export function startRecentSessionHistoryLiveRefresh({
 	store,
 	refresh,
@@ -63,7 +94,10 @@ export function startRecentSessionHistoryLiveRefresh({
 	clearTimeout: cancel = globalThis.clearTimeout.bind(globalThis),
 }: {
 	store: RecentSessionHistoryLiveStore;
-	refresh: (hosts: readonly SshHostConfig[]) => Promise<void>;
+	refresh: (
+		hosts: readonly SshHostConfig[],
+		sourceKeys: ReadonlySet<string>,
+	) => Promise<void>;
 	debounceMs?: number;
 	setTimeout?: (
 		callback: () => void,
@@ -73,18 +107,24 @@ export function startRecentSessionHistoryLiveRefresh({
 }): () => void {
 	let previous = store.getState();
 	let pending: ReturnType<typeof setTimeout> | null = null;
+	const changed = new Set<string>();
 	const unsubscribe = store.subscribe(() => {
 		const next = store.getState();
-		const transition = recentSessionHistoryTitleTransition(previous, next);
+		const sessions = recentSessionHistoryTitleTransitions(previous, next);
 		previous = next;
-		if (!transition) return;
+		if (sessions.length === 0) return;
+		for (const sessionId of sessions) {
+			for (const sourceKey of conversationSourceKeys(next, sessionId)) {
+				changed.add(sourceKey);
+			}
+		}
 		if (pending !== null) cancel(pending);
 		pending = schedule(() => {
 			pending = null;
-			void refresh(store.getState().sshHosts).catch(() => {
-				// The resource records its own load error; a failed refresh keeps
-				// the previous snapshot on screen.
-			});
+			const sourceKeys = new Set(changed);
+			changed.clear();
+			// The resource records its own load error and keeps what it knew.
+			void refresh(store.getState().sshHosts, sourceKeys).catch(() => {});
 		}, debounceMs);
 	});
 	return () => {
