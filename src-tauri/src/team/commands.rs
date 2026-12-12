@@ -914,6 +914,17 @@ impl TeamState {
         Ok((token, shared))
     }
 
+    /// This computer's hub hosts `organizations` again: a watch of one that
+    /// waits to try its lost connection again tries now.
+    fn hosted_again(&self, organizations: &[String]) {
+        let watches = lock(&self.watches);
+        for organization in organizations {
+            if let Some(shared) = watches.get(organization) {
+                shared.stop.nudge();
+            }
+        }
+    }
+
     /// A watch ended: it is let go, unless a newer one took its place.
     fn ended(&self, organization: &str, shared: &Arc<Shared>) {
         let mut watches = lock(&self.watches);
@@ -1491,6 +1502,12 @@ fn native_confirmed(answer: &rfd::MessageDialogResult, asked: &presence::NativeC
 /// whose fingerprint is `hub` (`Joined::founded_at`), when that is known.
 fn founded_at(joined: &super::record::Joined, hub: Option<&str>) -> bool {
     hub.is_some_and(|hub| joined.founded_at(hub))
+}
+
+/// This computer's hub hosts `organizations` again: their watches need not
+/// wait out a connection they lost with it.
+pub(crate) fn hosted_again_here<R: Runtime>(app: &AppHandle<R>, organizations: &[String]) {
+    app.state::<TeamState>().hosted_again(organizations);
 }
 
 /// The organizations this device founded at the hub whose fingerprint is

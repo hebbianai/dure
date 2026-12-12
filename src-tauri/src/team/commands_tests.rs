@@ -8,6 +8,7 @@ use super::super::record::RecordError;
 use super::super::test_host::{
     client, opens, page, refused, revoked, Organization, TestHost, OWNER, THEO,
 };
+use super::super::watch::Waited;
 use super::*;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -389,6 +390,27 @@ fn a_page_that_loads_again_or_closes_ends_only_what_it_alone_wanted() {
 
     state.stop_all();
     assert!(newer.stop.stopped() && cove.stop.stopped());
+}
+
+/// This computer's hub hosts again: the watches of what it hosts try at once,
+/// and one of an organization hosted elsewhere waits on.
+#[test]
+fn only_what_this_computer_hosts_is_tried_again_at_once() {
+    let (_home, state) = state();
+    let told = Arc::default();
+    let watch = |organization: &str| {
+        state
+            .subscribe(&org(organization), "main", channel(&told, true), now())
+            .unwrap()
+            .1
+            .unwrap()
+    };
+    let (harbor, cove) = (watch("org-harbor"), watch("org-cove"));
+    // One hosted here that no window watches is nothing to try.
+    state.hosted_again(&["org-harbor".to_owned(), "org-bay".to_owned()]);
+    let waits = |shared: &Shared, long| shared.stop.wait(Duration::from_millis(long), true);
+    assert_eq!(waits(&harbor, 60_000), Waited::Nudged);
+    assert_eq!(waits(&cove, 1), Waited::Over);
 }
 
 #[test]
