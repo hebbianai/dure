@@ -1,6 +1,6 @@
 //! A socket that can be waited on for a while and then used on.
 
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
 use std::net::TcpStream;
 
 /// What Winsock says now and then, instead of that the wait ran out, when bytes
@@ -26,6 +26,11 @@ impl Read for Socket {
 impl Write for Socket {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.0.write(buffer)
+    }
+
+    /// rustls hands over all it has to send at once, and it goes as one.
+    fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> io::Result<usize> {
+        self.0.write_vectored(buffers)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -77,7 +82,8 @@ mod tests {
     }
 
     /// Winsock gives this answer about once in a hundred thousand waits, so it
-    /// is made here. Elsewhere the number means something else.
+    /// is made here. No other system says this of a wait, so there the error
+    /// stays as it is.
     #[test]
     fn winsocks_other_answer_to_a_wait_that_ran_out_is_a_timeout() {
         let pending = wait_error(io::Error::from_raw_os_error(WINSOCK_STILL_PENDING));
