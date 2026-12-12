@@ -19,7 +19,7 @@ use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
@@ -210,6 +210,67 @@ pub fn trusted_fingerprints(known_host: &KnownHost) -> Result<Vec<String>, Untru
 /// none.
 pub fn trusted_keys(known_host: &KnownHost) -> Result<Vec<HostKey>, Untrusted> {
     accepted_keys(known_host).map(|keys| keys.into_iter().collect())
+}
+
+/// Where keys for a Host are filed in one known_hosts file: the name they
+/// were found under there, and their lines.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Filed {
+    pub file: PathBuf,
+    pub name: String,
+    pub lines: Vec<usize>,
+    /// One of the files the machine's administrator keeps.
+    pub global: bool,
+}
+
+/// Where the keys for `known_host` are filed, as `ssh-keygen -F` says: under
+/// its name, or, where nothing is filed under the name with its port, under
+/// the bare host name. Lines of a certificate authority or a revoked key are
+/// not among them.
+pub fn filed_at(known_host: &KnownHost) -> Result<Vec<Filed>, Untrusted> {
+    let filed = filed_under(&known_host.entry, known_host)?;
+    match &known_host.entry_without_port {
+        Some(bare) if filed.is_empty() => filed_under(bare, known_host),
+        _ => Ok(filed),
+    }
+}
+
+fn filed_under(name: &str, known_host: &KnownHost) -> Result<Vec<Filed>, Untrusted> {
+    let files = known_host
+        .user_files
+        .iter()
+        .map(|file| (file, false))
+        .chain(known_host.global_files.iter().map(|file| (file, true)));
+    let mut filed = Vec::new();
+    for (file, global) in files {
+        if !file.is_file() {
+            continue;
+        }
+        let mut search = Command::new("ssh-keygen");
+        search.args(["-F", name, "-f"]).arg(file);
+        let found = keygen(search).map_err(Untrusted::Unreadable)?;
+        // `# Host <name> found: line <n>`, then `CA` or `REVOKED` for those.
+        let lines = found
+            .stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("# Host "))
+            .filter_map(|line| line.rsplit_once(" found: line ").map(|(_, rest)| rest))
+            .filter_map(|rest| {
+                let mut words = rest.split_whitespace();
+                let line = words.next()?.parse().ok()?;
+                words.next().is_none().then_some(line)
+            })
+            .collect::<Vec<usize>>();
+        if !lines.is_empty() {
+            filed.push(Filed {
+                file: file.clone(),
+                name: name.to_owned(),
+                lines,
+                global,
+            });
+        }
+    }
+    Ok(filed)
 }
 
 impl Entries {

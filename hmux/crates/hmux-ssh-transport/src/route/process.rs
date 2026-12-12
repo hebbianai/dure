@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+/// How long standard error may still arrive once a command has exited.
+const STDERR_GRACE: Duration = Duration::from_millis(200);
 /// Upper bound on `ssh -G` output, which is a few kilobytes.
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -81,7 +83,7 @@ pub(super) fn run_within(
             .take()
             .and_then(|pipe| read_whole(pipe, &stderr, max_output, &Arc::default())),
     );
-    let (Some(output_reader), Some(_)) = readers else {
+    let (Some(output_reader), Some(error_reader)) = readers else {
         end(&mut child);
         return Err("its output could not be read".into());
     };
@@ -107,6 +109,12 @@ pub(super) fn run_within(
     }
     if !output_reader.is_finished() {
         return Err(format!("its output was still open after {limit:?}"));
+    }
+    // A moment for the reason a command failed with, unless something it
+    // started holds standard error open.
+    let stderr_deadline = (Instant::now() + STDERR_GRACE).min(deadline);
+    while !error_reader.is_finished() && Instant::now() < stderr_deadline {
+        thread::sleep(POLL_INTERVAL);
     }
     if unread.load(Ordering::Relaxed) {
         return Err(format!(

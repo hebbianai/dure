@@ -7,6 +7,7 @@
 //! stores is one Dure finds.
 
 use super::resolve::Resolution;
+use super::trusted::Filed;
 use crate::session::{SshEndpoint, openssh_host_key_algorithms};
 use std::path::{Path, PathBuf};
 
@@ -162,6 +163,13 @@ impl ConnectCommand {
         self
     }
 
+    /// The same command letting `ssh` add the server's other host keys once it
+    /// has logged in, checking the server by the key it knows.
+    #[must_use]
+    pub fn adding_host_keys(self) -> Self {
+        self.with_option("UpdateHostKeys=yes".into())
+    }
+
     /// The same command for a Host whose certificate is trusted: the server
     /// shows its own key instead, which is what known_hosts can keep.
     #[must_use]
@@ -194,6 +202,178 @@ impl ConnectCommand {
         }
         command
     }
+}
+
+/// What a person does about a server that showed a host key other than the
+/// ones on file for it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OtherHostKey {
+    /// No key of the type it showed is on file: the server has more key types
+    /// than known_hosts holds. `ssh` adds them only after checking the server
+    /// by the key it knows, so this is also the safe guess where the type
+    /// shown is not known.
+    AnotherType {
+        name: String,
+        /// The type shown, as `ED25519`, `ECDSA` or `RSA`, where it is known.
+        shown: Option<String>,
+        /// The types on file, named the same way.
+        known: Vec<String>,
+        /// The command that logs in and adds the others.
+        connect: String,
+    },
+    /// A key of that type is on file, and another: it was changed, or this
+    /// is another machine.
+    Changed {
+        name: String,
+        /// Where the old key is on file.
+        on_file: Vec<OnFile>,
+        /// The command that shows the new key to accept.
+        connect: String,
+    },
+}
+
+/// Where an old key is on file, and how to remove it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OnFile {
+    pub file: String,
+    pub lines: Vec<usize>,
+    /// The command that removes it, or `None` for a file the machine's
+    /// administrator keeps.
+    pub forget: Option<String>,
+}
+
+impl OtherHostKey {
+    /// The case of a server known as `known_host` that showed a key of
+    /// `shown_type` (as `ssh-ed25519`), with keys of `known_types` on file
+    /// where `filed` says ([`super::filed_at`]).
+    #[must_use]
+    pub fn of(
+        known_host: &KnownHost,
+        shown_type: Option<&str>,
+        known_types: &[String],
+        filed: &[Filed],
+    ) -> Self {
+        let name = known_host.entry.clone();
+        if shown_type.is_some_and(|shown| known_types.iter().any(|known| known == shown)) {
+            let on_file = filed
+                .iter()
+                .map(|filed| OnFile {
+                    file: filed.file.display().to_string(),
+                    lines: filed.lines.clone(),
+                    forget: (!filed.global).then(|| forget_command(&filed.name, &filed.file)),
+                })
+                .collect();
+            return Self::Changed {
+                name,
+                on_file,
+                connect: known_host.connect.to_string(),
+            };
+        }
+        let mut known = known_types
+            .iter()
+            .map(|known| key_type_name(known))
+            .collect::<Vec<_>>();
+        known.dedup();
+        Self::AnotherType {
+            name,
+            shown: shown_type.map(key_type_name),
+            known,
+            connect: known_host.connect.clone().adding_host_keys().to_string(),
+        }
+    }
+
+    /// What to do, in English.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        match self {
+            Self::AnotherType {
+                name,
+                shown,
+                known,
+                connect,
+            } => {
+                let shown = shown
+                    .as_ref()
+                    .map_or_else(|| "another".to_owned(), |shown| format!("an {shown}"));
+                let on_file = match known.as_slice() {
+                    [one] => format!("its {one} key is"),
+                    many => format!("its {} keys are", many.join(" and ")),
+                };
+                format!(
+                    "{name} showed {shown} host key, but only {on_file} on file. Connect once \
+                     with `{connect}` and log in fully. ssh checks the server by the key it knows \
+                     and adds the others. Then try again. If ssh says the key has changed, ask \
+                     whoever runs the server first."
+                )
+            }
+            Self::Changed {
+                name,
+                on_file,
+                connect,
+            } => {
+                let removal = on_file
+                    .iter()
+                    .map(|on_file| {
+                        let lines = lines_text(&on_file.lines);
+                        let file = &on_file.file;
+                        match &on_file.forget {
+                            Some(forget) => format!(" ({file}, {lines}) with `{forget}`"),
+                            None => format!(
+                                " ({file}, {lines}), which whoever manages this computer has to \
+                                 change"
+                            ),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" and");
+                format!(
+                    "{name} showed a different host key than the one on file. Ask whoever runs \
+                     the server whether it was changed. Only if they confirm it, remove the old \
+                     key{removal}, then connect once with `{connect}`, and check and accept the \
+                     new key."
+                )
+            }
+        }
+    }
+}
+
+/// `line 3`, `lines 3 and 7`, `lines 3, 5 and 7`.
+fn lines_text(lines: &[usize]) -> String {
+    match lines {
+        [one] => format!("line {one}"),
+        [rest @ .., last] => {
+            let rest = rest.iter().map(ToString::to_string).collect::<Vec<_>>();
+            format!("lines {} and {last}", rest.join(", "))
+        }
+        [] => "no line".to_owned(),
+    }
+}
+
+/// The command that removes the keys filed under `name` from `file`.
+fn forget_command(name: &str, file: &Path) -> String {
+    forget_command_in(Shell::HERE, name, file)
+}
+
+fn forget_command_in(shell: Shell, name: &str, file: &Path) -> String {
+    format!(
+        "ssh-keygen -R {} -f {}",
+        shell.word(name),
+        shell.word(&file.display().to_string())
+    )
+}
+
+/// A key type as `ssh` names it to a person: `ED25519`, `ECDSA`, `RSA`.
+fn key_type_name(key_type: &str) -> String {
+    let name = match key_type {
+        "ssh-ed25519" => "ED25519",
+        "ssh-rsa" => "RSA",
+        "ssh-dss" => "DSA",
+        other if other.starts_with("ecdsa-sha2-") => "ECDSA",
+        other if other.starts_with("sk-ssh-ed25519") => "ED25519-SK",
+        other if other.starts_with("sk-ecdsa-sha2-") => "ECDSA-SK",
+        other => other,
+    };
+    name.to_owned()
 }
 
 /// The shells a person pastes the command into.
@@ -281,6 +461,79 @@ mod tests {
         );
         let plain = ConnectCommand::to_alias("db.corp");
         assert_eq!(plain.in_shell(Shell::Windows), plain.in_shell(Shell::Posix));
+    }
+
+    #[test]
+    fn the_command_that_forgets_a_hosts_keys_names_its_file() {
+        assert_eq!(
+            forget_command_in(
+                Shell::Posix,
+                "[db.example]:2222",
+                Path::new("/home/me/.ssh/known_hosts")
+            ),
+            "ssh-keygen -R '[db.example]:2222' -f /home/me/.ssh/known_hosts"
+        );
+        assert_eq!(lines_text(&[3]), "line 3");
+        assert_eq!(lines_text(&[3, 5, 7]), "lines 3, 5 and 7");
+    }
+
+    #[test]
+    fn another_key_type_is_told_from_a_changed_key() {
+        let known_host = KnownHost {
+            entry: "db.corp".into(),
+            entry_without_port: None,
+            user_files: vec!["/home/me/.ssh/known_hosts".into()],
+            global_files: Vec::new(),
+            revoked_keys: None,
+            known_hosts_command: false,
+            connect: ConnectCommand::to_alias("db"),
+        };
+        let rsa = ["ssh-rsa".to_string()];
+        let another = OtherHostKey::of(&known_host, Some("ssh-ed25519"), &rsa, &[]);
+        assert!(
+            matches!(&another, OtherHostKey::AnotherType { shown: Some(shown), known, connect, .. }
+                if shown == "ED25519" && known == &["RSA"] && connect.contains("-o UpdateHostKeys=yes -- db")),
+            "{another:?}"
+        );
+        assert!(
+            another.sentence().starts_with(
+                "db.corp showed an ED25519 host key, but only its RSA key is on file."
+            ),
+            "{}",
+            another.sentence()
+        );
+        let unread = OtherHostKey::of(&known_host, None, &rsa, &[]);
+        assert!(
+            unread
+                .sentence()
+                .starts_with("db.corp showed another host key")
+        );
+
+        let filed = [
+            Filed {
+                file: "/home/me/.ssh/known_hosts".into(),
+                name: "db.corp".into(),
+                lines: vec![3],
+                global: false,
+            },
+            Filed {
+                file: "/etc/ssh/ssh_known_hosts".into(),
+                name: "db.corp".into(),
+                lines: vec![1, 9],
+                global: true,
+            },
+        ];
+        let changed = OtherHostKey::of(&known_host, Some("ssh-rsa"), &rsa, &filed);
+        let OtherHostKey::Changed { on_file, .. } = &changed else {
+            panic!("{changed:?}");
+        };
+        assert_eq!(on_file.len(), 2);
+        assert!(on_file[1].forget.is_none());
+        let sentence = changed.sentence();
+        assert!(
+            sentence.contains("remove the old key (/home/me/.ssh/known_hosts, line 3) with `ssh-keygen -R db.corp -f /home/me/.ssh/known_hosts` and (/etc/ssh/ssh_known_hosts, lines 1 and 9), which whoever manages this computer has to change, then connect once with `ssh "),
+            "{sentence}"
+        );
     }
 
     #[test]

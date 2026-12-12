@@ -253,6 +253,11 @@ impl SshdLab {
     }
 
     fn start_with_first_port(first_port: Option<u16>) -> Self {
+        Self::start_with_extra(first_port, "")
+    }
+
+    /// [`Self::start`] with `extra` lines in its sshd_config.
+    fn start_with_extra(first_port: Option<u16>, extra: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path();
         // sshd refuses a world-readable key directory even with StrictModes off
@@ -281,7 +286,7 @@ impl SshdLab {
                  StrictModes no\n\
                  PrintMotd no\n\
                  PermitUserEnvironment yes\n\
-                 LogLevel VERBOSE\n",
+                 LogLevel VERBOSE\n{extra}",
                 host_key = path.join("host_key").display(),
                 authorized_keys = path.join("authorized_keys").display(),
             ),
@@ -1364,7 +1369,12 @@ impl AliasLaptop {
 
     /// Trusts `lab`'s host key under `name`, as accepting it would.
     fn trust(&self, name: &str, lab: &SshdLab) {
-        let key = std::fs::read_to_string(lab.path("host_key.pub")).unwrap();
+        self.trust_key(name, &lab.path("host_key.pub"));
+    }
+
+    /// Trusts the public key in `file` under `name`.
+    fn trust_key(&self, name: &str, file: &Path) {
+        let key = std::fs::read_to_string(file).unwrap();
         let mut known_hosts = std::fs::read_to_string(&self.known_hosts).unwrap();
         known_hosts.push_str(&format!("{name} {}\n", key.trim()));
         std::fs::write(&self.known_hosts, known_hosts).unwrap();
@@ -1455,6 +1465,287 @@ impl AliasLaptop {
     fn registry(&self) -> serde_json::Value {
         serde_json::from_slice(&std::fs::read(&self.devices).unwrap()).unwrap()
     }
+
+    /// `command` as a person runs it from a refusal, with this laptop's `ssh`.
+    fn as_run_here(&self, command: &str) -> String {
+        command.strip_prefix("ssh ").map_or_else(
+            || command.to_owned(),
+            |rest| format!("{} {rest}", shell_word(&self.ssh_wrapper)),
+        )
+    }
+
+    /// Runs `command` from a refusal to its end, with no terminal and `input`
+    /// on its standard input, and returns what it wrote.
+    fn run_as_told(&self, command: &str, input: &str) -> String {
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(self.as_run_here(command))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let deadline = Instant::now() + FRAME_TIMEOUT;
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("`{command}` did not finish");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let output = child.wait_with_output().unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    }
+
+    /// Runs `command` from a refusal in a terminal and answers `yes` once it
+    /// asks about the key, until known_hosts has changed.
+    fn accept_as_told(&self, command: &str) -> String {
+        let before = std::fs::read_to_string(&self.known_hosts).unwrap();
+        let mut terminal = Terminal::run(&self.as_run_here(command));
+        let shown = terminal.wait_for("(yes/no");
+        terminal.type_line("yes");
+        let deadline = Instant::now() + FRAME_TIMEOUT;
+        while std::fs::read_to_string(&self.known_hosts).unwrap() == before {
+            assert!(
+                Instant::now() < deadline,
+                "no key was accepted: {}",
+                terminal.shown()
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        shown
+    }
+}
+
+/// A command in a pseudo-terminal of its own, where `ssh` asks its questions.
+/// The child is stopped through its own handle only.
+struct Terminal {
+    child: Child,
+    input: std::fs::File,
+    shown: std::sync::Arc<Mutex<Vec<u8>>>,
+}
+
+impl Terminal {
+    fn run(command: &str) -> Self {
+        use std::os::fd::FromRawFd as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::os::unix::process::CommandExt as _;
+        // `ptsname` answers in one static buffer.
+        static NAMING: Mutex<()> = Mutex::new(());
+        let (input, name) = {
+            let _naming = NAMING.lock().unwrap();
+            // SAFETY: each call is checked, and the name is copied while the
+            // lock keeps any other `ptsname` call from rewriting it.
+            unsafe {
+                let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+                assert!(master >= 0, "{}", std::io::Error::last_os_error());
+                let input = std::fs::File::from_raw_fd(master);
+                // Children other tests start meanwhile must not hold it open.
+                assert_eq!(libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC), 0);
+                assert_eq!(libc::grantpt(master), 0);
+                assert_eq!(libc::unlockpt(master), 0);
+                let name = libc::ptsname(master);
+                assert!(!name.is_null());
+                let name = std::ffi::CStr::from_ptr(name).to_str().unwrap().to_owned();
+                (input, name)
+            }
+        };
+        let terminal = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(name)
+            .unwrap();
+        let mut child = Command::new("/bin/sh");
+        child
+            .arg("-c")
+            .arg(command)
+            .stdin(terminal.try_clone().unwrap())
+            .stdout(terminal.try_clone().unwrap())
+            .stderr(terminal);
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            child.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = child.spawn().unwrap();
+        let shown = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let mut output = input.try_clone().unwrap();
+        let sink = shown.clone();
+        thread::spawn(move || {
+            let mut buffer = [0u8; 4096];
+            // Ends when the last process on the terminal is gone.
+            while let Ok(read) = output.read(&mut buffer) {
+                if read == 0 {
+                    break;
+                }
+                sink.lock().unwrap().extend_from_slice(&buffer[..read]);
+            }
+        });
+        Self {
+            child,
+            input,
+            shown,
+        }
+    }
+
+    fn shown(&self) -> String {
+        String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned()
+    }
+
+    fn wait_for(&self, text: &str) -> String {
+        let deadline = Instant::now() + FRAME_TIMEOUT;
+        loop {
+            let shown = self.shown();
+            if shown.contains(text) {
+                return shown;
+            }
+            assert!(Instant::now() < deadline, "never shown {text:?}: {shown}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn type_line(&mut self, line: &str) {
+        self.input
+            .write_all(format!("{line}\n").as_bytes())
+            .unwrap();
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The text between `after` and the next backquote in `text`.
+fn quoted_after<'a>(text: &'a str, after: &str) -> &'a str {
+    text.split_once(after)
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .map(|(quoted, _)| quoted)
+        .unwrap_or_else(|| panic!("no `{after}` in: {text}"))
+}
+
+/// Pairs with `target`, whose RSA key only is in known_hosts while it also has
+/// an ED25519 one, then follows the refusal's advice and pairs again.
+#[test]
+fn pairing_says_how_to_add_the_key_types_known_hosts_lacks() {
+    let keys = tempfile::tempdir().unwrap();
+    let rsa = keys.path().join("host_rsa");
+    let status = Command::new("ssh-keygen")
+        .args([
+            "-q", "-t", "rsa", "-b", "2048", "-N", "", "-C", "lab-rsa", "-f",
+        ])
+        .arg(&rsa)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let jump = SshdLab::start();
+    let substitute = SshdLab::start();
+    // A server none of whose keys are on file under any name yet: `ssh`
+    // adds no key it already has under another one.
+    let target = SshdLab::start_with_extra(None, &format!("HostKey {}\n", rsa.display()));
+    target.authorize_line(&target.public_key());
+    let laptop = AliasLaptop::new(&jump, &substitute, &substitute);
+    laptop.reach_target(&target, "");
+    let known_as = format!("[127.0.0.1]:{}", target.port);
+    laptop.trust_key(&known_as, &rsa.with_extension("pub"));
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], false, "{answer}");
+    let failure = answer["hosts"][0]["failure"].as_str().unwrap();
+    assert!(
+        failure.starts_with(&format!(
+            "{known_as} showed an ED25519 host key, but only its RSA key is on file. Connect \
+             once with `ssh "
+        )),
+        "{failure}"
+    );
+    let adding = quoted_after(failure, "Connect once with `");
+    assert!(adding.contains("-o UpdateHostKeys=yes"), "{adding}");
+    // Logged in fully: the session lasts until ssh has had the other keys
+    // proved and added them.
+    let ran = laptop.run_as_told(adding, "sleep 2\n");
+    let target_key = std::fs::read_to_string(target.path("host_key.pub")).unwrap();
+    let target_blob = target_key.split_whitespace().nth(1).unwrap();
+    assert!(
+        std::fs::read_to_string(&laptop.known_hosts)
+            .unwrap()
+            .lines()
+            .any(|line| line.starts_with(&known_as) && line.contains(target_blob)),
+        "the command added the ED25519 key under {known_as}: {ran}"
+    );
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
+    assert_eq!(
+        answer["hosts"][0]["host_key_fingerprint"],
+        public_key_fingerprint(&target.path("host_key.pub")),
+        "{answer}"
+    );
+}
+
+/// Pairs with `target` while known_hosts holds another machine's key under
+/// its name, then follows the refusal's advice for a replaced key.
+#[test]
+fn pairing_says_how_to_replace_a_key_known_hosts_holds() {
+    let jump = SshdLab::start();
+    let target = SshdLab::start();
+    let substitute = SshdLab::start();
+    target.authorize_line(&target.public_key());
+    let laptop = AliasLaptop::new(&jump, &target, &substitute);
+    laptop.reach_target(&target, "");
+    let known_as = format!("[127.0.0.1]:{}", target.port);
+    // Three trust lines come first; this is the fourth.
+    laptop.trust(&known_as, &substitute);
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], false, "{answer}");
+    let failure = answer["hosts"][0]["failure"].as_str().unwrap();
+    assert!(
+        failure.starts_with(&format!(
+            "{known_as} showed a different host key than the one on file. Ask whoever runs the \
+             server whether it was changed. Only if they confirm it, remove the old key ({}, \
+             line 4) with `ssh-keygen -R ",
+            laptop.known_hosts.display()
+        )),
+        "{failure}"
+    );
+    let forget = quoted_after(failure, "line 4) with `");
+    laptop.run_as_told(forget, "");
+    let substitute_key = std::fs::read_to_string(substitute.path("host_key.pub")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&laptop.known_hosts)
+            .unwrap()
+            .matches(substitute_key.split_whitespace().nth(1).unwrap())
+            .count(),
+        1,
+        "only the line under that name is gone"
+    );
+    let shown = laptop.accept_as_told(quoted_after(failure, "then connect once with `"));
+    assert!(
+        shown.contains(&public_key_fingerprint(&target.path("host_key.pub"))),
+        "{shown}"
+    );
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
 }
 
 #[test]

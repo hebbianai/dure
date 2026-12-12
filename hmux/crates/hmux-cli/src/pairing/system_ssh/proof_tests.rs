@@ -178,7 +178,7 @@ fn only_a_refused_key_tries_the_next_one() {
         )
         .unwrap_err();
     assert_eq!(attempts(&directory), 1);
-    assert!(!failure.key_refused);
+    assert_eq!(failure.refused, None);
     assert!(
         failure.message.ends_with(unreachable),
         "{}",
@@ -205,7 +205,7 @@ fn no_key_the_server_proves_is_no_pin() {
         )
         .unwrap_err();
     assert_eq!(attempts(&directory), 2);
-    assert!(failure.key_refused);
+    assert_eq!(failure.refused, Some(Refused::OtherKey));
     assert!(
         failure
             .message
@@ -213,4 +213,30 @@ fn no_key_the_server_proves_is_no_pin() {
         "{}",
         failure.message
     );
+}
+
+#[test]
+fn a_server_without_a_key_type_asked_for_is_not_asked_again() {
+    let (directory, ssh) = proving(
+        "AAAAsecond",
+        "Unable to negotiate with 127.0.0.1 port 2222: no matching host key type found. \
+         Their offer: ssh-rsa",
+    );
+    let (route, _) = route();
+    let failure = ssh
+        .run_authenticated(
+            &host(SshInvocation::Explicit),
+            &["hmux"],
+            "request\n",
+            None,
+            Candidates {
+                route: &route,
+                keys: &two_keys(),
+                asking: Asking::ForTheKeyTried,
+            },
+            |_| panic!("no key was proved"),
+        )
+        .unwrap_err();
+    assert_eq!(attempts(&directory), 1);
+    assert_eq!(failure.refused, Some(Refused::NoKeyType));
 }

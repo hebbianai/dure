@@ -34,9 +34,10 @@
 
 use super::authorized_keys::{AppliedChange, AuthorizedKeysFile};
 use super::inventory::{HostTarget, InventoryHost};
-use super::system_ssh::{Asking, Candidates, KeyRoute, SystemSsh};
+use super::system_ssh::{Asking, Candidates, Failure, KeyRoute, Refused, SystemSsh};
 use hmux_ssh_transport::{
-    HostKey, KnownHost, host_key_type_rank, openssh_host_key_algorithms, trusted_keys,
+    HostKey, KnownHost, OtherHostKey, filed_at, host_key_type_rank, openssh_host_key_algorithms,
+    trusted_keys,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -191,23 +192,7 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
                 },
                 |pin| before_mutation(pin.as_str()),
             )
-            .map_err(|failure| {
-                if !failure.key_refused {
-                    return failure.message;
-                }
-                // The server showed the key the phone will be shown, and
-                // known_hosts holds another one.
-                let connect = route.known_host.connect.clone().with_option(format!(
-                    "HostKeyAlgorithms={}",
-                    openssh_host_key_algorithms()
-                ));
-                format!(
-                    "{} shows the key the phone will check, and known_hosts holds another one \
-                     for it. Connect once with `{connect}`, check the key it shows and accept \
-                     it, then pair again. Nothing was installed",
-                    route.known_host.entry
-                )
-            })?;
+            .map_err(|failure| install_refusal(failure, &route.known_host, &keys))?;
         parse_receipt(&stdout, host).map(|receipt| receipt.installed)
     }
 
@@ -247,7 +232,7 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
                 |_| Ok(()),
             )
             .map_err(|failure| {
-                if !failure.key_refused {
+                if failure.refused.is_none() {
                     return failure.message;
                 }
                 format!(
@@ -339,6 +324,34 @@ impl Unchecked {
             ),
         };
         format!("{}. Nothing was removed there. {remedy}", self.reason)
+    }
+}
+
+/// Why a server was not paired, with what lets it pair where `ssh` refused
+/// the key it showed: known_hosts holds `keys` for it, and asked as the phone
+/// asks, the server showed another.
+fn install_refusal(failure: Failure, known_host: &KnownHost, keys: &[HostKey]) -> String {
+    match failure.refused {
+        None => failure.message,
+        Some(Refused::NoKeyType) => format!(
+            "{} has no host key of a type the phone checks ({}). Nothing was installed",
+            known_host.entry,
+            openssh_host_key_algorithms()
+        ),
+        Some(Refused::OtherKey) => {
+            let known_types = keys
+                .iter()
+                .map(|key| key.key_type.clone())
+                .collect::<Vec<_>>();
+            let filed = filed_at(known_host).unwrap_or_default();
+            let other = OtherHostKey::of(
+                known_host,
+                failure.shown_key_type.as_deref(),
+                &known_types,
+                &filed,
+            );
+            format!("{} Nothing was installed", other.sentence())
+        }
     }
 }
 

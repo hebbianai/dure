@@ -167,15 +167,28 @@ pub(crate) enum Asking {
 #[derive(Debug)]
 pub(crate) struct Failure {
     pub(crate) message: String,
-    /// `ssh` refused the key the server showed: none of the keys tried.
-    pub(crate) key_refused: bool,
+    /// How `ssh` refused the server's key, where it did.
+    pub(crate) refused: Option<Refused>,
+    /// The type of key the server showed, as `ssh` wrote it, for what to say
+    /// about a refused one.
+    pub(crate) shown_key_type: Option<String>,
+}
+
+/// How `ssh` refused a server's key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Refused {
+    /// The server showed a key other than the ones tried.
+    OtherKey,
+    /// The server has no key of a type asked for.
+    NoKeyType,
 }
 
 impl From<String> for Failure {
     fn from(message: String) -> Self {
         Self {
             message,
-            key_refused: false,
+            refused: None,
+            shown_key_type: None,
         }
     }
 }
@@ -188,11 +201,12 @@ impl From<Failure> for String {
 
 /// How waiting for the remote command ended without it.
 enum Waited {
-    /// `ssh` exited first: the server could not be reached, or did not show
-    /// the key tried (`key_refused`).
+    /// `ssh` exited first: the server could not be reached, or `refused` the
+    /// key it showed.
     Ended {
         message: String,
-        key_refused: bool,
+        refused: Option<Refused>,
+        shown_key_type: Option<String>,
     },
     Failed(String),
 }
@@ -235,7 +249,7 @@ impl SystemSsh {
             keys,
             asking,
         } = candidates;
-        let mut refused = None;
+        let mut other_key = None;
         for key in keys {
             pairing_time_remaining(deadline).map_err(str::to_owned)?;
             let pin = HostKeyPin::parse(&key.fingerprint)?;
@@ -260,12 +274,27 @@ impl SystemSsh {
                 Ok(()) => {}
                 Err(Waited::Ended {
                     message,
-                    key_refused: true,
+                    refused: Some(Refused::OtherKey),
+                    shown_key_type,
                 }) => {
-                    refused = Some(message);
+                    other_key = Some(Failure {
+                        message,
+                        refused: Some(Refused::OtherKey),
+                        shown_key_type,
+                    });
                     continue;
                 }
-                Err(Waited::Ended { message, .. }) => return Err(message.into()),
+                Err(Waited::Ended {
+                    message,
+                    refused,
+                    shown_key_type,
+                }) => {
+                    return Err(Failure {
+                        message,
+                        refused,
+                        shown_key_type,
+                    });
+                }
                 Err(Waited::Failed(error)) => {
                     terminate(&mut child);
                     return Err(error.into());
@@ -277,13 +306,8 @@ impl SystemSsh {
             }
             return Ok(self.send_and_finish(child, host, input, deadline)?);
         }
-        Err(refused.map_or_else(
-            || format!("there is no key to check {} with", host.name).into(),
-            |message| Failure {
-                message,
-                key_refused: true,
-            },
-        ))
+        Err(other_key
+            .unwrap_or_else(|| format!("there is no key to check {} with", host.name).into()))
     }
 
     /// Where OpenSSH looks up the key of the server pairing's command
@@ -586,9 +610,8 @@ impl SystemSsh {
                         host.host,
                         last_line(&log)
                     ),
-                    key_refused: log
-                        .lines()
-                        .any(|line| line == "Host key verification failed."),
+                    refused: refused_by(&log),
+                    shown_key_type: shown_key_type(&log),
                 });
             }
             thread::sleep(DEBUG_LOG_POLL);
@@ -659,6 +682,30 @@ impl SystemSsh {
             deadline.min(operation_deadline)
         })
     }
+}
+
+/// How `ssh` refused the server's key, as the line it writes then says.
+fn refused_by(log: &str) -> Option<Refused> {
+    log.lines().find_map(|line| {
+        if line == "Host key verification failed." {
+            Some(Refused::OtherKey)
+        } else if line.starts_with("Unable to negotiate with ")
+            && line.contains(": no matching host key type found.")
+        {
+            Some(Refused::NoKeyType)
+        } else {
+            None
+        }
+    })
+}
+
+/// The type of the last key the server showed, from the line `ssh` writes.
+fn shown_key_type(log: &str) -> Option<String> {
+    log.lines()
+        .rev()
+        .filter_map(|line| line.strip_prefix("debug1: Server host key: "))
+        .find_map(|key| key.split_whitespace().next())
+        .map(str::to_owned)
 }
 
 /// Whether `ssh` has sent the remote command. It writes that line itself; a

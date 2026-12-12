@@ -854,6 +854,31 @@ mod tests {
         }
     }
 
+    /// An hmux from before `--no-key-check` refuses it the way clap does.
+    #[cfg(unix)]
+    #[test]
+    fn an_older_hmux_is_listed_again_without_the_key_check_flag() {
+        let directory = tempfile::tempdir().unwrap();
+        let hmux = directory.path().join("hmux");
+        let script = "#!/bin/sh\nfor argument in \"$@\"; do\n  if [ \"$argument\" = --no-key-check ]; \
+                      then\n    echo \"error: unexpected argument '--no-key-check' found\" >&2\n    \
+                      exit 2\n  fi\ndone\nprintf '%s' '{\"devices\":[]}'\n";
+        // Written by a process of its own, so no fork of this test binary
+        // holds it open for writing when it runs.
+        let status = Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$1" > "$2" && chmod 700 "$2""#, "writer"])
+            .arg(script)
+            .arg(&hmux)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let listing = list_pairings(&hmux).unwrap();
+
+        assert!(listing.status.success());
+        assert_eq!(String::from_utf8_lossy(&listing.stdout), "{\"devices\":[]}");
+    }
+
     /// 목록에 없는 id 는 지울 것이 없다는 뜻이다: 허브에만 등록된 기기와, 이
     /// 경로가 생기기 전에 짝지은 기기가 그렇다. 실패가 아니다.
     #[test]

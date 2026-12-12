@@ -233,7 +233,8 @@ case "$destination" in
     ;;
 esac
 if [ -n "$known_hosts" ] && ! grep -q " $FAKE_REMOTE_KEY\$" "$known_hosts"; then
-  echo "Host key verification failed." >> "$debug_log"
+  printf 'debug1: Server host key: ssh-ed25519 %s\nHost key verification failed.\n' \
+    "$FAKE_REMOTE_HOST_KEY_FINGERPRINT" >> "$debug_log"
   exit 255
 fi
 if [ -n "$debug_log" ]; then
@@ -611,9 +612,13 @@ fn a_server_that_proves_no_key_known_hosts_holds_for_it_is_not_paired() {
     let failure = build["failure"].as_str().unwrap();
     assert!(
         failure.starts_with(
-            "build.example shows the key the phone will check, and known_hosts holds another one \
-             for it. Connect once with `ssh -F none -o StrictHostKeyChecking=ask"
-        ),
+            "build.example showed a different host key than the one on file. Ask whoever runs \
+             the server whether it was changed. Only if they confirm it, remove the old key ("
+        ) && failure.contains(&format!(
+            "known_hosts, line 1) with `ssh-keygen -R build.example -f {}`, then connect once \
+             with `ssh -F none -o StrictHostKeyChecking=ask",
+            fixture.known_hosts().display()
+        )) && failure.ends_with("check and accept the new key. Nothing was installed"),
         "{failure}"
     );
     assert!(

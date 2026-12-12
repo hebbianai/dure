@@ -48,7 +48,7 @@ use crate::session::SshEndpoint;
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub use known_host::{ConnectCommand, KnownHost};
+pub use known_host::{ConnectCommand, KnownHost, OnFile, OtherHostKey};
 pub use presented::Place;
 #[cfg(unix)]
 use proxy::PendingProxy;
@@ -56,7 +56,8 @@ use proxy::PendingProxy;
 pub use proxy::{ProxyStream, RouteProcess};
 pub use resolve::{JumpHost, PrintedConfig};
 pub use trusted::{
-    HostKey, Untrusted, keys_of_one_machine, trusted_fingerprints, trusted_keys, types_of,
+    Filed, HostKey, Untrusted, filed_at, keys_of_one_machine, trusted_fingerprints, trusted_keys,
+    types_of,
 };
 #[cfg(not(unix))]
 use unsupported::PendingProxy;
