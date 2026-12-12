@@ -1219,21 +1219,24 @@ describe("Rust job inputs", () => {
   // A command, then the commands of every package script it runs.
   const commandsOf = (command, seen = new Set()) => [
     command,
-    ...[...command.matchAll(/\bpnpm ([\w:.-]+)/g)].flatMap(([, name]) => {
+    ...[...command.matchAll(/\bpnpm (?:run )?([\w:.-]+)/g)].flatMap(([, name]) => {
       if (!packageScripts[name] || seen.has(name)) return [];
       return commandsOf(packageScripts[name], seen.add(name));
     }),
   ];
-  // Each Rust job's plan key, the cargo commands it runs and the manifests those name.
+  const CARGO_BUILD = /\bcargo (?:\+\S+ )?(?:build|check|clippy|run|test)\b/;
+  const cargoBuilds = (commands) =>
+    commands.flatMap((command) => command.split(/&&|\n/)).filter((command) => CARGO_BUILD.test(command));
+  // Each Rust job's plan key, the cargo commands its steps and their package
+  // scripts spell out, and the manifests those name. Not what a script file they
+  // start builds: the desktop job stages the Hmux runtime that way, from crates
+  // whose own checks are the Hmux job's.
   const rustJobs = Object.keys(RUST_JOB_SCOPES).map((key) => {
     const output = key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
     const [name, job] = Object.entries(workflow.jobs).find(([, { if: condition }]) =>
       condition?.includes(`needs.plan.outputs.${output} ==`),
     );
-    const cargo = job.steps
-      .flatMap((step) => commandsOf(step.run ?? ""))
-      .flatMap((command) => command.split("&&"))
-      .filter((command) => /\bcargo (?:\+\S+ )?(?:build|check|clippy|run|test)\b/.test(command));
+    const cargo = cargoBuilds(job.steps.flatMap((step) => commandsOf(step.run ?? "")));
     const manifests = [...new Set(cargo.flatMap((command) => command.match(/--manifest-path (\S+)/)?.[1] ?? []))].sort();
     return { key, name, job, cargo, manifests };
   });
@@ -1246,11 +1249,14 @@ describe("Rust job inputs", () => {
     })
       .split("\0")
       .filter((path) => path && existsSync(join(root, path)));
-  // Test code a dependent crate is built without: test files, and the test module
-  // a source file ends with.
+  // Test code a dependent crate is built without: test files, and top-level test
+  // modules, which rustfmt closes with the next brace at the start of a line.
   const TEST_MODULE = /\/(?:tests|\w+_tests)(?:\.rs$|\/)/;
-  const INLINE_TESTS = /^#\[cfg\(test\)\]\n(?:#\[.*\n)*(?:pub(?:\(\w+\))? )?mod \w+ \{[\s\S]*$/m;
-  const COMPILED = /(?:\binclude(?:_str|_bytes)?!\s*\(|#\[\s*path\s*=)\s*r?#*"([^"]+)"/g;
+  const INLINE_TESTS = /^#\[cfg\(test\)\]\n(?:#\[.*\n)*(?:pub(?:\(\w+\))? )?mod \w+ \{\n[\s\S]*?^\}$/gm;
+  // What a source file compiles in: from its own folder, or from its crate's.
+  const COMPILED = /(?:\binclude(?:_str|_bytes)?!\s*\(|#\[\s*(?:cfg_attr\([^\]]*?,\s*)?path\s*=)\s*r?#*"([^"]+)"/g;
+  const COMPILED_FROM_CRATE =
+    /\binclude(?:_str|_bytes)?!\s*\(\s*concat!\s*\(\s*env!\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"([^"]+)"/g;
 
   // The repository's own files a build of `manifest` reads. Its lockfile lists
   // every crate it compiles, however the manifest names it (a target or build
@@ -1258,9 +1264,10 @@ describe("Rust job inputs", () => {
   // source; the job's --locked fails on a lockfile that misses one. A crate in
   // the manifest's own folder is built with its tests, any other without.
   // `compiled` are the files those sources compile in (include macros, #[path]
-  // modules), `opened` what else a file that uses CARGO_MANIFEST_DIR names
-  // outside its crate with "..", taken from the crate's folder. A path that is
-  // no tracked file is listed under `unresolved` or `unresolvedOpened`.
+  // modules), and the files a Rust file among them compiles in. `opened` is what
+  // else a file that uses CARGO_MANIFEST_DIR names outside its crate with "..",
+  // taken from the crate's folder. A path that is no tracked file is listed
+  // under `unresolved` or `unresolvedOpened`.
   function repositoryInputs(root, manifest) {
     const files = trackedFiles(root);
     const read = (path) => readFileSync(join(root, path), "utf8");
@@ -1290,7 +1297,16 @@ describe("Rust job inputs", () => {
           (own || path === `${folder}/build.rs` || (path.startsWith(`${folder}/src/`) && !TEST_MODULE.test(path))),
       );
       found.inputs.push(`${folder}/Cargo.toml`, ...sources);
-      for (const path of sources) {
+      // A crate that inherits settings reads its workspace's manifest too.
+      if (/\bworkspace\s*=\s*true\b/.test(read(`${folder}/Cargo.toml`))) {
+        let above = posix.dirname(folder);
+        while (above !== "." && !(files.includes(`${above}/Cargo.toml`) && "workspace" in parseToml(read(`${above}/Cargo.toml`)))) {
+          above = posix.dirname(above);
+        }
+        found.inputs.push(posix.join(above, "Cargo.toml"));
+      }
+      const scanned = [...sources];
+      for (const path of scanned) {
         const source = own ? read(path) : read(path).replace(INLINE_TESTS, "");
         const sort = (target, known, unknown) => {
           if (files.includes(target)) known.push(target);
@@ -1298,11 +1314,15 @@ describe("Rust job inputs", () => {
           // text of a source file the crate generates.
           else if (!target.startsWith(`${folder}/`)) unknown.push(`${path}: ${target}`);
         };
-        for (const [, target] of source.matchAll(COMPILED)) {
-          sort(posix.join(posix.dirname(path), target), found.compiled, found.unresolved);
+        for (const target of [
+          ...[...source.matchAll(COMPILED)].map(([, target]) => posix.join(posix.dirname(path), target)),
+          ...[...source.matchAll(COMPILED_FROM_CRATE)].map(([, target]) => posix.join(folder, target)),
+        ]) {
+          sort(target, found.compiled, found.unresolved);
+          if (target.endsWith(".rs") && files.includes(target) && !scanned.includes(target)) scanned.push(target);
         }
         if (!source.includes("CARGO_MANIFEST_DIR")) continue;
-        const rest = source.replaceAll(COMPILED, "");
+        const rest = source.replaceAll(COMPILED, "").replaceAll(COMPILED_FROM_CRATE, "");
         for (const [, part] of rest.matchAll(/"((?:[^"\n]*\/)?\.\.(?:\/[^"\n]*)?)"/g)) {
           // A formatted path starts wherever its arguments say.
           const target = part.includes("{") ? part : posix.join(folder, part);
@@ -1368,6 +1388,18 @@ describe("Rust job inputs", () => {
     }
   });
 
+  it("reads every cargo command of a step, on one line or several, and of the scripts it runs", () => {
+    expect(
+      cargoBuilds([
+        "cargo test --manifest-path a/Cargo.toml && cargo clippy --manifest-path b/Cargo.toml",
+        "echo first\ncargo +1.85.0 build --manifest-path c/Cargo.toml\ncargo fmt --manifest-path d/Cargo.toml\n",
+      ]).map((command) => command.match(/(\w)\/Cargo/)[1]),
+    ).toEqual(["a", "b", "c"]);
+    const called = commandsOf("corepack pnpm run relay:verify");
+    expect(called).toContain(packageScripts["relay:verify"]);
+    expect(called).toContain(packageScripts["relay:test"]);
+  });
+
   it("would notice a crate or a file added from elsewhere in the repository", () => {
     const { cwd, write } = repositoryFixture();
     const crate = (folder, name, rest = "") => {
@@ -1383,8 +1415,13 @@ describe("Rust job inputs", () => {
     write("crates/new/src/wire_tests.rs", 'include!("../../unrelated/src/lib.rs");\n');
     write(
       "crates/new/src/lib.rs",
-      'include!("../../elsewhere/linked.rs");\n#[cfg(test)]\nmod tests {\n    include!("../../unrelated/src/lib.rs");\n}\n',
+      '#[cfg(test)]\nmod tests {\n    include!("../../unrelated/src/lib.rs");\n}\ninclude!("../../elsewhere/linked.rs");\n' +
+        'const C: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../elsewhere/crate.txt"));\n' +
+        '#[cfg_attr(unix, path = "../../elsewhere/unix.rs")]\nmod os;\n',
     );
+    write("crates/elsewhere/linked.rs", 'const D: &str = include_str!("further/d.txt");\n');
+    write("crates/Cargo.toml", "[workspace]\n");
+    write("crates/new/Cargo.toml", '[package]\nname = "new"\nedition.workspace = true\n');
     write("crates/new/build.rs", 'include!("../elsewhere/build.rs");\n');
     write(
       "crates/dure-hub-client/Cargo.lock",
@@ -1399,7 +1436,9 @@ describe("Rust job inputs", () => {
         'const OWN: &str = include_str!("own.json");\n' +
         'fn own() { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/own.json"); }\n',
     );
-    for (const path of ["testdata/a.json", "b.json", "support.rs", "build.rs", "linked.rs"]) write(`crates/elsewhere/${path}`);
+    for (const path of ["testdata/a.json", "b.json", "support.rs", "build.rs", "crate.txt", "unix.rs", "further/d.txt"]) {
+      write(`crates/elsewhere/${path}`);
+    }
     write("crates/dure-hub-client/tests/own.json");
     const inputs = () => repositoryInputs(cwd, "crates/dure-hub-client/Cargo.toml");
     expect(inputs()).toEqual({
@@ -1412,6 +1451,7 @@ describe("Rust job inputs", () => {
         "crates/new/Cargo.toml",
         "crates/new/build.rs",
         "crates/new/src/lib.rs",
+        "crates/Cargo.toml",
       ],
       compiled: [
         "crates/elsewhere/testdata/a.json",
@@ -1419,6 +1459,9 @@ describe("Rust job inputs", () => {
         "crates/dure-hub-client/tests/own.json",
         "crates/elsewhere/build.rs",
         "crates/elsewhere/linked.rs",
+        "crates/elsewhere/unix.rs",
+        "crates/elsewhere/crate.txt",
+        "crates/elsewhere/further/d.txt",
       ],
       opened: ["crates/elsewhere/b.json"],
       unresolved: [],

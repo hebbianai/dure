@@ -86,6 +86,10 @@ const APP_CORE_TEST_FIXTURES_IN_QA = new Set([
 const APP_CORE_TEST_SOURCES_IN_DESKTOP = new Set([
   "src-tauri/src/plugin_bundled_package/slack.rs",
 ]);
+// The desktop ships this hook, and the Hmux runtime's tests run it.
+const MANAGED_CLAUDE_HOOK_PATH = "src-tauri/resources/managed-claude-hook.py";
+// The control plane's tests load this module to compare both sides' identity.
+const CONTROL_PLANE_CONTRACT_PATH = "cli/lib/control-plane-contract.mjs";
 const QA_TOOLING_PATHS = new Set([
   "src/lib/qa/qaHarnessGlobals.ts",
   "src/qa.ts",
@@ -389,6 +393,7 @@ function scopesForKnownPath(path) {
   if (DURE_APP_GENERATED_CONTRACT_PATHS.has(path)) {
     return ["app-core", "desktop", "frontend"];
   }
+  if (path === CONTROL_PLANE_CONTRACT_PATH) return ["app-core", "script-tests"];
   if (path === CONTROL_PLANE_BUILD_IDENTITY_PATH) {
     return ["app-core", "desktop", "frontend", "script-tests"];
   }
@@ -491,12 +496,13 @@ function scopesForKnownPath(path) {
   }
 
   if (APP_CORE_TEST_SOURCES_IN_DESKTOP.has(path)) return ["app-core", "desktop"];
+  if (path === MANAGED_CLAUDE_HOOK_PATH) return ["desktop", "hmux-core"];
   if (path.startsWith("src-tauri/")) return ["desktop"];
 
   if (path.startsWith("mobile/src-tauri/")) return ["mobile-rust"];
-  // The service's Node suite runs with mobile tests. The desktop also sends
-  // real signed requests through it in the native paired-device contract.
-  if (path.startsWith("mobile/push-service/")) return ["desktop", "mobile-web"];
+  // The service's Node suite runs with mobile tests. The phone hub, which the
+  // desktop links, sends real signed requests through it in its own tests.
+  if (path.startsWith("mobile/push-service/")) return ["app-core", "desktop", "mobile-web"];
   if (path.startsWith("mobile/")) return ["mobile-web"];
 
   if (path.startsWith("hmux/")) {

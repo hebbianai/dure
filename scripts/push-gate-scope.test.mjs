@@ -212,7 +212,9 @@ describe("push-gate-scope", () => {
     ).toEqual(["feedback"]);
   });
 
-  it("gates files that app core tests compile in from another folder", () => {
+  it("gates files that a Rust job's tests read from another folder", () => {
+    expect(classifyChangedPaths(["cli/lib/control-plane-contract.mjs"])).toEqual(["app-core", "script-tests"]);
+    expect(classifyChangedPaths(["src-tauri/resources/managed-claude-hook.py"])).toEqual(["desktop", "hmux-core"]);
     expect(classifyChangedPaths(["scripts/qa/fixtures/claude-background-work.json"])).toEqual([
       "app-core",
       "qa-tooling",
@@ -452,7 +454,7 @@ describe("push-gate-scope", () => {
 
   it("includes the native signed-request consumer when the push service changes", () => {
     for (const path of ["mobile/push-service/service.mjs", "mobile/push-service/apns.mjs", "mobile/push-service/Dockerfile"]) {
-      expect(classifyChangedPaths([path]), path).toEqual(["desktop", "mobile-web"]);
+      expect(classifyChangedPaths([path]), path).toEqual(["app-core", "desktop", "mobile-web"]);
     }
   });
 
