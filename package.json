@@ -320,7 +320,7 @@
     "@types/node": "^26.1.0",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
-    "@vitejs/plugin-react": "^4.6.0",
+    "@vitejs/plugin-react": "^5.2.0",
     "css-tree": "3.2.1",
     "dependency-cruiser": "^18.1.0",
     "jsdom": "^30.1.3",
