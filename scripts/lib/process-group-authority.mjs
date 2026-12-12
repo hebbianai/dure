@@ -332,15 +332,18 @@ async function exactMembersRetired(exactMembers, deadline) {
   );
   if (!members) {
     throw destructiveAuthorityUnavailable(
-      "exact process group anchor observation is incomplete",
+      "exact process group member observation is incomplete",
     );
   }
-  return exactMembers.every(({ pid, processIdentity }) => {
-    const observed = members.get(pid);
-    return !observed ||
-      observed.processIdentity !== processIdentity ||
-      observed.state === "zombie";
-  });
+  return exactMembers.every((member) => !liveGeneration(members, member));
+}
+
+function liveGeneration(members, { pid, processIdentity }) {
+  const observed = members.get(pid);
+  return observed?.processIdentity === processIdentity &&
+      observed.state !== "zombie"
+    ? observed
+    : null;
 }
 
 function destructiveAuthorityUnavailable(message, cause) {
@@ -378,13 +381,7 @@ function requireExactAnchor(members, anchor, groupId) {
       "refusing to signal a process group containing the current process",
     );
   }
-  const observed = members.get(anchor.pid);
-  if (
-    !observed ||
-    observed.state === "zombie" ||
-    observed.groupId !== groupId ||
-    observed.processIdentity !== anchor.processIdentity
-  ) {
+  if (liveGeneration(members, anchor)?.groupId !== groupId) {
     throw destructiveAuthorityUnavailable(
       "exact process group anchor is unavailable",
     );
@@ -403,12 +400,13 @@ function orderedExactMembers(members, anchorPid) {
 
 async function freezeExactProcessGroup(groupId, anchor, deadline) {
   const stoppedByAuthority = new Map();
-  const retiredBeforeStop = new Map();
+  const seenStopped = new Set();
+  const departed = new Map();
   let frozen;
   let freezeFailure;
   let previousFrozenKey = null;
-  const requireRetiredMembersAbsent = (members) => {
-    for (const [pid, processIdentity] of retiredBeforeStop) {
+  const requireDepartedMembersAbsent = (members) => {
+    for (const [pid, processIdentity] of departed) {
       const observed = members.get(pid);
       if (
         observed &&
@@ -421,23 +419,37 @@ async function freezeExactProcessGroup(groupId, anchor, deadline) {
       }
     }
   };
+  const resume = async (key, member) => {
+    await signalProcessGeneration(
+      member,
+      "SIGCONT",
+      retirementObservationOptions(deadline),
+    );
+    stoppedByAuthority.delete(key);
+  };
+  // A stop takes effect when the process next leaves the kernel. Until a census
+  // has seen it stopped, a member can still exit or move to a group of its own;
+  // it is resumed and no longer part of this group.
+  const releaseDepartedMembers = async (members) => {
+    for (const [key, member] of stoppedByAuthority) {
+      const observed = liveGeneration(members, member);
+      if (observed?.state === "stopped") seenStopped.add(key);
+      if (observed || seenStopped.has(key) || member.pid === anchor.pid) continue;
+      await resume(key, member);
+      departed.set(member.pid, member.processIdentity);
+    }
+  };
   const requireStoppedMembersCurrent = (members) => {
     for (const member of stoppedByAuthority.values()) {
-      const observed = members.get(member.pid);
-      if (
-        !observed ||
-        observed.state === "zombie" ||
-        observed.processIdentity !== member.processIdentity
-      ) {
+      if (!liveGeneration(members, member)) {
         throw destructiveAuthorityUnavailable(
           "a stopped exact process group member changed while freezing",
         );
       }
     }
   };
-  // The anchor is the last member to leave, and it can leave at any moment up
-  // to its own stop. Returns null for a group it left empty; a generation that
-  // only moved out of the group has not retired.
+  // Returns null for an empty group whose anchor is exactly gone. An anchor that
+  // only moved out of the group is refused.
   const readGroup = async (step) => {
     const members = exactCensusMembers(
       await observeGroup(groupId, retirementObservationOptions(deadline)),
@@ -448,6 +460,7 @@ async function freezeExactProcessGroup(groupId, anchor, deadline) {
         `exact process group ${step} is incomplete`,
       );
     }
+    await releaseDepartedMembers(members);
     if (
       orderedExactMembers(members, anchor.pid).length === 0 &&
       await exactMembersRetired(
@@ -458,7 +471,7 @@ async function freezeExactProcessGroup(groupId, anchor, deadline) {
       return null;
     }
     requireExactAnchor(members, anchor, groupId);
-    requireRetiredMembersAbsent(members);
+    requireDepartedMembersAbsent(members);
     requireStoppedMembersCurrent(members);
     return members;
   };
@@ -478,7 +491,7 @@ async function freezeExactProcessGroup(groupId, anchor, deadline) {
           "SIGSTOP",
           retirementObservationOptions(deadline),
         )) {
-          retiredBeforeStop.set(member.pid, member.processIdentity);
+          departed.set(member.pid, member.processIdentity);
           continue;
         }
         stoppedByAuthority.set(
@@ -487,22 +500,19 @@ async function freezeExactProcessGroup(groupId, anchor, deadline) {
         );
       }
 
+      // Nothing can be signalled without the anchor, so nothing stays stopped
+      // while the next census tells whether the group has ended.
+      if (departed.has(anchor.pid)) {
+        for (const entry of stoppedByAuthority) await resume(...entry);
+      }
       const after = await readGroup("confirmation");
       if (!after) {
         frozen = retired;
         break;
       }
       for (const member of signalableBefore) {
-        if (
-          retiredBeforeStop.get(member.pid) === member.processIdentity
-        ) {
-          continue;
-        }
-        const confirmed = after.get(member.pid);
-        if (
-          !confirmed ||
-          confirmed.processIdentity !== member.processIdentity
-        ) {
+        if (departed.get(member.pid) === member.processIdentity) continue;
+        if (after.get(member.pid)?.processIdentity !== member.processIdentity) {
           throw destructiveAuthorityUnavailable(
             "an exact process group member changed while freezing",
           );

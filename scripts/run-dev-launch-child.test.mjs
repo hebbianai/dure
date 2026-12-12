@@ -357,7 +357,7 @@ it.runIf(processGroupAdapterSupported)(
 );
 
 it.runIf(processGroupAdapterSupported)(
-  "keeps its group exactly provable until it retires when exec activation aborts",
+  "leaves an exactly provable group that retires when exec activation aborts",
   async () => {
     const fixture = fixtureCommand();
     const channel = "launch-child-exec-failure";

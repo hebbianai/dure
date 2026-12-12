@@ -508,7 +508,7 @@ it.each([
 it("refuses a group whose anchor exits before its stop while a member lives", async () => {
   observeScenario([
     groupObservation([member(child), member(owner.processGroup.witness)]),
-    groupObservation([member(child, "stopped")]),
+    groupObservation([member(child)]),
   ]);
   nativeBoundary.signalProcessGeneration.mockImplementation(
     async (identity) => identity.pid !== owner.processGroup.witness.pid,
@@ -529,27 +529,127 @@ it("refuses a group whose anchor exits before its stop while a member lives", as
   ]);
 });
 
-it("resumes a stopped member that left its group instead of calling the group retired", async () => {
-  observeScenario(
-    [
-      groupObservation([member(child), member(owner.processGroup.witness)]),
-      groupObservation([]),
-    ],
-    { pointObservations: [[member(child, "stopped", 91_002)]] },
-  );
+it("resumes what it stopped before it looks at a group without its anchor", async () => {
+  const running = groupObservation([
+    member(child),
+    member(owner.processGroup.witness),
+  ]);
+  nativeBoundary.observeProcessMembers
+    .mockResolvedValueOnce(pointObservation())
+    .mockResolvedValueOnce(running)
+    .mockImplementationOnce(async () => {
+      expect(nativeBoundary.signalProcessGeneration).toHaveBeenLastCalledWith(
+        expect.objectContaining(child),
+        "SIGCONT",
+        undefined,
+      );
+      return { status: "incomplete", reason: "fixture" };
+    });
   nativeBoundary.signalProcessGeneration.mockImplementation(
     async (identity) => identity.pid !== owner.processGroup.witness.pid,
+  );
+
+  await expect(signalOwnedProcessGroup(owner, "SIGTERM")).rejects.toThrow(
+    "exact process group confirmation is incomplete",
+  );
+  expect(nativeBoundary.signalProcessGeneration).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  {
+    anchor: "a zombie",
+    point: [member(owner.processGroup.witness, "zombie")],
+    ended: true,
+  },
+  {
+    anchor: "another process with its reused pid",
+    point: [member({
+      pid: owner.processGroup.witness.pid,
+      processIdentity: "reused-generation",
+    })],
+    ended: true,
+  },
+  {
+    anchor: "unobserved",
+    point: { status: "incomplete", reason: "fixture" },
+    ended: false,
+  },
+])("decides an empty group whose anchor is $anchor", async ({ point, ended }) => {
+  observeScenario([groupObservation([])], { pointObservations: [point] });
+
+  const signaled = signalOwnedProcessGroup(owner, "SIGTERM");
+  if (ended) await expect(signaled).resolves.toBe(false);
+  else {
+    await expect(signaled).rejects.toMatchObject({
+      code: "DEV_PROCESS_GROUP_AUTHORITY_UNAVAILABLE",
+      message: "exact process group member observation is incomplete",
+    });
+  }
+  expect(nativeBoundary.signalProcessGeneration).not.toHaveBeenCalled();
+});
+
+it.each([
+  { departure: "exits", resumed: false },
+  { departure: "moves to its own group", resumed: true },
+])(
+  "goes on without a member that $departure before its stop takes effect",
+  async ({ resumed }) => {
+    const withoutChild = groupObservation([
+      member(owner, "stopped"),
+      member(owner.processGroup.witness, "stopped"),
+    ]);
+    observeScenario([
+      groupObservation([
+        member(owner),
+        member(child),
+        member(owner.processGroup.witness),
+      ]),
+      withoutChild,
+      withoutChild,
+      withoutChild,
+    ]);
+    nativeBoundary.signalProcessGeneration.mockImplementation(
+      async (identity, signal) =>
+        signal === "SIGCONT" && identity.pid === child.pid ? resumed : true,
+    );
+
+    await expect(signalOwnedProcessGroup(owner, "SIGKILL")).resolves.toBe(true);
+    expect(
+      nativeBoundary.signalProcessGeneration.mock.calls.map(
+        ([identity, signal]) => `${identity.pid}:${signal}`,
+      ),
+    ).toEqual([
+      `${owner.pid}:SIGSTOP`,
+      `${child.pid}:SIGSTOP`,
+      `${owner.processGroup.witness.pid}:SIGSTOP`,
+      `${child.pid}:SIGCONT`,
+      `${owner.pid}:SIGKILL`,
+      `${owner.processGroup.witness.pid}:SIGKILL`,
+    ]);
+  },
+);
+
+it("refuses an anchor that moved out of its empty group and resumes it", async () => {
+  observeScenario(
+    [
+      groupObservation([member(owner.processGroup.witness)]),
+      groupObservation([]),
+    ],
+    { pointObservations: [[member(owner.processGroup.witness, "live", 91_002)]] },
   );
 
   await expect(signalOwnedProcessGroup(owner, "SIGTERM")).rejects.toMatchObject({
     code: "DEV_PROCESS_GROUP_AUTHORITY_UNAVAILABLE",
     message: "exact process group anchor is unavailable",
   });
-  expect(nativeBoundary.signalProcessGeneration).toHaveBeenLastCalledWith(
-    expect.objectContaining(child),
-    "SIGCONT",
-    undefined,
-  );
+  expect(
+    nativeBoundary.signalProcessGeneration.mock.calls.map(
+      ([identity, signal]) => `${identity.pid}:${signal}`,
+    ),
+  ).toEqual([
+    `${owner.processGroup.witness.pid}:SIGSTOP`,
+    `${owner.processGroup.witness.pid}:SIGCONT`,
+  ]);
 });
 
 it("rejects a successfully stopped member missing from a later census", async () => {
