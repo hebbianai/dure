@@ -12,7 +12,7 @@ import type {
 	TeamReply,
 } from "@/lib/team/client/contract";
 import { createMemberReads, MEMBERS_PAGE } from "@/lib/team/client/memberReads";
-import { inTurn, MAX_RETRY_MS, retries, spread } from "@/lib/team/client/pacing";
+import { inTurn, MAX_RETRY_MS, type Retries, retries, spread } from "@/lib/team/client/pacing";
 import { createPeopleReads } from "@/lib/team/client/peopleReads";
 import { type AskHost, UNREACHABLE, unread } from "@/lib/team/client/reads";
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
@@ -86,8 +86,9 @@ interface Watching {
 	 * people are due. */
 	due: { roots: Map<string, { conversation: ConversationId; seq: number }>; list: boolean; people: boolean };
 	flushing: boolean;
-	/** A re-read after a gap is under way. */
-	rereading: boolean;
+	/** The whole re-read under way, with its waits, and whether something
+	 * since it last began (a gap, a reset) asks for another. */
+	rereading?: { tries: Retries; again: boolean };
 }
 
 /** How long to wait before reading again after a host that could not be
@@ -355,41 +356,49 @@ export function createTeamClientStore(
 		};
 	};
 
-	/** Reads everything again after a gap until one whole read finishes with
-	 * the host reached and no new gap meanwhile; only then is the workspace
-	 * current again. After a whole read that missed some, `missed` is how
-	 * long the host asked to be left. */
+	/** Reads everything again until one whole read finishes with the host
+	 * reached and nothing meanwhile asked for another; only then is the
+	 * workspace current again. After a whole read that missed some, `missed`
+	 * is how long the host asked to be left. */
 	const reread = async (organization: OrganizationId, watch: Watching, mine: number, missed?: number) => {
-		if (watch.rereading) return;
-		watch.rereading = true;
-		const pause = retries(retryMs);
+		if (watch.rereading) {
+			// A gap or a reset: the host is there, so it is read at once.
+			watch.rereading.again = true;
+			watch.rereading.tries.wake();
+			return;
+		}
+		const tries = retries(retryMs);
+		const rereading = { tries, again: false };
+		watch.rereading = rereading;
 		// A watch stopped meanwhile (its workspace gone, or watched anew)
 		// reads no more.
 		const gone = () => mine !== generation || watch.stopped;
 		try {
-			if (missed !== undefined) await pause(missed);
+			if (missed !== undefined) await tries.wait(missed);
 			for (;;) {
 				if (gone()) return;
-				const epoch = watch.epoch;
+				rereading.again = false;
 				const { reached, waitMs } = await readAll(organization);
 				if (gone()) return;
-				if (reached && epoch === watch.epoch) {
+				if (reached && !rereading.again) {
 					update(organization, (current) => ({ ...current, stale: false }));
 					return;
 				}
-				if (!reached) await pause(waitMs);
+				if (!reached) await tries.wait(waitMs);
 			}
 		} finally {
-			watch.rereading = false;
+			watch.rereading = undefined;
 		}
 	};
 	/** The first whole read of a workspace. A watch that opens tells a gap,
 	 * and everything is read again; one another window runs already does not,
 	 * so what was missed here is read again without. */
 	const readFirst = async (organization: OrganizationId, mine: number) => {
-		const { reached, waitMs } = await readAll(organization);
 		const watch = watching.get(organization);
-		if (!reached && watch && mine === generation) void reread(organization, watch, mine, waitMs);
+		const epoch = watch?.epoch;
+		const { reached, waitMs } = await readAll(organization);
+		if (reached || !watch || watch.stopped || mine !== generation) return;
+		if (watch.epoch === epoch && !watch.rereading) void reread(organization, watch, mine, waitMs);
 	};
 
 	/** Notes the reads a batch of events left due, and asks for them. */
@@ -437,7 +446,6 @@ export function createTeamClientStore(
 			epoch: 0,
 			due: { roots: new Map(), list: false, people: false },
 			flushing: false,
-			rereading: false,
 		};
 		watching.set(organization, watch);
 		const unwatch = client.watch(organization, (watched) => {
@@ -610,7 +618,6 @@ export function createTeamClientStore(
 				watching.delete(gone);
 				shown.delete(gone);
 				members.forget(gone);
-				people.forget(gone);
 			}
 			set({
 				workspaces: new Map(

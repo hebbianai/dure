@@ -6,13 +6,17 @@ import { type AskHost, unread } from "@/lib/team/client/reads";
 import type { OrganizationId } from "@/lib/team/teamModel";
 
 interface Reading {
-	/** How many reads began, and the newest whose answer was taken. */
+	/** How many reads began, and the newest whose answer was taken: counted
+	 * on for a workspace left and joined anew, so that an answer from before
+	 * is older there too. */
 	began: number;
 	taken: number;
 	/** Who is in changed since the last read for a change was asked. */
 	due: boolean;
 	/** Reads for a change are under way, one at a time. */
 	busy: boolean;
+	/** Whether a change is still to be asked about, as the newest one said. */
+	still: () => boolean;
 }
 
 export function createPeopleReads(askHost: AskHost, retryMs: number) {
@@ -20,7 +24,7 @@ export function createPeopleReads(askHost: AskHost, retryMs: number) {
 	const readingOf = (organization: OrganizationId) => {
 		let reading = readings.get(organization);
 		if (!reading) {
-			reading = { began: 0, taken: 0, due: false, busy: false };
+			reading = { began: 0, taken: 0, due: false, busy: false, still: () => false };
 			readings.set(organization, reading);
 		}
 		return reading;
@@ -45,19 +49,22 @@ export function createPeopleReads(askHost: AskHost, retryMs: number) {
 		async changed(organization: OrganizationId, still: () => boolean) {
 			const reading = readingOf(organization);
 			reading.due = true;
+			reading.still = still;
 			if (reading.busy) return;
 			reading.busy = true;
-			let pause = retries(retryMs);
-			while (reading.due && still()) {
-				reading.due = false;
-				const answer = await read(organization);
-				if (unread(answer)) {
-					reading.due = true;
-					await pause(answer.refused.retryAfterMs);
-				} else pause = retries(retryMs);
+			let tries = retries(retryMs);
+			try {
+				while (reading.due && reading.still()) {
+					reading.due = false;
+					const answer = await read(organization);
+					if (unread(answer)) {
+						reading.due = true;
+						await tries.wait(answer.refused.retryAfterMs);
+					} else tries = retries(retryMs);
+				}
+			} finally {
+				reading.busy = false;
 			}
-			reading.busy = false;
 		},
-		forget: (organization: OrganizationId) => readings.delete(organization),
 	};
 }
