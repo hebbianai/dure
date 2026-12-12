@@ -74,7 +74,6 @@ it("docks below the session, at the same height while it is reopened, and frees 
 	const region = view.container.firstElementChild as HTMLElement;
 	const [session, dock] = [...region.children] as HTMLElement[];
 	// Its own row: the last screen stays, and nothing lies over it.
-	expect(region.hasAttribute("data-docked")).toBe(true);
 	expect(session?.textContent).toBe("last screen");
 	expect(dock?.textContent).toContain(t("sessions.recovery.ended"));
 	expect(view.container.querySelector(".absolute, .fixed")).toBeNull();
@@ -88,7 +87,6 @@ it("docks below the session, at the same height while it is reopened, and frees 
 
 	view.rerender(pane(undefined));
 	expect(dock?.childElementCount).toBe(0);
-	expect(region.hasAttribute("data-docked")).toBe(false);
 });
 
 it("says that the session is being reopened to the person who asked for it, and not for another replacement", async () => {

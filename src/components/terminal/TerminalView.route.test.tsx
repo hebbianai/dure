@@ -86,6 +86,10 @@ vi.mock("@/components/terminal/structured/StructuredTerminalView", () => ({
 	},
 }));
 
+import {
+	DockedSessionMessage,
+	SessionRegion,
+} from "@/components/terminal/SessionRegion";
 import { TerminalView } from "@/components/terminal/TerminalView";
 
 const legacyLocalBinding = (sessionId: string) =>
@@ -133,25 +137,41 @@ afterEach(() => {
 });
 
 describe("TerminalView presentation route", () => {
-	it("keeps a terminal's grid while a message is docked below it, and lets it scroll", () => {
-		render(
-			<TerminalView
-				sessionId="lost"
-				kind="pty"
-				binding={hmuxManagedBinding("lost", "workspace-a")}
-			/>,
+	it("keeps the height a terminal's grid was made for while a message is docked below it", () => {
+		const height = vi
+			.spyOn(HTMLElement.prototype, "offsetHeight", "get")
+			.mockReturnValue(640);
+		const pane = (message: boolean) => (
+			<SessionRegion>
+				<TerminalView
+					sessionId="lost"
+					kind="pty"
+					binding={hmuxManagedBinding("lost", "workspace-a")}
+				/>
+				{message && <DockedSessionMessage>ended</DockedSessionMessage>}
+			</SessionRegion>
 		);
-		const surface = document.querySelector('[data-pane-surface="own"]') as HTMLElement;
-		const grid = surface.firstElementChild as HTMLElement;
+		const view = render(pane(false));
+		const grid = screen.getByTestId("terminal-grid-box");
 		// The live text and its retained copy share the grid's box.
 		expect(grid.contains(screen.getByTestId("structured-terminal"))).toBe(true);
 		expect(
 			grid.contains(screen.getByTestId("terminal-presentation-snapshot")),
 		).toBe(true);
-		// The box is the region's own height while the dock is taken.
-		expect(surface.className).toContain("group-data-docked/session:overflow-y-auto");
-		expect(grid.className).toContain("group-data-docked/session:h-[100cqh]");
-		expect(surface.closest(".group\\/session")).not.toBeNull();
+		expect(grid.style.minHeight).toBe("");
+		expect(grid.parentElement?.className).toContain("overflow-hidden");
+
+		view.rerender(pane(true));
+		// Docked, and then in a smaller pane: the box stays and its pane scrolls.
+		height.mockReturnValue(200);
+		view.rerender(pane(true));
+		expect(grid.style.minHeight).toBe("640px");
+		expect(grid.parentElement?.className).toContain("overflow-y-auto");
+
+		view.rerender(pane(false));
+		expect(grid.style.minHeight).toBe("");
+		expect(screen.getByTestId("terminal-grid-box")).toBe(grid);
+		height.mockRestore();
 	});
 
 	it("routes every Hmux binding to the structured surface and legacy bindings to the retirement notice", async () => {

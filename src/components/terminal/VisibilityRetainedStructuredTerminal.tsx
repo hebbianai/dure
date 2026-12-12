@@ -1,4 +1,11 @@
-import { useCallback, useRef, useSyncExternalStore } from "react";
+import {
+	useCallback,
+	useLayoutEffect,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
+import { useSessionDockTaken } from "@/components/terminal/SessionRegion";
 import { StructuredTerminalView } from "@/components/terminal/structured/StructuredTerminalView";
 import type { StructuredTerminalViewProps } from "@/components/terminal/structured/structuredTerminalViewContract";
 import type { TerminalViewProps } from "@/components/terminal/TerminalViewProps";
@@ -7,6 +14,7 @@ import {
 	useWorkspaceTerminalPresentationHover,
 } from "@/components/workspace/WorkspaceRuntimeContext";
 import { cloneTerminalPresentationSnapshot } from "@/lib/terminal/presentation/terminalPresentationSnapshot";
+import { cn } from "@/lib/utils";
 
 const readDocumentVisibility = () => document.visibilityState === "visible";
 const readServerDocumentVisibility = () => true;
@@ -71,17 +79,36 @@ export function VisibilityRetainedStructuredTerminal({
 		props.onFirstPaint?.();
 	}, [clearSnapshot, props.onFirstPaint]);
 
+	// While a message is docked below, the terminal keeps at least the height
+	// its grid was made for: docking resizes no session, and a session that
+	// ended can't reflow when its pane gets smaller. Its last rows stay in view
+	// above the message, the rest a scroll away.
+	const docked = useSessionDockTaken();
+	const gridRef = useRef<HTMLDivElement>(null);
+	const [gridHeight, setGridHeight] = useState<number>();
+	useLayoutEffect(() => {
+		setGridHeight(docked ? gridRef.current?.offsetHeight : undefined);
+	}, [docked]);
+
 	return (
 		<div
 			data-pane-surface="own"
-			// While a message is docked below, the terminal keeps the height its
-			// grid was made for: nothing resizes the session, and its last rows
-			// stay in view above the message with the rest a scroll away.
-			className="flex h-full w-full flex-col-reverse overflow-hidden bg-surface-terminal group-data-docked/session:overflow-y-auto"
+			className={cn(
+				"flex h-full w-full flex-col-reverse bg-surface-terminal",
+				docked ? "overflow-x-hidden overflow-y-auto" : "overflow-hidden",
+			)}
 			onPointerEnter={() => setHovered(true)}
 			onPointerLeave={() => setHovered(false)}
 		>
-			<div className="relative h-full w-full shrink-0 group-data-docked/session:h-[100cqh]">
+			<div
+				ref={gridRef}
+				data-testid="terminal-grid-box"
+				style={{ minHeight: gridHeight }}
+				className={cn(
+					"relative w-full shrink-0",
+					docked ? "h-[100cqh]" : "h-full",
+				)}
+			>
 				<div
 					ref={snapshotHostRef}
 					aria-hidden="true"
