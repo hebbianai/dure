@@ -58,7 +58,7 @@ function UsedBy({ device, connected }: { device: PairedDevice; connected: boolea
 					{device.label}
 				</p>
 				{atMs !== undefined && (
-					<p className="text-xs text-balance break-keep text-muted-foreground">
+					<p className="text-xs text-balance text-muted-foreground">
 						{connected
 							? t("settings.mobile.devices.paired", { age })
 							: t("settings.mobile.pair.waiting", { age })}
