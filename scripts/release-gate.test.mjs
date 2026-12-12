@@ -4,6 +4,7 @@ import { parse } from "yaml";
 import {
   ciEvidenceGaps,
   exactSuccessfulCiRuns,
+  exactSuccessfulQueueRuns,
   normalizeFullCommitSha,
   RELEASE_CI_EVIDENCE_JOB_PREFIXES,
   RELEASE_CI_REQUIRED_JOB,
@@ -79,6 +80,29 @@ describe("release exact-base gate", () => {
     // A push to main, a dispatch on main and the release's exact-tag dispatch are evidence.
     const evidence = [run(3, "push", "main"), run(4, "workflow_dispatch", "main"), run(5, "workflow_dispatch", "v0.2.73")];
     expect(exactSuccessfulCiRuns(BASE, [pullRequest, ...evidence])).toEqual(evidence);
+  });
+
+  test("keeps the runs of main's merge queue apart: each checked only its own change", () => {
+    const run = (databaseId, overrides = {}) => ({
+      databaseId,
+      headSha: BASE,
+      event: "merge_group",
+      headBranch: `gh-readonly-queue/main/pr-1574-${OTHER}`,
+      status: "completed",
+      conclusion: "success",
+      ...overrides,
+    });
+    const runs = [
+      run(1),
+      run(2, { headSha: OTHER }),
+      run(3, { conclusion: "failure" }),
+      run(4, { status: "in_progress", conclusion: "" }),
+      run(5, { headBranch: `gh-readonly-queue/release/pr-1574-${OTHER}` }),
+      run(6, { event: "pull_request" }),
+      run(7, { event: "push", headBranch: "main" }),
+    ];
+    expect(exactSuccessfulQueueRuns(BASE, runs)).toEqual([runs[0]]);
+    expect(exactSuccessfulCiRuns(BASE, runs)).toEqual([runs[6]]);
   });
 });
 

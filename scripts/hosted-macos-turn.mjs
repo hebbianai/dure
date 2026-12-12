@@ -16,6 +16,7 @@ import { appendFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { formatDuration, jobIsWaiting, latestRunJobs } from "./lib/ci-queue-wait.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
+import { MERGE_QUEUE_BRANCH_PREFIX } from "./lib/main-merge-queue.mjs";
 import { isReleaseTag } from "./lib/public-release-contract.mjs";
 
 // Dispatch runs are read first: an unfinished release among them holds pull
@@ -38,9 +39,6 @@ const TURN_WORKFLOW = ".github/workflows/hosted-macos-turn.yml";
 // change needs no hosted macOS job, and GitHub then lists it under this name; a
 // turn that runs is listed as "<name> / <job>" instead.
 export const TURN_JOB_NAME = "Hosted macOS turn";
-// GitHub checks each entry of main's merge queue on its own branch under this
-// prefix, and then puts exactly that commit on main.
-const MERGE_QUEUE_BRANCH_PREFIX = "gh-readonly-queue/main/";
 // The only main and release work: the release itself, and the public checks on
 // main, on what its merge queue is about to put there (#1598), and on the
 // release's exact tag. Everything else waits its turn:

@@ -1,3 +1,5 @@
+import { mergeQueueEntryBase } from "./main-merge-queue.mjs";
+
 const FULL_COMMIT_SHA = /^[0-9a-f]{40}$/i;
 
 export function normalizeFullCommitSha(value, label = "commit SHA") {
@@ -14,7 +16,7 @@ export function normalizeFullCommitSha(value, label = "commit SHA") {
 // instead of the last checked main commit.
 const EVIDENCE_EVENTS = new Set(["push", "workflow_dispatch"]);
 
-export function exactSuccessfulCiRuns(baseInput, runs) {
+function successfulRunsAt(baseInput, runs) {
   const base = normalizeFullCommitSha(baseInput, "release base");
   if (!Array.isArray(runs)) {
     throw new Error("CI run response must be an array");
@@ -23,9 +25,24 @@ export function exactSuccessfulCiRuns(baseInput, runs) {
     (run) =>
       typeof run?.headSha === "string" &&
       run.headSha.toLowerCase() === base &&
-      EVIDENCE_EVENTS.has(run.event) &&
       run.status === "completed" &&
       run.conclusion === "success",
+  );
+}
+
+export function exactSuccessfulCiRuns(base, runs) {
+  return successfulRunsAt(base, runs).filter((run) => EVIDENCE_EVENTS.has(run.event));
+}
+
+/**
+ * The merge queue's runs of the commit it then put on main. Such a run checked
+ * one change on top of the entry ahead and says nothing about what lies below,
+ * so it is evidence only beside a run from exactSuccessfulCiRuns: main's push
+ * run succeeds without repeating the suites once everything below was checked.
+ */
+export function exactSuccessfulQueueRuns(base, runs) {
+  return successfulRunsAt(base, runs).filter(
+    (run) => run.event === "merge_group" && mergeQueueEntryBase(run.headBranch) !== null,
   );
 }
 

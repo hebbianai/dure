@@ -18,6 +18,7 @@ import {
 import {
   ciEvidenceGaps,
   exactSuccessfulCiRuns,
+  exactSuccessfulQueueRuns,
   normalizeFullCommitSha,
 } from "./lib/release-gate.mjs";
 import {
@@ -230,9 +231,13 @@ function exactCi(sha) {
   );
   // Any successful exact push or dispatch run may carry the evidence; a
   // documentation-only push run for the same commit concludes success with its
-  // code jobs skipped, and a pull request run checked a merge commit.
+  // code jobs skipped, and a pull request run checked a merge commit. A push run
+  // also skips them for a commit the merge queue checked, whose own run then
+  // carries them.
+  const exact = exactSuccessfulCiRuns(sha, runs);
+  const queued = exact.length > 0 ? exactSuccessfulQueueRuns(sha, runs) : [];
   const observed = [];
-  for (const candidate of exactSuccessfulCiRuns(sha, runs)) {
+  for (const candidate of [...exact, ...queued]) {
     assert(
       Number.isSafeInteger(candidate.databaseId) && candidate.databaseId > 0,
       "release_exact_ci_run_id_invalid",

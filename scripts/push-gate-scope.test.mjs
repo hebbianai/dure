@@ -824,6 +824,7 @@ describe("push-gate-scope", () => {
       "src/contracts/generated/unknown-contract.ts",
       ".cargo/config.toml",
       ".githooks/pre-push",
+      "scripts/lib/main-merge-queue.mjs",
       "scripts/lib/package-manifest-script-impact.mjs",
       "scripts/lib/script-test-projects.mjs",
       "scripts/lib/script-test-graph-paths.mjs",

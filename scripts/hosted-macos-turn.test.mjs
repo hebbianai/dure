@@ -228,8 +228,11 @@ describe("which main and release runs pull request work yields its hosted macOS 
     }
     // The check job of a turn that does run is listed as "<name> / <check>".
     const skippedWait = { ...skippedTurn, name: `${TURN_JOB_NAME} / Wait for main and release runs` };
-    const { hold } = holdFor({ pushes: [run(8)], jobs: { 8: [plan("completed"), skippedWait] } });
-    expect(hold.reason).toBe("has not started its hosted macOS jobs yet");
+    const started = { ...skippedTurn, status: "in_progress", conclusion: null };
+    for (const turn of [skippedWait, started]) {
+      const { hold } = holdFor({ pushes: [run(8)], jobs: { 8: [plan("completed"), turn] } });
+      expect(hold.reason).toBe("has not started its hosted macOS jobs yet");
+    }
   });
 });
 
