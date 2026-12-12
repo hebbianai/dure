@@ -21,12 +21,18 @@ describe("resource monitor preference", () => {
 });
 
 describe("saved language", () => {
-  it.each([undefined, null, "", "de", "constructor", 3, ["ko"], { id: "pt" }])(
-    "reads %j, which is no language of the app, as nothing chosen",
-    (language) => {
-      expect(normalizePersistedState({ language }).language).toBe("system");
-    },
-  );
+  it.each([
+    {},
+    { language: null },
+    { language: "" },
+    { language: "de" },
+    { language: "constructor" },
+    { language: 3 },
+    { language: ["ko"] },
+    { language: { id: "pt" } },
+  ])("reads %j, which holds no language of the app, as nothing chosen", (saved) => {
+    expect(normalizePersistedState(saved).language).toBe("system");
+  });
 });
 
 describe("migratePersistedState — v6 Space 저장 모델", () => {
