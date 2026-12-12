@@ -2,9 +2,9 @@ name: Hosted macOS turn
 
 # Every job on a hosted macOS runner outside the release needs a job that calls
 # this workflow. Main and release work (the release on main, and the public
-# checks on main or a release tag) passes at once; anything else waits while that
-# work still needs hosted macOS runners. scripts/hosted-macos-turn.mjs decides
-# both.
+# checks on main, its merge queue or a release tag) passes at once; anything
+# else waits while that work still needs hosted macOS runners.
+# scripts/hosted-macos-turn.mjs decides both.
 on:
   workflow_call:
 
