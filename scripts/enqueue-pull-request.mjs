@@ -111,12 +111,18 @@ export async function mergeThroughQueue({ read, enqueue, describeRemoval, sleep 
   return { outcome: "unknown", detail: problem };
 }
 
-/** Why the queue removed an entry, with the failed runs of the commit it checked. */
+/**
+ * Why the queue removed an entry, with the failed runs of the checks it waits
+ * for. Other workflows also run on the entry's commit, and one of those can be
+ * cancelled without saying anything about the entry (merge-queue-cleanup.yml).
+ */
 export function removalReason(api, repository, { reason, beforeCommit }) {
   const why = (reason ?? "no reason given").replaceAll("_", " ");
   if (!beforeCommit) return why;
   try {
-    const failed = api(`repos/${repository}/actions/runs?event=merge_group&head_sha=${beforeCommit.oid}`).workflow_runs
+    const failed = api(
+      `repos/${repository}/actions/workflows/public-repository.yml/runs?event=merge_group&head_sha=${beforeCommit.oid}`,
+    ).workflow_runs
       .filter((run) => run.status === "completed" && !["success", "skipped", "neutral"].includes(run.conclusion))
       .map((run) => run.html_url);
     return [why, ...failed].join(" ");
