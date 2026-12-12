@@ -691,10 +691,12 @@ impl TerminalReplay {
     }
 
     /// Records that a bare Escape reached the PTY. While the provider reports
-    /// an unfinished turn, that keypress is the only sign the Host can see of
-    /// a person interrupting it: Claude Code runs no hook for an interrupt,
-    /// so the turn's working lease would otherwise refuse every prompt until
-    /// a later turn reports. The Host does not guess the provider's state:
+    /// an unfinished turn, that keypress may interrupt it, and Claude Code
+    /// runs no hook for an interrupt, so the turn's working lease would
+    /// otherwise refuse every prompt until a later turn reports. (The
+    /// program's status may show the interrupt too, which ends a prompt the
+    /// turn asked; see `provider_prompt`.) The Host does not guess the
+    /// provider's state from the key:
     /// the projection stays `working` and semantic quiescence stays blocked,
     /// but agent prompt admission treats the prompt as able to take input
     /// until the next provider report or accepted submit. An Escape that
@@ -725,8 +727,10 @@ impl TerminalReplay {
     /// Records that key input from a controller reached the PTY: typing, a
     /// submit, Escape or any other keypress, but not focus or pointer
     /// reports. While an attention is raised, that input may have answered
-    /// it, so no attention response is admitted for it any more.
+    /// it, so no attention response is admitted for it any more. While the
+    /// program is busy, it may interrupt it (see `provider_prompt`).
     pub fn record_controller_key_input(&mut self) {
+        self.program_status.key_reached_terminal(Instant::now());
         if self
             .agent_runtime_state()
             .is_some_and(|state| state.attention_id.is_some())

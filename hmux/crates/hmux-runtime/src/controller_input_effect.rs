@@ -32,8 +32,8 @@ pub(crate) enum ControllerInputEffect {
     #[cfg(feature = "terminal-state-stream")]
     MayAcceptSuggestion,
     /// A bare Escape. It cannot insert text, and during a provider-reported
-    /// working turn it is the only sign the Host can see of a person
-    /// interrupting that turn, which Claude Code reports through no hook.
+    /// working turn it may be a person interrupting that turn, which Claude
+    /// Code reports through no hook.
     #[cfg(feature = "terminal-state-stream")]
     RequestsInterrupt,
     /// Terminal control traffic such as focus and pointer reports.

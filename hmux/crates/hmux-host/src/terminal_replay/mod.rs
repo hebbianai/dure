@@ -85,8 +85,8 @@ struct PendingTurnCompletion {
     expires_at: Instant,
     state_revision: Option<u64>,
     report: AgentStateReportObservation,
-    /// See `ReportArrival::Settled`.
-    counts_turn: bool,
+    /// How the report arrives once it settled (`ReportArrival::Settled`).
+    arrival: ReportArrival,
 }
 
 /// How a provider report reaches the fold.
@@ -95,16 +95,36 @@ enum ReportArrival {
     /// As its reporter delivered it. An identified completion then waits to
     /// settle (`PendingTurnCompletion`) and arrives again from there.
     Delivered,
-    /// An identified completion whose wait to settle passed. It counts its
-    /// turn unless a prompt was submitted over that turn
-    /// (`submitted_over_completed_turn`).
-    Settled { counts_turn: bool },
+    /// An identified completion whose wait to settle passed.
+    Settled {
+        /// It counts its turn unless a prompt was submitted over that turn
+        /// (`submitted_over_completed_turn`).
+        counts_turn: bool,
+        /// As its reporter delivered it, `attention_may_be_answered`: the
+        /// program may show a dialog of its own by the time it settles.
+        attention_answered: bool,
+    },
 }
 
 impl ReportArrival {
     /// Whether `report` arriving this way counts a completed turn.
     fn counts_turn(self, report: &AgentStateReportObservation) -> bool {
-        report.turn_completed && self != Self::Settled { counts_turn: false }
+        report.turn_completed
+            && match self {
+                Self::Delivered => true,
+                Self::Settled { counts_turn, .. } => counts_turn,
+            }
+    }
+
+    /// Whether the attention was answered already when the report settling
+    /// now was delivered.
+    fn attention_answered(self) -> bool {
+        match self {
+            Self::Delivered => false,
+            Self::Settled {
+                attention_answered, ..
+            } => attention_answered,
+        }
     }
 }
 
@@ -628,11 +648,11 @@ pub struct TerminalReplay {
     // `attention_response_admitted`.
     attention_input_since_raised: bool,
     // The question or approval prompt the provider last reported: open, left
-    // by key input the program's closed dialog showed answered it, or
+    // by key input that closed its dialog or interrupted the program, or
     // closed. Host-owned and not on the wire: it follows the attention
     // episode like the projected startup gate, except that a completed turn
     // closes it. The projection keeps that episode's attention through the
-    // completion unless key input since it was raised may have answered it,
+    // completion unless it may be answered (`attention_may_be_answered`),
     // but the turn could only end once its prompt was answered or dismissed.
     // See `provider_prompt`.
     provider_prompt: ProviderPrompt,
@@ -1056,6 +1076,14 @@ impl TerminalReplay {
         &mut self,
         bytes: &[u8],
     ) -> Result<IngestedTerminalOutput, TerminalReplayError> {
+        self.ingest_output_at(bytes, Instant::now())
+    }
+
+    fn ingest_output_at(
+        &mut self,
+        bytes: &[u8],
+        received_at: Instant,
+    ) -> Result<IngestedTerminalOutput, TerminalReplayError> {
         if bytes.is_empty() {
             return Err(TerminalReplayError::EmptyOutput);
         }
@@ -1145,7 +1173,6 @@ impl TerminalReplay {
                 label,
             })
         }));
-        let received_at = Instant::now();
         let program_status = self.program_status.ingest(bytes, received_at);
         #[cfg(feature = "ghostty-core")]
         let state_changed = presentation_changed || !terminal_events.is_empty();
@@ -1575,12 +1602,13 @@ impl TerminalReplay {
     /// Folds one external agent state report as a `provider_event`
     /// observation, applying the provider-authority rules that cannot be
     /// expressed as a plain observation: exited epochs drop the report before
-    /// any observation exists, lifecycle is never changed by a report, a
-    /// `none` attention preserves the current attention episode unless the
-    /// turn ended after key input that may have answered it, background work
-    /// alone never ends a limit or a sign-in, and `turn_completed`
-    /// bypasses no-op suppression so completion counts always reach
-    /// subscribers.
+    /// any observation exists, so is a question or approval dropped that was
+    /// over before its event arrived (`reports_interrupted_prompt`), lifecycle is
+    /// never changed by a report, a `none` attention preserves the current
+    /// attention episode unless the turn ended and it may be answered,
+    /// background work alone never ends a limit or a sign-in, and
+    /// `turn_completed` bypasses no-op suppression so completion counts
+    /// always reach subscribers.
     pub fn apply_agent_state_report(
         &mut self,
         report: AgentStateReportObservation,
@@ -1625,6 +1653,9 @@ impl TerminalReplay {
             .is_some_and(|current| current.lifecycle == AgentRuntimeLifecycle::Exited)
         {
             return Ok(AgentStateReportFold::DroppedExited);
+        }
+        if self.reports_interrupted_prompt(&report, now) {
+            return Ok(AgentStateReportFold::NoOp);
         }
         if report
             .turn_completion_id
@@ -1698,7 +1729,10 @@ impl TerminalReplay {
                         .as_ref()
                         .map(|current| current.revision),
                     report,
-                    counts_turn,
+                    arrival: ReportArrival::Settled {
+                        counts_turn,
+                        attention_answered: self.attention_may_be_answered(),
+                    },
                 });
                 if acknowledges_input {
                     self.acknowledge_provider_report(true);
@@ -1741,12 +1775,11 @@ impl TerminalReplay {
         // episode an idle report would keep. A sign-in at no gate changes
         // nothing here (`signs_in_at_no_gate`).
         let resolves_gate = self.resolves_current_startup_gate(&report);
-        // So does the end of a turn after key input reached the terminal
-        // since its attention was raised (`record_controller_key_input`):
-        // that input may have answered it, such as the person's approval,
-        // and the turn is over, counted or not. A completion without such
-        // input keeps the episode, as any idle report does.
-        let ends_answered_episode = report.turn_completed && self.attention_input_since_raised;
+        // So does the end of a turn, counted or not, once what it asked may
+        // be answered. Without a sign of that a completion keeps the
+        // episode, as any idle report does.
+        let ends_answered_episode = report.turn_completed
+            && (arrival.attention_answered() || self.attention_may_be_answered());
         let attention = match (activity, report.attention) {
             (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None)
                 if resolves_gate || ends_answered_episode =>
@@ -1912,9 +1945,7 @@ impl TerminalReplay {
             return match self.apply_arriving_agent_state_report(
                 pending.report,
                 now,
-                ReportArrival::Settled {
-                    counts_turn: pending.counts_turn,
-                },
+                pending.arrival,
             )? {
                 AgentStateReportFold::Applied(projection) => Ok(Some(*projection)),
                 AgentStateReportFold::NoOp | AgentStateReportFold::DroppedExited => Ok(None),
