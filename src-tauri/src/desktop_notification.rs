@@ -146,6 +146,13 @@ impl NotificationTarget {
         }
     }
 
+    /// Whether any full window can open it: a team message, which every
+    /// window shows, unlike a pane, which only its own window holds. One of
+    /// these whose window is gone goes to the window that asks next.
+    pub(crate) fn any_window_opens(&self) -> bool {
+        matches!(self, Self::Conversation(_))
+    }
+
     /// The words that name where it goes, each of which a route keeps
     /// within its bounds.
     pub(crate) fn route_words(&self) -> [&str; 2] {
@@ -654,11 +661,13 @@ mod tests {
         .expect("pane");
         assert_eq!(pane.window_label(), Some("main"));
         assert_eq!(pane.route_words(), ["desk", "agent:a"]);
+        assert!(!pane.any_window_opens());
         let message: NotificationTarget = serde_json::from_value(serde_json::json!({
             "kind": "conversation", "organization": "org-1", "conversation": "cnv-1", "seq": 7,
         }))
         .expect("conversation");
         assert_eq!(message.window_label(), None);
+        assert!(message.any_window_opens());
         assert_eq!(
             serde_json::to_value(&message).expect("json"),
             serde_json::json!({

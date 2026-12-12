@@ -37,7 +37,6 @@ const PANE_IDENTIFIER_PREFIX: &str = "dure-pane-v1:";
 const ACTIVATION_EVENT: &str = "notification:activation-available";
 const MAX_ACTIVATIONS: usize = 64;
 const MAX_ROUTE_FIELD_BYTES: usize = 512;
-const MAIN_WINDOW_LABEL: &str = "main";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,9 +73,10 @@ impl ActivationQueue {
         true
     }
 
-    /// The oldest activation `window_label` opens: one for it, or one whose
-    /// window is `gone` (closed, or not there after a fresh launch), which
-    /// any window that asks takes rather than leave it unopened.
+    /// The oldest activation `window_label` opens: one for it, or one any
+    /// window can open whose own window is `gone` (closed, or not there after
+    /// a fresh launch), rather than leave it unopened. A pane waits for its
+    /// window, which may open again.
     fn pop_for_window(
         &mut self,
         window_label: &str,
@@ -84,7 +84,7 @@ impl ActivationQueue {
     ) -> Option<NotificationActivation> {
         let index = self.order.iter().position(|activation| {
             let owner = owner_of(activation);
-            owner == window_label || gone(owner)
+            owner == window_label || (activation.target.any_window_opens() && gone(owner))
         })?;
         let activation = self.order.remove(index)?;
         self.ids.remove(&activation.activation_id);
@@ -97,7 +97,7 @@ fn owner_of(activation: &NotificationActivation) -> &str {
     activation
         .target
         .window_label()
-        .unwrap_or(MAIN_WINDOW_LABEL)
+        .unwrap_or(crate::full_window::MAIN_WINDOW_LABEL)
 }
 
 fn activation_queue() -> &'static Mutex<ActivationQueue> {
@@ -207,6 +207,7 @@ fn window_gone(label: &str) -> bool {
 
 pub(crate) fn record_activation(activation: NotificationActivation) {
     let owner = owner_of(&activation).to_string();
+    let any_window = activation.target.any_window_opens();
     let queued = activation_queue()
         .lock()
         .map(|mut queue| queue.push(activation))
@@ -215,7 +216,7 @@ pub(crate) fn record_activation(activation: NotificationActivation) {
         if let Some(app) = app_handle().get() {
             // Its window is gone: every window hears of it, and the first that
             // asks opens it.
-            let _ = if window_gone(&owner) {
+            let _ = if any_window && window_gone(&owner) {
                 app.emit(ACTIVATION_EVENT, ())
             } else {
                 app.emit_to(owner, ACTIVATION_EVENT, ())
@@ -536,6 +537,21 @@ mod tests {
             Some("main-closed".to_string())
         );
         assert!(queue.pop_for_window("win-2-0", gone).is_none());
+    }
+
+    #[test]
+    fn a_pane_waits_for_its_own_window_also_while_it_is_gone() {
+        let mut queue = ActivationQueue::default();
+        // An agent's alert for a pane in main, clicked while main is closed.
+        queue.push(activation("agent-turn", target()));
+        let main_closed = |label: &str| label == "main";
+        assert!(queue.pop_for_window("win-2-0", main_closed).is_none());
+        assert_eq!(
+            queue
+                .pop_for_window("main", |_| false)
+                .map(|activation| activation.activation_id),
+            Some("agent-turn".to_string())
+        );
     }
 
     #[test]

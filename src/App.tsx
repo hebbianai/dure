@@ -375,8 +375,8 @@ export default function App() {
     if (!isMainWindow()) return;
     return startMainWindowGlobalServices();
   }, []);
-  // Every full window opens what a notification click names for it, and
-  // what was for a window that is gone, such as main once it is closed.
+  // Every full window opens what a notification click names for it, and a
+  // team message whose own window is gone, such as main once it is closed.
   useEffect(() => {
     if (!isFullWindow()) return;
     return installNotificationActivationHandler();
