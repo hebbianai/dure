@@ -1237,9 +1237,10 @@ describe("shared protocol job inputs", () => {
   // dependency, an inherited or a patched one), the repository's own without a
   // source; the job's --locked fails on a lockfile that misses one. Files a
   // crate compiles in or opens from outside its folder are read from its source:
-  // include macros, #[path] modules and paths built on CARGO_MANIFEST_DIR. One
-  // that does not name a single tracked file is `unresolved`, since no path can
-  // then stand for it.
+  // include macros, #[path] modules, and in a file that uses CARGO_MANIFEST_DIR
+  // every other literal with "..", taken from the crate's folder. One that does
+  // not name a tracked file by itself is `unresolved`, since no path can then
+  // stand for it.
   function repositoryInputs(root, manifest) {
     const files = trackedFiles(root);
     const read = (path) => readFileSync(join(root, path), "utf8");
@@ -1260,20 +1261,20 @@ describe("shared protocol job inputs", () => {
     for (const folder of folders) {
       for (const path of files.filter((path) => path.startsWith(`${folder}/`) && path.endsWith(".rs"))) {
         const source = read(path);
-        const reads = [
-          ...[...source.matchAll(/(?:\binclude(?:_str|_bytes)?!\s*\(|#\[\s*path\s*=)\s*"([^"]+)"/g)].map(
-            ([, target]) => posix.join(posix.dirname(path), target),
-          ),
-          ...[...source.matchAll(/env!\(\s*"CARGO_MANIFEST_DIR"\s*\)([^;]*)/g)].map(([, rest]) => {
-            const parts = [...rest.matchAll(/"([^"]+)"/g)].map(([, part]) => part);
-            if (rest.includes(".parent()")) return null;
-            return parts.some((part) => part.includes("..")) ? posix.join(folder, parts[0]) : folder;
-          }),
-        ];
+        const COMPILED = /(?:\binclude(?:_str|_bytes)?!\s*\(|#\[\s*path\s*=)\s*r?#*"([^"]+)"/g;
+        const reads = [...source.matchAll(COMPILED)].map(([, target]) => posix.join(posix.dirname(path), target));
+        if (source.includes("CARGO_MANIFEST_DIR")) {
+          const rest = source.replaceAll(COMPILED, "");
+          for (const [, part] of rest.matchAll(/"((?:[^"\n]*\/)?\.\.(?:\/[^"\n]*)?)"/g)) {
+            // A formatted path starts wherever its arguments say.
+            reads.push(part.includes("{") ? part : posix.join(folder, part));
+          }
+          if (/CARGO_MANIFEST_DIR"\s*\)[^;]*\.parent\(\)/.test(rest)) reads.push(posix.dirname(folder));
+        }
         for (const target of reads) {
-          if (target === folder || target?.startsWith(`${folder}/`)) continue;
-          if (target !== null && files.includes(target)) outside.push(target);
-          else unresolved.push(`${path}: ${target ?? "a parent folder"}`);
+          if (target.startsWith(`${folder}/`)) continue;
+          if (files.includes(target)) outside.push(target);
+          else unresolved.push(`${path}: ${target}`);
         }
       }
     }
@@ -1353,7 +1354,10 @@ describe("shared protocol job inputs", () => {
       'fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join("crates/elsewhere/b.json"); }',
       'fn a() { let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."); root.join("README.md"); }',
       'fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("elsewhere/b.json"); }',
+      'fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("../../elsewhere/b.json"); }',
+      'fn a() { let root = env!("CARGO_MANIFEST_DIR"); format!("{root}/../elsewhere/b.json"); }',
       'include!("../../elsewhere/not-tracked.rs");',
+      'const A: &str = include_str!(r"../../elsewhere/not-tracked.txt");',
     ]) {
       write("crates/dure-hub-client/tests/vectors.rs", source);
       expect(repositoryInputs(cwd, "crates/dure-hub-client/Cargo.toml").unresolved, source).toHaveLength(1);

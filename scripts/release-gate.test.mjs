@@ -98,13 +98,14 @@ describe("release exact-base gate", () => {
       run(3, { conclusion: "failure" }),
       run(4, { status: "in_progress", conclusion: "" }),
       run(5, { headBranch: `gh-readonly-queue/release/pr-1574-${OTHER}` }),
-      run(6, { event: "pull_request" }),
-      run(7, { event: "push", headBranch: "main" }),
+      run(6, { headBranch: `gh-readonly-queue/main/pr-1574-${OTHER.slice(0, 12)}` }),
+      run(7, { event: "pull_request" }),
+      run(8, { event: "push", headBranch: "main" }),
     ];
-    expect(exactSuccessfulCiRuns(BASE, runs)).toEqual([runs[6]]);
-    expect(exactCiEvidenceRuns(BASE, runs)).toEqual([runs[6], runs[0]]);
+    expect(exactSuccessfulCiRuns(BASE, runs)).toEqual([runs[7]]);
+    expect(exactCiEvidenceRuns(BASE, runs)).toEqual([runs[7], runs[0]]);
     // Each queue run checked only its own change, so alone it proves nothing.
-    expect(exactCiEvidenceRuns(BASE, runs.slice(0, 6))).toEqual([]);
+    expect(exactCiEvidenceRuns(BASE, runs.slice(0, 7))).toEqual([]);
   });
 });
 

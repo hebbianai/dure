@@ -190,8 +190,9 @@ of both suites succeeding and none skipped. A run that skipped its code jobs,
 such as a documentation-only push, also concludes success but is not evidence.
 For a commit that landed through the merge queue, the push run confirms that
 everything below it was checked and skips the suites; the queue's successful run
-of the same commit then supplies them. A queue run alone is not evidence, since
-it checked only its own change.
+of the same commit then supplies them, unless that commit changed only
+documentation. A queue run alone is not evidence, since it checked only its own
+change.
 Without such a run the source job refuses with `release_exact_ci_required`. Run
 the workflow on a ref at that commit, wait for it to succeed, then dispatch
 Release again:
