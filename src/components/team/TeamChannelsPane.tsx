@@ -296,7 +296,7 @@ export function TeamChannelsPane({
 	// A host answers when it does: by then the person may be elsewhere, and
 	// this pane another one. They are not taken back, and a refusal is told
 	// where it was asked.
-	const still = (asked: string) => (useChannelsView.getState().organization ?? asked) === asked;
+	const still = (asked: string) => (useChannelsView.getState().shown ?? asked) === asked;
 	const [dmNotice, setDmNotice] = useState<{ organization: string; notice: TeamNotice }>();
 	const may = organizationControls(organization?.granted ?? []);
 	const { channels, dms } = useMemo(() => {

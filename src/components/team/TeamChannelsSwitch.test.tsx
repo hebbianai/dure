@@ -118,10 +118,11 @@ async function view(first: readonly string[]) {
 			});
 			await settle(40);
 		},
-		list: async (next: readonly string[]) => {
+		list: async (next: readonly string[], from = "org-a") => {
 			listed = next;
-			// Told that its person was removed there, the workspaces are listed again.
-			act(() => told.get("org-a")?.({ gap: true, events: [], removed: true }));
+			// Told that its person was removed from one still watched, the
+			// workspaces are listed again.
+			act(() => told.get(from)?.({ gap: true, events: [], removed: true }));
 			await settle(30);
 		},
 		sent: (what: string) =>
@@ -131,7 +132,7 @@ async function view(first: readonly string[]) {
 
 afterEach(() => {
 	cleanup();
-	useChannelsView.setState({ organization: null, conversations: new Map(), panel: null, awaited: null, creatingChannel: null });
+	useChannelsView.setState({ organization: null, conversations: new Map(), panel: null, awaited: null, shown: null, creatingChannel: null });
 });
 
 const heading = () => screen.getByRole("heading", { level: 1 }).textContent;
@@ -246,6 +247,42 @@ describe("what the person chose, and is not listed yet", () => {
 		expect(heading()).toBe("harbor-general");
 		await list(["org-a", "org-b"]);
 		expect(heading()).toBe("cove-general");
+	});
+
+	it("keeps no one from working in the workspace shown, though it is never listed", async () => {
+		await view(["org-a"]);
+		choose("org-b");
+		await settle();
+		expect(heading()).toBe("harbor-general");
+		await create("plans");
+		expect(channelName()).toBeNull();
+		expect(heading()).toBe("plans");
+	});
+
+	it("is let go of with its workspace", async () => {
+		const { holdWatch, list } = await view(["org-a", "org-b"]);
+		holdWatch();
+		await create("plans");
+		await list(["org-b"]);
+		expect(heading()).toBe("cove-general");
+		fireEvent.change(composer("cove"), { target: { value: "half a thought" } });
+		// The workspace comes back: the person is elsewhere by now.
+		await list(["org-a", "org-b"], "org-b");
+		expect(heading()).toBe("cove-general");
+		expect(composer("cove").value).toBe("half a thought");
+	});
+
+	it("is settled at once where it is what the view shows already", async () => {
+		const { list } = await view(["org-a", "org-b"]);
+		const again = () => fireEvent.click(screen.getByRole("button", { name: /harbor-general/ }));
+		again();
+		// Read by now, nothing else is told of it.
+		await settle();
+		again();
+		await list(["org-b"]);
+		expect(heading()).toBe("cove-general");
+		await create("plans");
+		expect(heading()).toBe("plans");
 	});
 
 	it("is let go of once the person chooses something else", async () => {

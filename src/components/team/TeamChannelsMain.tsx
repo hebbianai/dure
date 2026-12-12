@@ -196,9 +196,11 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 export function TeamChannelsMain() {
 	const { organization, selected } = useChannelsSelection();
 	const stay = useChannelsView((view) => view.stay);
+	// Also when something is chosen: what is shown already settles it.
+	const awaited = useChannelsView((view) => view.awaited);
 	useEffect(() => {
 		if (organization) stay(organization.id, selected?.key);
-	}, [stay, organization, selected?.key]);
+	}, [stay, awaited, organization, selected?.key]);
 	const broken = organization?.memoryBroken;
 	// What this app found amiss heads whatever shows, a thread too. The tree
 	// stays the same with or without it, so the draft, the scroll and the

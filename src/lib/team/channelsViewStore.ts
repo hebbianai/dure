@@ -13,7 +13,10 @@ export type ChannelsPanel =
 	| null;
 
 interface ChannelsViewState {
+	/** The workspace chosen. One not listed (yet) is not the one shown. */
 	organization: OrganizationId | null;
+	/** The workspace on screen, chosen or not. */
+	shown: OrganizationId | null;
 	/** The conversation last shown in each organization, keyed by the
 	 * host's ids, so a Map. */
 	conversations: ReadonlyMap<OrganizationId, ConversationKey>;
@@ -40,6 +43,7 @@ interface ChannelsViewState {
 
 export const useChannelsView = create<ChannelsViewState>((set) => ({
 	organization: null,
+	shown: null,
 	conversations: new Map(),
 	awaited: null,
 	panel: null,
@@ -59,18 +63,19 @@ export const useChannelsView = create<ChannelsViewState>((set) => ({
 		set((state) => {
 			const held = state.conversations.get(organization);
 			const here = state.organization === organization;
-			const shown = conversation === undefined || held === conversation;
-			// The choice stands until it is there: the workspace itself, or the
-			// conversation in the one shown.
-			const waits = state.awaited !== null && (here ? state.awaited === held && !shown : true);
-			if (waits) return state;
-			if (here && shown && state.awaited === null) return state;
+			// The choice stands until it is there: a conversation in the
+			// workspace shown, or another workspace itself. A conversation
+			// whose workspace is gone is let go of with it.
+			const waits =
+				state.awaited !== null &&
+				(here ? state.awaited === held && held !== conversation : state.awaited === state.organization);
+			if (waits) return state.shown === organization ? state : { shown: organization };
+			const same = conversation === undefined || held === conversation;
+			if (here && same && state.awaited === null && state.shown === organization) return state;
 			return {
 				organization,
-				conversations:
-					conversation === undefined || shown
-						? state.conversations
-						: new Map(state.conversations).set(organization, conversation),
+				shown: organization,
+				conversations: same ? state.conversations : new Map(state.conversations).set(organization, conversation),
 				awaited: null,
 			};
 		}),
