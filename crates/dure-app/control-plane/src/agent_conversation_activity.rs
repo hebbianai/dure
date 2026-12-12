@@ -18,6 +18,7 @@ use dure_app::{
     AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentTimelineEpochV1,
     AgentTimelineStore,
 };
+use dure_app_sqlite::SqliteDomainStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, BufReader};
@@ -93,6 +94,8 @@ pub(crate) struct ActivityFeed {
     notifications: broadcast::Receiver<AgentConversationNotificationV1>,
     agents: BTreeMap<AgentInteractionSessionIdV1, AgentIdV1>,
     sent: BTreeMap<AgentIdV1, AgentActivityV1>,
+    /// The last snapshot holds every chat Agent.
+    complete: bool,
     coalesce: Duration,
 }
 
@@ -102,11 +105,14 @@ impl ActivityFeed {
     pub(crate) async fn open(
         state: &ServiceState,
     ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
-        Self::open_with(state, state.agent_conversations.notifications(), COALESCE).await
+        let notifications = state.agent_conversations.notifications();
+        Self::open_with(&state.store, notifications, COALESCE).await
     }
 
+    /// [`Self::open`] with the store alone, reading the changes announced
+    /// within `coalesce` once.
     pub(crate) async fn open_with(
-        state: &ServiceState,
+        store: &SqliteDomainStore,
         notifications: broadcast::Receiver<AgentConversationNotificationV1>,
         coalesce: Duration,
     ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
@@ -114,27 +120,35 @@ impl ActivityFeed {
             notifications,
             agents: BTreeMap::new(),
             sent: BTreeMap::new(),
+            complete: false,
             coalesce,
         };
-        let snapshot = feed.snapshot(state).await?;
+        let snapshot = feed.snapshot(store).await?;
         Ok((feed, snapshot))
+    }
+
+    /// Whether the last snapshot holds every chat Agent: none was left out
+    /// because it could not be read, or past the bound.
+    pub(crate) fn snapshot_complete(&self) -> bool {
+        self.complete
     }
 
     async fn snapshot(
         &mut self,
-        state: &ServiceState,
+        store: &SqliteDomainStore,
     ) -> Result<Vec<AgentActivityV1>, BackendDispatchError> {
         self.agents.clear();
         self.sent.clear();
+        self.complete = true;
         let mut after = None;
         'pages: loop {
-            let page = state
-                .store
+            let page = store
                 .agent_interactions(after.as_ref(), SNAPSHOT_PAGE)
                 .await
                 .map_err(|_| BackendDispatchError::from("agent_activity_unavailable"))?;
             for binding in &page {
                 if self.agents.len() >= MAX_SNAPSHOT_AGENTS {
+                    self.complete = false;
                     break 'pages;
                 }
                 self.agents.insert(
@@ -143,8 +157,12 @@ impl ActivityFeed {
                 );
                 // An Agent that cannot be read now is left out, as if
                 // unobserved, and read again at its next change.
-                if let Ok(Some(activity)) = observe(state, &binding.agent_id).await {
-                    self.sent.insert(binding.agent_id.clone(), activity);
+                match observe(store, &binding.agent_id).await {
+                    Ok(Some(activity)) => {
+                        self.sent.insert(binding.agent_id.clone(), activity);
+                    }
+                    Ok(None) => {}
+                    Err(_) => self.complete = false,
                 }
             }
             if page.len() < SNAPSHOT_PAGE {
@@ -161,7 +179,7 @@ impl ActivityFeed {
     /// conversation service is gone or a snapshot cannot be read.
     pub(crate) async fn next(
         &mut self,
-        state: &ServiceState,
+        store: &SqliteDomainStore,
     ) -> Result<ActivityEvent, BackendDispatchError> {
         loop {
             let mut changed = BTreeSet::new();
@@ -184,15 +202,15 @@ impl ActivityFeed {
                 }
             }
             if lagged {
-                return Ok(ActivityEvent::Snapshot(self.snapshot(state).await?));
+                return Ok(ActivityEvent::Snapshot(self.snapshot(store).await?));
             }
             let mut changes = Vec::new();
             let mut removed = Vec::new();
             for interaction_session_id in changed {
-                let Some(agent_id) = self.agent_of(state, &interaction_session_id).await else {
+                let Some(agent_id) = self.agent_of(store, &interaction_session_id).await else {
                     continue;
                 };
-                match observe(state, &agent_id).await {
+                match observe(store, &agent_id).await {
                     Ok(Some(activity)) => {
                         if self.sent.get(&agent_id) != Some(&activity) {
                             self.sent.insert(agent_id, activity.clone());
@@ -216,14 +234,13 @@ impl ActivityFeed {
 
     async fn agent_of(
         &mut self,
-        state: &ServiceState,
+        store: &SqliteDomainStore,
         interaction_session_id: &AgentInteractionSessionIdV1,
     ) -> Option<AgentIdV1> {
         if let Some(agent_id) = self.agents.get(interaction_session_id) {
             return Some(agent_id.clone());
         }
-        let binding = state
-            .store
+        let binding = store
             .agent_interaction(interaction_session_id)
             .await
             .ok()??;
@@ -254,26 +271,26 @@ fn absorb(
 /// long operation: every runtime commit announces itself, and the next read
 /// sees it.
 async fn observe(
-    state: &ServiceState,
+    store: &SqliteDomainStore,
     agent_id: &AgentIdV1,
 ) -> Result<Option<AgentActivityV1>, String> {
-    let (lifecycle, binding) = match chat_runtime(&state.store, agent_id).await? {
+    let (lifecycle, binding) = match chat_runtime(store, agent_id).await? {
         Some(ChatRuntime::Running(binding)) => (ActivityLifecycle::Running, binding),
         Some(ChatRuntime::Changing(binding)) => (ActivityLifecycle::Starting, binding),
         Some(ChatRuntime::Stopped(binding)) => (ActivityLifecycle::Exited, binding),
         None => return Ok(None),
     };
-    activity(state, lifecycle, binding).await.map(Some)
+    activity(store, lifecycle, binding).await.map(Some)
 }
 
 async fn activity(
-    state: &ServiceState,
+    store: &SqliteDomainStore,
     lifecycle: ActivityLifecycle,
     binding: AgentInteractionBindingV1,
 ) -> Result<AgentActivityV1, String> {
     let unavailable = |_| "agent_activity_unavailable".to_string();
     let (working, attention, attention_id) = if lifecycle == ActivityLifecycle::Running {
-        let page = read_tail(state, &binding, 1)
+        let page = read_tail(store, &binding, 1)
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
@@ -293,7 +310,7 @@ async fn activity(
         (false, ConversationAttention::None, None)
     };
     // `0` before the first finished turn, as a Host's count starts.
-    let completed = latest_turn_completed(state, &binding)
+    let completed = latest_turn_completed(store, &binding)
         .await
         .map_err(unavailable)?
         .unwrap_or(0);
@@ -360,7 +377,7 @@ async fn stream(
                 let _ = read;
                 return Ok(());
             }
-            event = feed.next(&state) => event,
+            event = feed.next(&state.store) => event,
         };
         // The subscriber reconnects for a fresh snapshot.
         let Ok(event) = event else {

@@ -1,0 +1,656 @@
+//! The watch over this backend's chat agents, from their committed
+//! conversations to the push service.
+
+use super::*;
+use crate::phone_hub::alerts::ListedChats;
+use dure_app::{
+    AgentClientMessageIdV1, AgentExecutionProfileV1, AgentInteractionBindingV1,
+    AgentInteractionProfileV1, AgentInteractionRequestIdV1, AgentInteractionSessionIdV1,
+    AgentPendingRequestDraftV1, AgentPendingRequestKindV1, AgentProviderEventCommitV1,
+    AgentProviderEventIdentityV1, AgentProviderRuntimeFenceV1, AgentRecordV1,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _, AgentTimelineEpochV1,
+    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineMutationV1, AgentTimelineStore as _, AgentTurnIdV1,
+    ProviderPermissionModeV1, WorkspaceIdV1,
+};
+use std::collections::BTreeSet;
+use std::future::Future;
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// A chat agent of this backend, and its conversation as its provider's
+/// bridge commits it.
+struct Chat {
+    binding: AgentInteractionBindingV1,
+    sequence: i64,
+    clock: Arc<AtomicU64>,
+}
+
+/// What a turn of a conversation did.
+enum Did {
+    Asks(&'static str),
+    Wonders(&'static str),
+    Answered(&'static str),
+    Started(&'static str),
+    Finished(&'static str),
+    Failed(&'static str),
+}
+
+impl Chat {
+    /// The agent `name` joins this backend on chat.
+    async fn join(watched: &Watched, name: &str) -> Self {
+        let agent_id = AgentIdV1::new(name).unwrap();
+        let provider_id = ProviderIdV1::new(OTHER).unwrap();
+        let store = &watched.hosts.state.store;
+        store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: agent_id.clone(),
+                workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                provider_id: provider_id.clone(),
+                display_name: name.into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        store
+            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                schema_version: 1,
+                agent_id: agent_id.clone(),
+                provider_id: provider_id.clone(),
+                interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+                execution_profile: AgentExecutionProfileV1::ProviderDefault,
+                permission_mode: ProviderPermissionModeV1::Default,
+                model: None,
+                effort: None,
+                revision: 1,
+                selected_by_operation_id: None,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        let binding = AgentInteractionBindingV1 {
+            schema_version: 1,
+            interaction_session_id: AgentInteractionSessionIdV1::new(format!("{name}-chat"))
+                .unwrap(),
+            agent_id,
+            provider_id,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            provider_conversation_ref: Some(format!("{name}-ref")),
+            runtime: AgentProviderRuntimeFenceV1 {
+                runtime_generation: format!("{name}-run"),
+                provider_epoch: format!("{name}-epoch"),
+            },
+            timeline_epoch: AgentTimelineEpochV1::new(format!("{name}-timeline")).unwrap(),
+            binding_revision: 1,
+            history_complete: true,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        store.create_agent_interaction(&binding).await.unwrap();
+        Self {
+            binding,
+            sequence: 0,
+            clock: Arc::clone(&watched.clock),
+        }
+    }
+
+    /// The conversation gained `did`, all now.
+    async fn does(&mut self, watched: &Watched, did: &[Did]) {
+        let now = self.clock.load(Ordering::SeqCst);
+        self.did_at(watched, did, now).await;
+    }
+
+    /// The conversation gained `did` now, as its provider dates it.
+    async fn did_at(&mut self, watched: &Watched, did: &[Did], at_ms: u64) {
+        self.sequence += 1;
+        let at = i64::try_from(at_ms).unwrap();
+        let turn = || Some(AgentTurnIdV1::new("turn").unwrap());
+        let message = || AgentClientMessageIdV1::new("message").unwrap();
+        let ends = |id: &str, state| {
+            let detail = (state == AgentTimelineLifecycleStateV1::TurnFailed)
+                .then(|| "provider_error".to_owned());
+            AgentTimelineMutationV1::Append {
+                item: AgentTimelineItemDraftV1 {
+                    item_id: AgentTimelineItemIdV1::new(id).unwrap(),
+                    turn_id: turn(),
+                    client_message_id: Some(message()),
+                    provider_message_id: None,
+                    body: AgentTimelineItemBodyV1::Lifecycle { state, detail },
+                    created_at_ms: at,
+                },
+            }
+        };
+        let asks = |id: &str, kind| AgentTimelineMutationV1::PutPending {
+            request: AgentPendingRequestDraftV1 {
+                request_id: AgentInteractionRequestIdV1::new(id).unwrap(),
+                kind,
+                turn_id: turn(),
+                client_message_id: message(),
+                payload: json!({}),
+                created_at_ms: at,
+            },
+        };
+        let mutations = did
+            .iter()
+            .map(|did| match did {
+                Did::Asks(id) => asks(id, AgentPendingRequestKindV1::Permission),
+                Did::Wonders(id) => asks(id, AgentPendingRequestKindV1::Question),
+                Did::Answered(id) => AgentTimelineMutationV1::ResolvePending {
+                    request_id: AgentInteractionRequestIdV1::new(*id).unwrap(),
+                    outcome: json!({ "allowed": true }),
+                    resolved_at_ms: at,
+                },
+                Did::Started(id) => ends(id, AgentTimelineLifecycleStateV1::TurnStarted),
+                Did::Finished(id) => ends(id, AgentTimelineLifecycleStateV1::TurnCompleted),
+                Did::Failed(id) => ends(id, AgentTimelineLifecycleStateV1::TurnFailed),
+            })
+            .collect();
+        let event = AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: self.binding.interaction_session_id.clone(),
+            event: AgentProviderEventIdentityV1 {
+                runtime: self.binding.runtime.clone(),
+                sequence: self.sequence,
+            },
+            source_fingerprint: format!("event-{}", self.sequence),
+            recorded_at_ms: at.max(1),
+            mutations,
+        };
+        let conversations = watched.hosts.state.agent_conversations.service();
+        conversations.commit_provider_event(&event).await.unwrap();
+    }
+
+    fn agent(&self) -> &AgentIdV1 {
+        &self.binding.agent_id
+    }
+
+    /// The row of the newest finished turn.
+    async fn turn(&self, watched: &Watched) -> String {
+        let store = &watched.hosts.state.store;
+        let newest = store
+            .latest_agent_turn_completed(&self.binding.interaction_session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        format!("turn:{}", newest.sequence)
+    }
+
+    /// The event id of `episode`.
+    fn event_id(&self, episode: &str) -> String {
+        format!(
+            "hmux:{}:{}:{}:{episode}",
+            self.agent().as_str(),
+            self.binding.interaction_session_id.as_str(),
+            self.binding.timeline_epoch.as_str()
+        )
+    }
+
+    /// The alert of `kind` to the phone `aa` about `episode`.
+    fn alert(&self, kind: &str, episode: &str) -> (String, String, String) {
+        ("aa".to_owned(), kind.to_owned(), self.event_id(episode))
+    }
+}
+
+/// Once `came` gives something: the feed answers in its own time.
+async fn once<T, F: Future<Output = Option<T>>>(what: &str, came: impl Fn() -> F) -> T {
+    for _ in 0..6_000 {
+        if let Some(came) = came().await {
+            return came;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{what} never came");
+}
+
+impl Watched {
+    /// What the phone was sent, once it was sent something.
+    async fn told(&self) -> Vec<(String, String, String)> {
+        once("an alert", || async {
+            let sent = self.pushes.take();
+            (!sent.is_empty()).then_some(sent)
+        })
+        .await
+    }
+
+    /// Once the watch heard the wait `id` of `chat`.
+    async fn heard_wait(&self, chat: &Chat, id: &str) {
+        let owner = self.alerting().owner;
+        once("the wait", || async {
+            owner
+                .heard(Runtime::Chat, chat.agent().as_str())
+                .filter(|heard| heard.waits.iter().any(|wait| wait == id))
+        })
+        .await;
+    }
+
+    /// Once the watch heard the newest finished turn of `chat`.
+    async fn heard_turn(&self, chat: &Chat) {
+        let turn = chat.turn(self).await;
+        let owner = self.alerting().owner;
+        once("the turn", || async {
+            owner
+                .heard(Runtime::Chat, chat.agent().as_str())
+                .filter(|heard| format!("turn:{}", heard.turns) == turn)
+        })
+        .await;
+    }
+
+    /// Once the watch went through every chat agent there was.
+    async fn went_through_the_chats(&self) {
+        let owner = self.alerting().owner;
+        once("the list", || async {
+            owner.went_through_the_chats().then_some(())
+        })
+        .await;
+    }
+
+    /// Past the first look at the chat agents too: one that joins now is new.
+    async fn with_chats() -> Self {
+        let watched = Self::new().await;
+        watched.went_through_the_chats().await;
+        watched
+    }
+}
+
+/// A permission request, a question, a finished turn and a failed turn each
+/// reach the phone once, and two requests of one turn are two.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_episode_of_a_chat_agent_is_told_once() {
+    let mut watched = Watched::with_chats().await;
+    let mut chat = Chat::join(&watched, "c").await;
+    chat.does(&watched, &[Did::Started("s-1"), Did::Asks("permission-1")])
+        .await;
+    assert_eq!(
+        watched.told().await,
+        [chat.alert("approval", "attention:permission-1")]
+    );
+    let next = [Did::Answered("permission-1"), Did::Asks("permission-2")];
+    chat.does(&watched, &next).await;
+    assert_eq!(
+        watched.told().await,
+        [chat.alert("approval", "attention:permission-2")]
+    );
+    let next = [Did::Answered("permission-2"), Did::Wonders("question-3")];
+    chat.does(&watched, &next).await;
+    assert_eq!(
+        watched.told().await,
+        [chat.alert("input", "attention:question-3")]
+    );
+    let next = [Did::Answered("question-3"), Did::Finished("f-1")];
+    chat.does(&watched, &next).await;
+    let turn = chat.turn(&watched).await;
+    assert_eq!(watched.told().await, [chat.alert("done", &turn)]);
+    chat.does(&watched, &[Did::Started("s-2"), Did::Failed("f-2")])
+        .await;
+    assert_eq!(
+        watched.told().await,
+        [chat.alert("approval", "attention:f-2")]
+    );
+    watched.later(MINUTE);
+    assert_eq!(watched.pass().await, []);
+    assert_eq!(watched.pass().await, []);
+}
+
+/// The first start with a record the terminal agents alone are in, as the
+/// build before this one left it: what chat agents wait on and finished then
+/// was told before, by the app. The terminal agents are compared as ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_start_that_reads_chats_tells_nothing_old() {
+    let mut watched = Watched::with_chats().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", state("e1", 1, None));
+    assert_eq!(watched.pass().await, [alert("done", "a", "e1:turn:1")]);
+    watched.hosts.state.phone_hub.shutdown().await;
+    let mut chat = Chat::join(&watched, "c").await;
+    chat.does(&watched, &[Did::Finished("f-1"), Did::Asks("permission-1")])
+        .await;
+    let mut record: Value =
+        serde_json::from_slice(&std::fs::read(watched.record()).unwrap()).unwrap();
+    assert_eq!(record["seeded"], true);
+    for of_chats in ["chats", "chats_seeded", "chats_current"] {
+        record.as_object_mut().unwrap().remove(of_chats);
+    }
+    std::fs::write(watched.record(), record.to_string()).unwrap();
+    watched
+        .hosts
+        .state
+        .phone_hub
+        .host(Weak::new())
+        .await
+        .unwrap();
+
+    watched.hosts.show("a", state("e1", 2, None));
+    assert_eq!(watched.pass().await, [alert("done", "a", "e1:turn:2")]);
+    watched.went_through_the_chats().await;
+    watched.heard_wait(&chat, "permission-1").await;
+    assert_eq!(watched.pushes.take(), []);
+    let next = [Did::Answered("permission-1"), Did::Asks("permission-2")];
+    chat.does(&watched, &next).await;
+    assert_eq!(
+        watched.told().await,
+        [chat.alert("approval", "attention:permission-2")]
+    );
+}
+
+/// A backend replaced by another tells what happened between the two once,
+/// and nothing told before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_tells_what_chats_did_between_once() {
+    let mut watched = Watched::with_chats().await;
+    let mut waits = Chat::join(&watched, "waits").await;
+    let mut works = Chat::join(&watched, "works").await;
+    waits.does(&watched, &[Did::Asks("permission-1")]).await;
+    assert_eq!(
+        watched.told().await,
+        [waits.alert("approval", "attention:permission-1")]
+    );
+    works.does(&watched, &[Did::Started("s-1")]).await;
+    assert_eq!(watched.pass().await, []);
+    watched.hosts.state.phone_hub.shutdown().await;
+    works.does(&watched, &[Did::Finished("f-1")]).await;
+    let between = [Did::Answered("permission-1"), Did::Asks("permission-2")];
+    waits.does(&watched, &between).await;
+    watched
+        .hosts
+        .state
+        .phone_hub
+        .host(Weak::new())
+        .await
+        .unwrap();
+    watched.read().await;
+    watched.went_through_the_chats().await;
+    let turn = works.turn(&watched).await;
+    assert_eq!(
+        watched.pushes.take(),
+        [
+            waits.alert("approval", "attention:permission-2"),
+            works.alert("done", &turn),
+        ]
+    );
+}
+
+/// After a crash a wait that still stands is told, however late, and a turn
+/// that finished meanwhile is no news.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_crash_a_standing_chat_wait_is_told_and_old_turns_are_not() {
+    let mut watched = Watched::with_chats().await;
+    let mut waits = Chat::join(&watched, "waits").await;
+    let mut works = Chat::join(&watched, "works").await;
+    waits.does(&watched, &[Did::Asks("permission-1")]).await;
+    assert_eq!(watched.told().await.len(), 1);
+    works.does(&watched, &[Did::Finished("f-1")]).await;
+    assert_eq!(watched.told().await.len(), 1);
+    assert_eq!(watched.pass().await, []);
+    let written = std::fs::read(watched.record()).unwrap();
+    watched.hosts.state.phone_hub.shutdown().await;
+    std::fs::write(watched.record(), written).unwrap();
+    let between = [Did::Answered("permission-1"), Did::Asks("permission-2")];
+    waits.does(&watched, &between).await;
+    works.does(&watched, &[Did::Finished("f-2")]).await;
+    watched
+        .hosts
+        .state
+        .phone_hub
+        .host(Weak::new())
+        .await
+        .unwrap();
+    watched.read().await;
+    watched.went_through_the_chats().await;
+    watched.heard_turn(&works).await;
+    assert_eq!(
+        watched.pushes.take(),
+        [waits.alert("approval", "attention:permission-2")]
+    );
+}
+
+/// A resumed conversation gains the rows of turns that ended long ago, in a
+/// timeline of its own. None of them is news, and what comes after is.
+#[tokio::test(flavor = "multi_thread")]
+async fn history_a_conversation_gains_is_not_announced() {
+    let watched = Watched::with_chats().await;
+    watched.later(60 * MINUTE);
+    let mut chat = Chat::join(&watched, "resumed").await;
+    let long_ago = watched.clock.load(Ordering::SeqCst) - 30 * 60_000;
+    let history = [Did::Finished("h-1"), Did::Finished("h-2")];
+    chat.did_at(&watched, &history, long_ago).await;
+    watched.heard_turn(&chat).await;
+    chat.did_at(&watched, &[Did::Finished("h-3")], long_ago)
+        .await;
+    watched.heard_turn(&chat).await;
+    assert_eq!(watched.pushes.take(), []);
+    chat.does(&watched, &[Did::Finished("f-1")]).await;
+    let turn = chat.turn(&watched).await;
+    assert_eq!(watched.told().await, [chat.alert("done", &turn)]);
+
+    // One whose last turn failed long ago shows that failure still.
+    let mut failed = Chat::join(&watched, "failed").await;
+    failed
+        .did_at(&watched, &[Did::Failed("h-1")], long_ago)
+        .await;
+    watched.heard_wait(&failed, "h-1").await;
+    assert_eq!(watched.pushes.take(), []);
+    failed
+        .does(&watched, &[Did::Started("s-2"), Did::Failed("f-2")])
+        .await;
+    assert_eq!(
+        watched.told().await,
+        [failed.alert("approval", "attention:f-2")]
+    );
+}
+
+/// The screen and the watch name an episode alike, so whichever is first, the
+/// phone is told it once.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screen_and_the_watch_tell_a_chat_episode_once() {
+    let watched = Watched::with_chats().await;
+    let mut chat = Chat::join(&watched, "c").await;
+    let hub = &watched.hosts.state.phone_hub;
+    let first = chat.event_id("attention:permission-1");
+    operation(hub, ALERT, screen_alert_as("input", "c", &first)).await;
+    assert_eq!(
+        watched.pushes.take(),
+        [chat.alert("input", "attention:permission-1")]
+    );
+    chat.does(&watched, &[Did::Asks("permission-1")]).await;
+    watched.heard_wait(&chat, "permission-1").await;
+    assert_eq!(watched.pushes.take(), []);
+
+    let next = [Did::Answered("permission-1"), Did::Asks("permission-2")];
+    chat.does(&watched, &next).await;
+    assert_eq!(
+        watched.told().await,
+        [chat.alert("approval", "attention:permission-2")]
+    );
+    let second = chat.event_id("attention:permission-2");
+    operation(hub, ALERT, screen_alert_as("input", "c", &second)).await;
+    assert_eq!(watched.pushes.take(), []);
+}
+
+/// What the person's rules hold back of a terminal agent they hold back of a
+/// chat agent too. It is heard: unmuting does not tell it later.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_persons_rules_hold_for_chat_agents() {
+    let mut watched = Watched::with_chats().await;
+    let store = Arc::clone(&watched.hosts.state.store);
+    watched.hosts.add("lead", OTHER).await;
+    let mut muted = Chat::join(&watched, "muted").await;
+    let mut managed = Chat::join(&watched, "managed").await;
+    store
+        .put_agent_manager_choices(&[AgentManagerChoiceRecordV1 {
+            schema_version: 1,
+            agent_id: managed.agent().clone(),
+            manager_choice: AgentManagerChoiceV1::Agent(AgentIdV1::new("lead").unwrap()),
+            updated_at_ms: 4,
+        }])
+        .await
+        .unwrap();
+    let sidebar = |silent: bool| SidebarLayout {
+        placements: [(
+            "muted".to_owned(),
+            SessionPlacement {
+                desktop: "Workspace".into(),
+                project: "dure".into(),
+                title: "Muted".into(),
+                order: 0,
+                branch: None,
+                presentation: Some(SessionPresentation {
+                    agent_id: Some("muted".into()),
+                    notifications_muted: Some(silent),
+                    ..SessionPresentation::default()
+                }),
+            },
+        )]
+        .into(),
+        desktop_order: vec!["Workspace".into()],
+        ..SidebarLayout::default()
+    };
+    let kept = watched.hosts.state.phone_hub.kept_layout().await.unwrap();
+    kept.publish(sidebar(true));
+    kept.screen_left();
+
+    muted.does(&watched, &[Did::Asks("permission-1")]).await;
+    watched.heard_wait(&muted, "permission-1").await;
+    managed.does(&watched, &[Did::Finished("f-1")]).await;
+    watched.heard_turn(&managed).await;
+    assert_eq!(watched.pushes.take(), []);
+    kept.publish(sidebar(false));
+    assert_eq!(watched.pass().await, []);
+    managed.does(&watched, &[Did::Wonders("question-2")]).await;
+    assert_eq!(
+        watched.told().await,
+        [managed.alert("input", "attention:question-2")]
+    );
+}
+
+/// The feed says a state once. What did not reach the phone is told by a
+/// later pass, and once it is, never again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_alert_that_failed_is_told_by_a_later_pass() {
+    let mut watched = Watched::with_chats().await;
+    let mut chat = Chat::join(&watched, "c").await;
+    watched.pushes.status.store(503, Ordering::SeqCst);
+    chat.does(&watched, &[Did::Asks("permission-1")]).await;
+    let wait = chat.alert("approval", "attention:permission-1");
+    assert_eq!(watched.told().await, std::slice::from_ref(&wait));
+    watched.pushes.status.store(202, Ordering::SeqCst);
+    assert_eq!(watched.pass().await, [], "too soon to try again");
+    // The owner's first wait, by its own clock.
+    tokio::time::sleep(Duration::from_millis(5_100)).await;
+    assert_eq!(watched.pass().await, [wait]);
+    watched.later(MINUTE);
+    assert_eq!(watched.pass().await, []);
+}
+
+/// While an alert is on its way, what the other agents do meanwhile waits as
+/// their newest state alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_newest_state_waits_behind_a_slow_push_service() {
+    let watched = Watched::with_chats().await;
+    let mut slow = Chat::join(&watched, "a-slow").await;
+    let mut busy = Chat::join(&watched, "busy").await;
+    let (open, mut held) = watched.pushes.hold();
+    slow.does(&watched, &[Did::Asks("permission-1")]).await;
+    tokio::time::timeout(MINUTE, held.recv())
+        .await
+        .expect("the alert reached the service");
+    for (asks, answers) in [
+        ("permission-1", None),
+        ("permission-2", Some("permission-1")),
+    ] {
+        let mut next: Vec<Did> = answers.map(Did::Answered).into_iter().collect();
+        next.push(Did::Asks(asks));
+        busy.does(&watched, &next).await;
+    }
+    // Its reader has the newest one: a change after it is read later still.
+    let store = &watched.hosts.state.store;
+    let read = || async {
+        let page = crate::agent_conversation_outcome::read_tail(store, &busy.binding, 1).await;
+        page.unwrap()
+            .filter(|page| page.pending_requests.len() == 1)
+    };
+    once("the second request", read).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for _ in 0..2 {
+        open.send(()).unwrap();
+    }
+    watched.heard_wait(&busy, "permission-2").await;
+    *watched.pushes.gate.lock().unwrap() = None;
+    assert_eq!(
+        watched.pushes.take(),
+        [
+            slow.alert("approval", "attention:permission-1"),
+            busy.alert("approval", "attention:permission-2"),
+        ]
+    );
+}
+
+/// The feed is open only while a phone takes alerts, and one that ended is
+/// opened again by the next pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chats_are_read_only_while_a_phone_takes_alerts() {
+    let mut watched = Watched::hosting().await;
+    let mut chat = Chat::join(&watched, "c").await;
+    chat.does(&watched, &[Did::Asks("permission-1")]).await;
+    watched.read().await;
+    let readers = || watched.hosts.state.agent_conversations.service().readers();
+    assert_eq!(readers(), 0);
+    watched.phone("aa", PushPreference::All);
+    watched.read().await;
+    watched.went_through_the_chats().await;
+    let readers = || watched.hosts.state.agent_conversations.service().readers();
+    assert_eq!(readers(), 1);
+    assert_eq!(watched.pushes.take(), [], "it waited before");
+
+    let registry = watched.alerting().registry;
+    let phone = registry.load().unwrap().remove(0);
+    registry.set_push(&phone.token, None).unwrap();
+    watched.read().await;
+    let readers = || watched.hosts.state.agent_conversations.service().readers();
+    once("the feed's end", || async {
+        (readers() == 0).then_some(())
+    })
+    .await;
+}
+
+/// The two sources keep to their own agents: a pass over the terminals drops
+/// nothing heard of a chat agent, and a list of chat agents drops nothing
+/// heard of a terminal agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn neither_source_drops_what_the_other_heard() {
+    let mut watched = Watched::with_chats().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    let mut chat = Chat::join(&watched, "c").await;
+    chat.does(&watched, &[Did::Asks("permission-1")]).await;
+    assert_eq!(watched.told().await.len(), 1);
+    assert_eq!(watched.pass().await.len(), 1);
+    assert_eq!(watched.pass().await, []);
+    let owner = watched.alerting().owner;
+    let chats = |agents: &[&str], complete: bool| ListedChats {
+        agents: agents
+            .iter()
+            .map(|agent| AgentIdV1::new(*agent).unwrap())
+            .collect::<BTreeSet<_>>(),
+        complete,
+    };
+    owner.end_chats(chats(&[], false)).await;
+    assert!(owner.heard(Runtime::Chat, "c").is_some());
+    owner.end_chats(chats(&["c"], true)).await;
+    assert!(owner.heard(Runtime::Chat, "c").is_some());
+    owner.end_chats(chats(&[], true)).await;
+    assert_eq!(owner.heard(Runtime::Chat, "c"), None);
+    assert!(owner.heard(Runtime::Terminal, "a-session").is_some());
+}
+
+/// A name too long to send is heard, and does not come back with each pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_episode_with_too_long_a_name_is_let_go() {
+    let mut watched = Watched::with_chats().await;
+    let name = "n".repeat(150);
+    let mut chat = Chat::join(&watched, &name).await;
+    let request: &'static str = Box::leak("r".repeat(150).into_boxed_str());
+    chat.does(&watched, &[Did::Asks(request)]).await;
+    watched.heard_wait(&chat, request).await;
+    assert_eq!(watched.pass().await, []);
+}

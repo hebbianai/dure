@@ -51,6 +51,7 @@
 //! started while the app was closed.
 
 mod alerts;
+mod chat_watch;
 mod chats;
 mod home;
 mod kept_layout;
@@ -64,7 +65,7 @@ mod unplaced;
 mod watch;
 
 use crate::backend_runtime_root::BackendRuntimeRoot;
-use crate::host_pass::{Nudges, PROBE_BUDGET};
+use crate::host_pass::Nudges;
 use crate::team::{self, TeamHome, TeamHost};
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use alerts::AlertOwner;
@@ -423,7 +424,7 @@ impl PhoneHubService {
         }
         let key = subject.key.as_str();
         let looked = owner.await_look(key);
-        let _ = tokio::time::timeout(PROBE_BUDGET, async {
+        let _ = tokio::time::timeout(self.nudges.budget(), async {
             if self.nudges.here(key).await == Some(true) {
                 let _ = looked.await;
             }

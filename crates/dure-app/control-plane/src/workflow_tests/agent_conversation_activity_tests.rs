@@ -86,7 +86,7 @@ fn reading(
 }
 
 async fn next_change(feed: &mut ActivityFeed, state: &ServiceState) -> AgentActivityV1 {
-    match tokio::time::timeout(Duration::from_secs(5), feed.next(state))
+    match tokio::time::timeout(Duration::from_secs(5), feed.next(&state.store))
         .await
         .expect("a change is reported")
         .unwrap()
@@ -105,7 +105,7 @@ async fn next_change(feed: &mut ActivityFeed, state: &ServiceState) -> AgentActi
 
 async fn assert_quiet(feed: &mut ActivityFeed, state: &ServiceState) {
     assert!(
-        tokio::time::timeout(Duration::from_millis(200), feed.next(state))
+        tokio::time::timeout(Duration::from_millis(200), feed.next(&state.store))
             .await
             .is_err(),
         "nothing a subscriber shows changed"
@@ -118,7 +118,7 @@ async fn a_chat_agent_reports_each_state_once_without_a_pane_and_exits_only_when
     let state = &chat.state;
     let binding = &chat.binding;
     let (mut feed, snapshot) = ActivityFeed::open_with(
-        state,
+        &state.store,
         state.agent_conversations.notifications(),
         Duration::ZERO,
     )
@@ -307,7 +307,7 @@ async fn dropped_announcements_are_answered_with_a_fresh_snapshot() {
     let chat = chat_agent().await;
     let state = &chat.state;
     let (sender, receiver) = broadcast::channel(1);
-    let (mut feed, _) = ActivityFeed::open_with(state, receiver, Duration::ZERO)
+    let (mut feed, _) = ActivityFeed::open_with(&state.store, receiver, Duration::ZERO)
         .await
         .unwrap();
     let mut conversation = ChatConversation {
@@ -336,7 +336,7 @@ async fn dropped_announcements_are_answered_with_a_fresh_snapshot() {
             .unwrap();
     }
     assert_eq!(
-        feed.next(state).await.unwrap(),
+        feed.next(&state.store).await.unwrap(),
         ActivityEvent::Snapshot(vec![reading(
             &chat.binding,
             ActivityLifecycle::Running,
