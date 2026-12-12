@@ -30,9 +30,9 @@
 //!
 //! Opening the home fails closed: a missing file is reported, never
 //! re-minted, since a new identity is a hub no paired phone can pin. The
-//! record ([`HostRecord`]) names the device and inode of the directory it was
-//! written in, so a copied or restored `DURE_HOME` does not take the relay
-//! route on its own.
+//! record ([`HostRecord`]) names the directory it was written in, so a copied
+//! or restored `DURE_HOME` does not take the relay route on its own
+//! ([`HomeIdentity::is`]).
 
 use crate::{ControlPlaneError, ensure_owner_subdirectory, owner_file, private_record};
 use dure_phone_hub::app_host::app_data::MOVED_SUFFIX;
@@ -94,14 +94,28 @@ pub(crate) struct HostRecord {
     /// The app channel whose identity this is, the one that may later attach
     /// to the hub as its screen.
     pub(crate) owner_channel: String,
-    /// The device and inode of the directory this record was written in.
+    /// The directory this record was written in.
     pub(crate) home: HomeIdentity,
 }
 
+/// A directory, as a record names the one it was written in.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct HomeIdentity {
+    /// Written for the backends that compare it, and compared by none since:
+    /// a volume gets its device number when it is mounted, and macOS may give
+    /// the same one another number at the next boot.
     pub(crate) device: u64,
     pub(crate) inode: u64,
+}
+
+impl HomeIdentity {
+    /// Whether this names `directory`: by its inode alone, which a copy does
+    /// not get and a restart does not change. A whole disk cloned block by
+    /// block keeps it; two computers then share one hub's identity, which the
+    /// hub's redial waits are for (`relay_dial::redial`, #1428).
+    fn is(self, directory: HomeIdentity) -> bool {
+        self.inode == directory.inode
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -446,7 +460,7 @@ fn open(directory: &Path) -> Result<HostedIdentity, String> {
         Err(error) => return Err(error.to_string()),
     };
     let here = home_identity(directory).map_err(|error| error.to_string())?;
-    let copied = record.as_ref().is_some_and(|record| record.home != here);
+    let copied = record.as_ref().is_some_and(|record| !record.home.is(here));
     Ok(HostedIdentity {
         directory: directory.to_path_buf(),
         certificate: Arc::new(certificate),
@@ -485,8 +499,8 @@ fn installed_fingerprint(directory: &Path) -> Option<String> {
         && !after.file_type().is_symlink()
         && before.dev() == after.dev()
         && before.ino() == after.ino()
-        && record.home == here)
-        .then(|| identity::fingerprint_of_der(&der))
+        && record.home.is(here))
+    .then(|| identity::fingerprint_of_der(&der))
 }
 
 fn home_identity(directory: &Path) -> Result<HomeIdentity, ControlPlaneError> {

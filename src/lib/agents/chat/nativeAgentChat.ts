@@ -15,6 +15,7 @@ import type {
 import { recordedConversationEpoch } from "@/lib/terminal/terminalBinding";
 import type { Agent } from "@/types";
 import {
+	type AgentTranscriptEntryV1,
 	agentTranscriptFromProvider,
 	nativeAgentTranscriptSource,
 	type ProviderConversationTranscriptV1,
@@ -239,12 +240,13 @@ function comparableText(text: string): string {
 	return text.replace(/\s+/gu, "");
 }
 
-/** What the person said in `transcript`, oldest first, as it was recorded. */
+/** What the person said in `transcript`, oldest first, as it was recorded: not
+ * what Dure wrote for itself (`origin`), such as an inbox wake. */
 function userTexts(
 	transcript: ProviderConversationTranscriptV1,
 ): readonly string[] {
 	return transcript.entries
-		.filter((entry) => entry.role === "user")
+		.filter((entry) => entry.role === "user" && entry.origin === undefined)
 		.map((entry) => entry.text);
 }
 
@@ -561,6 +563,32 @@ function joinedTranscriptReads(
 	};
 }
 
+/** What one message of a provider transcript shows as: Dure's inbox wake is
+ * its own kind of row, never the person's message. */
+function messageBody(
+	source: ProviderTranscriptSource,
+	entry: Extract<AgentTranscriptEntryV1, { kind: "message" }>,
+	readHere: boolean,
+): AgentTimelineRowV1["item"]["body"] {
+	if (entry.origin) {
+		return {
+			type: entry.origin.kind,
+			agentId: source.agentId,
+			reference: entry.origin.reference,
+			messages: entry.origin.messages,
+		};
+	}
+	const images = readHere
+		? transcriptMessageImages(source, entry.attachments)
+		: [];
+	return {
+		type: "message",
+		role: entry.role,
+		markdown: entry.text,
+		...(images.length > 0 ? { images } : {}),
+	};
+}
+
 function row(
 	sequence: number,
 	item: Omit<AgentTimelineRowV1["item"], "providerMessageId">,
@@ -703,19 +731,11 @@ export function nativeAgentChatPage({
 		pushToolsThrough(index);
 		if (entry.kind !== "message" || !entry.text.trim()) return;
 		if (entry.role === "user") openTurn(`native-turn:${index + 1}`, 0);
-		const images = readHere
-			? transcriptMessageImages(source, entry.attachments)
-			: [];
 		push({
 			itemId: `native-entry:${index + 1}`,
 			turnId,
 			clientMessageId: turnId,
-			body: {
-				type: "message",
-				role: entry.role,
-				markdown: entry.text,
-				...(images.length > 0 ? { images } : {}),
-			},
+			body: messageBody(source, entry, readHere),
 			createdAtMs: 0,
 		});
 	});

@@ -3,12 +3,20 @@ name: Public repository
 on:
   pull_request:
     branches: [main]
+  # Each entry of main's merge queue, on the commit the queue then puts on main.
+  # The queue waits for this workflow's required result on that commit (#1598).
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  # The commit a pull request or merge queue run is compared against. Pushes and
+  # dispatches name none; the plan job looks theirs up.
+  EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
 
 concurrency:
   # A newer PR update supersedes the older run of that PR. Pushes to main share
@@ -18,8 +26,8 @@ concurrency:
   # checked by the run that replaced it. The trade-off: push runs no longer
   # overlap, so a push waits for the running push run, and the hosted macOS
   # pool holds at most one push fan-out. A rerun of an older push run gets its
-  # own group, so it cannot replace HEAD's waiting run. Every manual dispatch
-  # has its own group and keeps the full checks it requested.
+  # own group, so it cannot replace HEAD's waiting run. Every manual dispatch and
+  # every merge queue entry has its own group and finishes.
   group: public-repository-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && github.run_attempt == '1' && github.ref_name || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -42,12 +50,14 @@ jobs:
       run_app_checks: ${{ steps.plan.outputs.run_app_checks }}
       run_desktop_checks: ${{ steps.plan.outputs.run_desktop_checks }}
       run_relay_checks: ${{ steps.plan.outputs.run_relay_checks }}
+      run_shared_protocol_checks: ${{ steps.plan.outputs.run_shared_protocol_checks }}
+      run_macos_turn: ${{ steps.plan.outputs.run_macos_turn }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -57,7 +67,7 @@ jobs:
       # an unchecked range.
       - name: Find the last checked main commit
         id: push-base
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           CI_HEAD_SHA: ${{ github.sha }}
@@ -67,7 +77,7 @@ jobs:
         id: plan
         env:
           CI_EVENT_NAME: ${{ github.event_name }}
-          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || steps.push-base.outputs.checked == 'true' && steps.push-base.outputs.sha || '' }}
+          CI_BASE_SHA: ${{ env.EVENT_BASE_SHA || steps.push-base.outputs.checked == 'true' && steps.push-base.outputs.sha || '' }}
           CI_HEAD_SHA: ${{ github.sha }}
         run: node scripts/public-ci.mjs plan
 
@@ -85,7 +95,7 @@ jobs:
           persist-credentials: false
       - name: Check diff whitespace
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || needs.plan.outputs.push_base }}
+          BASE_SHA: ${{ env.EVENT_BASE_SHA || needs.plan.outputs.push_base }}
         run: |
           if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
             git show --format= --check HEAD
@@ -117,7 +127,7 @@ jobs:
           # Shard 1 reads god-file sizes at the plan's comparison base.
           fetch-depth: ${{ matrix.shard == 1 && '0' || '1' }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -175,7 +185,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -234,7 +244,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -275,7 +285,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -318,7 +328,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -339,7 +349,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -350,12 +360,15 @@ jobs:
       - name: Verify mobile web source
         run: pnpm verify:push:mobile-web
 
-  # Pull request jobs on hosted macOS wait here while push and dispatch runs
-  # need those runners first (#836). The matrix's other runners wait with them.
+  # Pull request jobs on hosted macOS wait here while push, merge queue and
+  # dispatch runs need those runners first (#836). The matrix's other runners
+  # wait with them. A change that needs no hosted macOS job skips the turn, and
+  # other runs then know from its result that this one needs none (the name is
+  # TURN_JOB_NAME in scripts/hosted-macos-turn.mjs).
   macos-turn:
     name: Hosted macOS turn
     needs: plan
-    if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
+    if: ${{ needs.plan.outputs.run_macos_turn == 'true' }}
     permissions:
       actions: read
       contents: read
@@ -364,7 +377,7 @@ jobs:
   shared-protocol:
     name: Shared protocol (${{ matrix.os }})
     needs: [plan, macos-turn]
-    if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
+    if: ${{ needs.plan.outputs.run_shared_protocol_checks == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -429,7 +442,7 @@ jobs:
           workspaces: hmux -> target
           # Pull requests restore main's cache without evicting it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -471,7 +484,7 @@ jobs:
           workspaces: crates/dure-app -> target
           # Pull requests restore main's cache without evicting it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -500,7 +513,7 @@ jobs:
           workspaces: src-tauri -> target
           # Pull requests restore main's cache without evicting it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -547,7 +560,7 @@ jobs:
           workspaces: crates/dure-relay -> target
           # Pull requests restore main's cache without evicting it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -567,7 +580,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the pinned cargo-audit
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
           tool: cargo-audit@0.22.2
       - name: Audit the shipped Cargo lockfiles
@@ -624,16 +637,17 @@ jobs:
       - desktop
       - relay
       - dependency-advisories
-    # A cancelled pull request run still fails this required check. A cancelled
-    # push or dispatch run stays cancelled instead of reporting a failure.
-    if: ${{ github.event_name == 'pull_request' || !cancelled() }}
+    # A cancelled pull request or merge queue run still fails this required
+    # check, because GitHub counts a skipped one as passed. A cancelled push or
+    # dispatch run stays cancelled instead of reporting a failure.
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -645,6 +659,8 @@ jobs:
           RUN_APP_CHECKS: ${{ needs.plan.outputs.run_app_checks }}
           RUN_DESKTOP_CHECKS: ${{ needs.plan.outputs.run_desktop_checks }}
           RUN_RELAY_CHECKS: ${{ needs.plan.outputs.run_relay_checks }}
+          RUN_SHARED_PROTOCOL_CHECKS: ${{ needs.plan.outputs.run_shared_protocol_checks }}
+          RUN_MACOS_TURN: ${{ needs.plan.outputs.run_macos_turn }}
           DOCUMENTATION_RESULT: ${{ needs.documentation.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           SCRIPTS_VITEST_RESULT: ${{ needs.scripts-vitest.result }}

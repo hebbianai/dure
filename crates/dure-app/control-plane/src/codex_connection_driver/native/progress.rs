@@ -1,4 +1,5 @@
 //! Bounded provider evidence, never terminal output or a status-poll heartbeat.
+use dure_provider_profile::transcript::inbox_wake::InboxWake;
 use hmux_client::{AgentMessageTurn, AgentProgressPhase, AgentProgressReport};
 use serde_json::Value;
 use std::{
@@ -18,13 +19,7 @@ pub(super) fn wake_message(message: &Value) -> Option<String> {
     if input.len() != 1 || input[0].get("type")?.as_str()? != "text" {
         return None;
     }
-    let id = crate::interaction_wake::named_reference(input[0].get("text")?.as_str()?)?;
-    (!id.is_empty()
-        && id.len() <= 160
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b)))
-    .then(|| id.to_owned())
+    InboxWake::read(input[0].get("text")?.as_str()?).map(|wake| wake.reference)
 }
 
 pub(super) struct Progress {

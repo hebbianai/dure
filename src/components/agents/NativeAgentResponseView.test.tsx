@@ -28,6 +28,7 @@ import {
 	stopFenceFixture,
 } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
+import type { ProviderConversationTranscriptV1 } from "../../../cli/lib/agent-transcript.mjs";
 import { NativeAgentResponseView } from "./NativeAgentResponseView";
 
 const mocks = vi.hoisted(() => ({
@@ -63,6 +64,9 @@ vi.mock("@/lib/sessions/managed/managedBuildRehostWorkflow", () => ({
 vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({
 	sendNativeAgentPrompt: (...args: unknown[]) => mocks.send(...args),
 	answerNativeAgentApproval: (...args: unknown[]) => mocks.answer(...args),
+}));
+vi.mock("@/lib/interactions/inboxWakeReads", () => ({
+	inboxWakeReads: { known: () => undefined, read: async () => undefined },
 }));
 vi.mock("@/components/agents/chat/ChatMarkdown", () => ({
 	ChatMarkdown: ({ markdown }: { markdown: string }) => <div>{markdown}</div>,
@@ -332,7 +336,7 @@ describe("Pro final response presentation", () => {
 describe("Pro conversation view", () => {
 	const conversationName = () => t("agents.nativeChat.conversation");
 	const history = (
-		entries: Array<{ role: "user" | "agent"; text: string }> = [],
+		entries: ProviderConversationTranscriptV1["entries"] = [],
 	) => ({
 		...reply(),
 		finalResponse: "Second answer",
@@ -712,7 +716,7 @@ describe("Pro conversation view", () => {
 
 	/** The turn goes on past an approval, which reads the conversation again. */
 	const turnGoesOn = (
-		...taken: readonly { role: "user" | "agent"; text: string }[]
+		...taken: ProviderConversationTranscriptV1["entries"]
 	) => {
 		mocks.read.mockResolvedValue(history([...taken]));
 		runtime("blocked", "1");
@@ -764,6 +768,76 @@ describe("Pro conversation view", () => {
 				.getByText(t("agents.chat.queuedInput"))
 				.classList.contains("sr-only"),
 		).toBe(false);
+	});
+
+	it("keeps queued messages queued when an inbox wake is taken up before them", async () => {
+		mocks.inputWhileWorking = "accepted";
+		runtime("working", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		for (const text of ["Also check the logs", "Then the metrics"]) {
+			fireEvent.change(composer(), { target: { value: text } });
+			fireEvent.click(send());
+			await screen.findByText(text);
+		}
+		const wake = {
+			role: "user",
+			text: "Dure inbox message: 02cd4ff143f1",
+			origin: { kind: "inbox_wake", reference: "02cd4ff143f1", messages: 1 },
+		} as const;
+		const captions = () =>
+			screen
+				.queryAllByText(t("agents.chat.queuedInput"))
+				.map((caption) => !caption.classList.contains("sr-only"));
+		/** The wake's row and both messages, each once, from the top down. */
+		const order = () =>
+			[
+				t("agents.chat.inbox.message"),
+				"Also check the logs",
+				"Then the metrics",
+			]
+				.map((text) => screen.getByText(text))
+				.sort((left, right) =>
+					left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING
+						? -1
+						: 1,
+				)
+				.map((element) => element.textContent);
+
+		turnGoesOn(wake);
+		await screen.findByText(t("agents.chat.inbox.message"));
+		expect(captions()).toEqual([true, false]);
+		expect(order()).toEqual([
+			t("agents.chat.inbox.message"),
+			"Also check the logs",
+			"Then the metrics",
+		]);
+
+		turnGoesOn(wake, { role: "user", text: "Also check the logs" });
+		await waitFor(() => expect(captions()).toEqual([true]));
+		expect(order()).toEqual([
+			t("agents.chat.inbox.message"),
+			"Also check the logs",
+			"Then the metrics",
+		]);
+
+		mocks.read.mockResolvedValue(
+			history([
+				wake,
+				{ role: "user", text: "Also check the logs" },
+				{ role: "user", text: "Then the metrics" },
+				{ role: "agent", text: "All done" },
+			]),
+		);
+		runtime("waiting", "2");
+		await screen.findByText("All done");
+		expect(captions()).toEqual([]);
+		expect(order()).toEqual([
+			t("agents.chat.inbox.message"),
+			"Also check the logs",
+			"Then the metrics",
+		]);
 	});
 
 	it("shows a message queued behind one sent before the first read once each", async () => {

@@ -48,6 +48,8 @@ pub struct AgentStateReport {
     /// Stable source-issued event identity. A negotiated Host applies one
     /// id at most once within the exact terminal generation.
     pub turn_completion_id: Option<String>,
+    /// Source order and work identity, for reporters of ordered events only;
+    /// see [`hmux_session_protocol::AgentStateReport::causality`].
     pub causality: Option<hmux_session_protocol::AgentStateReportCausality>,
     /// Bounded lifetime of a `working` observation. Current Hosts default an
     /// omitted value to 30 seconds and publish `waiting` when it expires.

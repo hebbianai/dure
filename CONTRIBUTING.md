@@ -420,24 +420,29 @@ lychee --offline --include-fragments --no-progress '*.md' 'docs/readme/*.md' '.g
 
 The workflow pins its action versions in
 [public-repository.yml](.github/workflows/public-repository.yml). It runs for
-pushes to `main`, pull requests targeting `main`, and manual dispatches.
+pushes to `main`, pull requests targeting `main`, entries of `main`'s merge
+queue, and manual dispatches.
 Documentation-only changes run change classification and documentation checks;
 code suites are skipped. Code, dependency and CI changes, uncertain comparisons,
 and manual dispatches run the complete public checks, except that the Hmux job
 runs only when Hmux or the terminal-state protocol is affected, the app core job
 only when the app core is affected, the desktop job only when `src-tauri` or
-a crate it links or tests against is affected, and the relay job only when the
-relay or the shared protocol it routes is affected. Shared inputs, CI changes,
-uncertain comparisons and manual dispatches select all four. The existing
+a crate it links or tests against is affected, the relay job only when the
+relay or the shared protocol it routes is affected, and the shared-protocol job
+only when that protocol, the hub client, the team scenarios or a crate they
+build is affected. Shared inputs, CI changes, uncertain comparisons and manual
+dispatches select all five. A change that selects no job on a hosted macOS
+runner, such as a frontend change, waits for none. The existing
 [scope classifier](scripts/lib/push-gate-scope.mjs) owns path classification.
 
-The required `Public repository checks` result runs for every pull request, push
-and manual dispatch. It requires successful classification and documentation
+The required `Public repository checks` result runs for every pull request, merge
+queue entry, push and manual dispatch. It requires successful classification and documentation
 checks, plus every selected frontend, script, mobile web, shared-protocol, Hmux,
 app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
 cancelled required job cannot pass this result. A newer update to the same pull
-request cancels its older run, and that cancelled run fails this result. Pushes
-to `main` share one queue: the running push run always finishes, and a newer
+request cancels its older run, and that cancelled run fails this result. A merge
+queue entry checks its own change on top of `main` and the entries ahead of it,
+and its run is never cancelled by another. Pushes to `main` share one queue: the running push run always finishes, and a newer
 push replaces the push run waiting behind it, so push runs no longer overlap. A
 rerun of an older push run queues on its own and replaces nothing. Pushes and
 manual dispatches, including dispatches on a tag or another branch, check from
@@ -462,17 +467,17 @@ a virtual display. It is not part of `Public repository checks`.
 
 Hosted macOS runners are the account's scarcest runners, and main and release
 work gets them first: the Release workflow on `main`, and the public checks on
-`main` or a release tag. Every other job on a hosted macOS runner (the Hmux,
+`main`, on an entry of its merge queue or on a release tag. Every other job on a hosted macOS runner (the Hmux,
 desktop and shared-protocol checks of a pull request, the macOS supply of the
 Windows installer and of the Linux packages, a dispatch on another branch such
 as the checks the Dependabot jobs start, and the release build rehearsal) first
 waits for its [hosted macOS turn](.github/workflows/hosted-macos-turn.yml) while
-a release is unfinished, or while a main run is queued behind another or still
-has hosted macOS jobs waiting for a runner. Each of these workflows has one run
+a release is unfinished, or while a main or merge queue run is queued behind
+another or still has hosted macOS jobs waiting for a runner. Each of these workflows has one run
 waiting on a Linux runner at a time; the others queue behind it without a
 runner, because the account runs at most 20 jobs at once and waiting jobs would
 take the release's places. A run waits for a release for up to 5 hours and for
-main runs for up to 90 minutes, and it stops when three checks in a row fail, so
+main and merge queue runs for up to 90 minutes, and it stops when three checks in a row fail, so
 the wait can delay checks but never skips or fails them; its step summary names
 the runs it waited for. Rerunning only failed jobs does not ask for a new turn,
 so rerun hosted macOS jobs after the release.
@@ -489,11 +494,11 @@ Dependabot pull request whose installer run was skipped only after that build
 passes.
 
 Every workflow that pull requests run keeps one run in flight per pull request:
-a newer update cancels the older run. Runs for pushes, dispatches, releases and
-schedules are never cancelled by a newer run.
+a newer update cancels the older run. Runs for pushes, merge queue entries,
+dispatches, releases and schedules are never cancelled by a newer run.
 
 Contributors submit changes to `main` through pull requests. Merging requires
-passing checks, an up-to-date branch, and resolved review conversations.
+passing checks and resolved review conversations.
 Approving reviews are optional, including code-owner and latest-push approvals.
 Only people with write, maintain or admin access can merge pull requests; making
 reviews optional does not grant repository access. Maintainers squash pull
@@ -501,8 +506,18 @@ requests when merging; the ruleset blocks force pushes and deletion of `main`.
 See the [active repository rules](https://github.com/hebbianai/dure/rules) for the
 enforced settings.
 
+Pull requests reach `main` through GitHub's merge queue. Once the checks pass, a
+maintainer chooses **Merge when ready** or runs
+`node scripts/enqueue-pull-request.mjs <number>`, which waits until the pull
+request is merged or comes back with the reason. The queue runs the required
+checks again on the pull request combined with the latest `main` and the entries
+ahead of it, then puts exactly that commit on `main`. So a branch that is only
+behind `main` needs no update; merge `main` into it when it conflicts, or when
+the queue gives it back because the combination failed. Every entry must pass by
+itself, because each run checks only what its own pull request changed.
+
 Repository roles `maintain` and `admin` can push directly to `main` and merge
-without waiting for the required CI result. This exception covers the pull-request
+without the queue or the required CI result. This exception covers the pull-request
 and status-check requirements; force-push, deletion and linear-history rules
 remain in the separate branch-protection ruleset. The existing administrator
 `komojini` retains the previously configured full ruleset bypass.

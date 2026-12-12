@@ -11,13 +11,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import { parse as parseToml } from "smol-toml";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
-import { PUSH_GATE_SCOPES } from "./lib/push-gate-scope.mjs";
+import { classifyChangedPaths, PUSH_GATE_SCOPES } from "./lib/push-gate-scope.mjs";
 import {
   DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,
   NODE_TEST_PATHS,
@@ -26,6 +27,7 @@ import {
 import {
   checkedMainCommits,
   findPushBase,
+  HOSTED_MACOS_JOBS,
   planPublicCi,
   RUST_JOB_SCOPES,
 } from "./public-ci.mjs";
@@ -42,8 +44,8 @@ const codeResults = {
   SCRIPTS_DEADLINE_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_PROCESS_RESULT: "RUN_CODE_CHECKS",
   MOBILE_WEB_RESULT: "RUN_CODE_CHECKS",
-  MACOS_TURN_RESULT: "RUN_CODE_CHECKS",
-  SHARED_PROTOCOL_RESULT: "RUN_CODE_CHECKS",
+  MACOS_TURN_RESULT: "RUN_MACOS_TURN",
+  SHARED_PROTOCOL_RESULT: "RUN_SHARED_PROTOCOL_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
   APP_RESULT: "RUN_APP_CHECKS",
@@ -114,10 +116,13 @@ function results(
     app = runCodeChecks,
     desktop = runCodeChecks,
     relay = runCodeChecks,
+    sharedProtocol = runCodeChecks,
   } = {},
 ) {
   const plans = {
     RUN_CODE_CHECKS: runCodeChecks,
+    RUN_MACOS_TURN: hmux || desktop || sharedProtocol,
+    RUN_SHARED_PROTOCOL_CHECKS: sharedProtocol,
     RUN_HMUX_CHECKS: hmux,
     RUN_APP_CHECKS: app,
     RUN_DESKTOP_CHECKS: desktop,
@@ -175,7 +180,7 @@ describe("public CI main pushes", () => {
     expect(workflow.jobs.plan.if).toBeUndefined();
   });
 
-  it("looks up the base for every push and dispatch, never for a pull request", () => {
+  it("looks up the base for every push and dispatch, never for a pull request or a merge queue entry", () => {
     const lookup = workflow.jobs.plan.steps.find((step) => step.id === "push-base");
     const applies = (event_name, ref) => evaluateExpression(lookup.if, { github: { event_name, ref } });
     expect(applies("push", "refs/heads/main")).toBe(true);
@@ -185,26 +190,27 @@ describe("public CI main pushes", () => {
     expect(applies("workflow_dispatch", "refs/tags/v0.2.74")).toBe(true);
     expect(applies("workflow_dispatch", "refs/heads/dependabot/cargo/serde")).toBe(true);
     expect(applies("pull_request", "refs/pull/49/merge")).toBe(false);
+    // A merge queue entry names the commit it was put on top of.
+    expect(applies("merge_group", "refs/heads/gh-readonly-queue/main/pr-49-abc")).toBe(false);
   });
 
   it("plans and checks whitespace from the push base, with no fallback to the pushed range", () => {
     const planBase = workflow.jobs.plan.steps.find((step) => step.id === "plan").env.CI_BASE_SHA;
-    const base = (pullRequestBase, outputs) =>
+    const base = (event, outputs) =>
       evaluateExpression(planBase, {
-        github: { event: { pull_request: pullRequestBase ? { base: { sha: pullRequestBase } } : null } },
+        env: { EVENT_BASE_SHA: evaluateExpression(workflow.env.EVENT_BASE_SHA, { github: { event } }) },
         steps: { "push-base": { outputs } },
       });
-    expect(base("p".repeat(40), {})).toBe("p".repeat(40));
-    expect(base(null, { sha: "c".repeat(40), checked: "true" })).toBe("c".repeat(40));
+    expect(base({ pull_request: { base: { sha: "p".repeat(40) } } }, {})).toBe("p".repeat(40));
+    expect(base({ merge_group: { base_sha: "q".repeat(40) } }, {})).toBe("q".repeat(40));
+    expect(base({}, { sha: "c".repeat(40), checked: "true" })).toBe("c".repeat(40));
     // An unchecked window fallback, or no lookup, plans every check.
-    expect(base(null, { sha: "o".repeat(40), checked: "false" })).toBe("");
-    expect(base(null, {})).toBe("");
+    expect(base({}, { sha: "o".repeat(40), checked: "false" })).toBe("");
+    expect(base({}, {})).toBe("");
     expect(workflow.jobs.plan.outputs.push_base).toBe("${{ steps.push-base.outputs.sha }}");
     expect(workflow.jobs.documentation.needs).toBe("plan");
     const whitespace = workflow.jobs.documentation.steps.find((step) => step.env?.BASE_SHA);
-    expect(whitespace.env.BASE_SHA).toBe(
-      "${{ github.event.pull_request.base.sha || needs.plan.outputs.push_base }}",
-    );
+    expect(whitespace.env.BASE_SHA).toBe("${{ env.EVENT_BASE_SHA || needs.plan.outputs.push_base }}");
     expect(JSON.stringify(workflow)).not.toContain("github.event.before");
   });
 
@@ -242,14 +248,17 @@ describe("public CI required result admission", () => {
   it("still runs the required result when the plan fails or its output is missing", () => {
     // A status function opts out of GitHub's implicit success() over needs.
     expect(workflow.jobs["public-repository"].if).toMatch(/\b(?:always|cancelled)\(\)/);
-    for (const eventName of ["pull_request", "push", "workflow_dispatch"]) {
+    for (const eventName of ["pull_request", "merge_group", "push", "workflow_dispatch"]) {
       expect(admitted("public-repository", {}, { eventName }), eventName).toBe(true);
       expect(admitted("public-repository", { run_code_checks: "true" }, { eventName }), eventName).toBe(true);
     }
   });
 
-  it("fails a cancelled pull request but leaves a cancelled push or dispatch run cancelled", () => {
-    expect(admitted("public-repository", {}, { eventName: "pull_request", cancelled: true })).toBe(true);
+  it("fails a cancelled pull request or merge queue run but leaves a cancelled push or dispatch run cancelled", () => {
+    // GitHub counts a skipped required check as passed, so these two must run and fail.
+    for (const eventName of ["pull_request", "merge_group"]) {
+      expect(admitted("public-repository", {}, { eventName, cancelled: true }), eventName).toBe(true);
+    }
     for (const eventName of ["push", "workflow_dispatch"]) {
       expect(admitted("public-repository", {}, { eventName, cancelled: true }), eventName).toBe(false);
     }
@@ -282,6 +291,13 @@ describe("public CI concurrency", () => {
     expect(dispatch.cancelInProgress).toBe(false);
     expect(run("push", "35326566538").group).not.toBe(dispatch.group);
     expect(run("workflow_dispatch", "35326600000").group).not.toBe(dispatch.group);
+  });
+
+  it("lets every merge queue entry finish on its own", () => {
+    const entry = run("merge_group", "7");
+    expect(entry.cancelInProgress).toBe(false);
+    expect(run("merge_group", "8").group).not.toBe(entry.group);
+    expect(run("push", "9").group).not.toBe(entry.group);
   });
 
   it("keeps superseding older runs of the same pull request", () => {
@@ -329,6 +345,7 @@ describe("public CI main push base", () => {
         mainRun(sha("d"), { conclusion: "cancelled" }),
         mainRun(sha("e"), { status: "in_progress", conclusion: null }),
         mainRun(sha("f"), { event: "pull_request" }),
+        mainRun(sha("2"), { event: "merge_group", head_branch: `gh-readonly-queue/main/pr-49-${sha("a")}` }),
         mainRun(sha("1"), { head_branch: "v0.2.74", event: "workflow_dispatch" }),
         mainRun("not-a-commit"),
       ],
@@ -514,6 +531,12 @@ describe("public CI main push base", () => {
 });
 
 describe("public CI workflow wiring", () => {
+  it("runs for pull requests, main, main's merge queue and manual dispatches", () => {
+    // The queue waits for the required check on its own commit, so without this
+    // trigger nothing would ever merge.
+    expect(Object.keys(workflow.on).sort()).toEqual(["merge_group", "pull_request", "push", "workflow_dispatch"]);
+  });
+
   const jobs = Object.entries(workflow.jobs);
   // A job that calls a reusable workflow lists no steps of its own.
   const steps = jobs.flatMap(([, job]) => job.steps ?? []);
@@ -568,6 +591,19 @@ describe("public CI workflow wiring", () => {
     const toolchain = job.steps.findIndex((step) => step.run === "rustup show active-toolchain");
     expect(toolchain).toBeGreaterThan(-1);
     expect(toolchain).toBeLessThan(job.steps.indexOf(cache));
+  });
+
+  it("runs the shared protocol job, and the hosted macOS turn, only when the plan selects them", () => {
+    const { "shared-protocol": sharedProtocol, "macos-turn": turn } = workflow.jobs;
+    expect(sharedProtocol.if).toBe("${{ needs.plan.outputs.run_shared_protocol_checks == 'true' }}");
+    expect(turn.if).toBe("${{ needs.plan.outputs.run_macos_turn == 'true' }}");
+    // Every job that needs the turn is one the plan counts for it. Otherwise its
+    // skipped turn would skip it too, and the required result would fail.
+    const needTurn = Object.entries(workflow.jobs)
+      .filter(([name, job]) => name !== "public-repository" && [job.needs].flat().includes("macos-turn"))
+      .map(([, job]) => job.if.match(/outputs\.(\w+) == 'true'/)[1]);
+    const planOutput = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+    expect(needTurn.sort()).toEqual(HOSTED_MACOS_JOBS.map(planOutput).sort());
   });
 
   // The desktop gate stages the product Hmux runtime sidecar, which links the
@@ -745,17 +781,20 @@ describe("public CI required result", () => {
   });
 
   it("holds each Rust workspace job to its own plan output", () => {
-    for (const plan of [
-      { hmux: false, app: false, desktop: false, relay: false },
-      { hmux: true, app: false, desktop: false, relay: false },
-      { hmux: false, app: true, desktop: false, relay: false },
-      { hmux: false, app: false, desktop: true, relay: false },
-      { hmux: false, app: false, desktop: false, relay: true },
-    ]) {
+    const none = { hmux: false, app: false, desktop: false, relay: false, sharedProtocol: false };
+    for (const selected of [null, ...Object.keys(none)]) {
+      const plan = selected ? { ...none, [selected]: true } : none;
       const environment = results(true, plan);
       const result = runRequiredCheck(environment);
       expect(result.status, `${JSON.stringify(plan)}: ${result.stderr}`).toBe(0);
-      for (const key of ["HMUX_RESULT", "APP_RESULT", "DESKTOP_RESULT", "RELAY_RESULT"]) {
+      for (const key of [
+        "HMUX_RESULT",
+        "APP_RESULT",
+        "DESKTOP_RESULT",
+        "RELAY_RESULT",
+        "SHARED_PROTOCOL_RESULT",
+        "MACOS_TURN_RESULT",
+      ]) {
         const swapped = environment[key] === "success" ? "skipped" : "success";
         expect(runRequiredCheck({ ...environment, [key]: swapped }).status, key).toBe(1);
       }
@@ -813,6 +852,25 @@ describe("public CI frontend checks", () => {
 });
 
 describe("public CI change planning", () => {
+  it("plans a merge queue entry from its own change on top of the entries ahead of it", () => {
+    const fixture = repositoryFixture();
+    fixture.write("hmux/crates/hmux-host/src/lib.rs");
+    const ahead = fixture.commit();
+    fixture.write("README.md");
+    const documentation = fixture.commit();
+    fixture.write("crates/dure-relay/src/lib.rs");
+    const relay = fixture.commit();
+    const entry = (base, head) => {
+      fixture.git("checkout", "--quiet", "--detach", head);
+      return planPublicCi({ cwd: fixture.cwd, eventName: "merge_group", base, head });
+    };
+    expect(entry(fixture.base, ahead)).toMatchObject({ runHmuxChecks: true, runRelayChecks: false });
+    expect(entry(ahead, documentation)).toMatchObject({ runCodeChecks: false, comparisonBase: ahead });
+    expect(entry(documentation, relay)).toMatchObject({ runHmuxChecks: false, runRelayChecks: true });
+    // Without the entry's base every check runs.
+    expect(entry("", relay)).toMatchObject({ runHmuxChecks: true, reason: "missing-comparison" });
+  });
+
   it("skips code suites for documentation and README media, including newline filenames", () => {
     const fixture = repositoryFixture();
     fixture.write("README.md");
@@ -886,6 +944,36 @@ describe("public CI change planning", () => {
       runCodeChecks: true,
       ...rust,
     });
+  });
+
+  it.each([
+    ["crates/dure-hub-protocol/src/lib.rs", true, true],
+    ["crates/dure-hub-client/Cargo.lock", true, true],
+    ["crates/dure-team-qa/tests/against_fakes.rs", true, true],
+    // Linked by the hub client's and the team scenarios' tests.
+    ["crates/dure-relay/src/lib.rs", true, true],
+    ["rust-toolchain.toml", true, true],
+    [".cargo/config.toml", true, true],
+    [".github/workflows/public-repository.yml", true, true],
+    ["unrecognized/input.bin", true, true],
+    // Other hosted macOS jobs still need the turn.
+    ["src-tauri/src/lib.rs", false, true],
+    ["hmux/crates/hmux-host/src/lib.rs", false, true],
+    ["src/app.ts", false, false],
+    ["scripts/enqueue-pull-request.mjs", false, false],
+    ["mobile/src/App.tsx", false, false],
+    ["crates/dure-feedback-intake/src/sink.rs", false, false],
+  ])("for %s selects the shared protocol job: %s, and a hosted macOS turn: %s", (path, sharedProtocol, turn) => {
+    const fixture = repositoryFixture();
+    fixture.write(path);
+    const head = fixture.commit();
+    for (const eventName of ["pull_request", "merge_group", "push"]) {
+      expect(planPublicCi({ ...fixture, head, eventName }), eventName).toMatchObject({
+        runCodeChecks: true,
+        runSharedProtocolChecks: sharedProtocol,
+        runMacosTurn: turn,
+      });
+    }
   });
 
   it("names only scopes the classifier can produce for the Rust workspace jobs", () => {
@@ -1036,6 +1124,7 @@ describe("public CI change planning", () => {
     expect(JSON.parse(stdout).runCodeChecks).toBe(false);
     expect(readFileSync(output, "utf8")).toBe(
       "run_code_checks=false\nrun_hmux_checks=false\nrun_app_checks=false\nrun_desktop_checks=false\nrun_relay_checks=false\n" +
+        "run_shared_protocol_checks=false\nrun_macos_turn=false\n" +
         `comparison_base=${fixture.base}\n`,
     );
     execFileSync(process.execPath, [join(fixture.cwd, "scripts/public-ci.mjs"), "check"], {
@@ -1043,6 +1132,119 @@ describe("public CI change planning", () => {
       env: { ...environment, ...results(false) },
       stdio: "pipe",
     });
+  });
+});
+
+describe("shared protocol job inputs", () => {
+  const sharedProtocol = workflow.jobs["shared-protocol"];
+  const manifests = [
+    ...new Set(
+      sharedProtocol.steps.flatMap((step) =>
+        [...(step.run ?? "").matchAll(/--manifest-path (\S+)/g)].map(([, manifest]) => manifest),
+      ),
+    ),
+  ];
+  const trackedFiles = (root) =>
+    execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+      env: withoutLocalGitOverrides(),
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+    })
+      .split("\0")
+      .filter((path) => path && existsSync(join(root, path)));
+
+  // The repository's own files a build of `manifest` reads. Its lockfile lists
+  // every crate it compiles, however the manifest names it (a target or build
+  // dependency, an inherited or a patched one), the repository's own without a
+  // source; the job's --locked fails on a lockfile that misses one. Files a
+  // crate compiles in or opens from outside its folder are read from its source.
+  function repositoryInputs(root, manifest) {
+    const files = trackedFiles(root);
+    const read = (path) => readFileSync(join(root, path), "utf8");
+    const crateFolders = new Map();
+    for (const path of files.filter((path) => posix.basename(path) === "Cargo.toml")) {
+      const name = parseToml(read(path)).package?.name;
+      if (name) crateFolders.set(name, [...(crateFolders.get(name) ?? []), posix.dirname(path)]);
+    }
+    const lock = posix.join(posix.dirname(manifest), "Cargo.lock");
+    const folders = parseToml(read(lock))
+      .package.filter((entry) => !entry.source)
+      .map(({ name }) => {
+        expect(crateFolders.get(name), `the folder of crate ${name}`).toHaveLength(1);
+        return crateFolders.get(name)[0];
+      });
+    const outside = folders.flatMap((folder) =>
+      files
+        .filter((path) => path.startsWith(`${folder}/`) && path.endsWith(".rs"))
+        .flatMap((path) => {
+          const source = read(path);
+          const from = (base, pattern) =>
+            [...source.matchAll(pattern)].map(([, target]) => posix.normalize(posix.join(base, target)));
+          return [
+            ...from(posix.dirname(path), /\binclude(?:_str|_bytes)?!\s*\(\s*"([^"]+)"/g),
+            ...from(folder, /env!\(\s*"CARGO_MANIFEST_DIR"\s*\)[^";]*"([^"]+)"/g),
+          ];
+        })
+        .filter((path) => !path.startsWith(`${folder}/`)),
+    );
+    return [lock, ...folders.flatMap((folder) => [`${folder}/Cargo.toml`, `${folder}/src/lib.rs`]), ...outside];
+  }
+  const unselected = (paths) =>
+    paths.filter(
+      (path) => !RUST_JOB_SCOPES.runSharedProtocolChecks.some((scope) => classifyChangedPaths([path]).includes(scope)),
+    );
+
+  it("runs for a change in any crate it builds or any file those crates read", () => {
+    expect(manifests.sort()).toEqual([
+      "crates/dure-hub-client/Cargo.toml",
+      "crates/dure-hub-protocol/Cargo.toml",
+      "crates/dure-team-qa/Cargo.toml",
+    ]);
+    const inputs = manifests.flatMap((manifest) => [manifest, ...repositoryInputs(repositoryRoot, manifest)]);
+    expect(inputs).toContain("crates/dure-relay/src/lib.rs");
+    // A path listed here is an input of the job that scripts/lib/push-gate-scope.mjs
+    // gives none of the job's scopes: a change there would skip the job.
+    expect(unselected([...new Set(inputs)])).toEqual([]);
+  });
+
+  it("builds from the lockfiles those inputs are read from", () => {
+    for (const { run } of sharedProtocol.steps) {
+      if (/\bcargo (?:test|clippy|build|check|run)\b/.test(run ?? "")) expect(run).toContain(" --locked ");
+    }
+  });
+
+  it("would notice a crate or a file added from elsewhere in the repository", () => {
+    const { cwd, write } = repositoryFixture();
+    const crate = (folder, name, rest = "") => {
+      write(`${folder}/Cargo.toml`, `[package]\nname = "${name}"\n${rest}`);
+      write(`${folder}/src/lib.rs`, "");
+    };
+    crate("crates/dure-hub-client", "dure-hub-client", '[target."cfg(unix)".build-dependencies]\nnew = { path = "../new" }\n');
+    crate("crates/new", "new");
+    crate("crates/unrelated", "unrelated");
+    write(
+      "crates/dure-hub-client/Cargo.lock",
+      '[[package]]\nname = "dure-hub-client"\n[[package]]\nname = "new"\n[[package]]\nname = "serde"\nsource = "registry"\n',
+    );
+    write(
+      "crates/dure-hub-client/tests/vectors.rs",
+      'const A: &str = include_str!("../../elsewhere/testdata/a.json");\n' +
+        'fn b() { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../elsewhere/b.json"); }\n' +
+        'const OWN: &str = include_str!("own.json");\n',
+    );
+    expect(repositoryInputs(cwd, "crates/dure-hub-client/Cargo.toml")).toEqual([
+      "crates/dure-hub-client/Cargo.lock",
+      "crates/dure-hub-client/Cargo.toml",
+      "crates/dure-hub-client/src/lib.rs",
+      "crates/new/Cargo.toml",
+      "crates/new/src/lib.rs",
+      "crates/elsewhere/testdata/a.json",
+      "crates/elsewhere/b.json",
+    ]);
+    // A folder the classifier knows, but not as an input of this job.
+    expect(unselected(["crates/dure-feedback-intake/src/lib.rs", "crates/dure-relay/src/lib.rs"])).toEqual([
+      "crates/dure-feedback-intake/src/lib.rs",
+    ]);
   });
 });
 

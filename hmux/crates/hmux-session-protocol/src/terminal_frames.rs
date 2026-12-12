@@ -317,9 +317,10 @@ pub struct AgentRuntimeStateProjection {
     pub turn_completed_count: u64,
     /// What the running program reported about itself through OSC 7501,
     /// present only while the agent is running. Boxed so snapshot frames
-    /// carrying this projection stay compact. Only one report feeds the
-    /// semantic fields above: a dialog it reports open that nothing else
-    /// reports, raised as `input_required` (see `input_reason`).
+    /// carrying this projection stay compact. It reaches the semantic fields
+    /// above only through the attention: a dialog it reports open that
+    /// nothing else reports is raised as `input_required` (see
+    /// `input_reason`), and it shows when a question or approval is over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_status: Option<Box<super::ProgramStatusProjection>>,
     /// The provider's turn ended and its prompt accepts input, but background
@@ -1075,6 +1076,11 @@ pub struct AgentStateReport {
     pub turn_completion_id: Option<String>,
     /// Source-captured order and work identity, scoped to this terminal epoch.
     /// The Host rejects obsolete reports before folding identity or activity.
+    /// Only for a reporter that sends its provider's events one by one, has
+    /// none for an interrupt, and reports the conversation its program
+    /// shows: the Host then reads an interrupt from the program's status. A
+    /// reporter that reports interrupts itself, or follows a conversation
+    /// that may be off screen, leaves this out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub causality: Option<AgentStateReportCausality>,
     /// Lease hint for a `working` observation (default 30 seconds). Legacy

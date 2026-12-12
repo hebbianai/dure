@@ -1,6 +1,7 @@
 mod create_run;
 pub(crate) mod deadlines;
 pub(crate) mod scope;
+pub(crate) mod wake_messages;
 pub(crate) mod wake_retries;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,9 +9,10 @@ use std::time::Duration;
 
 use agent_orchestration::contract::{
     AnswerDecisionReceipt, AnswerDecisionRequest, CompleteDispatchReceipt, CompleteDispatchRequest,
-    CreateRunReceipt, CreateRunRequest, DispatchContextReceipt, Event, GetInteractionRequest,
-    InspectEventsRequest, OpenInteractionReceipt, OpenInteractionRequest, ReadEventsReceipt,
-    ReadEventsRequest, TransitionDeliveryWakeReceipt, TransitionDeliveryWakeRequest,
+    CreateRunReceipt, CreateRunRequest, DispatchContextReceipt, Event, EventKind,
+    GetInteractionRequest, InspectEventsRequest, OpenInteractionReceipt, OpenInteractionRequest,
+    ReadEventsReceipt, ReadEventsRequest, TransitionDeliveryWakeReceipt,
+    TransitionDeliveryWakeRequest,
 };
 use agent_orchestration::domain::{
     AudienceGrant, AuthorityScope, CapabilityRef, DispatchId, DispatchRecord, DispatchState,

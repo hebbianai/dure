@@ -11,6 +11,7 @@ import {
 	type ChatTimelineContent,
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
+import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
 import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
 import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
@@ -393,6 +394,14 @@ function TimelineRow({
 						{body.objective}
 					</p>
 				</ChatDisclosure>
+			);
+		case "inbox_wake":
+			return (
+				<ChatInboxWake
+					agentId={body.agentId}
+					wake={body}
+					rowKey={projected.key}
+				/>
 			);
 		case "queued_input":
 			// One whose text is known waits after the conversation

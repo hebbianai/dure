@@ -349,8 +349,22 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 				};
 			case "people":
 				return { answer: "people", with: org.people };
-			case "members":
-				return { answer: "members", with: find(org, query.conversation)?.members ?? [] };
+			case "channel_members": {
+				// As the core lists them: in principal id order after `after`,
+				// only to whoever reads the conversation.
+				const where = find(org, query.conversation);
+				if (!where?.members.includes(viewer)) return refused("unknown_conversation");
+				const after = [...where.members].sort().filter((each) => query.after === undefined || each > query.after);
+				const members = after.slice(0, query.limit);
+				const next = after.length > members.length ? members[members.length - 1] : undefined;
+				return {
+					answer: "channel_members",
+					with: {
+						members: members.map((principal) => ({ principal, roles: ["conversation.member"] })),
+						...(next ? { next } : {}),
+					},
+				};
+			}
 		}
 	};
 
@@ -360,16 +374,14 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		const author = org.people.find((person) => person.id === (document as { author: unknown }).author);
 		return { ...document, shownAs: author?.kind === "agent" ? "agent" : "signed" };
 	};
-	/** A query's answer in the device client's form. People and members are
-	 * not reads the device client makes of a host (they come from the log
-	 * it followed, and from the core's channel members): handed over as is. */
+	/** A query's answer in the device client's form. People are not a read
+	 * the device client makes of a host (they come from the log it
+	 * followed): handed over as is. */
 	const shown = (org: Held, query: TeamQuery, document: unknown): TeamAnswer | TeamRefused => {
 		if (isRefused(document)) return handed(document);
-		if (query.read === "people" || query.read === "members") {
+		if (query.read === "people") {
 			const { with: body } = document as { with: unknown };
-			return query.read === "people"
-				? { answer: "people", people: body as readonly TeamPrincipal[] }
-				: { answer: "members", members: body as readonly PrincipalId[] };
+			return { answer: "people", people: body as readonly TeamPrincipal[] };
 		}
 		const read = document as { answer: string; with: { messages?: unknown[] } };
 		if (read.answer === "messages" && read.with.messages) {

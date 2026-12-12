@@ -327,6 +327,7 @@ impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
                 label,
                 token: pairing.token,
                 push: None,
+                registered: false,
             },
             fingerprint: pairing.fingerprint,
             box_label: pairing.box_label,

@@ -196,9 +196,10 @@ impl SessionHost {
     }
 
     /// Records a bare Escape that reached the PTY. During a provider-reported
-    /// working turn it is the only sign of a person interrupting that turn,
-    /// so the Host admits agent prompts while the pane stays busy for idle
-    /// replacement, account switches and hibernation.
+    /// working turn it may be a person interrupting that turn, which the
+    /// provider need not report, so the Host admits agent prompts while the
+    /// pane stays busy for idle replacement, account switches and
+    /// hibernation.
     pub fn record_controller_interrupt_request(
         &mut self,
         expected_fence: &SessionFence,

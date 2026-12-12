@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Public CI has a documentation-only fast path. Every push, including a
-// maintainer's push to main, and every pull request is planned from its
-// complete change; any code scope retains all existing public suites, and the
-// Rust workspace jobs (Hmux, app core, the desktop app and the relay) run when
-// a scope their gate verifies changes. This adapter does not invent a second
-// path classifier.
+// maintainer's push to main, every pull request and every merge queue entry is
+// planned from its complete change; any code scope retains all existing public
+// suites, and the Rust workspace jobs (Hmux, app core, the desktop app, the
+// relay and the shared protocol) run when a scope their gate verifies changes.
+// A change that selects no job on a hosted macOS runner does not wait for one.
+// This adapter does not invent a second path classifier.
 //
 // Pushes to main share one concurrency group: one push run runs, one waits, and
 // a newer push replaces the waiting run. Push and dispatch runs therefore check
@@ -12,6 +13,11 @@
 // already checked, not from their own before..after range, so the range of a
 // replaced run is checked by the run that replaced it. A failed or cancelled
 // run never advances that base, and a failed lookup fails the run.
+//
+// A merge queue entry is planned from the commit it was put on top of: main, or
+// the entry ahead of it. It then repeats nothing the entry ahead checks, so the
+// queue must require every entry to pass (grouping strategy ALLGREEN): an entry
+// that passes says nothing about a failed one below it (#1598).
 //
 // The plan also names the commit it verifiably compared against, so checks
 // relative to a base (the god-file growth check) measure the same change. A
@@ -26,6 +32,8 @@ import {
 } from "./lib/push-gate-scope.mjs";
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
+// Every other event runs all checks.
+const COMPARED_EVENTS = Object.freeze(["push", "pull_request", "merge_group"]);
 const WORKFLOW_FILE = "public-repository.yml";
 // Both events check whitespace from the push base, and a dispatch runs every
 // code check, so a successful run of either on main is evidence for its head
@@ -44,8 +52,19 @@ export const RUST_JOB_SCOPES = Object.freeze({
   runDesktopChecks: Object.freeze(["desktop"]),
   // The separately deployed relay and the shared protocol it routes.
   runRelayChecks: Object.freeze(["relay"]),
+  // The wire format the desktop and the phone share, its client and the team
+  // scenarios that speak it: one job on Linux, Windows and macOS.
+  runSharedProtocolChecks: Object.freeze(["hub-client", "hub-protocol", "team-qa"]),
 });
-const PLAN_KEYS = Object.freeze(["runCodeChecks", ...Object.keys(RUST_JOB_SCOPES)]);
+// The jobs above that use a hosted macOS runner. Their turn is asked for only
+// when one of them is selected: a change that needs none would otherwise wait
+// behind main and release runs for nothing (#1598).
+export const HOSTED_MACOS_JOBS = Object.freeze([
+  "runHmuxChecks",
+  "runDesktopChecks",
+  "runSharedProtocolChecks",
+]);
+const PLAN_KEYS = Object.freeze(["runCodeChecks", ...Object.keys(RUST_JOB_SCOPES), "runMacosTurn"]);
 // Every plan output: the job selections, then the commit the plan compared
 // against (empty when it could not compare).
 const PLAN_OUTPUT_KEYS = Object.freeze([...PLAN_KEYS, "comparisonBase"]);
@@ -60,8 +79,8 @@ const CODE_RESULTS = Object.freeze({
   SCRIPTS_PROCESS_RESULT: "RUN_CODE_CHECKS",
   MOBILE_WEB_RESULT: "RUN_CODE_CHECKS",
   // Holds the hosted macOS jobs of a pull request; on other events it does nothing.
-  MACOS_TURN_RESULT: "RUN_CODE_CHECKS",
-  SHARED_PROTOCOL_RESULT: "RUN_CODE_CHECKS",
+  MACOS_TURN_RESULT: "RUN_MACOS_TURN",
+  SHARED_PROTOCOL_RESULT: "RUN_SHARED_PROTOCOL_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
   APP_RESULT: "RUN_APP_CHECKS",
@@ -161,7 +180,7 @@ export function planPublicCi({
     comparisonBase: null,
     reason,
   });
-  if (eventName !== "push" && eventName !== "pull_request") {
+  if (!COMPARED_EVENTS.includes(eventName)) {
     return full("manual-or-unsupported-event");
   }
   if (
@@ -178,15 +197,18 @@ export function planPublicCi({
     if (git(["rev-parse", "HEAD"]).toString().trim() !== head.toLowerCase()) {
       return full("checkout-mismatch");
     }
-    // PR runs compare the event's base with the checked-out merge commit.
-    // Push runs cover everything since the last checked main commit.
+    // PR and merge queue runs compare the event's base with the checked-out
+    // merge commit. Push runs cover everything since the last checked main commit.
     git(["merge-base", "--is-ancestor", base, head]);
     const paths = parseNullDelimitedGitPaths(git(gitDiffNameOnlyArgs(base, head)));
     const scopes = classifyChangedPaths(paths);
-    const selects = (job) => RUST_JOB_SCOPES[job].some((scope) => scopes.includes(scope));
+    const rustJobs = Object.fromEntries(
+      Object.entries(RUST_JOB_SCOPES).map(([job, consumed]) => [job, consumed.some((scope) => scopes.includes(scope))]),
+    );
     return {
       runCodeChecks: scopes.length > 0,
-      ...Object.fromEntries(Object.keys(RUST_JOB_SCOPES).map((job) => [job, selects(job)])),
+      ...rustJobs,
+      runMacosTurn: HOSTED_MACOS_JOBS.some((job) => rustJobs[job]),
       comparisonBase: base.toLowerCase(),
       reason: scopes.length > 0 ? "code-or-shared-inputs" : "documentation-only",
       changedPathCount: paths.length,

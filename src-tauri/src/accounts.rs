@@ -72,86 +72,71 @@ fn read_profile_credential_using(
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
-    use hebbian_bounded_process::{CommandOutput, CommandSpec};
-    use std::time::Duration;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::path::Path;
 
-    fn security(arguments: &[&str]) -> CommandOutput {
-        let mut command = CommandSpec::new("/usr/bin/security");
-        command.args(arguments).capture_stderr(true);
-        hebbian_bounded_process::run(&command, Duration::from_secs(10), 4 * 1024 * 1024)
-            .expect("the private keychain fixture must finish without user interaction")
-    }
-
+    /// The transfer asks the Keychain reader for the selected profile's
+    /// login alone. The reader here is a map of Claude Code's logins by
+    /// Keychain service, so the test checks our calls and never reads or
+    /// changes the host's keychains. `login_identity`'s tests read the real
+    /// reader from a private keychain.
     #[test]
     fn transfers_only_the_selected_claude_keychain_profile_without_a_credential_file() {
-        let home = tempfile::tempdir().unwrap();
-        let home = home.path().canonicalize().unwrap();
-        let directory = home.join(".dure/accounts/claude-transfer-test");
-        std::fs::create_dir_all(&directory).unwrap();
-        let sibling = home.join(".dure/accounts/claude-sibling");
-        std::fs::create_dir(&sibling).unwrap();
-        let config_root = directory.to_str().unwrap();
-        let service = crate::login_identity::claude_keychain_service(Some(config_root));
-        let fixture = r#"{"claudeAiOauth":{"accessToken":"disposable-ssh-transfer-fixture"}}"#;
-        // A keychain outside Library/Keychains is private: create never adds it
-        // to the user's search list. Every write and lookup names this file.
-        let keychain = home.join("transfer.keychain");
-        let keychain_path = keychain.to_str().unwrap();
-        let search_before = security(&["list-keychains", "-d", "user"]);
-        let default_before = security(&["default-keychain", "-d", "user"]);
-        assert!(
-            security(&["create-keychain", "-p", "disposable-fixture", keychain_path])
-                .status
-                .success()
-        );
-        assert!(security(&[
-            "add-generic-password",
-            "-s",
-            &service,
-            "-a",
-            "dure-transfer-test",
-            "-w",
-            fixture,
-            keychain_path,
-        ])
-        .status
-        .success());
-        let read_keychain = |root: &str| {
-            crate::login_identity::read_claude_keychain_credential_from(root, Some(&keychain))
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path().canonicalize().unwrap();
+        let profile = |name: &str| {
+            let directory = home.join(".dure/accounts").join(name);
+            std::fs::create_dir_all(&directory).unwrap();
+            directory.into_os_string().into_string().unwrap()
         };
-        let result = read_profile_credential_using(
-            "claude",
-            home.to_str().unwrap(),
-            config_root,
-            read_keychain,
-        );
-        let sibling_result = read_profile_credential_using(
-            "claude",
-            home.to_str().unwrap(),
-            sibling.to_str().unwrap(),
-            read_keychain,
-        );
-        let invalid_result = read_profile_credential_using(
-            "claude",
-            home.to_str().unwrap(),
-            home.to_str().unwrap(),
-            read_keychain,
-        );
-        let search_after = security(&["list-keychains", "-d", "user"]);
-        let default_after = security(&["default-keychain", "-d", "user"]);
-        assert_eq!(search_after.status, search_before.status);
-        assert_eq!(search_after.stdout, search_before.stdout);
-        assert_eq!(default_after.status, default_before.status);
-        assert_eq!(default_after.stdout, default_before.stdout);
-        let (name, bytes) = result.unwrap();
+        let selected = profile("claude-transfer-test");
+        let other = profile("claude-other");
+        let sibling = profile("claude-sibling");
+        let service = |root: &str| crate::login_identity::claude_keychain_service(Some(root));
+        let logins = HashMap::from([
+            (
+                service(&selected),
+                r#"{"claudeAiOauth":{"accessToken":"selected-transfer-fixture"}}"#,
+            ),
+            (
+                service(&other),
+                r#"{"claudeAiOauth":{"accessToken":"other-transfer-fixture"}}"#,
+            ),
+        ]);
+        let asked = RefCell::new(Vec::new());
+        let read_keychain = |root: &str| {
+            asked.borrow_mut().push(root.to_owned());
+            Ok(logins
+                .get(&service(root))
+                .map(|login| login.as_bytes().to_vec()))
+        };
+        let transfer = |account_dir: &str| {
+            read_profile_credential_using(
+                "claude",
+                home.to_str().unwrap(),
+                account_dir,
+                read_keychain,
+            )
+        };
+
+        let (name, bytes) = transfer(&selected).unwrap();
         assert_eq!(name, ".credentials.json");
-        assert_eq!(String::from_utf8(bytes).unwrap().trim(), fixture);
-        assert!(!directory.join(".credentials.json").exists());
-        assert!(sibling_result
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            logins[&service(&selected)]
+        );
+        assert!(!Path::new(&selected).join(".credentials.json").exists());
+        // Without its own Keychain login or credential file a profile has
+        // nothing to transfer, though another profile has a login.
+        assert!(transfer(&sibling)
             .unwrap_err()
             .starts_with("credential_transfer_unavailable:"));
-        assert!(invalid_result
+        assert!(transfer(home.to_str().unwrap())
             .unwrap_err()
             .starts_with("credential_directory_untrusted:"));
+        // Each transfer asked for its own profile only; a refused directory
+        // asked for nothing.
+        assert_eq!(*asked.borrow(), [selected, sibling]);
     }
 }

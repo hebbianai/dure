@@ -15,10 +15,10 @@ fn png() -> TranscriptImage {
 
 #[test]
 fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
-    let entry = conversation_entry(ProviderTranscriptEntry {
-        role: ConversationTurnRole::User,
-        text: "[Image #2] [Image #9] Run the tests".into(),
-        attachments: vec![ProviderTranscriptAttachment::Image(
+    let entry = conversation_entry(ProviderTranscriptEntry::new(
+        ConversationTurnRole::User,
+        "[Image #2] [Image #9] Run the tests".into(),
+        vec![ProviderTranscriptAttachment::Image(
             TranscriptImageReference {
                 record: 512,
                 index: 0,
@@ -29,7 +29,7 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
                 paste_id: Some(2),
             },
         )],
-    });
+    ));
     assert_eq!(entry.role, ConversationRole::User);
     // The phone decides which tokens stand for an image it shows; an
     // unmatched one stays as text.
@@ -48,11 +48,11 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
         }]
     );
 
-    let reply = conversation_entry(ProviderTranscriptEntry {
-        role: ConversationTurnRole::Agent,
-        text: "All green.".into(),
-        attachments: Vec::new(),
-    });
+    let reply = conversation_entry(ProviderTranscriptEntry::new(
+        ConversationTurnRole::Agent,
+        "All green.".into(),
+        Vec::new(),
+    ));
     assert_eq!(reply.role, ConversationRole::Agent);
     assert!(reply.images.is_empty());
 }

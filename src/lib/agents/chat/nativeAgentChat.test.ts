@@ -66,6 +66,13 @@ const conversation = transcript([
 	{ role: "agent", text: "Second answer" },
 ]);
 
+/** Dure's prompt telling the agent to read its inbox, as the reader gives it. */
+const inboxWake: ProviderConversationTranscriptV1["entries"][number] = {
+	role: "user",
+	text: "Dure inbox message: 02cd4ff143f1\nRead and acknowledge it with the installed dure-orchestration tools.",
+	origin: { kind: "inbox_wake", reference: "02cd4ff143f1", messages: 1 },
+};
+
 function blocks(page: ReturnType<typeof nativeAgentChatPage>) {
 	return projectAgentChatTranscript(page.rows).map((block) =>
 		block.kind === "turn"
@@ -479,6 +486,36 @@ describe("native conversation timeline", () => {
 		]);
 	});
 
+	it("shows Dure's inbox wake as its own row that opens a turn, not as the person's message", () => {
+		const page = nativeAgentChatPage({
+			source,
+			transcript: transcript([
+				{ role: "user", text: "Start" },
+				{ role: "agent", text: "Done." },
+				inboxWake,
+				{ role: "agent", text: "Read it." },
+			]),
+			terminalEpoch: "epoch-1",
+			working: false,
+		});
+		expect(blocks(page).map((block) => block.messages)).toEqual([
+			["user:Start", "assistant:Done."],
+			["assistant:Read it."],
+		]);
+		expect(
+			page.rows.flatMap(({ item }) =>
+				item.body.type === "inbox_wake" ? [item.body] : [],
+			),
+		).toEqual([
+			{
+				type: "inbox_wake",
+				agentId: "agent-one",
+				reference: "02cd4ff143f1",
+				messages: 1,
+			},
+		]);
+	});
+
 	it("refuses a transcript for another conversation or provider", () => {
 		for (const mismatched of [
 			transcript([], { conversationId: "conversation-two" }),
@@ -707,12 +744,19 @@ describe("native conversation refresh and pending prompt", () => {
 	});
 
 	const read = (
-		taken: readonly string[] = [],
+		taken: readonly (
+			| string
+			| ProviderConversationTranscriptV1["entries"][number]
+		)[] = [],
 		turnCompletedCount = "2",
 	): NativeAgentChatSnapshot => ({
 		transcript: transcript([
 			...conversation.entries,
-			...taken.map((text) => ({ role: "user" as const, text })),
+			...taken.map((entry) =>
+				typeof entry === "string"
+					? { role: "user" as const, text: entry }
+					: entry,
+			),
 		]),
 		turnCompletedCount,
 	});
@@ -780,6 +824,56 @@ describe("native conversation refresh and pending prompt", () => {
 		expect(queued.reads(read(["second", "third", "fourth"])).live()).toEqual(
 			[],
 		);
+	});
+
+	it("takes no inbox wake for a queued message, wherever it lands", () => {
+		const queued = () =>
+			surface().reads(read()).sends("second").sends("third");
+		expect(queued().reads(read([inboxWake])).live()).toEqual([
+			"second",
+			"third",
+		]);
+		expect(queued().reads(read([inboxWake, "second"])).live()).toEqual([
+			"third",
+		]);
+		expect(
+			queued()
+				.reads(read(["second", inboxWake]))
+				.sends("fourth")
+				.reads(read(["second", inboxWake, "third"]))
+				.live(),
+		).toEqual(["fourth"]);
+		// One sent before any read is found in front of a wake too.
+		expect(
+			nativeAgentChatPendingEchoed(
+				[pending({ text: "second", userEntriesBefore: null })],
+				read(["second", inboxWake]).transcript,
+			).size,
+		).toBe(1);
+	});
+
+	it("shows a wake where it landed and the queued messages after it", () => {
+		const page = nativeAgentChatPage({
+			source,
+			transcript: read(["second", inboxWake]).transcript,
+			terminalEpoch: "epoch-1",
+			working: true,
+			pending: [
+				pending({ text: "third", whileWorking: true, sentAtMs: 1 }),
+				pending({ text: "fourth", whileWorking: true, sentAtMs: 2 }),
+			],
+		});
+		expect(
+			page.rows
+				.flatMap(({ item: { body } }) =>
+					body.type === "message" || body.type === "queued_input"
+						? [body.markdown]
+						: body.type === "inbox_wake"
+							? [body.reference]
+							: [],
+				)
+				.slice(-4),
+		).toEqual(["second", "02cd4ff143f1", "third", "fourth"]);
 	});
 
 	it("takes one entry for one prompt when the same text is sent again", () => {

@@ -20,10 +20,11 @@ import { isReleaseTag } from "./lib/public-release-contract.mjs";
 
 // Dispatch runs are read first: an unfinished release among them holds pull
 // requests without any further request.
-const PRIORITY_EVENTS = Object.freeze(["workflow_dispatch", "push"]);
-// Pushes to main share one concurrency group, and even a batch of branch
-// dispatches stays well below this, so every unfinished main or release run is
-// among the newest runs of its event.
+const PRIORITY_EVENTS = Object.freeze(["workflow_dispatch", "push", "merge_group"]);
+// Pushes to main share one concurrency group, main's merge queue builds only a
+// few entries at once, and even a batch of branch dispatches stays well below
+// this, so every unfinished main or release run is among the newest runs of its
+// event.
 const RUNS_PER_EVENT = 50;
 // Unfinished runs. A run still queued behind its concurrency group ("pending")
 // counts too: main pushes share one group, so the next main run waits there
@@ -33,14 +34,23 @@ const RUNS_PER_EVENT = 50;
 const ACTIVE_RUN_STATUSES = new Set(["pending", "requested", "queued", "waiting", "in_progress"]);
 const RELEASE_WORKFLOW = ".github/workflows/release.yml";
 const TURN_WORKFLOW = ".github/workflows/hosted-macos-turn.yml";
-// The only main and release work: the release itself, and the public checks
-// it requires on main and on its exact tag. Everything else waits its turn:
+// The public checks' job that calls that workflow. Their plan skips it when the
+// change needs no hosted macOS job, and GitHub then lists it under this name; a
+// turn that runs is listed as "<name> / <job>" instead.
+export const TURN_JOB_NAME = "Hosted macOS turn";
+// GitHub checks each entry of main's merge queue on its own branch under this
+// prefix, and then puts exactly that commit on main.
+const MERGE_QUEUE_BRANCH_PREFIX = "gh-readonly-queue/main/";
+// The only main and release work: the release itself, and the public checks on
+// main, on what its merge queue is about to put there (#1598), and on the
+// release's exact tag. Everything else waits its turn:
 // pull requests, dispatches on other branches (such as the checks the
 // Dependabot jobs start), manual installer builds and measurements such as the
 // release build rehearsal, also when they run on main.
 const MAIN_AND_RELEASE_WORK = Object.freeze({
   [RELEASE_WORKFLOW]: (refName) => refName === "main",
-  ".github/workflows/public-repository.yml": (refName) => refName === "main" || isReleaseTag(refName),
+  ".github/workflows/public-repository.yml": (refName) =>
+    refName === "main" || refName.startsWith(MERGE_QUEUE_BRANCH_PREFIX) || isReleaseTag(refName),
 });
 // A release goes first until it finishes. The longest one since this turn exists
 // (#1108) took 4 h 22 min, and GitHub ends a job on a hosted runner after six hours.
@@ -58,8 +68,8 @@ export const MAX_FAILED_CHECKS = 3;
 export const API_RESERVE = 300;
 
 /**
- * Whether a push or dispatch run of `workflow` (its path in the repository) on
- * `refName` is main or release work. Pull request runs never are.
+ * Whether a push, merge queue or dispatch run of `workflow` (its path in the
+ * repository) on `refName` is main or release work. Pull request runs never are.
  */
 export function isMainOrReleaseWork({ event, workflow, refName }) {
   if (!PRIORITY_EVENTS.includes(event)) return false;
@@ -74,6 +84,7 @@ export function workflowPath(workflowRef) {
 const isHostedMacos = (job) =>
   Array.isArray(job?.labels) && job.labels.some((label) => /^macos-/i.test(label));
 const reachedRunner = (job) => Boolean(job?.runner_name);
+const turnSkipped = (job) => job?.name === TURN_JOB_NAME && job.conclusion === "skipped";
 
 // Why other work still yields its hosted macOS jobs to an unfinished
 // main or release run: the first rule whose `matches` accepts the run decides,
@@ -91,12 +102,15 @@ export const YIELD_RULES = Object.freeze([
   }),
   Object.freeze({
     // Every other workflow queues all its hosted macOS jobs at once (the wiring
-    // test checks this), so other work yields until each has a runner.
+    // test checks this), so other work yields until each has a runner, or until
+    // the run skips its turn because it has none.
     matches: () => true,
     limitMs: MAIN_WAIT_LIMIT_MS,
     hold: (jobs, run) => {
       if (run.status === "pending") return "waits for the main run ahead of it, then needs hosted macOS runners";
-      const macos = jobs().filter(isHostedMacos);
+      const listed = jobs();
+      if (listed.some(turnSkipped)) return null;
+      const macos = listed.filter(isHostedMacos);
       if (macos.some(jobIsWaiting)) return "has hosted macOS jobs waiting for a runner";
       if (!macos.some(reachedRunner)) return "has not started its hosted macOS jobs yet";
       return null;

@@ -331,10 +331,12 @@ mod tests {
             final_response: texts.last().map(|text| (*text).to_string()),
             entries: texts
                 .iter()
-                .map(|text| ProviderTranscriptEntry {
-                    role: ConversationTurnRole::Agent,
-                    text: (*text).to_string(),
-                    attachments: Vec::new(),
+                .map(|text| {
+                    ProviderTranscriptEntry::new(
+                        ConversationTurnRole::Agent,
+                        (*text).to_string(),
+                        Vec::new(),
+                    )
                 })
                 .collect(),
         }

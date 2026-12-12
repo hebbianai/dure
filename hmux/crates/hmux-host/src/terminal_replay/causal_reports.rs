@@ -189,6 +189,18 @@ impl TerminalReplay {
                 .is_none_or(|incoming| self.reports_current_turn(incoming))
     }
 
+    /// Whether the provider is reported through events its source orders,
+    /// each delivered on its own: Claude Code's hooks. No event covers an
+    /// interrupt, one can arrive after what it reports is over, and the
+    /// program shows the conversation they report, so the Host reads an
+    /// interrupt from the program instead (see `provider_prompt`). It reads
+    /// none for a reporter without source order, whose program may show
+    /// another conversation: Codex's driver reports the main one, interrupts
+    /// included, while its `/side` chat is on screen.
+    pub(super) fn provider_reports_ordered_events(&self) -> bool {
+        self.report_causality.is_some()
+    }
+
     pub(super) fn remember_report_causality(&mut self, report: &AgentStateReportObservation) {
         match &report.causality {
             Some(incoming) => {
