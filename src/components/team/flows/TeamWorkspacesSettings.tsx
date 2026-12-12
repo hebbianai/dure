@@ -23,6 +23,7 @@ import {
 	workspaceSettingsRows,
 } from "@/lib/team/flows/workspaceFlows";
 import type { TeamOutcome } from "@/lib/team/teamModel";
+import { dayLabel } from "@/lib/team/teamTime";
 import { cn } from "@/lib/utils";
 
 /** One person in the workspace, with an owner's Remove. */
@@ -113,6 +114,11 @@ function WorkspaceSection({
 		row.hosted && t("team.flows.settings.hostedHere"),
 		row.hosted?.state === "frozen" && t("team.flows.settings.frozen"),
 		row.hosted?.state === "unavailable" && t("team.flows.settings.unavailable"),
+		// Why Forget is offered.
+		row.joined?.stranded &&
+			(row.joined.stranded.because === "silent"
+				? t("team.flows.settings.silentSince", { day: dayLabel(row.joined.stranded.sinceMs, Date.now()) })
+				: t("team.flows.settings.hostedElsewhere")),
 	].filter(Boolean);
 	const answer = (request: () => Promise<TeamOutcome>) =>
 		void run(request, () => setQuestion(undefined));
@@ -239,8 +245,13 @@ function WorkspaceSection({
  * computer hosts, with their members, leaving, removing, and the host's
  * freeze, unfreeze and delete. */
 export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
-	const { snapshot } = useTeamFlows();
+	const { snapshot, actions } = useTeamFlows();
 	const openFlow = useTeamFlowsView((view) => view.open);
+	// What the hub says changes on its own (a host silent for a week): read
+	// again each time the page opens.
+	useEffect(() => {
+		void actions.readHosting();
+	}, [actions]);
 	const rows = workspaceSettingsRows(snapshot.workspaces, snapshot.hosted);
 	// Not listed yet: nothing says there is none.
 	if (rows.length === 0 && snapshot.ready === false) {

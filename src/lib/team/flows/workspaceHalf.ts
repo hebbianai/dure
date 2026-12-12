@@ -13,6 +13,7 @@ import type {
 	TeamHostedWorkspace,
 	TeamMember,
 	TeamPairedPhone,
+	TeamStranded,
 	TeamWorkspace,
 } from "@/lib/team/flows/flowsModel";
 import type { WorkspaceState } from "@/lib/team/client/workspaceState";
@@ -40,6 +41,9 @@ export interface TeamWorkspaceCalls {
 	leave(organization: OrganizationId): Promise<unknown>;
 	/** The phones paired with this computer's hub. */
 	phones(): Promise<unknown>;
+	/** The workspaces this device may forget here now, and why. */
+	forgettable(): Promise<unknown>;
+	forget(organization: OrganizationId): Promise<unknown>;
 	/** What this computer's hub says of the team space: why it can't found
 	 * a workspace now, if it says so before it is asked. */
 	space(): Promise<{ hosting?: string } | undefined>;
@@ -48,11 +52,20 @@ export interface TeamWorkspaceCalls {
 interface WorkspaceHalfSnapshot {
 	hosting: TeamFlowsSnapshot["hosting"];
 	hosted: readonly TeamHostedWorkspace[];
+	/** The workspaces this device may forget here now, and why. */
+	forgettable: ReadonlyMap<OrganizationId, TeamStranded>;
 }
 
 type WorkspaceHalfActions = Pick<
 	TeamFlowsActions,
-	"create" | "removeMember" | "leave" | "freeze" | "unfreeze" | "deleteHosted"
+	| "create"
+	| "removeMember"
+	| "leave"
+	| "freeze"
+	| "unfreeze"
+	| "deleteHosted"
+	| "forget"
+	| "readHosting"
 >;
 
 export interface WorkspaceHalf {
@@ -109,6 +122,23 @@ export function readPhones(value: unknown): TeamPairedPhone[] {
 	});
 }
 
+/** Organization ids, as the native side lists them. */
+/** Each workspace this device may forget, by why: one it reads as neither
+ * is passed over. */
+function readForgettable(value: unknown): ReadonlyMap<OrganizationId, TeamStranded> {
+	const read = each(value, (item) => {
+		const doc = record(item);
+		if (!doc || !text(doc.organization)) return undefined;
+		const organization = doc.organization;
+		if (doc.because === "hosted_elsewhere")
+			return { organization, stranded: { because: "hosted_elsewhere" } as const };
+		return doc.because === "silent" && typeof doc.sinceMs === "number" && Number.isFinite(doc.sinceMs)
+			? { organization, stranded: { because: "silent" as const, sinceMs: doc.sinceMs } }
+			: undefined;
+	});
+	return new Map(read.map(({ organization, stranded }) => [organization, stranded]));
+}
+
 const readFounded = (value: unknown) => {
 	const doc = record(value);
 	return doc && text(doc.organization)
@@ -160,6 +190,7 @@ export function createWorkspaceHalf(
 	let snapshot: WorkspaceHalfSnapshot = {
 		hosting: { available: true, phones: [] },
 		hosted: [],
+		forgettable: new Map(),
 	};
 	const listeners = new Set<() => void>();
 	const set = (change: Partial<WorkspaceHalfSnapshot>) => {
@@ -171,9 +202,10 @@ export function createWorkspaceHalf(
 	let reading = 0;
 	const refresh = async () => {
 		const mine = ++reading;
-		const [hosted, phones, space] = await Promise.all([
+		const [hosted, phones, forgettable, space] = await Promise.all([
 			calls.hosted().then(readHosted, () => undefined),
 			calls.phones().then(readPhones, () => []),
+			calls.forgettable().then(readForgettable, () => undefined),
 			calls.space().catch(() => undefined),
 		]);
 		if (mine !== reading) return;
@@ -182,6 +214,7 @@ export function createWorkspaceHalf(
 				? { available: false, reason: `hosting.${space.hosting}` }
 				: { available: true, phones },
 			...(hosted ? { hosted } : {}),
+			...(forgettable ? { forgettable } : {}),
 		});
 	};
 	/** A request's outcome; once taken, what it changed is read again. */
@@ -241,6 +274,17 @@ export function createWorkspaceHalf(
 					outcome(() => calls.deleteHosted(organization), done),
 					true,
 				),
+			forget: async (organization) => {
+				const forgot = await changing(
+					outcome(() => calls.forget(organization), done),
+					true,
+				);
+				// Refused, its reason may have gone: what may be forgotten is
+				// read again.
+				if (!forgot.taken) void refresh();
+				return forgot;
+			},
+			readHosting: refresh,
 		},
 	};
 }

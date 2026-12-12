@@ -21,7 +21,9 @@
     "native_leave": "Leave “{workspace}”",
     "native_delete": "Delete “{workspace}”",
     "native_reset": "Reset",
-    "unfreeze": "open “{workspace}” again after it was frozen"
+    "unfreeze": "open “{workspace}” again after it was frozen",
+    "forget": "forget “{workspace}” on this computer. It may still exist for the others in it",
+    "native_forget": "Forget “{workspace}”"
   },
   "ko": {
     "create": "“{workspace}” 만들기",
@@ -45,7 +47,9 @@
     "native_leave": "“{workspace}”에서 나가기",
     "native_delete": "“{workspace}” 삭제",
     "native_reset": "초기화",
-    "unfreeze": "동결된 “{workspace}” 다시 열기"
+    "unfreeze": "동결된 “{workspace}” 다시 열기",
+    "forget": "이 컴퓨터에서 “{workspace}” 잊기. 다른 멤버에게는 아직 있을 수 있습니다",
+    "native_forget": "“{workspace}” 잊기"
   },
   "ja": {
     "create": "「{workspace}」を作成",
@@ -69,7 +73,9 @@
     "native_leave": "「{workspace}」から退出",
     "native_delete": "「{workspace}」を削除",
     "native_reset": "リセット",
-    "unfreeze": "凍結された「{workspace}」を再び開く"
+    "unfreeze": "凍結された「{workspace}」を再び開く",
+    "forget": "このコンピュータで「{workspace}」を忘れる。ほかのメンバーにはまだ残っている可能性があります",
+    "native_forget": "「{workspace}」を忘れる"
   },
   "zh": {
     "create": "创建“{workspace}”",
@@ -93,7 +99,9 @@
     "native_leave": "退出“{workspace}”",
     "native_delete": "删除“{workspace}”",
     "native_reset": "重置",
-    "unfreeze": "重新开放已冻结的“{workspace}”"
+    "unfreeze": "重新开放已冻结的“{workspace}”",
+    "forget": "在这台电脑上忘记“{workspace}”。对其中的其他人来说它可能仍然存在",
+    "native_forget": "忘记“{workspace}”"
   },
   "es": {
     "create": "crear “{workspace}”",
@@ -117,7 +125,9 @@
     "native_leave": "Salir de “{workspace}”",
     "native_delete": "Eliminar “{workspace}”",
     "native_reset": "Restablecer",
-    "unfreeze": "volver a abrir “{workspace}”, que estaba congelado"
+    "unfreeze": "volver a abrir “{workspace}”, que estaba congelado",
+    "forget": "olvidar “{workspace}” en este ordenador. Puede seguir existiendo para las demás personas que están en él",
+    "native_forget": "Olvidar “{workspace}”"
   },
   "fr": {
     "create": "créer « {workspace} »",
@@ -141,7 +151,9 @@
     "native_leave": "Quitter « {workspace} »",
     "native_delete": "Supprimer « {workspace} »",
     "native_reset": "Réinitialiser",
-    "unfreeze": "rouvrir « {workspace} », qui était gelé"
+    "unfreeze": "rouvrir « {workspace} », qui était gelé",
+    "forget": "oublier « {workspace} » sur cet ordinateur. Il peut encore exister pour les autres personnes qui en font partie",
+    "native_forget": "Oublier « {workspace} »"
   },
   "pt": {
     "create": "criar “{workspace}”",
@@ -165,6 +177,8 @@
     "native_leave": "Sair de “{workspace}”",
     "native_delete": "Excluir “{workspace}”",
     "native_reset": "Redefinir",
-    "unfreeze": "reabrir “{workspace}”, que estava congelado"
+    "unfreeze": "reabrir “{workspace}”, que estava congelado",
+    "forget": "esquecer “{workspace}” neste computador. Ele ainda pode existir para as outras pessoas que estão nele",
+    "native_forget": "Esquecer “{workspace}”"
   }
 }

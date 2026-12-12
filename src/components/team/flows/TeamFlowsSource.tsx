@@ -98,8 +98,14 @@ export function TeamFlowsSource({
 		store?.getState ?? NO_STATE,
 	);
 	const workspaces = useMemo(
-		() => (state ? flowsWorkspaces(state.workspaces) : []),
-		[state],
+		() =>
+			state
+				? flowsWorkspaces(state.workspaces).map((workspace) => ({
+						...workspace,
+						stranded: hosting?.forgettable.get(workspace.id),
+					}))
+				: [],
+		[state, hosting?.forgettable],
 	);
 
 	// A join that ended in a workspace the store does not hold yet: the

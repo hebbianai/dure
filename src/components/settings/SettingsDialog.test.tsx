@@ -75,7 +75,9 @@ describe("SettingsDialog", () => {
       hosted: [],
     };
     render(
-      <TeamFlowsProvider source={{ snapshot, actions: {} as TeamFlowsActions }}>
+      <TeamFlowsProvider
+        source={{ snapshot, actions: { readHosting: async () => {} } as TeamFlowsActions }}
+      >
         <SettingsDialog onClose={vi.fn()} initialPage="workspaces" />
       </TeamFlowsProvider>,
     );
