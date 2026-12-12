@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 
 use dure_team::id::{DeviceId, PrincipalId};
-use dure_team::identity::{DeviceCertificate, LogEntry, PublicKey};
+use dure_team::identity::{DeviceCertificate, LogEntry, PublicKey, Signature};
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 
@@ -135,13 +135,14 @@ impl KeptLog {
     }
 }
 
-/// Whose device a certificate is, and which with what key.
-fn device_of(device: &DeviceCertificate) -> (PrincipalId, DeviceId, PublicKey) {
+/// Whose device a certificate is, which with what key, and who signed it.
+fn device_of(device: &DeviceCertificate) -> (PrincipalId, DeviceId, PublicKey, Signature) {
     let statement = &device.statement;
     (
         statement.principal.clone(),
         statement.device.clone(),
         statement.device_key,
+        device.signature,
     )
 }
 

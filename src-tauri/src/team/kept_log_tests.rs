@@ -990,8 +990,9 @@ fn a_certificate_beside_someone_else_s_entry_is_not_taken() {
 }
 
 /// The host is behind, and reading its log from the first entry fails half
-/// way. The kept log is left as it is: once the host has the newest entry
-/// again, nothing is written, and the next start reads from the kept log.
+/// way, after its first page. The kept log is left as it is: once the host
+/// has the newest entry again, nothing is written, and the next start reads
+/// from the kept log.
 #[test]
 fn a_failed_reading_of_a_host_behind_leaves_the_kept_log_as_it_is() {
     let organization = Organization::new();
@@ -1006,11 +1007,12 @@ fn a_failed_reading_of_a_host_behind_leaves_the_kept_log_as_it_is() {
 
     quit(&organization.member.organizations);
     host.then(opens(2, page(&[])));
+    host.then(opens(3, page_of(&organization.log[..1], true)));
     host.then(lost());
     let again = client(&organization.member, &host);
     assert!(again.follow(&organization.member.kept).is_err());
 
-    host.then(opens(3, certified(&organization, &organization.log[1..])));
+    host.then(opens(4, certified(&organization, &organization.log[1..])));
     assert_eq!(
         again.follow(&organization.member.kept),
         Ok(Reading::Read { head: 2 })
@@ -1018,7 +1020,7 @@ fn a_failed_reading_of_a_host_behind_leaves_the_kept_log_as_it_is() {
     assert_eq!(progress(&organization).log, mark);
 
     quit(&organization.member.organizations);
-    host.then(opens(4, certified(&organization, &organization.log[1..])));
+    host.then(opens(5, certified(&organization, &organization.log[1..])));
     assert_eq!(
         client(&organization.member, &host).follow(&organization.member.kept),
         Ok(Reading::Read { head: 2 })
@@ -1258,4 +1260,99 @@ fn a_removal_whose_refusal_first_brings_only_entries_held_is_found() {
         .unwrap()
         .is_none());
     assert_eq!(asked_after(&host), [0, 0, 2, 3]);
+}
+
+/// The first reading after a start fails, as when the app starts offline:
+/// the certificates a page lacked are still asked for by the next check.
+#[test]
+fn certificates_are_asked_for_by_the_first_check_that_comes_back() {
+    let mut organization = Organization::new();
+    certify_people(&mut organization, 1, 9);
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+
+    quit(&organization.member.organizations);
+    host.then(lost());
+    let again = client(&organization.member, &host);
+    assert!(again.follow(&organization.member.kept).is_err());
+    host.then(opens(2, certified(&organization, &organization.log)));
+    assert_eq!(
+        again.follow(&organization.member.kept),
+        Ok(Reading::Read { head: 3 })
+    );
+    assert_eq!(again.devices(&organization.member.kept).unwrap().len(), 2);
+    assert_eq!(asked_after(&host)[1..], [0, 0]);
+}
+
+/// While the host is behind, its log read from the first entry takes the
+/// place of the app's in memory: the certificates the app holds stay, and
+/// one served again is not kept twice.
+#[test]
+fn a_host_s_log_read_while_it_is_behind_keeps_the_certificates_held() {
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+
+    quit(&organization.member.organizations);
+    host.then(opens(2, page(&[])));
+    host.then(opens(3, certified(&organization, &organization.log[..1])));
+    let again = client(&organization.member, &host);
+    assert_eq!(
+        again.follow(&organization.member.kept),
+        Ok(Reading::Broken {
+            head: 1,
+            why: Why::Behind
+        })
+    );
+    let devices = again.devices(&organization.member.kept).unwrap();
+    let whose: Vec<_> = devices
+        .iter()
+        .map(|device| device.statement.principal.as_str())
+        .collect();
+    assert_eq!(whose, [OWNER, "prn-theo"]);
+}
+
+/// A refusal asked from the first entry that shows nothing of the host's log
+/// leaves the check undone, and is asked again: its proof is judged, never
+/// dropped with a page reused.
+#[test]
+fn a_refusal_that_shows_nothing_is_asked_again_for_its_proof() {
+    use super::super::test_host::THEO;
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+    let removal = organization.next(organization.removal_of(THEO, organization.theo()));
+
+    quit(&organization.member.organizations);
+    for uses in 2..5 {
+        host.then(refused(uses, revoked(removal.clone(), Vec::new())));
+    }
+    // The proof follows no log the host shows: it removes nobody, and the
+    // host shows another membership.
+    assert_eq!(
+        client(&organization.member, &host).follow(&organization.member.kept),
+        Ok(Reading::Conflict { head: 0 })
+    );
+    assert!(organization
+        .member
+        .organizations
+        .find(organization.id())
+        .unwrap()
+        .is_some());
+    assert_eq!(asked_after(&host), [0, 0, 0, 0]);
 }

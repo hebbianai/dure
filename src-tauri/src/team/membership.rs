@@ -273,16 +273,20 @@ impl DeviceClient {
             ),
             false => (None, HashSet::new()),
         };
-        followed.asked_devices |= checking;
         let check = checking.then(|| from.unwrap_or(began_head.seq));
         let Followed {
-            log, kept: chain, ..
+            log,
+            kept: chain,
+            asked_devices,
+            ..
         } = &mut *followed;
         let keeping = Keeping {
             log: &mut chain.body,
             lacking,
         };
         let mut read = self.read_on(kept, &keys, log, Some(keeping), check, None)?;
+        // Asked for once a check came back, not by one that failed.
+        *asked_devices |= checking;
         if read.short {
             // While the host is behind, messages are judged and signed on its
             // log, read from its first entry, as before the log was kept. The
@@ -585,25 +589,19 @@ impl DeviceClient {
                     .iter()
                     .any(|(entry, _)| entry.statement.seq == checked_to);
                 let last = entries.last().map(|(entry, _)| entry.statement.seq);
-                if differs {
+                // More of what the log holds comes on the next page.
+                let goes_on = last.filter(|&last| more && after < last && last < checked_to);
+                if let Some(last) = goes_on.filter(|_| !differs && !reached) {
+                    after = last;
+                    continue;
+                }
+                if differs || !reached {
                     pages.short = true;
+                    // A page asked from the first entry begins the host's log
+                    // read from there; a refusal's is asked again, for its
+                    // proof.
                     pages.served = (after == 0 && !revoked).then(|| (entries.clone(), more));
                     break;
-                }
-                if !reached {
-                    match last {
-                        // More of what the log holds comes on the next page.
-                        Some(last) if more && after < last && last < checked_to => {
-                            after = last;
-                            continue;
-                        }
-                        _ => {
-                            pages.short = true;
-                            pages.served =
-                                (after == 0 && !revoked).then(|| (entries.clone(), more));
-                            break;
-                        }
-                    }
                 }
                 check = false;
             }
