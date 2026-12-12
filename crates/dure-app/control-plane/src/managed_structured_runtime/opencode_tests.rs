@@ -422,8 +422,8 @@ const LARGE_READ_BYTES: usize = 52_000_000;
 /// The ways an OpenCode turn ends, as the fixture model makes it: refused,
 /// refused once and then answered when OpenCode retries by itself, stopped
 /// while the model holds its answer, and over the model's context, after which
-/// OpenCode compacts the conversation and goes on. Only the refused turn is a
-/// failure the person is told of.
+/// OpenCode compacts the conversation and goes on with the same turn. Only the
+/// refused turn is a failure the person is told of.
 #[test]
 #[ignore = "requires isolated OpenCode, fake LLM, and actual Hmux conformance fixture"]
 fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
@@ -482,21 +482,14 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
         assert_eq!(ends.len(), 3, "each turn ends once");
 
         let page = end_turn(&manager, &service, &binding, "DURE_QA_OVERFLOW", None).await;
-        assert!(told_failure(&page).is_none(), "OpenCode goes on by itself");
-        // The compaction and the turn that continues after it.
-        timeout(Duration::from_secs(20), async {
-            loop {
-                let page = conformance_support::page(&service, &binding).await;
-                assert!(told_failure(&page).is_none(), "OpenCode goes on by itself");
-                let ends = turn_ends(&page);
-                if ends.len() == 6 {
-                    break assert_eq!(ends[3..], ["TurnCompleted"; 3]);
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("OpenCode compacts the conversation and goes on");
+        assert_eq!(turn_ends(&page)[3..], ["TurnCompleted"]);
+        let answers = |text: &str| {
+            let said = |row: &&AgentTimelineRowV1| {
+                matches!(&row.item.body, AgentTimelineItemBodyV1::Message { markdown, .. } if markdown == text)
+            };
+            page.rows.iter().filter(said).count()
+        };
+        assert_eq!(answers("Dure OpenCode fixture answer."), 3, "the retry, the summary and the answer");
         manager.stop_binding(&binding, false).await.unwrap();
     });
 }

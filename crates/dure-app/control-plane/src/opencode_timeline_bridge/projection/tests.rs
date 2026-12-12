@@ -7,7 +7,8 @@ fn provider_replies_keep_the_admitted_turn_without_duplicating_dure_input() {
         client_message_id: AgentClientMessageIdV1::new("client-exact").unwrap(),
     };
     let user = user_message_id(&context.client_message_id);
-    let mut turns = BTreeMap::from([(user.clone(), context.clone())]);
+    let mut turns = Turns::default();
+    turns.know(user.clone(), context.clone());
     let (input, _) = message_items(
         &json!({
             "info": {"id": user, "role": "user", "time": {"created": 1}},
@@ -25,7 +26,7 @@ fn provider_replies_keep_the_admitted_turn_without_duplicating_dure_input() {
         "info": {"id": "msg_reply", "parentID": user, "role": "assistant", "finish": "stop", "time": {"created": 2, "completed": 3}},
         "parts": [{"id": "part_answer", "type": "text", "text": "Exact answer"}],
     }), &mut turns).unwrap();
-    assert_eq!(completed, Some(user));
+    assert_eq!(completed.as_ref(), Some(&context.turn_id));
     assert_eq!(reply.len(), 2);
     assert!(
         reply
@@ -37,7 +38,7 @@ fn provider_replies_keep_the_admitted_turn_without_duplicating_dure_input() {
 
 #[test]
 fn tool_completion_does_not_complete_the_conversation_turn() {
-    let mut turns = BTreeMap::new();
+    let mut turns = Turns::default();
     let mut message = json!({
         "info": {"id": "msg_tool", "parentID": "msg_user", "role": "assistant", "finish": "tool-calls", "time": {"created": 2, "completed": 3}},
         "parts": [{"id": "part_tool", "type": "tool", "callID": "call_exact", "tool": "bash", "state": {"status": "running", "input": {"command": "pwd"}}}],
@@ -107,7 +108,7 @@ fn ordered_questions_and_permission_decisions_use_provider_reply_shapes() {
 #[test]
 fn oversized_parts_fit_the_timeline_instead_of_failing_the_message() {
     let large = "x".repeat(MAX_AGENT_TIMELINE_JSON_BYTES_V1 + 1);
-    let mut turns = BTreeMap::new();
+    let mut turns = Turns::default();
     let tool = |id: &str, input: Value, output: Value| {
         json!({"id": id, "type": "tool", "callID": format!("call_{id}"), "tool": "write",
             "state": {"status": "completed", "input": input, "output": output}})

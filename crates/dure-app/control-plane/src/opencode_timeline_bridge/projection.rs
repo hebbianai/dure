@@ -1,9 +1,78 @@
 use super::*;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TurnContext {
     pub(super) turn_id: AgentTurnIdV1,
     pub(super) client_message_id: AgentClientMessageIdV1,
+}
+
+impl TurnContext {
+    /// The turn a timeline row belongs to, if any.
+    pub(super) fn of_row(item: &AgentTimelineItemDraftV1) -> Option<Self> {
+        Some(Self {
+            turn_id: item.turn_id.clone()?,
+            client_message_id: item.client_message_id.clone()?,
+        })
+    }
+
+    /// The OpenCode user message that started the turn: the one Dure sent, or
+    /// the one `context` imported it from.
+    pub(super) fn first_message(&self) -> String {
+        self.client_message_id
+            .as_str()
+            .strip_prefix(IMPORTED_USER)
+            .map_or_else(|| user_message_id(&self.client_message_id), str::to_owned)
+    }
+}
+
+const IMPORTED_USER: &str = "opencode-user-";
+
+/// The turn the bridge is waiting on: the one Dure sent, or one an attach
+/// finds still running.
+pub(super) struct RunningTurn {
+    pub(super) context: TurnContext,
+    /// No message created before this belongs to it. `None` when OpenCode
+    /// does not have its first message.
+    pub(super) started_at_ms: Option<i64>,
+}
+
+/// The turns of the session's messages.
+#[derive(Default)]
+pub(super) struct Turns {
+    /// Each turn by the user messages that belong to it.
+    by_message: BTreeMap<String, TurnContext>,
+    /// The running turn, until its end is observed.
+    pub(super) running: Option<RunningTurn>,
+}
+
+impl Turns {
+    pub(super) fn know(&mut self, user: String, context: TurnContext) {
+        self.by_message.insert(user, context);
+    }
+
+    /// The turn `user`'s message belongs to, seen first on a message created
+    /// at `created`. OpenCode runs one turn at a time, so a message it adds
+    /// while a turn runs goes on with that turn: when the conversation
+    /// outgrows the model's context, OpenCode compacts it and continues under
+    /// user messages of its own.
+    fn of(&mut self, user: &str, created: i64) -> Result<TurnContext, CommandError> {
+        if let Some(context) = self.by_message.get(user) {
+            return Ok(context.clone());
+        }
+        let context = match &self.running {
+            Some(running) if running.started_at_ms.is_some_and(|start| start <= created) => {
+                running.context.clone()
+            }
+            _ => context(user)?,
+        };
+        self.know(user.to_owned(), context.clone());
+        Ok(context)
+    }
+
+    pub(super) fn observe_end(&mut self, ended: &AgentTurnIdV1) {
+        self.running
+            .take_if(|running| running.context.turn_id == *ended);
+    }
 }
 
 pub(super) fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, CommandError> {
@@ -17,7 +86,7 @@ pub(super) fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, CommandE
 fn context(id: &str) -> Result<TurnContext, CommandError> {
     Ok(TurnContext {
         turn_id: AgentTurnIdV1::new(format!("opencode-turn-{id}")).map_err(store_error)?,
-        client_message_id: AgentClientMessageIdV1::new(format!("opencode-user-{id}"))
+        client_message_id: AgentClientMessageIdV1::new(format!("{IMPORTED_USER}{id}"))
             .map_err(store_error)?,
     })
 }
@@ -56,9 +125,31 @@ pub(super) fn provider_message(item: &AgentTimelineItemDraftV1) -> Option<&str> 
         .filter(|id| id.starts_with("msg_"))
 }
 
-/// A turn's lifecycle row, which names the OpenCode `message` it comes from,
-/// if any.
-pub(super) fn lifecycle(
+/// The user message a row that starts a turn, or goes on with one, names.
+pub(super) fn started_message(item: &AgentTimelineItemDraftV1) -> Option<&str> {
+    provider_message(item).filter(|_| {
+        matches!(
+            item.body,
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnStarted,
+                ..
+            }
+        )
+    })
+}
+
+/// The row that ends a turn, which names the OpenCode `message` the end comes
+/// from, if any.
+pub(super) fn turn_end(
+    context: &TurnContext,
+    message: Option<&str>,
+    end: TurnBoundary,
+    at: i64,
+) -> Result<AgentTimelineItemDraftV1, CommandError> {
+    lifecycle(&context.first_message(), context, message, end, at)
+}
+
+fn lifecycle(
     user: &str,
     context: &TurnContext,
     message: Option<&str>,
@@ -91,10 +182,11 @@ pub(super) fn error_boundary(error: &Value) -> TurnBoundary {
     }
 }
 
+/// The timeline rows of one message, and the turn it ended.
 pub(super) fn message_items(
     message: &Value,
-    turns: &mut BTreeMap<String, TurnContext>,
-) -> Result<(Vec<AgentTimelineItemDraftV1>, Option<String>), CommandError> {
+    turns: &mut Turns,
+) -> Result<(Vec<AgentTimelineItemDraftV1>, Option<AgentTurnIdV1>), CommandError> {
     let info = message
         .get("info")
         .ok_or_else(|| protocol_error("message info missing"))?;
@@ -109,12 +201,9 @@ pub(super) fn message_items(
     } else {
         field(info, "parentID")?
     };
-    if !turns.contains_key(user) {
-        turns.insert(user.into(), context(user)?);
-    }
-    let context = turns
-        .get(user)
-        .ok_or_else(|| protocol_error("turn context missing"))?;
+    let context = &turns.of(user, created)?;
+    // OpenCode's own message that goes on with a turn.
+    let continues = context.first_message() != user;
     let mut items = Vec::new();
     if role == "user" {
         items.push(lifecycle(
@@ -124,8 +213,9 @@ pub(super) fn message_items(
             TurnBoundary::Started,
             created,
         )?);
-        // Dure already journals its user input before the provider effect.
-        if user_message_id(&context.client_message_id) == id {
+        // Dure already journals its user input before the provider effect, and
+        // a message that goes on with a turn is not the person's.
+        if continues || user_message_id(&context.client_message_id) == id {
             return Ok((items, None));
         }
     }
@@ -199,20 +289,17 @@ pub(super) fn message_items(
             info.get("finish").and_then(Value::as_str),
             Some("stop" | "length" | "content-filter")
         )
+        // After the summary of a compaction, OpenCode goes on with the turn.
+        && !(continues && info.get("summary") == Some(&Value::Bool(true)))
     {
         Some(TurnBoundary::Completed)
     } else {
         None
     };
     if let Some(end) = end {
-        items.push(lifecycle(
-            user,
-            context,
-            Some(id),
-            end,
-            completed.unwrap_or(created),
-        )?);
-        return Ok((items, Some(user.into())));
+        let at = completed.unwrap_or(created);
+        items.push(turn_end(context, Some(id), end, at)?);
+        return Ok((items, Some(context.turn_id.clone())));
     }
     Ok((items, None))
 }

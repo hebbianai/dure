@@ -49,8 +49,8 @@ pub(super) struct HistoryWindow {
     /// opens the window when older messages that the timeline does not hold
     /// precede it, and stands in for each message too large to read.
     pub(super) items: Vec<AgentTimelineItemDraftV1>,
-    /// The user messages whose turns the window's messages completed.
-    pub(super) completed_users: Vec<String>,
+    /// The turns the window's messages ended.
+    pub(super) ended: Vec<AgentTurnIdV1>,
     /// When the window's oldest message was created. An older message is
     /// held already or behind a boundary, never one the window shows.
     pub(super) starts_at_ms: Option<i64>,
@@ -129,11 +129,23 @@ impl HeldTimeline {
         let Some(id) = &self.newest_message else {
             return Ok(None);
         };
-        match client.message(session, id).await {
-            Ok(Some(message)) => Ok(created_at_ms(&message)?.checked_add(1)),
-            Ok(None) | Err(SessionError::Limit) => Ok(None),
-            Err(error) => Err(provider_error(error)),
-        }
+        Ok(message_created_at_ms(client, session, id)
+            .await?
+            .and_then(|created| created.checked_add(1)))
+    }
+}
+
+/// When the message `id` was created. `None` when OpenCode does not have it,
+/// or it is too large to read.
+pub(super) async fn message_created_at_ms(
+    client: &OpenCodeSessionClient,
+    session: &SessionId,
+    id: &str,
+) -> Result<Option<i64>, CommandError> {
+    match client.message(session, id).await {
+        Ok(Some(message)) => created_at_ms(&message).map(Some),
+        Ok(None) | Err(SessionError::Limit) => Ok(None),
+        Err(error) => Err(provider_error(error)),
     }
 }
 
@@ -160,14 +172,14 @@ struct Shown {
 pub(super) async fn history_window(
     client: &OpenCodeSessionClient,
     session: &SessionId,
-    turns: &mut BTreeMap<String, TurnContext>,
+    turns: &mut Turns,
     held: &HeldTimeline,
     bounds: HistoryWindowBounds,
     places: &StdMutex<HistoryPlaces>,
 ) -> Result<HistoryWindow, CommandError> {
     let mut pages = client.message_pages(session);
     let mut newest_first = Vec::<Shown>::new();
-    let mut completed_users = Vec::new();
+    let mut ended = Vec::new();
     let mut oldest = None::<(String, i64)>;
     let mut cursors = Vec::new();
     let mut ordered = true;
@@ -197,7 +209,7 @@ pub(super) async fn history_window(
         let mut reached_held = false;
         let mut shown = Vec::with_capacity(page.messages.len());
         for message in &page.messages {
-            let (items, completed_user) = message_items(message, turns)?;
+            let (items, ended_turn) = message_items(message, turns)?;
             if !reached_held && items.iter().any(|item| held.items.contains(&item.item_id)) {
                 // The page's older messages come before what the timeline
                 // holds: behind its boundary, never rows to append after it.
@@ -209,11 +221,11 @@ pub(super) async fn history_window(
                     message: Some((message_id(message)?.to_owned(), created_at_ms(message)?)),
                     items,
                 },
-                completed_user,
+                ended_turn,
             ));
         }
-        for (message, completed_user) in shown.into_iter().rev() {
-            completed_users.extend(completed_user);
+        for (message, ended_turn) in shown.into_iter().rev() {
+            ended.extend(ended_turn);
             if let Some((_, created)) = &message.message {
                 ordered &= oldest.as_ref().is_none_or(|(_, newer)| created <= newer);
                 oldest.clone_from(&message.message);
@@ -272,7 +284,7 @@ pub(super) async fn history_window(
             .rev()
             .flat_map(|shown| shown.items)
             .collect(),
-        completed_users,
+        ended,
         starts_at_ms,
     })
 }
@@ -313,7 +325,7 @@ pub(super) async fn history_page(
     let mut page = BackendActivityPage::new(provider, session.as_str());
     // A history page shows each message as the provider recorded it, Dure's
     // own prompts too, so no turn the bridge tracks applies.
-    let mut turns = BTreeMap::new();
+    let mut turns = Turns::default();
     let mut at_place = None::<(i64, Vec<ConversationRecord>)>;
     let mut oldest_held = None::<i64>;
     let mut newer = None::<i64>;
@@ -377,7 +389,7 @@ fn cursor(place: Option<i64>) -> Result<Option<u64>, CommandError> {
 /// that turns it into timeline rows: its text and its tool calls, in order.
 fn message_records(
     message: &Value,
-    turns: &mut BTreeMap<String, TurnContext>,
+    turns: &mut Turns,
 ) -> Result<Vec<ConversationRecord>, CommandError> {
     let (items, _) = message_items(message, turns)?;
     Ok(items
