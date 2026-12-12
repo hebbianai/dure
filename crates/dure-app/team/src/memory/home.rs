@@ -17,6 +17,7 @@ pub struct MemoryHome {
     turns: BTreeMap<AgentRef, Turn>,
     held: BTreeMap<AgentRef, Vec<Held>>,
     seen: BTreeSet<InboxRef>,
+    dropped: BTreeSet<InboxRef>,
 }
 
 impl MemoryHome {
@@ -30,6 +31,7 @@ impl MemoryHome {
             turns: BTreeMap::new(),
             held: BTreeMap::new(),
             seen: BTreeSet::new(),
+            dropped: BTreeSet::new(),
         }
     }
 
@@ -68,6 +70,12 @@ impl MemoryHome {
         self
     }
 
+    fn let_go(&mut self, agent: &AgentRef, held: &InboxRef) {
+        if let Some(waiting) = self.held.get_mut(agent) {
+            waiting.retain(|item| &item.id() != held);
+        }
+    }
+
     pub fn apply(&mut self, changes: Vec<HomeChange>) {
         for change in changes {
             match change {
@@ -77,10 +85,10 @@ impl MemoryHome {
                 HomeChange::Hold { agent, held } => {
                     self.held.entry(agent).or_default().push(held);
                 }
-                HomeChange::Release { agent, held } => {
-                    if let Some(waiting) = self.held.get_mut(&agent) {
-                        waiting.retain(|item| item.id() != held);
-                    }
+                HomeChange::Release { agent, held } => self.let_go(&agent, &held),
+                HomeChange::Drop { agent, held } => {
+                    self.let_go(&agent, &held);
+                    self.dropped.insert(held);
                 }
                 HomeChange::Seen(item) => {
                     self.seen.insert(item);
@@ -113,6 +121,19 @@ impl HomeFacts for MemoryHome {
         self.principals.get(agent).cloned()
     }
 
+    fn agent_of(&self, organization: &OrgId, principal: &PrincipalId) -> Option<AgentRef> {
+        self.principals
+            .iter()
+            .find(|(agent, known)| {
+                *known == principal
+                    && self
+                        .agents
+                        .get(*agent)
+                        .is_some_and(|facts| &facts.organization == organization)
+            })
+            .map(|(agent, _)| agent.clone())
+    }
+
     fn turn(&self, agent: &AgentRef) -> Turn {
         self.turns.get(agent).cloned().unwrap_or(Turn::Idle {
             last: Origin::Direct,
@@ -125,5 +146,9 @@ impl HomeFacts for MemoryHome {
 
     fn seen(&self, item: &InboxRef) -> bool {
         self.seen.contains(item)
+    }
+
+    fn dropped(&self, item: &InboxRef) -> bool {
+        self.dropped.contains(item)
     }
 }

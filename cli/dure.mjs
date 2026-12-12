@@ -24,7 +24,7 @@ import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
-import { agentDisplayName, agentsInSession, ambiguousAgentsMessage, matchingAgents } from "./lib/client-registry.mjs";
+import { agentDisplayName, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
 import {
   approvedOrchestrationIntegrationRefreshProviders,
@@ -38,7 +38,7 @@ import {
   evaluateDiagnosticCheck,
   formatDiagnosticReport,
   formatVersion,
-  inspectAppRuntime,
+  inspectApp,
   inspectCliIdentity,
   parseDiagnosticRequirements,
   supportsHmuxCapability,
@@ -126,6 +126,8 @@ const appChannelIsValid = /^[a-z0-9-]{1,64}$/.test(APP_CHANNEL);
 const APP_CONTROL_DIR =
   !appChannelIsValid ? DURE_ROOT : appControlDirectory();
 const REG = join(APP_CONTROL_DIR, "agents.json");
+// The app's Agent list as this client sees it, which Agent name selectors read.
+const loadClientProjection = () => loadSessionClientProjection({ registryPath: REG, clientId: sessionQueryClientId() });
 
 /** Runs before every command, inside the entry point so a refusal still
  * leaves through normal teardown after the payload has been hashed. */
@@ -708,9 +710,7 @@ async function cmdDiagnostics(opts) {
     }
   }
   const identity = currentCliIdentity();
-  const app = await inspectAppRuntime({
-    descriptorPath: join(APP_CONTROL_DIR, "server.json"),
-  });
+  const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
   const hmuxInspection = inspectHmuxCompatibility();
   const hub = await inspectLocalHub();
   const runtimeIdentity = inspectRuntimeIdentity({
@@ -2030,11 +2030,10 @@ async function cmdAgentSpawn(sub, opts) {
   // A preview records the same parent `dure run` would.
   let runParent = { parent: undefined };
   if (action === "preview") {
-    const { loadSessionClientProjection } = await import("./lib/session-query.mjs");
     runParent = await resolveCliRunParent(
       opts,
       backend,
-      loadSessionClientProjection({ registryPath: REG, clientId: sessionQueryClientId() }),
+      loadClientProjection(),
       "dure.agent_spawn.error",
     );
   }
@@ -2407,13 +2406,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     runCommandExitCode,
     runReceiptSummary,
   } = await import("./lib/run-presentation.mjs");
-  const { loadSessionClientProjection } = await import(
-    "./lib/session-query.mjs"
-  );
-  const clientRegistry = loadSessionClientProjection({
-    registryPath: REG,
-    clientId: sessionQueryClientId(),
-  });
+  const clientRegistry = loadClientProjection();
   let presentationTarget;
   try {
     presentationTarget = resolveRunPresentationTarget({
@@ -4629,8 +4622,9 @@ async function main() {
   if (cmd === "recovery" || (cmd === "help" && rest[0] === "recovery")) {
     const { runRecoveryCommand } = await import("./lib/recovery-command.mjs");
     try {
-      process.exitCode = await runRecoveryCommand(cmd === "help" ? ["--help"] : rest, { resolveBackend: backendProfileQueryContext }) ? 0 : 2;
+      process.exitCode = await runRecoveryCommand(cmd === "help" ? ["--help"] : rest, { resolveBackend: backendProfileQueryContext, loadRegistry: loadClientProjection }) ? 0 : 2;
     } catch (error) {
+      if (error instanceof CommandExit) throw error;
       fail(error.message);
     }
     return;
@@ -4707,13 +4701,11 @@ async function main() {
       writeCliActionError(error, { json: rest.includes("--json") }, "dure.runs/v1", "dure.runs.error", "runs_request_invalid");
       return;
     }
-    const { loadSessionClientProjection } = await import("./lib/client-registry.mjs");
     const { resolveRunPresentationTarget } = await import("./lib/run-presentation.mjs");
-    const loadRegistry = () => loadSessionClientProjection({ registryPath: REG, clientId: sessionQueryClientId() });
     const report = await collectRunsCommand({ opts,
       resolveBackend: () => backendProfileQueryContext(opts), descriptor: loadServer, command: hmuxCommand(),
-      resolveTarget: (spaceSelector) => resolveRunPresentationTarget({ spaceSelector, registry: loadRegistry() }),
-      loadRegistry,
+      resolveTarget: (spaceSelector) => resolveRunPresentationTarget({ spaceSelector, registry: loadClientProjection() }),
+      loadRegistry: loadClientProjection,
     });
     process.stdout.write(`${opts.json ? JSON.stringify(report) : formatRunsCommand(report)}\n`);
     process.exitCode = runsCommandExitCode(report);
@@ -4730,10 +4722,9 @@ async function main() {
       writeCliActionError(error, { json: rest.includes("--json") }, "dure.resume/v1", "dure.resume.error", "resume_request_invalid");
       return;
     }
-    const { loadSessionClientProjection } = await import("./lib/client-registry.mjs");
     const report = await collectResumeAll({ opts, command: hmuxCommand(),
       resolveBackend: () => backendProfileQueryContext(opts),
-      loadRegistry: () => loadSessionClientProjection({ registryPath: REG, clientId: sessionQueryClientId() }),
+      loadRegistry: loadClientProjection,
     });
     process.stdout.write(`${opts.json ? JSON.stringify(report) : formatResumeAll(report)}\n`);
     process.exitCode = report.ok ? 0 : 2;

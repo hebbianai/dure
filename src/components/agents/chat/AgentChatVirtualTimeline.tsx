@@ -22,6 +22,17 @@ import { ScrollToLatestButton } from "@/components/common/ScrollToLatestButton";
 import { t } from "@/lib/i18n";
 import { createGestureScrollDeviation } from "@/lib/ui/gestureScrollDeviation";
 
+/** Where a chat's column sits: centred at a reading width (an agent's
+ * transcript), or from the start edge at full width, with the jump to the
+ * latest row at the end edge (a team conversation, whose text keeps its own
+ * line length). */
+export type ChatColumnLayout = "centered" | "start";
+
+const COLUMN: Readonly<Record<ChatColumnLayout, { column: string; latest: string }>> = {
+	centered: { column: "mx-auto w-full max-w-3xl", latest: "justify-center" },
+	start: { column: "w-full", latest: "justify-end pr-3" },
+};
+
 export interface ChatTimelineContent {
 	key: string;
 	content: ReactNode;
@@ -69,9 +80,11 @@ function isAtDomEnd(element: HTMLElement | null, threshold: number): boolean {
 export function AgentChatVirtualTimeline({
 	items,
 	header,
+	layout = "centered",
 }: {
 	items: readonly ChatTimelineContent[];
 	header?: ReactNode;
+	layout?: ChatColumnLayout;
 }) {
 	const [disclosures] = useState(() => new Map<string, Map<string, boolean>>());
 	const [toolViewports] = useState(
@@ -267,7 +280,7 @@ export function AgentChatVirtualTimeline({
 			>
 				<div
 					ref={contentLayerRef}
-					className="relative mx-auto w-full max-w-3xl"
+					className={`relative ${COLUMN[layout].column}`}
 				>
 					<div
 						ref={headerRef}
@@ -305,7 +318,7 @@ export function AgentChatVirtualTimeline({
 					))}
 				</div>
 			</div>
-			<div className="pointer-events-none flex h-0 items-end justify-center">
+			<div className={`pointer-events-none flex h-0 items-end ${COLUMN[layout].latest}`}>
 				<div className="-translate-y-2">
 					<ScrollToLatestButton
 						visible={!virtualizer.isAtEnd()}

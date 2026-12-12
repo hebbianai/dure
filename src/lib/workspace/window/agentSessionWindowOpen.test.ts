@@ -11,11 +11,13 @@ const mocks = vi.hoisted(() => ({
 	unminimize: vi.fn(),
 	windowLabel: "main",
 	webviewStorageOptions: vi.fn(),
+	openNativeDesktopWindow: vi.fn(),
 }));
 
 vi.mock("@/lib/ipc/core", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc/core")>()),
 	webviewStorageOptions: mocks.webviewStorageOptions,
+	openNativeDesktopWindow: mocks.openNativeDesktopWindow,
 }));
 vi.mock("@/lib/ipc", () => ({ setShellGlass: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -69,6 +71,7 @@ beforeEach(() => {
 	mocks.unminimize.mockReset().mockResolvedValue(undefined);
 	mocks.windowLabel = "main";
 	mocks.webviewStorageOptions.mockReset().mockResolvedValue({});
+	mocks.openNativeDesktopWindow.mockReset().mockResolvedValue(undefined);
 	localStorage.clear();
 	window.history.replaceState({}, "", "/");
 });
@@ -80,7 +83,6 @@ afterEach(() => {
 
 describe("native-selected window storage", () => {
 	const openers = [
-		["workspace", () => openDesktopWindow("storage-space")],
 		["popout", () => openPopoutWindow("storage-space")],
 		["diff", () => openAgentDiffWindow("storage-agent")],
 		["session", () => openAgentSessionWindow("storage-agent")],
@@ -131,6 +133,42 @@ describe("native-selected window storage", () => {
 		expect(mocks.webviewStorageOptions).not.toHaveBeenCalled();
 		expect(mocks.created).toHaveLength(0);
 		expect(mocks.show).toHaveBeenCalledOnce();
+	});
+});
+
+describe("full workspace window", () => {
+	it("is opened by the native app, which chooses its label, page and storage", async () => {
+		const spaces = useStore.getState().spaces;
+		useStore.setState({
+			spaces: [...spaces, { ...spaces[0], id: "desk-torn", name: "Torn" }],
+		});
+		try {
+			await openDesktopWindow("desk-torn");
+			expect(mocks.openNativeDesktopWindow).toHaveBeenCalledExactlyOnceWith(
+				"desk-torn",
+				"Dure — Torn",
+			);
+			expect(mocks.created).toHaveLength(0);
+			expect(mocks.webviewStorageOptions).not.toHaveBeenCalled();
+		} finally {
+			useStore.setState({ spaces });
+		}
+	});
+
+	it("logs a refusal instead of throwing", async () => {
+		const refusal = "full_window_required";
+		mocks.openNativeDesktopWindow.mockRejectedValue(refusal);
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			await openDesktopWindow("desk-unknown");
+			expect(mocks.openNativeDesktopWindow).toHaveBeenCalledWith(
+				"desk-unknown",
+				"Dure",
+			);
+			expect(log).toHaveBeenCalledWith(expect.any(String), refusal);
+		} finally {
+			log.mockRestore();
+		}
 	});
 });
 

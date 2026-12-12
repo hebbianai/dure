@@ -197,6 +197,11 @@ const SESSION_FAILURE_EXIT_KIND = new Set([
   "signaled",
 ]);
 const SESSION_FAILURE_CODE = /^[a-z][a-z0-9_]{2,127}$/;
+// Hmux's bounds for a provider exit diagnostic's stderr tail
+// (hmux_session_protocol::provider_exit_diagnostic).
+const PROVIDER_EXIT_STDERR_MAX_BYTES = 8 * 1024;
+const PROVIDER_EXIT_STDERR_MAX_LINES = 32;
+const PROVIDER_EXIT_SIGNAL = /^SIG[A-Z0-9]{1,13}$/;
 export const GENERATION_FIELDS = Object.freeze([
   ["runnerPrincipal", "runner_principal"],
   ["runnerInstance", "runner_instance"],
@@ -305,6 +310,35 @@ function normalizedSessionExitKind(value) {
   return value;
 }
 
+// How the program a provider ran ended, which only an exact read of a session
+// carries: its status or signal and its last stderr lines. A malformed one is
+// absent rather than a failed row.
+function providerExitDiagnostic(value) {
+  if (
+    !record(value) ||
+    (value.exit_code !== null && !Number.isSafeInteger(value.exit_code)) ||
+    (value.signal !== null &&
+      !(typeof value.signal === "string" && PROVIDER_EXIT_SIGNAL.test(value.signal))) ||
+    !(
+      value.stderr_tail === "" ||
+      boundedText(value.stderr_tail, PROVIDER_EXIT_STDERR_MAX_BYTES, {
+        multiline: true,
+        rejectC1: true,
+      })
+    ) ||
+    value.stderr_tail.split("\n").length > PROVIDER_EXIT_STDERR_MAX_LINES ||
+    typeof value.stderr_truncated !== "boolean"
+  ) {
+    return null;
+  }
+  return {
+    exitCode: value.exit_code,
+    signal: value.signal,
+    stderrTail: value.stderr_tail,
+    stderrTruncated: value.stderr_truncated,
+  };
+}
+
 function sessionFailure(value, session, generation) {
   if (value === null || value === undefined) return undefined;
   if (
@@ -339,6 +373,7 @@ function sessionFailure(value, session, generation) {
     exitCode: value.exit_code,
     occurredUnixMs: value.occurred_unix_ms,
     retryPosture: value.retry_posture,
+    providerDiagnostic: providerExitDiagnostic(value.provider_diagnostic),
   };
 }
 

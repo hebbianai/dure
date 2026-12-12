@@ -5,14 +5,14 @@
 //! reports `working` within milliseconds of a prompt, a shell command or a
 //! compaction, and nothing at all for an empty Enter, `/model` or `/status`.
 use super::super::line_reading::{LINE_SETTLE, TURNLESS_SUBMIT_SETTLE};
-use super::emptied_line::{
-    after_a_turn, at_prompt, draws, input_box, ticks_for, ticks_from, types,
-};
+use super::emptied_line::{after_a_turn, at_prompt, input_box};
+use super::line_steps::{draws, ticks_for, ticks_from, types};
 use super::*;
 
 const IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
 const DONE: &[u8] = b"\x1b]7501;state=done:app=claude-code\x07";
+const PERMISSION: &[u8] = b"\x1b]7501;state=blocked:kind=permission:app=claude-code\x07";
 const MODEL_PICKER: &[u8] =
     b"\x1b[H\x1b[2JSelect model\r\n\r\n> 1. Default\r\n  2. Opus\r\n\x1b[?25l";
 const MODEL_PICKER_ON_THE_SECOND: &[u8] =
@@ -175,6 +175,39 @@ fn a_prompt_the_program_took_up_waits_for_its_provider_report() {
             .unwrap();
         assert!(!replay.has_pending_controller_input(), "{case}");
     }
+}
+
+#[test]
+fn an_enter_after_a_denied_approval_stops_refusing_prompts_too() {
+    // Escape denied the approval, which Claude reports only as `idle`
+    // (`provider_prompt`). It rests from there on, so the next Enter on its
+    // empty prompt is judged like any other.
+    let mut replay = resting_after_a_turn();
+    types(&mut replay, "Run it.");
+    draws(&mut replay, &input_box(30, 100, &["Run it."]));
+    presses_enter(&mut replay);
+    draws(&mut replay, WORKING);
+    for (activity, attention) in [
+        (AgentRuntimeActivity::Working, AgentRuntimeAttention::None),
+        (
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::ApprovalRequired,
+        ),
+    ] {
+        replay
+            .apply_agent_state_report(state_report(activity, attention, false))
+            .unwrap();
+    }
+    draws(&mut replay, PERMISSION);
+    replay.record_controller_key_input();
+    replay.record_controller_interrupt_request().unwrap();
+    draws(&mut replay, IDLE);
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    assert_released(&replay, "the denied approval left nothing waiting");
+    presses_enter(&mut replay);
+    assert_waits(&replay, "an Enter at the prompt");
+    ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE);
+    assert_released(&replay, "the Enter started no turn");
 }
 
 #[test]

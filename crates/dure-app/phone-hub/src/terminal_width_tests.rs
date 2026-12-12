@@ -8,7 +8,7 @@ use terminal_state_protocol::{
     ResizeRefused, TerminalStateRecord, encode_record,
 };
 
-fn fence() -> SessionFence {
+pub(crate) fn fence() -> SessionFence {
     SessionFence {
         workspace_id: "workspace".into(),
         session_id: "session".into(),
@@ -30,7 +30,7 @@ fn control(body: FrameBody) -> Vec<u8> {
         .unwrap()
 }
 
-fn hello() -> Vec<u8> {
+pub(crate) fn hello() -> Vec<u8> {
     control(FrameBody::Hello(Hello {
         supported_versions: VersionRange {
             minimum: PROTOCOL_V1,
@@ -50,7 +50,7 @@ fn hello() -> Vec<u8> {
     }))
 }
 
-fn ack(fence: SessionFence, writable: bool) -> Vec<u8> {
+pub(crate) fn ack(fence: SessionFence, writable: bool) -> Vec<u8> {
     control(FrameBody::HelloAck(HelloAck {
         selected_version: PROTOCOL_V1,
         selected_capabilities: if writable {
@@ -99,7 +99,7 @@ fn binary(id: u64, body: terminal_state_record::Body, epoch: &str) -> Vec<u8> {
     )
 }
 
-fn resize(id: u64, generation: u64, columns: u32) -> Vec<u8> {
+pub(crate) fn resize(id: u64, generation: u64, columns: u32) -> Vec<u8> {
     binary(
         id,
         terminal_state_record::Body::InputIntent(InputIntent {
@@ -113,7 +113,7 @@ fn resize(id: u64, generation: u64, columns: u32) -> Vec<u8> {
     )
 }
 
-fn receipt(id: u64, applied: bool) -> Vec<u8> {
+pub(crate) fn receipt(id: u64, applied: bool) -> Vec<u8> {
     binary(
         id + 100,
         terminal_state_record::Body::ResizeReceipt(ResizeReceipt {

@@ -41,6 +41,10 @@ import { renderLaunchScreen } from "../src/launchView";
 import type { FolderBrowserModel } from "../src/folderBrowser";
 import type { FolderBrowserActions } from "../src/folderBrowserView";
 import { renderFolderBrowserScreen } from "../src/folderBrowserView";
+import { applyQaLanguage } from "./language";
+
+// `?lang=en|ko` sets the phone's language before anything draws.
+applyQaLanguage(new URLSearchParams(location.search));
 
 function session(id: string, name: string): HubProbeSession {
   return {

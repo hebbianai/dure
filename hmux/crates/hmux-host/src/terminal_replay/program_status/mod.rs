@@ -3,10 +3,10 @@
 //! A program asks whether its terminal speaks the protocol (`OSC 7501;?`) and,
 //! once answered, reports its own state. The Host answers and keeps the
 //! records the program wrote. They are presentation from the program about
-//! itself, as trustworthy as the screen it draws: they never change what the
-//! provider reported (its lifecycle, activity, attention or completed turns),
-//! and they are published only beside a running agent. The Host reads them
-//! in five places:
+//! itself, as trustworthy as the screen it draws: they never change the
+//! provider's lifecycle, activity or completed turns, end its attention in
+//! one case only (`provider_prompt` below), and are published only beside a
+//! running agent. The Host reads them in six places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -18,6 +18,9 @@
 //! - a dialog the program reports open that nothing else reports is
 //!   published as a wait on the person, over the provider's state rather
 //!   than folded into it (see `terminal_dialog`);
+//! - a dialog the program closes after key input reached the question or
+//!   approval the provider reported leaves that prompt, and the program
+//!   then being `idle` ends its attention (see `provider_prompt`);
 //! - an Enter after which the program reported itself neither working nor
 //!   blocked, and is back at its empty prompt, started no turn
 //!   (`turnless_submit`).
@@ -92,6 +95,9 @@ pub(super) struct ProgramStatusIngest {
     /// The support reply owed to the program, if it asked in this read.
     pub probe_reply: Vec<u8>,
     pub records_changed: bool,
+    /// A dialog the program reported open closed in this read, whatever
+    /// the program went on to report.
+    pub dialog_closed: bool,
 }
 
 impl ProgramStatus {
@@ -105,13 +111,14 @@ impl ProgramStatus {
         } = self;
         let mut ingest = ProgramStatusIngest::default();
         // Each change is followed on its own, so a dialog that closes and
-        // opens again within one read is a new dialog, and work that starts
+        // opens again within one read is a new dialog, its close is noted
+        // even when another opens later in the read, and work that starts
         // and ends within one read was still reported.
         let mut changed = |records: &ProgramStatusRecords, changed: bool| {
             if changed {
                 ingest.records_changed = true;
-                follow_blocked(records, open_dialog, now);
-                if records.root_state().is_some_and(|state| !rests(state)) {
+                ingest.dialog_closed |= follow_blocked(records, open_dialog, now);
+                if records.root_state().is_some_and(|state| !at_rest(state)) {
                     *busy_reports = busy_reports.saturating_add(1);
                 }
             }
@@ -200,7 +207,9 @@ impl ProgramStatus {
     /// was removed is no longer open.
     pub(super) fn agent_started(&mut self, now: Instant) -> bool {
         let removed = self.records.keep_for_starting_agent(now);
-        follow_blocked(&self.records, &mut self.open_dialog, now);
+        // A dialog that closes here was an earlier command's, not one the
+        // agent closed.
+        let _ = follow_blocked(&self.records, &mut self.open_dialog, now);
         removed
     }
 
@@ -230,30 +239,32 @@ impl ProgramStatus {
     }
 }
 
-/// A program at rest is idle, done or failed: neither working nor waiting
-/// on its person.
-fn rests(state: ProgramStatusState) -> bool {
-    matches!(
-        state,
-        ProgramStatusState::Idle | ProgramStatusState::Done | ProgramStatusState::Error
-    )
-}
-
 /// Follows the root record after one change: the dialog it reports open,
-/// dated from its first report and from any change of kind.
+/// dated from its first report and from any change of kind. Returns whether
+/// the change closed it.
 fn follow_blocked(
     records: &ProgramStatusRecords,
     open_dialog: &mut Option<OpenDialog>,
     now: Instant,
-) {
+) -> bool {
     let kind = records
         .root()
         .filter(|root| root.state == ProgramStatusState::Blocked)
         .map(|root| root.blocked_kind);
+    let closed = open_dialog.is_some() && kind.is_none();
     *open_dialog = kind.map(|kind| match *open_dialog {
         Some(open) if open.kind == kind => open,
         _ => OpenDialog { kind, since: now },
     });
+    closed
+}
+
+/// Neither working nor waiting on the person: idle, done or failed.
+fn at_rest(state: ProgramStatusState) -> bool {
+    matches!(
+        state,
+        ProgramStatusState::Idle | ProgramStatusState::Done | ProgramStatusState::Error
+    )
 }
 
 impl TerminalReplay {
@@ -262,9 +273,9 @@ impl TerminalReplay {
         self.program_status.state()
     }
 
-    /// Whether the program last reported itself at rest (see `rests`).
+    /// Whether the program last reported itself at rest (see `at_rest`).
     pub(super) fn program_rests(&self) -> bool {
-        self.program_state().is_some_and(rests)
+        self.program_state().is_some_and(at_rest)
     }
 
     /// Publishes the program's changed records. A program that reports
@@ -279,15 +290,24 @@ impl TerminalReplay {
     /// One the program goes on working from may have started a turn, and a
     /// cleared or unchanged record says nothing, so neither settles it; such
     /// work also ends a confirmation of a sign-in the person answered.
-    /// Nothing the provider reported changes, so semantic idle age stays put.
+    /// Nothing the provider reported changes, so semantic idle age stays put,
+    /// unless the program left the provider's own question or approval to
+    /// key input and is `idle` now, which ends its episode
+    /// (`follow_provider_prompt`).
     pub(super) fn program_status_changed(
         &mut self,
+        dialog_closed: bool,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         if self.program_state() == Some(ProgramStatusState::Working) {
             self.program_works_past_sign_in_confirmation();
         }
-        let projection = self.republish_presentation(now)?;
+        // The fold that ends a prompt's episode publishes the program's
+        // records with it.
+        let projection = match self.follow_provider_prompt(dialog_closed, now)? {
+            Some(projection) => Some(projection),
+            None => self.republish_presentation(now)?,
+        };
         if self.program_rests() {
             self.acknowledge_controller_submit(InputAcknowledgement::ProgramAtRest);
         }
@@ -486,6 +506,53 @@ mod tests {
             later,
         );
         assert_eq!(status.blocked_since(), Some(later));
+    }
+
+    /// A dialog closes when the program reports anything but `blocked` for
+    /// it, or nothing, and that close is noted even when another dialog
+    /// opens later in the same read. A dialog of another kind, or a report
+    /// with no dialog open, closes nothing.
+    #[test]
+    fn a_closed_dialog_is_noted_per_change() {
+        const BLOCKED: &[u8] = b"\x1b]7501;state=blocked:kind=permission\x07";
+        let closed = |reads: &[&[u8]]| {
+            let mut status = ProgramStatus::default();
+            reads
+                .iter()
+                .map(|read| status.ingest(read, at()).dialog_closed)
+                .collect::<Vec<_>>()
+        };
+        let idle = b"\x1b]7501;state=idle\x07".as_slice();
+        for next in [
+            idle,
+            b"\x1b]7501;state=done\x07",
+            b"\x1b]7501;state=error\x07",
+            b"\x1b]7501;state=working\x07",
+            b"\x1b]7501;state=clear\x07",
+            b"\x1b]133;A\x07",
+        ] {
+            assert_eq!(closed(&[BLOCKED, next]), [false, true], "{next:?}");
+        }
+        assert_eq!(
+            closed(&[&[BLOCKED, idle].concat()]),
+            [true],
+            "a dialog drawn and closed within one read"
+        );
+        assert_eq!(
+            closed(&[BLOCKED, &[idle, BLOCKED].concat()]),
+            [false, true],
+            "the next dialog opening in the same read does not undo the close"
+        );
+        assert_eq!(
+            closed(&[BLOCKED, b"\x1b]7501;state=blocked:kind=question\x07"]),
+            [false, false],
+            "another dialog replaced it"
+        );
+        assert_eq!(
+            closed(&[idle, b"\x1b]7501;state=working\x07", idle]),
+            [false, false, false],
+            "no dialog was open"
+        );
     }
 
     /// A starting agent keeps what it reported before the Host saw it start
