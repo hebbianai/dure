@@ -1059,7 +1059,7 @@ impl HmuxManager {
             self.attach_structured_terminal_surface(
                 &reservation,
                 surface,
-                access.delivery(),
+                access.delivery(reservation.webview.instance_id()),
                 pane_attachment,
                 Some(StructuredTerminalGenerationProof::new(session_descriptor)),
                 Some(session_summary),
@@ -1122,7 +1122,7 @@ impl HmuxManager {
             self.attach_structured_terminal_surface(
                 &reservation,
                 surface,
-                access.delivery(),
+                access.delivery(reservation.webview.instance_id()),
                 pane_attachment,
                 None,
                 None,
@@ -2064,7 +2064,7 @@ mod tests {
             stop,
             ended: Arc::new(AtomicBool::new(false)),
             conversation_generation: None,
-            delivery: RequestedTerminalSurfaceAccess::Writer.delivery(),
+            delivery: RequestedTerminalSurfaceAccess::Writer.delivery("webview"),
         }
     }
 
