@@ -123,10 +123,13 @@ export interface TeamWatched {
 export interface TeamChecked {
 	/** How many it would not show. */
 	dropped?: number;
-	/** The host shows another membership than the log this app follows. */
+	/** The host shows another membership than the log this app follows.
+	 * `false` only where the log was read to its end without that; most
+	 * reads need nothing of it, and say nothing. */
 	membershipConflict?: boolean;
-	/** A conversation is another place than this app holds it as. */
-	placeConflict?: boolean;
+	/** The conversations the host tells of as another place than this app
+	 * holds them as: their kind, who may read them or who they are between. */
+	placeConflicts?: readonly ConversationId[];
 	/** This app's own record of what it checked does not hold. */
 	memoryBroken?: boolean;
 }
@@ -148,7 +151,7 @@ export type TeamAnswer =
 	  }
 	| ({ answer: "messages" } & TeamMessagePage)
 	| { answer: "granted"; actions: readonly string[] }
-	| { answer: "people"; people: readonly TeamPrincipal[] }
+	| { answer: "people"; people: readonly TeamPrincipal[]; checked?: TeamChecked }
 	/** A page of who is in a conversation; `next` while more may follow. */
 	| { answer: "channel_members"; members: readonly PrincipalId[]; next?: PrincipalId }
 	| { answer: "unknown" };
@@ -368,12 +371,13 @@ function readReply(value: unknown): TeamReply | TeamRefused {
 // and hands over its own typed forms: a read with how it was checked, a
 // reply, a watch's news, and an error by its code. These read them.
 
-/** What this app found on a checked page or watch batch, when anything. */
-function readChecked(doc: Document): TeamChecked | undefined {
+/** What this app found on what a host sent, when anything. `placeConflicts`
+ * are the conversations concerned, which each form names its own way. */
+function readChecked(doc: Document, placeConflicts: readonly ConversationId[]): TeamChecked | undefined {
 	const checked: TeamChecked = {
 		...(count(doc.dropped) && doc.dropped > 0 ? { dropped: doc.dropped } : {}),
-		...(doc.conflict === true || doc.membershipConflict === true ? { membershipConflict: true } : {}),
-		...(doc.placeConflict === true ? { placeConflict: true } : {}),
+		...(doc.membershipConflict === true ? { membershipConflict: true } : {}),
+		...(placeConflicts.length ? { placeConflicts } : {}),
 		...(doc.memoryBroken === true ? { memoryBroken: true } : {}),
 	};
 	return Object.keys(checked).length ? checked : undefined;
@@ -397,7 +401,7 @@ export function readShown(value: unknown): TeamAnswer | TeamRefused {
 	switch (doc?.answer) {
 		case "conversations": {
 			if (!body) return UNREADABLE;
-			const checked = readChecked(body);
+			const checked = readChecked(body, each(body.conflicting, (id) => (text(id) ? id : undefined)));
 			return {
 				answer: "conversations",
 				items: each(body.items, readListed),
@@ -407,7 +411,9 @@ export function readShown(value: unknown): TeamAnswer | TeamRefused {
 		}
 		case "messages": {
 			if (!body) return UNREADABLE;
-			const checked = readChecked(body);
+			// A page is of one conversation, the place it was checked in.
+			const place = record(body.place)?.id;
+			const checked = readChecked(body, body.placeConflict === true && text(place) ? [place] : []);
 			return {
 				answer: "messages",
 				// A message that did not come checked is not shown.
@@ -448,19 +454,28 @@ const ROLES: ReadonlyMap<string, TeamRole> = new Map([
 
 /** People as the device client reads them from the log it followed, with
  * their roles there, and whoever is gone: what they wrote still names them. */
-export function readPeople(value: unknown): readonly TeamPrincipal[] {
-	return each(value, (item) => {
-		const doc = record(item);
-		if (!doc || !text(doc.principal) || !text(doc.handle)) return undefined;
-		return {
-			kind: "person" as const,
-			id: doc.principal,
-			name: text(doc.name) ? doc.name : doc.handle,
-			handle: doc.handle,
-			role: (text(doc.role) && ROLES.get(doc.role)) || "member",
-			...(doc.gone === true ? { gone: true as const } : {}),
-		};
-	});
+export function readPeople(value: unknown): Extract<TeamAnswer, { answer: "people" }> {
+	const doc = record(value);
+	return {
+		answer: "people",
+		people: each(doc?.people, readPerson),
+		...(typeof doc?.membershipConflict === "boolean"
+			? { checked: { membershipConflict: doc.membershipConflict } }
+			: {}),
+	};
+}
+
+function readPerson(item: unknown): TeamPrincipal | undefined {
+	const doc = record(item);
+	if (!doc || !text(doc.principal) || !text(doc.handle)) return undefined;
+	return {
+		kind: "person" as const,
+		id: doc.principal,
+		name: text(doc.name) ? doc.name : doc.handle,
+		handle: doc.handle,
+		role: (text(doc.role) && ROLES.get(doc.role)) || "member",
+		...(doc.gone === true ? { gone: true as const } : {}),
+	};
 }
 
 /** A device client's error, as the view's notice: the host's refusal by
@@ -494,7 +509,7 @@ export function readNews(value: unknown): TeamNews {
 	switch (doc?.news) {
 		case "watched": {
 			if (!Array.isArray(doc.events)) return { news: "other" };
-			const checked = readChecked(doc);
+			const checked = readChecked(doc, each(doc.conflicting, (id) => (text(id) ? id : undefined)));
 			return {
 				news: "watched",
 				watched: {

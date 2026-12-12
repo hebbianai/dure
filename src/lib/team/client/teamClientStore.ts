@@ -5,6 +5,7 @@
 // It holds no React: a component subscribes to it.
 import type {
 	TeamAnswer,
+	TeamChecked,
 	TeamCommand,
 	TeamEvent,
 	TeamQuery,
@@ -247,6 +248,16 @@ export function createTeamClientStore(
 		const mine = ++order.began;
 		const items: Extract<TeamAnswer, { answer: "conversations" }>["items"][number][] = [];
 		let memoryBroken = false;
+		const placeConflicts: ConversationId[] = [];
+		const found = (): { checked?: TeamChecked } =>
+			memoryBroken || placeConflicts.length
+				? {
+						checked: {
+							...(memoryBroken ? { memoryBroken } : {}),
+							...(placeConflicts.length ? { placeConflicts } : {}),
+						},
+					}
+				: {};
 		let after: ConversationId | undefined;
 		for (let page = 0; page < LIST_PAGES; page += 1) {
 			const answer = await ask(organization, {
@@ -258,11 +269,12 @@ export function createTeamClientStore(
 				return answered(organization, answer, { read: "conversations", replace: true }, when);
 			items.push(...answer.items);
 			memoryBroken ||= answer.checked?.memoryBroken === true;
+			placeConflicts.push(...(answer.checked?.placeConflicts ?? []));
 			if (answer.next === undefined) {
 				const whole: TeamAnswer = {
 					answer: "conversations",
 					items,
-					...(memoryBroken ? { checked: { memoryBroken: true } } : {}),
+					...found(),
 				};
 				if (mine < order.applied) return whole;
 				order.applied = mine;
@@ -277,7 +289,7 @@ export function createTeamClientStore(
 		const partial: TeamAnswer = {
 			answer: "conversations",
 			items,
-			...(memoryBroken ? { checked: { memoryBroken: true } } : {}),
+			...found(),
 		};
 		if (mine < order.applied) return partial;
 		order.applied = mine;

@@ -66,7 +66,7 @@ describe("the TeamClient over the device client", () => {
 		});
 		expect(mocks.invoke).toHaveBeenLastCalledWith("plugin:team|query", { organization: "org-1", query });
 
-		mocks.invoke.mockResolvedValueOnce([{ principal: "prn-ray", name: "Ray", handle: "ray", role: "organization.member" }]);
+		mocks.invoke.mockResolvedValueOnce({ people: [{ principal: "prn-ray", name: "Ray", handle: "ray", role: "organization.member" }] });
 		expect(await client.query("org-1", { read: "people" })).toEqual({
 			answer: "people",
 			people: [{ kind: "person", id: "prn-ray", name: "Ray", handle: "ray", role: "member" }],

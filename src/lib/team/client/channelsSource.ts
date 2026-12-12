@@ -48,6 +48,7 @@ export function channelsSnapshot(
 			[...held.listed.values()].map((listed) => ({
 				...listed,
 				granted: held.conversationGrants.get(listed.conversation.id) ?? [],
+				...(held.placeConflicts.has(listed.conversation.id) ? { listedOtherwise: true as const } : {}),
 			})),
 		);
 		for (const [conversation, list] of held.members) members.set(conversation, list.filter(isIn));
@@ -62,13 +63,20 @@ export function channelsSnapshot(
 	}
 	return {
 		viewer: shown?.workspace.principal ?? "",
-		organizations: workspaces.map(({ workspace, granted, memoryBroken }: WorkspaceState) => ({
-			id: workspace.id,
-			name: workspace.name,
-			personal: workspace.personal,
-			granted,
-			...(memoryBroken ? { memoryBroken: { prompt: workspace.prompts === true } } : {}),
-		})),
+		organizations: workspaces.map(
+			({ workspace, granted, memoryBroken, membershipConflict, placeConflicts, listed }: WorkspaceState) => {
+				const leftOut = [...placeConflicts].some((id) => !listed.has(id));
+				return {
+					id: workspace.id,
+					name: workspace.name,
+					personal: workspace.personal,
+					granted,
+					...(memoryBroken ? { memoryBroken: { prompt: workspace.prompts === true } } : {}),
+					...(membershipConflict ? { membershipConflict: true as const } : {}),
+					...(leftOut ? { leftOut: true as const } : {}),
+				};
+			},
+		),
 		organizationMembers,
 		directory,
 		conversations,

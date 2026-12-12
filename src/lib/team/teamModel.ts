@@ -30,6 +30,11 @@ interface TeamOrganization {
 	 * whether the system then asks them to confirm it's them, as it does on
 	 * a device whose keys only this app reaches. */
 	memoryBroken?: { prompt: boolean };
+	/** The host shows another membership than the log this app followed. */
+	membershipConflict?: true;
+	/** Some conversations are not listed, because the host tells of them as
+	 * another place than this app remembers. */
+	leftOut?: true;
 }
 
 /** What an agent's home publishes about it, never stored by the host
@@ -100,6 +105,9 @@ export interface TeamListedConversation {
 	/** Counted up to `MAX_MENTIONS_COUNTED`; that many means "or more". */
 	mentions: number;
 	granted: readonly string[];
+	/** The host tells of it now as another place than this app holds it as:
+	 * its kind, who may read it or who it is between. It shows as held. */
+	listedOtherwise?: true;
 }
 
 export interface TeamReaction {

@@ -53,6 +53,12 @@ export interface WorkspaceState {
 	/** This app's own record of what it checked here does not hold: nothing
 	 * shows as signed until the person resets it. */
 	memoryBroken: boolean;
+	/** The host shows another membership than this app followed: until the
+	 * log is read to its end without that. */
+	membershipConflict: boolean;
+	/** The conversations the host tells of as another place than this app
+	 * holds them as: until a whole list has them as they were. */
+	placeConflicts: ReadonlySet<ConversationId>;
 	/** The person's changes the host has not answered, oldest first. */
 	unsent: readonly TeamUnsentChange[];
 }
@@ -72,6 +78,8 @@ export function emptyWorkspace(workspace: JoinedWorkspace): WorkspaceState {
 		threads: new Map(),
 		stale: false,
 		memoryBroken: false,
+		membershipConflict: false,
+		placeConflicts: new Set(),
 		unsent: [],
 	};
 }
@@ -137,10 +145,23 @@ function removedOver(held: TeamMessage, removed: TeamMessage): TeamMessage | und
 const withEntry = <K, V>(map: ReadonlyMap<K, V>, key: K, value: V): ReadonlyMap<K, V> =>
 	new Map(map).set(key, value);
 
-/** What this app's check found, kept where the view says it: a record that
- * does not hold stays so until it is reset. */
+/** What this app's check found, kept where the view says it. A check that
+ * found nothing clears nothing: most look at less than the whole. A record
+ * that does not hold stays so until it is reset, and what the host shows
+ * otherwise until a read of all of it (`answerOnto`) has it as it was. */
 function noteChecked(state: WorkspaceState, checked: TeamChecked | undefined): WorkspaceState {
-	return checked?.memoryBroken && !state.memoryBroken ? { ...state, memoryBroken: true } : state;
+	if (!checked) return state;
+	const places = checked.placeConflicts?.filter((id) => !state.placeConflicts.has(id)) ?? [];
+	const memoryBroken = state.memoryBroken || checked.memoryBroken === true;
+	const membershipConflict = state.membershipConflict || checked.membershipConflict === true;
+	if (memoryBroken === state.memoryBroken && membershipConflict === state.membershipConflict && places.length === 0)
+		return state;
+	return {
+		...state,
+		memoryBroken,
+		membershipConflict,
+		placeConflicts: places.length ? new Set([...state.placeConflicts, ...places]) : state.placeConflicts,
+	};
 }
 
 /** The reset of this app's record taken: what it read is read again. */
@@ -177,7 +198,9 @@ function answerOnto(
 			if (answer.answer !== "conversations") return state;
 			const listed = new Map(asked.replace ? [] : state.listed);
 			for (const item of answer.items) listed.set(item.conversation.id, item);
-			return { ...state, listed };
+			// A whole list says of every conversation how the host has it now.
+			const placeConflicts = asked.replace ? new Set(answer.checked?.placeConflicts) : state.placeConflicts;
+			return { ...state, listed, placeConflicts };
 		}
 		case "granted":
 			if (answer.answer !== "granted") return state;
@@ -186,7 +209,11 @@ function answerOnto(
 				: { ...state, conversationGrants: withEntry(state.conversationGrants, asked.conversation, answer.actions) };
 		case "people":
 			return answer.answer === "people"
-				? { ...state, people: new Map(answer.people.map((person) => [person.id, person])) }
+				? {
+						...state,
+						people: new Map(answer.people.map((person) => [person.id, person])),
+						membershipConflict: answer.checked?.membershipConflict ?? state.membershipConflict,
+					}
 				: state;
 		case "channel_members": {
 			if (answer.answer !== "channel_members") return state;

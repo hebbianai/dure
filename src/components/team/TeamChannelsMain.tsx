@@ -5,6 +5,7 @@ import { useChatContentTypography } from "@/components/agents/chat/useChatConten
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
+import { TeamHostNotice } from "@/components/team/TeamHostNotice";
 import { TeamMemoryNotice } from "@/components/team/TeamMemoryNotice";
 import { TeamMemberList } from "@/components/team/TeamMemberList";
 import { TeamName } from "@/components/team/TeamName";
@@ -190,11 +191,11 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
  * timeline and composer, and the thread or member list beside it; or, in
  * an organization with no conversations yet, the way to start one. */
 export function TeamChannelsMain() {
-	const { organization } = useChannelsSelection();
+	const { organization, selected } = useChannelsSelection();
 	const broken = organization?.memoryBroken;
-	// The one line about this app's own record heads whatever shows. The
-	// tree stays the same with or without it, so a reset keeps the draft,
-	// the scroll and the open thread.
+	// What this app found amiss heads whatever shows, a thread too. The tree
+	// stays the same with or without it, so the draft, the scroll and the
+	// open thread stay when a line comes or goes.
 	return (
 		<div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
 			{organization && broken && (
@@ -204,6 +205,7 @@ export function TeamChannelsMain() {
 					prompt={broken.prompt}
 				/>
 			)}
+			{organization && <TeamHostNotice organization={organization} selected={selected} />}
 			<div className="flex min-h-0 min-w-0 flex-1">
 				<ChannelsMainContent />
 			</div>

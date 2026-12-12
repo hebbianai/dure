@@ -386,7 +386,12 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		if (isRefused(document)) return handed(document);
 		if (query.read === "people") {
 			const { with: body } = document as { with: unknown };
-			return { answer: "people", people: body as readonly TeamPrincipal[] };
+			// The log is read to its end for it, and holds.
+			return {
+				answer: "people",
+				people: body as readonly TeamPrincipal[],
+				checked: { membershipConflict: false },
+			};
 		}
 		const read = document as { answer: string; with: { messages?: unknown[] } };
 		if (read.answer === "messages" && read.with.messages) {

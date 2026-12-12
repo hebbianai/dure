@@ -23,6 +23,8 @@ export type TeamChannelsScenario =
 	| "client"
 	| "memory"
 	| "memory-unbound"
+	| "host-place"
+	| "host-members"
 	| "owner"
 	| "unsent";
 
@@ -524,6 +526,8 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 		value === "client" ||
 		value === "memory" ||
 		value === "memory-unbound" ||
+		value === "host-place" ||
+		value === "host-members" ||
 		value === "owner" ||
 		value === "unsent"
 		? value
@@ -566,6 +570,35 @@ function memoryFixture(prompt: boolean): TeamChannelsFixture {
 			...fixture.snapshot,
 			organizations: fixture.snapshot.organizations.map((organization) =>
 				organization.id === open ? { ...organization, memoryBroken: { prompt } } : organization,
+			),
+		},
+	};
+}
+
+/** "few", where the host shows something else than this app followed: the
+ * conversation it opens on as another place, or the members and some
+ * conversations. */
+function otherwiseFixture(what: "place" | "members"): TeamChannelsFixture {
+	const fixture = fewFixture();
+	const { snapshot, start } = fixture;
+	return {
+		...fixture,
+		snapshot: {
+			...snapshot,
+			organizations: snapshot.organizations.map((organization) =>
+				what === "members" && organization.id === start?.organization
+					? { ...organization, membershipConflict: true, leftOut: true }
+					: organization,
+			),
+			conversations: new Map(
+				[...snapshot.conversations].map(([organization, all]) => [
+					organization,
+					all.map((each) =>
+						what === "place" && each.conversation.id === start?.conversation
+							? { ...each, listedOtherwise: true as const }
+							: each,
+					),
+				]),
 			),
 		},
 	};
@@ -640,6 +673,10 @@ export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannel
 			return memoryFixture(true);
 		case "memory-unbound":
 			return memoryFixture(false);
+		case "host-place":
+			return otherwiseFixture("place");
+		case "host-members":
+			return otherwiseFixture("members");
 		case "unsent":
 			return unsentFixture();
 		case "owner":

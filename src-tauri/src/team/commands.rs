@@ -35,7 +35,7 @@ use super::client::{ClientError, DeviceClient, Failed, Silence};
 use super::keystore::{Class, Keystore};
 use super::lock;
 use super::management::NotManaged;
-use super::membership::{revocation, Reading};
+use super::membership::{revocation, Reading, Why};
 use super::messages::{Shown, Target};
 use super::now_ms;
 use super::pending::{command_of, fresh_client_id, Unsent};
@@ -282,7 +282,7 @@ pub struct ShownPage {
     pub dropped: usize,
     /// The host shows another membership than the log this app follows.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub conflict: bool,
+    pub membership_conflict: bool,
     /// The conversation is another place than this app holds it as: nothing
     /// there shows as signed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -313,7 +313,7 @@ impl From<MessagesRead> for ShownPage {
             more: read.more,
             following: read.following,
             dropped: read.checked.dropped,
-            conflict: read.checked.conflict,
+            membership_conflict: read.checked.conflict,
             place_conflict: read.checked.place_conflict,
             memory_broken: read.checked.memory_broken,
         }
@@ -1125,6 +1125,18 @@ impl TeamPerson {
     }
 }
 
+/// Who is in an organization, as a window is told it.
+#[derive(Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamPeople {
+    pub people: Vec<TeamPerson>,
+    /// Whether the host shows another membership than the log this app
+    /// followed. Not said by a reading that stopped short: that shows
+    /// neither, and the window keeps what it knew.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub membership_conflict: Option<bool>,
+}
+
 /// Who is in `organization` and who has gone, by its log as the host has it
 /// now (`people_now`).
 #[tauri::command]
@@ -1132,7 +1144,7 @@ async fn people<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
     organization: String,
-) -> Result<Vec<TeamPerson>, TeamError> {
+) -> Result<TeamPeople, TeamError> {
     caller(&webview)?;
     let organization = organization_id(&organization)?;
     blocking(app, move |state| {
@@ -1155,7 +1167,7 @@ async fn people<R: Runtime>(
 /// says the host was not reached. So is another reading that saved its own
 /// between this one and its people; a log that does not hold is the host's
 /// fault, and asking again soon would not help.
-fn people_now(device: &Device, kept: &Kept) -> Result<Vec<TeamPerson>, TeamError> {
+fn people_now(device: &Device, kept: &Kept) -> Result<TeamPeople, TeamError> {
     let reading = device.client.follow(kept).map_err(TeamError::from)?;
     if reading == Reading::Removed {
         return Err(TeamError::code(REMOVED));
@@ -1167,7 +1179,19 @@ fn people_now(device: &Device, kept: &Kept) -> Result<Vec<TeamPerson>, TeamError
             _ => TeamError::code(HOST_ERROR),
         });
     }
-    Ok(people.into_iter().map(TeamPerson::of).collect())
+    Ok(TeamPeople {
+        people: people.into_iter().map(TeamPerson::of).collect(),
+        membership_conflict: match reading {
+            Reading::Read { .. } => Some(false),
+            // A log that does not reach what this app followed is another
+            // one too, as for messages (`read_on_for`).
+            Reading::Conflict { .. }
+            | Reading::Broken {
+                why: Why::Behind, ..
+            } => Some(true),
+            Reading::Broken { .. } | Reading::Removed => None,
+        },
+    })
 }
 
 /// The organizations this device belongs to. A record that fails its check

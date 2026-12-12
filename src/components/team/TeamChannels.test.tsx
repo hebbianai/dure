@@ -733,6 +733,52 @@ describe("the Channels view", () => {
 		return given;
 	}
 
+	function withHostShowing(
+		found: Partial<TeamChannelsSnapshot["organizations"][number]>,
+		listedOtherwise?: true,
+	) {
+		const viewer = snapshot();
+		const [organization] = viewer.organizations;
+		const listed = (viewer.conversations.get(organization.id) ?? []).map((each) => ({ ...each, listedOtherwise }));
+		render(
+			<TeamChannelsProvider
+				source={{
+					snapshot: {
+						...viewer,
+						organizations: [{ ...organization, ...found }],
+						conversations: new Map([[organization.id, listed]]),
+					},
+					actions: actions(),
+				}}
+			>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>,
+		);
+	}
+	const hostNotices = () =>
+		(["team.host.place", "team.host.members", "team.host.leftOut"] as const).filter((key) =>
+			screen.queryByText(t(key)),
+		);
+
+	it("says in the conversation that the host tells of it as something else", () => {
+		withHostShowing({}, true);
+		expect(hostNotices()).toEqual(["team.host.place"]);
+		// It shows as it was, and can still be read and answered.
+		expect(screen.getByText("hello")).toBeTruthy();
+		expect(screen.getByPlaceholderText(t("team.composer.placeholder", { name: "#design" }))).toBeTruthy();
+	});
+
+	it("says above any conversation that the host has other members, or that some conversations are left out", () => {
+		withHostShowing({ membershipConflict: true, leftOut: true });
+		expect(hostNotices()).toEqual(["team.host.members", "team.host.leftOut"]);
+	});
+
+	it("says nothing of the host while it shows what this app followed", () => {
+		withHostShowing({});
+		expect(hostNotices()).toEqual([]);
+		expect(screen.queryByRole("status")).toBeNull();
+	});
+
 	it("says nothing of its record while it holds", () => {
 		withSource(<TeamChannelsMain />);
 		expect(screen.queryByText(t("team.memory.notice"))).toBeNull();

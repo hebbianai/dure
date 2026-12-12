@@ -2,6 +2,7 @@ use super::super::pending::{fresh_client_id, own_client_id};
 use dure_team::id::{PrincipalId, ResourceId};
 use serde_json::{json, Value};
 
+use super::super::client::quit;
 use super::super::keys::KeysError;
 use super::super::keystore::KeystoreError;
 use super::super::record::RecordError;
@@ -552,8 +553,10 @@ fn who_is_in_is_read_to_the_hosts_end_each_time_a_window_asks() {
     let device = device(&organization, &host);
     let kept = organization.member.kept.clone();
     let asked = || {
-        people_now(&device, &kept).map(|people| {
-            let mut people: Vec<_> = people
+        people_now(&device, &kept).map(|told| {
+            assert_eq!(told.membership_conflict, Some(false));
+            let mut people: Vec<_> = told
+                .people
                 .into_iter()
                 .map(|person| (person.principal.as_str().to_owned(), person.name))
                 .collect();
@@ -580,6 +583,34 @@ fn who_is_in_is_read_to_the_hosts_end_each_time_a_window_asks() {
     assert_eq!(asked(), Err(TeamError::unreachable()));
     host.then(opens(3, page(&[])));
     assert_eq!(asked().unwrap(), after);
+}
+
+/// A window is told when the host shows another membership than this app
+/// followed, and when it does no longer. A log that stops at an entry that
+/// does not hold shows neither, and is said to be neither.
+#[test]
+fn a_window_is_told_whether_the_host_shows_another_membership() {
+    let mut organization = Organization::new();
+    let mina = *organization.owner.1.device();
+    organization.certify("prn-mina", mina, "organization.member", "mina");
+    let whole = organization.log.clone();
+    let host = TestHost::new(&organization.member.organizations, []);
+    let mut hellos = 0;
+    // The app starts anew each time: it reads all the host has.
+    let mut told = |served: &[_]| {
+        quit(&organization.member.organizations);
+        hellos += 1;
+        host.then(opens(hellos, page(served)));
+        people_now(&device(&organization, &host), &organization.member.kept)
+            .unwrap()
+            .membership_conflict
+    };
+    assert_eq!(told(&whole), Some(false));
+    // It went back to before Mina: this app saw her come in.
+    assert_eq!(told(&whole[..2]), Some(true));
+    assert_eq!(told(&whole), Some(false));
+    let repeats = [whole.as_slice(), &whole[1..2]].concat();
+    assert_eq!(told(&repeats), None);
 }
 
 /// Nobody is never an answer: a log that does not hold from its start names
@@ -989,7 +1020,7 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
         }
     }
     assert_eq!(with["dropped"], 2);
-    assert_eq!(with["conflict"], true);
+    assert_eq!(with["membershipConflict"], true);
     assert_eq!(with["placeConflict"], true);
     assert_eq!(with["memoryBroken"], true);
     // The place it was checked in, and the root its replies were checked

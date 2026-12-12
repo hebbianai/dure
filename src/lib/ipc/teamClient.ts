@@ -85,10 +85,7 @@ export function createTauriTeamClient(): TeamClient {
 			// Who is in the organization comes from the log the device client
 			// followed, never from the host's list.
 			if (query.read === "people")
-				return settled(call<unknown>("people", { organization }), (value) => ({
-					answer: "people" as const,
-					people: readPeople(value),
-				}));
+				return settled(call<unknown>("people", { organization }), readPeople);
 			return settled(call<unknown>("query", { organization, query }), readShown);
 		},
 		command: (organization, command) =>

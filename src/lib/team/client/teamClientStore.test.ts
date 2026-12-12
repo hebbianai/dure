@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
-import type { TeamAnswer, TeamRefused, TeamWatched } from "@/lib/team/client/contract";
+import type { TeamAnswer, TeamChecked, TeamQuery, TeamRefused, TeamWatched } from "@/lib/team/client/contract";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { PageVisibility } from "@/lib/team/client/readMarks";
@@ -1126,6 +1126,87 @@ describe("a workspace's name and record", () => {
 	});
 });
 
+describe("a host that shows something else than this app held", () => {
+	/** A host whose answers come with what the app's check found on them. */
+	async function checking(found: (query: TeamQuery) => TeamChecked | undefined) {
+		const host = createFakeTeamHost(seed());
+		const client: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				const answer = await host.client.query(organization, query);
+				const checked = found(query);
+				return checked && "answer" in answer ? ({ ...answer, checked } as TeamAnswer) : answer;
+			},
+		};
+		const store = createTeamClientStore(client, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		await store.start();
+		const organization = () => channelsSnapshot(store.getState(), "org-studio").organizations[0];
+		const otherwise = () =>
+			(channelsSnapshot(store.getState(), "org-studio").conversations.get("org-studio") ?? [])
+				.filter((listed) => listed.listedOtherwise)
+				.map((listed) => listed.conversation.id);
+		return { host, store, organization, otherwise };
+	}
+
+	it("says which conversation it lists as another place, until a whole list has it as it was", async () => {
+		let altered = true;
+		const { host, store, otherwise } = await checking((query) =>
+			altered && query.read === "conversations" ? { placeConflicts: ["cnv-design"] } : undefined,
+		);
+		expect(otherwise()).toEqual(["cnv-design"]);
+		// A page of its messages checks nothing of the list: the line stays.
+		await store.show("org-studio", "cnv-design");
+		expect(otherwise()).toEqual(["cnv-design"]);
+		altered = false;
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(otherwise()).toEqual([]));
+		store.stop();
+	});
+
+	it("says that a conversation is left out, when the app can't show it as it was", async () => {
+		const { store, organization, otherwise } = await checking((query) =>
+			query.read === "conversations" ? { placeConflicts: ["cnv-gone"] } : undefined,
+		);
+		expect(otherwise()).toEqual([]);
+		expect(organization().leftOut).toBe(true);
+		store.stop();
+	});
+
+	it("says it from a page of messages too, though the list says nothing", async () => {
+		const { store, otherwise } = await checking((query) =>
+			query.read === "timeline" ? { placeConflicts: ["cnv-design"] } : undefined,
+		);
+		expect(otherwise()).toEqual([]);
+		await store.show("org-studio", "cnv-design");
+		expect(otherwise()).toEqual(["cnv-design"]);
+		store.stop();
+	});
+
+	it("says the member log is another one, until the log is read through again", async () => {
+		let other = true;
+		const { host, store, organization } = await checking((query) =>
+			other && query.read === "timeline" ? { membershipConflict: true } : undefined,
+		);
+		expect(organization().membershipConflict).toBeUndefined();
+		await store.show("org-studio", "cnv-design");
+		expect(organization().membershipConflict).toBe(true);
+		// A later page that needed nothing of the log found nothing to say of
+		// it: that clears nothing.
+		other = false;
+		host.act("org-studio", "prn-ray", {
+			do: "post",
+			conversation: "cnv-design",
+			clientId: "c-3",
+			body: "Still here",
+			mentions: [],
+		});
+		await store.show("org-studio", "cnv-design");
+		expect(organization().membershipConflict).toBe(true);
+		host.admit("org-studio", { kind: "person", id: "prn-zoe", name: "Zoe", handle: "zoe" });
+		await vi.waitFor(() => expect(organization().membershipConflict).toBeUndefined());
+		store.stop();
+	});
+});
 
 describe("reading the workspaces again", () => {
 	const ZOE = { kind: "person", id: "prn-zoe", name: "Zoe", handle: "zoe" } as const;
