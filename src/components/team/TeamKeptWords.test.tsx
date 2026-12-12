@@ -256,6 +256,9 @@ describe("a message the host refused after it was kept", () => {
 		const store = createTeamClientStore(host.client);
 		await store.start();
 		expect(await store.tryAllAgain(ORG)).toEqual({ taken: true });
+		// Started again, the store still has them: nothing else does.
+		store.stop();
+		await store.start();
 		expect(store.getState().workspaces.get(ORG)?.refused).toEqual([
 			expect.objectContaining({ conversation: "plans", change: "post", body: LONG, notice: { reason: "invalid_body.too_long" } }),
 		]);

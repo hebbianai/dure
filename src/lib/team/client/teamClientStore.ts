@@ -594,7 +594,13 @@ export function createTeamClientStore(
 			// Stopped, or started again, while the list was on its way.
 			if (mine !== generation) return;
 			set({
-				workspaces: new Map(joined.map((workspace) => [workspace.id, emptyWorkspace(workspace)])),
+				workspaces: new Map(
+					joined.map((workspace) => {
+						// Everything is read anew but what nothing else keeps.
+						const refused = state.workspaces.get(workspace.id)?.refused ?? [];
+						return [workspace.id, { ...emptyWorkspace(workspace), refused }];
+					}),
+				),
 				read: true,
 			});
 			for (const workspace of joined) watch(workspace.id, mine);
