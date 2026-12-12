@@ -1051,9 +1051,14 @@ async fn starting_over_sets_a_broken_home_aside() {
     assert_eq!(broken["home"], "broken");
     assert_eq!(broken["ownerChannel"], Value::Null);
 
+    assert_eq!(broken["retiredFingerprints"], json!([]));
+
     let begun = operation(&service, START_OVER, begin).await;
     assert_eq!(begun["home"], "hosted");
     assert_eq!(begun["ownerChannel"], "stable");
+    // The identity set aside, by its certificate: what this home hosted.
+    assert_eq!(begun["retiredFingerprints"], json!([before["fingerprint"]]));
+    assert_ne!(begun["fingerprint"], before["fingerprint"]);
     assert_eq!(begun["devices"], 0);
     assert_eq!(begun["relay"]["running"], false);
     assert_ne!(begun["serverId"], before["serverId"]);

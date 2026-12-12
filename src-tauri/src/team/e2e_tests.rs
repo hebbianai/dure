@@ -62,6 +62,18 @@ impl Roots {
         for path in [&dure_home, &discovery] {
             std::fs::create_dir_all(path).unwrap();
         }
+        // One scenario to a root: a second would find the first one's
+        // backend and organizations in its home. The runner makes a root for
+        // each cargo invocation, so each scenario runs in one of its own.
+        let taken = root.join("scenario");
+        let this = std::thread::current()
+            .name()
+            .unwrap_or("a scenario")
+            .to_owned();
+        if let Ok(earlier) = std::fs::read_to_string(&taken) {
+            panic!("this root was used by {earlier}: run {this} in a cargo invocation of its own");
+        }
+        std::fs::write(&taken, &this).unwrap();
         Self {
             home,
             dure_home,
@@ -97,12 +109,22 @@ struct Backend {
 
 impl Backend {
     fn start(roots: &Roots) -> Self {
+        Self::serve(roots, None)
+    }
+
+    /// Starts the backend on `roots`; for a home a backend served before, as
+    /// the app does, naming the generation that served it last (#1425).
+    fn serve(roots: &Roots, expected_generation: Option<&str>) -> Self {
         let var = |name: &str| {
             std::env::var_os(name).unwrap_or_else(|| panic!("{name} is set by the runner"))
         };
         let descriptor = roots.dure_home.join("backend/control-plane.json");
-        let child = Process::new(var("DURE_QA_CONTROL_PLANE"))
-            .arg("serve")
+        let mut process = Process::new(var("DURE_QA_CONTROL_PLANE"));
+        process.arg("serve");
+        if let Some(generation) = expected_generation {
+            process.arg("--expected-generation").arg(generation);
+        }
+        let child = process
             .arg("--home")
             .arg(&roots.dure_home)
             .arg("--hmux-bin")
@@ -148,7 +170,7 @@ impl Backend {
 
     /// This app's local profile, toward the backend just started.
     fn write_profile(&self, descriptor: &Path, dure_home: &Path) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         // An earlier test's backend may have left its descriptor: only the
         // one that names this backend's process is read.
         let served: Value = loop {
@@ -699,4 +721,431 @@ fn two_devices_create_invite_join_admit_and_chat_through_the_real_host() {
     // lock of the app's records stays, which every app root has.
     assert_eq!(keys(&left), 0, "no key of Zoe's is left: {left:?}");
     assert_eq!(left, ["organizations/.lock"], "nothing of Harbor is left");
+}
+
+// --- the host restarts -------------------------------------------------------
+
+use super::pending::Again;
+use super::watch::{WatchNews, WatchStop};
+use dure_team::id::PrincipalId;
+use dure_team::identity::{LogHead, Membership as _};
+use std::sync::Mutex;
+
+impl Backend {
+    /// The generation this backend's descriptor names.
+    fn generation(&self, roots: &Roots) -> String {
+        let descriptor = roots.dure_home.join("backend/control-plane.json");
+        let text = std::fs::read_to_string(descriptor).unwrap();
+        let served: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            served["processId"],
+            json!(self.child.id()),
+            "its descriptor"
+        );
+        served["generation"]
+            .as_str()
+            .expect("a generation")
+            .to_owned()
+    }
+
+    /// Stops this backend, the one process it started and no other, with
+    /// `signal`, and waits until it has ended.
+    fn stop(&mut self, signal: &str) {
+        let pid = self.child.id().to_string();
+        let sent = Process::new("kill")
+            .arg("-s")
+            .arg(signal)
+            .arg(&pid)
+            .status();
+        assert!(sent.unwrap().success(), "kill -s {signal} {pid}");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                eprintln!("qa: the backend ended on {signal}: {status}");
+                return;
+            }
+            assert!(Instant::now() < deadline, "the backend ended on {signal}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// What one device's watch told, each with when it came.
+#[derive(Clone)]
+struct Told(&'static str, Arc<Mutex<Vec<(Instant, WatchNews)>>>);
+
+impl Told {
+    fn new(whose: &'static str) -> Self {
+        Self(whose, Arc::default())
+    }
+
+    fn hear(&self, news: WatchNews) {
+        let said = match &news {
+            WatchNews::KeyUse(_) => "a stream opened".to_owned(),
+            WatchNews::Watched(page) => {
+                format!("a page, gap {}, {} events", page.gap, page.events.len())
+            }
+            WatchNews::Silent => "the host's silence".to_owned(),
+        };
+        eprintln!("qa: {}'s watch: {said}", self.0);
+        super::lock(&self.1).push((Instant::now(), news));
+    }
+
+    /// How long after `since` a stream first opened, if one did.
+    fn opened_since(&self, since: Instant) -> Option<Duration> {
+        super::lock(&self.1).iter().find_map(|(at, news)| {
+            (*at >= since && matches!(news, WatchNews::KeyUse(_))).then(|| *at - since)
+        })
+    }
+
+    /// Whether each page watched at `since` or later was a gap.
+    fn gaps_since(&self, since: Instant) -> Vec<bool> {
+        super::lock(&self.1)
+            .iter()
+            .filter(|(at, _)| *at >= since)
+            .filter_map(|(_, news)| match news {
+                WatchNews::Watched(page) => Some(page.gap),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the host's silence was heard at `since` or later.
+    fn silent_since(&self, since: Instant) -> bool {
+        super::lock(&self.1)
+            .iter()
+            .any(|(at, news)| *at >= since && matches!(news, WatchNews::Silent))
+    }
+
+    /// Whether a page watched at `since` or later told of a message.
+    fn posted_since(&self, since: Instant) -> bool {
+        super::lock(&self.1).iter().any(|(at, news)| {
+            *at >= since
+                && matches!(news, WatchNews::Watched(page)
+                    if page.events.iter().any(|event| format!("{event:?}").contains("Posted")))
+        })
+    }
+}
+
+/// Stops the watches when the scenario ends, also when it fails, so that
+/// the threads that run them end.
+struct Stops(Vec<WatchStop>);
+
+impl Drop for Stops {
+    fn drop(&mut self) {
+        for stop in &self.0 {
+            stop.stop();
+        }
+    }
+}
+
+/// The newest entry of the log `client` follows, once it read it again.
+fn head(client: &DeviceClient, kept: &Kept) -> LogHead {
+    until("the log reads", || client.follow(kept).ok());
+    let followed = client.followed(kept).unwrap();
+    let head = super::lock(&followed).log.head();
+    head
+}
+
+/// Sends a post while the host cannot be reached: the app keeps it unsent.
+fn post_unsent(client: &DeviceClient, kept: &Kept, conversation: &ResourceId, body: &str) {
+    let command = Command::Post {
+        conversation: conversation.clone(),
+        thread: None,
+        body: body.into(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: fresh_client_id().unwrap(),
+        signed: None,
+    };
+    match client.send_change(kept, command, None, None, now_ms()) {
+        Err(failed) if matches!(failed.error, ClientError::NotSent(_)) => {}
+        other => panic!("kept unsent while the host is down: {other:?}"),
+    }
+    assert_eq!(client.all_unsent(kept).unwrap().len(), 1, "one kept");
+}
+
+/// The number Ada's app computes for a join it answered whose random opened.
+fn adas_number(owner: &DeviceClient, organization: &OrgId, joiner: &PrincipalId) -> Option<String> {
+    let kept = current(owner, organization);
+    owner.follow(&kept).ok()?;
+    let waiting = join_record::pending(owner, &kept).ok()?;
+    let join = waiting
+        .into_iter()
+        .find(|join| join.request.statement.principal == *joiner)?;
+    let revealed = join.random?;
+    let host = host_fingerprint(&kept.joined().host.fingerprint).ok()?;
+    let code = join_record::answered_by(&kept, joiner, now_ms())?
+        .admitted(revealed)?
+        .code(revealed, &host, organization, &kept.joined().root_key)?;
+    Some(code.to_string())
+}
+
+/// What one restart must leave as it was: the log both apps follow, what
+/// each shows of plans, and Kai's join, waiting with its number.
+#[derive(Debug, PartialEq)]
+struct AsItWas {
+    heads: [LogHead; 2],
+    shown: [Vec<(String, String)>; 2],
+    kais_number: Option<String>,
+    adas_number_for_kai: Option<String>,
+}
+
+/// With Ada and Zoe mid-chat, a take-down done and Kai's join waiting, the
+/// host's backend stops (TERM, then KILL) and starts again on the same home,
+/// as the app starts it. Each time:
+/// 1. both apps reach Harbor again by themselves, and their watches come
+///    back on their own;
+/// 2. a post sent while the host was down is kept unsent, then sent once, and
+///    nothing is lost or shown twice;
+/// 3. each watch goes on from its cursor, with no gap;
+/// 4. the log, the take-down and, the last time, a freeze are as they were;
+/// 5. Kai's join still waits, with the same number on both sides.
+///
+/// How long each app took to reach the host again is printed (`qa:`).
+#[test]
+#[ignore = "needs a debug dure-control-plane, Hmux and a disposable root"]
+fn two_devices_go_on_through_host_restarts() {
+    let roots = Roots::checked();
+    let Chatting {
+        mut backend,
+        owner,
+        joiner,
+        organization,
+        plans,
+        zoe,
+    } = chatting(&roots);
+    let relay = tauri::async_runtime::block_on(hub().status())
+        .unwrap()
+        .relay
+        .endpoint
+        .expect("the hub's relay");
+
+    // Ada takes Zoe's message down.
+    let kept = current(&owner, &organization);
+    let (_, zoes_message) = shown_messages(&owner, &kept, &plans)
+        .into_iter()
+        .find(|(_, message)| message.body == "hello from Zoe")
+        .expect("Ada's app shows Zoe's message");
+    let target = Target {
+        author: zoes_message.author.clone(),
+        client_id: zoes_message.client_id.clone(),
+    };
+    owner
+        .take_down(
+            &kept,
+            &plans,
+            zoes_message.seq,
+            None,
+            &target,
+            &fresh_client_id().unwrap(),
+        )
+        .unwrap();
+
+    // Kai asks to join; Ada's app answers, Kai's reveals, and nobody admits.
+    let draft = InviteDraft {
+        role: RoleName::new(role::ORGANIZATION_MEMBER).unwrap(),
+        conversations: Vec::new(),
+        expires_at_ms: now_ms() + 60 * 60 * 1_000,
+    };
+    let kept = current(&owner, &organization);
+    let invited = owner
+        .with_sealed_state(&kept, |state| {
+            join_record::invite(&owner, &kept, state, "Ada", draft, now_ms())
+        })
+        .unwrap()
+        .unwrap();
+    let kai = device(&roots, "kai");
+    let kai_joins = JoinState::default();
+    let record = join::start(&kai, &join::Hub, &kai_joins, &invited.link, "Kai", now_ms()).unwrap();
+    let kai_join = record.id().to_owned();
+    let answers = Sent::default();
+    until("Ada's app answers Kai's join", || {
+        let kept = current(&owner, &organization);
+        owner.follow(&kept).ok()?;
+        let waiting = join_record::pending(&owner, &kept).ok()?;
+        let devices = owner.devices(&kept).ok()?;
+        owner
+            .with_sealed_state(&kept, |state| {
+                let now = now_ms();
+                join_record::answer_all(&owner, &kept, state.log, &devices, &waiting, &answers, now)
+            })
+            .ok()?
+            .ok()?;
+        (!waiting.is_empty()).then_some(())
+    });
+    let kai_principal = until("Kai's app holds the answer and revealed", || {
+        join::step(&kai, &kai_joins, &kai_join, now_ms()).ok()?;
+        let record = kai.organizations.find_joining(&kai_join).ok()?;
+        match &record.joining().stage {
+            Stage::Answered {
+                named,
+                revealed: true,
+                ..
+            } => Some(named.principal.clone()),
+            _ => None,
+        }
+    });
+
+    let as_it_is = |owner: &DeviceClient, joiner: &DeviceClient| {
+        let ada = current(owner, &organization);
+        let zoe = current(joiner, &organization);
+        AsItWas {
+            heads: [head(owner, &ada), head(joiner, &zoe)],
+            shown: [shown(owner, &ada, &plans), shown(joiner, &zoe, &plans)],
+            kais_number: kai
+                .organizations
+                .find_joining(&kai_join)
+                .unwrap()
+                .joining()
+                .code()
+                .map(|code| code.to_string()),
+            adas_number_for_kai: until("Ada's app computes Kai's number", || {
+                adas_number(owner, &organization, &kai_principal).map(Some)
+            }),
+        }
+    };
+
+    let (adas, zoes) = (Told::new("Ada"), Told::new("Zoe"));
+    let stops = [WatchStop::default(), WatchStop::default()];
+    std::thread::scope(|scope| {
+        let _stopping = Stops(stops.to_vec());
+        for (client, stop, told) in [(&owner, &stops[0], &adas), (&joiner, &stops[1], &zoes)] {
+            let kept = current(client, &organization);
+            scope.spawn(move || client.watch(&kept, stop, &mut |news| told.hear(news)));
+        }
+        let start = Instant::now();
+        until("both watches are on", || {
+            let on = |told: &Told| !told.gaps_since(start).is_empty();
+            (on(&adas) && on(&zoes)).then_some(())
+        });
+
+        let mut sent = 0;
+        for (signal, freezes) in [("TERM", false), ("KILL", false), ("KILL", true)] {
+            if freezes {
+                let freeze = json!({ "schemaVersion": 1, "organizationId": organization });
+                tauri::async_runtime::block_on(hub().team("phone_hub.team_freeze", freeze))
+                    .unwrap();
+            } else {
+                sent += 1;
+                let ada = current(&owner, &organization);
+                post(&owner, &ada, &plans, &format!("Ada before {signal} {sent}"));
+            }
+            until("both apps show what was sent", || {
+                let ada = current(&owner, &organization);
+                let zoe = current(&joiner, &organization);
+                (shown(&owner, &ada, &plans) == shown(&joiner, &zoe, &plans)).then_some(())
+            });
+            let before = as_it_is(&owner, &joiner);
+            let listed = tauri::async_runtime::block_on(hub().team_list()).unwrap();
+
+            let generation = backend.generation(&roots);
+            backend.stop(signal);
+            let unsent = format!("Zoe while down {signal} {sent}");
+            if !freezes {
+                post_unsent(&joiner, &zoe, &plans, &unsent);
+            }
+            // From here on, every time is counted from the restart.
+            let served = Instant::now();
+            backend = Backend::serve(&roots, Some(&generation));
+            let status = tauri::async_runtime::block_on(hub().status()).unwrap();
+            eprintln!(
+                "qa: after {signal}: the backend serves and hosts its hub in {:?}",
+                served.elapsed()
+            );
+            assert_eq!(
+                status.relay.endpoint.as_deref(),
+                Some(relay.as_str()),
+                "{signal}"
+            );
+
+            // 1: each watch comes back by itself.
+            let ada_back = until("Ada's watch is back", || adas.opened_since(served));
+            let zoe_back = until("Zoe's watch is back", || zoes.opened_since(served));
+            let queried = until("Zoe's app reads Harbor again", || {
+                joiner
+                    .conversations(&zoe, None, 50)
+                    .ok()
+                    .map(|_| served.elapsed())
+            });
+            eprintln!(
+                "qa: after {signal}: Ada's watch back in {ada_back:?}, Zoe's in {zoe_back:?}, \
+                 Zoe's first read in {queried:?}"
+            );
+
+            // 3: from its cursor: no page since is a gap.
+            let gapless = |told: &Told| !told.gaps_since(served).contains(&true);
+            assert!(gapless(&adas) && gapless(&zoes), "{signal}: no gap");
+            assert!(
+                !adas.silent_since(served) && !zoes.silent_since(served),
+                "{signal}"
+            );
+
+            // 4 and 5: as it was.
+            let after = as_it_is(&owner, &joiner);
+            if freezes {
+                assert_eq!(after, before, "{signal}: frozen, nothing moved");
+                let again = tauri::async_runtime::block_on(hub().team_list()).unwrap();
+                assert_eq!(again, listed, "{signal}: the host lists Harbor as it did");
+                let row = again
+                    .iter()
+                    .find(|row| row["organizationId"] == json!(organization));
+                let row = row.expect("Harbor is listed");
+                assert_eq!(row["state"], "frozen");
+                assert_eq!(row["freeze"], 1);
+                let refused = joiner.send_change(
+                    &zoe,
+                    Command::Post {
+                        conversation: plans.clone(),
+                        thread: None,
+                        body: "while frozen".into(),
+                        mentions: Vec::new(),
+                        attachments: Vec::new(),
+                        client_id: fresh_client_id().unwrap(),
+                        signed: None,
+                    },
+                    None,
+                    None,
+                    now_ms(),
+                );
+                // Refused by the host; the app keeps it to send once the
+                // organization is open again.
+                let refused = refused.expect_err("refused while frozen");
+                let document = match &refused.error {
+                    ClientError::NotSent(error) => match error.as_ref() {
+                        ClientError::Refused(document) => document,
+                        _ => panic!("refused while frozen: {refused:?}"),
+                    },
+                    ClientError::Refused(document) => document,
+                    _ => panic!("refused while frozen: {refused:?}"),
+                };
+                assert_eq!(document["refused"], "frozen", "{document}");
+                continue;
+            }
+            // 2: what Zoe's app kept goes once.
+            let again: Again = until("Zoe's app sends what it kept", || {
+                let again = joiner.send_all_again(&zoe).ok()?;
+                (again.answered == 1).then_some(again)
+            });
+            assert_eq!(again.refused + again.unsent, 0, "{again:?}");
+            assert!(joiner.all_unsent(&zoe).unwrap().is_empty());
+            assert_eq!(joiner.send_all_again(&zoe).unwrap(), Again::default());
+            until("Ada's watch tells of Zoe's post", || {
+                adas.posted_since(served).then_some(())
+            });
+            assert!(
+                gapless(&adas) && gapless(&zoes),
+                "{signal}: no gap, also with the post"
+            );
+            let mut expected = before;
+            for shown in &mut expected.shown {
+                shown.push(("Zoe".into(), unsent.clone()));
+            }
+            let after = until("both apps show Zoe's post once", || {
+                let after = as_it_is(&owner, &joiner);
+                (after.shown == expected.shown).then_some(after)
+            });
+            assert_eq!(after, expected, "{signal}");
+        }
+    });
 }

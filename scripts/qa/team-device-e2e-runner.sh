@@ -7,7 +7,12 @@
 #
 #   cargo build -p dure-control-plane            # from crates/dure-app
 #   cargo --config 'target.x86_64-unknown-linux-gnu.runner=["<repo>/scripts/qa/team-device-e2e-runner.sh"]' \
-#     test -p dure --lib -- team::e2e_tests --ignored --test-threads=1 --nocapture   # from src-tauri
+#     test -p dure --lib -- team::e2e_tests::<scenario> --exact --ignored --nocapture   # from src-tauri
+#
+# One scenario to an invocation: each needs a root of its own, and a second
+# one in the same root stops at once. The scenarios are
+# two_devices_create_invite_join_admit_and_chat_through_the_real_host and
+# two_devices_go_on_through_host_restarts.
 #
 # DURE_QA_CONTROL_PLANE defaults to the debug backend in CARGO_TARGET_DIR.
 # DURE_QA_HMUX and DURE_QA_HMUX_RUNTIME default to dist/qa-hmux/, where the

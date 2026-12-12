@@ -244,6 +244,8 @@ struct Hosting {
     team_faults: Arc<dure_phone_hub::team_gate::TeamFaults>,
     lock: HostLock,
     state: HomeState,
+    /// The identities Start over set aside in this home.
+    retired: Vec<String>,
     link: Arc<RelayLink>,
     /// The sidebar layout this hub keeps for its phones.
     kept: Arc<KeptLayout>,
@@ -263,6 +265,7 @@ impl Hosting {
     /// Read the home again, after something changed it.
     fn read(&mut self, home: &HubHome) {
         self.state = home.state(&self.lock);
+        self.retired = home.retired(&self.lock);
         self.screen.link.set_owner(self.owner_channel());
     }
 
@@ -634,6 +637,7 @@ impl PhoneHubService {
             team_faults: Arc::default(),
             lock,
             state: HomeState::Absent,
+            retired: Vec::new(),
             link: Arc::new(RelayLink::default()),
             screen,
             kept,
@@ -845,6 +849,9 @@ fn status(hosting: &Hosting) -> Value {
         "home": home,
         "detail": detail,
         "fingerprint": identity.map(|identity| identity.certificate.fingerprint()),
+        // What this home hosted before Start over: the app forgets at once
+        // only what this device founded at one of these.
+        "retiredFingerprints": hosting.retired,
         "serverId": identity.map(|identity| identity.server_id.clone()),
         "ownerChannel": hosting.owner_channel(),
         "screen": hosting.screen.status(),

@@ -33,12 +33,13 @@ use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, Webview, WindowEvent};
 
 use crate::full_window::FullWindows;
 
-use super::client::{ClientError, DeviceClient, Failed};
+use super::client::{ClientError, DeviceClient, Failed, Silence};
 use super::keystore::{Class, Keystore};
 use super::lock;
 use super::management::NotManaged;
 use super::membership::{revocation, Reading};
 use super::messages::{Shown, Target};
+use super::now_ms;
 use super::pending::{command_of, fresh_client_id, Unsent};
 use super::presence::{self, PresenceError, Request};
 use super::reading::{
@@ -123,6 +124,11 @@ const RESTART_FLOOR: Duration = Duration::from_secs(1);
 #[serde(rename_all = "camelCase")]
 pub struct TeamWorkspace {
     pub id: String,
+    /// The name the person saw when they created or joined it, as the
+    /// device's record keeps it, when a window may show it. A record kept
+    /// before names were has none: the host's hello names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Who this device's person is there.
     pub principal: String,
     /// How often the device's key was seen used somewhere else. `told`
@@ -141,10 +147,10 @@ pub struct TeamWorkspace {
 }
 
 impl TeamWorkspace {
-    fn of(kept: &Kept) -> Self {
-        let joined = kept.joined();
+    fn of(joined: &super::record::Joined) -> Self {
         Self {
             id: joined.organization.as_str().to_owned(),
+            name: Some(joined.name.clone()).filter(|name| check_called(name).is_ok()),
             principal: joined.principal.as_str().to_owned(),
             noticed: joined.progress.noticed,
             untold_uses: joined.progress.untold(),
@@ -1178,7 +1184,7 @@ async fn workspaces<R: Runtime>(
         Ok(listed
             .into_iter()
             .filter_map(Result::ok)
-            .map(|kept| TeamWorkspace::of(&kept))
+            .map(|kept| TeamWorkspace::of(kept.joined()))
             .collect())
     })
     .await
@@ -1581,6 +1587,162 @@ pub(crate) fn forget_founded<R: Runtime>(
         Some(_) => Err(TeamError::code(NOT_ALLOWED)),
         None => Ok(()),
     }
+}
+
+/// How long a host stays silent before this device may forget what it
+/// keeps of the workspace: a host briefly down invites no wipe.
+const FORGET_AFTER_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// How lately the host must have been silent too: a silence that began a
+/// week ago says nothing of now.
+const STILL_SILENT_MS: u64 = 60 * 60 * 1000;
+
+/// Why this device can't manage a workspace any more, which is why it may
+/// forget it here: Settings says it beside the offer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(
+    tag = "because",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum Stranded {
+    /// This device founded it at a hub identity this home had before Start
+    /// over set it aside.
+    HostedElsewhere,
+    /// Its host has not answered since `since_ms`, for `FORGET_AFTER_MS` or
+    /// longer, and was silent lately too.
+    Silent { since_ms: u64 },
+}
+
+/// This computer's hub as it says of itself: the identity it runs now, and
+/// those Start over set aside in its home. Nothing when it can't say.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HubIdentities {
+    pub current: Option<String>,
+    pub retired: Vec<String>,
+}
+
+/// Why this device may forget its record of `joined` on its own, if it may.
+/// Then it can't manage it any more, and the person must never be stuck
+/// with it.
+///
+/// One it founded goes by where: at once only at an identity this home
+/// hosted and Start over set aside (`hub.retired`), the proof that this
+/// computer hosted it; never on its own otherwise, silent or not. At this
+/// hub, Delete is the way out; one founded at another channel's hub, or on
+/// another device, is not this computer's to forget. One it joined, once
+/// its host has not answered for `FORGET_AFTER_MS` and was silent within
+/// `STILL_SILENT_MS`, at a call in this run.
+fn stranded(
+    joined: &super::record::Joined,
+    silence: Silence,
+    hub: &HubIdentities,
+    now: u64,
+) -> Option<Stranded> {
+    if joined.founded_here() {
+        let founded_at = &joined.host.fingerprint;
+        return (hub.current.as_ref() != Some(founded_at) && hub.retired.contains(founded_at))
+            .then_some(Stranded::HostedElsewhere);
+    }
+    let since_ms = silence.since_ms?;
+    let latest_ms = silence.latest_ms?;
+    (since_ms <= now
+        && now - since_ms >= FORGET_AFTER_MS
+        && now.saturating_sub(latest_ms) <= STILL_SILENT_MS)
+        .then_some(Stranded::Silent { since_ms })
+}
+
+/// An organization this device may forget on its own now, and why.
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct Forgettable {
+    pub organization: String,
+    #[serde(flatten)]
+    pub why: Stranded,
+}
+
+/// The organizations this device may forget on its own now (`stranded`), in
+/// id order.
+pub(crate) fn forgettable_here<R: Runtime>(
+    app: &AppHandle<R>,
+    hub: &HubIdentities,
+) -> Result<Vec<Forgettable>, TeamError> {
+    forgettable_in(&*app.state::<TeamState>().device()?, hub)
+}
+
+/// `forgettable_here` on `device`.
+fn forgettable_in(device: &Device, hub: &HubIdentities) -> Result<Vec<Forgettable>, TeamError> {
+    let listed = device
+        .organizations
+        .list()
+        .map_err(|_| TeamError::code(UNAVAILABLE))?;
+    let now = now_ms();
+    let mut forgettable: Vec<Forgettable> = listed
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter_map(|kept| {
+            let why = stranded(kept.joined(), device.client.silence(&kept), hub, now)?;
+            Some(Forgettable {
+                organization: kept.joined().organization.as_str().to_owned(),
+                why,
+            })
+        })
+        .collect();
+    forgettable.sort_by(|a, b| a.organization.cmp(&b.organization));
+    Ok(forgettable)
+}
+
+/// Forgets this device's record of `organization`, its keys and what this
+/// app held of it, when it may (`stranded`) and the person confirmed it
+/// where no page can answer: the system's prompt, or a native dialog that
+/// says the workspace may still exist for the others in it. Nothing is
+/// sent anywhere. Blocks while they are asked: call it off the runtime.
+pub(crate) fn forget_stranded<R: Runtime>(
+    app: &AppHandle<R>,
+    organization: &OrgId,
+    hub: &HubIdentities,
+) -> Result<(), TeamError> {
+    let state = app.state::<TeamState>();
+    let _flight = state.take_off(organization)?;
+    let device = state.device()?;
+    let kept = device.kept(organization.as_str())?;
+    forget_kept(&device, &kept, hub, |class, request| {
+        presence::confirm(class, request, &*device.client.native)
+    })
+}
+
+/// `forget_stranded` for `kept`, with `approve` asking the person.
+fn forget_kept(
+    device: &Device,
+    kept: &Kept,
+    hub: &HubIdentities,
+    approve: impl FnOnce(Class, &Request<'_>) -> Result<(), PresenceError>,
+) -> Result<(), TeamError> {
+    let may = || stranded(kept.joined(), device.client.silence(kept), hub, now_ms()).is_some();
+    // A host silent for long enough is asked once more first: one that
+    // answers now has its silence dropped, and nothing is forgotten; one
+    // still silent is so lately.
+    let since = device.client.silence(kept).since_ms;
+    if !kept.joined().founded_here()
+        && since.is_some_and(|since| now_ms().saturating_sub(since) >= FORGET_AFTER_MS)
+    {
+        device.client.try_host(kept);
+    }
+    if !may() {
+        return Err(TeamError::code(NOT_ALLOWED));
+    }
+    let joined = kept.joined();
+    let class = Class::named(&joined.keystore_class).ok_or(TeamError::code(UNAVAILABLE))?;
+    let request = Request {
+        organization: &joined.organization,
+        workspace: &joined.name,
+        action: presence::Action::Forget,
+    };
+    approve(class, &request).map_err(not_confirmed)?;
+    // The host may have answered while the person was asked.
+    if !may() {
+        return Err(TeamError::code(NOT_ALLOWED));
+    }
+    device.client.forget(kept).map_err(TeamError::from)
 }
 
 /// A hosting request this computer's hub did not do, by why.
@@ -2285,15 +2447,6 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         | Command::Unsupported => false,
     };
     persons.then(|| command.requires())
-}
-
-/// The time now, as the person's clock says it.
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| {
-            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-        })
 }
 
 /// The generation of the page a window has now, from the app's one page
