@@ -328,6 +328,11 @@ pub struct AgentRuntimeStateProjection {
     /// the session as busy; agent prompt admission treats it as ready.
     #[serde(default, skip_serializing_if = "is_false")]
     pub background_work: bool,
+    /// Beside `background_work`: nothing runs, and only prompts the provider
+    /// scheduled to run later are pending, as it reported when its turn
+    /// ended. Omitted while false, and by older Hosts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub scheduled_only: bool,
     /// What the pending approval asks, when its provider adapter reported
     /// it. Only beside `approval_required`, and kept for exactly that
     /// approval: a new request is a new `attention_id`. Additive and
@@ -518,6 +523,24 @@ impl AgentRuntimeStateProjection {
             && self.attention == AgentRuntimeAttention::None
             && self.attention_id.is_none()
             && !self.background_work
+            && matches!(
+                self.source,
+                AgentRuntimeStateSource::ProviderEvent
+                    | AgentRuntimeStateSource::OrchestrationEvent
+            )
+    }
+
+    /// The provider's turn ended, and only prompts it scheduled to run later
+    /// keep the session busy: nothing runs and no attention is open. Never
+    /// idle; it admits only a fenced stop whose caller accepts ending the
+    /// provider that holds them.
+    #[must_use]
+    pub fn is_settled_with_scheduled_work(&self) -> bool {
+        self.lifecycle == AgentRuntimeLifecycle::Running
+            && self.background_work
+            && self.scheduled_only
+            && self.attention == AgentRuntimeAttention::None
+            && self.attention_id.is_none()
             && matches!(
                 self.source,
                 AgentRuntimeStateSource::ProviderEvent
@@ -992,6 +1015,12 @@ pub struct ManagedProviderStopQuiescenceFence {
     pub runtime_revision: u64,
     #[serde(with = "super::json_u64")]
     pub observed_through_output_seq: u64,
+    /// The caller observed a turn that ended with only scheduled prompts
+    /// pending and accepts ending the provider that holds them
+    /// (`managed_provider_scheduled_work_stop_v1`). Older Hosts ignore it and
+    /// refuse such a stop, as without it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ends_scheduled_work: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1098,6 +1127,11 @@ pub struct AgentStateReport {
     /// Capability-gated: older Hosts receive the plain `working` report.
     #[serde(default, skip_serializing_if = "is_false")]
     pub background_work: bool,
+    /// Beside `waiting` background work: the provider itself says that
+    /// nothing runs and only prompts it scheduled to run later are pending.
+    /// Hosts that predate it ignore it and keep plain background work.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub scheduled_only: bool,
     /// The provider is stopped at this prompt, at its start or when its
     /// sign-in expired mid-conversation, as its adapter read from provider
     /// state. Only beside `waiting` with `input_required`. Capability-gated:

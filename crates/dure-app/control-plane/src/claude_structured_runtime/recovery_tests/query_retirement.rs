@@ -268,6 +268,7 @@ async fn exercise_restart(finish_before_restart: bool, legacy: bool) {
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 5,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();

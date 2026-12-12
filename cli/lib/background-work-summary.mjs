@@ -52,8 +52,16 @@ export function normalizeBackgroundWork(value) {
   }
   if (items.length === 0 && scheduled.length === 0) return undefined;
   const total = Object.values(counts).reduce((sum, value) => sum + value, 0);
-  return { items, counts, truncated: total > items.length, ...(scheduled.length ? { scheduled } : {}) };
+  return { items, counts, truncated: total > items.length, ...(scheduled.length ? { scheduled,
+    ...(typeof value.scheduledOnly === "boolean" ? { scheduledOnly: value.scheduledOnly } : {}) } : {}) };
 }
+
+/** Lines for a switch whose new session could not be told what the previous
+ * one had scheduled: its first prompt says so, and a Chat session or one that
+ * had to be restarted takes none. Empty when nothing was scheduled. */
+export const scheduledUntold = (receipt) => receipt?.scheduledBeforeRestart
+  ? ["It had work scheduled for later, and the new session was not told: " +
+    "ask it to check CronList and to set any ScheduleWakeup again."] : [];
 
 /** Text lines for a normalized summary. */
 export function formatBackgroundWork(work) {

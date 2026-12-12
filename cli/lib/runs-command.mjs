@@ -117,9 +117,11 @@ Chat/Terminal mode for Claude and Codex, on local and SSH backends, without an a
 A closed, stopped Agent restarts with the selected account and its retained conversation.
 The preview's source is running or stopped. A running Agent's provider process
 restarts: background work it started (shells, subagents or workflows) ends with it
-and is not resumed, so let that work finish before you apply. Naming the account ID
-and sign-in a running Agent already uses is unchanged: nothing restarts; resume a
-stopped provider with resume --confirm-restart.
+and is not resumed, so let that work finish before you apply. Cron jobs and
+wakeups it scheduled do not hold a Terminal switch: the resumed conversation is
+told the jobs' ids and schedules, and to create again only what is missing.
+Naming the account ID and sign-in a running Agent already uses is unchanged:
+nothing restarts; resume a stopped provider with resume --confirm-restart.
 If a local Terminal provider exits as it starts on the new account, --confirm-restart
 restarts that conversation once through the same recovery as resume --confirm-restart.
 If the provider does not start on the new account and the switch reports

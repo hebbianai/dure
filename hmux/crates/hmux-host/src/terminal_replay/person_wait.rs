@@ -76,6 +76,7 @@ fn present(
         attention: AgentRuntimeAttention::InputRequired,
         attention_id: Some(attention_id),
         background_work: false,
+        scheduled_only: false,
         input_reason: Some(reason),
         ..observed.clone()
     }
@@ -159,6 +160,7 @@ mod tests {
             turn_completed_count: 1,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             approval_request: None,
             held_prompts: None,
             turn_failure: None,
@@ -226,6 +228,7 @@ mod tests {
     fn a_raised_wait_is_a_person_wait_that_keeps_its_identity() {
         let working = AgentRuntimeStateProjection {
             background_work: true,
+            scheduled_only: false,
             ..observed(AgentRuntimeActivity::Working, AgentRuntimeAttention::None)
         };
         assert_eq!(present(&working, None, None), working);

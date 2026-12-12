@@ -60,6 +60,9 @@ pub struct AgentStateReport {
     /// `agent_state_report_background_work_v1` receive the plain working
     /// report instead, see [`AgentStateReport::without_background_work`].
     pub background_work: bool,
+    /// Beside `waiting` background work: the provider itself says that
+    /// nothing runs and only prompts it scheduled to run later are pending.
+    pub scheduled_only: bool,
     /// The provider is stopped at this first-run prompt before any
     /// conversation, as the adapter read from provider state. Only beside
     /// `waiting` with `input_required`. Hosts without
@@ -101,6 +104,7 @@ impl AgentStateReport {
             conversation_identity: Some(identity),
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             approval_request: None,
             turn_failure: None,
@@ -115,6 +119,7 @@ impl AgentStateReport {
     pub fn without_background_work(mut self) -> Self {
         if self.background_work {
             self.background_work = false;
+            self.scheduled_only = false;
             self.activity = AgentRuntimeActivity::Working;
             self.working_ttl_ms
                 .get_or_insert(hmux_session_protocol::AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
@@ -673,6 +678,7 @@ impl LocalSession {
                     }
                 }),
                 background_work: report.background_work,
+                scheduled_only: report.scheduled_only,
                 startup_gate: report.startup_gate,
                 resolved_startup_gate: report.resolved_startup_gate,
                 approval_request: report.approval_request,
@@ -843,6 +849,7 @@ mod tests {
                 conversation_identity: None,
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
@@ -873,19 +880,21 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: true,
+            scheduled_only: true,
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
         };
         let older = ended.clone().without_background_work();
         assert_eq!(older.activity, AgentRuntimeActivity::Working);
-        assert!(!older.background_work);
+        assert!(!older.background_work && !older.scheduled_only);
         assert_eq!(
             older.working_ttl_ms,
             Some(hmux_session_protocol::AGENT_STATE_REPORT_MAX_WORKING_TTL_MS)
         );
         let plain = AgentStateReport {
             background_work: false,
+            scheduled_only: false,
             ..ended
         };
         assert_eq!(plain.clone().without_background_work(), plain);
@@ -913,6 +922,7 @@ mod tests {
                     output_sequence: 0,
                 }),
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
@@ -946,6 +956,7 @@ mod tests {
                 conversation_identity: None,
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
@@ -981,6 +992,7 @@ mod tests {
                 conversation_identity: None,
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
@@ -1023,6 +1035,7 @@ mod tests {
                 }),
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
@@ -1073,6 +1086,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             turn_failure: Some(AgentTurnFailure::RateLimit),
             resolved_startup_gate: None,
@@ -1208,6 +1222,7 @@ mod tests {
                 }),
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,

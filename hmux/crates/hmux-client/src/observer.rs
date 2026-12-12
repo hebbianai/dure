@@ -170,6 +170,10 @@ pub struct AgentRuntimeStateDescriptor {
     /// prompt accepts input. Omitted while false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background_work: bool,
+    /// Beside `background_work`: nothing runs, and only prompts the provider
+    /// scheduled to run later are pending. Omitted while false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scheduled_only: bool,
     /// What the pending approval asks, when its provider reported it. Only
     /// beside `approval_required`; a new request has a new `attention_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -716,6 +720,7 @@ pub fn project_agent_runtime_state(
         progress: projection.progress,
         program_status: projection.program_status,
         background_work: projection.background_work,
+        scheduled_only: projection.scheduled_only,
         approval_request: projection.approval_request,
         held_prompts: projection.held_prompts,
         turn_failure: projection.turn_failure,
@@ -1297,6 +1302,7 @@ mod tests {
             turn_completed_count: 1,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
@@ -1355,6 +1361,7 @@ mod tests {
             turn_completed_count: 0,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,

@@ -343,6 +343,7 @@ async fn exact_recovery_queued_behind_a_credential_switch_has_zero_provider_effe
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 20,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -831,6 +832,7 @@ async fn stop_terminal_for_chat(
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 20,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();

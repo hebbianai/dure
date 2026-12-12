@@ -408,7 +408,8 @@ impl SessionHost {
             current.terminal_epoch == expected.terminal_epoch
                 && current.revision == expected.runtime_revision
                 && replay.current_output_seq() == expected.observed_through_output_seq
-                && replay.is_stop_boundary()
+                && (replay.is_stop_boundary()
+                    || (expected.ends_scheduled_work && replay.is_scheduled_work_stop_boundary()))
         }))
     }
 
@@ -1288,6 +1289,7 @@ mod tests {
             working_ttl_ms: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,

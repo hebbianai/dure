@@ -551,6 +551,7 @@ fn escape_then_provider_idle_preserves_only_a_real_draft() {
                 terminal_epoch: idle.terminal_epoch,
                 runtime_revision: idle.revision,
                 observed_through_output_seq: idle.observed_through_output_seq,
+                ends_scheduled_work: false,
             };
             assert_eq!(
                 host.matches_agent_runtime_quiescence(&fence(), &stop_fence)
@@ -1329,6 +1330,7 @@ fn waiting_report(
         working_ttl_ms: None,
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
         resolved_startup_gate: None,
         approval_request: None,

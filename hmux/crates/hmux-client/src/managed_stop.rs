@@ -470,6 +470,7 @@ impl LocalSession {
                         terminal_epoch: expected.terminal_epoch().to_string(),
                         runtime_revision: expected.runtime_revision(),
                         observed_through_output_seq: expected.observed_through_output_seq(),
+                        ends_scheduled_work: expected.ends_scheduled_work(),
                     }
                 }),
                 expected_conversation: conversation_authority

@@ -345,6 +345,7 @@ mod tests {
             }),
             workspace_move: None,
             requested_at_ms: 11,
+            pending_scheduled_prompts: None,
         })
         .unwrap();
         let stopped = advance_agent_runtime_transition_v1(

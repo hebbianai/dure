@@ -18,10 +18,20 @@ const REASONS = {
 
 const BACKGROUND_REASONS = new Set(["agent_working", "agent_background_work"]);
 
-// A recurring cron job never finishes, so waiting does not help.
-const SCHEDULED_GUIDANCE = "A scheduled cron job keeps the session busy until its last run, " +
-  "and the restart would drop it: to continue now, delete it inside the session " +
-  "(Claude Code's CronDelete takes the id listed below).";
+// Cron jobs alone do not hold a Terminal account switch, so nobody should
+// delete them while something else runs.
+const SCHEDULED_BESIDE_RUNNING = "Leave the cron jobs listed below until the running work ends: " +
+  "they may not hold this back on their own.";
+// They do hold a Chat session, a move to another project and a session whose
+// Host predates that, and a recurring one never ends.
+const SCHEDULED_GUIDANCE = "A scheduled cron job keeps this session from restarting: to continue now, " +
+  "delete it inside the session (Claude Code's CronDelete takes the id listed below) " +
+  "and create it again afterwards.";
+
+/** Whether the cron jobs are what holds the session. A session Host that knows
+ * says so; for the others, and for Chat, the provider's records decide. */
+const onlyScheduled = (reasonCode, work) =>
+  work.scheduledOnly ?? (reasonCode === "agent_background_work" && !work.items.length);
 
 /** An error code for text output, with its typed reason when one was sent. */
 export function refusalLabel(error) {
@@ -52,6 +62,7 @@ function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgro
       BACKGROUND_REASONS.has(reasonCode) ? [
       "In Claude Code, exiting stops its background tasks, and \"Move to background and exit\" keeps the conversation running without a pane on the current account.",
     ] : []),
-    ...(backgroundWork?.scheduled?.length ? [SCHEDULED_GUIDANCE] : []),
+    ...(backgroundWork?.scheduled?.length
+      ? [onlyScheduled(reasonCode, backgroundWork) ? SCHEDULED_GUIDANCE : SCHEDULED_BESIDE_RUNNING] : []),
   ].join(" "), ...(backgroundWork ? formatBackgroundWork(backgroundWork) : [])].join("\n");
 }
