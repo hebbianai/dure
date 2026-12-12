@@ -727,11 +727,13 @@ describe("public CI workflow wiring", () => {
     expect(job.name).toBe("macOS checks run in the merge queue");
     expect(job.if).toBe("${{ needs.plan.outputs.macos_in_queue == 'true' }}");
     expect(job["runs-on"]).toBe("ubuntu-24.04");
+    const stepSummary = join(repositoryFixture().cwd, "summary.md");
     const run = spawnSync("bash", ["-euo", "pipefail", "-c", job.steps[0].run], {
-      env: { ...process.env, GITHUB_STEP_SUMMARY: "/dev/stdout" },
+      env: { ...process.env, GITHUB_STEP_SUMMARY: stepSummary },
       encoding: "utf8",
     });
-    expect(run.stdout).toContain(`\`${MACOS_LABEL}\``);
+    expect(run.status, run.stderr).toBe(0);
+    expect(readFileSync(stepSummary, "utf8")).toContain(`\`${MACOS_LABEL}\``);
   });
 
   // The desktop gate stages the product Hmux runtime sidecar, which links the
