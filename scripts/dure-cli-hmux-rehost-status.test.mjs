@@ -3,6 +3,7 @@ import {
   chmodSync,
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -33,11 +34,13 @@ function fixture(response = resolved, operationOnly = false) {
   roots.push(root);
   const binary = join(root, "hmux");
   const calls = join(root, "calls.jsonl");
+  const discoveryRoots = join(root, "discovery-roots.jsonl");
   writeFileSync(
     binary,
     `#!${process.execPath}
 const { appendFileSync } = require('node:fs');
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+appendFileSync(${JSON.stringify(discoveryRoots)}, JSON.stringify(process.env.HMUX_DISCOVERY_ROOT ?? null) + '\\n');
 process.stdout.write(${JSON.stringify(JSON.stringify(response))});
 `,
   );
@@ -80,7 +83,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(response))});
       child.on("error", reject);
       child.on("close", (code) => resolve({ code, stdout, stderr }));
     });
-  return { run, calls };
+  return { run, calls, discoveryRoots, root };
 }
 
 it("observes the original source by operation ID alone after discarded output", async () => {
@@ -91,6 +94,16 @@ it("observes the original source by operation ID alone after discarded output", 
   expect(JSON.parse(result.stdout)).toEqual(resolved);
   const expected = ["managed-rehost-resolve", "--operation-id", "operation-1", "--json"];
   expect(readFileSync(calls, "utf8").trim().split("\n").map(JSON.parse)).toEqual([expected, expected]);
+});
+
+it("looks where the caller's sessions are, and leaves nothing behind", async () => {
+  const { run, discoveryRoots, root } = fixture();
+  const before = readdirSync(root).sort();
+  const result = await run();
+  expect(result.code, result.stderr).toBe(0);
+  expect(JSON.parse(readFileSync(discoveryRoots, "utf8"))).toBe(join(root, "discovery"));
+  // Only the two files the stand-in for `hmux` writes.
+  expect(readdirSync(root).sort()).toEqual([...before, "calls.jsonl", "discovery-roots.jsonl"].sort());
 });
 
 it("observes the same exact rehost after lost output without an app descriptor or registry", async () => {
