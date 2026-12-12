@@ -135,6 +135,101 @@ fn codex_identity_is_checked_before_reading_the_tail() {
     assert!(reader.bytes <= 4096);
 }
 
+/// Reads `bytes` up to `size` as a poll that had read up to `kept` before.
+fn read_grown(
+    reader: &mut CountedReader,
+    size: u64,
+    kept: &CachedActivity,
+    provider: &str,
+) -> Option<Metadata> {
+    reader.bytes = 0;
+    read_appended(reader, size, kept, provider)
+}
+
+fn kept_at(reader: &mut CountedReader, size: u64, provider: &str) -> CachedActivity {
+    CachedActivity {
+        stamp: FileStamp::default(),
+        metadata: read_activity(reader, size, provider, "thread").unwrap(),
+        read_to: ReadEnd::of(reader, size),
+    }
+}
+
+#[test]
+fn a_transcript_that_grew_is_read_from_where_the_last_read_ended() {
+    for provider in ["codex", "claude"] {
+        let mut bytes = b"{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread\"}}\n".to_vec();
+        bytes.extend(prompt(provider, "the only request").as_bytes());
+        // Hours of tool output follow the request.
+        bytes.resize(6 * 1024 * 1024, b'x');
+        bytes.push(b'\n');
+        let before = bytes.len() as u64;
+        bytes.extend(b"{\"type\":\"tool\"}\n");
+        let quiet = bytes.len() as u64;
+        bytes.extend(prompt(provider, "a second one").as_bytes());
+        let asked = bytes.len() as u64;
+        let mut reader = CountedReader::new(bytes);
+        let kept = kept_at(&mut reader, before, provider);
+
+        let grown = read_grown(&mut reader, quiet, &kept, provider).unwrap();
+        assert_eq!(grown, kept.metadata, "tool output is no activity");
+        assert!(reader.bytes < 1024, "read {} bytes", reader.bytes);
+
+        let grown = read_grown(&mut reader, asked, &kept, provider).unwrap();
+        assert_eq!(
+            grown.recent_prompts,
+            vec!["the only request", "a second one"]
+        );
+        assert_eq!(
+            Some(grown),
+            read_activity(&mut reader, asked, provider, "thread")
+        );
+    }
+}
+
+#[test]
+fn reading_on_gives_what_reading_everything_gives() {
+    let mut bytes = Vec::new();
+    let mut ends = Vec::new();
+    for index in 0..24 {
+        if index % 3 == 0 {
+            bytes.extend(b"{\"type\":\"system\"}\n{broken\n\n");
+        } else {
+            bytes.extend(prompt("claude", &format!("prompt {index}")).as_bytes());
+        }
+        ends.push(bytes.len() as u64);
+    }
+    let mut reader = CountedReader::new(bytes);
+    for (index, from) in ends.iter().enumerate() {
+        let kept = kept_at(&mut reader, *from, "claude");
+        for to in &ends[index + 1..] {
+            assert_eq!(
+                read_grown(&mut reader, *to, &kept, "claude"),
+                read_activity(&mut reader, *to, "claude", "thread"),
+                "from {from} to {to}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_transcript_that_did_not_simply_grow_is_read_anew() {
+    let first = prompt("claude", "first").into_bytes();
+    let mut reader = CountedReader::new(first.clone());
+    let size = first.len() as u64;
+    let kept = kept_at(&mut reader, size, "claude");
+
+    // Another file took its place.
+    let mut other = prompt("claude", "other").into_bytes();
+    other.extend(prompt("claude", "another").as_bytes());
+    let longer = other.len() as u64;
+    assert!(read_grown(&mut CountedReader::new(other), longer, &kept, "claude").is_none());
+    // Nothing was appended, whatever the modified time says.
+    assert!(read_grown(&mut reader, size, &kept, "claude").is_none());
+    // The last line was still being written, so it is read again as a whole.
+    let mut partial = CountedReader::new(first[..first.len() - 4].to_vec());
+    assert!(ReadEnd::of(&mut partial, size - 4).is_none());
+}
+
 #[test]
 fn appended_partial_records_and_rewrites_refresh_the_cached_result() {
     let directory = tempfile::tempdir().unwrap();

@@ -424,11 +424,9 @@ fn repository_metadata(root: &Path) -> Option<(PathBuf, Option<String>)> {
     Some((common_dir, remote_identity))
 }
 
-fn local_location(cwd: &str) -> Option<LocalLocation> {
-    let original = Path::new(cwd.trim());
-    if !original.is_absolute() {
-        return None;
-    }
+/// Where an absolute working directory stands on this computer now.
+fn local_location(cwd: &str) -> LocalLocation {
+    let original = Path::new(cwd);
     let working_directory_available = original.is_dir();
 
     let mut nearest_existing = original.to_path_buf();
@@ -445,13 +443,13 @@ fn local_location(cwd: &str) -> Option<LocalLocation> {
                     .unwrap_or_else(|_| original.to_path_buf())
                     .to_string_lossy()
                     .into_owned();
-                return Some((
+                return (
                     canonical_cwd,
                     Some(ancestor.to_string_lossy().into_owned()),
                     Some(common_dir.to_string_lossy().into_owned()),
                     remote_identity,
                     working_directory_available,
-                ));
+                );
             }
             if !ancestor.pop() {
                 break;
@@ -460,15 +458,39 @@ fn local_location(cwd: &str) -> Option<LocalLocation> {
     }
 
     let cwd = fs::canonicalize(original).unwrap_or_else(|_| original.to_path_buf());
-    Some((
+    (
         cwd.to_string_lossy().into_owned(),
         None,
         None,
         None,
         working_directory_available,
-    ))
+    )
 }
 
+/// Puts each local record where its working directory is now. Every answer
+/// walks the disk up to the directory's repository and many conversations
+/// share one, so a scan asks once per directory, and only for what it lists.
+fn place_local_records(records: &mut [ProviderConversationRecord]) {
+    let mut locations = HashMap::new();
+    for record in records
+        .iter_mut()
+        .filter(|record| record.execution_location == ExecutionLocation::Local)
+    {
+        let location: &LocalLocation = locations
+            .entry(record.cwd.clone())
+            .or_insert_with(|| local_location(&record.cwd));
+        (
+            record.cwd,
+            record.repository_root,
+            record.repository_common_dir,
+            record.repository_remote_identity,
+            record.working_directory_available,
+        ) = location.clone();
+    }
+}
+
+/// A conversation on this computer. Its place on the disk is still to be
+/// looked up: `finalize` does that for the records it keeps.
 fn record(
     provider: &str,
     id: &str,
@@ -478,14 +500,8 @@ fn record(
     mtime: u64,
     logical_identity: Option<String>,
 ) -> Option<Candidate> {
-    let (
-        cwd,
-        repository_root,
-        repository_common_dir,
-        repository_remote_identity,
-        working_directory_available,
-    ) = local_location(cwd)?;
-    if !safe_id(id) {
+    let cwd = cwd.trim();
+    if !Path::new(cwd).is_absolute() || !safe_id(id) {
         return None;
     }
     let title = title
@@ -501,12 +517,12 @@ fn record(
             mtime,
             resume_capability: ResumeCapability::Exact,
             interaction_kind: None,
-            working_directory_available,
+            working_directory_available: false,
             execution_location: execution_location(None),
             host_id: None,
-            repository_root,
-            repository_common_dir,
-            repository_remote_identity,
+            repository_root: None,
+            repository_common_dir: None,
+            repository_remote_identity: None,
             branch: None,
             model: None,
             effort: None,
@@ -2575,7 +2591,7 @@ fn finalize(mut candidates: Vec<Candidate>) -> Vec<ProviderConversationRecord> {
     });
     let mut seen_exact = HashSet::new();
     let mut seen_logical = HashSet::new();
-    candidates
+    let mut records = candidates
         .into_iter()
         .filter(|candidate| {
             let source = match candidate.record.execution_location {
@@ -2599,7 +2615,9 @@ fn finalize(mut candidates: Vec<Candidate>) -> Vec<ProviderConversationRecord> {
         })
         .map(|candidate| candidate.record)
         .take(MAX_DISCOVERED_SESSIONS)
-        .collect()
+        .collect::<Vec<_>>();
+    place_local_records(&mut records);
+    records
 }
 
 async fn discover(roots: &DiscoveryRoots) -> Vec<ProviderConversationRecord> {
@@ -4187,8 +4205,10 @@ mod tests {
         )
         .unwrap();
 
-        assert!(!candidate.record.working_directory_available);
-        assert_eq!(candidate.record.cwd, missing.to_string_lossy());
+        let placed = finalize(vec![candidate]).remove(0);
+
+        assert!(!placed.working_directory_available);
+        assert_eq!(placed.cwd, missing.to_string_lossy());
     }
 
     #[test]
@@ -4448,7 +4468,7 @@ mod tests {
             repository_common_dir,
             repository_remote_identity,
             working_directory_available,
-        ) = local_location(&nested_child.to_string_lossy()).unwrap();
+        ) = local_location(&nested_child.to_string_lossy());
         assert!(working_directory_available);
         assert_eq!(cwd, fs::canonicalize(&nested_child).unwrap().to_string_lossy());
         assert_eq!(
@@ -4473,7 +4493,7 @@ mod tests {
             repository_common_dir,
             repository_remote_identity,
             working_directory_available,
-        ) = local_location(&alias_child.to_string_lossy()).unwrap();
+        ) = local_location(&alias_child.to_string_lossy());
         assert!(working_directory_available);
         assert_eq!(cwd, fs::canonicalize(&nested_child).unwrap().to_string_lossy());
         assert_eq!(
@@ -4497,7 +4517,7 @@ mod tests {
         )
         .unwrap();
         let (_, _, separate_common_dir, separate_remote_identity, _) =
-            local_location(&separate_clone.to_string_lossy()).unwrap();
+            local_location(&separate_clone.to_string_lossy());
         assert_ne!(separate_common_dir, repository_common_dir);
         assert_eq!(separate_remote_identity, repository_remote_identity);
 
@@ -4509,7 +4529,7 @@ mod tests {
             repository_common_dir,
             repository_remote_identity,
             working_directory_available,
-        ) = local_location(&standalone.to_string_lossy()).unwrap();
+        ) = local_location(&standalone.to_string_lossy());
         assert!(working_directory_available);
         assert_eq!(cwd, fs::canonicalize(&standalone).unwrap().to_string_lossy());
         assert_eq!(repository_root, None);

@@ -22,6 +22,10 @@ const WINDOW_BYTES: u64 = 1024 * 1024;
 const PROMPT_WINDOW_BYTES: u64 = 8 * 1024 * 1024;
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_CACHED_FILES: usize = 512;
+const MAX_RECENT_PROMPTS: usize = 8;
+/// How much of what was read last has to stand unchanged before a file that
+/// grew counts as appended to.
+const READ_END_BYTES: u64 = 256;
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -31,9 +35,39 @@ pub(crate) struct Metadata {
     recent_prompts: Vec<String>,
 }
 
+#[derive(Clone)]
 struct CachedActivity {
     stamp: FileStamp,
     metadata: Metadata,
+    read_to: Option<ReadEnd>,
+}
+
+/// The line boundary a read ended on. Providers only append to a transcript,
+/// so the next read takes what follows, if this still stands there.
+#[derive(Clone)]
+struct ReadEnd {
+    at: u64,
+    bytes: Vec<u8>,
+}
+
+impl ReadEnd {
+    /// `None` while the provider is still writing the last line.
+    fn of(file: &mut (impl Read + Seek), size: u64) -> Option<Self> {
+        let bytes = Self::bytes(file, size)?;
+        (bytes.last() == Some(&b'\n')).then_some(Self { at: size, bytes })
+    }
+
+    fn stands_in(&self, file: &mut (impl Read + Seek)) -> bool {
+        Self::bytes(file, self.at).is_some_and(|bytes| bytes == self.bytes)
+    }
+
+    fn bytes(file: &mut (impl Read + Seek), end: u64) -> Option<Vec<u8>> {
+        let start = end.saturating_sub(READ_END_BYTES);
+        let mut bytes = vec![0; (end - start) as usize];
+        file.seek(SeekFrom::Start(start)).ok()?;
+        file.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    }
 }
 
 type CacheKey = (String, String, PathBuf);
@@ -107,7 +141,7 @@ fn observe_line(metadata: &mut Metadata, provider: &str, line: &[u8]) -> bool {
             .recent_prompts
             .push(prompt.chars().take(4096).collect());
     }
-    metadata.recent_prompts.len() == 8
+    metadata.recent_prompts.len() == MAX_RECENT_PROMPTS
 }
 
 fn read_activity(
@@ -131,6 +165,46 @@ fn read_activity(
     }
 
     let floor = size.saturating_sub(PROMPT_WINDOW_BYTES);
+    read_lines(file, floor, size, floor == 0, provider)
+}
+
+/// What `kept` says with the lines appended since. `None` when the file did
+/// not simply grow, or grew past the window: it then has to be read anew.
+fn read_appended(
+    file: &mut (impl Read + Seek),
+    size: u64,
+    kept: &CachedActivity,
+    provider: &str,
+) -> Option<Metadata> {
+    let read_to = kept.read_to.as_ref()?;
+    if size <= read_to.at
+        || size - read_to.at > PROMPT_WINDOW_BYTES
+        || !read_to.stands_in(file)
+    {
+        return None;
+    }
+    let appended = read_lines(file, read_to.at, size, true, provider)?;
+    let mut recent_prompts = kept.metadata.recent_prompts.clone();
+    recent_prompts.extend(appended.recent_prompts);
+    recent_prompts.drain(..recent_prompts.len().saturating_sub(MAX_RECENT_PROMPTS));
+    Some(Metadata {
+        title: None,
+        activity_at: appended
+            .activity_at
+            .or_else(|| kept.metadata.activity_at.clone()),
+        recent_prompts,
+    })
+}
+
+/// Reads the lines between `floor` and `size`. Unless `floor` is where a line
+/// begins, the first line is cut and left out.
+fn read_lines(
+    file: &mut (impl Read + Seek),
+    floor: u64,
+    size: u64,
+    floor_begins_line: bool,
+    provider: &str,
+) -> Option<Metadata> {
     let mut end = size;
     let mut chunk = vec![0; READ_CHUNK_BYTES];
     let mut partial: Vec<Vec<u8>> = Vec::new();
@@ -154,7 +228,7 @@ fn read_activity(
             fragment_end = separator.unwrap_or(0);
             let has_separator = separator.is_some();
             saw_separator |= has_separator;
-            if !has_separator && start > 0 {
+            if !has_separator && !(start == floor && floor_begins_line) {
                 if !fragment.is_empty() {
                     partial.push(fragment.to_vec());
                 }
@@ -181,7 +255,7 @@ fn read_activity(
     }
     // As with the original bounded window, discard the cut first line even
     // when it happens to start with valid JSON. It has no proven line boundary.
-    if floor > 0 && !saw_separator {
+    if !floor_begins_line && !saw_separator {
         return None;
     }
     metadata.recent_prompts.reverse();
@@ -194,16 +268,20 @@ fn file_activity(provider: &str, id: &str, path: &Path) -> Option<Metadata> {
     }
     let stamp = FileStamp::of(path)?;
     let key = (provider.to_owned(), id.to_owned(), path.to_path_buf());
-    if let Some(hit) = cache().lock().ok().and_then(|entries| {
-        entries
-            .get(&key)
-            .filter(|entry| entry.stamp == stamp)
-            .map(|entry| entry.metadata.clone())
-    }) {
-        return Some(hit);
+    let kept = cache()
+        .lock()
+        .ok()
+        .and_then(|entries| entries.get(&key).cloned());
+    if let Some(kept) = kept.as_ref().filter(|kept| kept.stamp == stamp) {
+        return Some(kept.metadata.clone());
     }
     let mut file = fs::File::open(path).ok()?;
-    let metadata = read_activity(&mut file, stamp.size, provider, id)?;
+    let metadata = match kept.and_then(|kept| read_appended(&mut file, stamp.size, &kept, provider))
+    {
+        Some(metadata) => metadata,
+        None => read_activity(&mut file, stamp.size, provider, id)?,
+    };
+    let read_to = ReadEnd::of(&mut file, stamp.size);
     if let Ok(mut entries) = cache().lock() {
         if entries.len() >= MAX_CACHED_FILES {
             entries.clear();
@@ -213,6 +291,7 @@ fn file_activity(provider: &str, id: &str, path: &Path) -> Option<Metadata> {
             CachedActivity {
                 stamp,
                 metadata: metadata.clone(),
+                read_to,
             },
         );
     }
