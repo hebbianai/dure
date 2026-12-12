@@ -1276,7 +1276,7 @@ describe("a host that shows something else than this app held", () => {
 		const commands = vi.spyOn(host.client, "command");
 		const kept = vi.spyOn(client, "unsent");
 		kept.mockResolvedValue([{ change: "edit", conversation: "cnv-design", message: "c-1", seq: 1, body: "kept" }]);
-		expect(await channelsActions(store).remove("cnv-design", 1)).toEqual({
+		expect(await channelsActions(store).remove(DESIGN, 1)).toEqual({
 			taken: false,
 			notice: { reason: "earlier_not_sent" },
 		});
@@ -1284,7 +1284,7 @@ describe("a host that shows something else than this app held", () => {
 		// The window knows of it from now on.
 		expect(store.getState().workspaces.get("org-studio")?.unsent).toHaveLength(1);
 		kept.mockResolvedValue([]);
-		expect(await channelsActions(store).remove("cnv-design", 1)).toEqual({ taken: true });
+		expect(await channelsActions(store).remove(DESIGN, 1)).toEqual({ taken: true });
 		store.stop();
 	});
 
