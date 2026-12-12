@@ -583,6 +583,42 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn recovery_carries_a_moved_conversations_answer() {
+        crate::disposable_launch_home::run(
+            "hmux::managed_recovery::tests::moved_conversation_recovery_process",
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "child process entry point for the managed recovery test"]
+    fn moved_conversation_recovery_process() {
+        use crate::disposable_launch_home::{composed_claude_environments, home};
+        let home = home();
+        crate::managed_hooks::publish_claude_settings_for_test(&home.join(".dure")).unwrap();
+        let app = tauri::test::mock_app();
+        let compose = |recovery_id: &str, moved| {
+            crate::conversation_account::remember(recovery_id, moved);
+            let mut request = missing_source_exact_resume_request();
+            request.recovery_id = recovery_id.into();
+            let launch = request.managed_launch.as_mut().unwrap();
+            launch.provider_id = "claude".into();
+            launch.cwd = home.to_string_lossy().into_owned();
+            let crate::hmux::LocalRecovery(request) = tauri::async_runtime::block_on(
+                crate::hmux::LocalRecovery::of(app.handle(), request),
+            );
+            admission_request(None, &request).unwrap();
+            composed_claude_environments(&home)
+        };
+        assert_eq!(compose("recovery-own", false), Vec::<serde_json::Value>::new());
+        assert_eq!(
+            compose("recovery-moved", true),
+            [serde_json::json!({ "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" })]
+        );
+    }
+
     #[test]
     fn missing_source_exact_resume_uses_the_persisted_generation_fence() {
         let request = missing_source_exact_resume_request();

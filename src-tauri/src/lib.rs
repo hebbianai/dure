@@ -57,6 +57,8 @@ mod hmux_diagnostics;
 mod pane_recovery_diagnostics;
 mod webview_diagnostics;
 mod conversation_account;
+#[cfg(test)]
+mod disposable_launch_home;
 mod launch_environment;
 mod login_shell;
 mod login_identity;
@@ -510,20 +512,11 @@ async fn hmux_cleanup_stale_sessions(
 async fn hmux_execute_recovery(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-    mut request: hmux::RecoveryExecutionRequest,
+    request: hmux::RecoveryExecutionRequest,
 ) -> Result<hmux::RecoveryExecutionReceipt, String> {
     let hmux = Arc::clone(&state.hmux);
-    if let Some(resumed) = request.resumed_conversation() {
-        let moved = conversation_account::moved(
-            &app,
-            resumed.recovery_id,
-            resumed.provider_id,
-            resumed.conversation_id,
-        )
-        .await;
-        request.set_account_moved(moved);
-    }
-    tauri::async_runtime::spawn_blocking(move || hmux.execute_recovery(&app, request))
+    let recovery = hmux::LocalRecovery::of(&app, request).await;
+    tauri::async_runtime::spawn_blocking(move || hmux.execute_recovery(&app, recovery))
         .await
         .map_err(|error| format!("Hmux recovery execution task failed: {error}"))?
 }
@@ -681,8 +674,8 @@ fn prepare_local_managed_create_launch(
 }
 
 #[tauri::command]
-async fn hmux_managed_create_advance_v1(
-    app: tauri::AppHandle,
+async fn hmux_managed_create_advance_v1<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     request: managed_create_resolution::ManagedCreateCommandPayload,
     broker_timing: Option<bool>,
