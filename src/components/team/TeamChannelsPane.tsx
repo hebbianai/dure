@@ -1,5 +1,5 @@
 import { Check, ChevronsUpDown, Hash, Lock, Plus } from "lucide-react";
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
@@ -292,7 +292,11 @@ export function TeamChannelsPane({
 	const { snapshot } = useTeamChannels();
 	const { organization, listed, selected, select, creatingChannel, setCreatingChannel } =
 		useChannelsSelection();
-	const [dmNotice, setDmNotice] = useState<TeamNotice>();
+	// A host answers when it does: by then the person may be elsewhere. They
+	// are not taken back, and a refusal is told where it was asked.
+	const shown = useRef(organization?.id);
+	shown.current = organization?.id;
+	const [dmNotice, setDmNotice] = useState<{ organization: string; notice: TeamNotice }>();
 	const may = organizationControls(organization?.granted ?? []);
 	const { channels, dms } = useMemo(() => {
 		const byTitle = (a: TeamListedConversation, b: TeamListedConversation) =>
@@ -348,9 +352,11 @@ export function TeamChannelsPane({
 						>
 							{may.createChannel && creatingChannel && (
 								<NewChannelField
+									key={organization.id}
 									organization={organization.id}
 									onClose={() => setCreatingChannel(false)}
 									onCreated={(conversation) => {
+										if (shown.current !== organization.id) return;
 										setCreatingChannel(false);
 										select(conversation);
 									}}
@@ -364,18 +370,18 @@ export function TeamChannelsPane({
 								may.openDirectMessage && (
 									<StartDirectMessage
 										organization={organization.id}
-										onRefused={setDmNotice}
+										onRefused={(notice) => setDmNotice({ organization: organization.id, notice })}
 										onOpened={(conversation) => {
 											setDmNotice(undefined);
-											select(conversation);
+											if (shown.current === organization.id) select(conversation);
 										}}
 									/>
 								)
 							}
 						>
-							{dmNotice && (
+							{dmNotice?.organization === organization.id && (
 								<div className="px-2 pb-1">
-									<TeamInlineNotice notice={dmNotice} />
+									<TeamInlineNotice notice={dmNotice.notice} />
 								</div>
 						)}
 							{rows(dms)}

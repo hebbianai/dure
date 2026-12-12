@@ -25,7 +25,7 @@ import {
 	dmPartner,
 	type TeamListedConversation,
 } from "@/lib/team/teamModel";
-import type { ChannelsPanel } from "@/lib/team/channelsViewStore";
+import { type ChannelsPanel, useChannelsView } from "@/lib/team/channelsViewStore";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { workspaceLabel } from "@/lib/team/workspaceLabel";
@@ -120,8 +120,8 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 		[messages, milestones, readMark, snapshot.viewer, missing],
 	);
 	const openThread = useCallback(
-		(root: number, from: HTMLElement) => open({ kind: "thread", root }, from),
-		[open],
+		(root: number, from: HTMLElement) => open({ kind: "thread", conversation: key, root }, from),
+		[open, key],
 	);
 	const known = conversationTitle(snapshot, conversation);
 	const title = nameInWords(known);
@@ -142,7 +142,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 					listed={listed}
 					membersOpen={panel?.kind === "members"}
 					onToggleMembers={(from) =>
-						panel?.kind === "members" ? close() : open({ kind: "members" }, from)
+						panel?.kind === "members" ? close() : open({ kind: "members", conversation: key }, from)
 					}
 				/>
 				{rows.length === 0 ? (
@@ -194,7 +194,11 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
  * timeline and composer, and the thread or member list beside it; or, in
  * an organization with no conversations yet, the way to start one. */
 export function TeamChannelsMain() {
-	const { organization } = useChannelsSelection();
+	const { organization, selected } = useChannelsSelection();
+	const stay = useChannelsView((view) => view.stay);
+	useEffect(() => {
+		if (organization) stay(organization.id, selected?.key);
+	}, [stay, organization, selected?.key]);
 	const broken = organization?.memoryBroken;
 	// What this app found amiss heads whatever shows, a thread too. The tree
 	// stays the same with or without it, so the draft, the scroll and the
@@ -203,6 +207,7 @@ export function TeamChannelsMain() {
 		<div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
 			{organization && broken && (
 				<TeamMemoryNotice
+					key={organization.id}
 					organization={organization.id}
 					name={workspaceLabel(organization)}
 					prompt={broken.prompt}

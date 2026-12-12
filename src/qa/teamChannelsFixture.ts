@@ -2,7 +2,6 @@
 // personal organization and a team, in three sizes. Development only; the
 // shapes are the view's own (`src/lib/team/teamModel.ts`), so the backend's
 // team contract can stand in for this file without touching the view.
-import type { ChannelsPanel } from "@/lib/team/channelsViewStore";
 import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import {
 	type ConversationKey,
@@ -40,7 +39,7 @@ export type TeamChannelsScenario =
 export interface TeamChannelsFixture {
 	snapshot: TeamChannelsSnapshot;
 	/** What the view opens on. */
-	start?: { organization: string; conversation?: ConversationKey; panel?: ChannelsPanel };
+	start?: { organization: string; conversation?: ConversationKey };
 }
 
 type WrittenListed = Omit<TeamListedConversation, "key">;
@@ -57,7 +56,7 @@ interface Written {
 		missing?: ReadonlyMap<string, readonly TeamMissingMessages[]>;
 		unsent?: ReadonlyMap<string, readonly TeamUnsent[]>;
 	};
-	start?: { organization: string; conversation?: string; panel?: ChannelsPanel };
+	start?: { organization: string; conversation?: string };
 }
 
 /** A written fixture with every conversation under its workspace, as the
@@ -90,7 +89,7 @@ function byKey({ snapshot, start }: Written): TeamChannelsFixture {
 			...(missing ? { missing: keyed(missing) } : {}),
 			...(unsent ? { unsent: keyed(unsent) } : {}),
 		},
-		...(start ? { start: { organization: start.organization, ...(opened ? { conversation: opened } : {}), ...(start.panel ? { panel: start.panel } : {}) } } : {}),
+		...(start ? { start: { organization: start.organization, ...(opened ? { conversation: opened } : {}) } } : {}),
 	};
 }
 

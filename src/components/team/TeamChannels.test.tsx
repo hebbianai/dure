@@ -444,7 +444,7 @@ describe("the Channels view", () => {
 			organization: null,
 			conversations: new Map(),
 			panel: null,
-			creatingChannel: false,
+			creatingChannel: null,
 		});
 	});
 

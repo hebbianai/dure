@@ -50,7 +50,7 @@ afterEach(() => {
 		organization: null,
 		conversations: new Map(),
 		panel: null,
-		creatingChannel: false,
+		creatingChannel: null,
 	});
 });
 

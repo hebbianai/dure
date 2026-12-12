@@ -23,13 +23,15 @@ export function useChannelsSelection() {
 		organization,
 		listed,
 		selected,
-		panel: view.panel,
+		// Only where it was opened.
+		panel: view.panel && view.panel.conversation === selected?.key ? view.panel : null,
 		selectOrganization: view.selectOrganization,
 		select: (conversation: ConversationKey) =>
 			organization && view.selectConversation(organization.id, conversation),
 		openPanel: view.openPanel,
-		creatingChannel: view.creatingChannel,
-		setCreatingChannel: view.setCreatingChannel,
+		creatingChannel: organization !== undefined && view.creatingChannel === organization.id,
+		setCreatingChannel: (creating: boolean) =>
+			view.setCreatingChannel(creating && organization ? organization.id : null),
 	};
 }
 
