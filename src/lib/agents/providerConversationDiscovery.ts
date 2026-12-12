@@ -13,7 +13,6 @@ import {
 } from "@/lib/ipc";
 import type { Provider, SshHostConfig } from "@/types";
 
-
 export interface ProviderConversationRecord {
 	provider: Provider;
 	id: string;
