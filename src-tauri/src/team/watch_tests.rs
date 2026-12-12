@@ -404,18 +404,54 @@ fn a_nudge_from_another_thread_ends_the_wait_once() {
     assert_eq!(stop.wait(Duration::from_millis(1), true), Waited::Over);
 }
 
-/// A nudge that comes while a try is under way is for what comes of it: kept
-/// when the try fails, gone once a stream opens. A stop is never taken for
-/// one.
+/// How the first wait after a lost stream ended, with a nudge that came at
+/// the page `c-1` of a stream of `frames`.
+fn nudged_at_the_first_page(frames: Stream) -> Waited {
+    let member = member();
+    let host = TestHost::new(&member.organizations, []);
+    host.then_watch(streams(1, frames));
+    let stop = WatchStop::default();
+    let mut first = None;
+    let end = client(&member, &host).watch_waiting(
+        &member.kept,
+        &stop,
+        &mut |news| {
+            if matches!(news, WatchNews::Watched(_)) {
+                stop.nudge();
+            }
+        },
+        &mut |_, own| {
+            first = Some(stop.wait(Duration::from_millis(1), own));
+            Waited::Stopped
+        },
+    );
+    assert_eq!(end, WatchEnd::Stopped);
+    first.expect("the stream was lost")
+}
+
+/// A nudge while the host answers is answered by its next frame. The stream's
+/// end, maybe hours later, is a loss like any other.
 #[test]
-fn a_nudge_during_a_try_is_kept_until_a_stream_opens() {
+fn a_nudge_on_a_stream_that_works_is_not_kept_for_a_later_loss() {
+    let first = nudged_at_the_first_page(vec![watched("c-1"), quiet("c-2")]);
+    assert_eq!(first, Waited::Over);
+}
+
+/// A stream whose host is gone gives no more frames, also before this app
+/// learns that it ended: the nudge is for it.
+#[test]
+fn a_nudge_on_a_dead_stream_tries_again_at_once_when_it_ends() {
+    let first = nudged_at_the_first_page(vec![watched("c-1")]);
+    assert_eq!(first, Waited::Nudged);
+}
+
+/// A nudge that comes while a try is under way is kept when that fails. A
+/// stop is never taken for one.
+#[test]
+fn a_nudge_during_a_try_is_kept_and_a_stop_wins_over_it() {
     let stop = WatchStop::default();
     stop.nudge();
     assert_eq!(stop.wait(Duration::from_secs(60), true), Waited::Nudged);
-    stop.nudge();
-    assert!(stop.holding(None));
-    stop.released();
-    assert_eq!(stop.wait(Duration::from_millis(1), true), Waited::Over);
     stop.nudge();
     stop.stop();
     assert_eq!(stop.wait(Duration::from_secs(60), true), Waited::Stopped);

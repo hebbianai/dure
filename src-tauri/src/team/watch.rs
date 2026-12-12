@@ -89,7 +89,8 @@ pub(super) enum Waited {
 impl WatchStop {
     /// Tells a watch that its host may be back, which the app learns only of
     /// this computer's own hub. One that waits to try a lost connection again
-    /// tries at once, and one that is trying does so once more if that fails.
+    /// tries at once, and one that is trying, or whose stream is dead and not
+    /// yet known to be, does so once when that ends.
     /// A wait the host asked for, and the one after its silence, stay as long
     /// as they are (D0 9.6, 3.4).
     pub(super) fn nudge(&self) {
@@ -126,9 +127,14 @@ impl WatchStop {
             return false;
         }
         stopping.closer = closer;
-        // The host is there: what said it may be has been answered.
-        stopping.nudged = false;
         true
+    }
+
+    /// A frame came: the host is there, and what said that it may be is
+    /// answered. A nudge is for a loss now, not for one hours later, which
+    /// has its own wait, spread at random.
+    fn answered(&self) {
+        self.lock().nudged = false;
     }
 
     fn released(&self) {
@@ -294,6 +300,7 @@ fn read(
         };
         // The stream works: the next wait starts over.
         backoff.succeeded();
+        stop.answered();
         *cursor = Some(newer);
         let page = match document {
             Some(mut page) => {
