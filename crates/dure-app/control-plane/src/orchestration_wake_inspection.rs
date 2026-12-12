@@ -1,0 +1,114 @@
+//! `interaction.wake.inspect`: who sent what an agent's inbox wake told it
+//! about. A conversation holds only the wake's prompt, which names one
+//! delivery; a view reads the messages behind it here to show them as the
+//! system row they are. It marks nothing read. Like the conversation itself,
+//! any client of this backend may read them.
+use agent_orchestration::domain::{
+    DecisionAnswer, InteractionRecord, InteractionSender, ResponseSpec,
+};
+use dure_app_sqlite::WokenInteractionV1;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{BackendDispatchError, ServiceState, orchestration_store_error, valid_token};
+
+/// The most text one answer carries. The messages past it are only counted;
+/// one message is far smaller, so there is always at least one.
+const MAX_TEXT_BYTES: usize = 256 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InspectWakeRequest {
+    schema_version: u16,
+    /// The delivery the wake's prompt names, as it names it.
+    reference: String,
+}
+
+pub(super) async fn inspect(
+    state: &ServiceState,
+    body: Value,
+) -> Result<Value, BackendDispatchError> {
+    let invalid = || BackendDispatchError::terminal("orchestration_request_invalid");
+    let request: InspectWakeRequest = serde_json::from_value(body).map_err(|_| invalid())?;
+    if request.schema_version != agent_orchestration::domain::INTERACTION_SCHEMA_VERSION
+        || !valid_token(&request.reference)
+    {
+        return Err(invalid());
+    }
+    let woken = state
+        .store
+        .orchestration_wake_messages(&request.reference)
+        .await
+        .map_err(orchestration_store_error)?;
+    let total = woken.len();
+    let mut text_bytes = 0;
+    let messages: Vec<Value> = woken
+        .iter()
+        .map(|woken| (text_of(woken), woken))
+        .take_while(|(text, _)| {
+            text_bytes += text.len();
+            text_bytes <= MAX_TEXT_BYTES
+        })
+        .map(|(text, woken)| message(woken, &text))
+        .collect();
+    Ok(json!({
+        "schemaVersion": request.schema_version,
+        "reference": request.reference,
+        "total": total,
+        "messages": messages,
+    }))
+}
+
+fn message(woken: &WokenInteractionV1, text: &str) -> Value {
+    let common = woken.interaction.common();
+    let sender = if woken.answered {
+        woken
+            .interaction
+            .answer()
+            .and_then(|answer| answer.sender.as_ref())
+    } else {
+        common.sender.as_ref()
+    };
+    let mut message = json!({
+        "interactionId": common.id,
+        "kind": if woken.answered { "answer" } else { "message" },
+        "title": common.title,
+        "text": text,
+        "recordedAtMs": woken.recorded_at_ms,
+    });
+    if let Some(InteractionSender { agent, label, .. }) = sender {
+        if let Some(agent) = agent {
+            message["agentId"] = json!(agent);
+        }
+        if let Some(label) = label {
+            message["label"] = json!(label);
+        }
+    }
+    message
+}
+
+/// What the agent was told: the message's text, or the answer given.
+fn text_of(woken: &WokenInteractionV1) -> String {
+    let answer = woken
+        .answered
+        .then(|| woken.interaction.answer())
+        .flatten()
+        .map(|receipt| &receipt.answer);
+    match (answer, &woken.interaction) {
+        (None, interaction) => interaction.common().description_markdown.clone(),
+        (Some(DecisionAnswer::Text { value }), _) => value.clone(),
+        (
+            Some(DecisionAnswer::Select { option_ids }),
+            InteractionRecord::Decision {
+                response: ResponseSpec::Select { options, .. },
+                ..
+            },
+        ) => options
+            .iter()
+            .filter(|option| option_ids.contains(&option.id))
+            .map(|option| option.label.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        (Some(DecisionAnswer::Select { .. }), _) => String::new(),
+    }
+}

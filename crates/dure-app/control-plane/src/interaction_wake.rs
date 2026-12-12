@@ -9,6 +9,7 @@ use dure_app::{
     WorkflowSessionGenerationV1,
 };
 use dure_app_sqlite::QueuedOrchestrationWakeV1;
+use dure_provider_profile::transcript::inbox_wake::InboxWake;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,21 +19,6 @@ use super::{BackendDispatchError, ServiceState, now_ms, orchestration_service_er
 use crate::hmux_session_inspection::HmuxSessionInspection;
 
 mod digest;
-
-/// Every wake prompt starts with this and the reference of the delivery it
-/// names (`wake_reference`).
-const WAKE_PREFIX: &str = "Dure inbox message: ";
-const INBOX_WAKE_HANDOFF: &str =
-    "Read and acknowledge it with the installed dure-orchestration tools.";
-
-/// The delivery reference a wake prompt written here names: its one message,
-/// or the delivery a digest names for its backlog. Any other text, a
-/// person's included, names nothing.
-pub(crate) fn named_reference(text: &str) -> Option<&str> {
-    let (first, rest) = text.split_once('\n')?;
-    let reference = first.strip_prefix(WAKE_PREFIX)?;
-    (rest == INBOX_WAKE_HANDOFF || digest::stands_for_backlog(rest)).then_some(reference)
-}
 
 pub(super) async fn wake_exact_session_delivery(
     state: &ServiceState,
@@ -123,10 +109,7 @@ async fn claim_and_deliver(
         .filter(|backlog| backlog.messages >= digest::DIGEST_WAKE_MIN_MESSAGES);
     let handoff = match backlog {
         Some(backlog) => digest::handoff(backlog, digest::reads_by_selection(context)),
-        None => format!(
-            "{WAKE_PREFIX}{}\n{INBOX_WAKE_HANDOFF}",
-            wake_reference(claim.delivery.receipt_id.as_str())
-        ),
+        None => InboxWake::for_message(wake_reference(claim.delivery.receipt_id.as_str())),
     };
     let held_messages = claim.backlog.as_ref().and_then(held_messages);
     let request =

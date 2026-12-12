@@ -1,5 +1,6 @@
 use super::native_session_lookup_tests::seed_native_owner;
 use super::*;
+use dure_provider_profile::transcript::inbox_wake::InboxWake;
 use std::collections::HashMap;
 
 const OPEN: &str = "interaction.message.open.exact-session";
@@ -45,6 +46,19 @@ async fn delivery_progress(state: &ServiceState, context: &Value, n: usize) -> V
     progress["receipt"]["deliveries"][0].clone()
 }
 
+/// What a view reads for the wake whose prompt is `handoff`.
+async fn woken_by(state: &ServiceState, request_id: &str, handoff: &str) -> Value {
+    let wake = InboxWake::read(handoff).unwrap();
+    invoke_orchestration(
+        state,
+        request_id,
+        "interaction.wake.inspect",
+        json!({ "schemaVersion": 1, "reference": wake.reference }),
+    )
+    .await["receipt"]
+        .clone()
+}
+
 async fn retry_at(state: &ServiceState, now: i64, attempted: &mut HashMap<String, i64>) {
     crate::interaction_wake::retry_queued_wakes(state, now, attempted).await;
 }
@@ -80,10 +94,10 @@ async fn a_backlog_held_by_unsent_text_reaches_the_worker_as_one_digest() {
         "four messages keep a wake that names them"
     );
     let digest = requests[4].handoff.clone();
-    let named = crate::interaction_wake::named_reference(&digest);
+    let named = InboxWake::read(&digest).map(|wake| wake.reference);
     assert_eq!(
         named,
-        crate::interaction_wake::named_reference(&requests[0].handoff),
+        InboxWake::read(&requests[0].handoff).map(|wake| wake.reference),
         "the digest names the oldest held message, as Codex progress reads it: {digest}"
     );
     assert!(
@@ -129,12 +143,36 @@ async fn a_backlog_held_by_unsent_text_reaches_the_worker_as_one_digest() {
     let first = delivery_progress(&state, &context, 0).await;
     assert!(first.get("wakeNamedReceiptId").is_none());
     let first_receipt = first["delivery"]["receiptId"].as_str().unwrap().to_owned();
-    assert!(first_receipt.contains(named.unwrap()));
+    assert!(first_receipt.contains(&named.unwrap()));
     for n in 1..5 {
         let covered = delivery_progress(&state, &context, n).await;
         assert_eq!(covered["delivery"]["wake"]["state"], "triggered", "{n}");
         assert_eq!(covered["wakeNamedReceiptId"], first_receipt.as_str(), "{n}");
     }
+
+    // A view showing the digest reads every message it brought, by sender.
+    let woken = woken_by(&state, "woken-digest", &digest).await;
+    assert_eq!(woken["total"], 5);
+    let messages = woken["messages"].as_array().unwrap();
+    assert_eq!(
+        messages
+            .iter()
+            .map(|message| message["text"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "Update 0.",
+            "Update 1.",
+            "Update 2.",
+            "Update 3.",
+            "Update 4."
+        ]
+    );
+    assert_eq!(messages[0]["kind"], "message");
+    assert_eq!(messages[0]["agentId"], "lead-agent");
+    assert_eq!(messages[0]["label"], "dure lead");
+    assert_eq!(messages[3].get("agentId"), None);
+    assert_eq!(messages[3]["label"], "nightly");
+    assert_eq!(messages[4].get("label"), None);
 }
 
 #[tokio::test]
@@ -154,4 +192,22 @@ async fn a_backlog_under_five_keeps_a_wake_per_message() {
             .all(|request| request.handoff.starts_with("Dure inbox message: ")),
         "below the threshold nothing changes"
     );
+    // The fake deliverer, like a real terminal, answers every prompt with the
+    // same effect; each wake still reads as its own message first.
+    for (n, request) in requests[4..].iter().enumerate() {
+        let woken = woken_by(&state, &format!("woken-{n}"), &request.handoff).await;
+        assert_eq!(woken["messages"][0]["text"], format!("Update {n}."));
+        assert!(woken["messages"][0]["title"].is_string());
+    }
+}
+
+#[tokio::test]
+async fn a_wake_no_delivery_has_stands_for_nothing_here() {
+    let (_root, state, _launcher, _deliverer) =
+        fixture_with_delivery(Vec::new(), vec![DeliveryOutcome::Succeed]).await;
+    let (_context, _opened_at) = send_backlog(&state, vec![Value::Null]).await;
+    let unknown = InboxWake::for_message("ffffffffffff");
+    let woken = woken_by(&state, "woken-unknown", &unknown).await;
+    assert_eq!(woken["total"], 0);
+    assert_eq!(woken["messages"], json!([]));
 }

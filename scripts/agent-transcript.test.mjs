@@ -263,6 +263,32 @@ describe("agent transcript policy", () => {
     expect(JSON.parse(formatAgentTranscript(transcript, { json: true })).entries[0].attachments).toEqual([image]);
   });
 
+  it("labels Dure's inbox wake as one, not as the person's message", () => {
+    const wake = "Dure inbox message: 02cd4ff143f1\nRead and acknowledge it with the installed dure-orchestration tools.";
+    const origin = { kind: "inbox_wake", reference: "02cd4ff143f1", messages: 1 };
+    const transcript = agentTranscriptFromProvider({
+      source: { kind: "local", agentId: "agent-native", provider: "claude", conversationId: "conversation-1" },
+      entryLimit: null,
+      transcript: {
+        schemaVersion: 1,
+        provider: "claude",
+        conversationId: "conversation-1",
+        historyComplete: true,
+        entries: [
+          { role: "user", text: wake, origin },
+          { role: "user", text: "What was that?" },
+          { role: "user", text: "From a newer reader", origin: { kind: "something_new" } },
+        ],
+      },
+    });
+
+    expect(transcript.entries.map((entry) => entry.origin)).toEqual([origin, undefined, undefined]);
+    const printed = formatAgentTranscript(transcript);
+    expect(printed).toContain(`## Inbox wake\n\n${wake}`);
+    expect(printed).toContain("## User\n\nWhat was that?");
+    expect(printed).toContain("## User\n\nFrom a newer reader");
+  });
+
   it("prints a session that did not end cleanly with its reason, as the desktop chat does", async () => {
     const exited = (sequence, detail) =>
       row(sequence, { type: "lifecycle", state: "session_exited", detail });

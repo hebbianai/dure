@@ -1,0 +1,159 @@
+//! The Messages a written wake stands for, found by the reference its prompt
+//! names, so a view can say who wrote to the agent and about what. The
+//! prompt itself says neither.
+
+use agent_orchestration::contract::DeliveryReceipt;
+
+use super::*;
+
+/// A Message, or the answer to the worker's own Decision, that a wake told
+/// the worker about.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WokenInteractionV1 {
+    pub interaction: InteractionRecord,
+    /// The wake brought the Decision's answer rather than the interaction.
+    pub answered: bool,
+    pub recorded_at_ms: i64,
+}
+
+/// What a delivery's reference starts with in the store; a prompt names the
+/// characters after it, or in older builds the whole reference.
+const RECEIPT_PREFIX: &str = "delivery-";
+
+/// One delivery with its Event and the interaction that Event names.
+struct WokenRow {
+    authority_key: String,
+    receipt: DeliveryReceipt,
+    woken: Option<WokenInteractionV1>,
+}
+
+macro_rules! woken_rows {
+    ($from:literal, $filter:literal) => {
+        concat!(
+            "SELECT delivery.authority_key,
+                json_extract(delivery.delivery_json, '$.receipt') AS receipt_json,
+                event.event_json, interaction.record_json
+             FROM ",
+            $from,
+            " JOIN workflow_interaction_events AS event
+                ON event.authority_key = delivery.authority_key
+               AND event.cursor = delivery.event_cursor
+              LEFT JOIN workflow_interactions AS interaction
+                ON interaction.authority_key = delivery.authority_key
+               AND interaction.interaction_id = COALESCE(
+                    json_extract(event.event_json, '$.kind.interactionId'),
+                    json_extract(event.event_json, '$.kind.decisionId'),
+                    json_extract(event.event_json, '$.kind.messageId'))
+              WHERE ",
+            $filter
+        )
+    };
+}
+
+/// The Messages of the wake that names `reference`, oldest first, or none
+/// when no one delivery has it. A digest names the oldest delivery it was
+/// written for, and the others were recorded with it
+/// (`DeliveryWakeReceipt::written_with`).
+pub(crate) async fn read(
+    pool: &SqlitePool,
+    reference: &str,
+) -> Result<Vec<WokenInteractionV1>, DomainStoreErrorV1> {
+    let Some(named) = named_delivery(pool, reference).await? else {
+        return Ok(Vec::new());
+    };
+    let Some(wake) = named.receipt.wake.clone() else {
+        return Ok(named.woken.into_iter().collect());
+    };
+    let covered = rows(
+        sqlx::query(woken_rows!(
+            "workflow_interaction_deliveries AS delivery",
+            "delivery.authority_key = ?1
+               AND delivery.participant = ?2
+               AND delivery.event_cursor > ?3
+               AND json_extract(delivery.delivery_json, '$.receipt.wake.effectRef') = ?4
+               AND json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs') = ?5
+             ORDER BY delivery.event_cursor"
+        ))
+        .bind(&named.authority_key)
+        .bind(named.receipt.participant.as_str())
+        .bind(i64::try_from(named.receipt.event_cursor.get()).map_err(|_| corrupt_wake())?)
+        .bind(wake.effect_ref.as_ref().map(|effect| effect.as_str()))
+        .bind(wake.updated_at_ms)
+        .fetch_all(pool)
+        .await,
+    )?;
+    let written_together = covered.into_iter().filter(|other| {
+        other.receipt.endpoint == named.receipt.endpoint
+            && other
+                .receipt
+                .wake
+                .as_ref()
+                .is_some_and(|other| other.written_with(&wake))
+    });
+    Ok(std::iter::once(named.woken.clone())
+        .chain(written_together.map(|other| other.woken))
+        .flatten()
+        .collect())
+}
+
+/// The one delivery whose reference `reference` is or begins. The store
+/// keeps deliveries by authority, so each authority's are searched by key.
+async fn named_delivery(
+    pool: &SqlitePool,
+    reference: &str,
+) -> Result<Option<WokenRow>, DomainStoreErrorV1> {
+    let first = format!(
+        "{RECEIPT_PREFIX}{}",
+        reference.strip_prefix(RECEIPT_PREFIX).unwrap_or(reference)
+    );
+    // Sorts after every character a reference holds.
+    let past = format!("{first}~");
+    let mut named = rows(
+        sqlx::query(woken_rows!(
+            "(SELECT DISTINCT authority_key FROM workflow_interaction_authorities) AS authority
+             JOIN workflow_interaction_deliveries AS delivery
+               ON delivery.authority_key = authority.authority_key",
+            "delivery.receipt_id >= ?1 AND delivery.receipt_id < ?2 LIMIT 2"
+        ))
+        .bind(first)
+        .bind(past)
+        .fetch_all(pool)
+        .await,
+    )?;
+    Ok(if named.len() == 1 { named.pop() } else { None })
+}
+
+fn rows(
+    fetched: Result<Vec<sqlx::sqlite::SqliteRow>, sqlx::Error>,
+) -> Result<Vec<WokenRow>, DomainStoreErrorV1> {
+    fetched
+        .map_err(|error| map_sqlx("read_orchestration_wake_messages", error))?
+        .into_iter()
+        .map(|row| {
+            let text = |name| row.try_get::<String, _>(name).map_err(|_| corrupt_wake());
+            let event: Event = decode_domain(text("event_json")?, "orchestration Event")?;
+            let record = row
+                .try_get::<Option<String>, _>("record_json")
+                .map_err(|_| corrupt_wake())?;
+            Ok(WokenRow {
+                authority_key: text("authority_key")?,
+                receipt: decode_domain(text("receipt_json")?, "orchestration delivery receipt")?,
+                woken: record
+                    .map(|record| decode_domain(record, "orchestration interaction"))
+                    .transpose()?
+                    .map(|interaction| WokenInteractionV1 {
+                        interaction,
+                        answered: matches!(event.kind, EventKind::DecisionAnswered { .. }),
+                        recorded_at_ms: event.recorded_at_ms,
+                    }),
+            })
+        })
+        .collect()
+}
+
+fn corrupt_wake() -> DomainStoreErrorV1 {
+    storage(
+        "corrupt_orchestration_wake",
+        "a delivery row is unreadable".to_owned(),
+    )
+}

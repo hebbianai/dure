@@ -1506,3 +1506,64 @@ fn a_pasted_claude_prompt_reads_as_it_was_sent() {
         Some((ConversationTurnRole::User, sent.to_string()))
     );
 }
+
+/// Dure's inbox wake is recorded as the user's message, at an idle prompt,
+/// during a turn or as a paste; the reader says which entries are wakes, and
+/// the person's own message names no origin.
+#[test]
+fn an_inbox_wake_names_its_origin_and_a_persons_message_none() {
+    let wake = InboxWake::for_message("02cd4ff143f1");
+    let digest = format!(
+        "{}\nFrom: unknown sender 7.",
+        InboxWake::digest_heading("0123456789ab", 7, "2026-12-12 10:02 UTC")
+    );
+    let pasted =
+        format!("\n\n<pasted_content id=\"49de\">\n{digest}\n</pasted_content id=\"49de\">\n");
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    for record in [
+        serde_json::json!({"type":"user","message":{"content":wake}}),
+        serde_json::json!({"type":"attachment","attachment":{"type":"queued_command",
+            "commandMode":"prompt","origin":{"kind":"human"},"prompt":wake}}),
+        serde_json::json!({"type":"user","message":{"content":pasted}}),
+        serde_json::json!({"type":"user","message":{"content":format!("What is this?\n{wake}")}}),
+        serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":wake}]}}),
+    ] {
+        writeln!(file, "{record}").unwrap();
+    }
+    let woken = |reference: &str, messages| {
+        Some(TranscriptEntryOrigin::InboxWake {
+            reference: reference.into(),
+            messages,
+        })
+    };
+    let read = activity_from_file(file.path(), "claude", "test").unwrap();
+    assert_eq!(
+        read.transcript
+            .entries
+            .iter()
+            .map(|entry| entry.origin.clone())
+            .collect::<Vec<_>>(),
+        [
+            woken("02cd4ff143f1", 1),
+            woken("02cd4ff143f1", 1),
+            woken("0123456789ab", 7),
+            None,
+            None
+        ]
+    );
+    let encoded = serde_json::to_value(&read.transcript.entries).unwrap();
+    assert_eq!(
+        encoded[0],
+        serde_json::json!({"role":"user","text":wake,
+            "origin":{"kind":"inbox_wake","reference":"02cd4ff143f1","messages":1}}),
+        "older clients still read the user's message"
+    );
+    assert!(encoded[3].get("origin").is_none());
+
+    let codex =
+        serde_json::json!({"type":"event_msg","payload":{"type":"user_message","message":wake}});
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    writeln!(file, "{codex}").unwrap();
+    let read = activity_from_file(file.path(), "codex", "test").unwrap();
+    assert_eq!(read.transcript.entries[0].origin, woken("02cd4ff143f1", 1));
+}
