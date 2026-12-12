@@ -33,10 +33,9 @@ import {
 	managedShellMigrationTargetBinding,
 	projectManagedShellMigrationLayout,
 } from "@/lib/sessions/managed/managedShellMigration";
+import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
 import { sessionHasAgent } from "@/lib/sessions/runtime/runningProvider";
-import { publishHmuxPaneHealthObservation } from "@/lib/terminal/hmuxPaneHealthStore";
 import { isTerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
-import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
 import { publishLayoutPush } from "@/lib/workspace/layout/layoutPushChannel";
@@ -53,22 +52,6 @@ type Observation = ManagedControlPlaneObservation;
 
 function sourceKey(workspaceId: string, sessionId: string): string {
 	return JSON.stringify([workspaceId, sessionId]);
-}
-
-function publishPaneRecoveryState(
-	candidate: { desktopId: string; panelId: string },
-	state: "recovering" | "error",
-	reason: string,
-): void {
-	const paneHealthId = hmuxPaneHealthId(
-		candidate.desktopId,
-		candidate.panelId,
-	);
-	publishHmuxPaneHealthObservation(paneHealthId, {
-		kind: "connection",
-		state,
-		reason,
-	});
 }
 
 /** 주기 패스는 rehost 서비스와 exact 관측을 공유한다(짧은 TTL). promote의
@@ -268,7 +251,6 @@ async function restoreStaleStandaloneShell(
 		return "settled";
 	}
 	const pane = await standaloneShellPaneById(current.panelId);
-	publishPaneRecoveryState(current, "recovering", "automatic_reboot_recovery");
 	return runPaneRehost(current.panelId, () =>
 		restoreStandaloneShell(pane, current.source),
 	);
@@ -278,87 +260,64 @@ async function recoverRebootStaleShells(
 	observation: Observation,
 	failedAt: Map<string, number>,
 ): Promise<boolean> {
-	const managedCandidates = rebootStaleManagedShells(observation);
-	const standaloneCandidates = rebootStaleStandaloneShells(observation);
 	const now = Date.now();
-	for (const candidate of managedCandidates) {
-		if (now - (failedAt.get(candidate.identity) ?? 0) < FAILURE_COOLDOWN_MS) {
-			continue;
-		}
-		publishPaneRecoveryState(
-			candidate,
-			"recovering",
-			"automatic_reboot_recovery",
-		);
-	}
+	const ready = ({ identity }: { identity: string }) =>
+		now - (failedAt.get(identity) ?? 0) >= FAILURE_COOLDOWN_MS;
 	let changed = false;
-	for (const candidate of managedCandidates) {
-		if (
-			Date.now() - (failedAt.get(candidate.identity) ?? 0) <
-			FAILURE_COOLDOWN_MS
-		) {
-			continue;
-		}
-		try {
-			const result = await tryUpgradeManagedHmuxShell(
-				{
-					targetPanelId: candidate.panelId,
-					confirmRestart: true,
-					forceRestart: true,
-					activate: false,
-				},
-				async () => {
-					const freshObservation = await observe({ maxAgeMs: 0 });
-					if (!freshObservation) return false;
-					return rebootStaleManagedShells(freshObservation).some(
-						(entry) => entry.identity === candidate.identity,
-					);
-				},
-			);
-			if (!result) continue;
-			failedAt.delete(candidate.identity);
-			changed = true;
-		} catch (error) {
-			publishPaneRecoveryState(
-				candidate,
-				"error",
-				"automatic_managed_shell_recovery_failed",
-			);
-			failedAt.set(candidate.identity, Date.now());
-			console.warn("[automatic managed-shell reboot recovery]", {
-				error,
-				identity: candidate.identity,
-				panelId: candidate.panelId,
-			});
-		}
-	}
-
-	for (const candidate of standaloneCandidates) {
-		if (
-			Date.now() - (failedAt.get(candidate.identity) ?? 0) <
-			FAILURE_COOLDOWN_MS
-		) {
-			continue;
-		}
-		try {
-			if ((await restoreStaleStandaloneShell(candidate)) === "restored") {
+	await recoverPanesInTurn(
+		rebootStaleManagedShells(observation).filter(ready),
+		"automatic_reboot_recovery",
+		async (candidate, fail) => {
+			try {
+				const result = await tryUpgradeManagedHmuxShell(
+					{
+						targetPanelId: candidate.panelId,
+						confirmRestart: true,
+						forceRestart: true,
+						activate: false,
+					},
+					async () => {
+						const freshObservation = await observe({ maxAgeMs: 0 });
+						if (!freshObservation) return false;
+						return rebootStaleManagedShells(freshObservation).some(
+							(entry) => entry.identity === candidate.identity,
+						);
+					},
+				);
+				if (!result) return;
 				failedAt.delete(candidate.identity);
 				changed = true;
+			} catch (error) {
+				fail("automatic_managed_shell_recovery_failed");
+				failedAt.set(candidate.identity, Date.now());
+				console.warn("[automatic managed-shell reboot recovery]", {
+					error,
+					identity: candidate.identity,
+					panelId: candidate.panelId,
+				});
 			}
-		} catch (error) {
-			publishPaneRecoveryState(
-				candidate,
-				"error",
-				"automatic_standalone_recovery_failed",
-			);
-			failedAt.set(candidate.identity, Date.now());
-			console.warn("[automatic standalone reboot recovery]", {
-				error,
-				identity: candidate.identity,
-				panelId: candidate.panelId,
-			});
-		}
-	}
+		},
+	);
+	await recoverPanesInTurn(
+		rebootStaleStandaloneShells(observation).filter(ready),
+		"automatic_reboot_recovery",
+		async (candidate, fail) => {
+			try {
+				if ((await restoreStaleStandaloneShell(candidate)) === "restored") {
+					failedAt.delete(candidate.identity);
+					changed = true;
+				}
+			} catch (error) {
+				fail("automatic_standalone_recovery_failed");
+				failedAt.set(candidate.identity, Date.now());
+				console.warn("[automatic standalone reboot recovery]", {
+					error,
+					identity: candidate.identity,
+					panelId: candidate.panelId,
+				});
+			}
+		},
+	);
 	return changed;
 }
 
