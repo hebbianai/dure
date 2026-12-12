@@ -90,19 +90,6 @@ async fn a_backend_that_does_not_host_answers_nothing() {
     }
 }
 
-/// The status lists the team link beside what the hub hosts only while the
-/// link may start, and never in a release build.
-#[test]
-fn the_team_link_is_listed_only_while_it_may_start() {
-    assert_eq!(features_with(false), FEATURES);
-    let both = [TEAM_LINK, TEAM_HOST];
-    assert_eq!(features_with(true), [&FEATURES[..], &both].concat());
-    assert!(both.iter().all(|feature| !FEATURES.contains(feature)));
-    if !cfg!(debug_assertions) {
-        assert!(!starts_team_link());
-    }
-}
-
 /// Turning the hub on with no identity anywhere mints one, registers with
 /// the relay, and pairs, lists and revokes phones as their one writer.
 #[tokio::test]
@@ -236,7 +223,7 @@ async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
 
     let dure_home = tempfile::tempdir().unwrap();
     let relay = relay();
-    let first = hosting(dure_home.path()).await;
+    let first = hosting_teams(dure_home.path()).await;
     turn_on(&first, &relay).await;
     let created = operation(&first, team_ops::CREATE, create_request("c-harbor")).await;
     let organization = created["organizationId"].as_str().unwrap();
@@ -1389,7 +1376,7 @@ async fn the_phone_asks_the_owners_screen_what_only_it_answers() {
 #[tokio::test]
 async fn the_home_owner_founds_lists_freezes_and_deletes_a_team_organization() {
     let dure_home = tempfile::tempdir().unwrap();
-    let service = hosting(dure_home.path()).await;
+    let service = hosting_teams(dure_home.path()).await;
     let refused = service
         .dispatch(team_ops::CREATE, &create_request("c-early"))
         .await
@@ -1476,15 +1463,250 @@ async fn the_home_owner_founds_lists_freezes_and_deletes_a_team_organization() {
     service.shutdown().await;
 }
 
-/// A client offers to host a workspace only where its members can reach it:
-/// `team_host.v1` is listed where the team link may start, and only there.
-#[test]
-fn team_hosting_is_offered_only_where_the_team_link_may_start() {
-    assert!(!super::features_with(false).contains(&"team_host.v1"));
-    assert!(super::features_with(true).contains(&"team_host.v1"));
-    for operation in [team_ops::FREEZE, team_ops::UNFREEZE] {
-        assert!(super::OPERATIONS.contains(&operation), "{operation}");
+/// What a build that offers the switch to everyone would say, and one that
+/// only takes a maintainer's offer, as a macOS release does today.
+const OFFERED: Offers = Offers {
+    build: true,
+    trial: false,
+    chosen_at_first: false,
+};
+const TRIAL_ONLY: Offers = Offers {
+    build: false,
+    trial: true,
+    chosen_at_first: false,
+};
+
+async fn hosting_offering(dure_home: &Path, offers: Offers) -> PhoneHubService {
+    let service = unhosted(dure_home, PushService::new(None)).offering(offers);
+    service.host(Weak::new()).await.unwrap();
+    service
+}
+
+/// A hub whose person turned team chat on.
+async fn hosting_teams(dure_home: &Path) -> PhoneHubService {
+    let service = hosting_offering(dure_home, OFFERED).await;
+    switch(&service, true).await;
+    service
+}
+
+async fn switch(service: &PhoneHubService, on: bool) -> Value {
+    let body = json!({ "schemaVersion": 1, "on": on });
+    operation(service, TEAM_LINK_SET, body).await
+}
+
+async fn listed(service: &PhoneHubService) -> Value {
+    operation(service, STATUS, json!({ "schemaVersion": 1 })).await["features"].clone()
+}
+
+fn with_features(more: &[&str]) -> Value {
+    json!([&FEATURES[..], more].concat())
+}
+
+/// A build that offers nothing shows no switch and takes no "on", also where
+/// a file says yes: a copied or older choice turns nothing on.
+#[tokio::test]
+async fn where_team_chat_is_not_offered_nothing_turns_it_on() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let offered = hosting_offering(dure_home.path(), OFFERED).await;
+    switch(&offered, true).await;
+    offered.shutdown().await;
+
+    let service = hosting_offering(dure_home.path(), Offers::default()).await;
+    assert_eq!(listed(&service).await, with_features(&[]));
+    let on = json!({ "schemaVersion": 1, "on": true });
+    let refused = service.dispatch(TEAM_LINK_SET, &on).await.unwrap_err();
+    assert_eq!(refused.code, "team_link_not_offered");
+    let create = create_request("c-harbor");
+    let refused = service.dispatch(team_ops::CREATE, &create).await;
+    assert_eq!(refused.unwrap_err().code, "team_link_off");
+    // Off is never refused.
+    switch(&service, false).await;
+    service.shutdown().await;
+}
+
+/// The person's choice: off until made, kept for the next backend, and the
+/// team space listed only while it is on.
+#[tokio::test]
+async fn team_chat_is_off_until_the_person_turns_it_on_and_stays_as_chosen() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_offering(dure_home.path(), OFFERED).await;
+    let off = with_features(&["team_link_choice.v1"]);
+    let on = with_features(&["team_link_choice.v1", "team_link.v1", "team_host.v1"]);
+    assert_eq!(listed(&service).await, off);
+    assert_eq!(switch(&service, true).await["features"], on);
+    service.shutdown().await;
+
+    let next = hosting_offering(dure_home.path(), OFFERED).await;
+    assert_eq!(listed(&next).await, on);
+    assert_eq!(switch(&next, false).await["features"], off);
+    next.shutdown().await;
+
+    let last = hosting_offering(dure_home.path(), OFFERED).await;
+    assert_eq!(listed(&last).await, off);
+    last.shutdown().await;
+}
+
+/// Anything the choice's file can say but a plain yes of this version is off,
+/// and the person can always choose again over it.
+#[tokio::test]
+async fn a_choice_that_cannot_be_read_is_off_and_can_be_made_again() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let file = dure_home.path().join("phone-hub-team.json");
+    for said in [
+        "",
+        "yes",
+        r#"{"team_switch_version":2,"on":true}"#,
+        r#"{"team_switch_version":1,"on":true,"until":5}"#,
+        r#"{"on":true}"#,
+    ] {
+        std::fs::write(&file, said).unwrap();
+        // Also where a debug run would start with it on.
+        let offers = Offers {
+            chosen_at_first: true,
+            ..OFFERED
+        };
+        let service = hosting_offering(dure_home.path(), offers).await;
+        assert_eq!(
+            listed(&service).await,
+            with_features(&["team_link_choice.v1"]),
+            "{said}"
+        );
+        switch(&service, true).await;
+        assert!(service.hosting.lock().await.as_ref().unwrap().switch.on());
+        service.shutdown().await;
     }
+}
+
+/// Off, members find this computer offline, as when it sleeps, while its
+/// phones are not touched; on again, they reach it at the same address.
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_team_chat_off_takes_only_the_team_link_from_the_relay() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let relay = relay();
+    let service = hosting_teams(dure_home.path()).await;
+    turn_on(&service, &relay).await;
+    let created = operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+    let teams = created["host"]["serverId"].as_str().unwrap().to_string();
+    let phones = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await["serverId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let reached = |server: String| {
+        let relay = relay.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                dure_phone_hub::test_phone::through_relay(&relay, &server).map(|_| ())
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let reachable = || async {
+        for _ in 0..200 {
+            if reached(teams.clone()).await.is_ok() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    };
+    assert!(reachable().await, "members never reached the host");
+
+    switch(&service, false).await;
+    let offline = reached(teams.clone()).await.unwrap_err();
+    assert!(offline.contains("Offline"), "{offline}");
+    reached(phones.clone())
+        .await
+        .expect("the phones' link stays");
+
+    switch(&service, true).await;
+    assert!(reachable().await, "members never came back");
+    reached(phones).await.unwrap();
+    service.shutdown().await;
+}
+
+/// While it is off nothing is founded, sealed or unfrozen, and what is hosted
+/// can still be listed, frozen and deleted: an incident is never blocked
+/// (D0 6).
+#[tokio::test]
+async fn while_team_chat_is_off_only_what_takes_away_works() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_teams(dure_home.path()).await;
+    turn_on(&service, &relay()).await;
+    let created = operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+    let named = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });
+    switch(&service, false).await;
+
+    for (gives, body) in [
+        (team_ops::CREATE, create_request("c-other")),
+        (team_ops::SEAL, named.clone()),
+        (team_ops::UNFREEZE, named.clone()),
+    ] {
+        let refused = service.dispatch(gives, &body).await.unwrap_err();
+        assert_eq!(refused.code, "team_link_off", "{gives}");
+    }
+    let listed = || operation(&service, team_ops::LIST, json!({ "schemaVersion": 1 }));
+    assert_eq!(listed().await["organizations"].as_array().unwrap().len(), 1);
+    operation(&service, team_ops::FREEZE, named.clone()).await;
+    assert_eq!(listed().await["organizations"][0]["state"], "frozen");
+    operation(&service, team_ops::DELETE, named).await;
+    assert_eq!(listed().await["organizations"], json!([]));
+    service.shutdown().await;
+}
+
+/// A maintainer's offer lets this one computer choose, and chooses nothing.
+/// Taking it back turns the link off and keeps what was chosen.
+#[tokio::test]
+async fn a_trial_offer_lets_one_computer_choose_until_it_is_taken_back() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_offering(dure_home.path(), TRIAL_ONLY).await;
+    let trial = |offer: Option<bool>| {
+        let mut body = json!({ "schemaVersion": 1 });
+        if let Some(offer) = offer {
+            body["offer"] = json!(offer);
+        }
+        let service = &service;
+        async move { operation(service, TEAM_TRIAL, body).await }
+    };
+    let stands = |by: Value, chosen: bool, on: bool| json!({ "schemaVersion": 1, "offeredBy": by, "chosen": chosen, "on": on });
+
+    assert_eq!(trial(None).await, stands(Value::Null, false, false));
+    assert_eq!(listed(&service).await, with_features(&[]));
+
+    assert_eq!(
+        trial(Some(true)).await,
+        stands(json!("trial"), false, false)
+    );
+    assert_eq!(
+        listed(&service).await,
+        with_features(&["team_link_choice.v1"])
+    );
+    switch(&service, true).await;
+    assert_eq!(trial(None).await, stands(json!("trial"), true, true));
+
+    assert_eq!(trial(Some(false)).await, stands(Value::Null, true, false));
+    assert_eq!(listed(&service).await, with_features(&[]));
+    service.shutdown().await;
+}
+
+/// The offer is this build's to take: one that does not take any refuses it,
+/// and passes over a file that says yes. An offer that can't be read is none.
+#[tokio::test]
+async fn a_build_without_a_trial_takes_no_offer() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let file = dure_home.path().join("phone-hub-team-trial.json");
+    std::fs::write(&file, r#"{"team_switch_version":1,"on":true}"#).unwrap();
+    let service = hosting(dure_home.path()).await;
+    assert_eq!(listed(&service).await, with_features(&[]));
+    let offer = json!({ "schemaVersion": 1, "offer": true });
+    let refused = service.dispatch(TEAM_TRIAL, &offer).await.unwrap_err();
+    assert_eq!(refused.code, "team_trial_unavailable");
+    service.shutdown().await;
+
+    std::fs::write(&file, r#"{"team_switch_version":2,"on":true}"#).unwrap();
+    let service = hosting_offering(dure_home.path(), TRIAL_ONLY).await;
+    assert_eq!(listed(&service).await, with_features(&[]));
+    service.shutdown().await;
 }
 
 /// An incident is answered with the hub off: the home owner freezes an
@@ -1493,7 +1715,7 @@ fn team_hosting_is_offered_only_where_the_team_link_may_start() {
 #[tokio::test]
 async fn the_home_owner_freezes_with_the_hub_off() {
     let dure_home = tempfile::tempdir().unwrap();
-    let service = hosting(dure_home.path()).await;
+    let service = hosting_teams(dure_home.path()).await;
     let relay = relay();
     turn_on(&service, &relay).await;
     let created = operation(&service, team_ops::CREATE, create_request("c-harbor")).await;

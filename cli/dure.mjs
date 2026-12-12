@@ -496,8 +496,8 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(subcommand, opts) {
-  if (subcommand === "install") return await cmdBackendSetup("runBackendInstallCommand", opts);
-  if (subcommand === "prepare") return await cmdBackendSetup("runBackendPrepareCommand", opts);
+  const setup = { install: "runBackendInstallCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
+  if (Object.hasOwn(setup, subcommand ?? "")) return await cmdBackendSetup(setup[subcommand], opts);
   if (subcommand === "reconcile" || subcommand === "activate") {
     if (
       opts.rest.length !== 1 ||
