@@ -280,21 +280,15 @@ async fn source_busy_transition_recovery_durably_retains_source_after_one_exact_
     let state = Arc::new(state);
     let recovery = tokio::spawn(agent_runtime_recovery::run(Arc::clone(&state)));
     let operation_id = OperationIdV1::new("transition-retained-source").unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        loop {
-            let transition = state
-                .store
-                .agent_runtime_transition(&operation_id)
-                .await
-                .unwrap()
-                .unwrap();
-            if transition.state == AgentRuntimeTransitionStateV1::SourceRetained
-                && attach_count.load(Ordering::SeqCst) == 1
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+    eventually(async || {
+        let transition = state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        transition.state == AgentRuntimeTransitionStateV1::SourceRetained
+            && attach_count.load(Ordering::SeqCst) == 1
     })
     .await
     .expect("recovery must durably retain the selected source");
@@ -403,21 +397,15 @@ async fn permanent_target_failure_parks_the_stopped_transition_across_recovery_r
 
     let state = Arc::new(state);
     let recovery = tokio::spawn(agent_runtime_recovery::run(Arc::clone(&state)));
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        loop {
-            let transition = state
-                .store
-                .agent_runtime_transition(&operation_id)
-                .await
-                .unwrap()
-                .unwrap();
-            if serde_json::to_value(&transition).unwrap()["state"] == "repair_required"
-                || open_count.load(Ordering::SeqCst) >= 2
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+    eventually(async || {
+        let transition = state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        serde_json::to_value(&transition).unwrap()["state"] == "repair_required"
+            || open_count.load(Ordering::SeqCst) >= 2
     })
     .await
     .expect("the failed target start must reach a durable terminal posture");
@@ -592,19 +580,13 @@ async fn transient_target_failure_remains_recoverable_after_control_plane_restar
 
     let state = Arc::new(state);
     let restarted = tokio::spawn(agent_runtime_recovery::run(Arc::clone(&state)));
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        loop {
-            if state
-                .store
-                .agent_runtime_transition(&operation_id)
-                .await
-                .unwrap()
-                .is_some_and(|record| record.state == AgentRuntimeTransitionStateV1::Committed)
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+    eventually(async || {
+        state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .is_some_and(|record| record.state == AgentRuntimeTransitionStateV1::Committed)
     })
     .await
     .expect("restart recovery must retry the same durable target intent");

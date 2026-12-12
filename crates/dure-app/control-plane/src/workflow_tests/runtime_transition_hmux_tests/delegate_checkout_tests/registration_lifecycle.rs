@@ -168,19 +168,13 @@ async fn backend_restart_finishes_registered_preselection_cancellation() {
         reopen_fixture_service_state(&fixture.state, fixture.state.store.database_path()).await;
     let reopened = Arc::new(reopened);
     let recovery = tokio::spawn(crate::agent_runtime_recovery::run(Arc::clone(&reopened)));
-    let completed = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            if reopened
-                .store
-                .session_checkout(&registered.binding.identity)
-                .await
-                .unwrap()
-                .is_some_and(|record| record.admission == SessionCheckoutAdmissionV1::Closed)
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    let completed = eventually(async || {
+        reopened
+            .store
+            .session_checkout(&registered.binding.identity)
+            .await
+            .unwrap()
+            .is_some_and(|record| record.admission == SessionCheckoutAdmissionV1::Closed)
     })
     .await;
     recovery.abort();
