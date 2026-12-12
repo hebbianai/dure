@@ -31,6 +31,7 @@ const structuredLifecycle = vi.hoisted(() => ({
 	unmount: vi.fn(),
 	paintOnMount: true,
 	paintedText: undefined as string | undefined,
+	onMessageChange: undefined as ((shown: boolean) => void) | undefined,
 }));
 const windowLifecycle = vi.hoisted(() => ({
 	openAgentSessionWindow: vi.fn(async () => {}),
@@ -51,13 +52,16 @@ vi.mock("@/components/terminal/structured/StructuredTerminalView", () => ({
 		binding,
 		presentationRole,
 		onFirstPaint,
+		onAttachRecoveryPresentationChange,
 	}: {
 		surfaceId: string;
 		paneHealthId?: string;
 		binding: { sessionId: string };
 		presentationRole?: string;
 		onFirstPaint?: () => void;
+		onAttachRecoveryPresentationChange?: (shown: boolean) => void;
 	}) => {
+		structuredLifecycle.onMessageChange = onAttachRecoveryPresentationChange;
 		useLayoutEffect(() => {
 			if (structuredLifecycle.paintOnMount) onFirstPaint?.();
 		}, [onFirstPaint]);
@@ -133,6 +137,33 @@ afterEach(() => {
 });
 
 describe("TerminalView presentation route", () => {
+	it("keeps the terminal's surface and lets its text go while a message covers it", () => {
+		const onAttachRecoveryPresentationChange = vi.fn();
+		render(
+			<TerminalView
+				sessionId="lost"
+				kind="pty"
+				binding={hmuxManagedBinding("lost", "workspace-a")}
+				onAttachRecoveryPresentationChange={onAttachRecoveryPresentationChange}
+			/>,
+		);
+		// The live text and its retained copy sit under this surface; the copy
+		// takes the text layer's classes with it.
+		const surface = screen
+			.getByTestId("terminal-presentation-snapshot")
+			.closest('[data-pane-surface="own"]') as HTMLElement;
+		expect(surface.contains(screen.getByTestId("structured-terminal"))).toBe(true);
+		expect(surface.className).toContain("group/terminal");
+		expect(surface.className).toContain("bg-surface-terminal");
+		expect(surface.hasAttribute("data-message")).toBe(false);
+
+		act(() => structuredLifecycle.onMessageChange?.(true));
+		expect(surface.hasAttribute("data-message")).toBe(true);
+		expect(onAttachRecoveryPresentationChange).toHaveBeenLastCalledWith(true);
+		act(() => structuredLifecycle.onMessageChange?.(false));
+		expect(surface.hasAttribute("data-message")).toBe(false);
+	});
+
 	it("routes every Hmux binding to the structured surface and legacy bindings to the retirement notice", async () => {
 		const hmuxBindings = [
 			hmuxLocalBinding("observer-session", "workspace-a"),

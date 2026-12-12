@@ -29,14 +29,16 @@ it("keeps the pane mounted, blocks stale input, and restores it after Rehost", (
 		);
 		expect(input.closest("[inert]")).not.toBeNull();
 		// The pane's surface is translucent: what is replaced must not show.
-		expect(input.closest(".opacity-0")).not.toBeNull();
+		expect(input.closest("[data-replaced]")?.className).toContain(
+			"data-replaced:opacity-0",
+		);
 		expect(view.queryByRole("textbox")).toBeNull();
 		expect(view.container.querySelector("textarea")).toBe(input);
 	} finally {
 		act(finish);
 	}
 	// Both the draft and DOM identity survive; the terminal is never remounted.
-	expect(input.closest(".opacity-0")).toBeNull();
+	expect(input.closest("[data-replaced]")).toBeNull();
 	expect(view.getByRole("textbox")).toBe(input);
 	expect((input as HTMLTextAreaElement).value).toBe("retained draft");
 	expect(view.queryByRole("status")).toBeNull();

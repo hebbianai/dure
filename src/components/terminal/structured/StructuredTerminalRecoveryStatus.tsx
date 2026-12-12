@@ -60,7 +60,7 @@ export function StructuredTerminalRecoveryStatus({
 	attachRecovery,
 	signInRequired = false,
 	onPresentationChange,
-	placement = "terminal",
+	placement = "pane",
 	fallback = null,
 }: StructuredTerminalRecoveryStatusProps) {
 	const [resumeState, setResumeState] = useState<

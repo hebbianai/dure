@@ -30,6 +30,7 @@ export function AgentExitedSessionSurface({
 	fallback = null,
 	onTransitioningChange,
 	onRecoveryAvailabilityChange,
+	onMessageChange,
 }: {
 	agentId: string;
 	panelId: string;
@@ -45,11 +46,13 @@ export function AgentExitedSessionSurface({
 	signInRequired?: boolean;
 	/** The pane's request to choose its conversation. */
 	recoveryRequest?: ManagedRecoveryRequest;
-	placement?: Exclude<SessionRecoveryPlacement, "terminal">;
+	placement?: SessionRecoveryPlacement;
 	/** What the pane shows here while there is nothing to say. */
 	fallback?: ReactNode;
 	onTransitioningChange?(transitioning: boolean): void;
 	onRecoveryAvailabilityChange?(available: boolean, deadInput: boolean): void;
+	/** The message covers the pane's terminal, whose text must go meanwhile. */
+	onMessageChange?(shown: boolean): void;
 }) {
 	const card = placement === "card";
 	// A card has no attachment that would report the exit, so a recovery the
@@ -97,6 +100,7 @@ export function AgentExitedSessionSurface({
 								signInRequired={signInRequired}
 								placement={placement}
 								fallback={fallback}
+								onPresentationChange={onMessageChange}
 							/>
 						) : (
 							fallback

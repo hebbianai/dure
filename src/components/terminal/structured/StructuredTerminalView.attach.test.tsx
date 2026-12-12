@@ -1429,6 +1429,10 @@ describe("StructuredTerminalView resize transaction", () => {
 			).toBeTruthy(),
 		);
 		expect(onAttachRecoveryPresentationChange).toHaveBeenCalledWith(true);
+		// The text goes while its surface shows a message (data-message).
+		expect(
+			view.getByTestId("structured-terminal-presentation").className,
+		).toContain("group-data-message/terminal:opacity-0");
 		fireEvent.click(view.getByRole("button", { name: "오류 상세 보기" }));
 		expect(view.getByText(/Provider has exited/)).toBeTruthy();
 

@@ -198,6 +198,7 @@ export function NativeAgentPanel({
     useState(false);
   const [structuredAttachRecoveryVisible, setStructuredAttachRecoveryVisible] =
     useState(false);
+  const [exitMessageShown, setExitMessageShown] = useState(false);
   // This pane owns its launch pills; its large window renders the same ones
   // from what the pane publishes and runs their commands here.
   const launchControls = useAgentLaunchSelectionOwner({
@@ -463,6 +464,7 @@ export function NativeAgentPanel({
   const responseViewDisabled =
     runtimeTransitioning ||
     structuredAttachRecoveryVisible ||
+    exitMessageShown ||
     staleManagedRecoveryVisible;
   const viewPort = localNativeAgentViewPort(
     agent.id,
@@ -536,6 +538,7 @@ export function NativeAgentPanel({
     onTransitioningChange: setResuming,
     onRecoveryAvailabilityChange: (_available, deadInput) =>
       setStaleManagedRecoveryVisible(deadInput),
+    onMessageChange: setExitMessageShown,
   } satisfies ComponentProps<typeof AgentExitedSessionSurface>;
 
   // The recovery message's account choice opens the toolbar's account menu, so
@@ -582,7 +585,8 @@ export function NativeAgentPanel({
       )}
 
       <div
-        className="relative min-h-0 flex-1"
+        data-message={exitMessageShown || undefined}
+        className="group/terminal relative min-h-0 flex-1"
         onKeyDownCapture={terminalFallback.onTerminalKeyDown}
       >
         {statusCard ? (

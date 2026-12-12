@@ -3,12 +3,13 @@ import { PanelStatus } from "@/components/common/PanelStatus";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { t } from "@/lib/i18n";
-import { cn } from "@/lib/utils";
 
 /** Keep the terminal, chat or status card mounted while its explicit
  * replacement is pending, and show only that. The pane's surfaces let what is
  * behind them through, so a cover alone would mix both texts; opacity is the
- * one way to hide what is there that no child can undo for itself. */
+ * one way to hide what is there that no child can undo for itself. A terminal
+ * takes its own surface with it, so the pane's group paints one again
+ * (`data-replaced` in index.css). */
 export function PaneRehostBoundary({
 	paneId,
 	children,
@@ -20,7 +21,8 @@ export function PaneRehostBoundary({
 	return (
 		<div className="relative h-full min-h-0 min-w-0">
 			<div
-				className={cn("h-full min-h-0", pending && "opacity-0")}
+				data-replaced={pending || undefined}
+				className="h-full min-h-0 data-replaced:opacity-0"
 				inert={pending || undefined}
 				aria-hidden={pending || undefined}
 			>

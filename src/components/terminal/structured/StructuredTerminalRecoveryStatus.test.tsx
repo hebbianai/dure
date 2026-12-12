@@ -51,27 +51,29 @@ it.each(["committed", "failed"])(
 	},
 );
 
-it.each([
-	{ placement: undefined, paints: "bg-surface-terminal" },
-	{ placement: "pane" as const, paints: "bg-surface-pane" },
-])("the detached cover paints its host's surface ($paints)", ({ placement, paints }) => {
-	render(
+it("covers a pane without painting it, and says so while it is there", () => {
+	const onPresentationChange = vi.fn();
+	const status = (error: string | undefined) => (
 		<StructuredTerminalRecoveryStatus
 			paneId="agent:cover"
-			error="session_exited"
+			error={error}
 			attachRecovery={{
 				intent: "resume" as const,
 				ownerKey: "fixture-runtime",
 				context: "pane=agent:cover",
 				resume: vi.fn(async () => {}),
-				automatic: false,
-				transitioning: false,
 			}}
-			placement={placement}
-		/>,
+			onPresentationChange={onPresentationChange}
+		/>
 	);
+	const view = render(status("session_exited"));
+	// The pane's surfaces are translucent, and its own colour must stay: the
+	// pane hides its text instead, for as long as it is told to.
 	const cover = screen.getByRole("status").closest(".absolute.inset-0") as HTMLElement;
-	expect(cover.className).toContain(paints);
+	expect(cover.className).not.toMatch(/(^|\s)bg-/);
+	expect(onPresentationChange).toHaveBeenLastCalledWith(true);
+	view.rerender(status(undefined));
+	expect(onPresentationChange).toHaveBeenLastCalledWith(false);
 });
 
 it.each([

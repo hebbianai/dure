@@ -9,23 +9,17 @@ import { StatusCardMessage } from "@/components/common/StatusCardMessage";
 import { Button } from "@/components/ui/button";
 import { Titled } from "@/components/ui/tooltip";
 import type { SessionRecoveryCopy } from "@/lib/terminal/sessionRecoveryCopy";
-import { cn } from "@/lib/utils";
 import type { PaneActionHandler } from "@/lib/workspace/pane/paneAction";
 
-/** Where the message about a lost session sits. Over a terminal or an agent
- * pane it covers the pane and paints the surface of the pane it covers, so the
- * pane does not change colour when its session drops: a terminal pane paints
- * surface-terminal (VisibilityRetainedStructuredTerminal), an agent chat pane
- * the dockview group's surface-pane. Under the default theme the two sit
- * within a hair of each other, but under a scheme they are two colours (owner
- * report 2026-09-14). Both let what is behind them through, so in a status
- * card the message is not a cover: it is what the card says. */
-export type SessionRecoveryPlacement = "terminal" | "pane" | "card";
-
-const COVER_SURFACE = {
-	terminal: "bg-surface-terminal",
-	pane: "bg-surface-pane",
-} as const satisfies Record<Exclude<SessionRecoveryPlacement, "card">, string>;
+/** Where the message about a lost session sits: over a terminal, or as what a
+ * status card says.
+ *
+ * Over a terminal it paints nothing, and the terminal's text is hidden while it
+ * is there (`data-message` on its `group/terminal`). The pane's surfaces let
+ * what is behind them through, so a cover that paints one mixes both texts
+ * (#1623), and one that paints another, or none of it translucent, changes the
+ * pane's colour the moment its session drops (owner report 2026-09-14). */
+export type SessionRecoveryPlacement = "pane" | "card";
 
 /** One way on, offered as a button and as the pane's action of that name. */
 export interface SessionRecoveryAction {
@@ -47,7 +41,7 @@ export function SessionRecoveryProgress({
 		<PanelStatus
 			role="status"
 			size="xs"
-			className={cn("absolute inset-0 z-10 p-4", COVER_SURFACE[placement])}
+			className="absolute inset-0 z-10 p-4"
 		>
 			<p>{text}</p>
 		</PanelStatus>
@@ -112,12 +106,7 @@ export function SessionRecoveryMessage({
 	// The pane has no terminal content while detached, so recovery is an
 	// inline empty state. It stays centered when it fits and scrolls when short.
 	return (
-		<div
-			className={cn(
-				"absolute inset-0 z-10 flex overflow-y-auto",
-				COVER_SURFACE[placement],
-			)}
-		>
+		<div className="absolute inset-0 z-10 flex overflow-y-auto">
 			<PanelStatus
 				role="status"
 				size="xs"

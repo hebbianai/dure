@@ -801,7 +801,7 @@ export function StructuredTerminalView({
 				data-terminal-row-height={
 					paintedPresentationRef.current?.paint.metrics.rowHeight
 				}
-				className="absolute inset-0 size-full overflow-x-auto overflow-y-hidden scrollbar-none"
+				className="absolute inset-0 size-full overflow-x-auto overflow-y-hidden scrollbar-none group-data-message/terminal:opacity-0"
 			>
 				<div
 					ref={terminalContentRef}
