@@ -26,3 +26,31 @@ describe("Button glass variant", () => {
     expect(css).toMatch(/:root\s*\{[\s\S]*?--glass-tray:\s*#ffffff;/);
   });
 });
+
+describe("Button wrap", () => {
+  afterEach(cleanup);
+
+  it.each(["xs", "sm", "default", "lg"] as const)(
+    "lets a %s label go on to the next line and keeps the size's height for one line",
+    (size) => {
+      render(
+        <>
+          <Button size={size}>Plain</Button>
+          <Button size={size} wrap>
+            Wrapping
+          </Button>
+        </>,
+      );
+      const [plain, wrapping] = screen
+        .getAllByRole("button")
+        .map((button) => button.className.split(" "));
+      const height = plain.find((name) => /^h-\d/.test(name));
+
+      expect(plain).toContain("whitespace-nowrap");
+      expect(wrapping).not.toContain("whitespace-nowrap");
+      expect(wrapping).toContain("whitespace-normal");
+      expect(wrapping).not.toContain(height);
+      expect(wrapping).toContain(`min-${height}`);
+    },
+  );
+});

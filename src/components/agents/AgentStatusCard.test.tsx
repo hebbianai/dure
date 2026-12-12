@@ -12,6 +12,7 @@ import {
 	hmuxSessionMetadataFixture,
 	managedAgentFixture,
 } from "@/test/agentFixtures";
+import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { Agent, Project } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -32,6 +33,8 @@ vi.mock("@/components/workspace/WorkspaceRuntimeContext", () => ({
 	useWorkspaceRuntimeDesktopId: () => "desktop-1",
 }));
 
+import { ChatStatusCardMessage } from "@/components/agents/chat/ChatStatusCardMessage";
+import { SessionRecoveryMessage } from "@/components/terminal/structured/SessionRecoveryMessage";
 import { AgentStatusCard } from "./AgentStatusCard";
 
 const agent = managedAgentFixture({
@@ -194,5 +197,50 @@ describe("AgentStatusCard", () => {
 		expect(
 			screen.getByText(t("workspace.statusCard.enlargeForConversation")),
 		).toBeTruthy();
+	});
+
+	it.each([
+		["its own line", undefined, t("terminal.largeView.openNotice")],
+		[
+			"a session's message",
+			<SessionRecoveryMessage
+				key="session"
+				placement="card"
+				copy={{ pane: "Gone", card: "Gone" }}
+				actions={[
+					{
+						name: "recreate_worktree",
+						label: "Recreate worktree and resume",
+						run: async () => undefined,
+					},
+				]}
+				details=""
+				detailsOpen={false}
+				onDetailsOpenChange={() => {}}
+			/>,
+			"Recreate worktree and resume",
+		],
+		[
+			"a conversation's message",
+			<ChatStatusCardMessage
+				key="conversation"
+				session={{ phase: "error" } as AgentChatSessionView}
+				locked={false}
+				fallback={null}
+			/>,
+			t("common.retry"),
+		],
+	])("keeps the button of %s inside a narrow pane", (_, message, name) => {
+		render(
+			<AgentStatusCard
+				agent={agent}
+				paneId="pane-1"
+				view="terminal"
+				message={message && (() => message)}
+			/>,
+		);
+		expect(screen.getByRole("button", { name }).className).toContain(
+			"whitespace-normal",
+		);
 	});
 });

@@ -274,6 +274,7 @@ export function ManagedAgentRecoveryBar({
 					<Button
 						size="xs"
 						variant="outline"
+						wrap
 						title={
 							refreshConversationId
 								? t("workspace.refresh.description")

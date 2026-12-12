@@ -71,7 +71,7 @@ export function AgentStatusCard({
 	const usual = (
 		<div className="flex flex-col items-start gap-1 px-1">
 			{openLargeWindow && (
-				<Button variant="ghost" size="xs" onClick={openLargeWindow}>
+				<Button variant="ghost" size="xs" wrap onClick={openLargeWindow}>
 					<Expand />
 					{largeView
 						? t("terminal.largeView.bringToFront")
