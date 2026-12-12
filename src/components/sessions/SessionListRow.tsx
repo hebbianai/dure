@@ -50,7 +50,9 @@ export function SessionStatusBadge({
 			variant="secondary"
 			size="sm"
 			className={cn(
-				"h-auto shrink-0 border-0 bg-transparent p-0 text-meta leading-none font-normal",
+				// The badge clips what leaves its box, so the line holds the
+				// letters that hang below it (p, g).
+				"h-auto shrink-0 border-0 bg-transparent p-0 text-meta leading-4 font-normal",
 				STATUS_TONE[tone],
 			)}
 		>

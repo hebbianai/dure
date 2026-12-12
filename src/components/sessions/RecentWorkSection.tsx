@@ -236,7 +236,7 @@ function RecentSessionHistoryCard({
 	if (item.executionLocation !== "local") {
 		addInfo(
 			"host",
-			<OverflowRevealText key="host" text={sessionHost(item)} />,
+			<OverflowRevealText key="host" inline text={sessionHost(item)} />,
 		);
 	}
 	if (branchName) {
@@ -244,7 +244,7 @@ function RecentSessionHistoryCard({
 			"branch",
 			<span key="branch" className="flex min-w-0 items-center gap-1">
 				<GitBranch className="size-3 shrink-0" />
-				<OverflowRevealText text={branchName} className="font-mono" />
+				<OverflowRevealText inline text={branchName} className="font-mono" />
 			</span>,
 		);
 	}
@@ -259,7 +259,7 @@ function RecentSessionHistoryCard({
 			"folder",
 			<span key="folder" className="flex min-w-0 items-center gap-1">
 				<Folder className="size-3 shrink-0" />
-				<OverflowRevealText text={cwdName(item.cwd) ?? ""} />
+				<OverflowRevealText inline text={cwdName(item.cwd) ?? ""} />
 			</span>,
 		);
 	}
