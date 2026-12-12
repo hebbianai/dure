@@ -320,7 +320,18 @@ async fn kept_on(
     source: &dure_app::AgentExecutionProfileV1,
 ) -> Result<Option<AgentRecoveryHoldV1>, DomainStoreErrorV1> {
     let pin = crate::agent_recovery_pin::read_on(connection, agent_id).await?;
-    Ok(AgentRecoveryHoldV1::kept(pin.as_ref(), policy, source))
+    let source = match policy {
+        Some(policy) => {
+            crate::provider_credential_profiles::registered_login_on(
+                connection,
+                &policy.provider_id,
+                source,
+            )
+            .await?
+        }
+        None => source.clone(),
+    };
+    Ok(AgentRecoveryHoldV1::kept(pin.as_ref(), policy, &source))
 }
 
 /// The accounts an attempt may first move the Agent to, by usage alone, and
@@ -752,9 +763,10 @@ async fn reselect_on(
         return Ok(attempt);
     }
     // A pin set, or the Agent's account taken off the list, since the
-    // attempt began keeps the Agent on its account too.
+    // attempt began keeps the Agent on its account too. An account put on the
+    // list since then no longer does.
     *pinned |= kept_now == Some(AgentRecoveryHoldV1::Pinned);
-    *unlisted |= kept_now == Some(AgentRecoveryHoldV1::Unlisted);
+    *unlisted = kept_now == Some(AgentRecoveryHoldV1::Unlisted);
     let stays = *pinned || *unlisted;
     for (incoming, kept) in [
         (&set_aside.unusable, &mut *unusable_targets),
@@ -1034,6 +1046,34 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 |selection| selection.execution_profile,
             );
             kept_on(&mut connection, agent_id, policy.as_ref(), &source).await
+        })
+    }
+
+    fn agent_recovery_held<'a>(
+        &'a self,
+        attempt_id: &'a str,
+    ) -> DomainStoreFuture<'a, Option<AgentRecoveryHoldV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("read_agent_recovery_held", error))?;
+            let Some(attempt) = read_on(&mut connection, attempt_id).await? else {
+                return Ok(None);
+            };
+            if attempt.held() != Some(AgentRecoveryHoldV1::Unlisted) {
+                return Ok(attempt.held());
+            }
+            let policy =
+                crate::provider_recovery::read_on(&mut connection, attempt.provider_id()).await?;
+            kept_on(
+                &mut connection,
+                attempt.agent_id(),
+                policy.as_ref(),
+                attempt.source_execution_profile(),
+            )
+            .await
         })
     }
 
@@ -1416,7 +1456,10 @@ async fn kept_agents_on(
             policies.insert(selection.provider_id.clone(), policy);
         }
         let policy = policies[&selection.provider_id].as_ref();
-        if AgentRecoveryHoldV1::kept(None, policy, &selection.execution_profile).is_some() {
+        if kept_on(connection, &agent_id, policy, &selection.execution_profile)
+            .await?
+            .is_some()
+        {
             kept.push(agent_id);
         }
     }

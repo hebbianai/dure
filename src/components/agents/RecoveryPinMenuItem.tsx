@@ -14,7 +14,7 @@ import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 
 /** The account menu's switch that keeps one Agent on its account: at a
  * usage limit, automatic recovery then waits for the reset instead of moving
- * it. It reads on for an account not allowed for recovery too, where turning
+ * it. It reads on for an account not on the recovery list too, where turning
  * it off lets recovery move the Agent. Shown only when the Agent's backend
  * keeps pins. */
 export function RecoveryPinMenuItem({

@@ -38,7 +38,7 @@ export interface AgentRecoveryFacts {
   /** agentId → why recovery keeps a waiting Agent on its own account. */
   readonly held?: Record<string, RecoveryHold>;
   /** agentId → whether recovery keeps the Agent on its account at its next
-   *  limit (a person's pin, or an account not allowed for recovery), for
+   *  limit (a person's pin, or an account not on the recovery list), for
    *  each Agent whose backend lists it. Absent for the rest: not known. */
   readonly kept?: Record<string, boolean>;
 }

@@ -192,7 +192,7 @@ pub struct SessionPresentation {
     pub continues_at_ms: Option<u64>,
     /// Why recovery keeps the waiting Agent on its own account instead of
     /// moving it, beside `continues_at_ms`: `pinned` (a person kept it
-    /// there), `unlisted` (its account is not allowed for recovery) or
+    /// there), `unlisted` (its account is not on the recovery list) or
     /// `other_organization` (every other allowed account belongs to another
     /// organization). A word rather than an enum, so a phone
     /// reads a reason a newer desktop adds as a plain wait instead of
@@ -206,7 +206,7 @@ pub struct SessionPresentation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_account: Option<String>,
     /// Recovery keeps the Agent on its account: a person pinned it, from
-    /// either screen or the CLI, or its account is not allowed for recovery.
+    /// either screen or the CLI, or its account is not on the recovery list.
     /// At a usage limit its recovery waits instead of moving it. The phone
     /// shows it on the switch that `agent_settings` offers as
     /// `recovery_pinned`, which a desktop lists only when it knows it;

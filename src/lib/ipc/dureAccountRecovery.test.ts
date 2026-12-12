@@ -214,7 +214,7 @@ it("lists the pinned Agents, and says nothing of pins where a backend predates t
 });
 
 /** #1490: every Agent recovery keeps on its account, pinned or on an account
- * not allowed for recovery; a backend that predates the list omits it. */
+ * not on the recovery list; a backend that predates the list omits it. */
 it("lists the Agents recovery keeps on their account", async () => {
 	const invoke = vi
 		.fn()
@@ -297,7 +297,7 @@ it("reads why recovery holds an agent and every move it made", async () => {
 	await expect(client.read("agent-1")).resolves.toEqual({ held: null, moves: [] });
 });
 
-it("reads an agent on an account not allowed for recovery as kept there", async () => {
+it("reads an agent on an account not on the recovery list as kept there", async () => {
 	const unpinned = { agentId: "agent-1", pinned: false, pinnedAtMs: null };
 	const invoke = vi
 		.fn()

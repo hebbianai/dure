@@ -232,9 +232,8 @@ export interface SignedOutSwitch {
 }
 
 /** Why recovery keeps an Agent on its own account: a person pinned it
- * there, its account is not allowed for recovery (a registered account the
- * recovery list leaves out), or every other allowed account belongs to
- * another organization. */
+ * there, its registered account is not on the recovery list, or every other
+ * allowed account belongs to another organization. */
 const RECOVERY_HOLDS = ["pinned", "unlisted", "other_organization"] as const;
 export type RecoveryHold = (typeof RECOVERY_HOLDS)[number];
 
@@ -254,7 +253,7 @@ export interface RecoveryWaits {
 	 * a backend that predates the list, which says nothing either way. */
 	pinned?: string[];
 	/** Every Agent recovery keeps on its account at its next limit: the
-	 * pinned ones, and those on an account not allowed for recovery. Absent
+	 * pinned ones, and those on an account not on the recovery list. Absent
 	 * from a backend that predates it, where only a pin keeps an Agent. */
 	kept?: string[];
 }
@@ -296,7 +295,7 @@ export interface RecoveryPin {
 	pinned: boolean;
 	pinnedAtMs: number | null;
 	/** Whether recovery keeps the Agent on its account at its next limit: its
-	 * pin, or an account not allowed for recovery that nobody turned recovery
+	 * pin, or an account not on the recovery list that nobody turned recovery
 	 * on for. Turning recovery on for it then lets it move. */
 	kept: boolean;
 }

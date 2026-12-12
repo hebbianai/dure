@@ -229,10 +229,9 @@ pub(crate) async fn invoke(
             let held = match attempt_id {
                 Some(attempt_id) => state
                     .store
-                    .agent_recovery(attempt_id)
+                    .agent_recovery_held(attempt_id)
                     .await
-                    .map_err(store_error)?
-                    .and_then(|attempt| attempt.held()),
+                    .map_err(store_error)?,
                 None => None,
             };
             // Every move recovery made for the Agent, naming both accounts
@@ -328,10 +327,9 @@ pub(crate) async fn invoke(
             for wait in &waits {
                 if let Some(reason) = state
                     .store
-                    .agent_recovery(&wait.attempt_id)
+                    .agent_recovery_held(&wait.attempt_id)
                     .await
                     .map_err(store_error)?
-                    .and_then(|attempt| attempt.held())
                 {
                     held.push(json!({ "agentId": wait.agent_id, "held": reason }));
                 }

@@ -92,7 +92,7 @@ it("reads the agent's pin as the menu opens and keeps it on its account on reque
 	expect(backend.pin).toHaveBeenCalledOnce();
 });
 
-it("reads on for an account not allowed for recovery, and turning it off lets recovery move the agent", async () => {
+it("reads on for an account not on the recovery list, and turning it off lets recovery move the agent", async () => {
 	const backend = client(async () => ({
 		pin: pin(false, true),
 		routeAuthority,

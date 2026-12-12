@@ -190,6 +190,36 @@ mod tests {
         assert!(migrated.agent_recovery_pinned().await.unwrap().is_empty());
     }
 
+    /// A development store that took the choice column as schema 66 gets the
+    /// table that became schema 66 as well.
+    #[tokio::test]
+    async fn a_store_with_the_choice_but_not_the_selected_accounts_gains_them() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let mut connection = store.pool.acquire().await.unwrap();
+        for statement in [
+            "DROP TABLE app_selected_accounts",
+            "UPDATE store_metadata SET schema_version = 66",
+        ] {
+            sqlx::query(statement)
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+        }
+        drop(connection);
+        store.close().await;
+
+        let migrated = SqliteDomainStore::open(&path).await.unwrap();
+        let tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'app_selected_accounts'",
+        )
+        .fetch_one(&migrated.pool)
+        .await
+        .unwrap();
+        assert_eq!(tables, 1);
+    }
+
     /// A repeated choice keeps its time; a changed one takes the new time.
     #[tokio::test]
     async fn a_choice_keeps_its_time_until_it_changes() {

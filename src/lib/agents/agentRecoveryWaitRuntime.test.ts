@@ -211,7 +211,7 @@ describe("recovery waits", () => {
 		});
 	});
 
-	it("keeps an Agent on an account not allowed for recovery as its backend lists it", () => {
+	it("keeps an Agent on an account not on the recovery list as its backend lists it", () => {
 		const state = {
 			agents: [terminal("a"), terminal("b")],
 			projects: [project],

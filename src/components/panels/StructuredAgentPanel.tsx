@@ -15,6 +15,7 @@ import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { structuredAgentPaneMoves } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { useAgentPaneAttentionAck } from "@/components/agents/useAgentPaneAttentionAck";
+import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import {
 	useRuntimeOwnedRequest,
 	useRuntimeOwnedValue,
@@ -373,10 +374,11 @@ export function StructuredAgentPanel({
 		agentRuntimeTransitionBackendProfileId(agent, project),
 		recoveryReadRevision(pageRecovery),
 	);
+	const accountName = useAgentAccountName(agent);
 	const held = recoveryRead?.held
 		? {
 				reason: recoveryRead.held,
-				account: currentAccount?.name ?? t("common.default"),
+				account: accountName ?? t("common.default"),
 			}
 		: undefined;
 	const { view: handoffView, requestHandoff } = useUsageLimitHandoff({
