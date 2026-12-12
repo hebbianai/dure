@@ -45,7 +45,7 @@ function ConversationHeader({
 	const partner = dmPartner(snapshot, conversation);
 	// The members the list shows, and "+" while there are more: "50+". No
 	// number until they and the people who say their names are read.
-	const shown = membersShown(snapshot, conversation.id);
+	const shown = membersShown(snapshot, listed.key);
 	const members = shown && `${shown.count}${shown.more ? "+" : ""}`;
 	const Glyph = conversation.visibility === "private" ? Lock : Hash;
 	const detail =
@@ -103,12 +103,12 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 		if (opener.current?.isConnected) opener.current.focus();
 	}, [panel]);
 	const { fontSize, lineHeight } = useChatContentTypography();
-	const { conversation } = listed;
+	const { conversation, key } = listed;
 	const readMark = useReadingMark(listed);
-	useEffect(() => actions.show(conversation.id), [actions, conversation.id]);
-	const messages = snapshot.messages.get(conversation.id);
-	const milestones = snapshot.milestones.get(conversation.id);
-	const missing = snapshot.missing?.get(conversation.id)?.find((each) => each.thread === undefined)?.seq;
+	useEffect(() => actions.show(key), [actions, key]);
+	const messages = snapshot.messages.get(key);
+	const milestones = snapshot.milestones.get(key);
+	const missing = snapshot.missing?.get(key)?.find((each) => each.thread === undefined)?.seq;
 	const rows = useMemo(
 		() =>
 			timelineRows(
@@ -152,6 +152,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 					/>
 				) : (
 					<TeamTimeline
+						conversation={key}
 						rows={rows}
 						granted={listed.granted}
 						inThread={false}
@@ -159,8 +160,8 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 					/>
 				)}
 				<TeamComposer
-					key={conversation.id}
-					conversation={conversation.id}
+					key={String(key)}
+					conversation={key}
 					granted={listed.granted}
 					placeholder={
 						known === undefined
@@ -180,7 +181,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 			)}
 			{panel?.kind === "members" && (
 				<TeamMemberList
-					conversation={conversation.id}
+					conversation={key}
 					title={shownTitle}
 					onClose={close}
 				/>
@@ -239,5 +240,5 @@ function ChannelsMainContent() {
 			/>
 		);
 	}
-	return <Conversation key={selected.conversation.id} listed={selected} />;
+	return <Conversation key={String(selected.key)} listed={selected} />;
 }

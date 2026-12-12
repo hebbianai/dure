@@ -30,10 +30,11 @@ import type {
 } from "@/lib/team/flows/flowsModel";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
 import { HOLD_LIMIT_MS } from "@/lib/team/flows/workspaceFlows";
-import type {
-	TeamChannelsActions,
-	TeamChannelsSnapshot,
-	TeamListedConversation,
+import {
+	conversationKey,
+	type TeamChannelsActions,
+	type TeamChannelsSnapshot,
+	type TeamListedConversation,
 } from "@/lib/team/teamModel";
 
 const writeText = vi.fn(async (_text: string) => {});
@@ -61,6 +62,7 @@ function channel(
 	granted: readonly string[],
 ): TeamListedConversation {
 	return {
+		key: conversationKey("o", id),
 		conversation: { id, kind: "channel", visibility: "open", name, lastSeq: 0 },
 		lastReadSeq: 0,
 		unread: 0,
@@ -115,11 +117,11 @@ function channelActions(): TeamChannelsActions {
 		openAttachment: vi.fn(),
 		createChannel: vi.fn(async () => ({
 			taken: true as const,
-			conversation: "c-new",
+			conversation: conversationKey("o", "c-new"),
 		})),
 		openDirectMessage: vi.fn(async () => ({
 			taken: true as const,
-			conversation: "d",
+			conversation: conversationKey("o", "d"),
 		})),
 		resetMemory: vi.fn(async () => ({ taken: true as const })),
 		tryAgain: vi.fn(async () => ({ taken: true as const })),

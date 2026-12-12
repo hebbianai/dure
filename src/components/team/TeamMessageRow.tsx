@@ -19,7 +19,7 @@ import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
 import { messageControls } from "@/lib/team/grantedControls";
 import { principalNames, teamPrincipalLine } from "@/lib/team/principalLine";
-import type { TeamMessage, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
+import type { ConversationKey, TeamMessage, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 import { clockTime } from "@/lib/team/teamTime";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
@@ -68,6 +68,7 @@ function removedRow(rowRef: React.RefObject<HTMLElement | null>) {
  * the host refuses is said under the message, and a refused edit keeps its
  * text. One the host says was removed is a muted line in its place. */
 export function TeamMessageRow({
+	conversation,
 	message,
 	grouped,
 	thread,
@@ -75,6 +76,9 @@ export function TeamMessageRow({
 	inThread,
 	onOpenThread,
 }: {
+	/** The conversation shown: what the message says of its own is only an
+	 * id of its host's. */
+	conversation: ConversationKey;
 	message: TeamMessage;
 	grouped: boolean;
 	thread?: ThreadSummary;
@@ -100,14 +104,14 @@ export function TeamMessageRow({
 	modeNow.current = mode;
 	const author = directory.get(message.author);
 	const { organization, listed } = useChannelsSelection();
-	const here = listed.find((each) => each.conversation.id === message.conversation);
+	const here = listed.find((each) => each.key === conversation);
 	const place = here?.conversation;
 	const closed = here?.placeNotice === "closed";
 	// An edit or deletion of one's own message the host has not answered.
 	const unsentChange =
 		message.author === viewer
 			? snapshot.unsent
-					?.get(message.conversation)
+					?.get(conversation)
 					?.find((kept) => kept.change !== "post" && kept.message === message.clientId)
 			: undefined;
 	const controls = messageControls(granted, message, viewer, inThread, {
@@ -168,7 +172,7 @@ export function TeamMessageRow({
 		setNotice(outcome.notice);
 		return outcome.taken;
 	};
-	const { conversation, seq } = message;
+	const { seq } = message;
 
 	if (message.shownAs === "removed") return removedRow(rowRef);
 	return (
@@ -235,8 +239,8 @@ export function TeamMessageRow({
 						className="max-w-[75ch]"
 					/>
 				)}
-				{!deleted && <TeamAttachments message={message} />}
-				{!deleted && message.question && <TeamQuestion message={message} />}
+				{!deleted && <TeamAttachments conversation={conversation} message={message} />}
+				{!deleted && message.question && <TeamQuestion conversation={conversation} message={message} />}
 				{!deleted && (
 					<Reactions
 						message={message}
@@ -263,7 +267,7 @@ export function TeamMessageRow({
 						}
 					/>
 				)}
-				{unsentChange && <TeamUnsentChangeLine conversation={message.conversation} kept={unsentChange} />}
+				{unsentChange && <TeamUnsentChangeLine conversation={conversation} kept={unsentChange} />}
 				{mode === "confirmTakeDown" && takeDownQuestion && (
 					<InlineConfirmRow
 						question={takeDownQuestion}

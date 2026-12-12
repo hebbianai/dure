@@ -6,7 +6,7 @@ import {
 } from "@/components/agents/chat/ChatMessageImages";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { inlineImage, showsInline } from "@/lib/team/attachmentKind";
-import type { TeamAttachment, TeamMessage } from "@/lib/team/teamModel";
+import type { ConversationKey, TeamAttachment, TeamMessage } from "@/lib/team/teamModel";
 import { formatBytes } from "@/lib/usage/systemResources";
 
 const NONE: readonly TeamAttachment[] = [];
@@ -18,7 +18,7 @@ interface ShownAttachment extends ShownMessageImage {
 /** A message's files: PNG, JPEG, GIF and WebP as thumbnails that open in the
  * image viewer, once their bytes prove what they are; every other file as a
  * chip with its size that opens it outside the app. */
-export function TeamAttachments({ message }: { message: TeamMessage }) {
+export function TeamAttachments({ conversation, message }: { conversation: ConversationKey; message: TeamMessage }) {
 	const { actions } = useTeamChannels();
 	const attachments = message.attachments ?? NONE;
 	const images = useMemo<ShownAttachment[]>(
@@ -35,14 +35,14 @@ export function TeamAttachments({ message }: { message: TeamMessage }) {
 	const read = useCallback(
 		async ({ attachment }: ShownAttachment) => {
 			const { dataB64 } = await actions.readAttachment(
-				message.conversation,
+				conversation,
 				attachment,
 			);
 			const image = inlineImage(attachment, dataB64);
 			if (!image) throw new Error("team_attachment_not_an_image");
 			return image;
 		},
-		[actions, message.conversation],
+		[actions, conversation],
 	);
 	const files = attachments.filter((attachment) => !showsInline(attachment));
 	if (attachments.length === 0) return null;
@@ -57,7 +57,7 @@ export function TeamAttachments({ message }: { message: TeamMessage }) {
 							fileName={attachment.name}
 							detail={formatBytes(attachment.bytes)}
 							onOpen={() =>
-								actions.openAttachment(message.conversation, attachment)
+								actions.openAttachment(conversation, attachment)
 							}
 						/>
 					))}

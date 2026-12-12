@@ -16,6 +16,7 @@ import { TeamName } from "@/components/team/TeamName";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { t } from "@/lib/i18n";
 import {
+	type ConversationKey,
 	conversationTitle,
 	dmPartner,
 	type TeamListedConversation,
@@ -136,7 +137,7 @@ function StartDirectMessage({
 	onRefused,
 }: {
 	organization: string;
-	onOpened(conversation: string): void;
+	onOpened(conversation: ConversationKey): void;
 	onRefused(notice: TeamNotice): void;
 }) {
 	const { snapshot, actions } = useTeamChannels();
@@ -186,7 +187,7 @@ function NewChannelField({
 	onClose,
 }: {
 	organization: string;
-	onCreated(conversation: string): void;
+	onCreated(conversation: ConversationKey): void;
 	onClose(): void;
 }) {
 	const { actions } = useTeamChannels();
@@ -306,10 +307,10 @@ export function TeamChannelsPane({
 	const rows = (list: readonly TeamListedConversation[]) =>
 		list.map((each) => (
 			<ConversationRow
-				key={each.conversation.id}
+				key={String(each.key)}
 				listed={each}
-				selected={each.conversation.id === selected?.conversation.id}
-				onSelect={() => select(each.conversation.id)}
+				selected={each.key === selected?.key}
+				onSelect={() => select(each.key)}
 			/>
 		));
 	return (

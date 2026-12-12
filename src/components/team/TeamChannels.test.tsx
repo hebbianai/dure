@@ -12,12 +12,13 @@ import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { t } from "@/lib/i18n";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
-import type {
-	TeamChannelsActions,
-	TeamChannelsSnapshot,
-	TeamMessage,
-	TeamOutcome,
-	TeamPrincipal,
+import {
+	conversationKey,
+	type TeamChannelsActions,
+	type TeamChannelsSnapshot,
+	type TeamMessage,
+	type TeamOutcome,
+	type TeamPrincipal,
 } from "@/lib/team/teamModel";
 
 vi.mock("@/lib/platform/externalOpen", () => ({ openExternalUrl: vi.fn() }));
@@ -43,6 +44,7 @@ const THEO: TeamPrincipal = {
 	mentionableBy: "owner",
 };
 
+const C = conversationKey("o", "c");
 const ALL = [
 	"message.post",
 	"thread.reply",
@@ -70,6 +72,7 @@ function snapshot(): TeamChannelsSnapshot {
 				"o",
 				[
 					{
+						key: C,
 						conversation: { id: "c", kind: "channel", visibility: "open", name: "design", lastSeq: 2 },
 						lastReadSeq: 2,
 						unread: 0,
@@ -79,10 +82,10 @@ function snapshot(): TeamChannelsSnapshot {
 				],
 			],
 		]),
-		members: new Map([["c", ["mina", "ray", "theo"]]]),
+		members: new Map([[C, ["mina", "ray", "theo"]]]),
 		messages: new Map([
 			[
-				"c",
+				C,
 				[
 					message({ replies: 1 }),
 					message({ id: "c:2", seq: 2, threadRoot: 1, author: "ray", body: "a reply" }),
@@ -106,8 +109,8 @@ function actions(): TeamChannelsActions {
 		markRead: vi.fn(async () => TAKEN),
 		readAttachment: vi.fn(async () => ({ mime: "image/png", dataB64: "" })),
 		openAttachment: vi.fn(),
-		createChannel: vi.fn(async () => ({ taken: true as const, conversation: "c-new" })),
-		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: "d" })),
+		createChannel: vi.fn(async () => ({ taken: true as const, conversation: conversationKey("o", "c-new") })),
+		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: conversationKey("o", "d") })),
 		resetMemory: vi.fn(async () => TAKEN),
 		tryAgain: vi.fn(async () => TAKEN),
 		tryAllAgain: vi.fn(async () => TAKEN),
@@ -181,7 +184,7 @@ describe("TeamMessageContent", () => {
 describe("TeamComposer", () => {
 	it("posts the mention picked from the list, by id, and warns what it will not reach", async () => {
 		const given = withSource(
-			<TeamComposer conversation="c" granted={ALL} placeholder="Message #design" />,
+			<TeamComposer conversation={C} granted={ALL} placeholder="Message #design" />,
 		);
 		const input = screen.getByRole("textbox", { name: "Message #design" }) as HTMLTextAreaElement;
 		fireEvent.change(input, { target: { value: "ask @th" } });
@@ -198,7 +201,7 @@ describe("TeamComposer", () => {
 			fireEvent.keyDown(input, { key: "Enter" });
 		});
 		expect(given.post).toHaveBeenCalledWith(
-			"c",
+			C,
 			{ body: "ask @theo now", mentions: ["theo"], files: [] },
 			undefined,
 		);
@@ -208,7 +211,7 @@ describe("TeamComposer", () => {
 	it("keeps a refused draft and says why", async () => {
 		const given = actions();
 		given.post = vi.fn(async () => ({ taken: false as const, notice: { reason: "invalid_body.too_long" } }));
-		withSource(<TeamComposer conversation="c" granted={ALL} placeholder="Message #design" />, given);
+		withSource(<TeamComposer conversation={C} granted={ALL} placeholder="Message #design" />, given);
 		const input = screen.getByRole("textbox", { name: "Message #design" }) as HTMLTextAreaElement;
 		fireEvent.change(input, { target: { value: "too much" } });
 		await act(async () => {
@@ -224,7 +227,7 @@ describe("TeamComposer", () => {
 			taken: false as const,
 			notice: { reason: "too_many_unsent", count: 256 },
 		}));
-		withSource(<TeamComposer conversation="c" granted={ALL} placeholder="Message #design" />, given);
+		withSource(<TeamComposer conversation={C} granted={ALL} placeholder="Message #design" />, given);
 		const input = screen.getByRole("textbox", { name: "Message #design" }) as HTMLTextAreaElement;
 		fireEvent.change(input, { target: { value: "one more" } });
 		await act(async () => {
@@ -240,7 +243,7 @@ describe("TeamComposer", () => {
 	});
 
 	it("says the conversation is read-only when writing is not granted", () => {
-		withSource(<TeamComposer conversation="c" granted={[]} placeholder="Message #design" />);
+		withSource(<TeamComposer conversation={C} granted={[]} placeholder="Message #design" />);
 		expect(screen.getByText(t("team.composer.readOnly"))).toBeTruthy();
 		expect(screen.queryByRole("textbox")).toBeNull();
 	});
@@ -249,6 +252,7 @@ describe("TeamComposer", () => {
 describe("TeamMessageRow", () => {
 	const row = (value: TeamMessage, granted = ALL) => (
 		<TeamMessageRow
+				conversation={C}
 			message={value}
 			grouped={false}
 			granted={granted}
@@ -302,7 +306,7 @@ describe("TeamMessageRow", () => {
 		await act(async () => {
 			fireEvent.click(screen.getByRole("button", { name: t("team.message.takeDownConfirm") }));
 		});
-		expect(given.takeDown).toHaveBeenCalledWith("c", 3);
+		expect(given.takeDown).toHaveBeenCalledWith(C, 3);
 		expect(screen.queryByText(question)).toBeNull();
 	});
 
@@ -363,7 +367,7 @@ describe("TeamMessageRow", () => {
 		await act(async () => {
 			fireEvent.keyDown(field, { key: "Enter" });
 		});
-		expect(given.edit).toHaveBeenCalledWith("c", 1, "hello, edited");
+		expect(given.edit).toHaveBeenCalledWith(C, 1, "hello, edited");
 		expect(field.value).toBe("hello, edited");
 		expect(screen.getByRole("status").textContent).toContain(t("team.notice.denied"));
 		fireEvent.keyDown(field, { key: "Escape" });
@@ -402,7 +406,7 @@ describe("TeamMessageRow", () => {
 			const deletes = screen.getAllByRole("button", { name: t("team.message.delete") });
 			fireEvent.click(deletes[deletes.length - 1] as HTMLElement);
 		});
-		expect(given.remove).toHaveBeenCalledWith("c", 1);
+		expect(given.remove).toHaveBeenCalledWith(C, 1);
 	});
 
 	it("offers no edit or delete on someone else's message, and nothing ungranted", () => {
@@ -455,10 +459,10 @@ describe("the Channels view", () => {
 		fireEvent.click(screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) }));
 		const reply = () => screen.queryByRole("textbox", { name: t("team.composer.replyPlaceholder") });
 		expect(reply()).toBeTruthy();
-		const messages = (live.messages.get("c") ?? []).map((each) =>
+		const messages = (live.messages.get(C) ?? []).map((each) =>
 			each.seq === 1 ? { ...each, body: "", deletedAtMs: 5, shownAs: "removed" as const } : each,
 		);
-		rerender(view({ ...live, messages: new Map([["c", messages]]) }));
+		rerender(view({ ...live, messages: new Map([[C, messages]]) }));
 		expect(screen.getByRole("heading", { name: t("team.thread.title") })).toBeTruthy();
 		expect(reply()).toBeNull();
 	});
@@ -471,7 +475,7 @@ describe("the Channels view", () => {
 				<TeamChannelsMain />
 			</TeamChannelsProvider>
 		);
-		const { rerender } = render(view({ ...live, moreMembers: new Set(["c"]) }));
+		const { rerender } = render(view({ ...live, moreMembers: new Set([C]) }));
 		fireEvent.click(screen.getByRole("button", { name: t("team.members.show", { count: "3+" }) }));
 		const showMore = () => screen.queryByRole<HTMLButtonElement>("button", { name: t("team.members.showMore") });
 		expect(showMore()).toBeTruthy();
@@ -480,7 +484,7 @@ describe("the Channels view", () => {
 		vi.mocked(asked.showMoreMembers).mockResolvedValueOnce({ taken: false, notice: { reason: "unavailable" } });
 		showMore()?.focus();
 		await act(async () => showMore()?.click());
-		expect(asked.showMoreMembers).toHaveBeenCalledWith("c");
+		expect(asked.showMoreMembers).toHaveBeenCalledWith(C);
 		expect(screen.getByRole("status").textContent).toContain(t("team.notice.unavailable"));
 		// While a page is on its way it keeps focus, and asks once.
 		let arrive: (outcome: TeamOutcome) => void = () => {};
@@ -506,7 +510,7 @@ describe("the Channels view", () => {
 		expect(screen.getByRole("complementary", { name: t("team.members.title") }).contains(document.activeElement)).toBe(true);
 		expect(screen.queryByText(t("team.members.more"))).toBeNull();
 		// Someone the list can't name is not counted, and is said to be there.
-		rerender(view({ ...live, members: new Map([["c", ["mina", "ray", "theo", "zed"]]]) }));
+		rerender(view({ ...live, members: new Map([[C, ["mina", "ray", "theo", "zed"]]]) }));
 		expect(screen.getByRole("button", { name: t("team.members.show", { count: "3+" }) })).toBeTruthy();
 		expect(screen.getByText(t("team.members.more"))).toBeTruthy();
 	});
@@ -519,7 +523,7 @@ describe("the Channels view", () => {
 				<TeamChannelsMain />
 			</TeamChannelsProvider>
 		);
-		const { rerender } = render(view({ ...live, moreMembers: new Set(["c"]) }));
+		const { rerender } = render(view({ ...live, moreMembers: new Set([C]) }));
 		fireEvent.click(screen.getByRole("button", { name: t("team.members.show", { count: "3+" }) }));
 		await act(async () => screen.getByRole("button", { name: t("team.members.showMore") }).click());
 		const composer = screen.getByRole("textbox");
@@ -554,16 +558,17 @@ describe("the Channels view", () => {
 						design,
 						{
 							...design,
+							key: conversationKey("o", "d"),
 							conversation: { id: "d", kind: "dm", visibility: "private", parties: ["prn-mina", "prn-ray"], lastSeq: 0 },
 						},
 					],
 				],
 			]),
-			members: new Map([["c", ["prn-mina", "prn-ray", "prn-theo"]]]),
-			messages: new Map([["c", said]]),
+			members: new Map([[C, ["prn-mina", "prn-ray", "prn-theo"]]]),
+			messages: new Map([[C, said]]),
 			milestones: new Map([
 				[
-					"c",
+					C,
 					[
 						{
 							id: "m",
@@ -594,7 +599,7 @@ describe("the Channels view", () => {
 		fireEvent.click(screen.getByRole("button", { name: t("team.members.title") }));
 		expect(everywhere()).not.toContain("prn-");
 		// A direct conversation, its title the other's name.
-		act(() => useChannelsView.getState().selectConversation("o", "d"));
+		act(() => useChannelsView.getState().selectConversation("o", conversationKey("o", "d")));
 		expect(everywhere()).not.toContain("prn-");
 		const placeholder = () => screen.getByRole("textbox").getAttribute("placeholder");
 		expect(placeholder()).toBe(t("team.composer.placeholderUnnamed"));
@@ -611,7 +616,7 @@ describe("the Channels view", () => {
 		expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Ray");
 		expect(placeholder()).toBe(t("team.composer.placeholder", { name: "Ray" }));
 		expect(everywhere()).not.toContain(t("team.someone"));
-		act(() => useChannelsView.getState().selectConversation("o", "c"));
+		act(() => useChannelsView.getState().selectConversation("o", C));
 	});
 
 	it("gives no member count, and nothing to show more of, until the people load", () => {
@@ -625,17 +630,17 @@ describe("the Channels view", () => {
 		const control = () => screen.getByRole("button", { name: t("team.members.title") });
 		expect(control().textContent).toBe("");
 		const before = { ...live, directory: new Map(), organizationMembers: new Map([["o", []]]) };
-		rerender(view({ ...before, moreMembers: new Set(["c"]) }));
+		rerender(view({ ...before, moreMembers: new Set([C]) }));
 		expect(control().textContent).toBe("");
 		fireEvent.click(control());
 		expect(screen.queryByRole("button", { name: t("team.members.showMore") })).toBeNull();
 		expect(screen.queryByText(t("team.members.more"))).toBeNull();
-		rerender(view({ ...live, moreMembers: new Set(["c"]) }));
+		rerender(view({ ...live, moreMembers: new Set([C]) }));
 		expect(screen.getByRole("button", { name: t("team.members.show", { count: "3+" }) })).toBeTruthy();
 	});
 
 	it("says there are members it can't name, or offers the next page, where it can name none of them", () => {
-		const live = { ...snapshot(), members: new Map([["c", ["zed"]]]) };
+		const live = { ...snapshot(), members: new Map([[C, ["zed"]]]) };
 		const view = (value: TeamChannelsSnapshot) => (
 			<TeamChannelsProvider source={{ snapshot: value, actions: actions() }}>
 				<TeamChannelsMain />
@@ -646,7 +651,7 @@ describe("the Channels view", () => {
 		expect(control.textContent).toBe("");
 		fireEvent.click(control);
 		expect(screen.getByText(t("team.members.more"))).toBeTruthy();
-		rerender(view({ ...live, moreMembers: new Set(["c"]) }));
+		rerender(view({ ...live, moreMembers: new Set([C]) }));
 		expect(screen.getByRole("button", { name: t("team.members.showMore") })).toBeTruthy();
 		expect(screen.queryByText(t("team.members.more"))).toBeNull();
 	});
@@ -663,7 +668,7 @@ describe("the Channels view", () => {
 		const heading = (name: string) => screen.queryByRole("heading", { name });
 		expect(heading(t("team.members.people"))).toBeTruthy();
 		expect(heading(t("team.members.agents"))).toBeTruthy();
-		rerender(view({ ...live, members: new Map([["c", ["mina", "ray"]]]) }));
+		rerender(view({ ...live, members: new Map([[C, ["mina", "ray"]]]) }));
 		expect(heading(t("team.members.people"))).toBeNull();
 		expect(heading(t("team.members.agents"))).toBeNull();
 		expect(screen.getByText(t("team.members.you"))).toBeTruthy();
@@ -695,7 +700,7 @@ describe("the Channels view", () => {
 			visibility: "private",
 			clientId: expect.any(String),
 		});
-		expect(useChannelsView.getState().conversations.get("o")).toBe("c-new");
+		expect(useChannelsView.getState().conversations.get("o")).toBe(conversationKey("o", "c-new"));
 	});
 
 	it("offers to start a channel or a direct message only where the organization grants it", () => {
@@ -734,6 +739,69 @@ describe("the Channels view", () => {
 		return given;
 	}
 
+	it("keeps a draft, and sends an answer, in the workspace it was written in, though another has that conversation's id", async () => {
+		const given = actions();
+		const base = snapshot();
+		const other = conversationKey("o2", "c");
+		const asked = message({
+			id: "c:3",
+			seq: 3,
+			author: "theo",
+			question: {
+				answerers: "members",
+				response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "a", label: "This one" }] },
+			},
+		});
+		const [design] = base.conversations.get("o") ?? [];
+		render(
+			<TeamChannelsProvider
+				source={{
+					snapshot: {
+						...base,
+						organizations: [...base.organizations, { ...base.organizations[0], id: "o2", name: "Cove" }],
+						conversations: new Map([
+							["o", [design]],
+							["o2", [{ ...design, key: other }]],
+						]),
+						members: new Map([
+							[C, ["mina", "theo"]],
+							[other, ["mina", "theo"]],
+						]),
+						messages: new Map([
+							[C, [message(), asked]],
+							[other, [message(), asked]],
+						]),
+					},
+					actions: given,
+				}}
+			>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>,
+		);
+		const field = () =>
+			screen.getByPlaceholderText(t("team.composer.placeholder", { name: "#design" })) as HTMLTextAreaElement;
+		const answer = () => fireEvent.click(screen.getByRole("button", { name: "This one" }));
+		const select = (organization: string) =>
+			act(() => useChannelsView.getState().selectOrganization(organization));
+		try {
+			select("o");
+			fireEvent.change(field(), { target: { value: "for the studio" } });
+			await act(async () => answer());
+			expect(given.answer).toHaveBeenLastCalledWith(C, 3, expect.anything());
+			select("o2");
+			expect(field().value).toBe("");
+			await act(async () => answer());
+			expect(given.answer).toHaveBeenLastCalledWith(other, 3, expect.anything());
+			fireEvent.change(field(), { target: { value: "for the cove" } });
+			await act(async () => {
+				fireEvent.keyDown(field(), { key: "Enter" });
+			});
+			expect(given.post).toHaveBeenCalledWith(other, expect.objectContaining({ body: "for the cove" }), undefined);
+		} finally {
+			act(() => useChannelsView.setState({ organization: null, conversations: new Map(), panel: null }));
+		}
+	});
+
 	type Organization = TeamChannelsSnapshot["organizations"][number];
 	type Listed = NonNullable<ReturnType<TeamChannelsSnapshot["conversations"]["get"]>>[number];
 	/** The channel as a source holds it, with what its host shows otherwise:
@@ -765,7 +833,7 @@ describe("the Channels view", () => {
 						[
 							"o",
 							(before.conversations.get("o") ?? []).map((each) =>
-								each.conversation.id === conversation ? { ...each, placeNotice: "told" as const } : each,
+								each.key === conversation ? { ...each, placeNotice: "told" as const } : each,
 							),
 						],
 					]),
@@ -792,7 +860,7 @@ describe("the Channels view", () => {
 		expect(said()).toEqual([t("team.host.placeClosed")]);
 
 		fireEvent.click(screen.getByRole("button", { name: t("team.host.writeAnyway") }));
-		expect(given.writeAnyway).toHaveBeenCalledWith("c");
+		expect(given.writeAnyway).toHaveBeenCalledWith(C);
 		expect(document.activeElement).toBe(composer());
 		expect(said()).toEqual([t("team.host.placeTells")]);
 	});
@@ -807,7 +875,7 @@ describe("the Channels view", () => {
 						conversations: new Map([
 							["o", (viewer.conversations.get("o") ?? []).map((each) => ({ ...each, placeNotice: notice }))],
 						]),
-						unsent: new Map([["c", [{ change: "post" as const, message: "kept-1", body: "not sent" }]]]),
+						unsent: new Map([[C, [{ change: "post" as const, message: "kept-1", body: "not sent" }]]]),
 					},
 					actions: actions(),
 				}}
@@ -849,7 +917,7 @@ describe("the Channels view", () => {
 				source={{
 					snapshot: {
 						...viewer,
-						messages: new Map([["c", [message(), asked]]]),
+						messages: new Map([[C, [message(), asked]]]),
 						conversations: new Map([
 							["o", (viewer.conversations.get("o") ?? []).map((each) => ({ ...each, placeNotice: notice }))],
 						]),
@@ -875,7 +943,7 @@ describe("the Channels view", () => {
 
 		rerender(shown());
 		fireEvent.keyDown(edit(), { key: "Enter" });
-		expect(given.edit).toHaveBeenCalledWith("c", 1, "hello, again");
+		expect(given.edit).toHaveBeenCalledWith(C, 1, "hello, again");
 	});
 
 	it("offers no deletion that would send a kept edit first from a closed conversation", () => {
@@ -888,7 +956,7 @@ describe("the Channels view", () => {
 						conversations: new Map([
 							["o", (viewer.conversations.get("o") ?? []).map((each) => ({ ...each, placeNotice: notice }))],
 						]),
-						...(change ? { unsent: new Map([["c", [{ change, message: message().clientId, body: "kept" }]]]) } : {}),
+						...(change ? { unsent: new Map([[C, [{ change, message: message().clientId, body: "kept" }]]]) } : {}),
 					},
 					actions: actions(),
 				}}
@@ -953,7 +1021,7 @@ describe("the Channels view", () => {
 	});
 
 	it("says once where messages could not be checked, at the top and in a thread apart", () => {
-		withHostShowing({ missing: new Map([["c", [{ seq: 3 }]]]) });
+		withHostShowing({ missing: new Map([[C, [{ seq: 3 }]]]) });
 		expect(said()).toEqual([t("team.messages.missing")]);
 		fireEvent.click(screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) }));
 		expect(said()).toEqual([t("team.messages.missing")]);
@@ -1067,7 +1135,7 @@ describe("changes not sent yet", () => {
 						...viewer,
 						unsent: new Map([
 							[
-								"c",
+								C,
 								[
 									{ change: "edit", message: "x", body: "hello again" },
 									{ change: "post", message: "p-1", body: "is anyone there?" },
@@ -1091,7 +1159,7 @@ describe("changes not sent yet", () => {
 		await act(async () => {
 			fireEvent.click(buttons[0]);
 		});
-		expect(given.tryAgain).toHaveBeenCalledWith("c", "x");
+		expect(given.tryAgain).toHaveBeenCalledWith(C, "x");
 	});
 
 	it("shows a post not sent yet above the composer with its words, never a way to discard it", async () => {
@@ -1102,7 +1170,7 @@ describe("changes not sent yet", () => {
 		await act(async () => {
 			fireEvent.click(buttons[buttons.length - 1]);
 		});
-		expect(given.tryAgain).toHaveBeenCalledWith("c", "p-1");
+		expect(given.tryAgain).toHaveBeenCalledWith(C, "p-1");
 	});
 });
 

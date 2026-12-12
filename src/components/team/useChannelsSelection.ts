@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
-import type { ConversationId, TeamListedConversation, TeamPlaceNotice } from "@/lib/team/teamModel";
+import type { ConversationKey, TeamListedConversation, TeamPlaceNotice } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 
 /** What the Channels view shows now, shared by its sidebar column and its
@@ -16,7 +16,7 @@ export function useChannelsSelection() {
 	const listed = organization ? (snapshot.conversations.get(organization.id) ?? []) : [];
 	const remembered = organization && view.conversations.get(organization.id);
 	const selected =
-		listed.find((each) => each.conversation.id === remembered) ??
+		listed.find((each) => each.key === remembered) ??
 		listed.find((each) => each.conversation.kind === "channel") ??
 		listed[0];
 	return {
@@ -25,7 +25,7 @@ export function useChannelsSelection() {
 		selected,
 		panel: view.panel,
 		selectOrganization: view.selectOrganization,
-		select: (conversation: string) =>
+		select: (conversation: ConversationKey) =>
 			organization && view.selectConversation(organization.id, conversation),
 		openPanel: view.openPanel,
 		creatingChannel: view.creatingChannel,
@@ -34,20 +34,21 @@ export function useChannelsSelection() {
 }
 
 /** What `conversation` says where its host tells of it as another place. */
-export function usePlaceNotice(conversation: ConversationId): TeamPlaceNotice | undefined {
+export function usePlaceNotice(conversation: ConversationKey): TeamPlaceNotice | undefined {
 	const { listed } = useChannelsSelection();
-	return listed.find((each) => each.conversation.id === conversation)?.placeNotice;
+	return listed.find((each) => each.key === conversation)?.placeNotice;
 }
 
 /** Where the "new" line stays while a conversation is open: the read mark it
  * had when it was opened. Showing it reads it, up to its newest message. */
 export function useReadingMark(listed: TeamListedConversation): number {
 	const { actions } = useTeamChannels();
-	const { id, lastSeq } = listed.conversation;
+	const { key } = listed;
+	const { lastSeq } = listed.conversation;
 	const [mark] = useState(listed.lastReadSeq);
 	useEffect(() => {
 		// Reading is best effort: a refused mark only leaves the count.
-		if (lastSeq > listed.lastReadSeq) void settle(() => actions.markRead(id, lastSeq));
-	}, [actions, id, lastSeq, listed.lastReadSeq]);
+		if (lastSeq > listed.lastReadSeq) void settle(() => actions.markRead(key, lastSeq));
+	}, [actions, key, lastSeq, listed.lastReadSeq]);
 	return mark;
 }

@@ -3,7 +3,7 @@
 // whether the new-channel field is open. It says what the view shows; it
 // reads, acknowledges and changes nothing.
 import { create } from "zustand";
-import type { ConversationId, OrganizationId } from "@/lib/team/teamModel";
+import type { ConversationKey, OrganizationId } from "@/lib/team/teamModel";
 
 export type ChannelsPanel =
 	| { kind: "thread"; root: number }
@@ -14,14 +14,14 @@ interface ChannelsViewState {
 	organization: OrganizationId | null;
 	/** The conversation last shown in each organization, keyed by the
 	 * host's ids, so a Map. */
-	conversations: ReadonlyMap<OrganizationId, ConversationId>;
+	conversations: ReadonlyMap<OrganizationId, ConversationKey>;
 	panel: ChannelsPanel;
 	/** The new-channel field is open in the sidebar. */
 	creatingChannel: boolean;
 	selectOrganization(organization: OrganizationId): void;
 	selectConversation(
 		organization: OrganizationId,
-		conversation: ConversationId,
+		conversation: ConversationKey,
 	): void;
 	openPanel(panel: ChannelsPanel): void;
 	setCreatingChannel(creating: boolean): void;
