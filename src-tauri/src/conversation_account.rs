@@ -89,6 +89,16 @@ fn says_moved(answer: &Value) -> bool {
     answer["moved"] == json!(true)
 }
 
+/// The answer a later launch `launch_id` gets without a backend.
+#[cfg(all(test, unix))]
+pub(crate) fn remember(launch_id: &str, moved: bool) {
+    let mut answers = ANSWERS.0.lock().unwrap();
+    answers.insert(launch_id.to_owned(), moved);
+}
+
+#[cfg(all(test, unix))]
+mod launch_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

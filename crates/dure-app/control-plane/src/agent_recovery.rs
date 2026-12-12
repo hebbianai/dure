@@ -875,7 +875,7 @@ async fn continue_native(
             .map(|inspection| TargetFacts::of(inspection, conversation.is_some()));
         match target_wait::next_step(
             facts,
-            watches.asked_after_turns(&record.agent_id, epoch),
+            watches.engaged_after_turns(&record.agent_id, epoch),
             now.saturating_sub(committed_at_ms) > NATIVE_TARGET_READY_TIMEOUT_MS,
         ) {
             TargetStep::Deliver => {}
