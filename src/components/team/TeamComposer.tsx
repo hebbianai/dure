@@ -157,6 +157,7 @@ export function TeamComposer({
 			<TeamRefusedChanges
 				conversation={conversation}
 				refused={refusedPosts}
+				className="mb-1.5 px-2"
 				onEdit={editable ? takeBack : undefined}
 			/>
 			<TeamUnsentPosts conversation={conversation} kept={keptPosts} />

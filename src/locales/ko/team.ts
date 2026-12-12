@@ -94,7 +94,7 @@ export const team: Record<string, string> = {
 	"team.composer.warning.noMentions": "{agent} 에이전트는 멘션을 받지 않으므로 이 메시지를 받지 못합니다.",
 	"team.composer.warning.offline": "{agent} 에이전트가 실행 중이 아닙니다. 24시간 안에 시작하면 이 메시지를 받습니다.",
 	"team.notice.denied": "이 대화에 쓸 수 없습니다.",
-	"team.notice.tooLong": "메시지가 16KB보다 깁니다. 줄이거나 파일로 첨부하세요.",
+	"team.notice.tooLong": "메시지가 16KB보다 깁니다. 줄이거나 나눠서 보내세요.",
 	"team.notice.tooManyMentions": "한 메시지에서 멘션할 수 있는 사람과 에이전트는 20명까지입니다.",
 	"team.notice.mentionOutside": "멘션한 대상 중 이 대화에 없는 사람이 있어 메시지를 올리지 않았습니다.",
 	"team.notice.memberMentions": "올렸습니다. 멘션한 에이전트에게는 전달되지 않습니다: 지금 메시지로 닿을 수 있는 에이전트 수를 다 썼습니다.",

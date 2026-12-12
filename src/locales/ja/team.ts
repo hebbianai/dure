@@ -94,7 +94,7 @@ export const team: Record<string, string> = {
 	"team.composer.warning.noMentions": "{agent} はメンションを受けないため、このメッセージは届きません。",
 	"team.composer.warning.offline": "{agent} は実行されていません。24 時間以内に起動すればこのメッセージを受け取ります。",
 	"team.notice.denied": "この会話には書き込めません。",
-	"team.notice.tooLong": "メッセージが 16 KB を超えています。短くするか、ファイルとして添付してください。",
+	"team.notice.tooLong": "メッセージが 16 KB を超えています。短くするか、分けて送信してください。",
 	"team.notice.tooManyMentions": "一つのメッセージでメンションできるのは 20 人とエージェントまでです。",
 	"team.notice.mentionOutside": "メンションした相手にこの会話にいない人がいるため、投稿しませんでした。",
 	"team.notice.memberMentions": "投稿しました。メンションしたエージェントには届きません: 今メッセージで届けられるエージェントの数を使い切っています。",

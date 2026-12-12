@@ -94,7 +94,7 @@ export const team: Record<string, string> = {
 	"team.composer.warning.noMentions": "{agent} 不接收提及，因此不会收到这条消息。",
 	"team.composer.warning.offline": "{agent} 没有在运行。如果它在 24 小时内启动，就会收到这条消息。",
 	"team.notice.denied": "你不能在此对话中发言。",
-	"team.notice.tooLong": "这条消息超过 16 KB。请缩短，或作为文件附加。",
+	"team.notice.tooLong": "这条消息超过 16 KB。请缩短，或分几条发送。",
 	"team.notice.tooManyMentions": "一条消息最多可以提及 20 个人员和代理。",
 	"team.notice.mentionOutside": "你提及的人中有人不在此对话中，因此消息没有发布。",
 	"team.notice.memberMentions": "已发布。你提及的代理不会收到: 你的消息目前能触达的代理数已用完。",

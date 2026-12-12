@@ -8,6 +8,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
 import type { ConversationKey, TeamNotice, TeamRefusedChange, TeamUnsent } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
+import { cn } from "@/lib/utils";
 
 /** "Try again" for one change: it goes exactly as it went, never discarded. */
 function TryAgain({ conversation, message }: { conversation: ConversationKey; message: string }) {
@@ -96,17 +97,19 @@ export function TeamUnsentPosts({
 export function TeamRefusedChanges({
 	conversation,
 	refused,
+	className,
 	onEdit,
 }: {
 	conversation: ConversationKey;
 	refused: readonly TeamRefusedChange[];
+	className?: string;
 	/** Puts a post's words back in the composer, where there is one. */
 	onEdit?: (change: TeamRefusedChange) => void;
 }) {
 	const { actions } = useTeamChannels();
 	if (refused.length === 0) return null;
 	return (
-		<ul className="m-0 mb-1.5 flex list-none flex-col gap-1 px-2">
+		<ul className={cn("m-0 flex list-none flex-col gap-1 p-0", className)}>
 			{refused.map((change) => (
 				<li key={change.message} data-slot="team-refused" className="flex min-w-0 items-baseline gap-2 text-meta">
 					<TriangleAlert aria-hidden="true" className="size-3 shrink-0 translate-y-0.5 text-status-warn" />
@@ -125,7 +128,11 @@ export function TeamRefusedChanges({
 							{t("team.message.edit")}
 						</Button>
 					)}
-					<IconButton title={t("common.close")} onClick={() => actions.closeRefused(conversation, change.message)}>
+					<IconButton
+						title={t("common.close")}
+						className="translate-y-0.5"
+						onClick={() => actions.closeRefused(conversation, change.message)}
+					>
 						<X aria-hidden="true" />
 					</IconButton>
 				</li>

@@ -95,7 +95,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.composer.warning.noMentions": "{agent} takes no mentions, so it won't get this message.",
 	"team.composer.warning.offline": "{agent} isn't running. It gets this message if it starts within 24 hours.",
 	"team.notice.denied": "You can't write in this conversation.",
-	"team.notice.tooLong": "This message is longer than 16 KB. Shorten it, or attach it as a file.",
+	"team.notice.tooLong": "This message is longer than 16 KB. Shorten it, or send it in parts.",
 	"team.notice.tooManyMentions": "A message can mention up to 20 people and agents.",
 	"team.notice.mentionOutside": "Someone you mentioned isn't in this conversation, so the message wasn't posted.",
 	"team.notice.memberMentions": "Posted. The agents you mentioned won't get it: you've reached how many agents your messages can reach for now.",

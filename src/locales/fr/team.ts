@@ -94,7 +94,7 @@ export const team: Record<string, string> = {
 	"team.composer.warning.noMentions": "{agent} n’accepte aucune mention : il ne recevra pas ce message.",
 	"team.composer.warning.offline": "{agent} ne tourne pas. Il recevra ce message s’il démarre dans les 24 heures.",
 	"team.notice.denied": "Vous ne pouvez pas écrire dans cette conversation.",
-	"team.notice.tooLong": "Ce message dépasse 16 Ko. Raccourcissez-le ou joignez-le en fichier.",
+	"team.notice.tooLong": "Ce message dépasse 16 Ko. Raccourcissez-le ou envoyez-le en plusieurs parties.",
 	"team.notice.tooManyMentions": "Un message peut mentionner jusqu’à 20 personnes et agents.",
 	"team.notice.mentionOutside": "Une personne mentionnée n’est pas dans cette conversation, le message n’a donc pas été publié.",
 	"team.notice.memberMentions": "Publié. Les agents mentionnés ne le recevront pas : vous avez atteint pour l’instant le nombre d’agents que vos messages peuvent joindre.",
