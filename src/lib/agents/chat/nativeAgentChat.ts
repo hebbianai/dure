@@ -53,13 +53,13 @@ export interface NativeAgentChatPendingPrompt {
 	readonly saidBefore: readonly string[] | null;
 	/** A read showed it; a later one that starts further on may not. */
 	readonly shown?: boolean;
-	/** The Host's count at its send, or where a read last showed another sent
-	 * prompt taken up: the turns after it are those this one waits for. */
+	/** The Host's count at its send, or at the newest read when it was
+	 * released. */
 	readonly turnCompletedCountBefore: string | undefined;
-	/** The runtime stayed idle through the grace period without the
-	 * transcript or the Host count showing the prompt. The composer reopens;
-	 * the row stays as a sent message until a read or a newer send replaces
-	 * it. */
+	/** The provider is done without the transcript showing the prompt
+	 * (`nativeAgentChatPendingReleased`). It holds nothing more; the row stays
+	 * as a sent message until a read, the next completed turn or a newer send
+	 * replaces it. */
 	readonly released?: boolean;
 	/** Sent while the agent worked: its provider queued the text or will
 	 * steer the turn with it, so it shows queued at the end of the running
@@ -77,6 +77,39 @@ function nativeAgentChatPendingQueued(
 	return pending.whileWorking === true && !pending.released;
 }
 
+/** Whether a prompt is released only after the idle grace: one the composer
+ * waits for. The others stand in the provider's queue, whose end the program
+ * itself reports. */
+function releasedByGrace(prompt: NativeAgentChatPendingPrompt): boolean {
+	return prompt.whileWorking !== true || prompt.unconfirmed === true;
+}
+
+/** The sent prompts once the provider is done: with its queue, since a moment
+ * after their send, or through the idle grace. What no read showed by then
+ * holds nothing more. */
+export function nativeAgentChatPendingReleased(
+	pending: readonly NativeAgentChatPendingPrompt[],
+	snapshot: NativeAgentChatSnapshot | undefined,
+	by: "grace" | { readonly queueEmptySinceMs: number },
+): readonly NativeAgentChatPendingPrompt[] {
+	const ends = (prompt: NativeAgentChatPendingPrompt) =>
+		!prompt.released &&
+		(by === "grace"
+			? releasedByGrace(prompt)
+			: !releasedByGrace(prompt) && prompt.sentAtMs <= by.queueEmptySinceMs);
+	if (!pending.some(ends)) return pending;
+	return pending.map((prompt) =>
+		ends(prompt)
+			? {
+					...prompt,
+					released: true,
+					turnCompletedCountBefore:
+						snapshot?.turnCompletedCount ?? prompt.turnCompletedCountBefore,
+				}
+			: prompt,
+	);
+}
+
 /** The sent prompts to wait for once `sent` joins those the newest read has
  * not shown (`live`), in the order they were sent. One the grace period
  * released is done with, and so is one sent before any read that this one
@@ -92,6 +125,13 @@ export function nativeAgentChatPendingAfterSend(
 	const saidBefore = userTexts(snapshot.transcript);
 	return [...waiting.filter((prompt) => !echoed.has(prompt)), sent].map(
 		(prompt) => ({ ...prompt, saidBefore }),
+	);
+}
+
+function sameTexts(left: readonly string[], right: readonly string[]) {
+	return (
+		left.length === right.length &&
+		left.every((text, index) => text === right[index])
 	);
 }
 
@@ -115,9 +155,11 @@ function addedFrom(before: readonly string[], read: readonly string[]): number {
  * a command waits for the turn to end while the messages sent after it are
  * taken up. A provider may record a command as the text it stands for; the
  * turn a prompt started holds it, so there the first new entry that is no
- * other sent prompt's is its own. A queued one, and one that may never have
- * arrived, shows by its text alone. One sent before any read cannot be told
- * from an earlier message (`nativeAgentChatPendingEchoed`). */
+ * other sent prompt's is its own, unless it is a command someone ran in the
+ * terminal, which starts no turn and so no read. A queued prompt, and one
+ * that may never have arrived, shows by its text alone. One sent before any
+ * read cannot be told from an earlier message
+ * (`nativeAgentChatPendingEchoed`). */
 export function nativeAgentChatPendingAfterRead(
 	pending: readonly NativeAgentChatPendingPrompt[],
 	snapshot: NativeAgentChatSnapshot | undefined,
@@ -139,28 +181,19 @@ export function nativeAgentChatPendingAfterRead(
 		const sent = comparableText(prompt.text);
 		let at = added((entry) => entry === sent);
 		if (at < 0 && !prompt.whileWorking && !prompt.unconfirmed) {
-			at = added((entry) => !waiting.includes(entry));
+			at = added((entry) => !waiting.includes(entry) && !/^[/!]/u.test(entry));
 		}
 		if (at >= 0) {
 			taken.add(at);
 			return { ...prompt, shown: true };
 		}
-		return from === texts.length && prompt.saidBefore.length === texts.length
+		return sameTexts(prompt.saidBefore, texts)
 			? prompt
 			: { ...prompt, saidBefore: texts };
 	});
-	if (read.every((prompt, index) => prompt === pending[index])) return pending;
-	return taken.size === 0
+	return read.some((prompt, index) => prompt !== pending[index])
 		? read
-		: read.map((prompt) =>
-				prompt.shown
-					? prompt
-					: {
-							...prompt,
-							turnCompletedCountBefore:
-								snapshot.turnCompletedCount ?? prompt.turnCompletedCountBefore,
-						},
-			);
+		: pending;
 }
 
 /** The transcript is re-read when the Host completes a turn and when work
@@ -249,20 +282,19 @@ export function nativeAgentChatOwnerKey(agent: Agent): string {
  * the prompt is still being taken up. */
 export const NATIVE_AGENT_PENDING_IDLE_GRACE_MS = 10_000;
 
-/** When pending prompts that neither the transcript nor the Host count has
- * shown release the composer: a TUI-only input (`/help`, `/status`,
- * `/cost`) is written and answered in the terminal but never opens a turn.
- * The deadline is the grace period counted from the later of the last send
- * and the moment the runtime last became idle. Undefined while the runtime
- * is not idle, or once every prompt was released. */
+/** When sent prompts that neither the transcript nor the Host count has shown
+ * release the composer: a TUI-only input (`/help`, `/status`, `/cost`) is
+ * written and answered in the terminal but never opens a turn. The deadline
+ * is the grace period counted from the later of the last send and the moment
+ * the runtime last became idle. Undefined while the runtime is not idle, or
+ * once nothing holds the composer. */
 export function nativeAgentChatPendingIdleDeadline(
-	pending: readonly Pick<
-		NativeAgentChatPendingPrompt,
-		"sentAtMs" | "released"
-	>[],
+	pending: readonly NativeAgentChatPendingPrompt[],
 	idleSinceMs: number | undefined,
 ): number | undefined {
-	const held = pending.filter(({ released }) => !released);
+	const held = pending.filter(
+		(prompt) => !prompt.released && releasedByGrace(prompt),
+	);
 	return idleSinceMs === undefined || held.length === 0
 		? undefined
 		: Math.max(idleSinceMs, ...held.map(({ sentAtMs }) => sentAtMs)) +
@@ -313,8 +345,8 @@ export function nativeAgentChatPendingEchoed(
 	return new Set();
 }
 
-/** The turns the Host completed that could have taken the prompt up, by the
- * count the snapshot was read at. */
+/** The turns the Host completed since, by the count the snapshot was read
+ * at. */
 function turnsCompletedSince(
 	pending: Pick<NativeAgentChatPendingPrompt, "turnCompletedCountBefore">,
 	snapshot: NativeAgentChatSnapshot,
@@ -327,11 +359,10 @@ function turnsCompletedSince(
 }
 
 /** The sent prompts to wait for, in the order they were sent: those no read
- * showed, until the turns that could have run them are over. For a prompt
- * that started a turn that is the one. A queued one may outlast the turn it
- * was sent into: the Host counts that end while the provider's Stop hooks
- * still run, before the prompt is recorded. It is over with the next one that
- * takes up no other sent prompt either, such as a command, which runs alone. */
+ * showed. The end of a turn says nothing of a queued one: Stop hooks run
+ * before the provider takes it up, and any number of turns may run first,
+ * such as a command's. Of any other it says that the turn it started is
+ * over. */
 export function nativeAgentChatLivePending(
 	pending: readonly NativeAgentChatPendingPrompt[],
 	snapshot: NativeAgentChatSnapshot | undefined,
@@ -340,8 +371,8 @@ export function nativeAgentChatLivePending(
 		(prompt) =>
 			!prompt.shown &&
 			(!snapshot ||
-				turnsCompletedSince(prompt, snapshot) <
-					(prompt.whileWorking ? 2n : 1n)),
+				nativeAgentChatPendingQueued(prompt) ||
+				turnsCompletedSince(prompt, snapshot) < 1n),
 	);
 	return live.length === pending.length ? pending : live;
 }

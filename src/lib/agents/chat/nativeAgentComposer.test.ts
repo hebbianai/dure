@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
 	nativeAgentChatComposerReason,
 	nativeAgentChatComposerState,
-	nativeAgentChatIdle,
+	nativeAgentChatRest,
 } from "@/lib/agents/chat/nativeAgentComposer";
 import { t } from "@/lib/i18n";
+
+const idles = (at: Parameters<typeof nativeAgentChatRest>[0]) =>
+	nativeAgentChatRest(at).idle;
 
 describe("native conversation composer", () => {
 	const idle = {
@@ -14,7 +17,7 @@ describe("native conversation composer", () => {
 	} as const;
 	const busy = { ...idle, activity: "working" } as const;
 	it("is ready only at an idle prompt with no attention", () => {
-		expect(nativeAgentChatIdle({ runtime: idle, state: "waiting" })).toBe(true);
+		expect(idles({ runtime: idle, state: "waiting" })).toBe(true);
 		for (const [runtime, state] of [
 			[undefined, "waiting"],
 			[{ ...idle, lifecycle: "exited" }, "waiting"],
@@ -22,7 +25,7 @@ describe("native conversation composer", () => {
 			[busy, "working"],
 			[idle, "blocked"],
 		] as const) {
-			expect(nativeAgentChatIdle({ runtime, state })).toBe(false);
+			expect(idles({ runtime, state })).toBe(false);
 		}
 		expect(
 			nativeAgentChatComposerState({
@@ -45,7 +48,7 @@ describe("native conversation composer", () => {
 		} as const;
 		expect(nativeAgentChatComposerState(failed)).toEqual({ kind: "ready" });
 		expect(nativeAgentChatComposerReason({ kind: "ready" })).toBeNull();
-		expect(nativeAgentChatIdle(failed)).toBe(true);
+		expect(idles(failed)).toBe(true);
 		// A sent prompt still waits to be seen, and a send in flight still
 		// holds the next one.
 		expect(nativeAgentChatComposerState({ ...failed, pending: [{}] })).toEqual({
@@ -188,20 +191,19 @@ describe("native conversation composer", () => {
 		// The working turn is never an idle prompt for idle-only rules, nor is
 		// one the program still works past: its Stop hooks run, or the messages
 		// queued into it do.
-		expect(nativeAgentChatIdle({ runtime: busy, state: "working" })).toBe(
-			false,
-		);
-		for (const [program, idles] of [
+		expect(idles({ runtime: busy, state: "working" })).toBe(false);
+		for (const [program, rests] of [
 			["working", false],
 			["done", true],
 			["idle", true],
+			["error", true],
 		] as const) {
 			expect(
-				nativeAgentChatIdle({
+				nativeAgentChatRest({
 					runtime: { ...idle, programStatus: { state: program } },
 					state: "waiting",
 				}),
-			).toBe(idles);
+			).toEqual({ idle: rests, queueEmpty: rests });
 		}
 	});
 
@@ -236,7 +238,19 @@ describe("native conversation composer", () => {
 				).toEqual({ kind: "ready" });
 			}
 		}
-		expect(nativeAgentChatIdle(background)).toBe(true);
+		// Whether something is queued is the program's word: it may say it works
+		// for the background work, or for its Stop hooks.
+		for (const [program, queueEmpty] of [
+			["working", false],
+			["done", true],
+		] as const) {
+			expect(
+				nativeAgentChatRest({
+					...background,
+					runtime: { ...background.runtime, programStatus: { state: program } },
+				}),
+			).toEqual({ idle: true, queueEmpty });
+		}
 		// Messages queued into the turn may still wait for its Stop hooks, and
 		// the provider takes this one after them.
 		expect(

@@ -17,6 +17,7 @@ import {
 	nativeAgentChatPendingAfterSend,
 	nativeAgentChatPendingEchoed,
 	nativeAgentChatPendingIdleDeadline,
+	nativeAgentChatPendingReleased,
 	nativeAgentChatRefreshCursor,
 	nativeAgentChatSeenUnconfirmed,
 	nativeAgentInputFailure,
@@ -784,6 +785,13 @@ describe("native conversation refresh and pending prompt", () => {
 				);
 				return this;
 			},
+			/** The program says nothing is queued any more. */
+			rests() {
+				waiting = nativeAgentChatPendingReleased(waiting, snapshot, {
+					queueEmptySinceMs: 2_000,
+				});
+				return this;
+			},
 			live: () => live().map(({ text }) => text),
 		};
 	};
@@ -808,8 +816,12 @@ describe("native conversation refresh and pending prompt", () => {
 		// A provider that expands a command records what it stands for. The
 		// turn this one started holds it all the same.
 		expect(sent().reads(read(["What the skill says"])).live()).toEqual([]);
-		// Not when the entry is the one queued behind it, or when the send may
-		// never have arrived: its kept draft would go with it.
+		// Not when the entry is a command someone ran in the terminal before,
+		// which started no turn, or the one queued behind it, or when the send
+		// may never have arrived: its kept draft would go with it.
+		for (const command of ["/model", "! git status"]) {
+			expect(sent().reads(read([command])).live()).toEqual(["Third question"]);
+		}
 		expect(
 			sent().sends("second").reads(read(["second"])).live(),
 		).toEqual(["Third question"]);
@@ -961,46 +973,71 @@ describe("native conversation refresh and pending prompt", () => {
 		).toEqual([]);
 	});
 
-	it("waits past the end of the turn a message was queued into", () => {
-		const queued = () =>
-			surface().reads(read()).sends("second").sends("third");
-		// The Host counts that end while Claude Code still holds them: its
-		// Stop hooks run first.
-		expect(queued().reads(read([], "3")).live()).toEqual(["second", "third"]);
-		expect(
-			queued()
-				.reads(read([], "3"))
-				.sends("fourth", { turnCompletedCountBefore: "3" })
-				.reads(read(["second", "third"], "3"))
-				.live(),
-		).toEqual(["fourth"]);
-		// The turn that runs what was left queued has ended too.
-		expect(queued().reads(read([], "4")).live()).toEqual([]);
-	});
-
-	it("waits for a message as long as each turn takes up another", () => {
-		// Claude Code runs a command as its own turn and records the plain
-		// message behind it only once that turn's Stop hooks are over, two
-		// turn ends after the one it was sent into began.
-		const queued = (...texts: readonly [string, string]) =>
-			surface().reads(read()).sends(texts[0]).sends(texts[1]);
-		for (const [first, second] of [
-			["/explain the build", "Then the metrics"],
-			["Then the metrics", "/explain the build"],
-		] as const) {
-			const held = queued(first, second)
-				.reads(read([], "3"))
-				.reads(read([first], "3"))
-				.reads(read([first], "4"));
-			expect(held.live()).toEqual([second]);
-			expect(held.reads(read([first, second], "4")).live()).toEqual([]);
-		}
-		// Two turns that took up none of them leave none.
-		const taken = queued("/explain the build", "/model")
+	it("waits for a queued message through any number of turns, until the program rests", () => {
+		const queued = () => surface().reads(read()).sends("Then the metrics");
+		// The Host counts the end of its turn while the Stop hooks run. Then a
+		// command runs first, from this view or the terminal, as a turn of its
+		// own with Stop hooks of its own.
+		const held = queued()
+			.reads(read([], "3"))
+			.reads(read(["/explain the build"], "3"))
 			.reads(read(["/explain the build"], "4"))
 			.reads(read(["/explain the build"], "5"));
-		expect(taken.live()).toEqual(["/model"]);
-		expect(taken.reads(read(["/explain the build"], "6")).live()).toEqual([]);
+		expect(held.live()).toEqual(["Then the metrics"]);
+		expect(
+			held.reads(read(["/explain the build", "Then the metrics"], "5")).live(),
+		).toEqual([]);
+
+		// At rest nothing is queued. What left no entry reads as sent, until a
+		// read shows it after all, the next turn is over or the next is sent.
+		const rested = () => queued().reads(read([], "3")).rests();
+		expect(rested().live()).toEqual(["Then the metrics"]);
+		expect(
+			rested().reads(read(["Then the metrics"], "4")).live(),
+		).toEqual([]);
+		expect(rested().reads(read([], "4")).live()).toEqual([]);
+		expect(rested().sends("next").live()).toEqual(["next"]);
+	});
+
+	it("releases at the program's rest only what stands in its queue", () => {
+		const queued = pending({ whileWorking: true });
+		const unconfirmed = pending({ whileWorking: true, unconfirmed: true });
+		const started = pending();
+		const released = (
+			by: Parameters<typeof nativeAgentChatPendingReleased>[2],
+		) =>
+			nativeAgentChatPendingReleased(
+				[queued, unconfirmed, started],
+				read([], "7"),
+				by,
+			).map((prompt) => [
+				prompt.released === true,
+				prompt.turnCompletedCountBefore,
+			]);
+		// The turn it was queued into may not have reached this view yet.
+		expect(released({ queueEmptySinceMs: 999 })).toEqual([
+			[false, "2"],
+			[false, "2"],
+			[false, "2"],
+		]);
+		expect(released({ queueEmptySinceMs: 1_000 })).toEqual([
+			[true, "7"],
+			[false, "2"],
+			[false, "2"],
+		]);
+		expect(released("grace")).toEqual([
+			[false, "2"],
+			[true, "7"],
+			[true, "7"],
+		]);
+		// The grace is counted for those alone.
+		expect(nativeAgentChatPendingIdleDeadline([queued], 4_000)).toBeUndefined();
+		const unchanged = [{ ...queued, released: true }];
+		expect(
+			nativeAgentChatPendingReleased(unchanged, undefined, {
+				queueEmptySinceMs: 2_000,
+			}),
+		).toBe(unchanged);
 	});
 
 	it("finds a message in a later read of a long conversation that starts further on", () => {
@@ -1024,8 +1061,11 @@ describe("native conversation refresh and pending prompt", () => {
 				.reads(says("second", "3"))
 				.live(),
 		).toEqual(["second"]);
-		// Nor is any, in a read that holds nothing of the one before.
-		expect(sent().reads(says("second", "x")).live()).toEqual(["second"]);
+		// Nor is any, in a read that holds nothing of the one before; the next
+		// read is lined up with that one.
+		const apart = sent().reads(says("x", "second", "y"));
+		expect(apart.live()).toEqual(["second"]);
+		expect(apart.reads(says("x", "second", "y", "second")).live()).toEqual([]);
 	});
 
 	it("looks for a prompt sent before any transcript loaded once one has", () => {

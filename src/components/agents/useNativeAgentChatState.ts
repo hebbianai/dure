@@ -14,7 +14,9 @@ import {
 	nativeAgentChatLivePending,
 	nativeAgentChatPendingAfterRead,
 	nativeAgentChatPendingIdleDeadline,
+	nativeAgentChatPendingReleased,
 } from "@/lib/agents/chat/nativeAgentChat";
+import type { NativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 
 const NONE_SENT: readonly NativeAgentChatPendingPrompt[] = [];
@@ -27,7 +29,10 @@ const NONE_SENT: readonly NativeAgentChatPendingPrompt[] = [];
  * and a late write from an older one is dropped. The transcript read is the
  * window's one for that owner (`nativeTranscriptReads`), which the surface
  * keeps while it shows the conversation. */
-export function useNativeAgentChatState(ownerKey: string, idle: boolean) {
+export function useNativeAgentChatState(
+	ownerKey: string,
+	{ idle, queueEmpty }: NativeAgentChatRest,
+) {
 	// Kept before the views inside read through it: their effects run first.
 	useLayoutEffect(() => nativeTranscriptReads.retain(ownerKey), [ownerKey]);
 	const snapshot = useSyncExternalStore(
@@ -56,9 +61,25 @@ export function useNativeAgentChatState(ownerKey: string, idle: boolean) {
 		useRuntimeOwnedValue<NativeAgentApprovalAnswer>(ownerKey);
 	const [idleSinceMs, setIdleSinceMs] = useState<number>();
 
+	const [queueEmptySinceMs, setQueueEmptySinceMs] = useState<number>();
+
 	useEffect(() => {
 		setIdleSinceMs(idle ? Date.now() : undefined);
 	}, [idle]);
+	useEffect(() => {
+		setQueueEmptySinceMs(queueEmpty ? Date.now() : undefined);
+	}, [queueEmpty]);
+
+	// A queued prompt no read showed is no longer queued once the program says
+	// nothing is. A rest from before its send says nothing of it: the turn it
+	// was queued into may not have reached this view yet.
+	useEffect(() => {
+		if (queueEmptySinceMs === undefined) return;
+		const released = nativeAgentChatPendingReleased(pending, snapshot, {
+			queueEmptySinceMs,
+		});
+		if (released !== pending) setPending(released);
+	}, [queueEmptySinceMs, pending, snapshot, setPending]);
 
 	// Prompts nothing recorded (TUI-only input) release the composer once the
 	// runtime has stayed idle through the grace period; their rows stay as sent
@@ -68,11 +89,11 @@ export function useNativeAgentChatState(ownerKey: string, idle: boolean) {
 		if (idleDeadline === undefined) return;
 		const timer = setTimeout(
 			() =>
-				setPending(pending.map((prompt) => ({ ...prompt, released: true }))),
+				setPending(nativeAgentChatPendingReleased(pending, snapshot, "grace")),
 			Math.max(0, idleDeadline - Date.now()),
 		);
 		return () => clearTimeout(timer);
-	}, [pending, idleDeadline, setPending]);
+	}, [pending, snapshot, idleDeadline, setPending]);
 
 	const livePending = useMemo(
 		() => nativeAgentChatLivePending(pending, snapshot),

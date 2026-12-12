@@ -881,7 +881,7 @@ describe("Pro conversation view", () => {
 		mocks.read.mockResolvedValue(
 			history([{ role: "agent", text: "The turn is over" }]),
 		);
-		runtime("waiting", "2");
+		runtime("waiting", "2", "epoch-one", true);
 		await screen.findByText("The turn is over");
 		expect(screen.getByText(t("agents.chat.queuedInput"))).toBeTruthy();
 		expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
@@ -920,6 +920,52 @@ describe("Pro conversation view", () => {
 		}
 	});
 
+	it("keeps a message queued behind a command typed in the terminal", async () => {
+		mocks.inputWhileWorking = "accepted";
+		runtime("working", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		fireEvent.change(composer(), { target: { value: "Then the metrics" } });
+		fireEvent.click(send());
+		await screen.findByText(t("agents.chat.queuedInput"));
+
+		// The turn ends, the command runs as its own, and its Stop hooks run
+		// before Claude Code takes the message up.
+		runtime("waiting", "2", "epoch-one", true);
+		const command = { role: "user", text: "/review x" } as const;
+		mocks.read.mockResolvedValue(history([command]));
+		runtime("working", "2");
+		await screen.findByText("/review x");
+		mocks.read.mockResolvedValue(
+			history([command, { role: "agent", text: "Reviewed" }]),
+		);
+		runtime("waiting", "3", "epoch-one", true);
+		await screen.findByText("Reviewed");
+		expect(screen.getByText(t("agents.chat.queuedInput"))).toBeTruthy();
+		expect(screen.getAllByText("Then the metrics")).toHaveLength(1);
+	});
+
+	it("says an input that leaves no entry is queued only until the agent rests", async () => {
+		mocks.inputWhileWorking = "accepted";
+		runtime("working", "1");
+		render(view());
+		showConversation();
+		await screen.findByText("First answer");
+		fireEvent.change(composer(), { target: { value: "/status" } });
+		fireEvent.click(send());
+		await screen.findByText(t("agents.chat.queuedInput"));
+
+		mocks.read.mockResolvedValue(
+			history([{ role: "agent", text: "The turn is over" }]),
+		);
+		runtime("waiting", "2");
+		await screen.findByText("The turn is over");
+		await waitFor(() =>
+			expect(screen.queryByText(t("agents.chat.queuedInput"))).toBeNull(),
+		);
+	});
+
 	it("keeps the text of an unconfirmed message the turn ended without", async () => {
 		mocks.inputWhileWorking = "accepted";
 		mocks.send.mockRejectedValueOnce({
@@ -942,13 +988,18 @@ describe("Pro conversation view", () => {
 		// It may still stand in the terminal, so Send waits with it.
 		expect(composer().value).toBe("Also check the logs");
 		expect(send().disabled).toBe(true);
-		// Nor does the end of the turn that would have run it.
-		mocks.read.mockResolvedValue(
-			history([{ role: "agent", text: "Another turn is over" }]),
-		);
-		runtime("waiting", "3");
-		await screen.findByText("Another turn is over");
-		await waitFor(() => expect(send().disabled).toBe(false));
+		// Nothing ever shows it: the idle grace opens Send, with the text.
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			runtime("working", "2");
+			runtime("waiting", "2");
+			await act(async () => {
+				vi.advanceTimersByTime(NATIVE_AGENT_PENDING_IDLE_GRACE_MS + 500);
+			});
+			await waitFor(() => expect(send().disabled).toBe(false));
+		} finally {
+			vi.useRealTimers();
+		}
 		expect(composer().value).toBe("Also check the logs");
 	});
 

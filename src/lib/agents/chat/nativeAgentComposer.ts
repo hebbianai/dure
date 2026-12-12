@@ -153,18 +153,27 @@ function programWorksTurn(runtime: ComposerRuntime): boolean {
 	return runtime.programStatus?.state === "working" && !runtime.backgroundWork;
 }
 
-/** The provider's turn is over at a prompt that takes a message, idle or with
- * only background work left running, and so is what was queued into it: the
- * composer would be ready with nothing sent or in flight, whatever the
- * provider does with input during a turn. */
-export function nativeAgentChatIdle({
+/** How far the provider is done with what was sent to it. */
+export interface NativeAgentChatRest {
+	/** Its turn is over at a prompt that takes a message, idle or with only
+	 * background work left running: the composer would be ready with nothing
+	 * sent or in flight, whatever the provider does with input during a
+	 * turn. */
+	readonly idle: boolean;
+	/** Nothing is queued any more either: the program says it is at rest,
+	 * which it does only once its Stop hooks and every queued message have
+	 * run. */
+	readonly queueEmpty: boolean;
+}
+
+export function nativeAgentChatRest({
 	runtime,
 	state,
 }: {
 	runtime: ComposerRuntime | undefined;
 	state: AgentDisplayState;
-}): boolean {
-	return (
+}): NativeAgentChatRest {
+	const idle =
 		runtime !== undefined &&
 		!programWorksTurn(runtime) &&
 		nativeAgentChatComposerState({
@@ -172,8 +181,11 @@ export function nativeAgentChatIdle({
 			state,
 			sending: false,
 			pending: [],
-		}).kind === "ready"
-	);
+		}).kind === "ready";
+	return {
+		idle,
+		queueEmpty: idle && runtime?.programStatus?.state !== "working",
+	};
 }
 
 /** What a closed composer says, and what it offers when one action opens
