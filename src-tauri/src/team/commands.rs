@@ -1180,6 +1180,8 @@ impl TeamPerson {
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamPeople {
+    /// Empty only where the host shows another membership, and this process
+    /// followed no log before: the window keeps who it shows.
     pub people: Vec<TeamPerson>,
     /// Whether the host shows another membership than the log this app
     /// followed. Not said by a reading that stopped short: that shows
@@ -1213,8 +1215,9 @@ async fn people<R: Runtime>(
 /// (D0 9.3). What the app followed before would leave out whoever came
 /// since. A reading that stops short shows who the app knew before.
 ///
-/// Nobody is never an answer: its reader is always in an organization. The
-/// window keeps what it shows over an error, and asks again after one that
+/// Nobody is never an answer: its reader is always in an organization. Only
+/// where the host shows another membership, and this process followed none
+/// before, is the window told that and nobody. Otherwise the window keeps what it shows over an error, and asks again after one that
 /// says the host was not reached. So is another reading that saved its own
 /// between this one and its people; a log that does not hold is the host's
 /// fault, and asking again soon would not help.
@@ -1223,8 +1226,18 @@ fn people_now(device: &Device, kept: &Kept) -> Result<TeamPeople, TeamError> {
     if reading == Reading::Removed {
         return Err(TeamError::code(REMOVED));
     }
+    let membership_conflict = match reading {
+        Reading::Read { .. } => Some(false),
+        // A log that does not reach what this app followed is another one
+        // too, as for messages (`read_on_for`).
+        Reading::Conflict { .. }
+        | Reading::Broken {
+            why: Why::Behind, ..
+        } => Some(true),
+        Reading::Broken { .. } | Reading::Removed => None,
+    };
     let people = device.client.people(kept).map_err(TeamError::from)?;
-    if people.is_empty() {
+    if people.is_empty() && membership_conflict != Some(true) {
         return Err(match reading {
             Reading::Read { .. } => TeamError::unreachable(),
             _ => TeamError::code(HOST_ERROR),
@@ -1232,16 +1245,7 @@ fn people_now(device: &Device, kept: &Kept) -> Result<TeamPeople, TeamError> {
     }
     Ok(TeamPeople {
         people: people.into_iter().map(TeamPerson::of).collect(),
-        membership_conflict: match reading {
-            Reading::Read { .. } => Some(false),
-            // A log that does not reach what this app followed is another
-            // one too, as for messages (`read_on_for`).
-            Reading::Conflict { .. }
-            | Reading::Broken {
-                why: Why::Behind, ..
-            } => Some(true),
-            Reading::Broken { .. } | Reading::Removed => None,
-        },
+        membership_conflict,
     })
 }
 

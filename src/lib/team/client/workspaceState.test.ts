@@ -309,6 +309,30 @@ describe("applyWatched", () => {
 	});
 });
 
+describe("who is in, where the host shows another member log", () => {
+	const people = (state: WorkspaceState, ids: string[], membershipConflict?: boolean) =>
+		withAnswer(
+			state,
+			{
+				answer: "people",
+				people: ids.map((id) => ({ kind: "person", id, name: id, handle: id })),
+				...(membershipConflict === undefined ? {} : { checked: { membershipConflict } }),
+			},
+			{ read: "people" },
+		);
+
+	it("keeps who it names, and says it until the log is read through without that", () => {
+		let state = people(workspace(), ["mina", "ray"], false);
+		state = people(state, [], true);
+		expect([...state.people.keys()]).toEqual(["mina", "ray"]);
+		expect(state.membershipConflict).toBe(true);
+		// A reading that stopped short shows neither.
+		state = people(state, ["mina"]);
+		expect(state.membershipConflict).toBe(true);
+		expect(people(state, ["mina"], false).membershipConflict).toBe(false);
+	});
+});
+
 describe("messages that could not be checked", () => {
 	const missing = (state: WorkspaceState) => state.timelines.get("c")?.missing;
 	const read = (state: WorkspaceState, range: "latest" | { before: number }, at?: number) =>

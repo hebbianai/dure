@@ -236,7 +236,11 @@ function answerOnto(
 			return answer.answer === "people"
 				? {
 						...state,
-						people: new Map(answer.people.map((person) => [person.id, person])),
+						// Nobody is no one's answer but a host's that went back
+						// before this app had read who is in: the names stay.
+						people: answer.people.length
+							? new Map(answer.people.map((person) => [person.id, person]))
+							: state.people,
 						membershipConflict: answer.checked?.membershipConflict ?? state.membershipConflict,
 					}
 				: state;

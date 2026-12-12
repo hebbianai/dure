@@ -596,21 +596,22 @@ fn a_window_is_told_whether_the_host_shows_another_membership() {
     let whole = organization.log.clone();
     let host = TestHost::new(&organization.member.organizations, []);
     let mut hellos = 0;
-    // The app starts anew each time: it reads all the host has.
     let mut told = |served: &[_]| {
-        quit(&organization.member.organizations);
         hellos += 1;
         host.then(opens(hellos, page(served)));
-        people_now(&device(&organization, &host), &organization.member.kept)
-            .unwrap()
-            .membership_conflict
+        let told = people_now(&device(&organization, &host), &organization.member.kept).unwrap();
+        (told.people.len(), told.membership_conflict)
     };
-    assert_eq!(told(&whole), Some(false));
-    // It went back to before Mina: this app saw her come in.
-    assert_eq!(told(&whole[..2]), Some(true));
-    assert_eq!(told(&whole), Some(false));
-    let repeats = [whole.as_slice(), &whole[1..2]].concat();
-    assert_eq!(told(&repeats), None);
+    assert_eq!(told(&whole), (3, Some(false)));
+    // An entry it served before, again: it does not hold there.
+    assert_eq!(told(&whole[1..2]), (3, None));
+    // The app starts again, and the host went back to before Mina, whom this
+    // app saw come in. Nobody is named by a log it did not follow to there,
+    // and the window is told why all the same.
+    quit(&organization.member.organizations);
+    assert_eq!(told(&whole[..2]), (0, Some(true)));
+    quit(&organization.member.organizations);
+    assert_eq!(told(&whole), (3, Some(false)));
 }
 
 /// Nobody is never an answer: a log that does not hold from its start names
@@ -1378,9 +1379,15 @@ fn a_watch_page_s_conversation_reaches_a_window_with_only_a_name_it_may_show() {
     // The same id as another place: the app keeps what it held.
     let mut now_a_dm = conversation(dure_team::conversation::ConversationKind::Dm);
     now_a_dm.id = general.id.clone();
+    let shown_as_place = |conversation: &dure_team::conversation::Conversation| {
+        serde_json::to_value(shown_place(conversation.clone())).unwrap()
+    };
     let page = WatchedPage {
         gap: false,
-        events: vec![Event::Conversation(renamed), Event::Conversation(now_a_dm)],
+        events: vec![
+            Event::Conversation(renamed),
+            Event::Conversation(now_a_dm.clone()),
+        ],
         more: false,
         unread: 0,
     };
@@ -1401,7 +1408,11 @@ fn a_watch_page_s_conversation_reaches_a_window_with_only_a_name_it_may_show() {
         1,
         "{written}"
     );
-    assert_eq!(written[0]["placeConflict"], true);
+    assert_eq!(
+        written[0]["conflicting"],
+        json!([{ "id": "general",
+                 "told": shown_as_place(&now_a_dm) }])
+    );
     assert!(written[0].get("membershipConflict").is_none());
 }
 
