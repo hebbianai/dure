@@ -48,12 +48,12 @@ pub struct Reader<'a> {
 
 /// What a host's log is to the app's.
 #[derive(Debug)]
-pub enum WentBack<'a> {
+pub enum WentBack {
     /// It has every entry of the app's, and maybe more. Nothing went back.
     No,
     /// It is the app's, shorter. The app sends these, in order, one a command
     /// with `extend_log` (rule 3). Nobody signs anything.
-    Shorter(&'a [LogEntry]),
+    Shorter(Vec<LogEntry>),
     /// It has another entry at a number the app holds (rule 4).
     Parted(Box<Parted>),
     /// It does not hold from the root key, or a reader would follow it no
@@ -82,6 +82,9 @@ pub struct Parted {
     pub again: Again,
     /// Other people's changes among the set-aside entries, for showing.
     pub lost: Vec<Lost>,
+    /// Everyone the host's log has as in whom the app saw go, under whatever
+    /// id: the host picks ids, and can bring someone back under another.
+    pub returned: Vec<Returned>,
     /// Whether anyone the app counts as an owner is an owner on the host's
     /// log. If nobody is, nobody can sign anything there, and the workspace
     /// has to be made anew.
@@ -107,10 +110,30 @@ pub enum Again {
         cannot: Vec<(Change, Cannot)>,
     },
     /// She is no owner on the host's log, as the host has it or as the app
-    /// reads it. Whoever signed her own certificate signs her back first.
-    NotAnOwner,
+    /// reads it. `back`: how she comes back as her log had her, unless she
+    /// stands there as it had her already.
+    NotAnOwner { back: Option<WayBack> },
     /// Not everything beside the host's log was read.
     Unread,
+}
+
+/// How someone comes back as the app's log had them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WayBack {
+    /// The owner who signed their certificate may sign it again.
+    SignedBy(Member),
+    /// Only a new invite brings them back: whoever signed it can't sign it
+    /// again there, or the host's log gave their id, key or handle away.
+    NewInvite,
+}
+
+/// Someone the host's log has as in whom the app saw go.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Returned {
+    /// As the host's log has them: maybe under another id than the app saw.
+    pub person: Member,
+    /// The app's person may remove them again herself ([`Reader::may_remove`]).
+    pub removable: bool,
 }
 
 /// Why one of her own changes cannot be signed again.
@@ -121,6 +144,10 @@ pub enum Cannot {
     /// The host's log, or a log the app read, gives their id or their key to
     /// someone else. They are invited anew.
     Taken,
+    /// The host's log has this very person, by this id and key, but not as
+    /// she signed them: as an owner where she signed a member, under another
+    /// handle or name, or out. She is told; nothing is signed.
+    UsedThere,
     /// The host's log gives their handle to someone else.
     HandleTaken,
     /// An owner's certificate for a device that cannot attest with presence.
@@ -141,10 +168,10 @@ pub enum Lost {
         person: Member,
         removable: bool,
     },
-    /// `by` let `person` in, and neither the host's log nor the app has them
-    /// as in. Whoever signed it may sign it again, unless `anew`: the host's
-    /// log, or a log the app read, gave their id, key or handle to someone
-    /// else, and only a new invite brings them back.
+    /// `by` let `person` in, and the app does not have them as in by its
+    /// reading of the host's log. Whoever signed it may sign it again, unless
+    /// `anew`: the host's log, or a log the app read, gave their id, key or
+    /// handle away, and only a new invite brings them back.
     Admission {
         by: Member,
         person: Member,
@@ -159,27 +186,20 @@ impl Reader<'_> {
     /// Compares the app's log with the host's. The app asks this when the
     /// host's log is shorter than its own, or differs from it at a number it
     /// holds; with any other host it gets [`WentBack::No`].
-    pub fn compare<'l>(&self, logs: Logs<'l>) -> WentBack<'l> {
+    pub fn compare(&self, logs: Logs<'_>) -> WentBack {
         let Logs {
             ours,
             theirs,
             beside,
         } = logs;
-        let hash = |entry: &LogEntry| entry.hash(self.organization);
-        // An entry of a kind this build does not know has no hash: two of
-        // them are not the same entry.
-        let parted = ours.iter().zip(theirs).position(|(ours, theirs)| {
-            let ours = hash(ours);
-            ours.is_none() || ours != hash(theirs)
-        });
-        let Some(place) = parted else {
-            return match ours.get(theirs.len()..) {
-                Some(missing) if !missing.is_empty() => WentBack::Shorter(missing),
-                _ => WentBack::No,
-            };
-        };
-
-        let mut followed = MembershipLog::read_by(self.me.person_key, self.seen.clone());
+        // The app's own log, read again: who signed what in it, and what took
+        // effect. It held when the app followed it; what does not hold now is
+        // not compared.
+        let mut held = MembershipLog::read_by(self.me.person_key, self.seen.clone());
+        let _ = held.extend(self.organization, self.root_key, self.keys, ours);
+        // The host's log, read from what the app's own log shows it has seen:
+        // a stop between two files never forgets a removal.
+        let mut followed = MembershipLog::read_by(self.me.person_key, held.seen().clone());
         if let Err(broken) = followed.extend(self.organization, self.root_key, self.keys, theirs) {
             return WentBack::DoesNotHold(broken);
         }
@@ -188,17 +208,32 @@ impl Reader<'_> {
         if let Err(broken) = host.extend(self.organization, self.root_key, self.keys, theirs) {
             return WentBack::DoesNotHold(broken);
         }
+        // The two logs as they were read, entry by entry: a list that repeats
+        // an entry is read as the log it is.
+        let (ours_head, theirs_head) = (held.head().seq, host.head().seq);
+        let ours = in_order(self.organization, &held, ours);
+        let parted =
+            (1..=ours_head.min(theirs_head)).find(|seq| held.hash_at(*seq) != host.hash_at(*seq));
+        let Some(at) = parted else {
+            return match theirs_head < ours_head {
+                true => WentBack::Shorter(
+                    ours[as_index(theirs_head)..]
+                        .iter()
+                        .map(|entry| (*entry).clone())
+                        .collect(),
+                ),
+                false => WentBack::No,
+            };
+        };
         let read_beside = followed.read_beside(self.organization, self.root_key, self.keys, beside);
-        // The app's own log, read again: who signed what in it, and what
-        // took effect. It held when the app followed it.
-        let mut held = MembershipLog::read_by(self.me.person_key, self.seen.clone());
-        let _ = held.extend(self.organization, self.root_key, self.keys, ours);
 
-        let set_aside: Vec<SetAside> = ours[place..]
+        let set_aside: Vec<SetAside> = ours[as_index(at - 1)..]
             .iter()
             .map(|entry| SetAside {
-                entry: entry.clone(),
-                took_effect: hash(entry).is_some_and(|hash| held.saw_take_effect(&hash)),
+                entry: (*entry).clone(),
+                took_effect: entry
+                    .hash(self.organization)
+                    .is_some_and(|hash| held.saw_take_effect(&hash)),
             })
             .collect();
         // Signed with her key. Her id alone is not enough: a log can name it
@@ -220,22 +255,26 @@ impl Reader<'_> {
         let again = if read_beside != BesideRead::All {
             Again::Unread
         } else if !owner_on_both(&host, &followed, self.me) {
-            Again::NotAnOwner
+            Again::NotAnOwner {
+                back: compared.her_way_back(&ours),
+            }
         } else {
             compared.again(&set_aside)
         };
         let lost = compared.lost(&set_aside);
+        let returned = compared.returned();
         let owners_left = followed
             .people()
             .any(|person| owner_on_both(&host, &followed, &person.member.person()));
         WentBack::Parted(Box::new(Parted {
-            at: place as u64 + 1,
+            at,
             followed,
             host,
             beside: read_beside,
             set_aside,
             again,
             lost,
+            returned,
             owners_left,
         }))
     }
@@ -302,6 +341,39 @@ impl Reader<'_> {
             keys: self.keys,
         }
     }
+}
+
+/// `entries` as `log` read them: one for each of its numbers, in order. A
+/// repeat, or an entry past where the log ended, is left out.
+fn in_order<'e>(
+    organization: &OrgId,
+    log: &MembershipLog,
+    entries: &'e [LogEntry],
+) -> Vec<&'e LogEntry> {
+    let mut read: Vec<&LogEntry> = Vec::new();
+    for entry in entries {
+        let seq = entry.statement.seq;
+        let next = read.len() as u64 + 1;
+        if seq == next
+            && entry
+                .hash(organization)
+                .is_some_and(|hash| log.hash_at(seq) == Some(hash))
+        {
+            read.push(entry);
+        }
+    }
+    read
+}
+
+/// A log number as a place in a list of its entries.
+fn as_index(seq: u64) -> usize {
+    usize::try_from(seq).unwrap_or(usize::MAX)
+}
+
+/// Whether `person` is in by `log` with that key, and the app never saw them
+/// go: in by its own reading.
+fn in_for_her(log: &MembershipLog, person: &PersonRef) -> bool {
+    in_with_key(log, person).is_some() && !log.saw_go(&person.person_key)
 }
 
 /// `person`, as `log` has them, if they are in there with that key.
@@ -387,7 +459,7 @@ impl Compared<'_, '_> {
     }
 
     /// Whether her certificate of `member` may be signed again: `None` when
-    /// they are in already on both, by that certificate's id and key.
+    /// they stand on both as it has them already.
     fn certificate(
         &self,
         host: &MembershipLog,
@@ -395,15 +467,24 @@ impl Compared<'_, '_> {
         member: &Member,
     ) -> Result<Option<()>, Cannot> {
         let person = member.person();
-        if in_with_key(host, &person).is_some() && in_with_key(followed, &person).is_some() {
-            return Ok(None);
-        }
         if followed.saw_go(&member.person_key) {
             return Err(Cannot::SeenGone);
         }
+        // This very person on the host's log: as she signed them, or used
+        // there otherwise, which she has to hear.
+        let there = host.person(&member.principal);
+        if let Some(there) = there.filter(|there| there.member.person_key == member.person_key) {
+            let standing =
+                there.is_in() && &there.member == member && in_for_her(followed, &person);
+            return if standing {
+                Ok(None)
+            } else {
+                Err(Cannot::UsedThere)
+            };
+        }
         // The host's log names everyone it gave an id or a key to, and the app
         // read it: anyone else with either is someone the app saw named.
-        if host.key_was_given(&member.person_key) || followed.seen().named_other_than(&person) {
+        if followed.seen().named_other_than(&person) {
             return Err(Cannot::Taken);
         }
         if host
@@ -466,15 +547,11 @@ impl Compared<'_, '_> {
                 // Her own certificate is told: it says who can sign her back.
                 Change::Member { member, .. } => {
                     let person = member.person();
-                    let back = in_with_key(self.host, &person).is_some()
-                        || in_with_key(self.followed, &person).is_some()
-                        || self.followed.saw_go(&member.person_key)
-                        || not_her(&person);
-                    // The host's log names everyone it gave an id or a key
-                    // to, and the app read it.
-                    let anew = self.followed.seen().named_other_than(&person)
-                        || (self.host.people()).any(|other| other.member.handle == member.handle);
-                    signer(change).filter(|_| !back).map(|by| Lost::Admission {
+                    let told = !in_for_her(self.followed, &person)
+                        && !self.followed.saw_go(&member.person_key)
+                        && !not_her(&person);
+                    let anew = self.anew(member);
+                    signer(change).filter(|_| told).map(|by| Lost::Admission {
                         by,
                         person: member.clone(),
                         anew,
@@ -493,5 +570,81 @@ impl Compared<'_, '_> {
             lost.extend(found);
         }
         lost
+    }
+
+    /// Whether only a new invite brings `member` back as this certificate has
+    /// them: the host's log gave their id, key or handle away, or has them
+    /// otherwise.
+    fn anew(&self, member: &Member) -> bool {
+        let host = self.host;
+        let standing = host
+            .person(&member.principal)
+            .is_some_and(|there| there.is_in() && &there.member == member)
+            && in_for_her(self.followed, &member.person());
+        // The key there is this person's own, under this id or another;
+        // anyone else with the id or the key is someone the app saw named.
+        !standing
+            && (host.key_was_given(&member.person_key)
+                || self.followed.seen().named_other_than(&member.person())
+                || host
+                    .people()
+                    .any(|other| other.member.handle == member.handle))
+    }
+
+    /// How she comes back as her log had her: nothing when she stands on
+    /// both as it had her.
+    fn her_way_back(&self, ours: &[&LogEntry]) -> Option<WayBack> {
+        let me = self.reader.me;
+        // Her certificate, as her log had it: the first that names her id.
+        let (by, mine) = ours
+            .iter()
+            .find_map(|entry| match &entry.statement.change {
+                Change::Member { by, member } if member.principal == me.principal => {
+                    Some((by, member))
+                }
+                _ => None,
+            })?;
+        let standing = self
+            .host
+            .person(&me.principal)
+            .is_some_and(|there| there.is_in() && &there.member == mine)
+            && in_for_her(self.followed, me);
+        if standing || mine.person_key != me.person_key {
+            return (!standing).then_some(WayBack::NewInvite);
+        }
+        // Whoever signed it, while they can sign there and the app never saw
+        // them go, and while nothing of hers was given away.
+        let signer = self.held.person(by).map(|signer| signer.member);
+        // She is no owner there, so a certificate she signed herself, the
+        // founder's own, can't be signed again by her.
+        let can_sign = signer
+            .as_ref()
+            .is_some_and(|signer| owner_on_both(self.host, self.followed, &signer.person()));
+        match signer {
+            Some(signer) if can_sign && !self.anew(mine) => Some(WayBack::SignedBy(signer)),
+            _ => Some(WayBack::NewInvite),
+        }
+    }
+
+    /// Everyone the host's log has as in whom the app saw go.
+    fn returned(&self) -> Vec<Returned> {
+        self.host
+            .people()
+            .filter(|person| person.is_in() && self.followed.saw_go(&person.member.person_key))
+            .map(|person| {
+                let departed = Departed {
+                    principal: person.member.principal.clone(),
+                    person_key: person.member.person_key,
+                    at_ms: 0,
+                };
+                Returned {
+                    person: person.member.clone(),
+                    removable: self
+                        .reader
+                        .removes(self.host, self.followed, &departed)
+                        .is_ok(),
+                }
+            })
+            .collect()
     }
 }

@@ -9,7 +9,7 @@ use dure_team::id::{Handle, OrgId, PrincipalId, RoleName};
 use dure_team::identity::{
     Again, BesideRead, Broken, Cannot, Change, Departed, InvalidEntry, LogEntry, LogHead, Logs,
     Lost, MAX_PASSED_OVER, Member, Membership, MembershipLog, NoAuthority, Parted, PersonRef,
-    PublicKey, Reader, Seen, Trust, WentBack,
+    PublicKey, Reader, Returned, Seen, Trust, WayBack, WentBack,
 };
 use support::keys::TestKeys;
 use support::member::entry;
@@ -167,7 +167,7 @@ fn compare<'a>(
     theirs: &'a Log,
     beside: &'a [LogEntry],
     may_attest: &dyn Fn(&Member) -> bool,
-) -> WentBack<'a> {
+) -> WentBack {
     let me = who(reader);
     let keys = TestKeys::default();
     let organization = harbor();
@@ -260,7 +260,7 @@ fn a_host_that_lost_its_newest_entries_gets_them_back_and_nobody_signs() {
     let seen = seen_by("mina", &ours);
     let theirs = ours.until(2);
     match compare("mina", &seen, &ours, &theirs, &[], &any_device) {
-        WentBack::Shorter(missing) => assert_eq!(missing, &ours.0[2..]),
+        WentBack::Shorter(missing) => assert_eq!(missing, ours.0[2..].to_vec()),
         other => panic!("{other:?}"),
     }
     // A host with as many or more entries of the same history went nowhere.
@@ -689,7 +689,12 @@ fn someone_who_is_no_owner_on_the_host_s_log_signs_nothing() {
     let seen = seen_by("ada", &ours);
     let theirs = backup.then("eve", leave("eve"));
     let parted = compared("ada", &seen, &ours, &theirs);
-    assert_eq!(parted.again, Again::NotAnOwner);
+    assert_eq!(
+        parted.again,
+        Again::NotAnOwner {
+            back: Some(WayBack::SignedBy(member("mina", "owner")))
+        }
+    );
     assert!(parted.owners_left);
     // Her app tells her who can sign her back: Mina.
     assert_eq!(
@@ -832,9 +837,12 @@ fn when_no_owner_the_app_counts_is_an_owner_there_the_workspace_is_made_anew() {
         assert!(!parted.owners_left, "{reader}");
     }
     let seen = seen_by("mina", &ours);
+    // Her own certificate was the first; she signed it herself.
     assert_eq!(
         compared("mina", &seen, &ours, &theirs).again,
-        Again::NotAnOwner
+        Again::NotAnOwner {
+            back: Some(WayBack::NewInvite)
+        }
     );
 }
 
@@ -856,7 +864,7 @@ fn someone_a_removed_owner_let_in_there_is_not_taken_for_in_already() {
         to_sign(&parted),
         (
             vec![removal("mina", "rae")],
-            vec![(admission("mina", "zed", "member"), Cannot::Taken)]
+            vec![(admission("mina", "zed", "member"), Cannot::UsedThere)]
         )
     );
 }
@@ -876,7 +884,13 @@ fn an_owner_only_a_removed_owner_let_in_there_signs_nothing() {
     let theirs = with_rae.then("rae", admission("rae", "ada", "owner"));
     assert!(as_host_has_owner(&theirs, "ada"));
     let parted = compared("ada", &seen, &ours, &theirs);
-    assert_eq!(parted.again, Again::NotAnOwner);
+    // Her id is used there, by what Rae signed: only a new invite helps.
+    assert_eq!(
+        parted.again,
+        Again::NotAnOwner {
+            back: Some(WayBack::NewInvite)
+        }
+    );
 }
 
 fn as_host_has_owner(log: &Log, name: &str) -> bool {
@@ -1048,6 +1062,244 @@ fn an_owner_s_removal_of_another_owner_is_signed_again() {
     assert_eq!(parted.lost, []);
 }
 
+/// The lead's review of #1652, point 1: a list that repeats an entry is read
+/// as the log it is. A host that serves `[1, 2, 2]` against `[1, 2, 3, 4]`
+/// lost 3 and 4; it took no other history there.
+#[test]
+fn a_repeated_entry_does_not_make_a_shorter_log_another_history() {
+    let ours = harbor_of_three().then("mina", admission("mina", "zed", "member"));
+    let seen = seen_by("mina", &ours);
+    let theirs = Log(vec![
+        ours.0[0].clone(),
+        ours.0[1].clone(),
+        ours.0[1].clone(),
+    ]);
+    match compare("mina", &seen, &ours, &theirs, &[], &any_device) {
+        WentBack::Shorter(missing) => assert_eq!(missing, ours.0[2..].to_vec()),
+        other => panic!("{other:?}"),
+    }
+    // Her own list repeating one is read as her log too.
+    let repeated = Log([ours.0.clone(), vec![ours.0[3].clone()]].concat());
+    match compare("mina", &seen, &repeated, &ours.until(2), &[], &any_device) {
+        WentBack::Shorter(missing) => assert_eq!(missing, ours.0[2..].to_vec()),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Point 2: someone she took out, back under another id the host picked.
+/// Nothing is signed by itself; she hears of them, and may take them out.
+#[test]
+fn someone_she_saw_go_back_under_another_id_is_told() {
+    let backup = Log::founded().then("mina", admission("mina", "ada", "owner"));
+    let ours = backup
+        .clone()
+        .then("mina", admission("mina", "eve", "member"))
+        .then("mina", removal("mina", "eve"));
+    let seen = seen_by("mina", &ours);
+    let mut eve_again = member("kim", "member");
+    eve_again.person_key = who("eve").person_key;
+    let theirs = backup.then(
+        "ada",
+        Change::Member {
+            by: id("ada"),
+            member: eve_again.clone(),
+        },
+    );
+    let parted = compared("mina", &seen, &ours, &theirs);
+    assert_eq!(
+        parted.returned,
+        [Returned {
+            person: eve_again,
+            removable: true,
+        }]
+    );
+    let (changes, cannot) = to_sign(&parted);
+    assert_eq!(changes, []);
+    assert_eq!(
+        cannot,
+        [(admission("mina", "eve", "member"), Cannot::SeenGone)]
+    );
+}
+
+/// Point 3: someone in on the host's log by a certificate her app passes
+/// over is not back for her; and since their id is used there, only a new
+/// invite brings them back.
+#[test]
+fn someone_in_only_by_what_she_passes_over_needs_a_new_invite() {
+    let with_rae = harbor_of_three().then("mina", admission("mina", "rae", "owner"));
+    let ours = with_rae
+        .clone()
+        .then("mina", removal("mina", "rae"))
+        .then("ada", admission("ada", "zed", "member"));
+    let seen = seen_by("mina", &ours);
+    let theirs = with_rae
+        .clone()
+        .then("rae", admission("rae", "zed", "member"));
+    let parted = compared("mina", &seen, &ours, &theirs);
+    assert!(!is_in(&parted.followed, "zed"));
+    assert_eq!(
+        parted.lost,
+        [Lost::Admission {
+            by: member("ada", "owner"),
+            person: member("zed", "member"),
+            anew: true,
+        }]
+    );
+    // The same, with Zed under another handle there: his key is used.
+    let mut renamed = member("zed", "member");
+    renamed.handle = Handle::new("zed2").expect("a handle");
+    let theirs = with_rae.then(
+        "rae",
+        Change::Member {
+            by: id("rae"),
+            member: renamed,
+        },
+    );
+    let parted = compared("mina", &seen, &ours, &theirs);
+    assert!(matches!(
+        parted.lost.as_slice(),
+        [Lost::Admission { anew: true, .. }]
+    ));
+}
+
+/// Point 3: a key that another log the app read gave someone else, though
+/// the host's log has nobody with it: only a new invite brings them back.
+#[test]
+fn a_lost_admission_whose_key_another_log_gave_away_is_invited_anew() {
+    let backup = harbor_of_three();
+    let ours = backup
+        .clone()
+        .then("ada", admission("ada", "zed", "member"));
+    let mut kim = member("kim", "member");
+    kim.person_key = who("zed").person_key;
+    let elsewhere = backup.clone().then(
+        "mina",
+        Change::Member {
+            by: id("mina"),
+            member: kim,
+        },
+    );
+    let mut log = read("mina", seen_by("mina", &ours), &backup);
+    let beside = &elsewhere.0[3..];
+    assert_eq!(
+        log.read_beside(&harbor(), &root(), &TestKeys::default(), beside),
+        BesideRead::All
+    );
+    let seen = log.seen().clone();
+    let theirs = backup.then("eve", leave("eve"));
+    let parted = compared("mina", &seen, &ours, &theirs);
+    assert_eq!(
+        parted.lost,
+        [Lost::Admission {
+            by: member("ada", "owner"),
+            person: member("zed", "member"),
+            anew: true,
+        }]
+    );
+}
+
+/// Point 3: an owner who stands on the host's log as a member, as her log
+/// had her, needs no way back; one whose signer can't sign there does.
+#[test]
+fn her_way_back_is_who_signed_her_or_a_new_invite_or_none() {
+    let backup = Log::founded().then("mina", admission("mina", "eve", "member"));
+    // A member who stands there as she was: nothing to come back from.
+    let ours = backup
+        .clone()
+        .then("mina", admission("mina", "zed", "member"));
+    let theirs = ours.clone().then("eve", leave("eve"));
+    let ours = ours.then("mina", admission("mina", "kim", "member"));
+    let seen = seen_by("zed", &ours);
+    let parted = compared("zed", &seen, &ours, &theirs);
+    assert_eq!(parted.again, Again::NotAnOwner { back: None });
+
+    // Signed in by Ada, whom the app has since seen go: a new invite.
+    let with_ada = backup
+        .clone()
+        .then("mina", admission("mina", "ada", "owner"));
+    let ours = with_ada
+        .clone()
+        .then("ada", admission("ada", "zed", "member"))
+        .then("mina", removal("mina", "ada"));
+    let seen = seen_by("zed", &ours);
+    let theirs = with_ada.then("eve", leave("eve"));
+    let parted = compared("zed", &seen, &ours, &theirs);
+    assert_eq!(
+        parted.again,
+        Again::NotAnOwner {
+            back: Some(WayBack::NewInvite)
+        }
+    );
+}
+
+/// Point 4: the same person standing on the host's log, but as an owner
+/// where she signed a member, is something she has to hear.
+#[test]
+fn the_same_person_standing_otherwise_on_the_host_s_log_is_told() {
+    let backup = harbor_of_three();
+    let ours = backup
+        .clone()
+        .then("mina", admission("mina", "zed", "member"));
+    let seen = seen_by("mina", &ours);
+    let theirs = backup.then("ada", admission("ada", "zed", "owner"));
+    let parted = compared("mina", &seen, &ours, &theirs);
+    assert_eq!(
+        to_sign(&parted),
+        (
+            vec![],
+            vec![(admission("mina", "zed", "member"), Cannot::UsedThere)]
+        )
+    );
+}
+
+/// Point 5: two of her certificates with the same handle. The first is
+/// signed again; the second finds the handle taken by the first.
+#[test]
+fn the_second_of_two_certificates_with_one_handle_finds_it_taken() {
+    let backup = harbor_of_three();
+    let mut kim = member("kim", "member");
+    kim.handle = Handle::new("zed").expect("a handle");
+    let ours = backup
+        .clone()
+        .then("mina", admission("mina", "zed", "member"))
+        .then(
+            "mina",
+            Change::Member {
+                by: id("mina"),
+                member: kim.clone(),
+            },
+        );
+    let seen = seen_by("mina", &ours);
+    let theirs = backup.then("eve", leave("eve"));
+    let parted = compared("mina", &seen, &ours, &theirs);
+    assert_eq!(
+        to_sign(&parted),
+        (
+            vec![admission("mina", "zed", "member")],
+            vec![(
+                Change::Member {
+                    by: id("mina"),
+                    member: kim,
+                },
+                Cannot::HandleTaken
+            )]
+        )
+    );
+}
+
+/// The lead's first condition: a record that lost what it saw (a stop
+/// between two files) still reads the host's log with what her own log shows.
+#[test]
+fn the_host_s_log_is_read_with_what_her_own_log_shows() {
+    let backup = harbor_of_three();
+    let ours = backup.clone().then("mina", removal("mina", "eve"));
+    let theirs = backup.then("mina", admission("mina", "zed", "member"));
+    let parted = compared("mina", &Seen::default(), &ours, &theirs);
+    assert!(parted.followed.saw_go(&who("eve").person_key));
+    assert!(!is_in(&parted.followed, "eve"));
+    assert_eq!(to_sign(&parted), (vec![removal("mina", "eve")], vec![]));
+}
+
 /// Random histories. A log someone grew, a host that went back to a point of
 /// it and grew another history there, anyone signing anything (a removed
 /// owner's key included), and what is beside the host's log. Whatever an app
@@ -1171,6 +1423,9 @@ mod random {
         handle_taken: usize,
         owner_unbound: usize,
         no_authority: usize,
+        used_there: usize,
+        returned: usize,
+        signed_back: usize,
         lost: usize,
         not_an_owner: usize,
         unread: usize,
@@ -1254,10 +1509,11 @@ mod random {
                         Cannot::HandleTaken => reached.handle_taken += 1,
                         Cannot::OwnerUnbound => reached.owner_unbound += 1,
                         Cannot::NoAuthority(_) => reached.no_authority += 1,
+                        Cannot::UsedThere => reached.used_there += 1,
                     }
                 }
             }
-            Again::NotAnOwner => reached.not_an_owner += 1,
+            Again::NotAnOwner { .. } => reached.not_an_owner += 1,
             Again::Unread => reached.unread += 1,
         }
         let why = format!("seed {seed}: {reader}");
@@ -1302,14 +1558,19 @@ mod random {
                 assert_ne!(by.principal, me.principal, "{why}: {lost:?}");
                 assert!(!parted.followed.saw_go(&by.person_key), "{why}: {lost:?}");
             }
-            // Only what the host's log lost: someone it has as in again, or
-            // someone it lacks.
-            let there = in_with_key(&parted.host, &subject.person());
-            assert_eq!(
-                there,
-                !matches!(lost, Lost::Admission { .. }),
-                "{why}: {lost:?}"
-            );
+            // Only what the host's log lost: a removal or a leave of someone
+            // it has as in again; an admission of someone not in by the app's
+            // reading.
+            let lost_there = match lost {
+                Lost::Admission { .. } => {
+                    !(in_with_key(&parted.followed, &subject.person())
+                        && !parted.followed.saw_go(&subject.person_key))
+                }
+                Lost::Removal { .. } | Lost::Leave { .. } => {
+                    in_with_key(&parted.host, &subject.person())
+                }
+            };
+            assert!(lost_there, "{why}: {lost:?}");
             // Something the app held, which took effect for it.
             let held = parted.set_aside.iter().any(|set| {
                 set.took_effect
@@ -1336,6 +1597,43 @@ mod random {
                 assert!(owner(&parted.host) && owner(&parted.followed), "{why}");
                 assert!(in_with_key(&parted.host, &person.person()), "{why}");
             }
+        }
+
+        // Everyone back whom the app saw go is told, and removable only as
+        // the removal check allows.
+        for returned in &parted.returned {
+            let person = returned.person.person();
+            assert!(in_with_key(&parted.host, &person), "{why}: {returned:?}");
+            assert!(
+                parted.followed.saw_go(&person.person_key),
+                "{why}: {returned:?}"
+            );
+            if returned.removable {
+                assert!(owner(&parted.host) && owner(&parted.followed), "{why}");
+            }
+            reached.returned += 1;
+        }
+        let told_back = parted
+            .host
+            .people()
+            .filter(|there| there.is_in() && parted.followed.saw_go(&there.member.person_key));
+        assert_eq!(told_back.count(), parted.returned.len(), "{why}");
+        // Her way back names someone who can sign there, never herself.
+        if let Again::NotAnOwner {
+            back: Some(WayBack::SignedBy(signer)),
+        } = &parted.again
+        {
+            assert_ne!(signer.principal, me.principal, "{why}");
+            let signs = |log: &MembershipLog| {
+                log.person(&signer.principal).is_some_and(|there| {
+                    there.is_in()
+                        && there.member.is_owner()
+                        && there.member.person_key == signer.person_key
+                })
+            };
+            assert!(signs(&parted.host) && signs(&parted.followed), "{why}");
+            assert!(!parted.followed.saw_go(&signer.person_key), "{why}");
+            reached.signed_back += 1;
         }
 
         // Removing again reaches only someone the host's log alone has as in
@@ -1472,8 +1770,15 @@ mod random {
             unread,
             under_her_id,
             her_own_row,
+            used_there,
+            returned,
+            signed_back,
             ..
         } = reached;
+        assert!(
+            used_there > 10 && returned > 10 && signed_back > 10,
+            "{reached:?}"
+        );
         assert!(parted > 1_000 && signed > 200 && lost > 100, "{reached:?}");
         assert!(
             not_an_owner > 100 && unread > 20 && under_her_id > 20 && her_own_row > 20,
