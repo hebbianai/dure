@@ -77,7 +77,7 @@ import {
   useNativeShellGlass,
   useNativeTrafficLightDrop,
 } from "@/lib/workspace/window/windows";
-import { withdrawAgentRuntimeFromWindows } from "@/lib/workspace/window/agentRuntimeWindowMirror";
+import { withdrawMainWindowFacts } from "@/lib/workspace/window/mainWindowMirror";
 import { useStore } from "@/store";
 import { useCatalogShortcuts } from "@/lib/settings/catalogShortcuts";
 import { useHubSessionFile } from "@/components/hub/useHubSessionFile";
@@ -212,12 +212,12 @@ export default function App() {
     return startFocusCtxBroadcast();
   }, []);
   // Every state-owning window drains its origin-wide writer transaction before
-  // native close. The main window first withdraws the Host states it vouches
-  // for in the other windows. Legacy desktop popouts first return their panes;
+  // native close. The main window first withdraws what it vouches for in the
+  // other windows. Legacy desktop popouts first return their panes;
   // a failed return still leaves the durable desktop recoverable from Spaces.
   useDurableWindowClose({
     prepare: async () => {
-      await withdrawAgentRuntimeFromWindows();
+      await withdrawMainWindowFacts();
       const id = initialDesktopId();
       if (
         id &&

@@ -1,7 +1,7 @@
 import { emitTo } from "@tauri-apps/api/event";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
-import { emitWhenReady, listenWhenReady } from "@/lib/platform/tauriBridge";
-import type { MirroredAgentRuntime } from "@/lib/sessions/runtime/mirroredAgentRuntime";
+import { disposableListener } from "@/lib/platform/disposableListener";
+import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import type { SessionAgentRuntimeSample } from "@/lib/sessions/runtime/sampledSessionAgentRuntimeObservations";
 
 const AGENT_SESSION_SOURCE_WINDOW_PARAM = "sourceWindow";
@@ -12,11 +12,6 @@ const AGENT_SESSION_SOURCE_PRESENCE_EVENT =
 	"dure:agent-session-source-presence-changed";
 const AGENT_SESSION_RUNTIME_STATE_EVENT =
 	"dure://agent-session/runtime-state-changed";
-const MIRRORED_AGENT_RUNTIME_EVENT = "dure://agent-session/mirrored-runtime";
-const MIRRORED_AGENT_RUNTIME_REQUESTED_EVENT =
-	"dure://agent-session/mirrored-runtime-requested";
-/** Tauri's own event, delivered to every listener that targets the window. */
-const WINDOW_DESTROYED_EVENT = "tauri://destroyed";
 const DEFAULT_AGENT_SESSION_SOURCE_WINDOW_LABEL = "main";
 
 export interface AgentSessionSource {
@@ -50,17 +45,6 @@ export interface AgentSessionRuntimeStateBackend {
 	listenState(listener: (payload: unknown) => void): Promise<() => void>;
 }
 
-/** What the main window vouches for, sent to every window, and a window's
- * request for it. */
-export interface MirroredAgentRuntimeBackend {
-	emitRuntime(payload: MirroredAgentRuntime): Promise<void>;
-	listenRuntime(listener: (payload: unknown) => void): Promise<() => void>;
-	emitRequest(): Promise<void>;
-	listenRequests(listener: () => void): Promise<() => void>;
-	/** Each time the main window is destroyed. */
-	listenMainWindowDestroyed(listener: () => void): Promise<() => void>;
-}
-
 const backend: AgentSessionSourceBackend = {
 	emitChanged: (targetWindowLabel, payload) =>
 		emitTo(
@@ -87,35 +71,11 @@ const runtimeStateBackend: AgentSessionRuntimeStateBackend = {
 		),
 };
 
-const mirroredRuntimeBackend: MirroredAgentRuntimeBackend = {
-	emitRuntime: (payload) =>
-		emitWhenReady(MIRRORED_AGENT_RUNTIME_EVENT, payload),
-	listenRuntime: (listener) =>
-		listenWhenReady<unknown>(MIRRORED_AGENT_RUNTIME_EVENT, (event) =>
-			listener(event.payload),
-		),
-	emitRequest: () =>
-		emitTo(
-			{
-				kind: "WebviewWindow",
-				label: DEFAULT_AGENT_SESSION_SOURCE_WINDOW_LABEL,
-			},
-			MIRRORED_AGENT_RUNTIME_REQUESTED_EVENT,
-		),
-	listenRequests: (listener) =>
-		listenWhenReady<unknown>(MIRRORED_AGENT_RUNTIME_REQUESTED_EVENT, () =>
-			listener(),
-		),
-	listenMainWindowDestroyed: (listener) =>
-		listenWhenReady<unknown>(WINDOW_DESTROYED_EVENT, () => listener(), {
-			target: {
-				kind: "WebviewWindow",
-				label: DEFAULT_AGENT_SESSION_SOURCE_WINDOW_LABEL,
-			},
-		}),
-};
-
-function validIdentifier(value: unknown, maximumLength = 512): value is string {
+/** A bounded identity another window sent, without control characters. */
+export function validIdentifier(
+	value: unknown,
+	maximumLength = 512,
+): value is string {
 	if (
 		typeof value !== "string" ||
 		value.length === 0 ||
@@ -142,26 +102,12 @@ function isRuntimeState(value: unknown): value is HmuxAgentRuntimeState {
 	);
 }
 
-function isRuntimeSample(value: unknown): value is SessionAgentRuntimeSample {
+export function isRuntimeSample(
+	value: unknown,
+): value is SessionAgentRuntimeSample {
 	if (!value || typeof value !== "object") return false;
 	const { sessionId, state } = value as Record<string, unknown>;
 	return validIdentifier(sessionId) && isRuntimeState(state);
-}
-
-/** Ends a listener that may still be registering. */
-function disposableListener(registration: Promise<() => void>): () => void {
-	let disposed = false;
-	let stop: (() => void) | undefined;
-	void registration
-		.then((unlisten) => {
-			if (disposed) unlisten();
-			else stop = unlisten;
-		})
-		.catch(() => {});
-	return () => {
-		disposed = true;
-		stop?.();
-	};
 }
 
 function sourceStorageKey(agentId: string): string {
@@ -400,60 +346,4 @@ export function subscribeAgentSessionRuntimeState(
 			onState(candidate.sessionId, candidate.state);
 		}),
 	);
-}
-
-/** Sends every window what the main window vouches for now. */
-export async function publishMirroredAgentRuntime(
-	runtime: MirroredAgentRuntime,
-	transport: MirroredAgentRuntimeBackend = mirroredRuntimeBackend,
-): Promise<void> {
-	await transport.emitRuntime(runtime);
-}
-
-/** Follows what the main window vouches for, and asks it for that once
- * listening, so a window opened later does not wait for the next change. */
-export function subscribeMirroredAgentRuntime(
-	onRuntime: (runtime: MirroredAgentRuntime) => void,
-	transport: MirroredAgentRuntimeBackend = mirroredRuntimeBackend,
-): () => void {
-	return disposableListener(
-		transport
-			.listenRuntime((candidate) => {
-				if (!candidate || typeof candidate !== "object") return;
-				const { observed, exitedAgentIds } = candidate as Record<
-					string,
-					unknown
-				>;
-				if (
-					!Array.isArray(observed) ||
-					!observed.every(isRuntimeSample) ||
-					!Array.isArray(exitedAgentIds) ||
-					!exitedAgentIds.every((agentId) => validIdentifier(agentId))
-				) {
-					return;
-				}
-				onRuntime({ observed, exitedAgentIds });
-			})
-			.then((unlisten) => {
-				void transport.emitRequest().catch(() => {});
-				return unlisten;
-			}),
-	);
-}
-
-/** Calls back each time the main window is destroyed: from then on nothing
- * vouches for what it published. */
-export function subscribeMainWindowDestroyed(
-	onDestroyed: () => void,
-	transport: MirroredAgentRuntimeBackend = mirroredRuntimeBackend,
-): () => void {
-	return disposableListener(transport.listenMainWindowDestroyed(onDestroyed));
-}
-
-/** Answers each window that asks for what the main window vouches for. */
-export function subscribeMirroredAgentRuntimeRequests(
-	onRequest: () => void,
-	transport: MirroredAgentRuntimeBackend = mirroredRuntimeBackend,
-): () => void {
-	return disposableListener(transport.listenRequests(onRequest));
 }

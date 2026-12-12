@@ -32,8 +32,9 @@ interface HeldObservation {
 
 export function createSampledSessionAgentRuntimeObservations(options: {
 	begin(sessionId: string): SessionAgentRuntimeObservation;
-	/** How long the latest pass vouches for what it sampled. */
-	freshnessMs: number;
+	/** How long the latest pass vouches for what it sampled. Absent where the
+	 * caller releases the observations itself once passes stop. */
+	freshnessMs?: number;
 }): SampledSessionAgentRuntimeObservations {
 	const held = new Map<string, HeldObservation>();
 	let lapse: ReturnType<typeof setTimeout> | undefined;
@@ -71,7 +72,7 @@ export function createSampledSessionAgentRuntimeObservations(options: {
 			for (const sample of samples) hold(sample);
 			globalThis.clearTimeout(lapse);
 			lapse =
-				held.size > 0
+				held.size > 0 && options.freshnessMs !== undefined
 					? globalThis.setTimeout(releaseAll, options.freshnessMs)
 					: undefined;
 		},

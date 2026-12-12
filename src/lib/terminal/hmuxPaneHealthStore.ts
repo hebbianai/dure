@@ -16,7 +16,9 @@ export interface HmuxPaneHealthPresentation {
 
 /** A recovery that replaces the pane's session from outside its attachment. */
 interface HmuxPaneRecoveryRecord {
-	readonly health: HmuxPaneHealth;
+	/** Tells this recovery from the pane's next one, in any window. */
+	readonly id: string;
+	readonly health: HmuxPaneHealth & { readonly reason: string };
 	/** The operation that still runs; absent once it failed. */
 	readonly running?: HmuxPaneRecovery;
 }
@@ -34,6 +36,7 @@ interface HmuxPaneHealthEntry extends HmuxPaneHealthFacts {
 
 const paneHealth = new Map<string, HmuxPaneHealthEntry>();
 const presentationListeners = new Map<string, Set<() => void>>();
+const recoveryListeners = new Set<() => void>();
 
 function projectPresentation(
 	health: HmuxPaneHealth,
@@ -96,6 +99,16 @@ function getHmuxPaneHealthPresentation(
 }
 
 function commitHealth(paneHealthId: string, facts: HmuxPaneHealthFacts): void {
+	const recoveryChanged =
+		paneHealth.get(paneHealthId)?.recovery !== facts.recovery;
+	commitPresentation(paneHealthId, facts);
+	if (recoveryChanged) for (const listener of recoveryListeners) listener();
+}
+
+function commitPresentation(
+	paneHealthId: string,
+	facts: HmuxPaneHealthFacts,
+): void {
 	const health = effectiveHealth(facts);
 	if (!health) {
 		if (paneHealth.delete(paneHealthId)) notifyPresentation(paneHealthId);
@@ -157,12 +170,13 @@ export function beginHmuxPaneRecovery(
 	paneHealthId: string,
 	reason: string,
 ): HmuxPaneRecovery {
-	const settle = (health?: HmuxPaneHealth) => {
+	const id = crypto.randomUUID();
+	const settle = (health?: HmuxPaneRecoveryRecord["health"]) => {
 		const current = paneHealth.get(paneHealthId);
 		if (current?.recovery?.running !== recovery) return;
 		commitHealth(paneHealthId, {
 			attachment: current.attachment,
-			recovery: health && { health },
+			recovery: health && { id, health },
 		});
 	};
 	const recovery: HmuxPaneRecovery = {
@@ -173,11 +187,45 @@ export function beginHmuxPaneRecovery(
 	commitHealth(paneHealthId, {
 		attachment: paneHealth.get(paneHealthId)?.attachment,
 		recovery: {
+			id,
 			health: { state: "recovering", reason, updatedAt: Date.now() },
 			running: recovery,
 		},
 	});
 	return recovery;
+}
+
+/** What this window's recoveries say about one pane. */
+export interface HmuxPaneRecoveryReport {
+	readonly paneHealthId: string;
+	readonly recoveryId: string;
+	/** What recovers the pane, or why that gave up once it no longer runs. */
+	readonly reason: string;
+	readonly running: boolean;
+}
+
+/** Every pane's latest recovery that still has a word on it. */
+export function hmuxPaneRecoveryReports(): HmuxPaneRecoveryReport[] {
+	return [...paneHealth].flatMap(([paneHealthId, { recovery }]) =>
+		recovery
+			? [
+					{
+						paneHealthId,
+						recoveryId: recovery.id,
+						reason: recovery.health.reason,
+						running: recovery.running !== undefined,
+					},
+				]
+			: [],
+	);
+}
+
+/** Calls back whenever a recovery begins, gives up or ends. */
+export function subscribeHmuxPaneRecoveries(listener: () => void): () => void {
+	recoveryListeners.add(listener);
+	return () => {
+		recoveryListeners.delete(listener);
+	};
 }
 
 /** Forget what the pane's view knew: what its attachment observed and how the
