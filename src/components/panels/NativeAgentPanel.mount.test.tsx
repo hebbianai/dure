@@ -21,7 +21,9 @@ import { dispatchCliPaneActionRequest } from "@/lib/cli/cliPaneActions";
 import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { beginHmuxPaneRecovery, getHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
+import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent, SshHostConfig } from "@/types";
@@ -1446,6 +1448,53 @@ describe("NativeAgentPanel mount", () => {
 		expect(screen.getByTestId("terminal-view")).toBeTruthy();
 		expect(screen.getByTestId("credential-switch")).toBeTruthy();
 		expect(workspacePerformance.beginPaneOpen).toHaveBeenCalledOnce();
+	});
+
+	it("drops what its health said about a session the card no longer presents", () => {
+		const agent = mountedAgent(0);
+		const healthId = hmuxPaneHealthId(undefined, `agent:${agent.id}`);
+		const card = (runtimeBinding: Agent["runtimeBinding"]) => (
+			<NativeAgentPanel
+				agent={{ ...agent, runtimeBinding }}
+				backendManaged
+				panelProps={panelProps(agent.id)}
+				launchSelection={launchSelection()}
+				statusCard
+				switchCredential={vi.fn()}
+				switchToStructuredChat={vi.fn()}
+			/>
+		);
+		const view = render(card(agent.runtimeBinding));
+		act(() => beginHmuxPaneRecovery(healthId, "reboot").fail("refused"));
+		view.rerender(card(agent.runtimeBinding && { ...agent.runtimeBinding }));
+		expect(getHmuxPaneHealth(healthId)?.state).toBe("error");
+
+		// The person resumed it: a card attaches no terminal that would say so.
+		view.rerender(card(managedBindingFixture({ sessionId: "resumed" })));
+		expect(getHmuxPaneHealth(healthId)).toBeUndefined();
+	});
+
+	it("keeps a running recovery while the pane turns from its card to its terminal", () => {
+		const agent = mountedAgent(0);
+		const healthId = hmuxPaneHealthId(undefined, `agent:${agent.id}`);
+		const props = {
+			agent,
+			backendManaged: true,
+			panelProps: panelProps(agent.id),
+			launchSelection: launchSelection(),
+			switchCredential: vi.fn(),
+			switchToStructuredChat: vi.fn(),
+		};
+		const view = render(<NativeAgentPanel {...props} statusCard />);
+		const recovery = beginHmuxPaneRecovery(healthId, "restore_all");
+		view.rerender(<NativeAgentPanel {...props} statusCard={false} />);
+		expect(getHmuxPaneHealth(healthId)?.state).toBe("recovering");
+		recovery.fail("restore_all_failed");
+		expect(getHmuxPaneHealth(healthId)).toMatchObject({
+			state: "error",
+			reason: "restore_all_failed",
+		});
+		view.unmount();
 	});
 
 	it("answers pane state from its status card, and gives way to the terminal's own status", async () => {

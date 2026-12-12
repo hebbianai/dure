@@ -1,7 +1,8 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { RetiredLegacyPane } from "@/components/terminal/RetiredLegacyPane";
 import type { TerminalViewProps } from "@/components/terminal/TerminalViewProps";
+import { useHmuxPaneHealthLifetime } from "@/components/terminal/useHmuxPaneHealthLifetime";
 import { VisibilityRetainedStructuredTerminal } from "@/components/terminal/VisibilityRetainedStructuredTerminal";
 import {
 	AgentLargeViewSourceProxy,
@@ -13,8 +14,6 @@ import {
 	useWorkspaceTerminalPresentationRole,
 } from "@/components/workspace/WorkspaceRuntimeContext";
 import { hmuxPaneOwnerId } from "@/lib/hmux/hmuxPaneRetirement";
-import { clearHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
-import { structuredTerminalAttachmentKey } from "@/lib/terminal/structuredTerminalRecordAdapter";
 import {
 	type HmuxPaneBindingV1,
 	isHmuxPaneBinding,
@@ -95,21 +94,11 @@ export function TerminalView(props: TerminalViewProps) {
 		props.paneApi && binding
 			? hmuxPaneHealthId(desktopId, props.paneApi.id)
 			: undefined;
-	const attachmentKey = binding
-		? structuredTerminalAttachmentKey(binding)
-		: undefined;
 	const largeView = useAgentLargeViewSource(
 		props.largeView,
 		props.paneApi?.id,
 	);
-	const largeViewActive = largeView !== undefined;
-	// Ordinary hiding retains this binding's last exact frame. Replacing the
-	// binding or handing presentation to another window retires its observation
-	// before a replacement renderer can publish a frame in the layout phase.
-	useLayoutEffect(() => {
-		if (!paneHealthId) return;
-		return () => clearHmuxPaneHealth(paneHealthId);
-	}, [paneHealthId, attachmentKey, largeViewActive]);
+	useHmuxPaneHealthLifetime(paneHealthId, binding, largeView !== undefined);
 	if (largeView) return <AgentLargeViewSourceProxy {...largeView} />;
 	return <VisibleTerminalPresentation {...props} paneHealthId={paneHealthId} />;
 }

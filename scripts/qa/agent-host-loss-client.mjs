@@ -3,7 +3,8 @@
 // until it is so small that it shows its status card, which mounts no terminal.
 // `client pane state` answers for both, and an action invoked on the card's
 // pane reaches its agent. Then both Hosts are killed: the card's pane goes on
-// answering, and says how its connection fares, until both agents are back.
+// answering, says Recovering while the app brings its agent back, and stops
+// saying it once the agent is back (#1588).
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
@@ -106,6 +107,9 @@ const expectPanes = (step) => {
   if (observed.card.status !== "detached" || observed.card.terminals !== 0) {
     throw new Error(`${step}: the small pane does not say it shows no terminal`);
   }
+  if (observed.card.connection) {
+    throw new Error(`${step}: the small pane still says ${observed.card.connection.state} (${observed.card.connection.reason})`);
+  }
   if (!observed.card.context.includes(`agent=${card.agentId}`) || !observed.card.actions.includes("refresh")) {
     throw new Error(`${step}: the small pane's state does not name its agent and its actions`);
   }
@@ -145,6 +149,9 @@ await until(() => {
 for (const agent of agents) agent.sessionId = replaced(agent);
 await until(() => paneState(terminal).diagnostics.connection?.state === "live",
   "the larger pane did not attach again", { timeoutMs: RESTORE_MS, intervalMs: 500 });
+// The recovery ends just after the panes show their new sessions (#1588).
+await until(() => paneState(card).diagnostics.connection?.state !== "recovering",
+  "the small pane goes on saying Recovering", { timeoutMs: 30_000, intervalMs: 500 });
 expectPanes("after-host-loss");
 screenshot("after-host-loss");
 process.stdout.write(`${JSON.stringify({ ok: true })}\n`);
