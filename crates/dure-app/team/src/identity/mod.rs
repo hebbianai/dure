@@ -13,6 +13,7 @@ mod input;
 mod join;
 mod key;
 mod log;
+mod restore;
 mod signature;
 mod statement;
 mod uses;
@@ -34,6 +35,7 @@ pub use log::{
     BesideRead, Change, Departed, Entry, EntryHash, Gone, LogEntry, LogHead, LoggedPerson,
     MAX_BESIDE, MAX_PASSED_OVER, Member, Membership, MembershipLog, PersonRef, Seen,
 };
+pub use restore::{Again, Cannot, Logs, Lost, Parted, Reader, SetAside, WentBack};
 pub use signature::{Content, MessageName, MessageSignature, Place, RootName, Version, Written};
 pub use statement::{NotSigned, Signed, Statement};
 pub use uses::{KeyUses, SentHello, Use};
