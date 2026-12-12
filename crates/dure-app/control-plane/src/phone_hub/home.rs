@@ -500,7 +500,7 @@ fn installed_fingerprint(directory: &Path) -> Option<String> {
         && before.dev() == after.dev()
         && before.ino() == after.ino()
         && record.home.is(here))
-        .then(|| identity::fingerprint_of_der(&der))
+    .then(|| identity::fingerprint_of_der(&der))
 }
 
 fn home_identity(directory: &Path) -> Result<HomeIdentity, ControlPlaneError> {
