@@ -159,6 +159,7 @@ fn read_pty_output<'a>(
             // but presentation failure must never apply backpressure to the
             // provider. Later reads keep consuming the PTY without creating a
             // second model authority.
+            host.stop_reading_output();
             state
                 .terminal_mutation_stopped
                 .store(true, Ordering::Release);

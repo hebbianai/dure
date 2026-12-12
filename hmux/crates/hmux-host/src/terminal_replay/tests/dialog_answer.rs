@@ -565,12 +565,12 @@ fn approval_asked_in_a_turn() -> (TerminalReplay, Instant) {
         .apply_agent_state_report_at(report(1, "turn-1", false), now)
         .unwrap();
     replay.ingest_output(WORKING).unwrap();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
     let mut asks = report(2, "turn-1", false);
     asks.activity = AgentRuntimeActivity::Waiting;
     asks.attention = AgentRuntimeAttention::ApprovalRequired;
     let asked = applied(replay.apply_agent_state_report_at(asks, now).unwrap());
     assert_eq!(asked.attention, AgentRuntimeAttention::ApprovalRequired);
-    replay.ingest_output(DIALOG_OPEN).unwrap();
     (replay, now)
 }
 

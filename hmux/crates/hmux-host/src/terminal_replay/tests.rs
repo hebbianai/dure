@@ -12,6 +12,7 @@ mod input_while_working;
 mod interrupt_request;
 mod line_reading;
 mod line_steps;
+mod shown_prompt;
 mod startup_gate;
 mod turn_failure;
 

@@ -693,10 +693,10 @@ impl TerminalReplay {
     /// Records that a bare Escape reached the PTY. While the provider reports
     /// an unfinished turn, that keypress may interrupt it, and Claude Code
     /// runs no hook for an interrupt, so the turn's working lease would
-    /// otherwise refuse every prompt until a later turn reports. (The
-    /// program's status may show the interrupt too, which ends a prompt the
-    /// turn asked; see `provider_prompt`.) The Host does not guess the
-    /// provider's state from the key:
+    /// otherwise refuse every prompt until a later turn reports. (Work that
+    /// went on from an answered prompt ends once the program is `idle`; see
+    /// `provider_prompt`.) The Host does not guess the provider's state from
+    /// the key:
     /// the projection stays `working` and semantic quiescence stays blocked,
     /// but agent prompt admission treats the prompt as able to take input
     /// until the next provider report or accepted submit. An Escape that
@@ -727,10 +727,8 @@ impl TerminalReplay {
     /// Records that key input from a controller reached the PTY: typing, a
     /// submit, Escape or any other keypress, but not focus or pointer
     /// reports. While an attention is raised, that input may have answered
-    /// it, so no attention response is admitted for it any more. While the
-    /// program is busy, it may interrupt it (see `provider_prompt`).
+    /// it, so no attention response is admitted for it any more.
     pub fn record_controller_key_input(&mut self) {
-        self.program_status.key_reached_terminal(Instant::now());
         if self
             .agent_runtime_state()
             .is_some_and(|state| state.attention_id.is_some())
@@ -740,9 +738,12 @@ impl TerminalReplay {
     }
 
     /// Whether an attention response for `expected_attention_id` may be
-    /// written now: that attention is still the current one and no key input
-    /// reached the PTY since it was raised. The caller checks under the
-    /// serialized PTY writer, so nothing can interleave before the first byte.
+    /// written now: that attention is still the current one, no key input
+    /// reached the PTY since it was raised, and an approval's dialog is the
+    /// one its request names (`shows_its_request`), so the keys answer what
+    /// the person read. The caller checks under the serialized PTY writer,
+    /// with the program's readable output applied, so nothing can interleave
+    /// before the first byte.
     /// Only a provider's own attention takes a response: a terminal dialog
     /// nothing reported has no answer the Host could write.
     #[must_use]
@@ -752,6 +753,8 @@ impl TerminalReplay {
                 state.lifecycle == AgentRuntimeLifecycle::Running
                     && state.attention != AgentRuntimeAttention::None
                     && state.attention_id.as_deref() == Some(expected_attention_id)
+                    && (state.attention != AgentRuntimeAttention::ApprovalRequired
+                        || self.shows_its_request())
             })
     }
 

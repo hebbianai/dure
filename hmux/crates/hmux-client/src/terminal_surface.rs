@@ -610,8 +610,10 @@ impl TerminalSurfaceAttachment {
     /// generation with `choice`, written as `keys` (W3C key and code pairs the
     /// provider's prompt takes for that choice). Refuses before writing
     /// (`hmux_attention_response_changed`) unless the attach seed shows that
-    /// approval pending and offering `choice`; the Host then rechecks the
-    /// attention under its PTY writer. There is no retry.
+    /// approval pending, offering `choice` and with its dialog on the
+    /// terminal; the Host then rechecks all of it under its PTY writer. A Host
+    /// that cannot say which dialog the terminal shows takes no answer from
+    /// here. There is no retry.
     #[cfg(feature = "local-runtime")]
     pub fn answer_local_approval(
         catalog: &LocalSessionCatalog,
@@ -2272,7 +2274,8 @@ fn open_exact_local_managed(
 }
 
 /// Whether the runtime state names `attention_id` as a pending approval that
-/// offers `choice`.
+/// offers `choice`, with its dialog on the terminal
+/// (`AgentApprovalRequest::dialog_name`).
 fn approval_offered(
     runtime: Option<&crate::AgentRuntimeStateDescriptor>,
     attention_id: &str,
@@ -2280,10 +2283,9 @@ fn approval_offered(
 ) -> bool {
     runtime.is_some_and(|runtime| {
         runtime.attention_id.as_deref() == Some(attention_id)
-            && runtime
-                .approval_request
-                .as_ref()
-                .is_some_and(|request| request.choices.contains(&choice))
+            && runtime.approval_request.as_ref().is_some_and(|request| {
+                request.dialog_name.is_some() && request.choices.contains(&choice)
+            })
     })
 }
 
@@ -2529,6 +2531,7 @@ mod tests {
                 tool_name: "Bash".into(),
                 summary: "ls".into(),
                 choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+                dialog_name: Some("approve Bash: ls".into()),
             })),
             held_prompts: None,
             turn_failure: None,
@@ -2550,6 +2553,11 @@ mod tests {
             "attention-3",
             AgentApprovalChoice::Approve
         ));
+        // A Host that does not say the request's dialog is on the terminal.
+        pending.approval_request.as_mut().unwrap().dialog_name = None;
+        for choice in [AgentApprovalChoice::Approve, AgentApprovalChoice::Deny] {
+            assert!(!approval_offered(Some(&pending), "attention-4", choice));
+        }
         pending.approval_request = None;
         assert!(!approval_offered(
             Some(&pending),

@@ -5050,18 +5050,10 @@ impl UnixAgentPromptFixture {
         ));
     }
 
-    /// Reports the provider stopped at `request`, as the managed hook does
+    /// Reports the provider stopped at an approval, as the managed hook does
     /// for a permission prompt, and returns the attention id the Host named.
-    fn report_approval_request(
-        &self,
-        conversation_id: &str,
-        request: hmux_client::AgentApprovalRequest,
-    ) -> String {
-        let outcome = self.report(AgentStateReport {
-            attention: hmux_client::AgentRuntimeAttention::ApprovalRequired,
-            approval_request: Some(request),
-            ..self.waiting_report(Some(conversation_id))
-        });
+    fn report_approval_request(&self, report: AgentStateReport) -> String {
+        let outcome = self.report(report);
         assert_eq!(outcome, AgentStateReportOutcome::Applied);
         self.projected_attention_id()
             .expect("the Host must name the approval it projects")
@@ -5157,6 +5149,75 @@ fn stale_generation_cannot_open_an_agent_prompt_mutation_surface() {
     fixture.stop("stale-generation");
 }
 
+/// A provider whose program draws the dialog `approve Bash: ls` once
+/// `$1.open` appears and keeps it, writes the first key it gets to `$1`, and
+/// draws `approve Bash: make` instead once `$1.next` appears.
+#[cfg(feature = "terminal-state-stream")]
+const APPROVAL_DIALOG_PROVIDER: &str = "stty raw -echo; \
+     while [ ! -e \"$1.open\" ]; do sleep 0.02; done; \
+     printf '\\033]7501;state=blocked:kind=permission:msg=YXBwcm92ZSBCYXNoOiBscw==\\007FIRST_DIALOG\\r\\n'; \
+     (while [ ! -e \"$1.next\" ]; do sleep 0.02; done; \
+     printf '\\033]7501;state=blocked:kind=permission:msg=YXBwcm92ZSBCYXNoOiBtYWtl\\007NEXT_DIALOG\\r\\n') & \
+     answer=$(dd bs=1 count=1 2>/dev/null); printf '%s' \"$answer\" > \"$1\"; \
+     printf 'APPROVAL_ANSWER:%s\\r\\n' \"$answer\"; exec sleep 30";
+
+/// A managed agent that waits at the dialog of its `ls` approval.
+#[cfg(feature = "terminal-state-stream")]
+fn awaiting_approval(name: &str) -> (UnixAgentPromptFixture, String) {
+    let fixture = UnixAgentPromptFixture::with_provider_script(name, APPROVAL_DIALOG_PROVIDER);
+    let conversation_id = "conversation-approval";
+    fixture.report_waiting(conversation_id);
+    let event = |sequence| {
+        Some(hmux_host::local_protocol::AgentStateReportCausality {
+            sequence,
+            work_id: Some("turn-1".into()),
+        })
+    };
+    let working = AgentStateReport {
+        activity: hmux_client::AgentRuntimeActivity::Working,
+        causality: event(1),
+        ..fixture.waiting_report(Some(conversation_id))
+    };
+    assert_eq!(fixture.report(working), AgentStateReportOutcome::Applied);
+    fs::write(fixture.received_prompt.with_extension("open"), "").unwrap();
+    wait_for_screen_text(fixture.created.session(), &["FIRST_DIALOG"]);
+    let attention_id = fixture.report_approval_request(AgentStateReport {
+        attention: hmux_client::AgentRuntimeAttention::ApprovalRequired,
+        approval_request: Some(hmux_client::AgentApprovalRequest {
+            tool_name: "Bash".into(),
+            summary: "ls".into(),
+            choices: vec![
+                hmux_client::AgentApprovalChoice::Approve,
+                hmux_client::AgentApprovalChoice::ApproveAlways,
+                hmux_client::AgentApprovalChoice::Deny,
+            ],
+            dialog_name: Some("approve Bash: ls".into()),
+        }),
+        causality: event(2),
+        ..fixture.waiting_report(Some(conversation_id))
+    });
+    (fixture, attention_id)
+}
+
+#[cfg(feature = "terminal-state-stream")]
+fn answer_approval(
+    fixture: &UnixAgentPromptFixture,
+    attention_id: &str,
+    choice: hmux_client::AgentApprovalChoice,
+    key: (&str, &str),
+) -> Result<(), String> {
+    TerminalSurfaceAttachment::answer_local_approval(
+        &LocalSessionCatalog::new(&fixture.discovery_root),
+        &fixture.expected_fence,
+        attention_id,
+        choice,
+        &[key],
+        Duration::from_secs(3),
+    )
+    .map(drop)
+    .map_err(|error| error.code().to_owned())
+}
+
 /// The approval card answers a managed agent's pending permission prompt
 /// through the person's input authority: the provider receives the offered
 /// choice's keys once, and the Host's attention fence refuses a second answer
@@ -5164,47 +5225,58 @@ fn stale_generation_cannot_open_an_agent_prompt_mutation_surface() {
 #[cfg(feature = "terminal-state-stream")]
 #[test]
 fn a_pending_approval_is_answered_once_from_outside_the_terminal() {
-    let fixture = UnixAgentPromptFixture::with_provider_script(
-        "approval-answer",
-        "stty raw -echo; answer=$(dd bs=1 count=1 2>/dev/null); printf '%s' \"$answer\" > \"$1\"; printf 'APPROVAL_ANSWER:%s\\r\\n' \"$answer\"; exec sleep 30",
-    );
-    let conversation_id = "conversation-approval";
-    fixture.report_waiting(conversation_id);
-    let attention_id = fixture.report_approval_request(
-        conversation_id,
-        hmux_client::AgentApprovalRequest {
-            tool_name: "Bash".into(),
-            summary: "ls".into(),
-            choices: vec![
-                hmux_client::AgentApprovalChoice::Approve,
-                hmux_client::AgentApprovalChoice::Deny,
-            ],
-        },
-    );
-    let catalog = LocalSessionCatalog::new(&fixture.discovery_root);
-    let answer = || {
-        TerminalSurfaceAttachment::answer_local_approval(
-            &catalog,
-            &fixture.expected_fence,
+    let (fixture, attention_id) = awaiting_approval("approval-answer");
+    let approve = || {
+        answer_approval(
+            &fixture,
             &attention_id,
             hmux_client::AgentApprovalChoice::Approve,
-            &[("1", "Digit1")],
-            Duration::from_secs(3),
+            ("1", "Digit1"),
         )
     };
 
-    answer().expect("the card's answer must reach the pending approval");
+    approve().expect("the card's answer must reach the pending approval");
     wait_for_screen_text(fixture.created.session(), &["APPROVAL_ANSWER:1"]);
     assert_eq!(fs::read_to_string(&fixture.received_prompt).unwrap(), "1");
 
     // The approval is still projected, so the client's seed check passes and
     // the refusal is the Host's: a key reached the PTY since it was raised.
     assert_eq!(fixture.projected_attention_id(), Some(attention_id.clone()));
-    let repeated = answer()
-        .err()
-        .expect("an approval is answered at most once");
-    assert_eq!(repeated.code(), "hmux_attention_response_changed");
+    assert_eq!(
+        approve(),
+        Err("hmux_attention_response_changed".into()),
+        "an approval is answered at most once"
+    );
     fixture.stop("approval-answer");
+}
+
+/// An answer is for the dialog its approval names. Once that is gone, every
+/// answer is refused and the provider receives no key.
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn an_answer_is_only_for_the_dialog_it_names() {
+    let (fixture, attention_id) = awaiting_approval("approval-next-dialog");
+    fs::write(fixture.received_prompt.with_extension("next"), "").unwrap();
+    for (choice, key) in [
+        (hmux_client::AgentApprovalChoice::Approve, ("1", "Digit1")),
+        (
+            hmux_client::AgentApprovalChoice::ApproveAlways,
+            ("2", "Digit2"),
+        ),
+        (hmux_client::AgentApprovalChoice::Deny, ("Escape", "Escape")),
+    ] {
+        wait_for_screen_text(fixture.created.session(), &["NEXT_DIALOG"]);
+        assert_eq!(
+            answer_approval(&fixture, &attention_id, choice, key),
+            Err("hmux_attention_response_changed".into())
+        );
+    }
+    thread::sleep(Duration::from_millis(200));
+    assert!(
+        !fixture.received_prompt.exists(),
+        "a refused answer reached the provider"
+    );
+    fixture.stop("approval-next-dialog");
 }
 
 #[cfg(feature = "terminal-state-stream")]

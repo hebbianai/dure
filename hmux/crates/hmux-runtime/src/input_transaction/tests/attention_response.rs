@@ -1,11 +1,31 @@
 use super::*;
-use hmux_host::local_protocol::{AgentApprovalChoice, AgentApprovalRequest};
+use hmux_host::local_protocol::{
+    AgentApprovalChoice, AgentApprovalRequest, AgentStateReportCausality,
+};
 use hmux_host::terminal_replay::AgentStateReportFold;
 use terminal_state_protocol::{AttentionResponseInputIntent, KeyInputIntent};
 
-/// A provider that asked to run one command and waits for the answer.
+/// The dialog of the approval `awaiting_approval` raises, `approve Bash:
+/// cargo test`, and one for `approve Bash: cargo publish`.
+const ITS_DIALOG: &[u8] =
+    b"\x1b]7501;state=blocked:kind=permission:msg=YXBwcm92ZSBCYXNoOiBjYXJnbyB0ZXN0\x07";
+const ANOTHER_DIALOG: &[u8] =
+    b"\x1b]7501;state=blocked:kind=permission:msg=YXBwcm92ZSBCYXNoOiBjYXJnbyBwdWJsaXNo\x07";
+
+/// A provider that asked to run one command and waits for the answer, with
+/// its dialog on the terminal.
 fn awaiting_approval() -> (SessionHost, String) {
     let mut host = ready_host(false);
+    let working = AgentStateReportObservation {
+        activity: AgentRuntimeActivity::Working,
+        causality: Some(AgentStateReportCausality {
+            sequence: 1,
+            work_id: Some("turn-1".into()),
+        }),
+        ..waiting_report(AgentRuntimeAttention::None, false)
+    };
+    host.apply_agent_state_report(&fence(), working).unwrap();
+    host.ingest_output(&fence(), ITS_DIALOG).unwrap();
     let fold = host
         .apply_agent_state_report(
             &fence(),
@@ -13,7 +33,16 @@ fn awaiting_approval() -> (SessionHost, String) {
                 approval_request: Some(AgentApprovalRequest {
                     tool_name: "Bash".into(),
                     summary: "cargo test".into(),
-                    choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+                    choices: vec![
+                        AgentApprovalChoice::Approve,
+                        AgentApprovalChoice::ApproveAlways,
+                        AgentApprovalChoice::Deny,
+                    ],
+                    dialog_name: Some("approve Bash: cargo test".into()),
+                }),
+                causality: Some(AgentStateReportCausality {
+                    sequence: 2,
+                    work_id: Some("turn-1".into()),
                 }),
                 ..waiting_report(AgentRuntimeAttention::ApprovalRequired, false)
             },
@@ -144,6 +173,46 @@ fn an_approval_answered_in_the_terminal_refuses_a_stale_card() {
         vec![b"\r".to_vec()],
         "nothing after the person's answer"
     );
+}
+
+/// Every answer is keys for the dialog the request names: none of them is
+/// written once the terminal no longer shows it.
+#[test]
+fn an_answer_is_written_only_over_the_dialog_it_names() {
+    for on_the_terminal in [
+        ANOTHER_DIALOG,
+        b"\x1b]7501;state=blocked:kind=permission\x07",
+        b"\x1b]7501;state=working\x07",
+        b"\x1b]7501;state=idle\x07",
+        b"\x1b]7501;state=clear\x07",
+    ] {
+        for key in ["1", "2", "Escape"] {
+            let (mut host, attention_id) = awaiting_approval();
+            host.ingest_output(&fence(), on_the_terminal).unwrap();
+            let mut writes = Vec::new();
+            assert_eq!(
+                apply_answer(
+                    &mut host,
+                    &mut SubmitScanner::default(),
+                    &answer(&attention_id, key),
+                    &mut writes
+                ),
+                InputTransactionOutcome::NotWritten(OperationReceiptReason::AttentionChanged),
+                "{key} over {on_the_terminal:?}"
+            );
+            assert!(writes.is_empty());
+        }
+    }
+}
+
+/// The program's readable output is applied before an answer is decided, so a
+/// dialog it already replaced takes none.
+#[cfg(unix)]
+#[test]
+fn an_answer_is_decided_on_the_settled_terminal() {
+    let admission = answer_admission(&answer("attention-1", "1"));
+    assert!(admission.settles_before_write(true, || false));
+    assert!(!admission.settles_before_write(false, || true));
 }
 
 #[test]

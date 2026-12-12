@@ -326,6 +326,7 @@ fn permission_request(object: &Map<String, Value>) -> HookState {
             .into_iter()
             .flatten()
             .collect(),
+            dialog_name: prompt.dialog_name,
         })
         .filter(AgentApprovalRequest::is_valid);
     HookState::Blocked {

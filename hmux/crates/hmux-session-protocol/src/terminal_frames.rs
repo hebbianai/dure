@@ -154,6 +154,10 @@ pub const AGENT_APPROVAL_REQUEST_MAX_TOOL_NAME_BYTES: usize = 128;
 /// Longest tool input summary an approval request carries. The provider
 /// adapter shortens longer input on a character boundary before reporting.
 pub const AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES: usize = 2048;
+/// Longest dialog name an approval request carries: the longest one a program
+/// can report (`PROGRAM_STATUS_MESSAGE_MAX_BYTES`).
+pub const AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES: usize =
+    super::PROGRAM_STATUS_MESSAGE_MAX_BYTES;
 
 /// One answer a provider offers for an approval, in provider-neutral terms.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -189,8 +193,8 @@ impl AgentApprovalChoice {
 
 /// What a provider asks the person to approve, as its adapter read it from
 /// the provider's own permission event; it is never inferred from terminal
-/// output. Presentation only: the Host keeps it with the approval it arrived
-/// with and never interprets it.
+/// output. The Host keeps it with the approval it arrived with and interprets
+/// only `dialog_name`.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AgentApprovalRequest {
     /// The provider's name for the tool, such as `Bash`.
@@ -200,6 +204,18 @@ pub struct AgentApprovalRequest {
     pub summary: String,
     /// The answers the provider offers, in its order.
     pub choices: Vec<AgentApprovalChoice>,
+    /// The name the provider's program gives the dialog that asks this, as
+    /// its status reports it (OSC 7501 `msg`).
+    ///
+    /// From a reporter it is the name that dialog will have, when the adapter
+    /// knows one that says everything the summary does. On a projection it
+    /// is present only while the Host reads that dialog on the terminal. An
+    /// answer is keys typed into the dialog, so the Host accepts one only
+    /// then, and a surface offers the choices only then: without it the
+    /// request is answered in the terminal. Hosts that predate the field
+    /// never send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog_name: Option<String>,
 }
 
 impl AgentApprovalRequest {
@@ -222,6 +238,11 @@ impl AgentApprovalRequest {
             && !self.tool_name.chars().any(char::is_control)
             && self.summary.len() <= AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES
             && printable(&self.summary)
+            && self.dialog_name.as_deref().is_none_or(|name| {
+                !name.is_empty()
+                    && name.len() <= AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES
+                    && !name.chars().any(char::is_control)
+            })
             && self.choices.len() <= 3
             && distinct
             && self.choices.contains(&AgentApprovalChoice::Approve)
@@ -237,6 +258,10 @@ impl fmt::Debug for AgentApprovalRequest {
             .field("tool_name", &self.tool_name)
             .field("summary_len", &self.summary.len())
             .field("choices", &self.choices)
+            .field(
+                "dialog_name_len",
+                &self.dialog_name.as_ref().map(String::len),
+            )
             .finish()
     }
 }
@@ -320,7 +345,8 @@ pub struct AgentRuntimeStateProjection {
     /// carrying this projection stay compact. It reaches the semantic fields
     /// above only through the attention: a dialog it reports open that
     /// nothing else reports is raised as `input_required` (see
-    /// `input_reason`), and it shows when a question or approval is over.
+    /// `input_reason`), and it shows whether a question or approval still
+    /// waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_status: Option<Box<super::ProgramStatusProjection>>,
     /// The provider's turn ended and its prompt accepts input, but background
@@ -1077,10 +1103,11 @@ pub struct AgentStateReport {
     /// Source-captured order and work identity, scoped to this terminal epoch.
     /// The Host rejects obsolete reports before folding identity or activity.
     /// Only for a reporter that sends its provider's events one by one, has
-    /// none for an interrupt, and reports the conversation its program
-    /// shows: the Host then reads an interrupt from the program's status. A
-    /// reporter that reports interrupts itself, or follows a conversation
-    /// that may be off screen, leaves this out.
+    /// none for the answer to a prompt or an interrupt, and reports the
+    /// conversation its program shows: where the program reports its status,
+    /// the Host then reads from it whether a question or approval still
+    /// waits. A reporter that reports those itself, or follows a
+    /// conversation that may be off screen, leaves this out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub causality: Option<AgentStateReportCausality>,
     /// Lease hint for a `working` observation (default 30 seconds). Legacy

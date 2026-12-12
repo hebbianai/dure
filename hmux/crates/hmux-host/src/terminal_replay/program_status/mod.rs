@@ -4,9 +4,9 @@
 //! once answered, reports its own state. The Host answers and keeps the
 //! records the program wrote. They are presentation from the program about
 //! itself, as trustworthy as the screen it draws: they never change the
-//! provider's lifecycle, activity or completed turns, end its attention only
-//! as the last item below says, and are published only beside a running
-//! agent. The Host reads them in five places:
+//! provider's lifecycle or completed turns, change its activity and
+//! attention only as the last item below says, and are published only beside
+//! a running agent. The Host reads them in five places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -20,18 +20,16 @@
 //! - a dialog the program reports open that nothing else reports is
 //!   published as a wait on the person, over the provider's state rather
 //!   than folded into it (see `terminal_dialog`);
-//! - a question or approval the provider reported is left when the program
-//!   closes its dialog after key input reached it, and the program then
-//!   being `idle` ends its attention. Where the provider is reported through
-//!   ordered events, key input that interrupted the program leaves it too,
-//!   and one reported just after that is never raised. The end of its turn
-//!   ends it as well, unless the program still reports a dialog open (see
-//!   `provider_prompt`).
+//! - where the provider is reported through ordered events, the question or
+//!   approval it reported is raised once the program shows a dialog and ends
+//!   when that dialog closes. Elsewhere a dialog that closes after key input
+//!   reached the prompt leaves it, and the program then being `idle` ends
+//!   its attention. The end of a turn ends it too, unless the program still
+//!   reports a dialog open (see `provider_prompt`).
 //!
 //! When the Host sees an agent start, it keeps only the records that agent
 //! can call its own (see `attribution`).
 mod attribution;
-mod interrupt;
 mod records;
 mod report;
 
@@ -42,7 +40,6 @@ use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
     ProgramStatusProjection, ProgramStatusState,
 };
-use interrupt::Interrupt;
 use records::ProgramStatusRecords;
 use report::ProgramStatusCommand;
 use std::time::Instant;
@@ -71,7 +68,6 @@ pub(super) struct ProgramStatus {
     records: ProgramStatusRecords,
     /// The dialog the root record reports open, while it does.
     open_dialog: Option<OpenDialog>,
-    interrupt: Interrupt,
 }
 
 /// One dialog the program reports open: of which kind, since when, and
@@ -91,7 +87,6 @@ impl Default for ProgramStatus {
             scanner: OscScanner::new(FILTERS),
             records: ProgramStatusRecords::default(),
             open_dialog: None,
-            interrupt: Interrupt::default(),
         }
     }
 }
@@ -113,7 +108,6 @@ impl ProgramStatus {
             scanner,
             records,
             open_dialog,
-            interrupt,
         } = self;
         let mut ingest = ProgramStatusIngest::default();
         // Each change is followed on its own, so a dialog that closes and
@@ -122,9 +116,7 @@ impl ProgramStatus {
         let mut changed = |records: &ProgramStatusRecords, changed: bool| {
             if changed {
                 ingest.records_changed = true;
-                let closed = follow_blocked(records, open_dialog, now);
-                ingest.dialog_closed |= closed.is_some();
-                interrupt.follow(records.root_state(), closed.map(|dialog| dialog.since), now);
+                ingest.dialog_closed |= follow_blocked(records, open_dialog, now);
             }
         };
         let mut probe_reply_owed = None;
@@ -208,7 +200,6 @@ impl ProgramStatus {
         // A dialog that closes here was an earlier command's, not one the
         // agent closed.
         let _ = follow_blocked(&self.records, &mut self.open_dialog, now);
-        self.interrupt = Interrupt::default();
         removed
     }
 
@@ -247,38 +238,27 @@ impl ProgramStatus {
         self.open_dialog.is_some_and(|dialog| !dialog.answered)
     }
 
-    /// Key input reached the terminal at `now`.
-    pub(super) fn key_reached_terminal(&mut self, now: Instant) {
-        self.interrupt.key_reached(self.records.root_state(), now);
-    }
-
-    /// Since when the program is `idle` because key input interrupted it.
-    pub(super) fn interrupted_since(&self) -> Option<Instant> {
-        self.interrupt.since()
-    }
-
     /// The agent exited and took its status along. Returns whether any
     /// record was removed.
     pub(super) fn clear(&mut self) -> bool {
         self.open_dialog = None;
-        self.interrupt = Interrupt::default();
         self.records.clear_all()
     }
 }
 
 /// Follows the root record after one change: the dialog it reports open,
-/// dated from its first report and from any change of kind. Returns the
-/// dialog the change closed.
+/// dated from its first report and from any change of kind. Returns whether
+/// the change closed it.
 fn follow_blocked(
     records: &ProgramStatusRecords,
     open_dialog: &mut Option<OpenDialog>,
     now: Instant,
-) -> Option<OpenDialog> {
+) -> bool {
     let kind = records
         .root()
         .filter(|root| root.state == ProgramStatusState::Blocked)
         .map(|root| root.blocked_kind);
-    let closed = open_dialog.filter(|_| kind.is_none());
+    let closed = open_dialog.is_some() && kind.is_none();
     *open_dialog = kind.map(|kind| match *open_dialog {
         Some(open) if open.kind == kind => open,
         _ => OpenDialog {
@@ -317,9 +297,8 @@ impl TerminalReplay {
     /// cleared or unchanged record says nothing, so neither settles it; such
     /// work also ends a confirmation of a sign-in the person answered.
     /// Nothing the provider reported changes, so semantic idle age stays put,
-    /// unless key input ended the provider's own question or approval and the
-    /// program is `idle` now, which ends its episode
-    /// (`follow_provider_prompt`).
+    /// unless the program shows the provider's own question or approval or
+    /// is past it (`follow_provider_prompt`).
     pub(super) fn program_status_changed(
         &mut self,
         dialog_closed: bool,
@@ -328,8 +307,8 @@ impl TerminalReplay {
         if self.program_state() == Some(ProgramStatusState::Working) {
             self.program_works_past_sign_in_confirmation();
         }
-        // The fold that ends a prompt's episode publishes the program's
-        // records with it.
+        // The fold that raises a prompt or ends its episode publishes the
+        // program's records with it.
         let projection = match self.follow_provider_prompt(dialog_closed, now)? {
             Some(projection) => Some(projection),
             None => self.republish_presentation(now)?,

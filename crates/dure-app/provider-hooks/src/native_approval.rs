@@ -9,6 +9,7 @@
 //! script hook (`managed-claude-hook.py`) keeps a copy of the summary fields
 //! only to slim an oversized event without losing what its prompt asks.
 
+use hmux_session_protocol::AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES;
 use serde_json::{Map, Value};
 
 /// What one Claude `PermissionRequest` hook event asks.
@@ -28,6 +29,9 @@ pub struct NativeApprovalPrompt {
     pub summary: String,
     /// Whether the prompt offers "Yes, and don't ask again".
     pub approve_always: bool,
+    /// The name Claude gives the prompt's dialog, when that says exactly what
+    /// the summary does.
+    pub dialog_name: Option<String>,
 }
 
 /// Tools whose permission prompt is not a plain approve/deny question: the
@@ -48,6 +52,33 @@ const CLAUDE_SUMMARY_FIELDS: &[(&str, &str)] = &[
     ("Glob", "pattern"),
     ("Grep", "pattern"),
 ];
+
+/// What Claude Code calls each tool in the name of its permission dialog (OSC
+/// 7501 `msg`), as `approve <name>: <input>`, with that tool's summary field
+/// as the input. A tool that is not here has a dialog whose name leaves its
+/// input out, such as an MCP tool or a web search, or one nobody has read.
+const CLAUDE_DIALOG_TOOLS: &[(&str, &str)] = &[
+    ("Bash", "Bash"),
+    ("Edit", "Update"),
+    ("Read", "Read"),
+    ("WebFetch", "Fetch"),
+    ("Write", "Write"),
+];
+
+/// The name of the dialog that asks for `tool_name` with the input `text`. It
+/// is one line, as the dialog's is. Claude names the dialog of a long input
+/// only `permission prompt`, so a name it never uses is harmless.
+fn claude_dialog_name(tool_name: &str, text: &str) -> Option<String> {
+    let (_, shown) = CLAUDE_DIALOG_TOOLS
+        .iter()
+        .find(|(tool, _)| *tool == tool_name)?;
+    let input = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = format!("approve {shown}: {input}");
+    (!input.is_empty()
+        && name.len() <= AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES
+        && !name.chars().any(char::is_control))
+    .then_some(name)
+}
 
 /// Every input field a Claude permission prompt is summarized from, for a
 /// reporter that must slim an oversized hook body without losing it.
@@ -97,6 +128,7 @@ pub fn claude_permission_prompt(
             .get("permission_suggestions")
             .and_then(Value::as_array)
             .is_some_and(|suggestions| !suggestions.is_empty()),
+        dialog_name: claude_dialog_name(tool_name, &text),
     }))
 }
 
@@ -186,6 +218,52 @@ mod tests {
         }));
         assert_eq!(mcp.summary, r#"{"id":7}"#);
         assert!(claude_approval_summary_fields().any(|field| field == "file_path"));
+    }
+
+    /// The names are Claude Code 2.1.346's own.
+    #[test]
+    fn a_dialog_is_named_where_its_name_says_the_whole_input() {
+        let name = |tool: &str, input: Value| {
+            approval(serde_json::json!({ "tool_name": tool, "tool_input": input })).dialog_name
+        };
+        for (tool, input, dialog) in [
+            (
+                "Bash",
+                serde_json::json!({ "command": "set -e\necho one\n  echo   two\tthree" }),
+                "approve Bash: set -e echo one echo two three",
+            ),
+            (
+                "Edit",
+                serde_json::json!({ "file_path": "/repo/a b.txt" }),
+                "approve Update: /repo/a b.txt",
+            ),
+            (
+                "Write",
+                serde_json::json!({ "file_path": "/repo/a.txt", "content": "x" }),
+                "approve Write: /repo/a.txt",
+            ),
+            (
+                "Read",
+                serde_json::json!({ "file_path": "/etc/hosts" }),
+                "approve Read: /etc/hosts",
+            ),
+            (
+                "WebFetch",
+                serde_json::json!({ "url": "http://example.com/a", "prompt": "read" }),
+                "approve Fetch: http://example.com/a",
+            ),
+        ] {
+            assert_eq!(name(tool, input).as_deref(), Some(dialog));
+        }
+        for (tool, input) in [
+            ("WebSearch", serde_json::json!({ "query": "two words" })),
+            ("mcp__fixture__lookup", serde_json::json!({ "id": 7 })),
+            ("Bash", serde_json::json!({ "command": "  " })),
+            ("Bash", serde_json::json!({ "command": "printf \u{1b}[2J" })),
+            ("Bash", serde_json::json!({ "command": "x".repeat(2048) })),
+        ] {
+            assert_eq!(name(tool, input), None, "{tool}");
+        }
     }
 
     #[test]

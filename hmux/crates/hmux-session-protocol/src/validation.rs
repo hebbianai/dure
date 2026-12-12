@@ -2178,6 +2178,7 @@ mod tests {
                     crate::AgentApprovalChoice::Approve,
                     crate::AgentApprovalChoice::Deny,
                 ],
+                dialog_name: None,
             })),
             ..valid.clone()
         };
@@ -3089,7 +3090,17 @@ mod tests {
                 AgentApprovalChoice::ApproveAlways,
                 AgentApprovalChoice::Deny,
             ],
+            dialog_name: Some("approve Bash: cargo test --all".into()),
         };
+        // A peer that predates the name sends none and ignores this one.
+        assert_eq!(
+            serde_json::from_str::<AgentApprovalRequest>(
+                r#"{"tool_name":"Bash","choices":["approve","deny"],"later":1}"#
+            )
+            .unwrap()
+            .dialog_name,
+            None
+        );
         let codec = FrameCodec::new(FrameLimits::default());
         let valid = AgentStateReport {
             approval_request: Some(request.clone()),
@@ -3141,6 +3152,12 @@ mod tests {
             }),
             invalid_request(|request| request.choices = vec![AgentApprovalChoice::Approve]),
             invalid_request(|request| request.choices.push(AgentApprovalChoice::Deny)),
+            invalid_request(|request| request.dialog_name = Some(String::new())),
+            invalid_request(|request| request.dialog_name = Some("two\nlines".into())),
+            invalid_request(|request| {
+                request.dialog_name =
+                    Some("x".repeat(crate::AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES + 1));
+            }),
         ] {
             let result =
                 frame(FrameBody::AgentStateReport(invalid)).validate(&FrameLimits::default());

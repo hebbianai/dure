@@ -336,9 +336,9 @@ impl InputAdmission {
 
     /// Whether a pass of this write applies the provider's readable output
     /// before it decides: every pass before the first byte, since each one
-    /// decides again. A sender's write and a draft resolution always do: a
-    /// program draws a dialog before it reports it, and those bytes may
-    /// still sit in the PTY. Any other write does while the Host sees a dialog
+    /// decides again. A sender's write, a draft resolution and an attention's
+    /// answer always do: a program draws a dialog before it reports it, and
+    /// those bytes may still sit in the PTY. Any other write does while the Host sees a dialog
     /// (`terminal_dialog_open`, read only then): its keys count as that
     /// dialog's answer, which a report of rest still in the PTY would
     /// correct.
@@ -351,7 +351,10 @@ impl InputAdmission {
         before_first_byte
             && (matches!(
                 self,
-                Self::AgentPrompt(_) | Self::DraftGuarded { .. } | Self::DraftResolution { .. }
+                Self::AgentPrompt(_)
+                    | Self::DraftGuarded { .. }
+                    | Self::DraftResolution { .. }
+                    | Self::AttentionResponse { .. }
             ) || terminal_dialog_open())
     }
 
