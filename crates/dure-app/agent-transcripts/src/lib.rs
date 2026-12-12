@@ -23,7 +23,7 @@ use dure_provider_profile::background_work::{BackgroundWorkList, read_claude_bac
 use dure_provider_profile::transcript::{
     ActivityPage, MAX_ACCOUNT_PROFILES, MAX_ACCOUNT_ROOT_ENTRIES, ProviderConversationActivity,
     ProviderConversationTranscript, TranscriptRoots, activity_page_from_file,
-    newest_conversation_file, transcript_from_file, turn_parser,
+    newest_conversation_file, read_newest,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -84,10 +84,12 @@ impl TranscriptLocations {
         provider: &str,
         conversation_id: &str,
     ) -> Result<ProviderConversationTranscript, String> {
-        let parse = turn_parser(provider)
-            .ok_or_else(|| "provider transcript export is unsupported".to_string())?;
-        let path = self.file(provider, conversation_id)?;
-        transcript_from_file(&path, provider, conversation_id, parse)
+        read_newest(
+            &self.roots,
+            &self.account_profiles(provider),
+            provider,
+            conversation_id,
+        )
     }
 
     /// One page of the conversation's messages with the tool calls between

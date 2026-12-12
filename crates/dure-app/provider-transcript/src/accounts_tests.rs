@@ -220,6 +220,11 @@ fn a_conversation_nobody_holds_is_not_found_and_an_unsafe_id_is_refused() {
         read_newest(&roots, &[], "gemini", "conversation").unwrap_err(),
         "provider transcript export is unsupported"
     );
+    assert_eq!(
+        newest_conversation_file(&roots, &[], "gemini", "../escape").unwrap_err(),
+        "provider transcript export is unsupported",
+        "an unsupported provider is refused before its id is looked at"
+    );
 }
 
 #[test]
