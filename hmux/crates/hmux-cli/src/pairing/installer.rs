@@ -168,6 +168,10 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
         .map(|request| format!("{request}\n"))
         .map_err(|error| format!("could not encode the install request: {error}"))?;
         let remote_arguments = [self.remote_hmux.as_str(), "pair", "apply-authorized-key"];
+        // The phone is given the saved address, so the key goes there or
+        // nowhere. Revoking needs no such check: the recorded pin fences it.
+        self.ssh
+            .require_saved_destination(host, &remote_arguments, deadline)?;
         let stdout =
             self.ssh
                 .run_authenticated(host, &remote_arguments, &request, deadline, |pin| {
