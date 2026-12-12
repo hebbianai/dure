@@ -3,6 +3,7 @@ import { AppUpdateSession } from "@/lib/platform/appUpdateSession";
 import { createValueStore } from "@/lib/state/broadcast";
 import { worktreeReleaseProfile } from "@/lib/platform/worktreeReleaseProfile";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
+import { settleWithin } from "@/lib/scheduling/settleWithin";
 import {
   clearMaintenanceLaneInterval,
   setMaintenanceLaneInterval,
@@ -89,9 +90,7 @@ async function adopt(update: Update | null): Promise<AppUpdateCheckStatus> {
  * the newest published release rather than the one the notice first offered. */
 async function act(chosen: AppUpdateSession): Promise<void> {
   if (chosen.replaceable) {
-    let wait: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([checkForAppUpdates(), new Promise((resolve) => { wait = setTimeout(resolve, ACTION_CHECK_WAIT_MS); })]);
-    clearTimeout(wait);
+    await settleWithin(checkForAppUpdates(), ACTION_CHECK_WAIT_MS, undefined);
   }
   // A newer release took over the notice: hand the person's action to it.
   if (session !== chosen) return performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
