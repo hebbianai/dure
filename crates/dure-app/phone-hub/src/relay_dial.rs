@@ -788,6 +788,7 @@ mod tests {
     use crate::catalog::{HUB_CATALOG_VERSION, HubCatalog};
     use crate::identity::{load_or_create_certificate, load_or_create_server_id};
     use crate::listener::server_config;
+    use crate::team_gate::{self, Admission, TeamGate, TeamHello};
     use dure_hub_protocol::hello;
     use std::net::TcpListener;
 
@@ -1406,8 +1407,8 @@ mod tests {
             hub.join();
         }
 
-        // Every replaced ceiling, the copy that waits takes the route and the
-        // other takes it back: two registrations per 3 s.
+        // The copy that waits takes the route and the other takes it back: two
+        // registrations every 1.5 s to 3 s.
         assert!(
             window >= 2,
             "no hub replaced the other in 6 s: the relay keeps both"
@@ -1421,6 +1422,77 @@ mod tests {
             most >= samples * 9 / 10,
             "neither hub held the route: {held:?} of {samples}"
         );
+    }
+
+    /// Hosts nothing.
+    struct NobodysGate;
+
+    impl TeamGate for NobodysGate {
+        fn admit(&self, _hello: &TeamHello<'_>) -> Admission {
+            Admission::Unknown
+        }
+        fn hosted(&self) -> usize {
+            0
+        }
+        fn busy(&self, _retry_after: Duration) -> Vec<u8> {
+            Vec::new()
+        }
+    }
+
+    /// A relay that restarts lets go of every link it holds at the same instant.
+    /// The links of both kinds dial again apart, each at a moment of its own.
+    #[test]
+    fn links_one_relay_lets_go_together_dial_again_apart() {
+        const OF_EACH_KIND: usize = 12;
+        let root = tempfile::tempdir().unwrap();
+        let certificate = Arc::new(load_or_create_certificate(root.path()).unwrap());
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        let links: Vec<_> = (0..OF_EACH_KIND)
+            .flat_map(|computer| {
+                let [phones, team] = [(); 2].map(|()| Arc::new(RelayLink::default()));
+                start(
+                    &phones,
+                    endpoint.clone(),
+                    format!("phones-{computer}"),
+                    Arc::clone(&certificate),
+                    server_config(&certificate).unwrap(),
+                    Arc::new(DeviceRegistry::new(root.path())),
+                    Arc::new(EmptyCatalog),
+                );
+                team_gate::start(
+                    &team,
+                    endpoint.clone(),
+                    format!("team-{computer}"),
+                    Arc::clone(&certificate),
+                    server_config(&certificate).unwrap(),
+                    Arc::new(NobodysGate),
+                    Arc::default(),
+                );
+                [phones, team]
+            })
+            .collect();
+
+        let dialled = crate::test_relay::let_go_together(&listener, links.len());
+        for link in &links {
+            link.stop();
+            link.join();
+        }
+
+        for kind in ["phones", "team"] {
+            let mut after: Vec<_> = dialled
+                .iter()
+                .filter(|(server_id, _)| server_id.starts_with(kind))
+                .map(|(_, after)| *after)
+                .collect();
+            after.sort();
+            assert_eq!(after.len(), OF_EACH_KIND);
+            let apart = after[OF_EACH_KIND - 1] - after[0];
+            assert!(
+                apart >= Duration::from_millis(100),
+                "every {kind} link dialled again within {apart:?}: {after:?}"
+            );
+        }
     }
 
     /// A relay stand-in that registers every hub that dials and then ends the
@@ -1488,8 +1560,9 @@ mod tests {
         let reset = hub(scripted_relay(false));
         let registrations = |link: &RelayLink| link.registrations.load(Ordering::Acquire);
 
-        // From about 2 s on, the waits after a reset are the ordinary ceiling
-        // (0.6 s), and those after a clean close 1.3 s, 2.6 s and 3 s.
+        // From about 2 s on, the waits after a reset are at most the ordinary
+        // ceiling (0.6 s), and those after a clean close at least half of
+        // 1.3 s, 2.6 s and 3 s.
         std::thread::sleep(Duration::from_millis(2500));
         let before = [registrations(&replaced), registrations(&reset)];
         std::thread::sleep(Duration::from_secs(4));
@@ -1503,7 +1576,7 @@ mod tests {
         }
 
         assert!(
-            window[0] <= 2,
+            window[0] <= 3,
             "{window:?}: a clean close did not back off past the ordinary ceiling"
         );
         assert!(
