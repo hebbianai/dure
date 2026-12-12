@@ -1,4 +1,5 @@
 import {
+	type MouseEvent,
 	type ReactNode,
 	useEffect,
 	useId,
@@ -32,6 +33,7 @@ function PendingQuestionForm({
 	busy,
 	held,
 	onAnswer,
+	onOptionClick,
 }: {
 	questions: ReturnType<typeof parsePendingQuestions>;
 	requestId: string;
@@ -39,6 +41,8 @@ function PendingQuestionForm({
 	/** Nothing is answered yet; the person can already choose and type. */
 	held: boolean;
 	onAnswer(value: unknown, click?: { readonly detail: number }): void;
+	/** Stops a click that must not choose an option. */
+	onOptionClick(click: MouseEvent): void;
 }) {
 	const formId = useId();
 	const [selections, setSelections] = useState<Record<number, Set<number>>>({});
@@ -131,9 +135,12 @@ function PendingQuestionForm({
 								{question.question}
 							</span>
 						</legend>
-						{/* A pointer's press during the hold was not meant for them. */}
+						{/* A pointer's press begun during the hold was not meant for them. */}
 						{question.options.length > 0 && (
-							<div className={cn("space-y-1.5", held && "pointer-events-none")}>
+							<div
+								className={cn("space-y-1.5", held && "pointer-events-none")}
+								onClickCapture={onOptionClick}
+							>
 								{question.options.map((option, optionIndex) => {
 									const isSelected = selected.has(optionIndex);
 									const labelId = `${formId}-q${questionIndex}-o${optionIndex}-label`;
@@ -368,12 +375,7 @@ function RequestCard({
 				permission.blockedPath,
 				permission.decisionReason,
 			]),
-		[
-			pending.request.kind,
-			pending.request.payload,
-			permission,
-			planApproval,
-		],
+		[pending.request.kind, pending.request.payload, permission, planApproval],
 	);
 	return (
 		<section
@@ -383,8 +385,9 @@ function RequestCard({
 			}}
 			onKeyDownCapture={(event) => {
 				if (event.key !== "Enter" && event.key !== " ") return;
-				// Typing is no press.
-				if (!(event.target as Element).closest("button")) return;
+				// A typed blank is no press. Enter is one anywhere: it submits.
+				if (event.key === " " && !(event.target as Element).closest("button"))
+					return;
 				if (!event.repeat) begin();
 				// A key held down answers once, not every card that follows.
 				else if (event.key === "Enter") event.preventDefault();
@@ -429,7 +432,8 @@ function RequestCard({
 						permission.description && (
 							<p
 								lang={messageLang(permission.description)}
-								className="mt-1 leading-4 text-muted-foreground"
+								// A command's lines and blanks are part of what it does.
+								className="mt-1 whitespace-pre-wrap leading-4 text-muted-foreground"
 							>
 								{permission.description}
 							</p>
@@ -469,6 +473,11 @@ function RequestCard({
 					busy={busy}
 					held={held}
 					onAnswer={onAnswer}
+					onOptionClick={(click) => {
+						if (click.detail === 0 || !press.current?.held) return;
+						click.preventDefault();
+						click.stopPropagation();
+					}}
 				/>
 			)}
 
@@ -511,7 +520,9 @@ function RequestCard({
 								variant="outline"
 								disabled={busy}
 								{...heldButton(held)}
-								onClick={(click) => onAnswer({ decision: "allow_always" }, click)}
+								onClick={(click) =>
+									onAnswer({ decision: "allow_always" }, click)
+								}
 							>
 								{t("agents.chat.allowAlways")}
 							</Button>

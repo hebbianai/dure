@@ -172,6 +172,24 @@ describe("AgentPendingRequestCard", () => {
 		expect(onAnswer).toHaveBeenCalledWith({ decision: "allow" });
 	});
 
+	it("shows a command's lines and blanks as they are", () => {
+		const command = "echo start # build the docs\nls    -la";
+		render(
+			<AgentPendingRequestCard
+				pending={pending("permission", {
+					toolName: "Bash",
+					presentation: { description: command },
+				})}
+				busy={false}
+				onAnswer={vi.fn()}
+			/>,
+		);
+		const shown = screen.getByText(
+			(_, node) => node?.textContent === command && node.tagName === "P",
+		);
+		expect(shown.className).toContain("whitespace-pre-wrap");
+	});
+
 	describe("a press meant for another card", () => {
 		const onAnswer = vi.fn();
 		const asks = (requestId: string, stack?: string[]) => (
@@ -337,9 +355,69 @@ describe("AgentPendingRequestCard", () => {
 			expect(onAnswer).toHaveBeenCalledTimes(3);
 		});
 
+		it("takes Enter in a field after a click there during the hold, once", () => {
+			render(
+				<AgentPendingRequestCard
+					pending={pending("question", {
+						input: {
+							questions: [
+								{ id: "q", isOther: true, options: [], question: "Which?" },
+							],
+						},
+					})}
+					busy={false}
+					onAnswer={onAnswer}
+				/>,
+			);
+			const field = screen.getByRole("textbox");
+			const enter = (repeat = false) => {
+				// What a browser does with Enter in a form's field.
+				if (fireEvent.keyDown(field, { key: "Enter", repeat }))
+					fireEvent.submit(field.closest("form") as HTMLFormElement);
+			};
+			fireEvent.pointerDown(field);
+			fireEvent.change(field, { target: { value: "yes" } });
+			enter();
+			expect(onAnswer).not.toHaveBeenCalled();
+			letItStand();
+			enter(true);
+			expect(onAnswer).not.toHaveBeenCalled();
+			enter();
+			expect(onAnswer).toHaveBeenCalledOnce();
+			enter(true);
+			enter(true);
+			expect(onAnswer).toHaveBeenCalledOnce();
+		});
+
+		it("chooses no option for a touch that began during the hold", () => {
+			render(
+				<AgentPendingRequestCard
+					pending={pending("question", questionPayload())}
+					busy={false}
+					onAnswer={onAnswer}
+				/>,
+			);
+			const option = () =>
+				screen.getByRole("radio", { name: "SQLite" }) as HTMLInputElement;
+			const label = () => option().closest("label") as HTMLElement;
+			fireEvent.pointerDown(label());
+			letItStand();
+			fireEvent.click(label(), { detail: 1 });
+			expect(option().checked).toBe(false);
+			fireEvent.click(option(), { detail: 1 });
+			expect(option().checked).toBe(false);
+			fireEvent.pointerDown(label());
+			fireEvent.click(label(), { detail: 1 });
+			expect(option().checked).toBe(true);
+		});
+
 		it("is another card in another terminal", () => {
 			const inTerminal = (runtimeGeneration: string) => {
-				const asked = pending("permission", { toolName: "Bash" }, "attention-7");
+				const asked = pending(
+					"permission",
+					{ toolName: "Bash" },
+					"attention-7",
+				);
 				return (
 					<AgentPendingRequestCard
 						pending={{
@@ -370,9 +448,9 @@ describe("AgentPendingRequestCard", () => {
 			fireEvent.click(allow());
 			expect(onAnswer).toHaveBeenCalledOnce();
 			expect(fireEvent.keyDown(allow(), { key: "Enter" })).toBe(true);
-			expect(
-				fireEvent.keyDown(allow(), { key: "Enter", repeat: true }),
-			).toBe(false);
+			expect(fireEvent.keyDown(allow(), { key: "Enter", repeat: true })).toBe(
+				false,
+			);
 			// The key's focus goes with the answered card.
 			allow().focus();
 			card.rerender(asks("request-b"));
@@ -656,13 +734,17 @@ describe("plan approval", () => {
 		).toBeTruthy();
 		expect(screen.getByText("Add the parser")).toBeTruthy();
 		expect(screen.getByText("/workspace/.claude/plans/plan.md")).toBeTruthy();
-		expect(screen.queryByRole("button", { name: t("agents.chat.allow") })).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: t("agents.chat.allow") }),
+		).toBeNull();
 
 		fireEvent.click(
 			screen.getByRole("button", { name: t("agents.chat.planKeepPlanning") }),
 		);
 		expect(onAnswer).toHaveBeenLastCalledWith({ decision: "deny" });
-		fireEvent.click(screen.getByRole("button", { name: t("agents.chat.planApprove") }));
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.chat.planApprove") }),
+		);
 		expect(onAnswer).toHaveBeenLastCalledWith({ decision: "allow" });
 	});
 });

@@ -198,8 +198,10 @@ fn is_drawn_as_written(text: &str) -> bool {
         })
 }
 
-/// The characters a font draws as nothing that are no format characters:
-/// Unicode's other default ignorable code points, and the empty Braille cell.
+/// The characters drawn as nothing, or as a blank, that are no format
+/// characters: Unicode's other default ignorable code points, the empty Braille
+/// cell, the object replacement character, and those that system fonts leave
+/// blank, most of them unassigned.
 fn draws_nothing(character: char) -> bool {
     matches!(
         u32::from(character),
@@ -214,6 +216,25 @@ fn draws_nothing(character: char) -> bool {
             | 0xFFA0
             | 0xFFF0..=0xFFF8
             | 0xE0000..=0xE0FFF
+            | 0x0E00
+            | 0x181A..=0x181F
+            | 0x1879..=0x187F
+            | 0x18AB..=0x18AF
+            | 0xA48D..=0xA48F
+            | 0xFA2E..=0xFA2F
+            | 0xFB0F
+            | 0xFF00
+            | 0xFFBF..=0xFFC1
+            | 0xFFC8..=0xFFC9
+            | 0xFFD0..=0xFFD1
+            | 0xFFD8..=0xFFD9
+            | 0xFFDD..=0xFFDF
+            | 0xFFE7
+            | 0xFFEF
+            | 0xFFFC
+            | 0x13441..=0x13442
+            | 0x16FE4
+            | 0x1D159
     )
 }
 
@@ -534,6 +555,9 @@ mod tests {
             (0x1BCA0, 0x1BCA3),
             (0x1D173, 0x1D17A),
             (0xE0000, 0xE0FFF),
+            (0xFFFC, 0xFFFC),
+            (0xFA2E, 0xFA2F),
+            (0x181A, 0x181F),
         ]
         .into_iter()
         .flat_map(|(first, last)| first..=last)
@@ -545,7 +569,11 @@ mod tests {
             let drawing = approval(event).dialog.and_then(|dialog| dialog.drawing);
             assert_eq!(drawing, None, "U+{:04X}", u32::from(character));
         }
-        for command in ["ls -la", "cat '한글 파일.txt'", "echo é ✓ 日本語"] {
+        for command in [
+            "ls -la",
+            "cat '한글 파일.txt'",
+            "echo é ✓ 日本語 ᠠ ไทย ＡＢ",
+        ] {
             let event =
                 serde_json::json!({ "tool_name": "Bash", "tool_input": { "command": command } });
             assert!(

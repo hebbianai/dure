@@ -351,7 +351,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         const selected = draft.selections[index]?.has(optionIndex) === true;
         button.setAttribute("aria-pressed", String(selected));
         if (option.description) button.title = option.description;
-        button.addEventListener("click", () => {
+        presses.wire(button, pending.request_id, () => false, () => {
           draft.selections[index] = choose(draft.selections[index], optionIndex, question.multi_select);
           for (const [other, node] of [...options.children].entries()) {
             node.setAttribute("aria-pressed", String(draft.selections[index]?.has(other) === true));
