@@ -4,7 +4,10 @@ import type {
 	PaneActionHandler,
 	PaneActionRefusal,
 } from "./paneAction";
-import { unmountedPaneActionRefusal } from "./paneAction";
+import {
+	unavailablePaneActionRefusal,
+	unmountedPaneActionRefusal,
+} from "./paneAction";
 
 /** One shared registry of live pane actions. A mounted pane surface registers
  * its current status plus the exact handlers its UI buttons call; UI clicks,
@@ -223,17 +226,12 @@ export async function invokePaneAction(
 	}
 	const handler = actionEntry(paneId, action)?.actions[action];
 	if (!handler) {
-		const available = actionNames(ordered);
 		return {
 			ok: false,
-			error: {
-				code: "pane_action_unavailable",
-				message: `pane ${paneId} does not offer action ${action}`,
-				retryable: false,
-				nextAction: available.length
-					? `available actions: ${available.join(", ")}`
-					: "the pane currently offers no actions",
-			},
+			error: unavailablePaneActionRefusal(paneId, action, {
+				available: actionNames(ordered),
+				detached: selectedEntry(paneId)?.status === "detached",
+			}),
 		};
 	}
 	try {

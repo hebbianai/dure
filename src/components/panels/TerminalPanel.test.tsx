@@ -509,7 +509,7 @@ describe("TerminalPanel", () => {
     },
   );
 
-  it("answers pane state for as long as it is mounted, with or without a terminal", () => {
+  it("answers pane state while it is mounted and no terminal is", () => {
     const binding = hmuxStandaloneBinding("shell", "workspace");
     const props = panelProps({ sessionId: "shell", cwd: "/repo", binding });
     const view = render(<TerminalPanel {...props} />);
@@ -527,19 +527,18 @@ describe("TerminalPanel", () => {
   });
 
   it("renders the retirement notice instead of a terminal for a legacy binding", () => {
-    const rendered = render(
-      <TerminalPanel
-        {...panelProps({
-          sessionId: "legacy-session",
-          cwd: "/repo",
-          binding: legacyLocalBinding("legacy-session"),
-        })}
-      />,
-    );
+    const props = panelProps({
+      sessionId: "legacy-session",
+      cwd: "/repo",
+      binding: legacyLocalBinding("legacy-session"),
+    });
+    const rendered = render(<TerminalPanel {...props} />);
 
     expect(rendered.queryByTestId("terminal")).toBeNull();
     expect(mocks.terminalBindings).toHaveLength(0);
     expect(rendered.getByTestId("retired-legacy-terminal")).toBeTruthy();
+    // It can never show a terminal again, so it doesn't say one is detached.
+    expect(paneActionSnapshot(props.api.id)).toBeUndefined();
   });
 
   it("persists the Host conversation identity for the next remote managed attachment", () => {

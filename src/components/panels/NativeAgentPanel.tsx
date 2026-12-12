@@ -146,7 +146,7 @@ export function NativeAgentPanel({
     sessionId: agent.sessionId,
     conversationId: recoveryConversationId,
   });
-  useDetachedTerminalPane(paneId, paneContext);
+  useDetachedTerminalPane(paneId, isHmux ? paneContext : undefined);
   useEffect(() => {
     // 삭제된/미해석 에이전트는 계측하지 않는다 — 'agent:unknown' 고아 샘플 방지.
     if (!paneProvider) return;

@@ -788,11 +788,11 @@ panes no window has mounted; `client pane state` answers only mounted panes and
 returns `pane_not_found` for the rest. Status `detached` is a mounted pane that
 shows no terminal now: it is too small and shows a status card, it is hidden
 behind another tab, Space or window, or its large window has the terminal. That
-says nothing about the session (`dure ls` does), and every action the pane lists
-still works. `diagnostics.connection` (`--json`) has the connection's last
-`state`, `reason` and `updatedAtMs`, or null when nothing reported one. Close a
-pane whose session exited with `client pane close`, or every such pane in the
-Space at once:
+says nothing about the session (`dure ls` does), and the actions the pane lists
+need no terminal; `terminal.input` comes back with it.
+`diagnostics.connection` (`--json`) has the connection's last `state`, `reason`
+and `updatedAtMs`, or null when nothing reported one. Close a pane whose session
+exited with `client pane close`, or every such pane in the Space at once:
 
 ```sh
 dure client pane close --space-id <space-id> --exited        # lists them, closes nothing
