@@ -56,15 +56,6 @@ export function sshConfigRoute(
   return alias && host.followsSshConfig ? { sshConfigAlias: alias } : {};
 }
 
-/** Whether the Host goes wherever its alias leads, as `ssh` does. One that logs
- *  in with a saved password asks first: the password is for the machine it was
- *  saved with. An agent or a key gives nothing away that could be used again. */
-export function followsAliasFreely(
-  host: Pick<SshHostConfig, "sshConfigAlias" | "followsSshConfig" | "auth">,
-): boolean {
-  return sshConfigRoute(host).sshConfigAlias !== undefined && host.auth !== "password";
-}
-
 /** `~/.ssh/config` 호스트 → 등록 호스트 초안. `User`가 없으면 로컬 사용자명을 쓴다. */
 export function sshConfigHostDraft(
   host: SshConfigHost,

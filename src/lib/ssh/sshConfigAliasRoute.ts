@@ -5,9 +5,7 @@ import {
 	sshConfigAliasRoute,
 } from "@/lib/ipc";
 import {
-	followsAliasFreely,
 	type SshHostAddress,
-	sameSshHostAddress,
 	sshConfigRoute,
 } from "@/lib/ssh/sshConfigRegistration";
 import type { SshHostConfig } from "@/types";
@@ -15,9 +13,10 @@ import type { SshHostConfig } from "@/types";
 /** Where `ssh <alias>` goes now. */
 export interface SshAliasDestination {
 	readonly address: SshHostAddress;
-	/** The config gives the alias no address of its own, so it may have lost
-	 *  the rest as well. */
-	readonly ownName: boolean;
+	/** Whether connections to the saved Host go there. They do to another
+	 *  address of the same machine, unless the Host logs in with a saved
+	 *  password. Anything else waits until the person has saved the address. */
+	readonly accepted: boolean;
 }
 
 /** Why an alias cannot be followed, in words for the person. What OpenSSH or
@@ -27,24 +26,24 @@ function unfollowable(code: string, message: string, detail: unknown): Error {
 	return Object.assign(new Error(message), { code });
 }
 
-/** Where `ssh <alias>` goes now, as `ssh -G` says. Dure's own scan of the
- *  config is not enough: it cannot read a `Match` block or a wildcard
- *  `HostName`.
+/** Where `ssh <alias>` goes now, as `ssh -G` says, and whether connections to
+ *  the Host `saved` follow it there. Dure's own scan of the config is not
+ *  enough: it cannot read a `Match` block or a wildcard `HostName`.
  *
  *  Throws for an alias that connections could not follow: one OpenSSH cannot
  *  resolve, one routed through a proxy this platform cannot run, or one the
- *  config lost since the Host was saved with `savedHost`. A backend that
- *  predates routes dials the saved address, so it has nothing to say. */
+ *  config lost since the Host was saved. A backend that predates routes dials
+ *  the saved address, so it has nothing to say. */
 export async function resolveSshConfigAlias(
 	alias: string,
-	savedHost?: string,
+	saved?: SshHostAddress & Pick<SshHostConfig, "auth">,
 ): Promise<SshAliasDestination | undefined> {
 	if (!(await backendSupports(BACKEND_FEATURES.sshConfigAliasRoute))) {
 		return undefined;
 	}
 	let report: Awaited<ReturnType<typeof sshConfigAliasRoute>>;
 	try {
-		report = await sshConfigAliasRoute(alias, savedHost);
+		report = await sshConfigAliasRoute(alias, saved);
 	} catch (error) {
 		throw unfollowable(
 			"ssh_config_route_unavailable",
@@ -69,28 +68,24 @@ export async function resolveSshConfigAlias(
 			report.refusal,
 		);
 	}
-	const { host, port, user, ownName } = report;
-	return { address: { host, port, user }, ownName };
+	const { host, port, user, accepted } = report;
+	return { address: { host, port, user }, accepted };
 }
 
-/** Whether connections wait until the person has saved where the Host's alias
- *  leads now. The backend refuses them by the same rule. */
-export function mustAcceptAddress(
-	host: Parameters<typeof followsAliasFreely>[0] & SshHostAddress,
-	{ address, ownName }: SshAliasDestination,
-): boolean {
-	return (
-		(ownName || !followsAliasFreely(host)) && !sameSshHostAddress(address, host)
-	);
-}
-
-/** Whether a connection to the Host gets as far as its alias goes. */
-export async function canFollowAlias(host: SshHostConfig): Promise<boolean> {
+/** Whether Dure takes a command for the Host to where `ssh` would. `port` is
+ *  one the person typed, which `ssh` uses whatever the config says. */
+export async function canFollowAlias(
+	host: SshHostConfig,
+	port?: number,
+): Promise<boolean> {
 	const { sshConfigAlias } = sshConfigRoute(host);
 	if (!sshConfigAlias) return true;
 	try {
-		const now = await resolveSshConfigAlias(sshConfigAlias, host.host);
-		return !now || !mustAcceptAddress(host, now);
+		const now = await resolveSshConfigAlias(sshConfigAlias, host);
+		return (
+			!now ||
+			(now.accepted && (port === undefined || port === now.address.port))
+		);
 	} catch {
 		return false;
 	}

@@ -3,14 +3,7 @@
 // component consumes the returned values and keeps rendering only. Each
 // selector stays its own useStore subscription so rerender semantics match
 // the previous inline wiring exactly.
-import { refreshFollowedSshHosts } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { useStore } from "@/store";
-
-/** Updates the shown address of every Host that goes where its alias leads. */
-const refreshFollowedAddresses = () =>
-  refreshFollowedSshHosts(useStore.getState().sshHosts).catch((error) => {
-    console.error("[ssh config alias]", error);
-  });
 
 export function useSshPaneState() {
   const sshHosts = useStore((s) => s.sshHosts);
@@ -20,6 +13,5 @@ export function useSshPaneState() {
     sshHosts,
     projects,
     activeDesktopId,
-    refreshFollowedAddresses,
   };
 }

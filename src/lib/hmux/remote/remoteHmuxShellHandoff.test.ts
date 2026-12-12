@@ -141,7 +141,7 @@ describe("remote Hmux shell handoff", () => {
         claim,
       ),
     ).resolves.toEqual({ ok: false, fallback: true });
-    expect(mocks.canFollowAlias).toHaveBeenCalledWith(following);
+    expect(mocks.canFollowAlias).toHaveBeenCalledWith(following, undefined);
     expect(claim).not.toHaveBeenCalled();
     expect(mocks.knownHostTrust).not.toHaveBeenCalled();
   });

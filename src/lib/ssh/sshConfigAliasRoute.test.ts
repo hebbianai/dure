@@ -12,16 +12,12 @@ vi.mock("@/lib/ipc", () => ({
 }));
 
 import { t } from "@/lib/i18n";
-import {
-	canFollowAlias,
-	mustAcceptAddress,
-	resolveSshConfigAlias,
-} from "./sshConfigAliasRoute";
+import { canFollowAlias, resolveSshConfigAlias } from "./sshConfigAliasRoute";
 
 const address = { host: "10.0.0.5", port: 2200, user: "ops" };
 const report = {
 	...address,
-	ownName: false,
+	accepted: true,
 	lost: null,
 	route: null,
 	refusal: null,
@@ -44,13 +40,12 @@ describe("resolveSshConfigAlias", () => {
 			...report,
 			route: "ProxyJump bastion",
 		});
-		await expect(resolveSshConfigAlias("db.corp", "10.0.0.5")).resolves.toEqual(
-			{ address, ownName: false },
-		);
-		expect(mocks.sshConfigAliasRoute).toHaveBeenCalledWith(
-			"db.corp",
-			"10.0.0.5",
-		);
+		const saved = { ...address, auth: "auto" as const };
+		await expect(resolveSshConfigAlias("db.corp", saved)).resolves.toEqual({
+			address,
+			accepted: true,
+		});
+		expect(mocks.sshConfigAliasRoute).toHaveBeenCalledWith("db.corp", saved);
 	});
 
 	it.each([
@@ -105,7 +100,7 @@ describe("resolveSshConfigAlias", () => {
 	});
 });
 
-describe("a Host whose alias leads elsewhere", () => {
+describe("a command for a Host that follows an alias", () => {
 	const host = {
 		...address,
 		id: "host-1",
@@ -114,34 +109,35 @@ describe("a Host whose alias leads elsewhere", () => {
 		sshConfigAlias: "db.corp",
 		followsSshConfig: true as const,
 	};
-	const moved = { ...address, host: "10.0.0.9" };
 
-	it.each([
-		{ auth: "auto" as const, ownName: false, asks: false },
-		{ auth: "key" as const, ownName: false, asks: false },
-		{ auth: "password" as const, ownName: false, asks: true },
-		// It may have lost its port and user with its block.
-		{ auth: "auto" as const, ownName: true, asks: true },
-	])("waits for the person: %j", async ({ auth, ownName, asks }) => {
-		const saved = { ...host, auth };
-		expect(mustAcceptAddress(saved, { address: moved, ownName })).toBe(asks);
-		expect(mustAcceptAddress(saved, { address, ownName })).toBe(false);
+	it("is taken where the backend would connect", async () => {
 		mocks.sshConfigAliasRoute.mockResolvedValue({
 			...report,
-			...moved,
-			ownName,
+			host: "10.0.0.9",
 		});
-		await expect(canFollowAlias(saved)).resolves.toBe(!asks);
+		await expect(canFollowAlias(host)).resolves.toBe(true);
+		expect(mocks.sshConfigAliasRoute).toHaveBeenCalledWith("db.corp", host);
+		mocks.sshConfigAliasRoute.mockResolvedValue({
+			...report,
+			accepted: false,
+		});
+		await expect(canFollowAlias(host)).resolves.toBe(false);
 	});
 
-	it("cannot be followed once the alias is gone, whatever the login", async () => {
+	it("is left to ssh when the typed port is not the one the alias leads to", async () => {
+		mocks.sshConfigAliasRoute.mockResolvedValue({ ...report, port: 22 });
+		await expect(canFollowAlias(host, 2200)).resolves.toBe(false);
+		await expect(canFollowAlias(host, 22)).resolves.toBe(true);
+	});
+
+	it("is left to ssh once the alias is gone", async () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		mocks.sshConfigAliasRoute.mockResolvedValue({ ...report, lost: "gone" });
 		await expect(canFollowAlias(host)).resolves.toBe(false);
 		warn.mockRestore();
 	});
 
-	it("is not asked about when it is dialled at its address", async () => {
+	it("needs no answer when the Host is dialled at its address", async () => {
 		await expect(
 			canFollowAlias({ ...host, followsSshConfig: undefined }),
 		).resolves.toBe(true);

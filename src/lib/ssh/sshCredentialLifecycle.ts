@@ -9,14 +9,9 @@ import {
 	normalizePersistedState,
 	persistedSlice,
 } from "@/lib/persistence/persistedAppState";
-import {
-	mustAcceptAddress,
-	resolveSshConfigAlias,
-} from "@/lib/ssh/sshConfigAliasRoute";
+import { resolveSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import {
 	findRegisteredHost,
-	followsAliasFreely,
-	type SshHostAddress,
 	sameSshHostAddress,
 	sshConfigHostId,
 	sshConfigRoute,
@@ -80,7 +75,9 @@ function changedOperationalFields(update: SshHostCredentialUpdate): boolean {
 		!expected.registrationGeneration ||
 		expected.sshConfigAlias !== next.sshConfigAlias ||
 		expected.followsSshConfig !== next.followsSshConfig ||
-		!(followsAliasFreely(next) || sameSshHostAddress(expected, next)) ||
+		expected.host !== next.host ||
+		expected.port !== next.port ||
+		expected.user !== next.user ||
 		expected.auth !== next.auth ||
 		expected.keyPath !== next.keyPath ||
 		Boolean(update.password) ||
@@ -90,9 +87,9 @@ function changedOperationalFields(update: SshHostCredentialUpdate): boolean {
 	);
 }
 
-/** A saved Host starts to follow an alias, or takes over its new address,
- *  only while `next` says where the alias leads, as far as the person has to
- *  accept that. It is the address they saw, and a saved password goes to it. */
+/** A saved Host starts to follow an alias, takes over its new address, or logs
+ *  in with a password there, only while connections to `next` would follow the
+ *  alias. `next` is what the person saw, and the saved password goes to it. */
 async function requireFollowedAddress({
 	expected,
 	next,
@@ -101,12 +98,13 @@ async function requireFollowedAddress({
 	if (
 		!sshConfigAlias ||
 		(sshConfigAlias === sshConfigRoute(expected).sshConfigAlias &&
-			sameSshHostAddress(expected, next))
+			sameSshHostAddress(expected, next) &&
+			expected.auth === next.auth)
 	) {
 		return;
 	}
-	const now = await resolveSshConfigAlias(sshConfigAlias, expected.host);
-	if (now && mustAcceptAddress(next, now)) {
+	const now = await resolveSshConfigAlias(sshConfigAlias, next);
+	if (now && !now.accepted) {
 		throw new Error(t("ssh.hostDialog.changedDuringSave"));
 	}
 }
@@ -202,44 +200,6 @@ async function commitHostSuccessor(
 			},
 			result: host,
 		};
-	});
-}
-
-/** Saves where a Host that follows its alias freely goes now. It is the same
- *  registration, so nothing that refers to it changes. */
-export function saveFollowedSshHostAddress(
-	hostId: string,
-	sshConfigAlias: string,
-	address: SshHostAddress,
-): Promise<void> {
-	return withSshCredentialLifecycle(async () => {
-		const changed = await durableAppStorage.transact(
-			DURABLE_APP_STORE_NAME,
-			(current) => {
-				if (!current) return { value: current, result: false };
-				const state = normalizePersistedState(current.state);
-				const index = state.sshHosts.findIndex((host) => host.id === hostId);
-				const host = state.sshHosts[index];
-				if (
-					!host ||
-					!followsAliasFreely(host) ||
-					sshConfigRoute(host).sshConfigAlias !== sshConfigAlias ||
-					sameSshHostAddress(host, address)
-				) {
-					return { value: current, result: false };
-				}
-				const sshHosts = [...state.sshHosts];
-				sshHosts[index] = { ...host, ...address };
-				return {
-					value: {
-						version: PERSIST_VERSION,
-						state: persistedSlice({ ...state, sshHosts }),
-					},
-					result: true,
-				};
-			},
-		);
-		if (changed) await recoverCredentialProjectionBestEffort();
 	});
 }
 

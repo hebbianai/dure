@@ -237,14 +237,6 @@ impl Lab {
             .count()
     }
 
-    /// How many connections the server has seen, its own start included.
-    fn connections(&self) -> usize {
-        std::fs::read_to_string(self.path("sshd.log"))
-            .unwrap_or_default()
-            .matches("Connection from 127.0.0.1")
-            .count()
-    }
-
     fn await_logins(&self, expected: usize) -> usize {
         let deadline = Instant::now() + Duration::from_secs(5);
         while self.logins() < expected && Instant::now() < deadline {
@@ -389,7 +381,8 @@ fn a_jump_host_with_an_unknown_key_is_refused_even_where_its_config_would_accept
 }
 
 /// `db.lab` gets its address, port and account from a wildcard block. A key
-/// goes wherever that is, and a password only where its Host was saved.
+/// goes wherever the pinned machine is, for the same account. A password goes
+/// only where its Host was saved.
 #[test]
 fn an_alias_that_leads_elsewhere_is_followed_by_a_key_and_not_by_a_password() {
     let lab = Lab::start();
@@ -409,7 +402,6 @@ fn an_alias_that_leads_elsewhere_is_followed_by_a_key_and_not_by_a_password() {
         ("127.0.0.1", 22, &user),
         ("127.0.0.1", lab.port, "someone-else"),
     ];
-    let connections = lab.connections();
     for saved in elsewhere {
         let error = send_password(saved);
         assert!(
@@ -420,10 +412,18 @@ fn an_alias_that_leads_elsewhere_is_followed_by_a_key_and_not_by_a_password() {
             "{error}"
         );
     }
-    assert_eq!(lab.connections(), connections, "the server was dialled");
+    // On the way there the jump host would have accepted its key.
+    assert_eq!(lab.logins(), 0, "the server was dialled");
+
+    let [other_host, other_port, other_user] = elsewhere;
+    let error = lab
+        .run_saved_as(other_user, route(), COMMAND_TIMEOUT, pinned())
+        .unwrap_err();
+    assert!(error.contains("saved as someone-else at"), "{error}");
+    assert_eq!(lab.logins(), 0);
 
     let here = ("127.0.0.1", lab.port, user.as_str());
-    for (count, saved) in elsewhere.into_iter().chain([here]).enumerate() {
+    for (count, saved) in [other_host, other_port, here].into_iter().enumerate() {
         assert_eq!(
             lab.run_saved_as(saved, route(), COMMAND_TIMEOUT, pinned())
                 .unwrap(),

@@ -159,7 +159,9 @@ export async function handleRemoteHmuxShellHandoff(
 
 	// `ssh` itself goes where the alias leads now, without this Host's saved
 	// password.
-	if (!(await canFollowAlias(host))) return { ok: false, fallback: true };
+	if (!(await canFollowAlias(host, request.destination.port))) {
+		return { ok: false, fallback: true };
+	}
 
 	const trust = await remoteHmuxKnownHostTrust(host);
 	const target = planRemoteHmuxCatalogTarget(

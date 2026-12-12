@@ -7,6 +7,7 @@ export const ssh: Record<string, string> = {
 	"ssh.hostDialog.aliasDecides": "L’alias « {alias} » de la configuration SSH définit l’hôte, le port et l’utilisateur.",
 	"ssh.hostDialog.aliasLost": "La configuration SSH n’a plus d’adresse pour « {alias} ». Rétablissez-la ou saisissez l’adresse à la main.",
 	"ssh.hostDialog.aliasMoved": "L’alias « {alias} » de la configuration SSH mène désormais à cette adresse au lieu de {previous}. Enregistrez pour l’utiliser.",
+	"ssh.hostDialog.aliasReaches": "En ce moment, il mène au même serveur par {address}.",
 	"ssh.hostDialog.aliasUnresolved": "Dure n’a pas pu trouver « {alias} » dans la configuration SSH. Vérifiez que « ssh {alias} » fonctionne dans un terminal, ou saisissez l’adresse à la main.",
 	"ssh.hostDialog.aliasUnsupported": "« {alias} » passe par un autre hôte ou un proxy ({route}), ce que Dure ne sait pas encore faire sur cet ordinateur. Saisissez une adresse joignable directement.",
 	"ssh.hostDialog.auth": "Authentification",

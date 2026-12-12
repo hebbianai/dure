@@ -38,9 +38,10 @@ vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
 
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshPane } from "@/components/ssh/SshPane";
-import { sameSshHostOperationalIdentity } from "@/lib/agents/resourceOperationalIdentity";
+import { updateSshHostCredentialsDurably } from "@/lib/ssh/sshCredentialLifecycle";
 import {
   SSH_CONFIG_HOST_DRAG_TYPE,
+  sameSshHostAddress,
   sshConfigHostDraft,
   sshConfigHostId,
 } from "@/lib/ssh/sshConfigRegistration";
@@ -80,12 +81,20 @@ function configRow(target: string): HTMLElement {
   return row;
 }
 
-/** What the backend answers for an alias, by default where gate1 was saved. */
-function leadsTo(address: Partial<Pick<SshHostConfig, "host" | "port" | "user">> = {}) {
-  return {
-    address: { host: "10.0.0.1", port: 22, user: "ubuntu", ...address },
-    ownName: false,
-  };
+/** Where the backend says an alias leads. Of a saved Host, it accepts the
+ *  address it was saved with, and another only for the `sameMachine`. */
+function leadsTo(
+  over: Partial<Pick<SshHostConfig, "host" | "port" | "user">> = {},
+  sameMachine = false,
+) {
+  const address = { host: "10.0.0.1", port: 22, user: "ubuntu", ...over };
+  return async (_alias: string, saved?: SshHostConfig) => ({
+    address,
+    accepted:
+      saved === undefined ||
+      (sameMachine && saved.auth !== "password") ||
+      sameSshHostAddress(saved, address),
+  });
 }
 
 /** jsdom에는 DataTransfer가 없다 — 드래그가 실제로 쓰는 부분만 흉내낸다. */
@@ -347,8 +356,8 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
       ...sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser),
       auth: "password" as const,
     };
-    mocks.routeCheck.mockResolvedValueOnce(leadsTo({ host: "10.0.0.7" }));
-    mocks.routeCheck.mockResolvedValue(leadsTo({ host: "10.0.0.8" }));
+    mocks.routeCheck.mockImplementationOnce(leadsTo({ host: "10.0.0.7" }));
+    mocks.routeCheck.mockImplementation(leadsTo({ host: "10.0.0.8" }));
     const onClose = vi.fn();
     render(<AddSshHostDialog prefill={draft} onClose={onClose} />);
     await waitFor(() =>
@@ -362,7 +371,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("updates the shown address of a Host that logs in with a key, and closes nothing", async () => {
+  it("names the address in use when the alias reaches the same server by another one", async () => {
     const host: SshHostConfig = {
       ...sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser),
       id: "host-gate1",
@@ -370,42 +379,44 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     };
     useStore.setState({ sshHosts: [host] });
     await writeDurableSshProjection({ sshHosts: [host] });
-    render(<SshPane />);
-    await waitFor(() => expect(mocks.routeCheck).toHaveBeenCalledWith("gate1", "10.0.0.1"));
-    expect(useStore.getState().sshHosts).toEqual([host]);
-
-    // The laptop is on another network now.
-    mocks.routeCheck.mockResolvedValue(leadsTo({ host: "gate.office.example", port: 2200 }));
-    fireEvent(window, new Event("online"));
-    await waitFor(() =>
-      expect(useStore.getState().sshHosts).toEqual([
-        { ...host, host: "gate.office.example", port: 2200 },
-      ]),
-    );
-    expect(sameSshHostOperationalIdentity(useStore.getState().sshHosts[0], host)).toBe(true);
-  });
-
-  it("follows the alias in the dialog without asking when no password is saved", async () => {
-    const host: SshHostConfig = {
-      ...sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser),
-      id: "host-gate1",
-      registrationGeneration: "generation-1",
-    };
-    useStore.setState({ sshHosts: [host] });
-    await writeDurableSshProjection({ sshHosts: [host] });
-    mocks.routeCheck.mockResolvedValue(leadsTo({ host: "10.0.0.7" }));
+    mocks.routeCheck.mockImplementation(leadsTo({ host: "gate.office.example", port: 2200 }, true));
     const onClose = vi.fn();
     render(<AddSshHostDialog existing={host} onClose={onClose} />);
-    await waitFor(() =>
-      expect(screen.getByLabelText<HTMLInputElement>("호스트").value).toBe("10.0.0.7"),
-    );
-    expect(screen.queryByText(/대신 이 주소로/)).toBeNull();
+    await screen.findByText(/같은 서버에 다른 주소\(ubuntu@gate\.office\.example:2200\)로/);
+    const shown = () => screen.getByLabelText<HTMLInputElement>("호스트").value;
+    expect(shown()).toBe("10.0.0.1");
 
-    // A new name is not a new Host, whatever the address is by now.
+    // A new name keeps the accepted address, and the Host stays the same one.
     fireEvent.change(screen.getByLabelText("표시 이름 (선택)"), { target: { value: "Gate" } });
     fireEvent.click(screen.getByRole("button", { name: "저장" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-    expect(useStore.getState().sshHosts).toEqual([{ ...host, name: "Gate", host: "10.0.0.7" }]);
+    expect(useStore.getState().sshHosts).toEqual([{ ...host, name: "Gate" }]);
+  });
+
+  it("takes a password only for the address the alias leads to now", async () => {
+    const host: SshHostConfig = {
+      ...sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser),
+      id: "host-gate1",
+      registrationGeneration: "generation-1",
+    };
+    useStore.setState({ sshHosts: [host] });
+    await writeDurableSshProjection({ sshHosts: [host] });
+    mocks.routeCheck.mockImplementation(leadsTo({ host: "gate.office.example" }, true));
+    const withPassword = (address: string) => {
+      const { id: _id, registrationGeneration: _generation, ...fields } = host;
+      return updateSshHostCredentialsDurably({
+        expected: host,
+        next: { ...fields, host: address, auth: "password" },
+        password: "secret",
+      });
+    };
+    // The key reached it there. The password would go to another address than the saved one.
+    await expect(withPassword(host.host)).rejects.toThrow(/SSH 호스트가 변경되었습니다/);
+    expect(mocks.sshSecretSet).not.toHaveBeenCalled();
+    await expect(withPassword("gate.office.example")).resolves.toMatchObject({
+      host: "gate.office.example",
+      auth: "password",
+    });
   });
 
   describe("a saved Host whose alias leads to a new address", () => {
@@ -430,11 +441,11 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     };
 
     it("shows the new address and saves it only when the person does", async () => {
-      mocks.routeCheck.mockResolvedValue(leadsTo(moved));
+      mocks.routeCheck.mockImplementation(leadsTo(moved));
       const onClose = await open();
       await screen.findByText(/별칭\(gate1\)이 ubuntu@10\.0\.0\.1:22 대신 이 주소로/);
       expect(shown()).toEqual(["10.0.0.7", "2200", "ops"]);
-      expect(mocks.routeCheck).toHaveBeenCalledWith("gate1", "10.0.0.1");
+      expect(mocks.routeCheck).toHaveBeenCalledWith("gate1", expect.objectContaining({ host: "10.0.0.1", auth: "password" }));
       expect(useStore.getState().sshHosts).toEqual([saved]);
 
       fireEvent.click(screen.getByRole("button", { name: "저장" }));
@@ -446,8 +457,8 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     });
 
     it("saves nothing when the alias moved again since the person saw it", async () => {
-      mocks.routeCheck.mockResolvedValueOnce(leadsTo(moved));
-      mocks.routeCheck.mockResolvedValue(leadsTo({ ...moved, host: "10.0.0.8" }));
+      mocks.routeCheck.mockImplementationOnce(leadsTo(moved));
+      mocks.routeCheck.mockImplementation(leadsTo({ ...moved, host: "10.0.0.8" }));
       const onClose = await open();
       await screen.findByText(/별칭\(gate1\)이 ubuntu@10\.0\.0\.1:22 대신 이 주소로/);
       fireEvent.click(screen.getByRole("button", { name: "저장" }));
@@ -464,7 +475,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     });
 
     it("starts from the saved address when the person leaves the alias", async () => {
-      mocks.routeCheck.mockResolvedValue(leadsTo(moved));
+      mocks.routeCheck.mockImplementation(leadsTo(moved));
       const onClose = await open();
       await screen.findByText(/대신 이 주소로/);
       fireEvent.click(screen.getByRole("button", { name: "직접 입력" }));

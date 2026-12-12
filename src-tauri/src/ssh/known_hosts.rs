@@ -16,7 +16,7 @@ use base64::Engine;
 use hebbian_bounded_process::{self as bounded_process, CommandOutput, CommandSpec};
 #[cfg(not(windows))]
 use hmux_ssh_transport::SshEndpoint;
-use hmux_ssh_transport::KnownHost;
+use hmux_ssh_transport::{KnownHost, SavedHost};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -304,6 +304,35 @@ fn remember_types(keys: &BTreeSet<HostKey>) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .extend(types);
+}
+
+/// The keys trusted for an SSH config alias while it led where its Host was
+/// saved, by the alias and that address. They tell the machine again when the
+/// alias leads to another address of it and the saved address has no entry of
+/// its own in known_hosts, as with a `HostKeyAlias`. Without them, as after a
+/// restart elsewhere, the person is asked.
+static WHERE_SAVED: LazyLock<Mutex<HashMap<String, BTreeSet<String>>>> =
+    LazyLock::new(Mutex::default);
+
+fn place(saved: SavedHost<'_>, alias: &str) -> String {
+    let SavedHost { endpoint, user, .. } = saved;
+    [alias, user, &endpoint.host, &endpoint.port.to_string()].join("\n")
+}
+
+pub(super) fn remember_where_saved(saved: SavedHost<'_>, alias: &str, pins: &[String]) {
+    WHERE_SAVED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(place(saved, alias), pins.iter().cloned().collect());
+}
+
+pub(super) fn trusted_where_saved(saved: SavedHost<'_>, alias: &str) -> BTreeSet<String> {
+    WHERE_SAVED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&place(saved, alias))
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// The types of the keys `pins` names, for the endpoint to be asked for first.

@@ -4,7 +4,6 @@ const mocks = vi.hoisted(() => ({
 	createSshHostDurably: vi.fn(),
 	updateSshHostCredentialsDurably: vi.fn(),
 	resolveSshConfigAlias: vi.fn(),
-	saveFollowedSshHostAddress: vi.fn(),
 }));
 
 vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
@@ -14,12 +13,10 @@ vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
 
 vi.mock("@/lib/ssh/sshCredentialLifecycle", () => ({
 	createSshHostDurably: mocks.createSshHostDurably,
-	saveFollowedSshHostAddress: mocks.saveFollowedSshHostAddress,
 	updateSshHostCredentialsDurably: mocks.updateSshHostCredentialsDurably,
 }));
 
 import {
-	refreshFollowedSshHosts,
 	registerSshConfigHostDurably,
 	sshConfigRouteAdoptionUpdate,
 } from "@/lib/ssh/sshConfigRouteLifecycle";
@@ -53,7 +50,7 @@ const passwordHost: SshHostConfig = {
 describe("SSH config route lifecycle", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		mocks.resolveSshConfigAlias.mockResolvedValue({ address, ownName: false });
+		mocks.resolveSshConfigAlias.mockResolvedValue({ address, accepted: true });
 	});
 
 	it("preserves saved authentication while a Host starts to follow its alias", () => {
@@ -77,7 +74,7 @@ describe("SSH config route lifecycle", () => {
 		const elsewhere = { ...address, host: "10.0.0.9" };
 		mocks.resolveSshConfigAlias.mockResolvedValue({
 			address: elsewhere,
-			ownName: false,
+			accepted: true,
 		});
 		const created = {
 			host: { ...passwordHost, ...elsewhere },
@@ -88,39 +85,6 @@ describe("SSH config route lifecycle", () => {
 		expect(mocks.createSshHostDurably).toHaveBeenCalledWith(
 			{ ...draft, ...elsewhere },
 			undefined,
-		);
-	});
-
-	it("updates only the Hosts that go where their alias leads without asking", async () => {
-		const following = (id: string, over: Partial<SshHostConfig> = {}) => ({
-			...passwordHost,
-			auth: "auto" as const,
-			secretId: undefined,
-			sshConfigAlias: id,
-			followsSshConfig: true as const,
-			id,
-			...over,
-		});
-		const now = { ...address, host: "10.0.8.21" };
-		mocks.resolveSshConfigAlias.mockImplementation(async (alias: string) => {
-			if (alias === "gone") throw new Error("gone");
-			return { address: now, ownName: alias === "bare" };
-		});
-		await refreshFollowedSshHosts([
-			following("moved"),
-			following("there", now),
-			following("bare"),
-			following("gone"),
-			following("with-password", { auth: "password" }),
-			following("imported", { followsSshConfig: undefined }),
-		]);
-		expect(mocks.saveFollowedSshHostAddress.mock.calls).toEqual([
-			["moved", "moved", now],
-		]);
-		// One that asks first is not even looked up.
-		expect(mocks.resolveSshConfigAlias).not.toHaveBeenCalledWith(
-			"with-password",
-			expect.anything(),
 		);
 	});
 

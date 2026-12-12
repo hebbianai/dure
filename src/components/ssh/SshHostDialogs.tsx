@@ -6,7 +6,9 @@ import type { Project, SshHostConfig } from "@/types";
 import { browseRemoteDirectory, sshConfigHosts } from "@/lib/ipc";
 import {
   normalizeSshConfigAlias,
+  sameSshHostAddress,
   type SshConfigHostDraft,
+  type SshHostAddress,
   sshConfigHostDraft,
   sshConfigRoute,
 } from "@/lib/ssh/sshConfigRegistration";
@@ -16,7 +18,7 @@ import {
 } from "@/lib/ssh/sshCredentialLifecycle";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import { parseSshPort } from "@/lib/ssh/sshPort";
-import { mustAcceptAddress, resolveSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
+import { resolveSshConfigAlias, type SshAliasDestination } from "@/lib/ssh/sshConfigAliasRoute";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { errorMessage } from "@/lib/payloadGuards";
 import { remoteDirectoryInput, remoteDirectoryParent, remoteDirectoryQuery } from "@/lib/ssh/remoteDirectoryBrowser";
@@ -51,6 +53,8 @@ import {
 /** 불러오기 목록 한 줄 — 어느 설정 파일에서 왔는지까지 보여준다. */
 type SshConfigOption = { key: string; label: string; draft: SshConfigHostDraft };
 
+const shownAddress = ({ user, host, port }: SshHostAddress) => `${user}@${host}:${port}`;
+
 export function AddSshHostDialog({
   existing,
   prefill,
@@ -84,28 +88,29 @@ export function AddSshHostDialog({
   // OpenSSH takes these three from the alias on every connection, so a value
   // typed here would be ignored.
   const alias = sshConfigRoute(source).sshConfigAlias;
-  const savedHost =
+  const following =
     alias !== undefined && existing && sshConfigRoute(existing).sshConfigAlias === alias
-      ? existing.host
+      ? existing
       : undefined;
-
-  // What is shown, and saved, is where the alias leads now. `aliasMoved` says
-  // that connections wait until that has been saved here. A save that failed
-  // may have found it changed again.
-  const [aliasMoved, setAliasMoved] = useState(false);
+  const [aliasNow, setAliasNow] = useState<SshAliasDestination>();
   const [failedSaves, setFailedSaves] = useState(0);
+
+  // A new Host is saved with the address the alias leads to. A saved one keeps
+  // the address the person accepted while the alias reaches the same machine.
+  // Otherwise connections wait until the new one has been saved here. A save
+  // that failed may have found it changed again.
   useEffect(() => {
+    setAliasNow(undefined);
     if (alias === undefined) return;
     let disposed = false;
-    void resolveSshConfigAlias(alias, savedHost)
+    void resolveSshConfigAlias(alias, following && { ...following, auth })
       .then((now) => {
         if (disposed || !now) return;
-        setHost(now.address.host);
-        setPort(String(now.address.port));
-        setUser(now.address.user);
-        setAliasMoved(
-          existing !== undefined && savedHost !== undefined && mustAcceptAddress(existing, now),
-        );
+        const shown = following && now.accepted ? following : now.address;
+        setAliasNow(now);
+        setHost(shown.host);
+        setPort(String(shown.port));
+        setUser(shown.user);
       })
       .catch((routeError) => {
         if (!disposed) setError(errorMessage(routeError));
@@ -113,7 +118,7 @@ export function AddSshHostDialog({
     return () => {
       disposed = true;
     };
-  }, [alias, existing, savedHost, configPick, failedSaves]);
+  }, [alias, following, auth, configPick, failedSaves]);
   // Select triggers cannot receive FormField's auto-generated id (the Radix
   // root renders no DOM), so those rows wire htmlFor to explicit trigger ids.
   const fieldId = useId();
@@ -160,12 +165,11 @@ export function AddSshHostDialog({
     setKeyPath(picked.draft.keyPath ?? "");
   };
 
-  /** Leaves the alias: the Host is dialled at the address typed here. While a
-   *  new one waits to be accepted, that starts from the saved address, which
-   *  the saved password belongs to. */
+  /** Leaves the alias: the Host is dialled at the address typed here. A saved
+   *  one starts from its saved address, which its credentials belong to. */
   const enterByHand = () => {
     flushSync(() => {
-      if (existing && aliasMoved) {
+      if (existing) {
         setHost(existing.host);
         setPort(String(existing.port));
         setUser(existing.user);
@@ -286,12 +290,21 @@ export function AddSshHostDialog({
             description={
               alias && (
                 <>
-                  {existing && aliasMoved
+                  {following && aliasNow && !aliasNow.accepted
                     ? t("ssh.hostDialog.aliasMoved", {
                         alias,
-                        previous: `${existing.user}@${existing.host}:${existing.port}`,
+                        previous: shownAddress(following),
                       })
                     : t("ssh.hostDialog.aliasDecides", { alias })}{" "}
+                  {following &&
+                    aliasNow?.accepted &&
+                    !sameSshHostAddress(aliasNow.address, following) && (
+                      <>
+                        {t("ssh.hostDialog.aliasReaches", {
+                          address: shownAddress(aliasNow.address),
+                        })}{" "}
+                      </>
+                    )}
                   <Button
                     type="button"
                     variant="link"

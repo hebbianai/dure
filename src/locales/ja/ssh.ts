@@ -7,6 +7,7 @@ export const ssh: Record<string, string> = {
 	"ssh.hostDialog.aliasDecides": "SSH 設定のエイリアス「{alias}」がホスト、ポート、ユーザーを決めます。",
 	"ssh.hostDialog.aliasLost": "SSH 設定に「{alias}」のアドレスがなくなりました。設定で元に戻すか、アドレスを手動で入力してください。",
 	"ssh.hostDialog.aliasMoved": "SSH 設定のエイリアス「{alias}」の接続先が {previous} からこのアドレスに変わりました。使用するには保存してください。",
+	"ssh.hostDialog.aliasReaches": "現在は同じサーバーに別のアドレス（{address}）で接続しています。",
 	"ssh.hostDialog.aliasUnresolved": "SSH 設定で「{alias}」を確認できませんでした。ターミナルで「ssh {alias}」が使えるか確認するか、アドレスを手動で入力してください。",
 	"ssh.hostDialog.aliasUnsupported": "「{alias}」は別のホストまたはプロキシ（{route}）を経由して接続しますが、このコンピューターの Dure はまだ対応していません。直接接続できるアドレスを入力してください。",
 	"ssh.hostDialog.auth": "認証",

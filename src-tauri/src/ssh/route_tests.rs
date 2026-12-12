@@ -5,7 +5,7 @@
 //! never the user's. Keys are enrolled by running the command a refusal
 //! suggests, so these tests also hold that the command works.
 
-use super::route::{saved_host, Local};
+use super::route::{saved_host, Local, SshConfigAliasHost};
 use super::target::SshTargetRequest;
 use super::{connect_from, exec_on, known_hosts, SshOptions};
 use crate::remote_hmux::build_config_from;
@@ -736,82 +736,178 @@ fn an_alias_gone_from_the_configuration_is_not_dialled() {
     assert_eq!(lab.logins(), 0);
 }
 
-/// The configuration can change under a saved Host. A key follows it, as
-/// `ssh` does. A password is for the machine it was saved with, and saving the
-/// Host again accepts the new one.
+fn with_password(opts: SshOptions) -> SshOptions {
+    SshOptions {
+        auth: Some("password".into()),
+        password: Some("saved-secret".into()),
+        ..opts
+    }
+}
+
+/// What the Host dialog is told about the alias of `opts`.
+fn alias_report(lab: &Lab, opts: &SshOptions) -> serde_json::Value {
+    let saved = SshConfigAliasHost {
+        host: opts.host.clone(),
+        port: opts.port.unwrap(),
+        user: opts.user.clone(),
+        auth: opts.auth.clone().unwrap(),
+    };
+    let alias = opts.ssh_config_alias.as_deref().unwrap();
+    serde_json::to_value(lab.local().alias_route(alias, Some(&saved)).unwrap()).unwrap()
+}
+
+fn assert_asks(lab: &Lab, opts: &SshOptions) {
+    let logins = lab.logins();
+    for refusal in [
+        lab.run(opts).unwrap_err(),
+        lab.local()
+            .host_fingerprints(
+                saved_host(
+                    &SshEndpoint {
+                        host: opts.host.clone(),
+                        port: opts.port.unwrap(),
+                    },
+                    &opts.user,
+                    opts.auth.as_deref(),
+                ),
+                opts.ssh_config_alias.as_deref(),
+            )
+            .unwrap_err(),
+    ] {
+        assert!(
+            refusal.contains("now leads to")
+                && refusal.contains("Edit the Host to check the new address and save it"),
+            "{refusal}"
+        );
+    }
+    assert_eq!(alias_report(lab, opts)["accepted"], false);
+    assert_eq!(lab.logins(), logins);
+}
+
+/// Another address of the same machine, as at home and at the office. The
+/// machine is known by a key that is trusted for both.
 #[test]
-fn an_alias_that_leads_elsewhere_gets_a_password_only_once_the_host_is_saved_again() {
+fn a_key_login_follows_its_alias_to_another_address_of_the_same_machine() {
+    let lab = Lab::start();
+    let place = |host: &str| {
+        lab.configure(&format!(
+            "Host roaming\n HostName {host}\n Port {}\n User {}",
+            lab.port,
+            current_username()
+        ));
+    };
+    let home = format!("[127.0.0.1]:{}", lab.port);
+    let office = format!("[localhost]:{}", lab.port);
+    let roaming = aliased(&lab, "roaming");
+    place("localhost");
+
+    // The office key is not trusted yet: that comes first, as for any Host.
+    lab.trust(&[(&home, "host_key")]);
+    let unknown = lab.run(&roaming).unwrap_err();
+    assert!(unknown.contains("no enrolled known_hosts key"), "{unknown}");
+
+    lab.trust(&[(&home, "host_key"), (&office, "host_key")]);
+    let pins = vec![lab.pin("host_key")];
+    assert_eq!(lab.run(&roaming).unwrap(), "routed");
+    assert_eq!(lab.run_russh(&roaming, pins).unwrap(), "routed");
+    let report = alias_report(&lab, &roaming);
+    assert_eq!((&report["accepted"], &report["host"]), (&true.into(), &"localhost".into()));
+
+    // A saved password is for the address it was saved with.
+    assert_asks(&lab, &with_password(aliased(&lab, "roaming")));
+
+    // Another machine: its key is trusted, but not for the saved address.
+    lab.trust(&[(&home, "other_key"), (&office, "host_key")]);
+    assert_asks(&lab, &roaming);
+    lab.trust(&[(&office, "host_key")]);
+    assert_asks(&lab, &roaming);
+
+    // One of the office's keys is the saved machine's, and the machine that
+    // answers holds the other.
+    lab.trust(&[
+        (&home, "other_key"),
+        (&office, "other_key"),
+        (&office, "host_key"),
+    ]);
+    let logins = lab.logins();
+    let rejected = lab.run(&roaming).unwrap_err();
+    assert!(rejected.starts_with("ssh host key rejected"), "{rejected}");
+    let endpoint = SshEndpoint {
+        host: roaming.host.clone(),
+        port: lab.port,
+    };
+    let saved = saved_host(&endpoint, &roaming.user, None);
+    let pins = lab.local().host_fingerprints(saved, Some("roaming")).unwrap();
+    assert_eq!(pins, [lab.pin("other_key")]);
+    assert_eq!(lab.logins(), logins);
+}
+
+/// With a `HostKeyAlias` the saved address has no key of its own. Its machine
+/// is known by the key that was trusted while the alias led there, and not by
+/// the name, which the configuration can give to any machine.
+#[test]
+fn a_host_key_alias_alone_does_not_make_another_address_the_same_machine() {
+    let lab = Lab::start();
+    let place = |host: &str, trust: &str| {
+        lab.configure(&format!(
+            "Host named\n HostName {host}\n Port {}\n User {}\n HostKeyAlias {trust}",
+            lab.port,
+            current_username()
+        ));
+    };
+    let named = aliased(&lab, "named");
+    lab.trust(&[("box", "host_key"), ("new-box", "host_rsa")]);
+
+    // Never seen where it was saved.
+    place("localhost", "box");
+    assert_asks(&lab, &named);
+
+    place("127.0.0.1", "box");
+    assert_eq!(lab.run(&named).unwrap(), "routed");
+    place("localhost", "box");
+    assert_eq!(lab.run(&named).unwrap(), "routed");
+
+    // The name and the address both moved to another machine.
+    place("localhost", "new-box");
+    assert_asks(&lab, &named);
+}
+
+/// Saving the Host again accepts where the alias leads now.
+#[test]
+fn an_alias_that_leads_elsewhere_is_dialled_once_the_host_is_saved_again() {
     let lab = Lab::start();
     lab.trust(&[("db-trust", "host_key")]);
-    let local = lab.local();
-    let saved = |opts: &SshOptions| (opts.host.clone(), opts.port.unwrap(), opts.user.clone());
-    let leads_to = |alias: &str, saved_host: Option<&str>| {
-        let route = local.alias_route(alias, saved_host).unwrap();
-        let route = serde_json::to_value(route).unwrap();
-        (
-            route["host"].as_str().unwrap().to_string(),
-            u16::try_from(route["port"].as_u64().unwrap()).unwrap(),
-            route["user"].as_str().unwrap().to_string(),
-        )
-    };
     let alias = aliased(&lab, "db.lab");
     // A wildcard block names it, which Dure's own scan cannot read.
-    assert_eq!(leads_to("db.lab", None), saved(&alias));
-    assert_eq!(lab.run(&alias).unwrap(), "routed");
-    let logins = lab.logins();
+    let report = alias_report(&lab, &alias);
+    assert_eq!(report["host"], alias.host);
+    assert_eq!(report["port"], lab.port);
+    assert_eq!(report["user"], alias.user);
+    assert_eq!(report["accepted"], true);
 
     // Nothing but a `Match` block changes.
     lab.configure("Match originalhost db.lab\n HostName localhost\nMatch all");
-    let pins = vec![lab.pin("host_key")];
-    assert_eq!(lab.run(&alias).unwrap(), "routed");
-    assert_eq!(lab.run_russh(&alias, pins.clone()).unwrap(), "routed");
-    // The jump host and the endpoint, for each of the two.
-    assert_eq!(lab.logins(), logins + 4);
-
-    let with_password = |opts: &SshOptions| SshOptions {
-        auth: Some("password".into()),
-        password: Some("saved-secret".into()),
-        ..lab.options(&opts.host, opts.port.unwrap(), &opts.user, Some("db.lab"))
-    };
-    let moved = lab.run(&with_password(&alias)).unwrap_err();
-    assert!(
-        moved.contains("now leads to")
-            && moved.contains("at localhost, port")
-            && moved.contains("Edit the Host to check the new address and save it"),
-        "{moved}"
-    );
-    let endpoint = SshEndpoint {
-        host: alias.host.clone(),
-        port: lab.port,
-    };
-    let pinning = saved_host(&endpoint, &alias.user, Some("password"));
-    let unpinned = local.host_fingerprints(pinning, Some("db.lab")).unwrap_err();
-    assert_eq!(unpinned, moved);
-    assert_eq!(lab.logins(), logins + 4);
-
-    let (host, port, user) = leads_to("db.lab", Some(&alias.host));
-    assert_eq!(host, "localhost");
-    let again = lab.options(&host, port, &user, Some("db.lab"));
+    assert_asks(&lab, &with_password(aliased(&lab, "db.lab")));
+    let report = alias_report(&lab, &with_password(aliased(&lab, "db.lab")));
+    let again = lab.options(report["host"].as_str().unwrap(), lab.port, &alias.user, Some("db.lab"));
     // The server takes no passwords, but it is asked now.
-    let tried = lab.run(&with_password(&again)).unwrap_err();
+    let tried = lab.run(&with_password(again)).unwrap_err();
     assert!(tried.starts_with("password auth: "), "{tried}");
 
-    let route = |alias: &str, saved_host: &str| {
-        serde_json::to_value(local.alias_route(alias, Some(saved_host)).unwrap()).unwrap()
-    };
-    let lost = route("gone.example", "127.0.0.1");
-    assert_eq!(lost["ownName"], true);
+    // Another account is another place, whatever the login.
+    lab.configure("Match originalhost db.lab\n User someone-else\nMatch all");
+    assert_asks(&lab, &alias);
+
+    lab.configure("");
+    let lost = alias_report(&lab, &aliased(&lab, "gone.example"));
     assert_eq!(
         lost["lost"],
         "`ssh -G gone.example` names the host gone.example, and the Host was saved with 127.0.0.1"
     );
-    assert_eq!(route("gone.example", "gone.example")["lost"], serde_json::Value::Null);
-    assert_eq!(route("db.lab", "127.0.0.1")["ownName"], false);
-
     // One that keeps its route but drops its address leads to its own name,
     // which is a change like any other.
     lab.configure("Host private.example\n ProxyJump jump");
-    let private = route("private.example", "127.0.0.1");
+    let private = alias_report(&lab, &aliased(&lab, "private.example"));
     assert_eq!(private["host"], "private.example");
-    assert_eq!((&private["ownName"], &private["lost"]), (&false.into(), &serde_json::Value::Null));
+    assert_eq!((&private["accepted"], &private["lost"]), (&false.into(), &serde_json::Value::Null));
 }

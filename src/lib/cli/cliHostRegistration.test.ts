@@ -10,7 +10,7 @@ const routeCheck = vi.hoisted(() =>
 		): Promise<
 			| {
 					address: { host: string; port: number; user: string };
-					ownName: boolean;
+					accepted: boolean;
 			  }
 			| undefined
 		> => undefined,
@@ -183,7 +183,7 @@ describe("CLI SSH registration through the GUI durable owner", () => {
 	it("registers an alias with the address its connections go to", async () => {
 		// A `Match` block names another account and port than the scan read.
 		const address = { host: "10.0.0.5", port: 2200, user: "ops" };
-		routeCheck.mockResolvedValueOnce({ address, ownName: false });
+		routeCheck.mockResolvedValueOnce({ address, accepted: true });
 		const result = await run.add({ sshConfigAlias: "behind-bastion" });
 		expect(routeCheck).toHaveBeenCalledWith("behind-bastion");
 		expect(result).toMatchObject({
