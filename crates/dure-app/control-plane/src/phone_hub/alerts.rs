@@ -775,6 +775,12 @@ impl AlertOwner {
         state.unwritten = true;
     }
 
+    /// Whether `event_id` was raised here and some phone is still to be sent
+    /// it.
+    pub(crate) fn is_pending(&self, event_id: &str) -> bool {
+        self.state().record.pending.contains_key(event_id)
+    }
+
     /// Whether every phone has dealt with `event_id`.
     pub(crate) fn was_sent(&self, event_id: &str) -> bool {
         self.state().record.sent.iter().any(|sent| sent == event_id)
