@@ -30,6 +30,8 @@ use projection::*;
 struct Projection {
     anchors: BTreeMap<AgentClientMessageIdV1, PromptAnchor>,
     active: Option<TurnContext>,
+    /// The turn someone stopped last.
+    stopped: Option<AgentClientMessageIdV1>,
     pending: BTreeMap<String, Value>,
     /// The session's entries from its newest prompt on, which the next sync
     /// extends with what Pi appended after them. `None` until the attach
@@ -224,58 +226,25 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
         } else if !materialized && self.established.load(Ordering::SeqCst) {
             return Err(protocol_error("Pi lost its persisted conversation"));
         }
-        let mut history = project(&entries, &projection.anchors, !state.busy())?;
+        let newest = if state.busy() {
+            NewestTurn::Running
+        } else if projection
+            .active
+            .as_ref()
+            .is_some_and(|turn| projection.stopped.as_ref() == Some(&turn.client_message_id))
+        {
+            NewestTurn::Stopped
+        } else {
+            NewestTurn::Settled
+        };
+        let mut history = project(&entries, &projection.anchors, newest)?;
         let meets_timeline = self.journal.holds_any(&history.items).await;
         let items = history.take_items(meets_timeline, projection.holds_turns)?;
         projection.holds_turns |= items.iter().any(|item| item.turn_id.is_some());
         self.journal.append_once(items).await?;
-        if !state.busy() {
-            if let Some(active) = projection.active.clone() {
-                if history.completed.contains(&active.client_message_id) {
-                    projection.active = None;
-                } else {
-                    let status = self
-                        .client
-                        .rpc
-                        .request(
-                            "prompt_status",
-                            json!({"clientMessageId":active.client_message_id}),
-                        )
-                        .await
-                        .map_err(store_error)?;
-                    if matches!(
-                        status.get("status").and_then(Value::as_str),
-                        Some("accepted" | "rejected")
-                    ) {
-                        let has_message = history.accepted.contains_key(&active.client_message_id);
-                        if !has_message {
-                            self.journal
-                                .append_once(vec![item(
-                                    &format!("no-message:{}", active.client_message_id),
-                                    Some(&active),
-                                    None,
-                                    AgentTimelineItemBodyV1::ProviderEvidence {
-                                        namespace: "provider.pi".into(),
-                                        kind: "prompt_without_message".into(),
-                                        value: json!(active.client_message_id),
-                                    },
-                                    now_ms()?,
-                                )?])
-                                .await?;
-                            projection.anchors.remove(&active.client_message_id);
-                        }
-                        let end = if has_message || status["status"] == "rejected" {
-                            TurnBoundary::Failed(AgentTurnFailureReasonV1::ProviderError)
-                        } else {
-                            TurnBoundary::Completed
-                        };
-                        self.journal
-                            .append_once(vec![lifecycle(&active, end, now_ms()?)?])
-                            .await?;
-                        projection.active = None;
-                    }
-                }
-            }
+        if newest != NewestTurn::Running {
+            self.settle_active_turn(projection, &history, newest)
+                .await?;
         }
         let mut pending = BTreeMap::new();
         let mut requests = Vec::new();
@@ -299,6 +268,64 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
         retain_newest_turn(&mut entries)?;
         projection.entries = Some(entries);
         Ok(history)
+    }
+
+    /// Releases the active turn once Pi runs it no more. Pi records every
+    /// failed run as an error, so a turn it accepted and settled without any
+    /// end in `history` was stopped, or ended the way Pi meant it to: a tool
+    /// can end its run.
+    async fn settle_active_turn(
+        &self,
+        projection: &mut Projection,
+        history: &ProjectedHistory,
+        newest: NewestTurn,
+    ) -> Result<(), Error> {
+        let Some(active) = projection.active.clone() else {
+            return Ok(());
+        };
+        if history.completed.contains(&active.client_message_id) {
+            projection.active = None;
+            return Ok(());
+        }
+        let status = self
+            .client
+            .rpc
+            .request(
+                "prompt_status",
+                json!({"clientMessageId":active.client_message_id}),
+            )
+            .await
+            .map_err(store_error)?;
+        let end = match status.get("status").and_then(Value::as_str) {
+            Some("rejected") => TurnBoundary::Failed(AgentTurnFailureReasonV1::ProviderError),
+            Some("accepted") if newest == NewestTurn::Stopped => TurnBoundary::Canceled,
+            Some("accepted") => TurnBoundary::Completed,
+            _ => return Ok(()),
+        };
+        if !history.accepted.contains_key(&active.client_message_id) {
+            self.journal
+                .append_once(vec![item(
+                    &format!("no-message:{}", active.client_message_id),
+                    Some(&active),
+                    None,
+                    AgentTimelineItemBodyV1::ProviderEvidence {
+                        namespace: "provider.pi".into(),
+                        kind: "prompt_without_message".into(),
+                        value: json!(active.client_message_id),
+                    },
+                    now_ms()?,
+                )?])
+                .await?;
+            projection.anchors.remove(&active.client_message_id);
+        }
+        // The conversation itself ends a turn whose start Pi refused.
+        if self.journal.runs_turn(&active.client_message_id).await? {
+            self.journal
+                .append_once(vec![lifecycle(&active, end, now_ms()?)?])
+                .await?;
+        }
+        projection.active = None;
+        Ok(())
     }
 
     fn spawn(self: &Arc<Self>, mut incoming: JsonRpcSocketIncoming) -> tokio::task::JoinHandle<()> {
@@ -473,7 +500,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
     ) -> AgentProviderCommandFuture<'a> {
         Box::pin(async move {
             self.exact_binding(binding)?;
-            let projection = self.projection.lock().await;
+            let mut projection = self.projection.lock().await;
             let active = projection
                 .active
                 .as_ref()
@@ -489,11 +516,14 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
             if !self.client.state().await?.busy() {
                 return Err(Error::new("turn_not_active", "Pi has completed this turn"));
             }
-            self.client
+            let receipt = self
+                .client
                 .rpc
                 .request("abort", json!({}))
                 .await
-                .map_err(store_error)
+                .map_err(store_error)?;
+            projection.stopped = Some(request.client_message_id.clone());
+            Ok(receipt)
         })
     }
 }

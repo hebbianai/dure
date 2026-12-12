@@ -39,6 +39,7 @@ const server = http.createServer(async (request, response) => {
   // A refused turn fails, and Pi retries one the model is only too busy for
   // (pi_tests.rs reads how each turn ends in Chat).
   const refused = user.includes("DURE_PI_REFUSED") ? 400
+    : user.includes("DURE_PI_OVERLOADED") ? 503
     : user.includes("DURE_PI_RETRIED") && !observations.some((entry) => entry.refused === 503) ? 503 : undefined;
   observations.push({ model: body.model, effort: body.reasoning_effort, user, toolResult, shell, refused });
   if (refused) {
@@ -49,8 +50,10 @@ const server = http.createServer(async (request, response) => {
   // This turn runs until Chat stops it.
   if (user.includes("DURE_PI_STOPPED")) return;
   if (block && !released.has(block)) await new Promise((resolve) => waiting.set(block, resolve));
-  const tool = question || largeWrite || (block && block !== "0" && !toolResult);
+  const finish = user.includes("DURE_PI_FINISHED") && !toolResult;
+  const tool = question || largeWrite || finish || (block && block !== "0" && !toolResult);
   const call = question ? { id: "pi-question", name: "dure_qa_question", arguments: {} }
+    : finish ? { id: "pi-finish", name: "dure_qa_finish", arguments: {} }
     : largeWrite ? { id: "pi-large-write", name: "write", arguments: { path: "large-write.txt", content: "x".repeat(LARGE_WRITE_BYTES) } }
     : { id: `pi-tool-${block}`, name: "bash", arguments: { command: "printf dure_pi_fixture" } };
   const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] } : { role: "assistant", content: "Pi fixture answer." };
@@ -88,6 +91,7 @@ try {
   assert.equal(observations.filter((entry) => entry.toolResult && entry.user.includes("DURE_PI_LARGE_WRITE")).length, 1, "Pi must write the oversized file exactly once");
   assert.deepEqual(observations.filter((entry) => entry.user.includes("DURE_PI_SHELL_CONTEXT")).map((entry) => entry.shell), [["DURE_PI_SHELL_OUTPUT"]], "Chat's prompt after the Terminal's shell commands must reach a model that has the ! output and not the !! output");
   assert.deepEqual(observations.filter((entry) => entry.user.includes("DURE_PI_RETRIED")).map((entry) => entry.refused), [503, undefined], "Pi retries the overloaded request once by itself");
+  assert.equal(observations.filter((entry) => entry.user.includes("DURE_PI_FINISHED")).length, 1, "the tool ends its turn without another answer");
   const evidence = process.env.DURE_QA_PI_EVIDENCE ?? `/tmp/dure-pi-conformance-${process.pid}.json`;
   fs.writeFileSync(evidence, JSON.stringify({ version: "0.85.1", observations }, null, 2), { mode: 0o600 });
   console.log(`Pi 0.85.1 conformance passed; evidence: ${evidence}`);

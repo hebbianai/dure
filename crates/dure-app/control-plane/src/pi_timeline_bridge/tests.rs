@@ -8,6 +8,7 @@ use tokio_tungstenite::{accept_async, tungstenite::Message};
 use super::*;
 use crate::timeline_bridge_test_support::{
     ConversationService, conversation_fixture, newest_page, told_failure, turn_boundaries,
+    turn_ends,
 };
 
 const SESSION: &str = "f4be7e67-9d77-492b-9f6e-a0bc4bf968a1";
@@ -19,6 +20,10 @@ struct FakeSession {
     entries: Vec<Value>,
     /// Whether an agent run is still going, as Pi's `isStreaming` says.
     running: bool,
+    /// Whether Pi refuses the next prompt, as without a key for its model.
+    refuses: bool,
+    /// Each prompt's status, by its client message ID.
+    prompts: BTreeMap<String, &'static str>,
 }
 
 impl FakeSession {
@@ -41,6 +46,57 @@ impl FakeSession {
     fn answer(&mut self, reason: &str) {
         self.record(json!({"role": "assistant", "content": [], "stopReason": reason}));
     }
+
+    /// A tool call and its result.
+    fn use_tool(&mut self) {
+        self.record(json!({
+            "role": "assistant", "stopReason": "toolUse",
+            "content": [{"type": "toolCall", "id": "call", "name": "finish", "arguments": {}}],
+        }));
+        self.record(json!({
+            "role": "toolResult", "toolCallId": "call", "toolName": "finish",
+            "content": [{"type": "text", "text": "Done"}], "isError": false,
+        }));
+    }
+
+    fn handle(&mut self, transcript: &Path, request: &Value) -> Result<Value, &'static str> {
+        let params = &request["params"];
+        Ok(match request["method"].as_str().unwrap() {
+            "get_state" => json!({
+                "sessionId": SESSION, "sessionFile": transcript, "isStreaming": self.running,
+                "isCompacting": false, "pendingMessageCount": 0, "pendingPrompt": false, "pendingUi": [],
+                "thinkingLevel": "off", "model": {"provider": "fixture", "id": "model"},
+            }),
+            "get_entries" => {
+                let start = params["since"].as_str().map_or(0, |since| {
+                    let newest = |entry: &Value| entry["id"] == since;
+                    1 + self.entries.iter().position(newest).unwrap()
+                });
+                json!({
+                    "entries": self.entries[start..],
+                    "leafId": self.entries.last().map(|entry| &entry["id"]),
+                })
+            }
+            "prompt" => {
+                let id = params["clientMessageId"].as_str().unwrap().to_owned();
+                if self.refuses {
+                    self.prompts.insert(id, "rejected");
+                    return Err("No API key found for fixture.");
+                }
+                self.prompts.insert(id, "accepted");
+                self.prompt();
+                json!({})
+            }
+            "prompt_status" => {
+                json!({"status": self.prompts[params["clientMessageId"].as_str().unwrap()]})
+            }
+            "abort" => {
+                self.running = false;
+                json!({})
+            }
+            method => panic!("unexpected Pi request {method}"),
+        })
+    }
 }
 
 struct FakePi {
@@ -58,8 +114,13 @@ impl FakePi {
                 let mut socket = accept_async(stream).await.unwrap();
                 while let Some(Ok(Message::Text(source))) = socket.next().await {
                     let request: Value = serde_json::from_str(&source).unwrap();
-                    let result = answer(&session.lock().unwrap(), &transcript, &request);
-                    let reply = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
+                    let mut reply = json!({"jsonrpc": "2.0", "id": request["id"]});
+                    match session.lock().unwrap().handle(&transcript, &request) {
+                        Ok(result) => reply["result"] = result,
+                        Err(message) => {
+                            reply["error"] = json!({"code": -32000, "message": message});
+                        }
+                    }
                     socket
                         .send(Message::Text(reply.to_string().into()))
                         .await
@@ -78,31 +139,6 @@ impl FakePi {
 impl Drop for FakePi {
     fn drop(&mut self) {
         self.server.abort();
-    }
-}
-
-fn answer(session: &FakeSession, transcript: &Path, request: &Value) -> Value {
-    match request["method"].as_str().unwrap() {
-        "get_state" => json!({
-            "sessionId": SESSION, "sessionFile": transcript, "isStreaming": session.running,
-            "isCompacting": false, "pendingMessageCount": 0, "pendingPrompt": false, "pendingUi": [],
-            "thinkingLevel": "off", "model": {"provider": "fixture", "id": "model"},
-        }),
-        "get_entries" => {
-            let since = request["params"]["since"].as_str();
-            let start = since.map_or(0, |since| {
-                1 + session
-                    .entries
-                    .iter()
-                    .position(|entry| entry["id"] == since)
-                    .unwrap()
-            });
-            json!({
-                "entries": session.entries[start..],
-                "leafId": session.entries.last().map(|entry| &entry["id"]),
-            })
-        }
-        method => panic!("unexpected Pi request {method}"),
     }
 }
 
@@ -144,6 +180,47 @@ async fn sync(bridge: &PiTimelineBridge<crate::SqliteDomainStore>) {
         .sync(&mut *bridge.projection.lock().await)
         .await
         .unwrap();
+}
+
+/// Sends a prompt from Chat, whose turn is `number`.
+async fn send(
+    service: &ConversationService,
+    binding: &AgentInteractionBindingV1,
+    bridge: &PiTimelineBridge<crate::SqliteDomainStore>,
+    number: usize,
+) -> Result<(), String> {
+    let intent = AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: AgentTurnIdV1::new(format!("turn-{number}")).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(format!("client-{number}")).unwrap(),
+        input: "Prompt".into(),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    service
+        .start_turn(bridge, &intent)
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// Stops the turn [`send`] started as `number`.
+async fn stop(
+    binding: &AgentInteractionBindingV1,
+    bridge: &PiTimelineBridge<crate::SqliteDomainStore>,
+    number: usize,
+) {
+    let request = AgentInterruptTurnRequestV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: AgentTurnIdV1::new(format!("turn-{number}")).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(format!("client-{number}")).unwrap(),
+        interrupt_request_id: format!("stop-{number}"),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    bridge.interrupt_turn(binding, &request).await.unwrap();
 }
 
 /// A failed turn tells the person: the conversation's outcome is an error
@@ -259,5 +336,126 @@ async fn history_keeps_how_each_turn_ended() {
             "TurnCompleted",
             "TurnStarted"
         ]
+    );
+}
+
+/// Pi cancels its wait to retry when the turn is stopped, and records nothing
+/// after the error it waited on. The turn is the person's stop, not a failure.
+/// The next failure is one again.
+#[tokio::test]
+async fn a_turn_stopped_while_pi_waits_to_retry_is_canceled() {
+    let (_temporary, service, binding, pi, bridge) = attached().await;
+    send(&service, &binding, &bridge, 1).await.unwrap();
+    pi.session().answer("error");
+    sync(&bridge).await;
+    stop(&binding, &bridge, 1).await;
+
+    sync(&bridge).await;
+
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(turn_ends(&page), ["TurnCanceled"]);
+    assert!(told_failure(&page).is_none());
+    assert!(page.active_turn.is_none());
+
+    send(&service, &binding, &bridge, 2).await.unwrap();
+    pi.session().answer("error");
+    pi.session().running = false;
+    sync(&bridge).await;
+
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(
+        turn_ends(&page),
+        ["TurnCanceled", "TurnFailed provider_error"]
+    );
+    assert!(told_failure(&page).is_some());
+}
+
+/// A Pi tool can end its turn, so the turn's last message is the tool's
+/// result. Pi recorded no error, so the turn did not fail.
+#[tokio::test]
+async fn a_turn_a_tool_ends_is_completed() {
+    let (_temporary, service, binding, pi, bridge) = attached().await;
+    send(&service, &binding, &bridge, 1).await.unwrap();
+    pi.session().use_tool();
+    sync(&bridge).await;
+    assert!(
+        newest_page(&service, &binding).await.active_turn.is_some(),
+        "Pi still runs the turn"
+    );
+    pi.session().running = false;
+
+    sync(&bridge).await;
+
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(turn_ends(&page), ["TurnCompleted"]);
+    assert!(told_failure(&page).is_none());
+}
+
+/// The conversation ends a turn whose prompt Pi refused, and the bridge adds
+/// no second failure: each one would tell a parent again.
+#[tokio::test]
+async fn a_refused_prompt_fails_its_turn_once() {
+    let (_temporary, service, binding, pi, bridge) = attached().await;
+    pi.session().refuses = true;
+    let refusal = send(&service, &binding, &bridge, 1).await.unwrap_err();
+    assert!(refusal.contains("No API key"), "{refusal}");
+    let page = newest_page(&service, &binding).await;
+    let told = told_failure(&page).unwrap().item.item_id.clone();
+
+    sync(&bridge).await;
+
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(turn_ends(&page), ["TurnFailed provider_error"]);
+    assert_eq!(told_failure(&page).unwrap().item.item_id, told);
+
+    pi.session().refuses = false;
+    send(&service, &binding, &bridge, 2).await.unwrap();
+    pi.session().answer("stop");
+    pi.session().running = false;
+    sync(&bridge).await;
+    assert_eq!(
+        turn_ends(&newest_page(&service, &binding).await),
+        ["TurnFailed provider_error", "TurnCompleted"]
+    );
+}
+
+/// A timeline written before a stopped turn was told apart from a failed one
+/// holds its end as a failure without a reason. Reading the turn again adds
+/// no second end.
+#[tokio::test]
+async fn a_stopped_turn_an_earlier_version_recorded_does_not_end_twice() {
+    let (_temporary, service, binding, pi, bridge) = attached().await;
+    pi.session().prompt();
+    pi.session().answer("aborted");
+    pi.session().running = false;
+    let context = TurnContext {
+        turn_id: AgentTurnIdV1::new("pi-turn-entry-0").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("pi-user-entry-0").unwrap(),
+    };
+    let held = ["TurnStarted", "TurnFailed"].map(|name| {
+        let state = if name == "TurnStarted" {
+            AgentTimelineLifecycleStateV1::TurnStarted
+        } else {
+            AgentTimelineLifecycleStateV1::TurnFailed
+        };
+        item(
+            &format!("turn:pi-turn-entry-0:{name}"),
+            Some(&context),
+            None,
+            AgentTimelineItemBodyV1::Lifecycle {
+                state,
+                detail: None,
+            },
+            1,
+        )
+        .unwrap()
+    });
+    bridge.journal.append_once(held.into()).await.unwrap();
+
+    sync(&bridge).await;
+
+    assert_eq!(
+        turn_boundaries(&newest_page(&service, &binding).await),
+        ["TurnStarted", "TurnFailed"]
     );
 }

@@ -25,6 +25,31 @@ pub(super) fn open_request(
     }
 }
 
+/// Selects Chat on `provider` with `settings` for the fixture's Agent.
+pub(super) async fn select_chat(
+    store: &SqliteDomainStore,
+    provider: ManagedProviderKind,
+    agent_id: &AgentIdV1,
+    settings: &ProviderTurnSettings,
+) {
+    store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+            provider_id: ProviderIdV1::new(provider.id()).unwrap(),
+            interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: settings.permission_mode.clone(),
+            model: settings.model.clone(),
+            effort: settings.effort.clone(),
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 4,
+        })
+        .await
+        .unwrap();
+}
+
 pub(super) fn turn_intent(
     binding: &AgentInteractionBindingV1,
     key: &str,
@@ -113,19 +138,20 @@ async fn wait_for_boundary(
 }
 
 /// Sends `prompt` in Chat, whose turn the provider fails, retries or never
-/// answers by itself, and returns the timeline once the turn ended. A turn to
-/// `stop` is interrupted as soon as the provider runs it.
+/// answers by itself, and returns the timeline once the turn ended. With
+/// `stop_after`, the turn is stopped once the provider has run it that long.
 pub(super) async fn end_turn(
     manager: &Manager,
     service: &AgentConversationService<SqliteDomainStore>,
     binding: &AgentInteractionBindingV1,
     prompt: &str,
-    stop: bool,
+    stop_after: Option<Duration>,
 ) -> AgentTimelinePageV1 {
     let bridge = bridge(manager, binding).await;
     let intent = turn_intent(binding, prompt, prompt);
     service.start_turn(bridge.as_ref(), &intent).await.unwrap();
-    if stop {
+    if let Some(after) = stop_after {
+        tokio::time::sleep(after).await;
         let request = AgentInterruptTurnRequestV1 {
             schema_version: 1,
             interaction_session_id: binding.interaction_session_id.clone(),

@@ -107,7 +107,7 @@ fn live_pi_opens_a_long_terminal_conversation_in_chat() {
             assert!(bytes > 64 * 1024 * 1024, "the Terminal history is {bytes} bytes");
             let agent = AgentIdV1::new("agent-pi-scale-0").unwrap();
             let chat = settings("fixture/model-a", "low");
-            select_chat(&store, &agent, &chat).await;
+            select_chat(&store, ManagedProviderKind::Pi, &agent, &chat).await;
 
             let opening = std::time::Instant::now();
             let binding = manager
@@ -260,7 +260,7 @@ fn live_pi_opens_a_terminal_conversation_with_shell_commands_in_chat() {
             .await;
             let agent = AgentIdV1::new("agent-pi-scale-0").unwrap();
             let chat = settings("fixture/model-a", "low");
-            select_chat(&store, &agent, &chat).await;
+            select_chat(&store, ManagedProviderKind::Pi, &agent, &chat).await;
 
             let binding = manager
                 .open_runtime(open_request(&agent, Some(session.into()), &chat))
@@ -308,9 +308,9 @@ fn live_pi_opens_a_terminal_conversation_with_shell_commands_in_chat() {
 }
 
 /// The ways a Pi turn ends, as the fixture model makes it: refused, refused
-/// once and then answered when Pi retries by itself, and stopped while the
-/// model holds its answer. Only the turn Pi gave up on is a failure the
-/// person is told of.
+/// once and then answered when Pi retries by itself, stopped while the model
+/// holds its answer and while Pi waits to retry, and ended by a tool. Only the
+/// turn Pi gave up on is a failure the person is told of.
 #[test]
 #[ignore = "requires isolated actual Pi, deterministic model backend and Hmux fixture"]
 fn live_pi_tells_only_a_turn_it_gave_up_on_as_a_failure() {
@@ -330,17 +330,20 @@ fn live_pi_tells_only_a_turn_it_gave_up_on_as_a_failure() {
             .await;
             let agent = AgentIdV1::new("agent-pi-scale-0").unwrap();
             let chat = settings("fixture/model-a", "low");
-            select_chat(&store, &agent, &chat).await;
+            select_chat(&store, ManagedProviderKind::Pi, &agent, &chat).await;
             let binding = manager
                 .open_runtime(open_request(&agent, None, &chat))
                 .await
                 .unwrap();
-            for (prompt, stop, end, told) in [
-                ("DURE_PI_REFUSED", false, "TurnFailed provider_error", true),
-                ("DURE_PI_RETRIED", false, "TurnCompleted", false),
-                ("DURE_PI_STOPPED", true, "TurnCanceled", false),
+            let (soon, retrying) = (Some(Duration::ZERO), Some(Duration::from_secs(1)));
+            for (prompt, stop_after, end, told) in [
+                ("DURE_PI_REFUSED", None, "TurnFailed provider_error", true),
+                ("DURE_PI_RETRIED", None, "TurnCompleted", false),
+                ("DURE_PI_STOPPED", soon, "TurnCanceled", false),
+                ("DURE_PI_OVERLOADED", retrying, "TurnCanceled", false),
+                ("DURE_PI_FINISHED", None, "TurnCompleted", false),
             ] {
-                let page = end_turn(&manager, &service, &binding, prompt, stop).await;
+                let page = end_turn(&manager, &service, &binding, prompt, stop_after).await;
                 assert_eq!(
                     turn_ends(&page).last().map(String::as_str),
                     Some(end),
@@ -350,29 +353,9 @@ fn live_pi_tells_only_a_turn_it_gave_up_on_as_a_failure() {
             }
             let ends = turn_ends(&page(&service, &binding).await);
             println!("Pi turns ended: {ends:?}");
-            assert_eq!(ends.len(), 3, "each turn ends once");
+            assert_eq!(ends.len(), 5, "each turn ends once");
             manager.stop_binding(&binding, false).await.unwrap();
         });
-}
-
-/// Selects Chat for the fixture's Agent with `chat`'s settings.
-async fn select_chat(store: &SqliteDomainStore, agent: &AgentIdV1, chat: &ProviderTurnSettings) {
-    store
-        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
-            schema_version: 1,
-            agent_id: agent.clone(),
-            provider_id: ProviderIdV1::new("pi").unwrap(),
-            interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-            execution_profile: AgentExecutionProfileV1::ProviderDefault,
-            permission_mode: chat.permission_mode.clone(),
-            model: chat.model.clone(),
-            effort: chat.effort.clone(),
-            revision: 1,
-            selected_by_operation_id: None,
-            updated_at_ms: 4,
-        })
-        .await
-        .unwrap();
 }
 
 /// Runs each command in `session` as the person's `!` input, or `!!` input
@@ -606,22 +589,7 @@ async fn exercise(
             .await
             .unwrap()
     } else {
-        store
-            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
-                schema_version: 1,
-                agent_id: agent.clone(),
-                provider_id: ProviderIdV1::new("pi").unwrap(),
-                interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-                execution_profile: AgentExecutionProfileV1::ProviderDefault,
-                permission_mode: initial.permission_mode.clone(),
-                model: initial.model.clone(),
-                effort: initial.effort.clone(),
-                revision: 1,
-                selected_by_operation_id: None,
-                updated_at_ms: 4,
-            })
-            .await
-            .unwrap();
+        select_chat(&store, ManagedProviderKind::Pi, &agent, &initial).await;
         manager
             .open_runtime(open_request(&agent, None, &initial))
             .await

@@ -69,6 +69,15 @@ fn live_opencode_keeps_the_exact_conversation_across_settings_and_reconnect() {
     assert_eq!(descriptor.session_id, observed.session_id);
 }
 
+/// The fixture model at low effort, with approvals asked for.
+fn fixture_settings() -> ProviderTurnSettings {
+    ProviderTurnSettings::new(
+        ProviderPermissionModeV1::Default,
+        Some(AgentSpawnModelSelectionV1::parse("fixture/fixture-model").unwrap()),
+        Some(AgentSpawnEffortSelectionV1::parse("low").unwrap()),
+    )
+}
+
 async fn exercise(
     root: &Path,
     reconnect: bool,
@@ -81,11 +90,7 @@ async fn exercise(
     )
     .await;
     let agent_id = AgentIdV1::new("agent-opencode-scale-0").unwrap();
-    let mut settings = ProviderTurnSettings::new(
-        ProviderPermissionModeV1::Default,
-        Some(AgentSpawnModelSelectionV1::parse("fixture/fixture-model").unwrap()),
-        Some(AgentSpawnEffortSelectionV1::parse("low").unwrap()),
-    );
+    let mut settings = fixture_settings();
     let mut binding = if reconnect {
         let selected = store
             .agent_runtime_selection(&agent_id)
@@ -98,22 +103,7 @@ async fn exercise(
             .await
             .unwrap()
     } else {
-        store
-            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
-                schema_version: 1,
-                agent_id: agent_id.clone(),
-                provider_id: ProviderIdV1::new("opencode").unwrap(),
-                interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-                execution_profile: AgentExecutionProfileV1::ProviderDefault,
-                permission_mode: settings.permission_mode.clone(),
-                model: settings.model.clone(),
-                effort: settings.effort.clone(),
-                revision: 1,
-                selected_by_operation_id: None,
-                updated_at_ms: 4,
-            })
-            .await
-            .unwrap();
+        select_chat(&store, ManagedProviderKind::OpenCode, &agent_id, &settings).await;
         manager
             .open_runtime(open_request(&agent_id, None, &settings))
             .await
@@ -336,7 +326,8 @@ fn live_opencode_opens_a_long_terminal_conversation_in_chat() {
         let session = SessionId::parse("ses_dure_terminal_history").unwrap();
         record_terminal_conversation(&root.join("workspace-0"), &session, 200).await;
         let agent_id = AgentIdV1::new("agent-opencode-scale-0").unwrap();
-        let settings = select_chat(&store, &agent_id).await;
+        let settings = fixture_settings();
+        select_chat(&store, ManagedProviderKind::OpenCode, &agent_id, &settings).await;
 
         let binding = manager
             .open_runtime(open_request(
@@ -452,22 +443,28 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
         )
         .await;
         let agent = AgentIdV1::new("agent-opencode-scale-0").unwrap();
-        let chat = select_chat(&store, &agent).await;
+        let chat = fixture_settings();
+        select_chat(&store, ManagedProviderKind::OpenCode, &agent, &chat).await;
         let binding = manager
             .open_runtime(open_request(&agent, None, &chat))
             .await
             .unwrap();
-        for (prompt, stop, end, told) in [
+        for (prompt, stop_after, end, told) in [
             (
                 "DURE_QA_REFUSED",
-                false,
+                None,
                 "TurnFailed authentication_failed",
                 true,
             ),
-            ("DURE_QA_RETRIED", false, "TurnCompleted", false),
-            ("DURE_QA_STOPPED", true, "TurnCanceled", false),
+            ("DURE_QA_RETRIED", None, "TurnCompleted", false),
+            (
+                "DURE_QA_STOPPED",
+                Some(Duration::ZERO),
+                "TurnCanceled",
+                false,
+            ),
         ] {
-            let page = end_turn(&manager, &service, &binding, prompt, stop).await;
+            let page = end_turn(&manager, &service, &binding, prompt, stop_after).await;
             assert_eq!(
                 turn_ends(&page).last().map(String::as_str),
                 Some(end),
@@ -479,7 +476,7 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
         println!("OpenCode turns ended: {ends:?}");
         assert_eq!(ends.len(), 3, "each turn ends once");
 
-        let page = end_turn(&manager, &service, &binding, "DURE_QA_OVERFLOW", false).await;
+        let page = end_turn(&manager, &service, &binding, "DURE_QA_OVERFLOW", None).await;
         assert!(told_failure(&page).is_none(), "OpenCode goes on by itself");
         // The compaction and the turn that continues after it.
         timeout(Duration::from_secs(20), async {
@@ -488,14 +485,7 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
                 assert!(told_failure(&page).is_none(), "OpenCode goes on by itself");
                 let ends = turn_ends(&page);
                 if ends.len() == 6 {
-                    break assert_eq!(
-                        ends[3..],
-                        [
-                            "TurnFailed context_window_exceeded",
-                            "TurnCompleted",
-                            "TurnCompleted"
-                        ]
-                    );
+                    break assert_eq!(ends[3..], ["TurnCompleted"; 3]);
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -504,32 +494,6 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
         .expect("OpenCode compacts the conversation and goes on");
         manager.stop_binding(&binding, false).await.unwrap();
     });
-}
-
-/// Selects Chat on the fixture model for the fixture's Agent.
-async fn select_chat(store: &SqliteDomainStore, agent_id: &AgentIdV1) -> ProviderTurnSettings {
-    let settings = ProviderTurnSettings::new(
-        ProviderPermissionModeV1::Default,
-        Some(AgentSpawnModelSelectionV1::parse("fixture/fixture-model").unwrap()),
-        Some(AgentSpawnEffortSelectionV1::parse("low").unwrap()),
-    );
-    store
-        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
-            schema_version: 1,
-            agent_id: agent_id.clone(),
-            provider_id: ProviderIdV1::new("opencode").unwrap(),
-            interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-            execution_profile: AgentExecutionProfileV1::ProviderDefault,
-            permission_mode: settings.permission_mode.clone(),
-            model: settings.model.clone(),
-            effort: settings.effort.clone(),
-            revision: 1,
-            selected_by_operation_id: None,
-            updated_at_ms: 4,
-        })
-        .await
-        .unwrap();
-    settings
 }
 
 /// A Terminal Agent's OpenCode conversation in which the model read a large
@@ -569,7 +533,8 @@ fn live_opencode_reads_a_large_file_in_the_terminal_and_in_chat() {
         .await;
         server.kill().await.unwrap();
         let agent_id = AgentIdV1::new("agent-opencode-scale-0").unwrap();
-        let settings = select_chat(&store, &agent_id).await;
+        let settings = fixture_settings();
+        select_chat(&store, ManagedProviderKind::OpenCode, &agent_id, &settings).await;
         let reads = |page: &AgentTimelinePageV1| {
             page.rows
                 .iter()

@@ -33,11 +33,6 @@ struct Projection {
     turns: BTreeMap<String, TurnContext>,
     pending: BTreeMap<String, (PendingKind, Value)>,
     accepted_turn: Option<String>,
-    /// The end of a turn whose request outgrew the model's context. OpenCode
-    /// compacts the conversation and goes on in turns of its own, so the end
-    /// is recorded with the next turn's start: until then OpenCode still works,
-    /// and no reader is told of a failure it recovers from.
-    outgrown_turn_end: Option<AgentTimelineItemDraftV1>,
     /// When the oldest message of the history window the attach read was
     /// created.
     history_starts_at_ms: Option<i64>,
@@ -180,7 +175,7 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
             projection.observe_completion(Some(completed_user));
         }
         projection.history_starts_at_ms = window.starts_at_ms;
-        self.journal.append_once(window.items).await?;
+        self.append(&mut projection, window.items).await?;
         self.journal.settle_history().await?;
         self.sync_pending(&mut projection).await?;
         self.journal
@@ -226,16 +221,60 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
         if projection.precedes_history(message) {
             return Ok(());
         }
-        let (mut items, completed_user) = message_items(message, &mut projection.turns)?;
-        let next_turn = |end: &mut AgentTimelineItemDraftV1| {
-            items.iter().any(|item| item.turn_id != end.turn_id)
-        };
-        if let Some(end) = projection.outgrown_turn_end.take_if(next_turn) {
-            items.insert(0, end);
-        }
-        self.journal.append_once(items).await?;
+        let (items, completed_user) = message_items(message, &mut projection.turns)?;
         projection.observe_completion(completed_user.as_ref());
-        Ok(())
+        self.append(projection, items).await
+    }
+
+    /// Adds `items` to the timeline. OpenCode runs one turn at a time, so one
+    /// it started after the accepted turn ends that turn, if nothing else has:
+    /// when a request outgrows the model's context, OpenCode compacts the
+    /// conversation and goes on with the prompt in turns of its own.
+    async fn append(
+        &self,
+        projection: &mut Projection,
+        mut items: Vec<AgentTimelineItemDraftV1>,
+    ) -> Result<(), CommandError> {
+        if let Some((user, context)) = projection
+            .accepted_turn
+            .as_ref()
+            .and_then(|user| projection.turns.get_key_value(user))
+            && let Some(next) = self.started_after(context, &items).await
+        {
+            let place = items
+                .iter()
+                .rposition(|item| item.turn_id.as_ref() == Some(&context.turn_id))
+                .map_or(0, |last| last + 1);
+            items.insert(
+                place,
+                lifecycle(user, context, None, TurnBoundary::Completed, next)?,
+            );
+            projection.accepted_turn = None;
+        }
+        self.journal.append_once(items).await
+    }
+
+    /// When the first of `items` that starts another turn than `context`'s,
+    /// and one the timeline does not hold yet, says that turn started.
+    async fn started_after(
+        &self,
+        context: &TurnContext,
+        items: &[AgentTimelineItemDraftV1],
+    ) -> Option<i64> {
+        for item in items {
+            if matches!(
+                item.body,
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnStarted,
+                    ..
+                }
+            ) && item.turn_id.as_ref() != Some(&context.turn_id)
+                && !self.journal.holds_any(std::slice::from_ref(item)).await
+            {
+                return Some(item.created_at_ms);
+            }
+        }
+        None
     }
 
     async fn sync_pending(&self, projection: &mut Projection) -> Result<(), CommandError> {
@@ -317,18 +356,15 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
                 | "question.rejected",
             ) => self.sync_pending(&mut projection).await?,
             Some("session.error") => {
-                if let Some(user) = projection.accepted_turn.take()
+                let end = error_boundary(&properties["error"]);
+                // OpenCode compacts the conversation and goes on. Where it
+                // cannot, the turn's message records the error.
+                if end != TurnBoundary::Failed(AgentTurnFailureReasonV1::ContextWindowExceeded)
+                    && let Some(user) = projection.accepted_turn.take()
                     && let Some(context) = projection.turns.get(&user)
                 {
-                    let boundary = error_boundary(&properties["error"]);
-                    let end = lifecycle(&user, context, None, boundary, now_ms()?)?;
-                    if boundary
-                        == TurnBoundary::Failed(AgentTurnFailureReasonV1::ContextWindowExceeded)
-                    {
-                        projection.outgrown_turn_end = Some(end);
-                    } else {
-                        self.journal.append_once(vec![end]).await?;
-                    }
+                    let end = lifecycle(&user, context, None, end, now_ms()?)?;
+                    self.journal.append_once(vec![end]).await?;
                 }
             }
             _ => {}

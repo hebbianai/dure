@@ -1028,7 +1028,27 @@ fn session_error(error: Value) -> Value {
     json!({"type": "session.error", "properties": {"sessionID": SESSION, "error": error}})
 }
 
-/// A bridge whose conversation holds an answered turn and a running one.
+/// The turn of a prompt Dure sent, and the ID of the user message OpenCode
+/// keeps it under.
+fn dure_turn() -> (String, TurnContext) {
+    let context = TurnContext {
+        turn_id: AgentTurnIdV1::new("turn-dure").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("client-dure").unwrap(),
+    };
+    (user_message_id(&context.client_message_id), context)
+}
+
+/// `turn`'s messages as those of the prompt Dure sent.
+fn sent_by_dure(mut turn: Vec<Value>) -> Vec<Value> {
+    let (user, _) = dure_turn();
+    turn[0]["info"]["id"] = json!(user);
+    turn[0]["parts"][0]["messageID"] = json!(user);
+    turn[1]["info"]["parentID"] = json!(user);
+    turn
+}
+
+/// A bridge whose conversation holds an answered turn and one Dure started,
+/// which OpenCode runs.
 async fn running_turn() -> (
     TempDir,
     Arc<AgentConversationService<crate::SqliteDomainStore>>,
@@ -1040,10 +1060,23 @@ async fn running_turn() -> (
     let server = FakeOpenCode::start(turns(0..1), 100).await;
     let bridge = bridge(&server, &binding, &service).await;
     bridge.hydrate().await.unwrap();
-    server.push(turn_answered(1, String::new())[..1].to_vec());
-    bridge.handle_event(&changed("msg_user0001")).await.unwrap();
-    bridge.projection.lock().await.accepted_turn = Some("msg_user0001".into());
+    let (user, context) = dure_turn();
+    {
+        let mut projection = bridge.projection.lock().await;
+        projection.turns.insert(user.clone(), context);
+        projection.accepted_turn = Some(user.clone());
+    }
+    server.push(sent_by_dure(turn_answered(1, String::new()))[..1].to_vec());
+    bridge.handle_event(&changed(&user)).await.unwrap();
     (temporary, service, binding, server, bridge)
+}
+
+/// The answer to turn `index` that its request outgrew the model's context
+/// on: OpenCode ends the message without an error or a finish.
+fn outgrown(index: usize) -> Vec<Value> {
+    let mut turn = turn_ended_on(index, Value::Null);
+    turn[1]["info"].as_object_mut().unwrap().remove("error");
+    turn
 }
 
 /// A failed turn tells the person, with the reason OpenCode gives: the
@@ -1081,12 +1114,9 @@ async fn a_failed_turn_is_the_conversations_error() {
         assert_eq!(turn_boundaries(&page), ended, "{error}");
         let failed = told_failure(&page).expect("the outcome is the failed turn's error");
         assert_eq!(failed.item.body, page.rows.last().unwrap().item.body);
-        assert_eq!(
-            failed.item.turn_id.as_ref().unwrap().as_str(),
-            "opencode-turn-msg_user0001"
-        );
+        assert_eq!(failed.item.turn_id.as_ref().unwrap().as_str(), "turn-dure");
 
-        server.push(turn_ended_on(1, error)[1..].to_vec());
+        server.push(sent_by_dure(turn_ended_on(1, error))[1..].to_vec());
         bridge
             .handle_event(&changed("msg_answer0001"))
             .await
@@ -1106,7 +1136,7 @@ async fn a_stopped_turn_is_canceled() {
         .handle_event(&session_error(aborted()))
         .await
         .unwrap();
-    server.push(turn_ended_on(1, aborted())[1..].to_vec());
+    server.push(sent_by_dure(turn_ended_on(1, aborted()))[1..].to_vec());
     bridge
         .handle_event(&changed("msg_answer0001"))
         .await
@@ -1126,30 +1156,24 @@ async fn a_stopped_turn_is_canceled() {
     assert!(page.active_turn.is_none());
 }
 
-/// A request over the model's context ends its turn, but OpenCode compacts
-/// the conversation and goes on in turns of its own. Nobody is told of a
-/// failure in between, while OpenCode still works.
+/// When a request outgrows the model's context, OpenCode compacts the
+/// conversation and goes on in turns of its own. The turn ends as they start,
+/// and nobody is told of a failure OpenCode recovers from.
 #[tokio::test]
-async fn a_turn_that_outgrew_the_context_tells_no_failure_while_opencode_goes_on() {
+async fn a_turn_that_outgrew_the_context_ends_as_opencode_goes_on() {
     let (_temporary, service, binding, server, bridge) = running_turn().await;
 
     bridge
         .handle_event(&session_error(context_overflow()))
         .await
         .unwrap();
-    // The overflowed answer itself records no error.
-    let mut overflowed = turn_answered(1, String::new())[1..].to_vec();
-    overflowed[0]["parts"] = json!([]);
-    overflowed[0]["info"]
-        .as_object_mut()
-        .unwrap()
-        .remove("finish");
-    server.push(overflowed);
+    server.push(sent_by_dure(outgrown(1))[1..].to_vec());
     bridge
         .handle_event(&changed("msg_answer0001"))
         .await
         .unwrap();
     let page = newest_page(&service, &binding).await;
+    assert_eq!(turn_boundaries(&page)[2..], ["TurnStarted"]);
     assert!(told_failure(&page).is_none());
     assert!(page.active_turn.is_some(), "OpenCode still works");
 
@@ -1159,14 +1183,11 @@ async fn a_turn_that_outgrew_the_context_tells_no_failure_while_opencode_goes_on
     let page = newest_page(&service, &binding).await;
     assert_eq!(
         turn_boundaries(&page)[2..],
-        [
-            "TurnStarted",
-            "TurnFailed context_window_exceeded",
-            "TurnStarted"
-        ]
+        ["TurnStarted", "TurnCompleted", "TurnStarted"]
     );
     assert!(told_failure(&page).is_none());
-    assert!(page.active_turn.is_some());
+    assert!(page.active_turn.is_some(), "OpenCode still works");
+    assert!(bridge.projection.lock().await.accepted_turn.is_none());
 
     server.push(going_on[1..].to_vec());
     bridge
@@ -1175,15 +1196,37 @@ async fn a_turn_that_outgrew_the_context_tells_no_failure_while_opencode_goes_on
         .unwrap();
     let page = newest_page(&service, &binding).await;
     assert_eq!(
-        turn_boundaries(&page).last().map(String::as_str),
-        Some("TurnCompleted")
+        turn_boundaries(&page)[4..],
+        ["TurnStarted", "TurnCompleted"]
     );
-    assert!(told_failure(&page).is_none());
 }
 
-/// Without automatic compaction, or when the conversation is too large to
-/// compact, the overflow is the turn's end: OpenCode records it on the
-/// message.
+/// A backend that was away while OpenCode went on finds the turn it had
+/// accepted over, and takes the next prompt.
+#[tokio::test]
+async fn a_reattach_finds_the_turn_opencode_went_on_from_over() {
+    let (_temporary, service, binding, server, _) = running_turn().await;
+    server.push(sent_by_dure(outgrown(1))[1..].to_vec());
+    server.push(turn_answered(2, "Summary".into()));
+
+    let reattached = bridge(&server, &binding, &service).await;
+    reattached.hydrate().await.unwrap();
+
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(
+        turn_boundaries(&page)[2..],
+        [
+            "TurnStarted",
+            "TurnCompleted",
+            "TurnStarted",
+            "TurnCompleted"
+        ]
+    );
+    assert!(reattached.projection.lock().await.accepted_turn.is_none());
+}
+
+/// Without automatic compaction the overflow is the turn's end: OpenCode
+/// records it on the message. A later turn adds no second end.
 #[tokio::test]
 async fn a_turn_opencode_cannot_compact_for_is_the_conversations_error() {
     let (_temporary, service, binding, server, bridge) = running_turn().await;
@@ -1192,18 +1235,22 @@ async fn a_turn_opencode_cannot_compact_for_is_the_conversations_error() {
         .handle_event(&session_error(context_overflow()))
         .await
         .unwrap();
-    server.push(turn_ended_on(1, context_overflow())[1..].to_vec());
+    server.push(sent_by_dure(turn_ended_on(1, context_overflow()))[1..].to_vec());
     bridge
         .handle_event(&changed("msg_answer0001"))
         .await
         .unwrap();
 
+    let ended = ["TurnStarted", "TurnFailed context_window_exceeded"];
     let page = newest_page(&service, &binding).await;
-    assert_eq!(
-        turn_boundaries(&page)[2..],
-        ["TurnStarted", "TurnFailed context_window_exceeded"]
-    );
+    assert_eq!(turn_boundaries(&page)[2..], ended);
     assert!(told_failure(&page).is_some());
+
+    server.push(turn_answered(2, String::new())[..1].to_vec());
+    bridge.handle_event(&changed("msg_user0002")).await.unwrap();
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(turn_boundaries(&page)[2..4], ended);
+    assert_eq!(turn_boundaries(&page)[4..], ["TurnStarted"]);
 }
 
 /// A Terminal conversation that moved into Chat after a stopped and a failed
@@ -1246,24 +1293,27 @@ async fn history_keeps_how_each_turn_ended() {
 #[tokio::test]
 async fn a_stopped_turn_an_earlier_version_recorded_does_not_end_twice() {
     let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
-    let history = [
-        turn_ended_on(0, aborted()),
-        turn_answered(1, "Answer 1".into()),
-    ]
-    .concat();
-    let server = FakeOpenCode::start(history.clone(), 100).await;
+    let stopped = turn_ended_on(0, aborted());
+    let answered = turn_answered(1, "Answer 1".into());
     let mut turns = BTreeMap::new();
-    let mut held = Vec::new();
-    for message in &history {
+    let mut held = message_items(&stopped[0], &mut turns).unwrap().0;
+    held.push(
+        item(
+            "turn:msg_user0000:TurnFailed",
+            Some(&turns["msg_user0000"]),
+            Some("msg_answer0000"),
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnFailed,
+                detail: None,
+            },
+            created_at(0) + 2,
+        )
+        .unwrap(),
+    );
+    for message in &answered {
         held.extend(message_items(message, &mut turns).unwrap().0);
     }
-    for item in &mut held {
-        if let AgentTimelineItemBodyV1::Lifecycle { state, .. } = &mut item.body
-            && *state == AgentTimelineLifecycleStateV1::TurnCanceled
-        {
-            *state = AgentTimelineLifecycleStateV1::TurnFailed;
-        }
-    }
+    let server = FakeOpenCode::start([stopped, answered].concat(), 100).await;
     bridge(&server, &binding, &service)
         .await
         .journal
