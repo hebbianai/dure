@@ -3,8 +3,8 @@ import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import {
   ciEvidenceGaps,
+  exactCiEvidenceRuns,
   exactSuccessfulCiRuns,
-  exactSuccessfulQueueRuns,
   normalizeFullCommitSha,
   RELEASE_CI_EVIDENCE_JOB_PREFIXES,
   RELEASE_CI_REQUIRED_JOB,
@@ -82,7 +82,7 @@ describe("release exact-base gate", () => {
     expect(exactSuccessfulCiRuns(BASE, [pullRequest, ...evidence])).toEqual(evidence);
   });
 
-  test("keeps the runs of main's merge queue apart: each checked only its own change", () => {
+  test("adds the merge queue's runs only beside a push or dispatch run of the commit", () => {
     const run = (databaseId, overrides = {}) => ({
       databaseId,
       headSha: BASE,
@@ -101,8 +101,10 @@ describe("release exact-base gate", () => {
       run(6, { event: "pull_request" }),
       run(7, { event: "push", headBranch: "main" }),
     ];
-    expect(exactSuccessfulQueueRuns(BASE, runs)).toEqual([runs[0]]);
     expect(exactSuccessfulCiRuns(BASE, runs)).toEqual([runs[6]]);
+    expect(exactCiEvidenceRuns(BASE, runs)).toEqual([runs[6], runs[0]]);
+    // Each queue run checked only its own change, so alone it proves nothing.
+    expect(exactCiEvidenceRuns(BASE, runs.slice(0, 6))).toEqual([]);
   });
 });
 

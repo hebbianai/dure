@@ -35,15 +35,19 @@ export function exactSuccessfulCiRuns(base, runs) {
 }
 
 /**
- * The merge queue's runs of the commit it then put on main. Such a run checked
- * one change on top of the entry ahead and says nothing about what lies below,
- * so it is evidence only beside a run from exactSuccessfulCiRuns: main's push
- * run succeeds without repeating the suites once everything below was checked.
+ * The runs that may hold the evidence for a commit: those above, then the merge
+ * queue's runs of the commit it put on main. A queue run checked one change on
+ * top of the entry ahead and says nothing about what lies below, so it counts
+ * only beside a run from above: main's push run skips the suites, and succeeds,
+ * once it found everything up to the commit checked.
  */
-export function exactSuccessfulQueueRuns(base, runs) {
-  return successfulRunsAt(base, runs).filter(
+export function exactCiEvidenceRuns(base, runs) {
+  const exact = exactSuccessfulCiRuns(base, runs);
+  if (exact.length === 0) return [];
+  const queued = successfulRunsAt(base, runs).filter(
     (run) => run.event === "merge_group" && mergeQueueEntryBase(run.headBranch) !== null,
   );
+  return [...exact, ...queued];
 }
 
 // A public-repository.yml run also concludes success when its plan skipped
