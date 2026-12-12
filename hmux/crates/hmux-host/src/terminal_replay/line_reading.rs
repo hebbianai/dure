@@ -24,6 +24,12 @@
 //! never there. It is gone once the program drew since the last key and the
 //! line then reads empty for `COUNTED_TEXT_GONE`.
 //!
+//! After an Enter the Host looks for the program's prompt again, empty: the
+//! known prompt, or else the one that Enter was pressed at. A picker or a
+//! panel the Enter opened stands where that prompt was until it closes.
+//! The prompt showing empty for `TURNLESS_SUBMIT_SETTLE` is part of what
+//! says the Enter started no turn (`turnless_submit`).
+//!
 //! Suggestions and placeholders are drawn faint after the cursor. They are
 //! not the person's text until a key accepts them, so a line that shows only
 //! faint text reads as empty, and faint text never counts as text after the
@@ -44,6 +50,13 @@ pub(super) const LINE_SETTLE: Duration = Duration::from_secs(1);
 /// send it with the next message. Every look in between must read empty, and
 /// the wait starts only once the program drew since the last key.
 pub(super) const COUNTED_TEXT_GONE: Duration = Duration::from_secs(5);
+
+/// How long the program's empty prompt must have shown after an Enter, with
+/// the program resting throughout, before that Enter counts as one that
+/// started no turn (`turnless_submit`). A program that takes up a prompt
+/// reports it within milliseconds, so this is time for a program slow to
+/// read its input; the Enter may have drawn nothing at all.
+pub(super) const TURNLESS_SUBMIT_SETTLE: Duration = Duration::from_secs(3);
 
 /// One cell of a screen row, as the person sees it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -110,17 +123,17 @@ impl LineAnchor {
 /// across the whole row. A line's second row would stand where the rule
 /// does, so a row between the two is the whole line.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct PromptFrame {
+pub(super) struct PromptFrame {
     marker: Vec<RowCell>,
     rule: RowCell,
 }
 
 impl PromptFrame {
     /// The frame around a line that started at `anchor`, if a rule closed it.
-    fn around(anchor: LineAnchor) -> Option<Self> {
+    fn around(anchor: &LineAnchor) -> Option<Self> {
         let rule = drawn_rule(anchor.below.as_deref()?)?.clone();
         Some(Self {
-            marker: anchor.prefix,
+            marker: anchor.prefix.clone(),
             rule,
         })
     }
@@ -225,8 +238,12 @@ pub(super) struct LineView {
     reading: Option<DraftText>,
     /// The program drew something after the last key.
     drew_since_key: bool,
+    /// Text was typed or submitted since the program last drew, so a line
+    /// that reads empty may be from before it. Other keys, and an Enter on
+    /// an empty line, may draw nothing at all.
+    text_undrawn: bool,
     /// Since when every look at the line read it empty, from the first one
-    /// after the program drew since the last key.
+    /// after the screen showed what was typed.
     empty_since: Option<Instant>,
     /// The card that offered the last key as a choice, which it may have
     /// answered instead of reaching the line (`choice_keys`).
@@ -251,33 +268,62 @@ impl LineView {
         self.anchor = anchor;
     }
 
-    /// The line is empty again.
+    /// The line is empty again. Text the program has not drawn stays so: only
+    /// its next draw shows what became of it.
     pub(super) fn clear(&mut self) {
         *self = Self {
             prompt: std::mem::take(&mut self.prompt),
+            text_undrawn: self.text_undrawn,
             ..Self::default()
         };
     }
 
-    /// An Enter submitted the line, which started at `anchor` if the same
-    /// write put all of its text there.
-    pub(super) fn submitted(&mut self, anchor: Option<LineAnchor>) {
-        self.prompt.submitted = anchor.or_else(|| self.anchor.take());
+    /// An Enter submitted the line, which started at `start` if it left an
+    /// empty prompt with that Enter. Its text is on the screen until the
+    /// program draws again, unless the screen showed the line `cleared`
+    /// (`shows_empty`). Returns the prompt it was pressed at, if a rule closes
+    /// it there.
+    pub(super) fn submitted(
+        &mut self,
+        start: Option<LineAnchor>,
+        cleared: bool,
+    ) -> Option<PromptFrame> {
+        self.prompt.submitted = start.or_else(|| self.anchor.take());
+        self.text_undrawn |= !cleared;
+        self.empty_since = None;
+        self.prompt.submitted.as_ref().and_then(PromptFrame::around)
+    }
+
+    /// An Enter at `start`, or a key a dialog took as its answer, submitted no
+    /// text the Host knows of. A turn that follows proves no prompt: text the
+    /// Host stopped following may stand before the cursor. Returns the prompt
+    /// an Enter was pressed at, if a rule closes it there.
+    pub(super) fn submitted_nothing(&mut self, start: Option<LineAnchor>) -> Option<PromptFrame> {
+        self.prompt.submitted = None;
+        self.empty_since = None;
+        start.as_ref().and_then(PromptFrame::around)
     }
 
     /// The provider reports a turn the last submitted line started.
     pub(super) fn turn_started(&mut self) {
-        if let Some(frame) = self.prompt.submitted.take().and_then(PromptFrame::around) {
+        if let Some(frame) = self
+            .prompt
+            .submitted
+            .take()
+            .as_ref()
+            .and_then(PromptFrame::around)
+        {
             self.prompt.frame = Some(frame);
         }
     }
 
-    /// A key reached the line at `now`. The screen may not show it yet, so
-    /// what was read before no longer stands. Returns whether there was a
-    /// reading.
-    pub(super) fn key_reached_line(&mut self, now: Instant) -> bool {
+    /// A key reached the line at `now`, which may have put text there
+    /// (`inserts`). The screen may not show it yet, so what was read before no
+    /// longer stands. Returns whether there was a reading.
+    pub(super) fn key_reached_line(&mut self, now: Instant, inserts: bool) -> bool {
         self.last_key = Some(now);
         self.drew_since_key = false;
+        self.text_undrawn |= inserts;
         self.empty_since = None;
         self.offering_card = None;
         self.forget_reading()
@@ -297,6 +343,7 @@ impl LineView {
     /// The program changed its screen.
     pub(super) fn program_drew(&mut self) {
         self.drew_since_key = true;
+        self.text_undrawn = false;
     }
 
     /// Whether the program changed its screen since the last key.
@@ -348,19 +395,67 @@ impl LineView {
         true
     }
 
-    /// Looks at the line at `now` for text the Host counted there, or a key
-    /// a card offered that may be on its way there. Returns whether it is
-    /// gone: each look for `COUNTED_TEXT_GONE` read the line empty. Only looks after the program drew since the last key count: a
-    /// program that stalled may draw a frame from before the key first, and
-    /// needs the whole wait from there to draw the text.
-    pub(super) fn counted_text_gone(&mut self, row: &CursorRow, now: Instant) -> bool {
-        let reads_empty = self.line_on(row).is_some_and(|text| text.chars() == 0);
-        if !(self.drew_since_key && reads_empty) {
+    /// Whether `row` shows the line empty once all text typed so far was
+    /// drawn: the text the Host still counts was cleared.
+    #[must_use]
+    pub(super) fn shows_empty(&self, row: &CursorRow) -> bool {
+        !self.text_undrawn && self.line_on(row).is_some_and(|text| text.chars() == 0)
+    }
+
+    /// The line at the known prompt, or else at the one `pressed_at` names,
+    /// wherever that stands on `screen` now.
+    fn prompt_line_on(
+        &self,
+        screen: &CursorRow,
+        pressed_at: Option<&PromptFrame>,
+    ) -> Option<DraftText> {
+        let frame = self.prompt.frame.as_ref().or(pressed_at)?;
+        screen.line_from(&frame.anchor_on(screen)?)
+    }
+
+    /// Counts one look at `line`, read at `now`. Returns whether every look
+    /// for `settle` read it empty. Only looks taken once the screen shows
+    /// what the last key did (`shown`) count: a program that stalled may
+    /// draw a frame from before the key first, and needs the whole wait
+    /// from there to draw the rest.
+    fn reads_empty_for(
+        &mut self,
+        line: Option<DraftText>,
+        shown: bool,
+        settle: Duration,
+        now: Instant,
+    ) -> bool {
+        let reads_empty = line.is_some_and(|text| text.chars() == 0);
+        if !(shown && reads_empty) {
             self.empty_since = None;
             return false;
         }
         let since = *self.empty_since.get_or_insert(now);
-        now.saturating_duration_since(since) >= COUNTED_TEXT_GONE
+        now.saturating_duration_since(since) >= settle
+    }
+
+    /// Looks at the line at `now` for text the Host counted there, or a key
+    /// a card offered that may be on its way there. Returns whether it is
+    /// gone: each look for `COUNTED_TEXT_GONE` read the line empty, counting
+    /// from the first after the program drew since the last key.
+    pub(super) fn counted_text_gone(&mut self, row: &CursorRow, now: Instant) -> bool {
+        let line = self.line_on(row);
+        self.reads_empty_for(line, self.drew_since_key, COUNTED_TEXT_GONE, now)
+    }
+
+    /// Looks at `row` at `now` for the program's prompt after an Enter: the
+    /// known one, or else the one that Enter was `pressed_at`. Returns
+    /// whether each look for `TURNLESS_SUBMIT_SETTLE` found it with nothing
+    /// typed there, counting only looks at a screen that shows all the text
+    /// typed or submitted so far.
+    pub(super) fn back_at_empty_prompt(
+        &mut self,
+        row: &CursorRow,
+        pressed_at: Option<&PromptFrame>,
+        now: Instant,
+    ) -> bool {
+        let line = self.prompt_line_on(row, pressed_at);
+        self.reads_empty_for(line, !self.text_undrawn, TURNLESS_SUBMIT_SETTLE, now)
     }
 
     /// The text the line showed once the program had drawn the last key, if
@@ -518,7 +613,7 @@ mod tests {
         let mut view = LineView::default();
         view.start(Some(anchor()));
         assert!(!view.settled(start), "no key yet");
-        assert!(!view.key_reached_line(start));
+        assert!(!view.key_reached_line(start, true));
         assert!(!view.settled(start + LINE_SETTLE / 2));
         assert!(view.settled(start + LINE_SETTLE));
         assert!(view.read(&row("> run the release checks|", 40)));
@@ -527,16 +622,21 @@ mod tests {
             Some("run the release checks")
         );
         assert!(!view.read(&row("> run the release checks|", 40)));
-        assert!(view.key_reached_line(start + LINE_SETTLE));
+        assert!(view.key_reached_line(start + LINE_SETTLE, true));
         assert_eq!(view.reading(), None);
         assert!(!view.settled(start + LINE_SETTLE));
 
         // A line started where the Host could not tell is never read.
         view.start(None);
-        view.key_reached_line(start);
+        view.key_reached_line(start, true);
         assert!(!view.settled(start + LINE_SETTLE));
         assert!(!view.read(&row("> run|", 40)));
+        // Clearing it forgets the line, but not that its text is undrawn.
         view.clear();
-        assert_eq!(view, LineView::default());
+        let cleared = LineView {
+            text_undrawn: true,
+            ..LineView::default()
+        };
+        assert_eq!(view, cleared);
     }
 }

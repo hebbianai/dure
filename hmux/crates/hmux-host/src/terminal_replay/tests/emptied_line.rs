@@ -8,7 +8,7 @@ use super::*;
 
 /// Claude's screen, `columns` wide and `rows` high: its input box holding
 /// `lines` above the status row, with the cursor after the last of them.
-fn input_box(rows: usize, columns: usize, lines: &[&str]) -> Vec<u8> {
+pub(super) fn input_box(rows: usize, columns: usize, lines: &[&str]) -> Vec<u8> {
     let rule = "─".repeat(columns);
     let top = rows - 2 - lines.len();
     let mut screen = format!("\x1b[?1049h\x1b[H\x1b[2J\x1b[{top};1H{rule}");
@@ -25,7 +25,7 @@ fn input_box(rows: usize, columns: usize, lines: &[&str]) -> Vec<u8> {
 }
 
 /// Claude at rest at its empty prompt.
-fn at_prompt() -> TerminalReplay {
+pub(super) fn at_prompt() -> TerminalReplay {
     let replay = TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
     let (mut replay, _) = provider_ready(replay);
     draws(&mut replay, &input_box(30, 100, &[""]));
@@ -33,7 +33,7 @@ fn at_prompt() -> TerminalReplay {
 }
 
 /// Claude at rest after a turn the person's typed prompt started.
-fn after_a_turn() -> TerminalReplay {
+pub(super) fn after_a_turn() -> TerminalReplay {
     let mut replay = at_prompt();
     types(&mut replay, "Say hi.");
     draws(&mut replay, &input_box(30, 100, &["Say hi."]));

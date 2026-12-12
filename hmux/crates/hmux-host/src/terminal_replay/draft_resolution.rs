@@ -15,8 +15,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use super::agent_runtime::{ControllerDraft, ControllerDraftEdit, ProgramStatusRead};
-use super::line_reading::{CursorRow, LineAnchor};
+use super::agent_runtime::{ControllerDraft, ControllerDraftEdit, ProgramStatusRead, SubmitWrite};
+use super::line_reading::{CursorRow, LineAnchor, PromptFrame};
 use super::{DraftText, TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, HeldDraftProjection,
@@ -82,16 +82,35 @@ impl TerminalReplay {
             self.draft_revision = next_draft_revision();
         }
         self.draft_unfollowed_key = true;
-        self.key_reached_line();
+        self.key_reached_line(false);
     }
 
     /// A key reached the person's line: what the screen showed of it before
     /// may not include the key yet, so it no longer stands for the draft
     /// until the line is read again (`read_person_line`).
-    pub(super) fn key_reached_line(&mut self) {
-        if self.line_view.key_reached_line(Instant::now()) {
+    pub(super) fn key_reached_line(&mut self, inserts: bool) {
+        if self.line_view.key_reached_line(Instant::now(), inserts) {
             self.draft_revision = next_draft_revision();
         }
+    }
+
+    /// An Enter reached the line, before the submit empties the draft. Returns
+    /// the prompt it was pressed at, if a rule closes it there.
+    ///
+    /// A line that left an empty prompt with its Enter, whether that write
+    /// carried its text or there was none, starts where the cursor stands.
+    pub(super) fn enter_reached_line(&mut self, write: SubmitWrite) -> Option<PromptFrame> {
+        let left_empty_prompt = self.unsubmitted_controller_draft.is_empty();
+        let start = left_empty_prompt.then(|| self.line_anchor_now()).flatten();
+        let ordinary = write == SubmitWrite::OrdinaryEnter;
+        if left_empty_prompt && ordinary {
+            return self.line_view.submitted_nothing(start);
+        }
+        let cleared = ordinary
+            && self
+                .cursor_row()
+                .is_ok_and(|row| self.line_view.shows_empty(&row));
+        self.line_view.submitted(start, cleared)
     }
 
     /// Whether keys written now reach the line editor: no dialog, question

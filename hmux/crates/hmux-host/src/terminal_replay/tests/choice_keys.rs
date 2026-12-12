@@ -5,7 +5,7 @@
 //! "Heads up" note above the input box, the suggestion it draws after a
 //! turn with its own cursor over the first character, and its shortcuts
 //! panel, which pushes the input box up.
-use super::super::line_reading::{COUNTED_TEXT_GONE, LINE_SETTLE};
+use super::super::line_reading::{COUNTED_TEXT_GONE, LINE_SETTLE, TURNLESS_SUBMIT_SETTLE};
 use super::line_steps::{assert_released, draws, holds_a_message, ticks_for, ticks_from, types};
 use super::*;
 use crate::local_protocol::HeldDraftProjection;
@@ -106,6 +106,30 @@ fn a_key_that_answers_a_card_holds_nothing_once_the_card_shows_it() {
         let published = ticks_for(&mut replay, LINE_SETTLE * 2);
         assert_released(&replay, published);
     }
+}
+
+#[test]
+fn a_key_that_answers_a_card_leaves_an_earlier_enter_to_its_own_wait() {
+    // The Enter on the empty prompt started no turn (`turnless_submit`).
+    // The key ends only what it typed; the Enter's wait ends once the prompt
+    // has shown empty long enough after the card took the key.
+    let mut replay = at_rest(NOTE);
+    draws(&mut replay, DONE);
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    types(&mut replay, "2");
+    draws(&mut replay, &screen(&[], "", STATUS));
+    let start = Instant::now();
+    ticks_from(&mut replay, start, LINE_SETTLE * 2);
+    assert!(!replay.has_unsubmitted_controller_draft());
+    assert!(replay.has_pending_controller_input(), "the Enter waits on");
+    ticks_from(&mut replay, start + LINE_SETTLE * 2, TURNLESS_SUBMIT_SETTLE);
+    assert!(!replay.has_pending_controller_input());
+    assert_eq!(
+        replay.agent_prompt_admission(&existing_conversation_prompt_target()),
+        AgentPromptAdmission::Eligible
+    );
 }
 
 #[test]

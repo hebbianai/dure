@@ -1,0 +1,487 @@
+//! An Enter that started no turn stops refusing agent prompts once the
+//! program rested throughout and is back at its empty prompt; an Enter the
+//! program took up still waits for its provider report (#1386). The screens
+//! and status reports are Claude Code 2.1.337's in a real Hmux Host: it
+//! reports `working` within milliseconds of a prompt, a shell command or a
+//! compaction, and nothing at all for an empty Enter, `/model` or `/status`.
+use super::super::line_reading::{LINE_SETTLE, TURNLESS_SUBMIT_SETTLE};
+use super::emptied_line::{after_a_turn, at_prompt, input_box};
+use super::line_steps::{draws, ticks_for, ticks_from, types};
+use super::*;
+
+const IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
+const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
+const DONE: &[u8] = b"\x1b]7501;state=done:app=claude-code\x07";
+const PERMISSION: &[u8] = b"\x1b]7501;state=blocked:kind=permission:app=claude-code\x07";
+const MODEL_PICKER: &[u8] =
+    b"\x1b[H\x1b[2JSelect model\r\n\r\n> 1. Default\r\n  2. Opus\r\n\x1b[?25l";
+const MODEL_PICKER_ON_THE_SECOND: &[u8] =
+    b"\x1b[H\x1b[2JSelect model\r\n\r\n  1. Default\r\n> 2. Opus\r\n\x1b[?25l";
+/// Longer than any look the Host makes for an Enter that started no turn.
+const LONG: Duration = Duration::from_secs(20);
+
+/// Claude resting at its empty prompt, before any turn.
+fn resting_at_prompt() -> TerminalReplay {
+    let mut replay = at_prompt();
+    draws(&mut replay, IDLE);
+    replay
+}
+
+/// Claude resting at its empty prompt after a turn.
+fn resting_after_a_turn() -> TerminalReplay {
+    let mut replay = after_a_turn();
+    draws(&mut replay, DONE);
+    replay
+}
+
+fn presses_enter(replay: &mut TerminalReplay) {
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+}
+
+/// The provider reports a whole turn.
+fn runs_a_turn(replay: &mut TerminalReplay) {
+    for observation in [
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+        AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+    ] {
+        replay.observe_agent_runtime_state(observation).unwrap();
+    }
+}
+
+fn admission(replay: &TerminalReplay) -> AgentPromptAdmission {
+    replay.agent_prompt_admission(&existing_conversation_prompt_target())
+}
+
+fn assert_waits(replay: &TerminalReplay, case: &str) {
+    assert!(replay.has_pending_controller_input(), "{case}");
+    assert_eq!(admission(replay), AgentPromptAdmission::Refused, "{case}");
+}
+
+fn assert_released(replay: &TerminalReplay, case: &str) {
+    assert!(!replay.has_pending_controller_input(), "{case}");
+    assert_eq!(admission(replay), AgentPromptAdmission::Eligible, "{case}");
+}
+
+#[test]
+fn an_enter_on_an_empty_prompt_stops_refusing_prompts_once_the_program_rests_there() {
+    // Before any turn the prompt is the one the Enter was pressed at; after
+    // one it is also the one that turn proved.
+    for (case, mut replay) in [
+        ("before a turn", resting_at_prompt()),
+        ("after a turn", resting_after_a_turn()),
+    ] {
+        presses_enter(&mut replay);
+        assert_waits(&replay, case);
+        // Claude draws nothing for it.
+        let start = Instant::now();
+        ticks_from(&mut replay, start, TURNLESS_SUBMIT_SETTLE / 2);
+        assert_waits(&replay, case);
+        ticks_from(&mut replay, start, TURNLESS_SUBMIT_SETTLE);
+        assert_released(&replay, case);
+        // The next Enter is looked at on its own.
+        presses_enter(&mut replay);
+        let later = start + LONG;
+        ticks_from(&mut replay, later, TURNLESS_SUBMIT_SETTLE / 2);
+        assert_waits(&replay, case);
+        ticks_from(&mut replay, later, TURNLESS_SUBMIT_SETTLE);
+        assert_released(&replay, case);
+    }
+}
+
+/// The person runs `/model` at Claude's prompt, `replay`, and `closes` its
+/// picker. Until it closes, the picker stands where the prompt was.
+fn closes_a_picker(case: &str, mut replay: TerminalReplay, closes: impl Fn(&mut TerminalReplay)) {
+    types(&mut replay, "/model");
+    draws(&mut replay, &input_box(30, 100, &["/model"]));
+    presses_enter(&mut replay);
+    draws(&mut replay, MODEL_PICKER);
+    ticks_for(&mut replay, LONG);
+    assert_waits(&replay, &format!("{case}: the picker is open"));
+    closes(&mut replay);
+    ticks_for(&mut replay, LONG);
+    assert_waits(&replay, &format!("{case}: the picker is still drawn"));
+    // Claude notes the model above its prompt.
+    draws(&mut replay, &input_box(28, 100, &[""]));
+    ticks_for(
+        &mut replay,
+        LINE_SETTLE + TURNLESS_SUBMIT_SETTLE + Duration::from_secs(1),
+    );
+    assert_released(
+        &replay,
+        &format!("{case}: back at the prompt, a row higher"),
+    );
+}
+
+fn presses_an_arrow(replay: &mut TerminalReplay) {
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::InsertedUncounted,
+            ProgramStatusRead::Unsettled,
+        )
+        .unwrap();
+    draws(replay, MODEL_PICKER_ON_THE_SECOND);
+}
+
+#[test]
+fn a_local_command_stops_refusing_prompts_once_its_picker_closed() {
+    let escape = |replay: &mut TerminalReplay| {
+        replay.record_controller_interrupt_request().unwrap();
+    };
+    let arrow_then_escape = |replay: &mut TerminalReplay| {
+        presses_an_arrow(replay);
+        escape(replay);
+    };
+    let arrow_then_enter = |replay: &mut TerminalReplay| {
+        presses_an_arrow(replay);
+        presses_enter(replay);
+    };
+    for (when, replay) in [
+        ("before a turn", resting_at_prompt as fn() -> TerminalReplay),
+        ("after a turn", resting_after_a_turn),
+    ] {
+        closes_a_picker(&format!("Escape, {when}"), replay(), escape);
+        closes_a_picker(
+            &format!("an option chosen, {when}"),
+            replay(),
+            arrow_then_enter,
+        );
+    }
+    // Before any turn the arrow leaves input the Host cannot read on another
+    // row (`line_reading`), which holds prompts on its own.
+    closes_a_picker(
+        "an arrow, then Escape",
+        resting_after_a_turn(),
+        arrow_then_escape,
+    );
+}
+
+#[test]
+fn a_prompt_the_program_took_up_waits_for_its_provider_report() {
+    // Claude shows its empty prompt while it works, and its hooks may
+    // report long after its turn began, or even after it ended.
+    for (case, reports) in [
+        ("working, then done", vec![WORKING.to_vec(), DONE.to_vec()]),
+        (
+            "working and done in one read",
+            vec![[WORKING, DONE].concat()],
+        ),
+    ] {
+        let mut replay = resting_after_a_turn();
+        types(&mut replay, "Say hi.");
+        draws(&mut replay, &input_box(30, 100, &["Say hi."]));
+        presses_enter(&mut replay);
+        for report in reports {
+            draws(&mut replay, &report);
+            draws(&mut replay, &input_box(30, 100, &[""]));
+            ticks_for(&mut replay, LONG);
+            assert_waits(&replay, case);
+        }
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::working(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+        assert!(!replay.has_pending_controller_input(), "{case}");
+    }
+}
+
+#[test]
+fn an_enter_after_a_denied_approval_stops_refusing_prompts_too() {
+    // Escape denied the approval, which Claude reports only as `idle`
+    // (`provider_prompt`). It rests from there on, so the next Enter on its
+    // empty prompt is judged like any other.
+    let mut replay = resting_after_a_turn();
+    types(&mut replay, "Run it.");
+    draws(&mut replay, &input_box(30, 100, &["Run it."]));
+    presses_enter(&mut replay);
+    draws(&mut replay, WORKING);
+    for (activity, attention) in [
+        (AgentRuntimeActivity::Working, AgentRuntimeAttention::None),
+        (
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::ApprovalRequired,
+        ),
+    ] {
+        replay
+            .apply_agent_state_report(state_report(activity, attention, false))
+            .unwrap();
+    }
+    draws(&mut replay, PERMISSION);
+    replay.record_controller_key_input();
+    replay.record_controller_interrupt_request().unwrap();
+    draws(&mut replay, IDLE);
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    assert_released(&replay, "the denied approval left nothing waiting");
+    presses_enter(&mut replay);
+    assert_waits(&replay, "an Enter at the prompt");
+    ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE);
+    assert_released(&replay, "the Enter started no turn");
+}
+
+#[test]
+fn an_enter_with_text_counts_only_from_a_draw_after_it() {
+    // A program slow to read its input still shows its empty prompt from
+    // before the text: a prompt written with its Enter, or typed faster
+    // than the program drew it.
+    let written_whole = |replay: &mut TerminalReplay| {
+        replay
+            .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+            .unwrap();
+    };
+    let typed_fast = |replay: &mut TerminalReplay| {
+        types(replay, "Say hi.");
+        presses_enter(replay);
+    };
+    let an_empty_enter_then_typed_fast = |replay: &mut TerminalReplay| {
+        presses_enter(replay);
+        typed_fast(replay);
+    };
+    for (case, submits) in [
+        (
+            "written whole",
+            &written_whole as &dyn Fn(&mut TerminalReplay),
+        ),
+        ("typed fast", &typed_fast),
+        (
+            "an empty Enter, then typed fast",
+            &an_empty_enter_then_typed_fast,
+        ),
+    ] {
+        let mut replay = resting_after_a_turn();
+        submits(&mut replay);
+        let entered_at = Instant::now();
+        ticks_from(&mut replay, entered_at, LONG);
+        assert_waits(&replay, case);
+        // Its first frame after the stall is still the prompt from before.
+        draws(&mut replay, &input_box(30, 100, &[""]));
+        let drawn_at = entered_at + LONG + Duration::from_secs(1);
+        let short_of_the_wait = TURNLESS_SUBMIT_SETTLE - Duration::from_millis(1);
+        ticks_from(&mut replay, drawn_at, short_of_the_wait);
+        assert_waits(&replay, case);
+        // Then it reads the text and reports the turn.
+        draws(&mut replay, WORKING);
+        ticks_from(&mut replay, drawn_at + TURNLESS_SUBMIT_SETTLE, LONG);
+        assert_waits(&replay, case);
+    }
+}
+
+#[test]
+fn an_enter_shares_the_wait_of_an_earlier_one_the_program_took_up() {
+    let mut replay = resting_after_a_turn();
+    types(&mut replay, "Say hi.");
+    presses_enter(&mut replay);
+    draws(&mut replay, WORKING);
+    draws(&mut replay, DONE);
+    // Its report is still to come when the person presses Enter again.
+    presses_enter(&mut replay);
+    ticks_for(&mut replay, LONG);
+    assert_waits(&replay, "the earlier prompt's report is still due");
+}
+
+#[test]
+fn an_enter_while_the_program_works_waits_for_its_provider_report() {
+    let mut replay = resting_after_a_turn();
+    draws(&mut replay, WORKING);
+    presses_enter(&mut replay);
+    draws(&mut replay, DONE);
+    ticks_for(&mut replay, LONG);
+    assert_waits(&replay, "queued input may start the next turn");
+}
+
+#[test]
+fn an_enter_waits_for_its_provider_report_once_the_program_dropped_its_status() {
+    let mut replay = resting_at_prompt();
+    presses_enter(&mut replay);
+    // A full reset takes every record the program wrote along.
+    draws(&mut replay, b"\x1bc");
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    ticks_for(&mut replay, LONG);
+    assert_waits(&replay, "nothing says the program still rests");
+}
+
+#[test]
+fn an_enter_waits_for_its_provider_report_without_the_programs_status() {
+    let mut replay = at_prompt();
+    presses_enter(&mut replay);
+    ticks_for(&mut replay, LONG);
+    assert_waits(&replay, "nothing says the program took nothing up");
+}
+
+#[test]
+fn a_second_enter_before_the_redraw_teaches_no_prompt() {
+    // The second Enter lands while the screen still shows the first one's
+    // line, so where the cursor stands is not where a line starts.
+    let mut replay = resting_at_prompt();
+    types(&mut replay, "go");
+    draws(&mut replay, &input_box(30, 100, &["go"]));
+    presses_enter(&mut replay);
+    presses_enter(&mut replay);
+    draws(&mut replay, WORKING);
+    runs_a_turn(&mut replay);
+    draws(&mut replay, DONE);
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    // The same text is back on the line, and a resize moves it.
+    types(&mut replay, "go");
+    draws(&mut replay, &input_box(28, 100, &["go"]));
+    ticks_for(&mut replay, LONG);
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert_waits(&replay, "the line still holds the text");
+}
+
+#[test]
+fn an_enter_on_a_recalled_line_the_host_gave_up_on_teaches_no_prompt() {
+    // The program draws the recalled line only after the Host ended its
+    // draft, so the Enter counts as one on an empty line, and the cursor
+    // stands after the recalled text.
+    let recall = |replay: &mut TerminalReplay| {
+        replay
+            .record_controller_draft_edit(
+                ControllerDraftEdit::InsertedUncounted,
+                ProgramStatusRead::Unsettled,
+            )
+            .unwrap();
+    };
+    let mut replay = resting_after_a_turn();
+    recall(&mut replay);
+    ticks_for(&mut replay, LINE_SETTLE * 2);
+    assert!(!replay.has_unsubmitted_controller_draft());
+    draws(&mut replay, &input_box(30, 100, &["go"]));
+    presses_enter(&mut replay);
+    draws(&mut replay, WORKING);
+    runs_a_turn(&mut replay);
+    draws(&mut replay, DONE);
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    // The same line is recalled, and a resize moves it.
+    recall(&mut replay);
+    draws(&mut replay, &input_box(28, 100, &["go"]));
+    ticks_for(&mut replay, LONG);
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert_waits(&replay, "the line still holds the text");
+}
+
+#[test]
+fn an_enter_on_a_line_the_screen_shows_cleared_is_judged_at_once() {
+    // Two Escapes clear Claude's line, and the Enter after them draws nothing.
+    let mut replay = resting_after_a_turn();
+    types(&mut replay, "go");
+    draws(&mut replay, &input_box(30, 100, &["go"]));
+    replay.record_controller_interrupt_request().unwrap();
+    replay.record_controller_interrupt_request().unwrap();
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    assert!(replay.has_unsubmitted_controller_draft(), "still counted");
+    presses_enter(&mut replay);
+    assert_waits(&replay, "just pressed");
+    ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE);
+    assert_released(&replay, "the Enter submitted nothing");
+}
+
+#[test]
+fn an_enter_after_a_key_the_program_never_drew_counts_only_from_a_draw() {
+    // Up may recall a line the stalled program has not drawn. The Host ends
+    // its draft when the line still reads empty, but the Enter then submits
+    // whatever the key put there.
+    let mut replay = resting_after_a_turn();
+    let start = Instant::now();
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::InsertedUncounted,
+            ProgramStatusRead::Unsettled,
+        )
+        .unwrap();
+    ticks_from(&mut replay, start, LINE_SETTLE * 2);
+    assert!(!replay.has_unsubmitted_controller_draft());
+    presses_enter(&mut replay);
+    ticks_from(&mut replay, start + LINE_SETTLE * 2, LONG);
+    assert_waits(&replay, "nothing shows what the key did");
+    // Once the program drew, its empty prompt counts.
+    draws(&mut replay, &input_box(28, 100, &[""]));
+    let drawn_at = start + LINE_SETTLE * 2 + LONG + Duration::from_secs(1);
+    ticks_from(&mut replay, drawn_at, TURNLESS_SUBMIT_SETTLE);
+    assert_released(&replay, "back at the empty prompt");
+}
+
+#[test]
+fn a_key_that_draws_nothing_leaves_the_empty_prompt_to_be_judged() {
+    // Claude draws nothing for Escape or Backspace on its empty prompt.
+    let escape = |replay: &mut TerminalReplay| {
+        replay.record_controller_interrupt_request().unwrap();
+    };
+    let backspace = |replay: &mut TerminalReplay| {
+        replay
+            .record_controller_draft_edit(
+                ControllerDraftEdit::Erased(1),
+                ProgramStatusRead::Unsettled,
+            )
+            .unwrap();
+    };
+    let closes_a_panel = |replay: &mut TerminalReplay| {
+        types(replay, "/status");
+        draws(replay, &input_box(30, 100, &["/status"]));
+        presses_enter(replay);
+        draws(replay, MODEL_PICKER);
+        escape(replay);
+        draws(replay, &input_box(28, 100, &[""]));
+    };
+    for (case, keys) in [
+        (
+            "Escape, then Enter",
+            &(|replay: &mut TerminalReplay| {
+                escape(replay);
+                presses_enter(replay);
+            }) as &dyn Fn(&mut TerminalReplay),
+        ),
+        ("Backspace, then Enter", &|replay| {
+            backspace(replay);
+            presses_enter(replay);
+        }),
+        ("a panel closed with a second Escape", &|replay| {
+            closes_a_panel(replay);
+            escape(replay);
+        }),
+        ("an Enter right after a closed panel", &|replay| {
+            closes_a_panel(replay);
+            presses_enter(replay);
+        }),
+    ] {
+        let mut replay = resting_after_a_turn();
+        keys(&mut replay);
+        assert_waits(&replay, case);
+        ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE + Duration::from_secs(1));
+        assert_released(&replay, case);
+    }
+}
+
+#[test]
+fn a_key_after_an_empty_enter_holds_it_until_the_program_draws() {
+    // Up may recall a line the stalled program has read neither key of.
+    let mut replay = resting_after_a_turn();
+    presses_enter(&mut replay);
+    let start = Instant::now();
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::InsertedUncounted,
+            ProgramStatusRead::Unsettled,
+        )
+        .unwrap();
+    ticks_from(&mut replay, start, LONG);
+    assert_waits(&replay, "nothing shows what the key did");
+}
+
+#[test]
+fn a_key_after_the_enter_starts_the_look_again() {
+    let mut replay = resting_at_prompt();
+    presses_enter(&mut replay);
+    let start = Instant::now();
+    let half = TURNLESS_SUBMIT_SETTLE / 2;
+    ticks_from(&mut replay, start, half);
+    // Ctrl+C or another key that inserts nothing, which a picker opened in
+    // place of the prompt might have taken.
+    replay.record_controller_non_inserting_key().unwrap();
+    let after_key = start + half;
+    ticks_from(&mut replay, after_key, TURNLESS_SUBMIT_SETTLE - half / 2);
+    assert_waits(&replay, "settled since the Enter, not since the key");
+    ticks_from(&mut replay, after_key, TURNLESS_SUBMIT_SETTLE);
+    assert_released(&replay, "settled since the key");
+}
