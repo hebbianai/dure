@@ -2624,7 +2624,7 @@ fn combined_state_and_identity_report_rolls_back_on_late_failure() {
     );
     assert!(
         !replay
-            .accepted_turn_completion_ids
+            .accepted_turn_completions
             .contains("turn-before-failure")
     );
 }

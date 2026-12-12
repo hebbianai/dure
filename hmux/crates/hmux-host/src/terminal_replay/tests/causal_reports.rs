@@ -386,234 +386,171 @@ fn a_submit_only_preserves_the_turn_it_landed_in_and_only_once() {
     assert_eq!(replay.agent_runtime_state().cloned(), settled);
 }
 
-/// A turn a sender's prompts were queued into, as Claude Code reports them:
-/// it runs UserPromptSubmit with the running turn's identity the moment it
-/// queues each one.
-fn turn_with_queued_prompts(prompts: u64, now: Instant) -> TerminalReplay {
-    let mut replay = replay_with_limits(TerminalReplayLimits::default());
-    replay
-        .apply_agent_state_report_at(causal(1, "turn", false), now)
-        .unwrap();
-    for prompt in 0..prompts {
-        replay
-            .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
-            .unwrap();
-        replay
-            .apply_agent_state_report_at(causal(2 + prompt, "turn", false), now)
-            .unwrap();
-        assert!(!replay.has_pending_controller_input());
+/// The reports and Enters of one Claude Code session in the order their hooks
+/// started, with what the Host makes of them.
+struct Session {
+    replay: TerminalReplay,
+    now: Instant,
+    sequence: u64,
+}
+
+impl Session {
+    fn new() -> Self {
+        Self {
+            replay: replay_with_limits(TerminalReplayLimits::default()),
+            now: Instant::now(),
+            sequence: 0,
+        }
     }
-    replay
+
+    /// UserPromptSubmit or a tool call of `turn`.
+    fn works(&mut self, turn: &str) -> &mut Self {
+        self.report(causal(0, turn, false))
+    }
+
+    /// A subagent's tool call, which names the parent's `turn`.
+    fn subagent_works(&mut self, turn: &str) -> &mut Self {
+        let mut report = causal(0, turn, false);
+        report.background_work = true;
+        self.report(report)
+    }
+
+    /// Stop of `turn`, and the time a completion takes to settle.
+    fn stops(&mut self, turn: &str) -> &mut Self {
+        self.report(causal(0, turn, true));
+        self.now += Duration::from_secs(1);
+        self.replay.expire_agent_runtime_state(self.now).unwrap();
+        self
+    }
+
+    fn report(&mut self, mut report: AgentStateReportObservation) -> &mut Self {
+        self.sequence += 1;
+        report.causality.as_mut().unwrap().sequence = self.sequence;
+        self.now += Duration::from_millis(300);
+        self.replay
+            .apply_agent_state_report_at(report, self.now)
+            .unwrap();
+        self
+    }
+
+    /// Dure writes a prompt, or the person presses Enter.
+    fn enter(&mut self, write: SubmitWrite) -> &mut Self {
+        self.replay
+            .record_controller_submit(write, ProgramStatusRead::Settled)
+            .unwrap();
+        self
+    }
+
+    /// A prompt sent while `turn` runs. Claude Code runs UserPromptSubmit
+    /// with that turn's identity the moment it queues it.
+    fn queues_into(&mut self, turn: &str) -> &mut Self {
+        self.enter(SubmitWrite::Admitted).works(turn)
+    }
+
+    fn assert_at_rest_after(&self, turns: u64) {
+        let state = self.replay.agent_runtime_state().unwrap();
+        assert_eq!(state.activity, AgentRuntimeActivity::Waiting);
+        assert_eq!(state.turn_completed_count, turns);
+        assert!(self.replay.is_semantically_quiescent());
+    }
 }
 
-/// Applies `report` at `now` and lets a completion in it settle.
-fn settle(replay: &mut TerminalReplay, report: AgentStateReportObservation, now: Instant) -> u64 {
-    replay.apply_agent_state_report_at(report, now).unwrap();
-    replay
-        .expire_agent_runtime_state(now + Duration::from_secs(1))
-        .unwrap();
-    replay.agent_runtime_state().unwrap().turn_completed_count
-}
-
-/// Prompts no tool step took up run as a turn of their own once the running
-/// turn ends. Claude Code reports no begin for that turn, only its end, under
-/// an identity the Host never saw.
+/// Prompts no tool step took up run as a turn of their own, which Claude Code
+/// reports no begin for: its Stop is the first to name it.
 #[test]
-fn the_end_of_a_turn_that_runs_queued_prompts_counts_without_a_begin() {
+fn the_end_of_a_turn_that_runs_queued_prompts_counts() {
     for prompts in [1, 3] {
-        let now = Instant::now();
-        let mut replay = turn_with_queued_prompts(prompts, now);
-        assert_eq!(settle(&mut replay, causal(10, "turn", true), now), 1);
-        let later = now + Duration::from_secs(2);
-        assert_eq!(
-            settle(&mut replay, causal(11, "queued-turn", true), later),
-            2,
-            "{prompts} queued"
-        );
-        assert!(replay.is_semantically_quiescent());
+        let mut session = Session::new();
+        session.works("turn");
+        for _ in 0..prompts {
+            session.queues_into("turn");
+            assert!(!session.replay.has_pending_controller_input());
+        }
+        session.stops("turn").assert_at_rest_after(1);
+        session.stops("queued").assert_at_rest_after(2);
         // Delivered again, it is the same end.
-        assert_eq!(
-            settle(&mut replay, causal(12, "queued-turn", true), later),
-            2
-        );
+        session.stops("queued").assert_at_rest_after(2);
     }
 }
 
-/// Only prompts queued into a turn that has ended explain such an end. Any
-/// other completion the Host saw no begin for stays obsolete.
+/// Every order real Claude Code reported a prompt queued around the end of
+/// a turn in, each followed by the turn that runs it.
 #[test]
-fn an_unseen_completion_counts_only_after_a_turn_with_queued_prompts_ended() {
-    let now = Instant::now();
-    let later = now + Duration::from_secs(2);
+fn a_prompt_queued_around_the_end_of_a_turn_leaves_the_agent_at_rest() {
+    // Queued while the turn's Stop hooks run: the report follows the end.
+    let mut session = Session::new();
+    session.works("a").stops("a").queues_into("a").stops("b");
+    session.assert_at_rest_after(2);
 
-    // Nothing was queued.
-    let mut replay = turn_with_queued_prompts(0, now);
-    assert_eq!(settle(&mut replay, causal(10, "turn", true), now), 1);
-    assert_eq!(settle(&mut replay, causal(11, "unseen", true), later), 1);
+    // The same during the Stop hooks of a turn no report began.
+    let mut session = Session::new();
+    session.works("a").queues_into("a").stops("a").stops("b");
+    session.queues_into("b").stops("c").assert_at_rest_after(3);
 
-    // The turn the prompt was queued into still runs.
-    let mut replay = turn_with_queued_prompts(1, now);
-    assert_eq!(settle(&mut replay, causal(10, "unseen", true), now), 0);
-    assert_eq!(
-        replay.agent_runtime_state().unwrap().activity,
-        AgentRuntimeActivity::Working
-    );
+    // Enter just before the end, its report just after. That end cannot
+    // count: the prompt could still have a turn of its own.
+    let mut session = Session::new();
+    session.works("a").enter(SubmitWrite::Admitted).stops("a");
+    session.works("a").stops("b").assert_at_rest_after(1);
 
-    // It waits on an approval, which is not its end.
-    let mut replay = turn_with_queued_prompts(1, now);
-    let mut approval = causal(10, "turn", false);
-    approval.activity = AgentRuntimeActivity::Waiting;
-    approval.attention = AgentRuntimeAttention::ApprovalRequired;
-    replay.apply_agent_state_report_at(approval, now).unwrap();
-    assert_eq!(settle(&mut replay, causal(11, "unseen", true), now), 0);
-    assert_eq!(
-        replay.agent_runtime_state().unwrap().attention,
-        AgentRuntimeAttention::ApprovalRequired
-    );
+    // One prompt into each turn, which its report is the first to name.
+    let mut session = Session::new();
+    session.works("a").queues_into("a").stops("a");
+    session.queues_into("b").stops("b");
+    session.queues_into("c").stops("c");
+    session.stops("d").assert_at_rest_after(4);
 
-    // A later turn began: the queued prompts were taken up before it.
-    let mut replay = turn_with_queued_prompts(1, now);
-    assert_eq!(settle(&mut replay, causal(10, "turn", true), now), 1);
-    replay
-        .apply_agent_state_report_at(causal(11, "next-turn", false), later)
-        .unwrap();
-    assert_eq!(settle(&mut replay, causal(12, "next-turn", true), later), 2);
-    let last = later + Duration::from_secs(2);
-    assert_eq!(settle(&mut replay, causal(13, "unseen", true), last), 2);
+    // A subagent's report between the Enter and the prompt's own.
+    let mut session = Session::new();
+    session.works("a").enter(SubmitWrite::Admitted);
+    session.subagent_works("a").works("a").stops("a").stops("b");
+    session.assert_at_rest_after(2);
 }
 
-/// The person's Enter during the turn takes up no queued prompt, whether it
-/// answered a dialog or opened something no report tells of, such as
-/// `/model`. Nor does the end of the turn the Enter landed in, which stays
-/// uncounted: a turn of the Enter's own could still follow.
+/// Escape ends a turn without a report, and Claude Code runs the prompts
+/// queued into it at once, without one either.
 #[test]
-fn an_enter_during_the_turn_keeps_prompts_queued() {
-    let now = Instant::now();
-    let later = now + Duration::from_secs(2);
-
-    let mut replay = turn_with_queued_prompts(1, now);
-    replay
-        .ingest_output(b"\x1b]7501;state=blocked:app=claude-code\x07")
+fn the_end_of_the_queued_turn_ends_the_turn_escape_interrupted() {
+    let mut session = Session::new();
+    session.works("turn").queues_into("turn");
+    session
+        .replay
+        .record_controller_interrupt_request()
         .unwrap();
-    replay
-        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
-        .unwrap();
-    replay
-        .ingest_output(b"\x1b]7501;state=working:app=claude-code\x07")
-        .unwrap();
-    replay
-        .apply_agent_state_report_at(causal(9, "turn", false), now)
-        .unwrap();
-    assert_eq!(settle(&mut replay, causal(10, "turn", true), now), 1);
-    assert_eq!(
-        settle(&mut replay, causal(11, "queued-turn", true), later),
-        2
-    );
-
-    let mut replay = turn_with_queued_prompts(1, now);
-    replay
-        .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
-        .unwrap();
-    assert_eq!(settle(&mut replay, causal(10, "turn", true), now), 0);
-    // The turn stopping again is not the one that runs the prompt.
-    assert_eq!(settle(&mut replay, causal(11, "turn", true), now), 0);
-    assert_eq!(
-        settle(&mut replay, causal(12, "queued-turn", true), later),
-        1
-    );
-    assert!(replay.has_pending_controller_input());
+    session.stops("queued").assert_at_rest_after(1);
 }
 
-/// A prompt sent while the turn of the one before it runs is queued into that
-/// turn, whose identity its own report is the first to name.
+/// A turn the Host saw begin and another one supersede is over: its late end
+/// says nothing of the turn that runs now.
 #[test]
-fn each_prompt_queued_into_the_turn_of_the_last_one_counts_its_own_end() {
-    let mut now = Instant::now();
-    let mut replay = turn_with_queued_prompts(1, now);
-    assert_eq!(settle(&mut replay, causal(10, "turn", true), now), 1);
-    let mut sequence = 10;
-    for (ended, turn) in (2..).zip(["second-turn", "third-turn"]) {
-        now += Duration::from_secs(2);
-        replay
-            .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
-            .unwrap();
-        replay
-            .apply_agent_state_report_at(causal(sequence + 1, turn, false), now)
-            .unwrap();
-        assert!(!replay.has_pending_controller_input());
-        assert_eq!(
-            settle(&mut replay, causal(sequence + 2, turn, true), now),
-            ended
-        );
-        sequence += 2;
-    }
-    now += Duration::from_secs(2);
-    assert_eq!(settle(&mut replay, causal(20, "last-turn", true), now), 4);
-    assert!(replay.is_semantically_quiescent());
+fn the_late_end_of_a_superseded_turn_stays_obsolete() {
+    let mut session = Session::new();
+    session.works("old").works("turn").stops("old");
+    let state = session.replay.agent_runtime_state().unwrap();
+    assert_eq!(state.activity, AgentRuntimeActivity::Working);
+    assert_eq!(state.turn_completed_count, 0);
+    session.stops("turn").assert_at_rest_after(1);
 }
 
-/// Claude Code still queues into a turn whose Stop hooks run: the turn's end
-/// was counted, and the report of the prompt names that turn again.
+/// The end of a turn the Host saw no begin for acknowledges no input: nothing
+/// says the provider read what was submitted before it. A subagent's report,
+/// which names the ended turn, changes nothing of that.
 #[test]
-fn a_prompt_queued_while_the_turns_stop_hooks_run_ends_with_its_own_turn() {
-    let now = Instant::now();
-    let mut replay = turn_with_queued_prompts(0, now);
-    assert_eq!(settle(&mut replay, causal(10, "turn", true), now), 1);
-    let later = now + Duration::from_secs(2);
-    replay
-        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
-        .unwrap();
-    replay
-        .apply_agent_state_report_at(causal(11, "turn", false), later)
-        .unwrap();
-    assert_eq!(
-        replay.agent_runtime_state().unwrap().activity,
-        AgentRuntimeActivity::Working
-    );
-    assert_eq!(
-        settle(&mut replay, causal(12, "queued-turn", true), later),
-        2
-    );
-    assert!(replay.is_semantically_quiescent());
-}
-
-/// The end of a turn the Host saw no begin for acknowledges no input: the
-/// prompts it ran were acknowledged as they were queued, and nothing says the
-/// provider read what was submitted since. A subagent's report, which names
-/// the ended turn, changes neither.
-#[test]
-fn the_end_of_a_queued_turn_never_acknowledges_later_input() {
-    for background in [false, true] {
-        let now = Instant::now();
-        let later = now + Duration::from_secs(2);
-        let mut replay = turn_with_queued_prompts(1, now);
-        let working_on = |sequence: u64, activity: AgentRuntimeActivity| {
-            let mut report = causal(sequence, "turn", false);
-            report.activity = activity;
-            report.background_work = true;
-            report
-        };
-        if background {
-            let ended = working_on(10, AgentRuntimeActivity::Waiting);
-            replay.apply_agent_state_report_at(ended, now).unwrap();
-        } else {
-            settle(&mut replay, causal(10, "turn", true), now);
+fn the_end_of_an_unannounced_turn_acknowledges_no_input() {
+    for subagent in [false, true] {
+        let mut session = Session::new();
+        session.works("turn").queues_into("turn").stops("turn");
+        session.enter(SubmitWrite::OrdinaryEnter);
+        if subagent {
+            session.subagent_works("turn");
         }
-        let before = replay.agent_runtime_state().unwrap().turn_completed_count;
-        replay
-            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
-            .unwrap();
-        if background {
-            let subagent = working_on(11, AgentRuntimeActivity::Working);
-            replay.apply_agent_state_report_at(subagent, later).unwrap();
-        }
-        assert_eq!(
-            settle(&mut replay, causal(12, "queued-turn", true), later),
-            before + 1,
-            "background: {background}"
-        );
-        assert!(replay.has_pending_controller_input());
-        assert!(!replay.is_semantically_quiescent());
+        session.stops("queued");
+        let state = session.replay.agent_runtime_state().unwrap();
+        assert_eq!(state.turn_completed_count, 2, "subagent: {subagent}");
+        assert!(session.replay.has_pending_controller_input());
+        assert!(!session.replay.is_semantically_quiescent());
+        // Its own report does.
+        session.works("next").stops("next").assert_at_rest_after(3);
     }
 }
 
