@@ -9,5 +9,5 @@ export function usePaneRecoveryRunning(paneId: string | undefined): boolean {
 	const health = useHmuxPaneHealthPresentation(
 		hmuxPaneHealthId(desktopId, paneId ?? ""),
 	);
-	return health?.recoveryRunning ?? false;
+	return health?.recovery === "running";
 }

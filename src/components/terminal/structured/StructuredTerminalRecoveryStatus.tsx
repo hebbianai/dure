@@ -41,7 +41,7 @@ interface StructuredTerminalRecoveryStatusProps {
 	readonly attachRecovery?: TerminalAttachRecovery;
 	/** The session's typed failure says its provider exited at the sign-in
 	 *  screen: starting the same signed-out account again would park on that
-	 *  screen, so the cover offers the pane's sign-in recovery instead of
+	 *  screen, so the message offers the pane's sign-in recovery instead of
 	 *  self-healing. */
 	readonly signInRequired?: boolean;
 	readonly onPresentationChange?: (visible: boolean) => void;

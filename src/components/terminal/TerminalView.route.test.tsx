@@ -137,10 +137,10 @@ afterEach(() => {
 });
 
 describe("TerminalView presentation route", () => {
-	it("keeps the height a terminal's grid was made for while a message is docked below it", () => {
-		const height = vi
-			.spyOn(HTMLElement.prototype, "offsetHeight", "get")
-			.mockReturnValue(640);
+	it("keeps a terminal's grid box and raises only its text while a message is docked below", () => {
+		const box = vi
+			.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+			.mockReturnValue({ height: 305.6 } as DOMRect);
 		const pane = (message: boolean) => (
 			<SessionRegion>
 				<TerminalView
@@ -153,25 +153,26 @@ describe("TerminalView presentation route", () => {
 		);
 		const view = render(pane(false));
 		const grid = screen.getByTestId("terminal-grid-box");
+		const surface = grid.parentElement as HTMLElement;
 		// The live text and its retained copy share the grid's box.
 		expect(grid.contains(screen.getByTestId("structured-terminal"))).toBe(true);
 		expect(
 			grid.contains(screen.getByTestId("terminal-presentation-snapshot")),
 		).toBe(true);
 		expect(grid.style.minHeight).toBe("");
-		expect(grid.parentElement?.className).toContain("overflow-hidden");
 
 		view.rerender(pane(true));
-		// Docked, and then in a smaller pane: the box stays and its pane scrolls.
-		height.mockReturnValue(200);
-		view.rerender(pane(true));
-		expect(grid.style.minHeight).toBe("640px");
-		expect(grid.parentElement?.className).toContain("overflow-y-auto");
+		// To the pixel fraction, and without a scrollbar's lane: either would
+		// change the grid and resize the session.
+		expect(grid.style.minHeight).toBe("305.6px");
+		expect(surface.className).toContain("overflow-hidden");
+		expect(surface.style.getPropertyValue("--terminal-lift")).toBe("0px");
 
 		view.rerender(pane(false));
 		expect(grid.style.minHeight).toBe("");
+		expect(surface.style.getPropertyValue("--terminal-lift")).toBe("");
 		expect(screen.getByTestId("terminal-grid-box")).toBe(grid);
-		height.mockRestore();
+		box.mockRestore();
 	});
 
 	it("routes every Hmux binding to the structured surface and legacy bindings to the retirement notice", async () => {

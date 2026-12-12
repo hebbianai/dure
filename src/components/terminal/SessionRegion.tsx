@@ -24,8 +24,8 @@ const SessionDockContext = createContext<SessionDock | undefined>(undefined);
  * A message docks; it never lies over the session. The last screen often says
  * why an agent stopped, and the pane's surfaces let what is behind them
  * through, so a cover would hide the one or mix with it (#1623). While the
- * dock is taken the session has that much less height, and a terminal keeps
- * its grid and scrolls (`useSessionDockTaken`).
+ * dock is taken the session has that much less height; a terminal keeps its
+ * grid all the same (useDockedTerminalLift).
  *
  * A pane that composes its session with more than the terminal makes its own
  * region; inside one, another is only its content. */

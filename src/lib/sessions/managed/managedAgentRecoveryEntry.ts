@@ -82,8 +82,7 @@ export function managedAgentRecoveryEntry({
 	activity: AgentActivity;
 	metadata?: Pick<HmuxSessionSummary, "lifecycle" | "health" | "inputAllowed"> &
 		Partial<Pick<HmuxSessionSummary, "hostProcessAlive">>;
-	paneHealth?: Pick<HmuxPaneHealthPresentation, "state"> &
-		Partial<Pick<HmuxPaneHealthPresentation, "recoveryRunning">>;
+	paneHealth?: Pick<HmuxPaneHealthPresentation, "state" | "recovery">;
 	credentialSwitchTransition?: boolean;
 	inspectConfirmedExit?: boolean;
 	inspectUnknownExit?: boolean;
@@ -92,7 +91,7 @@ export function managedAgentRecoveryEntry({
 	if (credentialSwitchTransition) return HIDDEN_ENTRY;
 	// The app is bringing this session back by itself; a second way to replace
 	// it would compete with that one.
-	if (paneHealth?.recoveryRunning) return HIDDEN_ENTRY;
+	if (paneHealth?.recovery === "running") return HIDDEN_ENTRY;
 	if (metadata?.lifecycle === "exited" || metadata?.health === "exited") {
 		return inspectConfirmedExit
 			? { visible: true, posture: "exited" }

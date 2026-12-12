@@ -12,12 +12,9 @@ describe("paneHealthChip", () => {
     expect(paneHealthChip("recovering", "host_restart")).toBe("recovering");
   });
 
-  it("says nothing is recovering where only an ended session's attachment retries", () => {
+  it("says nothing for the attachment of a session that ended", () => {
     expect(paneHealthChip("recovering", "structured_terminal_reattach", true)).toBeNull();
-    // What went wrong stays said.
-    expect(paneHealthChip("error", "automatic_reboot_recovery_failed", true)).toBe(
-      "connectionError",
-    );
+    expect(paneHealthChip("error", "provider exited with status 1", true)).toBeNull();
   });
 
   it("keeps renderer catch-up out of pane chrome", () => {

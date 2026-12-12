@@ -435,7 +435,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     ? paneHealthChip(
         hmuxHealthState,
         hmuxHealth?.reason,
-        agentExited && !hmuxHealth?.recoveryRunning,
+        agentExited && !hmuxHealth?.recovery,
       )
     : null;
   const conversion = usePaneSessionConversion({

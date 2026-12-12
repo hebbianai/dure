@@ -67,7 +67,7 @@ export function ManagedAgentRecoveryBar({
 	/** A person asked to choose this pane's conversation, so the actions show
 	 *  even over a healthy session. */
 	forceConversationSelection?: boolean;
-	/** Withdraws that request, the only reason the panel covers a live pane. */
+	/** Withdraws that request, the only reason to ask over a live session. */
 	onDismissSelection?(): void;
 	placement?: SessionMessagePlacement;
 	/** Something else replaces the runtime: show nothing and keep what a person

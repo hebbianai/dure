@@ -13,7 +13,7 @@ export function StructuredTerminalScrollToBottom({
 	sendViewportIntent: StructuredTerminalViewportTransport["sendViewportIntent"];
 }) {
 	return (
-		<div className="pointer-events-none absolute bottom-3 right-3 z-20">
+		<div className="pointer-events-none absolute right-3 bottom-[calc(0.75rem+var(--terminal-under-dock,0px))] z-20">
 			<ScrollToLatestButton
 				visible={showTerminalScrollToBottom(frame)}
 				label={t("terminal.chrome.scrollToBottom")}

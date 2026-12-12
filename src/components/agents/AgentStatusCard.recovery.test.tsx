@@ -14,7 +14,10 @@ import {
 } from "@/lib/terminal/hmuxPaneHealthStore";
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
-import { beginPaneActionProgress } from "@/lib/workspace/pane/paneActionRegistry";
+import {
+	beginPaneActionProgress,
+	registerPaneActions,
+} from "@/lib/workspace/pane/paneActionRegistry";
 import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
 import { useStore } from "@/store";
 import {
@@ -213,6 +216,29 @@ describe("a status card whose agent is gone", () => {
 		expect(usualHint()).toBeNull();
 		act(finish);
 		expect(button("terminal.recovery.resume")).toBeTruthy();
+	});
+
+	it("says why when a Refresh asked for on the card failed", async () => {
+		metadata({ lifecycle: "unavailable", health: "stale_transport", inputAllowed: false });
+		useStore.setState({ agentActivity: { [agent.id]: "working" } });
+		const unregister = registerPaneActions({
+			paneId,
+			owner: {},
+			actions: {
+				// As the pane header's own Refresh does it: rehosting, then refused.
+				refresh: async () => {
+					const finish = beginPaneActionProgress(paneId, "rehost");
+					await Promise.resolve();
+					finish();
+					throw new Error("store busy");
+				},
+			},
+		});
+		render(<Card activity="working" authoritativeExit={false} />);
+		await act(async () => button("common.refresh")?.click());
+		expect(screen.getByText(/store busy/)).toBeTruthy();
+		expect(button("common.refresh")).toBeTruthy();
+		unregister();
 	});
 
 	it("keeps its usual line while the runtime of an agent that is there is replaced", () => {

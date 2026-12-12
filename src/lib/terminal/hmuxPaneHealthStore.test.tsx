@@ -176,21 +176,19 @@ describe("a recovery beside the pane's attachment", () => {
 		act(() =>
 			observe({ kind: "connection", state: "recovering", reason: "reboot" }),
 		);
-		expect(result.current?.recoveryRunning).toBe(false);
+		expect(result.current?.recovery).toBeUndefined();
 		let recovery!: ReturnType<typeof beginHmuxPaneRecovery>;
 		act(() => {
 			recovery = beginHmuxPaneRecovery(paneHealthId, "reboot");
 		});
-		expect(result.current?.recoveryRunning).toBe(true);
+		expect(result.current?.recovery).toBe("running");
 		act(() => recovery.end());
-		expect(result.current).toMatchObject({
-			state: "recovering",
-			recoveryRunning: false,
-		});
+		expect(result.current?.state).toBe("recovering");
+		expect(result.current?.recovery).toBeUndefined();
 		act(() => beginHmuxPaneRecovery(paneHealthId, "reboot").fail("refused"));
 		expect(result.current).toMatchObject({
 			state: "error",
-			recoveryRunning: false,
+			recovery: "failed",
 		});
 	});
 

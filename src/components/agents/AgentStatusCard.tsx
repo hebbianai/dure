@@ -97,13 +97,11 @@ export function AgentStatusCard({
 					onSelect={openLargeWindow}
 				/>
 			)}
-			{rehosting ? (
+			{rehosting && (
 				<StatusCardMessage text={t("workspace.rehost.progress")} />
-			) : message ? (
-				message(usual)
-			) : (
-				usual
 			)}
+			{/* Kept while it is refreshed: the message says why when that fails. */}
+			<div hidden={rehosting}>{message ? message(usual) : usual}</div>
 			{children && (
 				<div className="flex flex-wrap items-center gap-1 px-1 empty:hidden">
 					{children}

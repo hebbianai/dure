@@ -17,21 +17,22 @@ const SELF_RESOLVING_RECOVERY_REASONS = new Set(["render_backlog"]);
  *  pane's opening frames into a status report. Everything else that is neither
  *  live nor a self-resolving renderer catch-up earns one chip.
  *
- *  `retryingEnded`: the session ended and only its old attachment still tries.
- *  The pane says it ended and offers Resume, so nothing is recovering. */
+ *  `outlived`: the session ended and this is only its old attachment's word,
+ *  which goes on retrying or is refused. The pane says that the session ended,
+ *  so the header has nothing to add. */
 export function paneHealthChip(
   state: HmuxPaneHealthState | undefined,
   reason: string | undefined,
-  retryingEnded = false,
+  outlived = false,
 ): PaneHealthChip | null {
+  if (outlived) return null;
   switch (state) {
     case "error":
       return "connectionError";
     case "stale":
       return "notResponding";
     case "recovering":
-      return retryingEnded ||
-        (reason && SELF_RESOLVING_RECOVERY_REASONS.has(reason))
+      return reason && SELF_RESOLVING_RECOVERY_REASONS.has(reason)
         ? null
         : "recovering";
     default:
