@@ -195,7 +195,6 @@ impl ActivityFeed {
         &mut self,
         store: &SqliteDomainStore,
     ) -> Result<ActivityEvent, BackendDispatchError> {
-        let mut again = Instant::now() + READ_AGAIN;
         loop {
             let mut changed = BTreeSet::new();
             let mut lagged = false;
@@ -203,7 +202,7 @@ impl ActivityFeed {
                 Some(self.notifications.recv().await)
             } else {
                 let announced = self.notifications.recv();
-                tokio::time::timeout_at(again, announced).await.ok()
+                tokio::time::timeout(READ_AGAIN, announced).await.ok()
             };
             match announced {
                 Some(Ok(notification)) => absorb(&mut changed, notification),
@@ -211,13 +210,9 @@ impl ActivityFeed {
                 Some(Err(broadcast::error::RecvError::Closed)) => {
                     return Err(BackendDispatchError::from("agent_activity_closed"));
                 }
-                None => changed.append(&mut self.unread),
+                None => {}
             }
-            // Streamed text alone says nothing, and is not waited on: a fast
-            // stream would fill the channel meanwhile.
-            if changed.is_empty() && !lagged {
-                continue;
-            }
+            // Taken as they come: a fast stream of text would fill the channel.
             let until = Instant::now() + self.coalesce;
             loop {
                 match tokio::time::timeout_at(until, self.notifications.recv()).await {
@@ -261,7 +256,6 @@ impl ActivityFeed {
             if !changes.is_empty() || !removed.is_empty() {
                 return Ok(ActivityEvent::Changes { changes, removed });
             }
-            again = Instant::now() + READ_AGAIN;
         }
     }
 

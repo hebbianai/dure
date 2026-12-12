@@ -668,6 +668,51 @@ async fn the_chats_are_read_only_while_a_phone_takes_alerts() {
     .await;
 }
 
+/// The screen alerts before the push service took the phone, as just after an
+/// update: nothing goes out, and the watch does not run yet. Its first look
+/// takes what it finds as told before, but not what the screen could not tell.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_screen_could_not_tell_is_told_by_the_first_look() {
+    let mut watched = Watched::hosting().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.add("b", OTHER).await;
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    watched.hosts.show("b", approval("e1", 0, "attention-1"));
+    let mut old = Chat::join(&watched, "old").await;
+    let mut new = Chat::join(&watched, "new").await;
+    old.does(&watched, &[Did::Asks("permission-1")]).await;
+    new.does(&watched, &[Did::Asks("permission-1")]).await;
+    let phone = watched.phone("aa", PushPreference::All);
+    let registry = watched.alerting().registry;
+    let wish = registry.load().unwrap().remove(0).push.unwrap();
+    registry.note_registration(&phone, &wish, false).unwrap();
+    let chat_wait = new.event_id("attention:permission-1");
+    let host_wait = "hmux:a-session:e1:attention:attention-1".to_owned();
+    for (key, event_id) in [("new", &chat_wait), ("a-session", &host_wait)] {
+        let hub = &watched.hosts.state.phone_hub;
+        let alert = screen_alert(key, event_id);
+        assert!(hub.dispatch(ALERT, &alert).await.is_err());
+    }
+    assert_eq!(watched.pushes.take(), []);
+
+    registry.note_registration(&phone, &wish, true).unwrap();
+    // The owner's first wait since the screen tried, by its own clock.
+    tokio::time::sleep(Duration::from_millis(5_100)).await;
+    watched.read().await;
+    watched.went_through_the_chats().await;
+    let mut told = watched.pushes.take();
+    told.sort();
+    assert_eq!(
+        told,
+        [
+            ("aa".to_owned(), "approval".to_owned(), host_wait),
+            ("aa".to_owned(), "approval".to_owned(), chat_wait),
+        ]
+    );
+    watched.heard_wait(&old, "permission-1").await;
+    assert_eq!(watched.pass().await, []);
+}
+
 /// The two sources keep to their own agents: a pass over the terminals drops
 /// nothing heard of a chat agent, and a list of chat agents drops nothing
 /// heard of a terminal agent.

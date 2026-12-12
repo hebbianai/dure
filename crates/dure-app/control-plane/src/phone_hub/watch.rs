@@ -146,6 +146,12 @@ impl Shown {
         }
     }
 
+    /// The name of `episode`, as the desktop gives it too.
+    fn event_id(&self, episode: &Episode) -> String {
+        let agent = format!("hmux:{}", self.key);
+        episode.event_id(&agent, &self.reading.terminal_epoch)
+    }
+
     fn runtime(&self) -> Runtime {
         match self.on {
             On::Terminal { .. } => Runtime::Terminal,
@@ -535,6 +541,13 @@ impl Watch {
             reading.attention_id = None;
             (due, heard) = compare(&reading, known.as_ref(), first);
         }
+        // A first look takes what it finds as told before. What somebody
+        // raised and no phone got yet was not: the screen does while the push
+        // service has not taken the phone, and the watch starts after that.
+        if due.is_none() && first != FirstLook::Record {
+            let (shows, _) = attention::due(&shown.reading, known.as_ref());
+            due = shows.filter(|episode| owner.is_pending(&shown.event_id(episode)));
+        }
         if let (Some(episode), On::Chat(conversation)) = (&due, &shown.on) {
             let now = (self.now_ms)();
             let past = conversation
@@ -549,10 +562,7 @@ impl Watch {
             owner.looked(&shown.key);
             return true;
         };
-        let event_id = episode.event_id(
-            &format!("hmux:{}", shown.key),
-            &shown.reading.terminal_epoch,
-        );
+        let event_id = shown.event_id(&episode);
         let unsendable = event_id.len() > MAX_EVENT_ID_BYTES;
         if unsendable {
             eprintln!("[phone-hub] An agent's alert has too long a name to be sent");
