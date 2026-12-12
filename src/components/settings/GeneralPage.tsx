@@ -16,7 +16,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingsSection";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
-import { type LangSetting, t } from "@/lib/i18n";
+import { langSettingFrom, t } from "@/lib/i18n";
 import { normalizeAutoSaveDelay } from "@/lib/settings/autoSave";
 import {
   hiddenAgentToolbarControlDescriptors,
@@ -240,7 +240,7 @@ export function GeneralPage() {
           >
             <SelectField
               value={language}
-              onValueChange={(v) => setLanguage(v as LangSetting)}
+              onValueChange={(v) => setLanguage(langSettingFrom(v))}
               className="w-[180px]"
             >
               <LanguageSelectOptions />

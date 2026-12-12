@@ -507,7 +507,6 @@ export const settings: Record<string, string> = {
 	"settings.general.defaultProvider.title": "默认代理",
 	"settings.general.defaultProvider.desc": "新面板以哪个代理启动。Auto 选择第一个已安装的提供商。",
 	"settings.general.defaultProvider.auto": "自动",
-	"settings.language.korean": "한국어",
 	"settings.shortcuts.unassign": "取消分配",
 	"settings.providers.wiring.notApplicable": "不适用",
 	"settings.permissions.notAllowed": "未允许",

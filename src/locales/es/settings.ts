@@ -508,7 +508,6 @@ export const settings: Record<string, string> = {
 	"settings.general.defaultProvider.title": "Agente predeterminado",
 	"settings.general.defaultProvider.desc": "Con qué agente se inicia un panel nuevo. Auto elige el primer proveedor instalado.",
 	"settings.general.defaultProvider.auto": "Automático",
-	"settings.language.korean": "한국어",
 	"settings.shortcuts.unassign": "Quitar asignación",
 	"settings.providers.wiring.notApplicable": "No aplicable",
 	"settings.permissions.notAllowed": "No permitido",
