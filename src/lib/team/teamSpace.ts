@@ -4,6 +4,13 @@
 // shows nothing that cannot work yet, and turning the link on brings the
 // tab and the ways in at once. Never a flag of the window's own.
 import { hubTeamSpace } from "@/lib/ipc/teamClient";
+import { settleWithin } from "@/lib/scheduling/settleWithin";
+
+/** How long the hub's word is waited for: the backend transport's default
+ * deadline for one request. A read still out by then (a status call that
+ * hangs while the backend comes up) is one the hub could not answer, and
+ * is asked again. */
+export const TEAM_SPACE_ANSWER_MS = 10_000;
 
 /** What the phone hub says of the team space on this computer. */
 export interface TeamSpaceStatus {
@@ -17,10 +24,11 @@ export interface TeamSpaceStatus {
 }
 
 /** The phone hub's word: off without the team link, and `undefined` when
- * it could not give one (no hub, or no answer), which shows no team space
- * either but is asked again. */
+ * it could not give one (no hub, or no answer within
+ * `TEAM_SPACE_ANSWER_MS`), which shows no team space either but is asked
+ * again. */
 export function readTeamSpace(): Promise<TeamSpaceStatus | undefined> {
-	return hubTeamSpace();
+	return settleWithin(hubTeamSpace(), TEAM_SPACE_ANSWER_MS, undefined);
 }
 
 /** Whether the Channels tab shows: the link may start, and this device has

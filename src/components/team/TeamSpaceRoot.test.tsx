@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: class {}
 
 import { TeamSpaceRoot, useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { TEAM_SPACE_ANSWER_MS } from "@/lib/team/teamSpace";
 
 afterEach(cleanup);
 
@@ -76,6 +77,49 @@ describe("the team space root", () => {
 			// It said: no more asking.
 			await vi.advanceTimersByTimeAsync(120_000);
 			expect(asked()).toBe(3);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("asks again when the hub's first read never answers, and shows the space once one does", async () => {
+		vi.resetModules();
+		vi.useFakeTimers();
+		try {
+			const { TeamSpaceRoot: Fresh, useChannelsTabShown: shown } = await import(
+				"@/components/team/TeamSpaceRoot"
+			);
+			mocks.invoke.mockReset();
+			let reads = 0;
+			mocks.invoke.mockImplementation((command: string) => {
+				if (command !== "hub_team_space") return Promise.resolve(undefined);
+				reads += 1;
+				// A hub status call that hangs while the backend comes up: the
+				// first read never settles.
+				return reads === 1 ? new Promise(() => {}) : Promise.resolve({ link: true, hosted: 1 });
+			});
+			function Probe() {
+				return <p>{shown() ? "channels shown" : "no channels"}</p>;
+			}
+			render(
+				<Fresh>
+					<Probe />
+				</Fresh>,
+			);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads).toBe(1);
+			// A focus while the read is out asks nothing more.
+			window.dispatchEvent(new Event("focus"));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads).toBe(1);
+			// Unanswered in time, it counts as could not say, and is asked
+			// again with the same backoff.
+			await vi.advanceTimersByTimeAsync(TEAM_SPACE_ANSWER_MS + 2_999);
+			expect(reads).toBe(1);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(reads).toBe(2);
+			// The space shows on that answer, without a restart.
+			await vi.waitFor(() => expect(screen.getByText("channels shown")).toBeTruthy());
 		} finally {
 			vi.useRealTimers();
 		}

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: class {} }));
 
-import { channelsTabShown, readTeamSpace } from "@/lib/team/teamSpace";
+import { channelsTabShown, readTeamSpace, TEAM_SPACE_ANSWER_MS } from "@/lib/team/teamSpace";
 
 beforeEach(() => mocks.invoke.mockReset());
 
@@ -30,5 +30,18 @@ describe("the team space's one switch", () => {
 		expect(await readTeamSpace()).toBeUndefined();
 		mocks.invoke.mockRejectedValueOnce(new Error("no plugin"));
 		expect(await readTeamSpace()).toBeUndefined();
+	});
+
+	it("is unknown when the hub does not answer in time, so it is asked again", async () => {
+		vi.useFakeTimers();
+		try {
+			// A hub status call that hangs while the backend comes up.
+			mocks.invoke.mockReturnValueOnce(new Promise(() => {}));
+			const read = readTeamSpace();
+			await vi.advanceTimersByTimeAsync(TEAM_SPACE_ANSWER_MS);
+			expect(await read).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
