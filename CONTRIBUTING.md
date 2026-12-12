@@ -542,7 +542,9 @@ rule, not a permission: contributors and agents who work on a pull request ask
 for it and don't set it themselves. The public checks of a labelled pull request
 don't wait in the line and only let a release get the runners for its builds
 first. If they already stand in the line, they start again from the beginning.
-The label goes away when the pull request closes.
+The label goes away when the pull request closes. In [a few
+cases](docs/maintainers/ci-switches.md#the-label-for-urgent-pull-requests), such
+as a fork or a conflict, a maintainer does both by hand.
 
 Dependabot pull requests skip the Windows desktop installer when they open or
 update, so a batch of dependency bumps does not crowd those runners during the
