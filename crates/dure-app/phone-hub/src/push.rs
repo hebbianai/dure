@@ -327,16 +327,46 @@ fn sign_request(
     })
 }
 
-/// Answer a phone that replaced its own subscription: saved, or why not. A
+/// What the push service said to one phone's subscription.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Registration {
+    /// It took it: this computer may send to the phone.
+    Taken,
+    /// It refuses this computer or the subscription, as with a 403 or 422.
+    Refused(String),
+    /// It did not answer, or not for now, as with a 5xx: worth asking again.
+    Unanswered(String),
+}
+
+impl Registration {
+    fn of(answer: Result<Answer, Unreachable>) -> Self {
+        match answer {
+            Ok(Answer { status: 200, .. }) => Self::Taken,
+            Ok(Answer { status, .. }) => {
+                let why = format!("Push service refused registration ({status})");
+                if matches!(status, 408 | 429 | 500..) {
+                    Self::Unanswered(why)
+                } else {
+                    Self::Refused(why)
+                }
+            }
+            Err(Unreachable) => {
+                Self::Unanswered("Could not reach the push service. Push is not ready.".to_owned())
+            }
+        }
+    }
+}
+
+/// Answer `phone`, which replaced its own subscription: saved, or why not. A
 /// hub given no push service saves it and says this computer has none.
 pub(super) fn answer_subscription(
     registry: &DeviceRegistry,
     push: Option<&PushService>,
-    token: &str,
+    phone: &identity::DeviceToken,
     subscription: Option<PushSubscription>,
 ) -> PushSubscriptionResult {
-    match update_subscription(registry, token, subscription, |subscription| {
-        check_registration(registry, push, subscription)
+    match update_subscription(registry, phone, subscription, |subscription| {
+        ask_to_register(registry, push, subscription)
     }) {
         Ok(()) => PushSubscriptionResult::Saved,
         Err(detail) => PushSubscriptionResult::Refused { detail },
@@ -347,21 +377,53 @@ pub(super) fn answer_subscription(
 /// A provider outage must never retain an older, more permissive preference.
 fn update_subscription(
     registry: &DeviceRegistry,
-    token: &str,
+    phone: &identity::DeviceToken,
     subscription: Option<PushSubscription>,
-    check: impl FnOnce(&PushSubscription) -> Result<(), String>,
+    ask: impl FnOnce(&PushSubscription) -> Result<Registration, String>,
 ) -> Result<(), String> {
     registry
-        .set_push(token, subscription.clone())
+        .set_push(&phone.token, subscription.clone())
         .map_err(|e| e.to_string())?;
-    subscription.as_ref().map_or(Ok(()), check)
+    let Some(subscription) = subscription else {
+        return Ok(());
+    };
+    match ask(&subscription)? {
+        Registration::Taken => registry
+            .note_registration(&phone.device_id, &subscription, true)
+            .map_err(|error| error.to_string()),
+        Registration::Refused(why) | Registration::Unanswered(why) => Err(why),
+    }
 }
 
-fn check_registration(
+/// Ask the push service again to take the subscription `phone` has, and keep
+/// that it did. Without it nothing is sent to the phone.
+pub async fn register_again(
+    registry: Arc<DeviceRegistry>,
+    push: Arc<PushService>,
+    phone: identity::DeviceToken,
+) -> Registration {
+    tokio::task::spawn_blocking(move || {
+        let Some(subscription) = &phone.push else {
+            return Registration::Unanswered("The phone takes no alerts".to_owned());
+        };
+        let said = ask_to_register(&registry, Some(&push), subscription)
+            .unwrap_or_else(Registration::Unanswered);
+        if said == Registration::Taken
+            && let Err(error) = registry.note_registration(&phone.device_id, subscription, true)
+        {
+            return Registration::Unanswered(error.to_string());
+        }
+        said
+    })
+    .await
+    .unwrap_or_else(|_| Registration::Unanswered("Phone registration stopped".to_owned()))
+}
+
+fn ask_to_register(
     registry: &DeviceRegistry,
     push: Option<&PushService>,
     subscription: &PushSubscription,
-) -> Result<(), String> {
+) -> Result<Registration, String> {
     let push = push.ok_or("This computer has no configured push service")?;
     let url = push
         .endpoint()?
@@ -373,11 +435,7 @@ fn check_registration(
         .map_err(|_| "Could not read the notification clock")?
         .as_secs();
     let request = sign_request(&certificate, subscription, None, issued_at)?;
-    match push.http.post(&url, &request) {
-        Ok(Answer { status: 200, .. }) => Ok(()),
-        Ok(Answer { status, .. }) => Err(format!("Push service refused registration ({status})")),
-        Err(Unreachable) => Err("Could not reach the push service. Push is not ready.".into()),
-    }
+    Ok(Registration::of(push.http.post(&url, &request)))
 }
 
 /// Send one agent's alert to every paired phone whose alerts accept its
@@ -484,7 +542,19 @@ fn deliver(
             .map_err(|_| "Could not read the notification clock")?
             .as_secs();
         let request = sign_request(&certificate, &subscription, Some(event), issued_at)?;
-        let delivery = Delivery::of(push.http.post(&url, &request));
+        let answer = push.http.post(&url, &request);
+        // It may no longer take this computer, or not this one alert: a bare
+        // 403 does not say. Refused as a whole, the phone is sent nothing
+        // more until the service takes it again.
+        if matches!(answer, Ok(Answer { status: 403, .. }))
+            && let Ok(Registration::Refused(_)) =
+                ask_to_register(registry, Some(push), &subscription)
+        {
+            registry
+                .note_registration(&device.device_id, &subscription, false)
+                .map_err(|error| error.to_string())?;
+        }
+        let delivery = Delivery::of(answer);
         if delivery == Delivery::Retired {
             registry
                 .retire_push(&device.device_id, &subscription)
@@ -787,18 +857,136 @@ mod tests {
         let mut current = subscription("bbbb");
         current.preference = PushPreference::Approvals;
         assert!(
-            update_subscription(&registry, &phone.token, Some(current.clone()), |_| Err(
+            update_subscription(&registry, &phone, Some(current.clone()), |_| Err(
                 "Provider offline".into()
             ))
             .is_err()
         );
         assert_eq!(registry.load().unwrap()[0].push, Some(current.clone()));
-        update_subscription(&registry, &phone.token, Some(current), |_| {
+        update_subscription(&registry, &phone, Some(current), |_| {
             registry.revoke(&phone.device_id).unwrap();
-            Ok(())
+            Ok(Registration::Taken)
         })
         .unwrap();
         assert!(registry.load().unwrap().is_empty());
+    }
+
+    /// Answers a registration and an alert with a status each, or nothing.
+    struct Answering {
+        register: Option<u16>,
+        send: Option<u16>,
+    }
+
+    impl PushHttp for Answering {
+        fn post(&self, url: &Url, _: &SignedRequest) -> Result<Answer, Unreachable> {
+            let status = match url.path() {
+                "/v1/register" => self.register,
+                _ => self.send,
+            };
+            status.map(Answer::from).ok_or(Unreachable)
+        }
+    }
+
+    fn service(register: Option<u16>, send: Option<u16>) -> PushService {
+        PushService::reached_through(
+            Some("https://push.invalid/v1/send".into()),
+            Arc::new(Answering { register, send }),
+        )
+    }
+
+    /// The service took a phone only with a 200 about the subscription the
+    /// phone has now. Nothing else counts, and the subscription is kept.
+    #[test]
+    fn a_phone_is_registered_only_by_the_service_taking_its_current_subscription() {
+        let root = tempfile::tempdir().unwrap();
+        identity::load_or_create_certificate(root.path()).unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phone = registry.register("Phone".into()).unwrap();
+        let wish = subscription("aaaa");
+        let answer = |status, wish: &PushSubscription| {
+            let service = service(status, None);
+            let result = answer_subscription(&registry, Some(&service), &phone, Some(wish.clone()));
+            let stored = registry.load().unwrap().remove(0);
+            assert_eq!(stored.push.as_ref(), Some(wish));
+            assert_eq!(stored.alerted().is_some(), stored.registered);
+            (result == PushSubscriptionResult::Saved, stored.registered)
+        };
+        assert_eq!(answer(Some(200), &wish), (true, true));
+        for refused in [Some(403), Some(422), Some(503), None] {
+            assert_eq!(answer(refused, &wish), (false, false), "{refused:?}");
+        }
+        assert_eq!(answer(Some(200), &wish), (true, true));
+
+        // An answer about an older subscription says nothing of this one.
+        let newer = subscription("bbbb");
+        registry
+            .set_push(&phone.token, Some(newer.clone()))
+            .unwrap();
+        registry
+            .note_registration(&phone.device_id, &wish, true)
+            .unwrap();
+        assert!(!registry.load().unwrap()[0].registered);
+        registry
+            .note_registration(&phone.device_id, &newer, true)
+            .unwrap();
+        registry.set_push(&phone.token, None).unwrap();
+        assert!(!registry.load().unwrap()[0].registered);
+    }
+
+    #[test]
+    fn only_a_refusal_that_lasts_is_one() {
+        let said = |status| Registration::of(Ok(Answer::from(status)));
+        assert_eq!(said(200), Registration::Taken);
+        for status in [400, 401, 403, 404, 410, 422] {
+            assert!(matches!(said(status), Registration::Refused(_)), "{status}");
+        }
+        for status in [408, 429, 500, 502, 503] {
+            assert!(
+                matches!(said(status), Registration::Unanswered(_)),
+                "{status}"
+            );
+        }
+        assert!(matches!(
+            Registration::of(Err(Unreachable)),
+            Registration::Unanswered(_)
+        ));
+    }
+
+    /// A 403 to an alert has the service asked whether it still takes the
+    /// phone, and only a refusal of that ends the registration.
+    #[tokio::test]
+    async fn an_alert_the_service_forbids_has_the_registration_asked_again() {
+        for (send, register, registered) in [
+            (403, Some(403), false),
+            (403, Some(200), true),
+            (403, Some(503), true),
+            (403, None, true),
+            (422, Some(403), true),
+            (503, Some(403), true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            identity::load_or_create_certificate(root.path()).unwrap();
+            let registry = Arc::new(DeviceRegistry::new(root.path()));
+            let phone = registry.register("Phone".into()).unwrap();
+            let taken = service(Some(200), None);
+            let wish = Some(subscription("aaaa"));
+            answer_subscription(&registry, Some(&taken), &phone, wish.clone());
+            let event = serde_json::from_value(serde_json::json!({
+                "kind": "done",
+                "eventId": "hmux:pane-1:7:turn:1",
+            }))
+            .unwrap();
+            let service = Arc::new(service(register, Some(send)));
+            deliver_alert(Arc::clone(&registry), service, event, None, None)
+                .await
+                .unwrap();
+            let stored = registry.load().unwrap().remove(0);
+            assert_eq!(
+                (stored.registered, stored.push),
+                (registered, wish),
+                "{send}, {register:?}"
+            );
+        }
     }
 
     #[test]

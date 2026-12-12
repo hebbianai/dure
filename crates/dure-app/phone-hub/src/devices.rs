@@ -234,6 +234,29 @@ impl DeviceRegistry {
             .find(|device| device.device_id == id)
             .ok_or(IdentityError::Corrupt("Device pairing was revoked"))?;
         device.push = subscription;
+        // The service has not answered for this one yet.
+        device.registered = false;
+        self.save(&list)
+    }
+
+    /// Keep whether the push service took `subscription`, if it is still the
+    /// one this phone has: an answer about an older one says nothing.
+    pub fn note_registration(
+        &self,
+        device_id: &str,
+        subscription: &dure_hub_protocol::push::PushSubscription,
+        registered: bool,
+    ) -> Result<(), IdentityError> {
+        let _guard = self.writer()?;
+        let mut list = self.snapshot()?;
+        let Some(device) = list.devices.iter_mut().find(|device| {
+            device.device_id == device_id
+                && device.push.as_ref() == Some(subscription)
+                && device.registered != registered
+        }) else {
+            return Ok(());
+        };
+        device.registered = registered;
         self.save(&list)
     }
 
@@ -253,6 +276,7 @@ impl DeviceRegistry {
         {
             if device.push.as_ref() == Some(rejected) {
                 device.push = None;
+                device.registered = false;
                 self.save(&list)?;
             }
         }
@@ -461,6 +485,29 @@ mod tests {
         assert!(list.removed(&phone.token));
         assert!(!list.removed(&tablet.token));
         assert!(!list.removed(&"A".repeat(43)));
+    }
+
+    /// A list written before the registration was kept reads as not
+    /// registered, and a phone that is not is written as it was then.
+    #[test]
+    fn a_list_from_before_registrations_reads_as_not_registered() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phone = registry.register("폰".into()).unwrap();
+        registry
+            .set_push(&phone.token, Some(subscription()))
+            .unwrap();
+        let path = root.path().join(DEVICES_FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(!before.contains("registered"), "{before}");
+        assert!(!registry.load().unwrap()[0].registered);
+
+        registry
+            .note_registration(&phone.device_id, &subscription(), true)
+            .unwrap();
+        assert!(registry.load().unwrap()[0].registered);
+        std::fs::write(&path, before).unwrap();
+        assert!(registry.load().unwrap()[0].alerted().is_none());
     }
 
     /// Every later write keeps what the list remembers, and the removed token

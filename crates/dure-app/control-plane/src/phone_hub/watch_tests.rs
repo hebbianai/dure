@@ -27,7 +27,9 @@ use dure_phone_hub::conversation::{
     ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
     TranscriptRequest,
 };
+use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::host::{LocalBox, NoUnplacedAgents};
+use dure_phone_hub::identity::DeviceToken;
 use dure_phone_hub::layout::SessionPlacement;
 use dure_phone_hub::push::{Answer, PushHttp, PushService, SignedRequest, Unreachable};
 use dure_phone_hub::screen_link::screen::{Answers, Attachment};
@@ -42,7 +44,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::Weak;
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// A push service that keeps each alert it is sent, by the phone's token's
@@ -50,6 +52,9 @@ use std::time::Duration;
 struct Pushes {
     sent: Mutex<Vec<(String, Value)>>,
     status: AtomicU16,
+    /// What a registration is answered, and how many there were.
+    registers: AtomicU16,
+    registrations: AtomicUsize,
     /// While set, each alert is held before it is answered ([`Self::hold`]).
     gate: Mutex<Option<Gate>>,
 }
@@ -104,7 +109,8 @@ impl PushHttp for Pushes {
             .unwrap();
         let message: Value = serde_json::from_slice(&message).unwrap();
         if message["event"].is_null() {
-            return Ok(Answer::from(200));
+            self.registrations.fetch_add(1, Ordering::SeqCst);
+            return Ok(Answer::from(self.registers.load(Ordering::SeqCst)));
         }
         if let Some(gate) = &*self.gate.lock().unwrap() {
             let _ = gate.held.send(());
@@ -117,6 +123,16 @@ impl PushHttp for Pushes {
             .push((token[..2].to_owned(), message["event"].clone()));
         Ok(Answer::from(self.status.load(Ordering::SeqCst)))
     }
+}
+
+/// `device` takes alerts at `subscription`, and the push service took it.
+fn takes_alerts(registry: &DeviceRegistry, device: &DeviceToken, subscription: PushSubscription) {
+    registry
+        .set_push(&device.token, Some(subscription.clone()))
+        .unwrap();
+    registry
+        .note_registration(&device.device_id, &subscription, true)
+        .unwrap();
 }
 
 /// This backend hosting a hub in a home of its own, the hub's watch, the
@@ -154,6 +170,8 @@ impl Watched {
         let pushes = Arc::new(Pushes {
             sent: Mutex::default(),
             status: AtomicU16::new(202),
+            registers: AtomicU16::new(200),
+            registrations: AtomicUsize::new(0),
             gate: Mutex::default(),
         });
         let push = PushService::reached_through(endpoint.map(str::to_owned), pushes.clone());
@@ -207,9 +225,7 @@ impl Watched {
             preference,
             language: PushLanguage::En,
         };
-        registry
-            .set_push(&device.token, Some(subscription))
-            .unwrap();
+        takes_alerts(&registry, &device, subscription);
         device.device_id
     }
 
@@ -844,9 +860,7 @@ async fn a_silent_agent_keeps_its_first_look_when_the_watch_starts_again() {
         preference: PushPreference::All,
         language: PushLanguage::En,
     };
-    registry
-        .set_push(&device.token, Some(subscription()))
-        .unwrap();
+    takes_alerts(&registry, &device, subscription());
     for name in ["a", "b", "c"] {
         watched.hosts.add(name, OTHER).await;
     }
@@ -855,9 +869,7 @@ async fn a_silent_agent_keeps_its_first_look_when_the_watch_starts_again() {
 
     registry.set_push(&device.token, None).unwrap();
     assert_eq!(watched.pass().await, []);
-    registry
-        .set_push(&device.token, Some(subscription()))
-        .unwrap();
+    takes_alerts(&registry, &device, subscription());
     watched.hosts.show("b", state("e1", 5, None));
     assert_eq!(watched.pass().await, []);
 
@@ -1276,9 +1288,7 @@ async fn the_watch_runs_only_while_on_and_a_phone_takes_alerts() {
         preference: PushPreference::All,
         language: PushLanguage::En,
     };
-    registry
-        .set_push(&device.token, Some(subscription))
-        .unwrap();
+    takes_alerts(&registry, &device, subscription);
     watched.watch.on = false;
     assert_eq!(watched.pass().await, []);
     assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
@@ -1291,6 +1301,75 @@ async fn the_watch_runs_only_while_on_and_a_phone_takes_alerts() {
         watched.pass().await,
         [alert("approval", "a", "e1:attention:attention-2")]
     );
+}
+
+/// A phone's subscription starts no watch until the push service took it.
+/// The hub asks again: soon, then later and later, while the service does not
+/// answer, and an hour later once it refused. What it took, the watch serves
+/// from the next pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_watch_runs_once_the_push_service_took_a_phone() {
+    let mut watched = Watched::hosting().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    watched.pushes.registers.store(503, Ordering::SeqCst);
+    let alerting = watched.alerting();
+    let device = alerting.registry.register("phone".into()).unwrap();
+    let subscription = PushSubscription {
+        token: "aa".repeat(32).try_into().unwrap(),
+        environment: ApnsEnvironment::Sandbox,
+        preference: PushPreference::All,
+        language: PushLanguage::En,
+    };
+    alerting
+        .registry
+        .set_push(&device.token, Some(subscription))
+        .unwrap();
+    let asked = async |watched: &mut Watched, after: Duration| {
+        watched.later(after);
+        assert_eq!(watched.pass().await, []);
+        alerting.registrations.settled().await;
+        watched.pushes.registrations.swap(0, Ordering::SeqCst)
+    };
+    let secs = Duration::from_secs;
+    for wait in [0, 5, 10, 20] {
+        let early = secs(wait).saturating_sub(Duration::from_millis(1));
+        if wait > 0 {
+            assert_eq!(asked(&mut watched, early).await, 0, "{wait} s");
+        }
+        assert_eq!(asked(&mut watched, secs(wait) - early).await, 1, "{wait} s");
+    }
+    watched.pushes.registers.store(403, Ordering::SeqCst);
+    assert_eq!(asked(&mut watched, secs(40)).await, 1);
+    assert_eq!(asked(&mut watched, secs(59 * 60)).await, 0);
+    watched.pushes.registers.store(200, Ordering::SeqCst);
+    assert_eq!(asked(&mut watched, secs(60)).await, 1);
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+
+    assert_eq!(watched.pass().await, [], "what is pending is recorded");
+    assert_eq!(watched.hosts.probes(), [["a"]]);
+    watched.hosts.show("a", approval("e1", 0, "attention-2"));
+    assert_eq!(
+        watched.pass().await,
+        [alert("approval", "a", "e1:attention:attention-2")]
+    );
+    assert_eq!(asked(&mut watched, secs(2 * 60 * 60)).await, 0);
+
+    // The service refuses this computer now. One alert learns it, with the
+    // registration asked again, and no other is sent.
+    watched.pushes.status.store(403, Ordering::SeqCst);
+    watched.pushes.registers.store(403, Ordering::SeqCst);
+    watched.hosts.show("a", approval("e1", 0, "attention-3"));
+    assert_eq!(
+        watched.pass().await,
+        [alert("approval", "a", "e1:attention:attention-3")]
+    );
+    assert_eq!(watched.pushes.registrations.swap(0, Ordering::SeqCst), 1);
+    let _ = watched.hosts.probes();
+    watched.hosts.show("a", approval("e1", 0, "attention-4"));
+    assert_eq!(asked(&mut watched, secs(0)).await, 1);
+    assert_eq!(asked(&mut watched, secs(60)).await, 0);
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
 }
 
 /// With no push service on this computer, a phone's subscription, kept

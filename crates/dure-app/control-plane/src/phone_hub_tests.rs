@@ -490,7 +490,11 @@ async fn a_push_service_that_fails_keeps_every_subscription() {
             "{failing:?}: {}",
             failed.code
         );
-        assert_eq!(push.take(), [alerted("aa", &failed_episode)], "{failing:?}");
+        // After a 403 the service is also asked whether it still takes the
+        // phone, and here it does.
+        let mut sent = push.take();
+        sent.retain(|sent| sent.event.is_some());
+        assert_eq!(sent, [alerted("aa", &failed_episode)], "{failing:?}");
         *answer.lock().unwrap() = Ok(202);
         operation(&service, ALERT, done(&next_episode)).await;
         assert_eq!(

@@ -373,6 +373,7 @@ impl PhoneHost for Named<'_> {
                 label,
                 token: "B".repeat(43),
                 push: None,
+                registered: false,
             },
             fingerprint: format!("SHA256:{}", "C".repeat(43)),
             box_label: "Studio".into(),

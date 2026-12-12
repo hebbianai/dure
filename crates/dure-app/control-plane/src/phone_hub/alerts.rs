@@ -50,6 +50,11 @@ const TURN_FINISHED_LIFETIME_MS: u64 = 5 * 60 * 1000;
 const FIRST_RETRY_MS: u64 = 5_000;
 const LONGEST_RETRY_MS: u64 = 5 * 60 * 1000;
 
+/// How long after the `tries`th try that failed for now the next one waits.
+pub(super) fn retry_wait_ms(tries: u32) -> u64 {
+    (FIRST_RETRY_MS << tries.min(16).saturating_sub(1)).min(LONGEST_RETRY_MS)
+}
+
 /// What is on disk. A field added later has a default, so a build that
 /// predates it reads the record under the same version.
 #[derive(Default, Deserialize, Serialize)]
@@ -387,17 +392,27 @@ impl AlertOwner {
             event_id: event_id.clone(),
         };
         let kind = alert.occasion.kind();
-        let takers = match registry.load() {
+        let wanting = match registry.load() {
             Ok(devices) => devices
                 .into_iter()
                 .filter(|device| device.push.as_ref().is_some_and(|s| s.accepts(kind)))
-                .map(|device| device.device_id)
                 .collect::<Vec<_>>(),
             Err(error) => return Raised::Failed(error.to_string()),
         };
-        if takers.is_empty() {
+        if wanting.is_empty() {
             self.settle(&event_id).await;
             return Raised::NoPhone;
+        }
+        // With no service at all, sending refuses each phone for good.
+        let takers: Vec<String> = wanting
+            .into_iter()
+            .filter(|device| device.registered || !push.configured())
+            .map(|device| device.device_id)
+            .collect();
+        if takers.is_empty() {
+            // Not dealt with: a wait still open once the service takes a
+            // phone is told then.
+            return Raised::Failed("The push service has not taken this computer's phones".into());
         }
         let stale = kind == PushKind::Done
             && first_tried_ms + TURN_FINISHED_LIFETIME_MS <= now
@@ -452,8 +467,7 @@ impl AlertOwner {
                 return;
             }
             waiting.tries += 1;
-            let backoff =
-                (FIRST_RETRY_MS << waiting.tries.min(16).saturating_sub(1)).min(LONGEST_RETRY_MS);
+            let backoff = retry_wait_ms(waiting.tries);
             let asked = retry_after
                 .flatten()
                 .map(|wait| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX));
