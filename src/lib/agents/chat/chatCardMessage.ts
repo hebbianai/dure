@@ -4,14 +4,12 @@ import { presentProviderExit } from "@/lib/agents/chat/providerExitPresentation"
 import { t } from "@/lib/i18n";
 
 /** What a Chat pane's status card says about a conversation that lost its
- * session or its connection, and the one way on. */
+ * session or its connection, and the one way on while there is one. */
 export interface ChatCardMessage {
 	readonly text: string;
 	readonly action?: {
 		readonly run: "resumeProvider" | "retryConnection";
 		readonly label: string;
-		/** It runs already. */
-		readonly pending: boolean;
 	};
 }
 
@@ -23,28 +21,23 @@ export function chatCardMessage(
 		"phase" | "page" | "reconnecting" | "providerResume"
 	>,
 ): ChatCardMessage | undefined {
+	const exit = currentProviderExit(session);
+	const ended = exit && presentProviderExit(exit, session.providerResume);
+	// Resume reads the conversation again as it goes; that is not another event.
+	if (ended?.pending) return { text: t("terminal.recovery.resuming") };
 	const reconnecting = session.reconnecting
 		? t("agents.chat.reconnecting")
 		: undefined;
 	if (session.phase === "error") {
 		return {
 			text: reconnecting ?? t("agents.chat.loadFailed"),
-			action: {
-				run: "retryConnection",
-				label: t("common.retry"),
-				pending: false,
-			},
+			action: { run: "retryConnection", label: t("common.retry") },
 		};
 	}
 	if (reconnecting) return { text: reconnecting };
-	const exit = session.phase === "ready" && currentProviderExit(session);
-	if (!exit) return undefined;
-	const { outcome, action, pending } = presentProviderExit(
-		exit,
-		session.providerResume,
-	);
+	if (!ended || session.phase !== "ready") return undefined;
 	return {
-		text: outcome?.message ?? t("workspace.statusCard.sessionEnded"),
-		action: { run: "resumeProvider", label: action, pending },
+		text: ended.outcome?.message ?? t("workspace.statusCard.sessionEnded"),
+		action: { run: "resumeProvider", label: ended.action },
 	};
 }

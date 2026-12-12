@@ -38,7 +38,6 @@ const exited = session(exitedRows);
 const resume = {
 	run: "resumeProvider",
 	label: t("agents.chat.resumeSession"),
-	pending: false,
 } as const;
 
 describe("chatCardMessage", () => {
@@ -56,33 +55,37 @@ describe("chatCardMessage", () => {
 		});
 	});
 
-	it("waits for a running Resume and says what became of a failed one", () => {
-		const asked = (state: "resuming" | "not_restarted") =>
+	it("says what became of a Resume that did not bring it back", () => {
+		expect(
 			chatCardMessage(
-				session(exitedRows, { exitItemId: "lifecycle-2", state }),
-			);
-		expect(asked("resuming")?.action).toMatchObject({
-			label: t("agents.chat.resumingSession"),
-			pending: true,
-		});
-		expect(asked("not_restarted")).toEqual({
-			text: t("agents.chat.resumeNotRestarted"),
-			action: resume,
-		});
+				session(exitedRows, { exitItemId: "lifecycle-2", state: "not_restarted" }),
+			),
+		).toEqual({ text: t("agents.chat.resumeNotRestarted"), action: resume });
 	});
 
-	it("says only that it reconnects while it does, also for an exited session", () => {
+	it("says the session is being reopened for as long as a Resume runs", () => {
+		const reopening = { text: t("terminal.recovery.resuming") };
+		const resuming = session(exitedRows, {
+			exitItemId: "lifecycle-2",
+			state: "resuming",
+		});
+		expect(chatCardMessage(resuming)).toEqual(reopening);
+		// It reads the conversation again on its way.
+		for (const phase of ["ready", "connecting"] as const) {
+			expect(
+				chatCardMessage({ ...resuming, phase, reconnecting: true }),
+			).toEqual(reopening);
+		}
+	});
+
+	it("says that it reconnects while it does, also for an exited session", () => {
 		const reconnecting = { text: t("agents.chat.reconnecting") };
 		expect(chatCardMessage({ ...ready, reconnecting: true })).toEqual(reconnecting);
 		expect(chatCardMessage({ ...exited, reconnecting: true })).toEqual(reconnecting);
 	});
 
 	it("offers to try a conversation that could not be loaded again, also between its own tries", () => {
-		const action = {
-			run: "retryConnection",
-			label: t("common.retry"),
-			pending: false,
-		};
+		const action = { run: "retryConnection", label: t("common.retry") };
 		expect(chatCardMessage({ phase: "error", reconnecting: false })).toEqual({
 			text: t("agents.chat.loadFailed"),
 			action,

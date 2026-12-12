@@ -26,7 +26,7 @@ export function ChatStatusCardMessage({
 				action && (
 					<Button
 						size="xs"
-						disabled={locked || action.pending}
+						disabled={locked}
 						onClick={() =>
 							void Promise.resolve(session[action.run]()).catch(() => {})
 						}
