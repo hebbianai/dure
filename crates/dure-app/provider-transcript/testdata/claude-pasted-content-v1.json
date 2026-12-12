@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "How a prompt Claude Code recorded as a paste reads as the person sent it. Claude Code 2.1.332 writes the pasted text inside <pasted_content id=\"xxxx\"> (an id of exactly four lowercase hexadecimal characters) and the closing tag of the same id, with a newline after the opening tag and before the closing one, and writes a blank line pair before an envelope that starts the message and a newline after one that ends it. Only that envelope and those newlines go; anything else stays as written. Read by claude_pasted_content in dure-provider-transcript, by claudePastedText in src/lib/agents/claudePastedText.ts, and by the Claude history driver (agent-sdk-history.mjs).",
+  "about": "How a prompt Claude Code recorded as a paste reads as the person sent it. Claude Code 2.1.332 writes the pasted text inside <pasted_content id=\"xxxx\"> (an id of exactly four lowercase hexadecimal characters) and the closing tag of the same id, with a newline after the opening tag and before the closing one, and writes a blank line pair before an envelope that starts the message and a newline after one that ends it. Only that envelope and those newlines go; anything else stays as written. Read by claude_pasted_content in dure-provider-transcript and by the Claude history driver (agent-sdk-history.mjs).",
   "cases": [
     {
       "case": "a prompt the Host wrote, as Claude Code 2.1.332 records it",

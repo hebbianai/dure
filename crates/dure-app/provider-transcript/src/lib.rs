@@ -30,7 +30,7 @@ pub use accounts::{
 };
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
 use claude_local_command::{ClaudeLocalCommand, claude_local_command};
-use claude_pasted_content::claude_pasted_text;
+use claude_pasted_content::{claude_cut_pasted_text, claude_pasted_text};
 pub use claude_project::claude_project_key;
 pub use images::{
     MAX_MESSAGE_IMAGES, MAX_RECORD_IMAGE_BYTES, MAX_TRANSCRIPT_IMAGE_BYTES,
@@ -122,6 +122,17 @@ impl ProviderTranscriptEntry {
             attachments,
             origin,
         }
+    }
+
+    /// The entry for a user message a reader kept as the provider recorded
+    /// it, whole or cut short: it reads as it was sent, a paste included.
+    #[must_use]
+    pub fn recorded_prompt(recorded: String) -> Self {
+        Self::new(
+            ConversationTurnRole::User,
+            claude_cut_pasted_text(recorded),
+            Vec::new(),
+        )
     }
 
     /// What the entry costs a read's output bound.

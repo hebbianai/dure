@@ -88,6 +88,24 @@ function presentInboxMessage(
 	};
 }
 
+/** What a wake is called without its messages. */
+export function inboxWakeLabel(count: number): string {
+	return count === 1
+		? t("agents.chat.inbox.message")
+		: t("agents.chat.inbox.digest", { n: count });
+}
+
+/** What a wake told its agent, in a few words: its message's title, or how
+ * many messages a digest stands for. A wake whose message the backend can't
+ * name says only that one arrived. */
+export function inboxWakeLine(
+	wake: InboxWakeV1,
+	receipt: InboxWakeReceiptV1 | undefined,
+): string {
+	const { count, messages } = presentInboxWake(wake, receipt, () => undefined);
+	return (count === 1 && messages[0]?.title) || inboxWakeLabel(count);
+}
+
 /** What a wake's row says. A wake for one message is that message's, the
  * first the backend names; a digest counts its backlog as its prompt did. */
 export function presentInboxWake(

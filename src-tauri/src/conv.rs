@@ -19,6 +19,7 @@ mod claude_session_title;
 mod codex_rollout_files;
 mod codex_thread_index;
 pub(crate) mod presentation_metadata;
+mod recent_prompts;
 mod recent_sessions;
 pub(crate) mod remote_presentation_metadata;
 mod stamped_cache;

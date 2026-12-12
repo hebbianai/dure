@@ -1,13 +1,7 @@
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
-import { claudeCutPastedText } from "@/lib/agents/claudePastedText";
-import { t } from "@/lib/i18n";
 import type { ProviderTranscriptAttachmentV1 } from "../../../../cli/lib/agent-transcript.mjs";
 import type { MessageImageV1 } from "./agentConversationTypes";
-import {
-	imageTokenNumbers,
-	isShownImageFile,
-	withoutImageTokens,
-} from "./imagePresentation";
+import { isShownImageFile, withoutImageTokens } from "./imagePresentation";
 
 /** One image a person's message shows, in the order it shows them. */
 export interface PresentedMessageImage extends MessageImageV1 {
@@ -77,30 +71,4 @@ export function presentUserMessage(
 			.filter(({ fileName }) => !isShownImageFile(fileName))
 			.map(({ path, fileName }) => ({ fileName, path })),
 	};
-}
-
-/** A prompt in one summary line, as an agent row's "Asked:" shows it: the
- * person's words without the images they attached (the composer's file
- * references and Claude Code's `[Image #N]` tokens). A summary has no image
- * record to check a token against, and Claude Code writes one only for an
- * image it attached, so every token leaves. A prompt that was only images
- * says how many; one of only other files names them. A prompt Claude Code
- * recorded as a paste reads as it was sent, even one cut short before its
- * closing tag (`claudeCutPastedText`). Read where a prompt arrives, before
- * its lines are joined. */
-export function promptSummary(prompt: string): string {
-	const { body, attachments } = splitPromptAttachments(
-		claudeCutPastedText(prompt),
-	);
-	const pasted = imageTokenNumbers(body);
-	const text = withoutImageTokens(body, pasted).trim();
-	if (text) return text;
-	const images =
-		pasted.size +
-		attachments.filter(({ fileName }) => isShownImageFile(fileName)).length;
-	if (images === 0)
-		return attachments.map(({ fileName }) => fileName).join(", ");
-	return images === 1
-		? t("agents.chat.image.label")
-		: t("agents.chat.image.count", { count: images });
 }

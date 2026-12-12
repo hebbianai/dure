@@ -1,5 +1,12 @@
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
 import { publishConversationMetadata } from "@/lib/agents/chat/conversationPresentationState";
+import { nativeAgentPromptBackendProfileId } from "@/lib/agents/chat/nativeAgentChat";
+import { lastPrompt, promptLine } from "@/lib/agents/promptLine";
+import { inboxWakeLine } from "@/lib/interactions/inboxWakePresentation";
+import {
+	type InboxWakeReads,
+	inboxWakeReads,
+} from "@/lib/interactions/inboxWakeReads";
 import {
 	type ProviderConversationMetadata,
 	type ProviderConversationMetadataTarget,
@@ -30,6 +37,8 @@ interface AgentMetadataTarget {
 	agentId: string;
 	/** The registered host whose filesystem owns the transcript; local when absent. */
 	host?: SshHostConfig;
+	/** The backend that wakes the agent for its inbox. */
+	backendProfileId: string;
 	lookup: ProviderConversationMetadataTarget;
 }
 
@@ -40,11 +49,8 @@ export interface ProviderConversationMetadataRuntimeDependencies {
 		targets: readonly ProviderConversationMetadataTarget[],
 		host: SshHostConfig | undefined,
 	) => Promise<Array<ProviderConversationMetadata | null>>;
-	publish: (
-		agentId: string,
-		conversationId: string,
-		metadata: ProviderConversationMetadata,
-	) => void;
+	wakes: Pick<InboxWakeReads, "read">;
+	publish: typeof publishConversationMetadata;
 	setInterval: (
 		listener: () => void,
 		intervalMs: number,
@@ -73,6 +79,7 @@ const defaultDependencies: ProviderConversationMetadataRuntimeDependencies = {
 		host
 			? sshProviderConversationMetadata(hostToOpts(host), targets)
 			: providerConversationMetadata(targets),
+	wakes: inboxWakeReads,
 	publish: publishConversationMetadata,
 	setInterval: (listener, intervalMs) => setInterval(listener, intervalMs),
 	clearInterval: (timer) => clearInterval(timer),
@@ -112,6 +119,7 @@ function targetsForState(
 			{
 				agentId: agent.id,
 				...(host ? { host } : {}),
+				backendProfileId: nativeAgentPromptBackendProfileId(agent),
 				lookup: {
 					provider: agent.provider,
 					conversationId,
@@ -150,6 +158,15 @@ function groupByHost(targets: readonly AgentMetadataTarget[]): HostGroup[] {
 	return [...groups.values()];
 }
 
+/** What one lookup last read. A remote one's change token is echoed, so an
+ * unchanged transcript is answered by one stat on the host instead of a
+ * bounded re-read, and what was read before stands. */
+interface Observation {
+	readonly metadata: ProviderConversationMetadata;
+	/** The last inbox wake the agent's backend named, and its line. */
+	named?: { readonly reference: string; readonly line: string };
+}
+
 interface RemoteRead {
 	/** The exact target set the last completed read covered. */
 	key: string;
@@ -168,35 +185,67 @@ export function installProviderConversationMetadataRuntime(
 	let refreshing = false;
 	let refreshAgain = false;
 	const remoteReads = new Map<string, RemoteRead>();
-	/** Change tokens per remote lookup, echoed so an unchanged transcript is
-	 * answered by one stat on the host instead of a bounded re-read. */
-	const remoteObserved = new Map<string, string>();
+	const observations = new Map<string, Observation>();
+
+	const currentTargetKeys = () =>
+		new Set(targetsForState(deps.readState()).map(targetKey));
+
+	/** Publishes what one lookup read. When Dure's inbox wake is the last
+	 * thing the agent was told, its line is the message the wake names, which
+	 * the agent's backend knows: the line says a message came until that
+	 * answer, and when there is none. A digest's line only counts its
+	 * messages, so it asks nothing. */
+	const publish = (target: AgentMetadataTarget, observation: Observation) => {
+		const { title, activityAt, recentPrompts = [] } = observation.metadata;
+		const publishLine = (prompt: string | undefined) =>
+			deps.publish(target.agentId, target.lookup.conversationId, {
+				title,
+				activityAt,
+				prompt,
+			});
+		const last = lastPrompt(recentPrompts);
+		if (last?.kind !== "inbox_wake") {
+			publishLine(last?.line);
+			return;
+		}
+		const { wake } = last;
+		if (observation.named?.reference === wake.reference) {
+			publishLine(observation.named.line);
+			return;
+		}
+		publishLine(inboxWakeLine(wake, undefined));
+		if (wake.messages > 1) return;
+		void deps.wakes
+			.read(target.backendProfileId, wake)
+			.then((receipt) => {
+				const key = targetKey(target);
+				if (
+					!receipt?.messages.length ||
+					disposed ||
+					observations.get(key) !== observation ||
+					!currentTargetKeys().has(key)
+				)
+					return;
+				const line = promptLine(inboxWakeLine(wake, receipt));
+				observation.named = { reference: wake.reference, line };
+				publishLine(line);
+			});
+	};
 
 	const publishBatch = (
 		batch: readonly AgentMetadataTarget[],
-		metadata: ReadonlyArray<ProviderConversationMetadata | null>,
+		answers: ReadonlyArray<ProviderConversationMetadata | null>,
 	) => {
-		const currentTargets = new Map(
-			targetsForState(deps.readState()).map((target) => [
-				target.agentId,
-				targetKey(target),
-			]),
-		);
+		const current = currentTargetKeys();
 		for (const [index, target] of batch.entries()) {
-			const observation = metadata[index];
-			if (
-				!observation ||
-				currentTargets.get(target.agentId) !== targetKey(target)
-			) {
-				continue;
-			}
-			if (target.host) {
-				if (observation.unchanged) continue;
-				if (observation.observed !== undefined) {
-					remoteObserved.set(targetKey(target), observation.observed);
-				}
-			}
-			deps.publish(target.agentId, target.lookup.conversationId, observation);
+			const key = targetKey(target);
+			const answer = answers[index];
+			const previous = observations.get(key);
+			const metadata = answer?.unchanged ? previous?.metadata : answer;
+			if (!metadata || !current.has(key)) continue;
+			const observation = { metadata, named: previous?.named };
+			observations.set(key, observation);
+			publish(target, observation);
 		}
 	};
 
@@ -209,7 +258,7 @@ export function installProviderConversationMetadataRuntime(
 				metadata = await deps.load(
 					batch.map((target) => {
 						const observed = group.host
-							? remoteObserved.get(targetKey(target))
+							? observations.get(targetKey(target))?.metadata.observed
 							: undefined;
 						return observed !== undefined
 							? { ...target.lookup, observed }
@@ -260,14 +309,13 @@ export function installProviderConversationMetadataRuntime(
 		try {
 			do {
 				refreshAgain = false;
-				const groups = groupByHost(targetsForState(deps.readState()));
+				const targets = targetsForState(deps.readState());
+				const liveTargets = new Set(targets.map(targetKey));
+				const groups = groupByHost(targets);
 				const liveHosts = new Set<string>();
-				const liveTargets = new Set<string>();
 				for (const group of groups) {
 					if (!group.host) continue;
 					liveHosts.add(group.host.id);
-					for (const target of group.targets)
-						liveTargets.add(targetKey(target));
 					startRemoteRead(group, group.host);
 				}
 				for (const [hostId, read] of remoteReads) {
@@ -275,8 +323,8 @@ export function installProviderConversationMetadataRuntime(
 						remoteReads.delete(hostId);
 					}
 				}
-				for (const key of remoteObserved.keys()) {
-					if (!liveTargets.has(key)) remoteObserved.delete(key);
+				for (const key of observations.keys()) {
+					if (!liveTargets.has(key)) observations.delete(key);
 				}
 				const local = groups.find((group) => !group.host);
 				if (local) await loadGroup(local);

@@ -109,10 +109,7 @@ describe("useSpaces rows derivation cost", () => {
 			publishConversationMetadata("history-agent", "thread-1", {
 				title: "History",
 				activityAt: new Date(120_000).toISOString(),
-				recentPrompts: [
-					"Analyze the image",
-					"<task-notification><task-id>one</task-id></task-notification>",
-				],
+				prompt: "Analyze the image",
 			}),
 		);
 		expect(hook.result.current[0]?.activityAt).toBe(120_000);
